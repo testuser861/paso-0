@@ -150,7 +150,8 @@ export function groundHeightAtXZ(x: number, z: number): number {
 }
 
 export function elevationMetersAtXZ(x: number, z: number): number {
-  return 1753 + groundHeightAtXZ(x, z);
+  const baseAltitudeM = tryGetActiveMap()?.baseAltitudeM ?? 1753;
+  return baseAltitudeM + groundHeightAtXZ(x, z);
 }
 
 export function getTerrainSlopeXZInPlace(

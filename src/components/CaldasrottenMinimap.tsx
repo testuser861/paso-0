@@ -8,6 +8,7 @@ import {
 } from '../game/offlineMapRenderer';
 import { getActiveOutskirtsRamps } from '../game/ramps';
 import type { CustomWaypoint, LatLng, PlayerState, Vehicle } from '../game/types';
+import type { TileData } from '../world/streaming/types';
 
 export interface CaldasrottenMinimapLiveState {
   player: PlayerState;
@@ -15,6 +16,8 @@ export interface CaldasrottenMinimapLiveState {
   customWaypoint: CustomWaypoint | null;
   cameraYaw: number;
   timeSec: number;
+  /** Optional Valley streaming tile getter; when set, minimap renders loaded near/mid tiles. */
+  getValleTiles?: () => ReadonlyArray<TileData>;
 }
 
 interface CaldasrottenMinimapProps {
@@ -41,7 +44,7 @@ export const CaldasrottenMinimap: React.FC<CaldasrottenMinimapProps> = ({
 
     let rafId = 0;
     let lastDrawMs = 0;
-    const atlas = getOfflineCaldasAtlas('tactical');
+    let atlas: HTMLCanvasElement | null = null;
 
     let cssW = canvas.clientWidth || 252;
     let cssH = canvas.clientHeight || 154;
@@ -109,7 +112,7 @@ export const CaldasrottenMinimap: React.FC<CaldasrottenMinimapProps> = ({
 
       if (cssW < 20 || cssH < 20) return;
 
-      const { player, vehicles, customWaypoint, timeSec } = liveStateRef.current;
+      const { player, vehicles, customWaypoint, timeSec, getValleTiles } = liveStateRef.current;
       const pxWorld = lngToX(player.lng);
       const pzWorld = latToZ(player.lat);
 
@@ -121,22 +124,188 @@ export const CaldasrottenMinimap: React.FC<CaldasrottenMinimapProps> = ({
       ctx.scale(dpr, dpr);
 
       // 1. Base dark slate background
-      ctx.fillStyle = '#0f141c';
+      ctx.fillStyle = getValleTiles ? '#131922' : '#0f141c';
       ctx.fillRect(0, 0, cssW, cssH);
 
       const cx = cssW * 0.5;
       const cy = cssH * 0.54;
 
-      // 2. Draw 1:1 Offline Caldas Vector Atlas centered on player (North-up)
-      const atlasPx = (pxWorld - ATLAS_MIN_X) * ATLAS_PX_PER_M;
-      const atlasPy = (pzWorld - ATLAS_MIN_Z) * ATLAS_PX_PER_M;
-      const scale = pxPerM / ATLAS_PX_PER_M;
+      // 2. Map base layer: Valle streaming tiles OR static 1:1 Caldas vector atlas
+      if (getValleTiles) {
+        const tiles = getValleTiles();
+        const halfViewW = cssW / (2 * pxPerM) + 270;
+        const halfViewH = cssH / (2 * pxPerM) + 270;
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
 
-      ctx.save();
-      ctx.translate(cx, cy);
-      ctx.scale(scale, scale);
-      ctx.drawImage(atlas, -atlasPx, -atlasPy);
-      ctx.restore();
+        // 2a. Green areas / plazas / pitches
+        for (let t = 0; t < tiles.length; t++) {
+          const tile = tiles[t];
+          if (Math.abs(tile.centerX - pxWorld) > halfViewW || Math.abs(tile.centerZ - pzWorld) > halfViewH) continue;
+          const tcx = tile.centerX;
+          const tcz = tile.centerZ;
+          for (let i = 0; i < tile.green.length; i++) {
+            const g = tile.green[i];
+            const pts = g.ptsDm;
+            if (pts.length < 6) continue;
+            ctx.beginPath();
+            ctx.moveTo(cx + (tcx + pts[0] * 0.1 - pxWorld) * pxPerM, cy + (tcz + pts[1] * 0.1 - pzWorld) * pxPerM);
+            for (let k = 2; k < pts.length - 1; k += 2) {
+              ctx.lineTo(cx + (tcx + pts[k] * 0.1 - pxWorld) * pxPerM, cy + (tcz + pts[k + 1] * 0.1 - pzWorld) * pxPerM);
+            }
+            ctx.closePath();
+            ctx.fillStyle = g.kind === 0 ? '#252e3a' : g.kind === 2 ? '#1a4231' : '#1b3429';
+            ctx.fill();
+            ctx.strokeStyle = g.kind === 0 ? '#3e4c60' : g.kind === 2 ? '#2f6d52' : '#29503d';
+            ctx.lineWidth = 1;
+            ctx.stroke();
+          }
+        }
+
+        // 2b. Waterways & ponds
+        for (let t = 0; t < tiles.length; t++) {
+          const tile = tiles[t];
+          if (Math.abs(tile.centerX - pxWorld) > halfViewW || Math.abs(tile.centerZ - pzWorld) > halfViewH) continue;
+          const tcx = tile.centerX;
+          const tcz = tile.centerZ;
+          for (let i = 0; i < tile.water.length; i++) {
+            const w = tile.water[i];
+            const pts = w.ptsDm;
+            if (pts.length < (w.isPolygon ? 6 : 4)) continue;
+            ctx.beginPath();
+            ctx.moveTo(cx + (tcx + pts[0] * 0.1 - pxWorld) * pxPerM, cy + (tcz + pts[1] * 0.1 - pzWorld) * pxPerM);
+            for (let k = 2; k < pts.length - 1; k += 2) {
+              ctx.lineTo(cx + (tcx + pts[k] * 0.1 - pxWorld) * pxPerM, cy + (tcz + pts[k + 1] * 0.1 - pzWorld) * pxPerM);
+            }
+            if (w.isPolygon) {
+              ctx.closePath();
+              ctx.fillStyle = '#10445c';
+              ctx.fill();
+              ctx.strokeStyle = '#0b2535';
+              ctx.lineWidth = 1.4;
+              ctx.stroke();
+            } else {
+              const widthM = Math.max(2, w.widthDm * 0.1);
+              ctx.strokeStyle = '#0b2535';
+              ctx.lineWidth = Math.max(2.6, (widthM + 3) * pxPerM);
+              ctx.stroke();
+              ctx.strokeStyle = '#10445c';
+              ctx.lineWidth = Math.max(1.8, widthM * pxPerM);
+              ctx.stroke();
+            }
+          }
+        }
+
+        // 2c. Roads — Pass A: dark casing (ordered ped -> trunk)
+        for (let cls = 4; cls >= 0; cls--) {
+          for (let t = 0; t < tiles.length; t++) {
+            const tile = tiles[t];
+            if (Math.abs(tile.centerX - pxWorld) > halfViewW || Math.abs(tile.centerZ - pzWorld) > halfViewH) continue;
+            const tcx = tile.centerX;
+            const tcz = tile.centerZ;
+            for (let i = 0; i < tile.renderRoads.length; i++) {
+              const r = tile.renderRoads[i];
+              if (r.roadClass !== cls || r.ptsDm.length < 4) continue;
+              const pts = r.ptsDm;
+              ctx.beginPath();
+              ctx.moveTo(cx + (tcx + pts[0] * 0.1 - pxWorld) * pxPerM, cy + (tcz + pts[1] * 0.1 - pzWorld) * pxPerM);
+              for (let k = 2; k < pts.length - 1; k += 2) {
+                ctx.lineTo(cx + (tcx + pts[k] * 0.1 - pxWorld) * pxPerM, cy + (tcz + pts[k + 1] * 0.1 - pzWorld) * pxPerM);
+              }
+              ctx.strokeStyle = '#0a0e14';
+              ctx.lineWidth = Math.max(2.2, r.widthM * pxPerM + 2.4);
+              ctx.stroke();
+            }
+          }
+        }
+
+        // 2d. Roads — Pass B: tactical road fill
+        for (let cls = 5; cls >= 0; cls--) {
+          const fill =
+            cls === 0
+              ? '#d99a32'
+              : cls === 1
+                ? '#d7e0ec'
+                : cls === 2
+                  ? '#a5b3c6'
+                  : cls === 3
+                    ? '#6c7b92'
+                    : cls === 4
+                      ? '#49566a'
+                      : '#3c485a';
+          for (let t = 0; t < tiles.length; t++) {
+            const tile = tiles[t];
+            if (Math.abs(tile.centerX - pxWorld) > halfViewW || Math.abs(tile.centerZ - pzWorld) > halfViewH) continue;
+            const tcx = tile.centerX;
+            const tcz = tile.centerZ;
+            for (let i = 0; i < tile.renderRoads.length; i++) {
+              const r = tile.renderRoads[i];
+              if (r.roadClass !== cls || r.ptsDm.length < 4) continue;
+              const pts = r.ptsDm;
+              ctx.beginPath();
+              ctx.moveTo(cx + (tcx + pts[0] * 0.1 - pxWorld) * pxPerM, cy + (tcz + pts[1] * 0.1 - pzWorld) * pxPerM);
+              for (let k = 2; k < pts.length - 1; k += 2) {
+                ctx.lineTo(cx + (tcx + pts[k] * 0.1 - pxWorld) * pxPerM, cy + (tcz + pts[k + 1] * 0.1 - pzWorld) * pxPerM);
+              }
+              ctx.strokeStyle = fill;
+              ctx.lineWidth = Math.max(1.2, r.widthM * pxPerM);
+              ctx.stroke();
+              if (cls === 0) {
+                ctx.save();
+                ctx.setLineDash([6, 6]);
+                ctx.strokeStyle = 'rgba(255, 250, 235, 0.55)';
+                ctx.lineWidth = 1;
+                ctx.stroke();
+                ctx.restore();
+              }
+            }
+          }
+        }
+
+        // 2e. Buildings (exact footprint polygons)
+        for (let t = 0; t < tiles.length; t++) {
+          const tile = tiles[t];
+          if (Math.abs(tile.centerX - pxWorld) > halfViewW || Math.abs(tile.centerZ - pzWorld) > halfViewH) continue;
+          const tcx = tile.centerX;
+          const tcz = tile.centerZ;
+          for (let i = 0; i < tile.buildings.length; i++) {
+            const b = tile.buildings[i];
+            const pts = b.polyDm;
+            if (pts.length < 6) continue;
+            const isLandmark = b.styleCode === 3 || b.styleCode === 5 || Boolean(b.name && b.name.length > 3);
+            ctx.beginPath();
+            ctx.moveTo(cx + (tcx + pts[0] * 0.1 - pxWorld) * pxPerM, cy + (tcz + pts[1] * 0.1 - pzWorld) * pxPerM);
+            for (let k = 2; k < pts.length - 1; k += 2) {
+              ctx.lineTo(cx + (tcx + pts[k] * 0.1 - pxWorld) * pxPerM, cy + (tcz + pts[k + 1] * 0.1 - pzWorld) * pxPerM);
+            }
+            ctx.closePath();
+            ctx.fillStyle = isLandmark
+              ? '#4b4538'
+              : b.styleCode === 2
+                ? '#364357'
+                : b.styleCode === 0
+                  ? '#2e394a'
+                  : '#2c3747';
+            ctx.fill();
+            ctx.strokeStyle = isLandmark ? '#c9973b' : '#415068';
+            ctx.lineWidth = isLandmark ? 1.1 : 0.7;
+            ctx.stroke();
+          }
+        }
+      } else {
+        if (!atlas) {
+          atlas = getOfflineCaldasAtlas('tactical');
+        }
+        const atlasPx = (pxWorld - ATLAS_MIN_X) * ATLAS_PX_PER_M;
+        const atlasPy = (pzWorld - ATLAS_MIN_Z) * ATLAS_PX_PER_M;
+        const scale = pxPerM / ATLAS_PX_PER_M;
+
+        ctx.save();
+        ctx.translate(cx, cy);
+        ctx.scale(scale, scale);
+        ctx.drawImage(atlas, -atlasPx, -atlasPy);
+        ctx.restore();
+      }
 
       // 3. Draw active GPS route
       if (customWaypoint && customWaypoint.routePath.length >= 2) {

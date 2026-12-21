@@ -5,8 +5,9 @@ import type { AburraLatLng, TileData } from './types';
 const METERS_PER_DEG_LAT = 110574;
 
 /**
- * Builds static 'box' colliders in world XZ for all buildings inside a near-ring tile.
- * Using 'box' matches StaticColliderIndex and physics.ts / vehicleImpactPhysics.ts / motoPhysics.ts natively.
+ * Builds static 'poly' colliders in world XZ for all buildings inside a near-ring tile,
+ * preserving the real building footprint (rotated, L-shaped, etc.) centered on its centroid
+ * with `radius = maxVertexDist + 0.5`, matching `buildStaticColliders` in `src/game/geo.ts`.
  */
 export function buildTileStaticColliders(tile: TileData): StaticCollider[] {
   const out: StaticCollider[] = [];
@@ -17,30 +18,45 @@ export function buildTileStaticColliders(tile: TileData): StaticCollider[] {
     const b = tile.buildings[i];
     if (b.polyDm.length < 6) continue;
 
-    let minX = Infinity;
-    let maxX = -Infinity;
-    let minZ = Infinity;
-    let maxZ = -Infinity;
+    const pts: Array<[number, number]> = [];
     for (let k = 0; k < b.polyDm.length - 1; k += 2) {
-      const wx = cx + b.polyDm[k] * 0.1;
-      const wz = cz + b.polyDm[k + 1] * 0.1;
-      if (wx < minX) minX = wx;
-      if (wx > maxX) maxX = wx;
-      if (wz < minZ) minZ = wz;
-      if (wz > maxZ) maxZ = wz;
+      pts.push([cx + b.polyDm[k] * 0.1, cz + b.polyDm[k + 1] * 0.1]);
     }
+    // Drop trailing duplicate closing vertex if equal to the first vertex
+    if (pts.length > 3) {
+      const first = pts[0];
+      const last = pts[pts.length - 1];
+      if (Math.abs(first[0] - last[0]) < 1e-4 && Math.abs(first[1] - last[1]) < 1e-4) {
+        pts.pop();
+      }
+    }
+    if (pts.length < 3) continue;
 
-    const halfW = (maxX - minX) * 0.5;
-    const halfD = (maxZ - minZ) * 0.5;
-    if (halfW < 0.4 || halfD < 0.4) continue;
+    let sumX = 0;
+    let sumZ = 0;
+    for (let j = 0; j < pts.length; j++) {
+      sumX += pts[j][0];
+      sumZ += pts[j][1];
+    }
+    const centerX = sumX / pts.length;
+    const centerZ = sumZ / pts.length;
+
+    let maxRSq = 0;
+    for (let j = 0; j < pts.length; j++) {
+      const dx = pts[j][0] - centerX;
+      const dz = pts[j][1] - centerZ;
+      const rSq = dx * dx + dz * dz;
+      if (rSq > maxRSq) maxRSq = rSq;
+    }
+    if (maxRSq < 0.16) continue; // skip degenerate tiny slivers (< 0.4 m radius)
 
     out.push({
-      kind: 'box',
+      kind: 'poly',
       id: `aburra-bldg-${tile.id}-${b.osmId}-${i}`,
-      x: (minX + maxX) * 0.5,
-      z: (minZ + maxZ) * 0.5,
-      halfW,
-      halfD,
+      x: centerX,
+      z: centerZ,
+      radius: Math.sqrt(Math.max(1, maxRSq)) + 0.5,
+      pts,
       height: Math.max(2.6, b.heightDm * 0.1),
     });
   }

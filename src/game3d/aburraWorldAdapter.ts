@@ -6,6 +6,7 @@ import type { GraphicsPreset } from '../game/graphicsSettings';
 import { ABURRA_CALDAS_SPAWN, ABURRA_REGIONS, ABURRA_VALLEY_ORIGIN } from '../world/aburraConfig';
 import { createValleMapDefinition } from '../world/valleMap';
 import { TileStreamer } from '../world/streaming/TileStreamer';
+import type { TileData } from '../world/streaming/types';
 import type { PlayableAreaEvaluation } from '../world/streaming/playableBoundary';
 import { createAburraWorldMaterials, type AburraMaterialBundle } from './aburraWorldMaterials';
 import {
@@ -43,6 +44,7 @@ export interface ValleWorldProps3D extends WorldProps3D {
     nextZ: number
   ) => { x: number; z: number; blocked: boolean };
   getStreamingTelemetry: () => ValleStreamingTelemetrySnapshot;
+  getLoadedNearAndMidTiles: () => ReadonlyArray<TileData>;
   teleportFocus: (lat: number, lng: number) => Promise<void>;
 }
 
@@ -101,6 +103,7 @@ export function createValleWorldProps3D(
   let lastFocusX = 0;
   let lastFocusZ = 0;
   let hasLastFocus = false;
+  const loadedTilesScratch: TileData[] = [];
 
   const updateSpawnAndActivate = () => {
     const manifest = streamer.getManifest();
@@ -267,6 +270,20 @@ export function createValleWorldProps3D(
         inFlightRequests: sStats.inFlightCount,
         jsHeapMb,
       };
+    },
+    getLoadedNearAndMidTiles(): ReadonlyArray<TileData> {
+      loadedTilesScratch.length = 0;
+      const nearKeys = streamer.getActiveNearKeys();
+      for (let i = 0; i < nearKeys.length; i++) {
+        const tile = streamer.getTile(nearKeys[i]);
+        if (tile) loadedTilesScratch.push(tile);
+      }
+      const midKeys = streamer.getActiveMidKeys();
+      for (let i = 0; i < midKeys.length; i++) {
+        const tile = streamer.getTile(midKeys[i]);
+        if (tile) loadedTilesScratch.push(tile);
+      }
+      return loadedTilesScratch;
     },
     async teleportFocus(lat: number, lng: number) {
       const origin = streamer.getManifest()?.origin ?? ABURRA_VALLEY_ORIGIN;

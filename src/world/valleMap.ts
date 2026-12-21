@@ -147,6 +147,7 @@ export function createValleMapDefinition(
       lng: ABURRA_CALDAS_SPAWN.lng,
       headingRad: ABURRA_CALDAS_SPAWN.headingRad,
     },
+    baseAltitudeM: manifest?.heightBase ?? 1300,
     heightAt(x: number, z: number): number {
       return world.heightAt(x, z) ?? 0;
     },
@@ -260,6 +261,7 @@ export const VALLE_MAP: MapDefinition = (() => {
       lng: ABURRA_CALDAS_SPAWN.lng,
       headingRad: ABURRA_CALDAS_SPAWN.headingRad,
     },
+    baseAltitudeM: 1300,
     heightAt: () => 0,
     visualHeightAt: () => 0,
     roads: {

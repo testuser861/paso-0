@@ -412,7 +412,9 @@ export function stepNoclipMovement(
   const curWorldY = activeVehicle
     ? (activeVehicle.bodyY ?? surfaceHeightAtXZ(curX, curZ))
     : surfaceHeightAtXZ(curX, curZ) + (player.verticalY ?? 0);
-  const nextWorldY = Math.max(-18, Math.min(260, curWorldY + vy));
+  const minWorldY = nextSurfY - 24;
+  const maxWorldY = nextSurfY + 260;
+  const nextWorldY = Math.max(minWorldY, Math.min(maxWorldY, curWorldY + vy));
   const ll = metersXZToLatLng(nextX, nextZ);
 
   player.lat = ll.lat;

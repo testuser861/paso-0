@@ -2309,7 +2309,13 @@ export const CaldasWorld: React.FC<CaldasWorldProps> = ({
       setEngineError(null);
       engineRef.current = engine;
       if (selectedMapId === 'aburra') {
+        const adapter = engine.getValleAdapter();
+        minimapLiveRef.current.getValleTiles = adapter
+          ? () => adapter.getLoadedNearAndMidTiles()
+          : undefined;
         resetWorld('playing');
+      } else {
+        minimapLiveRef.current.getValleTiles = undefined;
       }
       onLoadProgressRef.current?.(0.95, 'Iniciando partida…');
       startGame(false);

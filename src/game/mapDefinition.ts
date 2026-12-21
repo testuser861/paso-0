@@ -62,6 +62,8 @@ export interface MapDefinition {
   readonly spawn: MapSpawn;
   readonly kioscoXZ?: { readonly x: number; readonly z: number };
   readonly glorieta?: MapGlorieta;
+  /** Real sea-level altitude (m) corresponding to game Y = 0. Defaults to 1753 (Caldas clásico). */
+  readonly baseAltitudeM?: number;
   heightAt(x: number, z: number): number;
   visualHeightAt(x: number, z: number): number;
   readonly roads: MapRoads;

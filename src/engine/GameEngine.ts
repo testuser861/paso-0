@@ -6357,7 +6357,7 @@ export class GameEngine {
           sunDirZ: weatherOut.sunDirZ,
         }
       );
-      if (this.valleAdapter) {
+      if (this.valleAdapter && !noclipRef.current) {
         const playerState = playerRef.current;
         const pxNow = _pxzScratch.x;
         const pzNow = _pxzScratch.z;

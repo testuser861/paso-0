@@ -11,6 +11,8 @@ import { AburraStreamingWorld } from '../../game3d/AburraStreamingWorld';
 import type { AburraMaterialBundle } from '../../game3d/aburraWorldMaterials';
 import { getDrivableSegmentCount, setDynamicDrivableSegments } from '../../game/populationStreaming';
 import { StaticColliderIndex } from '../../game/staticColliderIndex';
+import { getActiveMap, setActiveMap } from '../../game/activeMap';
+import { CALDAS_MAP, isPointInsideStaticColliderXZ } from '../../game/geo';
 import {
   BASE_CELLS_PER_SIDE,
   BUILDING_BURY_DEPTH_M,
@@ -321,10 +323,113 @@ test('F5 near/mid/lod builders include roads, bridges, tunnel portals, water, gr
   });
   assert.ok(lod && lod.positions.length > 0);
 
-  // Static collider adapter emits 'box' colliders in world XZ
+  // Static collider adapter emits 'poly' colliders in world XZ matching real footprints
   const cols = buildTileStaticColliders(syntheticTile);
   assert.equal(cols.length, 1);
-  assert.equal(cols[0].kind, 'box');
+  assert.equal(cols[0].kind, 'poly');
+});
+
+test('F5 rotated 45° building poly collider avoids invisible AABB walls and indexes by radius', () => {
+  // 20m x 10m rectangle centered at tile local (10, -5), rotated 45°
+  const tileCenterX = 500;
+  const tileCenterZ = -250;
+  const localCx = 10;
+  const localCz = -5;
+  const hw = 10;
+  const hh = 5;
+  const cos = Math.SQRT1_2;
+  const sin = Math.SQRT1_2;
+  const cornersLocal: Array<[number, number]> = [
+    [-hw, -hh],
+    [hw, -hh],
+    [hw, hh],
+    [-hw, hh],
+  ];
+  const polyDm: number[] = [];
+  let minWx = Infinity;
+  let maxWx = -Infinity;
+  let minWz = Infinity;
+  let maxWz = -Infinity;
+  for (const [lx, lz] of cornersLocal) {
+    const rx = localCx + lx * cos - lz * sin;
+    const rz = localCz + lx * sin + lz * cos;
+    polyDm.push(Math.round(rx * 10), Math.round(rz * 10));
+    const wx = tileCenterX + rx;
+    const wz = tileCenterZ + rz;
+    if (wx < minWx) minWx = wx;
+    if (wx > maxWx) maxWx = wx;
+    if (wz < minWz) minWz = wz;
+    if (wz > maxWz) maxWz = wz;
+  }
+  const tile: TileData = {
+    id: 'rot_0',
+    ix: 1,
+    iz: 0,
+    centerX: tileCenterX,
+    centerZ: tileCenterZ,
+    region: 'caldas',
+    renderRoads: [],
+    graphEdges: [],
+    buildings: [
+      {
+        osmId: 4242,
+        styleCode: 0,
+        floors: 3,
+        heightDm: 96,
+        baseYdm: 4500,
+        name: 'Rotado',
+        polyDm,
+      },
+    ],
+    water: [],
+    green: [],
+    rail: [],
+    pois: [],
+    boundaryGrid: { cellSizeM: 50, cols: 1, rows: 1, municipalityIds: [0], barrioIds: [0] },
+  };
+
+  const cols = buildTileStaticColliders(tile);
+  assert.equal(cols.length, 1);
+  const col = cols[0];
+  assert.equal(col.kind, 'poly');
+  if (col.kind !== 'poly') return;
+
+  assert.equal(col.pts.length, 4);
+  assert.ok(Math.abs(col.height! - 9.6) < 0.01);
+  // Centroid matches rotated center within decimeter rounding
+  assert.ok(Math.abs(col.x - (tileCenterX + localCx)) < 0.15);
+  assert.ok(Math.abs(col.z - (tileCenterZ + localCz)) < 0.15);
+  const expectedMaxR = Math.hypot(hw, hh);
+  assert.ok(Math.abs(col.radius - (expectedMaxR + 0.5)) < 0.2);
+
+  // StaticColliderIndex indexes 'poly' by radius and returns it on queryNear
+  const index = new StaticColliderIndex();
+  index.insertTile(tile.id, cols);
+  const out: typeof cols = [];
+  index.queryNear(col.x, col.z, 1, out);
+  assert.equal(out.length, 1);
+  assert.equal(out[0].id, col.id);
+
+  // Verify real game collision helper (isPointInsideStaticColliderXZ) against the indexed poly collider
+  const prevMap = getActiveMap();
+  setActiveMap({ ...CALDAS_MAP, colliders: index });
+  try {
+    // Inside center DOES collide
+    assert.equal(isPointInsideStaticColliderXZ(col.x, col.z, 0.5), true);
+
+    // Corner of axis-aligned bounding box is inside AABB but clearly OUTSIDE the 45° polygon
+    const aabbCornerX = minWx + 0.8;
+    const aabbCornerZ = minWz + 0.8;
+    assert.ok(aabbCornerX > minWx && aabbCornerX < maxWx);
+    assert.ok(aabbCornerZ > minWz && aabbCornerZ < maxWz);
+    assert.equal(
+      isPointInsideStaticColliderXZ(aabbCornerX, aabbCornerZ, 0.5),
+      false,
+      'Point inside AABB corner but outside 45°-rotated building must NOT collide'
+    );
+  } finally {
+    setActiveMap(prevMap);
+  }
 });
 
 test('F5 200-tile load/unload leak test, near-only colliders, build budget, boundary, population, and graph.y->gameY routing', async () => {

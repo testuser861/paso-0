@@ -21,7 +21,7 @@ import { evaluatePlayableArea } from './streaming/playableBoundary';
 import { AburraStreamingWorld } from '../game3d/AburraStreamingWorld';
 import type { AburraMaterialBundle } from '../game3d/aburraWorldMaterials';
 import { getActiveMap, setActiveMap } from '../game/activeMap';
-import { CALDAS_MAP } from '../game/geo';
+import { CALDAS_MAP, elevationMetersAtXZ } from '../game/geo';
 
 const METERS_PER_DEG_LAT = 110574;
 
@@ -147,6 +147,17 @@ test('Section 9: caldas baked region loads cleanly, routes, names sectors, and t
     assert.ok(groundY > 100 && groundY < 2000, `Unexpected Caldas gameY=${groundY}`);
     const spawnY = groundY + 0.1;
     assert.ok(spawnY > groundY);
+
+    // HUD altitude must use manifest heightBase (1300) + gameY, NOT fixed 1753
+    const hudAlt = elevationMetersAtXZ(tx, tz);
+    assert.ok(
+      Math.abs(hudAlt - (manifest.heightBase + groundY)) < 0.05,
+      `Expected HUD alt ${manifest.heightBase + groundY}, got ${hudAlt}`
+    );
+    assert.ok(
+      hudAlt > 1700 && hudAlt < 1820,
+      `Expected Parque de Caldas altitude ~1757m, got ${hudAlt.toFixed(1)}m`
+    );
 
     // Real barrio/municipio naming from manifest
     const sector = world.sectorNameAt(tx, tz);
