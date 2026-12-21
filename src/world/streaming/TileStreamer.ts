@@ -1,6 +1,7 @@
 import type { GraphicsPreset } from '../../game/graphicsSettings';
 import { resolveSectorNameFromTile, sampleHeightGridBilinear } from './aburraReaders';
-import { handleWorkerLoadRequest, type FetchBytesFn } from './tileWorker';
+import { createPackAwareFetchBytes } from './mapPacks';
+import { defaultFetchBytes, handleWorkerLoadRequest, type FetchBytesFn } from './tileWorker';
 import type {
   AburraManifest,
   BaseTerrainIndex,
@@ -215,7 +216,7 @@ export class TileStreamer {
   private readonly baseUrl: string;
   private budgets: StreamingBudgets;
   private readonly callbacks: TileStreamerCallbacks;
-  private readonly customFetchBytes?: FetchBytesFn;
+  private readonly inlineFetchBytes: FetchBytesFn;
   private readonly nowMs: () => number;
 
   private worker: Worker | null = null;
@@ -269,7 +270,7 @@ export class TileStreamer {
     const baseBudgets = getStreamingBudgets(options.preset ?? 'medium');
     this.budgets = options.budgets ? { ...baseBudgets, ...options.budgets } : baseBudgets;
     this.callbacks = options.callbacks ?? {};
-    this.customFetchBytes = options.fetchBytes;
+    this.inlineFetchBytes = createPackAwareFetchBytes(options.fetchBytes ?? defaultFetchBytes);
     this.nowMs = options.nowMs ?? (() => (typeof performance !== 'undefined' ? performance.now() : Date.now()));
 
     if (!options.disableWorker && !options.fetchBytes) {
@@ -495,7 +496,7 @@ export class TileStreamer {
     const controller = new AbortController();
     const record = this.inFlightById.get(req.requestId);
     if (record) record.controller = controller;
-    return handleWorkerLoadRequest(req, this.customFetchBytes, controller.signal).then((r) => r.response);
+    return handleWorkerLoadRequest(req, this.inlineFetchBytes, controller.signal).then((r) => r.response);
   }
 
   private cancelRequest(requestId: number): void {

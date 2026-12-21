@@ -6,6 +6,7 @@ import {
   parseAburraManifest,
   parseBaseTerrainIndex,
 } from './aburraReaders';
+import { createPackAwareFetchBytes } from './mapPacks';
 import type { WorkerRequestMessage, WorkerResponseMessage } from './types';
 
 export type FetchBytesFn = (url: string, signal?: AbortSignal) => Promise<Uint8Array>;
@@ -149,6 +150,7 @@ const isDedicatedWorkerContext =
 if (isDedicatedWorkerContext) {
   const workerSelf = self as unknown as WorkerGlobalLike;
   const controllers = new Map<number, AbortController>();
+  const packAwareFetchBytes = createPackAwareFetchBytes(defaultFetchBytes);
 
   workerSelf.addEventListener('message', (event: MessageEvent<WorkerRequestMessage>) => {
     const msg = event.data;
@@ -166,7 +168,7 @@ if (isDedicatedWorkerContext) {
     const controller = new AbortController();
     controllers.set(msg.requestId, controller);
 
-    void handleWorkerLoadRequest(msg, defaultFetchBytes, controller.signal).then((result) => {
+    void handleWorkerLoadRequest(msg, packAwareFetchBytes, controller.signal).then((result) => {
       controllers.delete(msg.requestId);
       workerSelf.postMessage(result.response, result.transferables);
     });

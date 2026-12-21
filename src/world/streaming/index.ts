@@ -6,6 +6,7 @@ export * from './aburraGeometry';
 export * from './aburraRouting';
 export * from './tilePhysicsAdapter';
 export * from './playableBoundary';
+export * from './mapPacks';
 export { handleWorkerLoadRequest, type FetchBytesFn, type WorkerHandledResult } from './tileWorker';
 export {
   TileStreamer,

@@ -16,6 +16,7 @@
 - En el bucle de juego no se crean objetos por frame: reutiliza buffers de trabajo, como ya hace el código.
 - El Valle usa los mismos materiales, texturas, worldShaderEnhancer, niebla, ciclo día/noche (solarLighting), clima (weather3d) y postproceso que Caldas. No crees materiales paralelos.
 - No subir imágenes de AI Studio (`public/assets/aistudio/`) al repositorio.
+- Los datos del Valle de Aburrá van siempre empaquetados por supertile de 2 km en `public/maps/aburra/packs/` (`p_{sx}_{sz}.bin` para `tiles/` y `f_{sx}_{sz}.bin` para `lod/` y `base/b_*`, formato binario `ABPK` v1 sin recomprimir) y nunca como archivos sueltos en el repositorio (para respetar el límite de 1.000 archivos de AI Studio). Solo `manifest.json`, `graph.bin.gz` y `base/index.json` permanecen sueltos.
 
 ## 2. Lo que ya existe (no reinventar)
 - Proyección en src/game/geo.ts: lngToX, latToZ, xToLng, zToLat, con origen CALDAS_CENTER (6.09185, -75.63567). METERS_PER_DEG_LAT = 110574; METERS_PER_DEG_LNG = 111320·cos(lat0). x = Este, z = -(lat-lat0)·110574 (el norte es -Z). 1 unidad = 1 metro.

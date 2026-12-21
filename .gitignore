@@ -8,3 +8,5 @@ coverage/
 !.env.example
 tools/bake-aburra/.cache/
 public/assets/aistudio/
+public/maps/aburra/tiles/
+public/maps/aburra/lod/

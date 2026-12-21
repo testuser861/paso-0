@@ -10,7 +10,8 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "bake:aburra": "tsx tools/bake-aburra/index.ts"
+    "bake:aburra": "tsx tools/bake-aburra/index.ts",
+    "maps:pack": "tsx tools/bake-aburra/pack-cli.ts"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",

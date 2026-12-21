@@ -1,5 +1,6 @@
 import path from 'node:path';
 import { runBake } from './pipeline';
+import { packLooseFiles, removeLoosePackableFiles, unpackPacksToLooseFiles } from './packTool';
 
 function parseArgs(argv: string[]): { regionArg: string; rehornear: boolean } {
   let regionArg = 'siguiente';
@@ -29,20 +30,40 @@ async function main(): Promise<void> {
   const reportPath = path.join(cwd, 'tools', 'bake-aburra', 'report.md');
   const cacheDir = path.join(cwd, 'tools', 'bake-aburra', '.cache');
 
-  const report = await runBake({
-    regionArg,
-    rehornear,
-    outputDir,
-    regionsPath,
-    reportPath,
-    cacheDir,
-  });
+  const unpacked = await unpackPacksToLooseFiles(outputDir);
+  if (unpacked.hadPacks) {
+    console.log(
+      `[bake:aburra] Desempaquetados ${unpacked.unpackedPacks} paquetes (${unpacked.unpackedFiles} archivos sueltos temporales).`
+    );
+  }
 
-  console.log(
-    `[bake:aburra] OK ${report.regionId}: ${report.newTilesCount} tiles nuevos (${report.skippedExistingTiles} omitidos), ` +
-      `${report.buildingsCount} edificios, ${report.roadKm.toFixed(2)} km de vías, ` +
-      `grafo ${report.graphStats.nodeCount} nodos / ${report.graphStats.largestComponentPct.toFixed(1)}% conectado.`
-  );
+  let report;
+  try {
+    report = await runBake({
+      regionArg,
+      rehornear,
+      outputDir,
+      regionsPath,
+      reportPath,
+      cacheDir,
+    });
+
+    const packReport = await packLooseFiles(outputDir);
+    console.log(
+      `[bake:aburra] OK ${report.regionId}: ${report.newTilesCount} tiles nuevos (${report.skippedExistingTiles} omitidos), ` +
+        `${report.buildingsCount} edificios, ${report.roadKm.toFixed(2)} km de vías, ` +
+        `grafo ${report.graphStats.nodeCount} nodos / ${report.graphStats.largestComponentPct.toFixed(1)}% conectado. ` +
+        `Paquetes: ${packReport.packCount} (${packReport.pPackCount} p_, ${packReport.fPackCount} f_, ${packReport.remainingFiles} archivos totales).`
+    );
+  } catch (err) {
+    if (unpacked.hadPacks) {
+      const cleaned = await removeLoosePackableFiles(outputDir);
+      console.error(
+        `[bake:aburra] Falló el horneado: se eliminaron ${cleaned} archivos sueltos y se conservaron los paquetes originales.`
+      );
+    }
+    throw err;
+  }
 }
 
 main().catch((err) => {
