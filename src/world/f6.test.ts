@@ -20,6 +20,7 @@ import { routeOnAburraGraph } from './streaming/aburraRouting';
 import { evaluatePlayableArea } from './streaming/playableBoundary';
 import { AburraStreamingWorld } from '../game3d/AburraStreamingWorld';
 import type { AburraMaterialBundle } from '../game3d/aburraWorldMaterials';
+import { createAburraPropGeometries } from '../game3d/aburraPropModels';
 import { getActiveMap, setActiveMap } from '../game/activeMap';
 import { CALDAS_MAP, elevationMetersAtXZ } from '../game/geo';
 
@@ -78,20 +79,26 @@ test('F6: ABURRA_ENGINE_READY, credits, VALLE_MAP descriptor, and regions.json i
   const teleports = getAburraRegionTeleports();
   assert.ok(teleports.some((tp) => tp.id === 'caldas' && tp.nombre === 'Caldas'));
   assert.ok(teleports.some((tp) => tp.id === 'la-estrella' && tp.nombre === 'La Estrella'));
+  assert.ok(teleports.some((tp) => tp.id === 'sabaneta' && tp.nombre === 'Sabaneta'));
+  assert.ok(teleports.some((tp) => tp.id === 'itagui' && tp.nombre === 'Itagüí'));
   const integratedNames = getIntegratedAburraRegionNames();
   assert.ok(integratedNames.includes('Caldas'));
   assert.ok(integratedNames.includes('La Estrella'));
+  assert.ok(integratedNames.includes('Sabaneta'));
+  assert.ok(integratedNames.includes('Itagüí'));
 
   const manifestSummary = {
     regions: [
       { id: 'caldas', nombre: 'Caldas' },
       { id: 'la-estrella', nombre: 'La Estrella' },
+      { id: 'sabaneta', nombre: 'Sabaneta' },
+      { id: 'itagui', nombre: 'Itagüí' },
     ],
   };
   assert.equal(isAburraSelectable(ABURRA_ENGINE_READY, manifestSummary), true);
   assert.equal(
     getAburraCardStatusText(ABURRA_ENGINE_READY, manifestSummary, integratedNames),
-    'Disponible: Caldas, La Estrella'
+    'Disponible: Caldas, La Estrella, Sabaneta, Itagüí'
   );
 
   const places = buildVallePlaces();
@@ -289,6 +296,281 @@ test('Section 9: la-estrella baked region integrates cleanly, connects to caldas
     }
 
     assert.ok(world.getStats().nearTileRigs >= 1, 'Expected at least 1 mounted near tile in La Estrella');
+
+    world.dispose();
+    streamer.dispose();
+    assert.equal(world.getStats().activeGeometries, 0, 'dispose must free all geometries');
+  } finally {
+    setActiveMap(CALDAS_MAP);
+  }
+});
+
+test('Section 9: sabaneta baked region integrates cleanly with real Metro stations, solid ground, and bidirectional routing', async () => {
+  const bakedRoot = path.resolve(process.cwd(), 'public/maps/aburra');
+  const scene = new THREE.Scene();
+  const streamer = new TileStreamer({
+    baseUrl: '/maps/aburra',
+    preset: 'medium',
+    fetchBytes: makeDiskFetchBytes(bakedRoot),
+  });
+  const world = new AburraStreamingWorld({
+    scene,
+    streamer,
+    materials: makeHeadlessMaterials(),
+    syncPopulationSegments: false,
+    regions: ABURRA_REGIONS,
+    ownsMaterials: true,
+  });
+
+  try {
+    await streamer.init();
+    const manifest = streamer.getManifest();
+    assert.ok(manifest, 'manifest must load from disk');
+    assert.ok(manifest.regions.some((r) => r.id === 'sabaneta'), 'manifest must include sabaneta');
+
+    const mapDef = createValleMapDefinition(streamer, world, manifest);
+    setActiveMap(mapDef);
+
+    const caldasRegion = ABURRA_REGIONS.find((r) => r.id === 'caldas')!;
+    const estrellaRegion = ABURRA_REGIONS.find((r) => r.id === 'la-estrella')!;
+    const sabanetaRegion = ABURRA_REGIONS.find((r) => r.id === 'sabaneta')!;
+    assert.ok(sabanetaRegion.horneada !== null, 'sabaneta must be horneada');
+    assert.ok(sabanetaRegion.integrada !== null, 'sabaneta must be integrada');
+    const tp = sabanetaRegion.teletransporte!;
+    const mPerDegLng = 111320 * Math.cos((manifest.origin.lat * Math.PI) / 180);
+    const tx = (tp.lng - manifest.origin.lng) * mPerDegLng;
+    const tz = -(tp.lat - manifest.origin.lat) * METERS_PER_DEG_LAT;
+
+    streamer.update(tx, tz, 0, 0, false);
+    await streamer.waitForIdle();
+    world.syncFromStreamer();
+    let guard = 0;
+    while (world.getStats().queuedBuilds > 0 && guard < 30) {
+      world.flushBuildQueue(1, 16);
+      guard++;
+    }
+
+    // Playable boundary & solid ground at Sabaneta teleport (Parque Principal Sabaneta)
+    const evalPt = evaluatePlayableArea(streamer, tx, tz, ABURRA_REGIONS);
+    assert.equal(evalPt.isInside, true, 'Sabaneta teleport must lie inside baked union');
+    assert.equal(evalPt.tileReady, true, 'Sabaneta teleport tile must be loaded');
+    assert.equal(evalPt.shouldFreezePlayer, false);
+
+    const groundY = world.heightAt(tx, tz);
+    assert.ok(groundY !== null && Number.isFinite(groundY), 'heightAt must return finite ground');
+    const hudAlt = elevationMetersAtXZ(tx, tz);
+    assert.ok(
+      hudAlt > 1520 && hudAlt < 1700,
+      `Expected Sabaneta teleport altitude ~1560-1630m, got ${hudAlt.toFixed(1)}m`
+    );
+
+    const sector = world.sectorNameAt(tx, tz);
+    assert.match(sector, /Sabaneta/);
+
+    // Verify both real Metro stations in Sabaneta mount as elevated platforms + labels in near ring
+    for (const [tileId, expectedName] of [
+      ['11_50', 'Estación de Metro de la Estrella'],
+      ['14_49', 'Sabaneta'],
+    ] as const) {
+      const [ix, iz] = tileId.split('_').map(Number);
+      const cx = manifest.gridOriginXZ.minX + (ix + 0.5) * manifest.tileSize;
+      const cz = manifest.gridOriginXZ.minZ + (iz + 0.5) * manifest.tileSize;
+      streamer.update(cx, cz, 0, 0, false);
+      await streamer.waitForIdle();
+      assert.equal(world.mountTile(tileId, 'near'), true, `Tile ${tileId} must mount in near ring`);
+      const nearGrp = world.rootGroup.children.find((c) => c.name === `aburra-tile-${tileId}-near`);
+      assert.ok(nearGrp, `Group for ${tileId} must exist`);
+      assert.ok(
+        nearGrp.children.find((c) => c.name === 'metro-stations'),
+        `Real Metro tile ${tileId} must mount metro-stations mesh`
+      );
+      const labelNode = nearGrp.children.find((c) => c.name.startsWith('metro-station-label-'));
+      assert.ok(labelNode, `Real Metro tile ${tileId} must mount station label`);
+      assert.equal(labelNode.userData.label, expectedName);
+    }
+
+    // Bidirectional cross-region A* routing (< 50 ms each)
+    const graph = streamer.getGraph();
+    assert.ok(graph && graph.nodeCount > 40000, 'merged graph must cover caldas + la-estrella + sabaneta');
+    for (const [from, to, minPts] of [
+      [sabanetaRegion.teletransporte!, estrellaRegion.teletransporte!, 20],
+      [estrellaRegion.teletransporte!, sabanetaRegion.teletransporte!, 20],
+      [sabanetaRegion.teletransporte!, caldasRegion.teletransporte!, 20],
+      [caldasRegion.teletransporte!, sabanetaRegion.teletransporte!, 20],
+      [caldasRegion.teletransporte!, estrellaRegion.teletransporte!, 20],
+    ] as const) {
+      const tRoute = performance.now();
+      const route = routeOnAburraGraph(graph, manifest.heightBase, manifest.origin, from, to);
+      const routeMs = performance.now() - tRoute;
+      assert.ok(route.length >= minPts, `Expected route >= ${minPts} pts, got ${route.length}`);
+      assert.ok(routeMs < 50, `Cross-region A* route took ${routeMs.toFixed(1)}ms (> 50ms budget)`);
+    }
+
+    world.dispose();
+    streamer.dispose();
+    assert.equal(world.getStats().activeGeometries, 0, 'dispose must free all geometries');
+  } finally {
+    setActiveMap(CALDAS_MAP);
+  }
+});
+
+test('Section 9: itagui baked region integrates cleanly with street lamps, tunnels, Metro stations, and bidirectional routing', async () => {
+  const bakedRoot = path.resolve(process.cwd(), 'public/maps/aburra');
+  const scene = new THREE.Scene();
+  const props = createAburraPropGeometries();
+  const baseMat = new THREE.MeshStandardMaterial({ color: 0xffffff, vertexColors: true });
+  const materials: AburraMaterialBundle = {
+    terrain: baseMat,
+    baseTerrain: baseMat,
+    roads: baseMat,
+    sidewalks: baseMat,
+    bridges: baseMat,
+    tunnelPortals: baseMat,
+    water: baseMat,
+    green: baseMat,
+    plazas: baseMat,
+    rail: baseMat,
+    walls: baseMat,
+    trim: baseMat,
+    roofs: baseMat,
+    windows: baseMat,
+    buildingsSimple: baseMat,
+    lodVolumes: baseMat,
+    treeTrunk: baseMat,
+    treeCrown: baseMat,
+    iron: baseMat,
+    lampBulb: baseMat,
+    signalTrim: baseMat,
+    signalLens: baseMat,
+    props,
+    dispose() {
+      baseMat.dispose();
+      props.dispose();
+    },
+  };
+  const streamer = new TileStreamer({
+    baseUrl: '/maps/aburra',
+    preset: 'medium',
+    fetchBytes: makeDiskFetchBytes(bakedRoot),
+  });
+  const world = new AburraStreamingWorld({
+    scene,
+    streamer,
+    materials,
+    syncPopulationSegments: false,
+    regions: ABURRA_REGIONS,
+    ownsMaterials: true,
+  });
+
+  try {
+    await streamer.init();
+    const manifest = streamer.getManifest();
+    assert.ok(manifest, 'manifest must load from disk');
+    assert.ok(manifest.regions.some((r) => r.id === 'itagui'), 'manifest must include itagui');
+
+    const mapDef = createValleMapDefinition(streamer, world, manifest);
+    setActiveMap(mapDef);
+
+    const caldasRegion = ABURRA_REGIONS.find((r) => r.id === 'caldas')!;
+    const estrellaRegion = ABURRA_REGIONS.find((r) => r.id === 'la-estrella')!;
+    const sabanetaRegion = ABURRA_REGIONS.find((r) => r.id === 'sabaneta')!;
+    const itaguiRegion = ABURRA_REGIONS.find((r) => r.id === 'itagui')!;
+    assert.ok(itaguiRegion.horneada !== null, 'itagui must be horneada');
+    assert.ok(itaguiRegion.integrada !== null, 'itagui must be integrada');
+    const tp = itaguiRegion.teletransporte!;
+    const mPerDegLng = 111320 * Math.cos((manifest.origin.lat * Math.PI) / 180);
+    const tx = (tp.lng - manifest.origin.lng) * mPerDegLng;
+    const tz = -(tp.lat - manifest.origin.lat) * METERS_PER_DEG_LAT;
+
+    streamer.update(tx, tz, 0, 0, false);
+    await streamer.waitForIdle();
+    world.syncFromStreamer();
+    let guard = 0;
+    while (world.getStats().queuedBuilds > 0 && guard < 30) {
+      world.flushBuildQueue(1, 16);
+      guard++;
+    }
+
+    // Playable boundary & solid ground at Itagüí teleport (Parque Principal Itagüí)
+    const evalPt = evaluatePlayableArea(streamer, tx, tz, ABURRA_REGIONS);
+    assert.equal(evalPt.isInside, true, 'Itagüí teleport must lie inside baked union');
+    assert.equal(evalPt.tileReady, true, 'Itagüí teleport tile must be loaded');
+    assert.equal(evalPt.shouldFreezePlayer, false);
+
+    const groundY = world.heightAt(tx, tz);
+    assert.ok(groundY !== null && Number.isFinite(groundY), 'heightAt must return finite ground');
+    const hudAlt = elevationMetersAtXZ(tx, tz);
+    assert.ok(
+      hudAlt > 1520 && hudAlt < 1640,
+      `Expected Itagüí teleport altitude ~1550-1600m, got ${hudAlt.toFixed(1)}m`
+    );
+
+    const sector = world.sectorNameAt(tx, tz);
+    assert.match(sector, /Itagüí/);
+
+    // Verify first real street lamps + tunnel portals + circle colliders on tile 19_42
+    {
+      const [ix, iz] = [19, 42];
+      const cx = manifest.gridOriginXZ.minX + (ix + 0.5) * manifest.tileSize;
+      const cz = manifest.gridOriginXZ.minZ + (iz + 0.5) * manifest.tileSize;
+      streamer.update(cx, cz, 0, 0, false);
+      await streamer.waitForIdle();
+      assert.equal(world.mountTile('19_42', 'near'), true, 'Tile 19_42 must mount in near ring');
+      const nearGrp = world.rootGroup.children.find((c) => c.name === 'aburra-tile-19_42-near');
+      assert.ok(nearGrp, 'Group for 19_42 must exist');
+      const lamps = nearGrp.children.find((c) => c.name === 'street-lamps') as THREE.InstancedMesh | undefined;
+      const bulbs = nearGrp.children.find((c) => c.name === 'street-lamp-bulbs') as THREE.InstancedMesh | undefined;
+      assert.ok(lamps && lamps.count === 40, `Expected 40 street lamps on 19_42, got ${lamps?.count}`);
+      assert.ok(bulbs && bulbs.count === 40, `Expected 40 lamp bulbs on 19_42, got ${bulbs?.count}`);
+      assert.ok(nearGrp.children.find((c) => c.name === 'tunnel-portals'), 'Tile 19_42 must mount tunnel-portals');
+      const nearbyCols: Array<{ kind: string }> = [];
+      world.colliderIndex.queryNear(cx, cz, 300, nearbyCols as never);
+      assert.ok(
+        nearbyCols.filter((c) => c.kind === 'circle').length >= 40,
+        'Expected circle colliders for street lamps on 19_42'
+      );
+    }
+
+    // Verify all 3 real Metro stations in Itagüí mount elevated platforms + labels in near ring
+    for (const [tileId, expectedName] of [
+      ['16_47', 'Estación del Metro Itagüí'],
+      ['20_42', 'Estación del Metro Ayurá'],
+      ['21_41', 'Aguacatala'],
+    ] as const) {
+      const [ix, iz] = tileId.split('_').map(Number);
+      const cx = manifest.gridOriginXZ.minX + (ix + 0.5) * manifest.tileSize;
+      const cz = manifest.gridOriginXZ.minZ + (iz + 0.5) * manifest.tileSize;
+      streamer.update(cx, cz, 0, 0, false);
+      await streamer.waitForIdle();
+      assert.equal(world.mountTile(tileId, 'near'), true, `Tile ${tileId} must mount in near ring`);
+      const nearGrp = world.rootGroup.children.find((c) => c.name === `aburra-tile-${tileId}-near`);
+      assert.ok(nearGrp, `Group for ${tileId} must exist`);
+      assert.ok(
+        nearGrp.children.find((c) => c.name === 'metro-stations'),
+        `Real Metro tile ${tileId} must mount metro-stations mesh`
+      );
+      const labelNode = nearGrp.children.find((c) => c.name.startsWith('metro-station-label-'));
+      assert.ok(labelNode, `Real Metro tile ${tileId} must mount station label`);
+      assert.equal(labelNode.userData.label, expectedName);
+    }
+
+    // Bidirectional cross-region A* routing involving Itagüí (< 50 ms each)
+    const graph = streamer.getGraph();
+    assert.ok(graph && graph.nodeCount > 45000, 'merged graph must cover caldas + la-estrella + sabaneta + itagui');
+    for (const [from, to, minPts] of [
+      [itaguiRegion.teletransporte!, sabanetaRegion.teletransporte!, 20],
+      [sabanetaRegion.teletransporte!, itaguiRegion.teletransporte!, 20],
+      [itaguiRegion.teletransporte!, estrellaRegion.teletransporte!, 20],
+      [estrellaRegion.teletransporte!, itaguiRegion.teletransporte!, 20],
+      [itaguiRegion.teletransporte!, caldasRegion.teletransporte!, 20],
+      [caldasRegion.teletransporte!, itaguiRegion.teletransporte!, 20],
+    ] as const) {
+      const tRoute = performance.now();
+      const route = routeOnAburraGraph(graph, manifest.heightBase, manifest.origin, from, to);
+      const routeMs = performance.now() - tRoute;
+      assert.ok(route.length >= minPts, `Expected route >= ${minPts} pts, got ${route.length}`);
+      assert.ok(routeMs < 50, `Cross-region A* route took ${routeMs.toFixed(1)}ms (> 50ms budget)`);
+    }
 
     world.dispose();
     streamer.dispose();
