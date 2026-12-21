@@ -110,8 +110,8 @@
       "id": "medellin-belen-guayabal",
       "nombre": "Medellín: Belén y Guayabal",
       "buscar": [
-        "Belén",
-        "Guayabal"
+        "Comuna 16 - Belén",
+        "Comuna 15 - Guayabal"
       ],
       "dentroDe": "Medellín",
       "horneada": null,
@@ -123,7 +123,7 @@
       "id": "medellin-poblado",
       "nombre": "Medellín: El Poblado",
       "buscar": [
-        "El Poblado"
+        "Comuna 14 - El Poblado"
       ],
       "dentroDe": "Medellín",
       "horneada": null,
@@ -135,10 +135,10 @@
       "id": "medellin-centro",
       "nombre": "Medellín: Centro y occidente",
       "buscar": [
-        "La Candelaria",
-        "Laureles",
-        "La América",
-        "San Javier"
+        "Comuna 10 - La Candelaria",
+        "Comuna 11 - Laureles-Estadio",
+        "Comuna 12 - La América",
+        "Comuna 13 - San Javier"
       ],
       "dentroDe": "Medellín",
       "horneada": null,
@@ -150,8 +150,8 @@
       "id": "medellin-oriente",
       "nombre": "Medellín: Villa Hermosa y Buenos Aires",
       "buscar": [
-        "Villa Hermosa",
-        "Buenos Aires"
+        "Comuna 8 - Villa Hermosa",
+        "Comuna 9 - Buenos Aires"
       ],
       "dentroDe": "Medellín",
       "horneada": null,
@@ -163,9 +163,9 @@
       "id": "medellin-noroccidente",
       "nombre": "Medellín: Noroccidente",
       "buscar": [
-        "Castilla",
-        "Doce de Octubre",
-        "Robledo"
+        "Comuna 5 - Castilla",
+        "Comuna 6 - Doce de Octubre",
+        "Comuna 7 - Robledo"
       ],
       "dentroDe": "Medellín",
       "horneada": null,
@@ -177,10 +177,10 @@
       "id": "medellin-nororiente",
       "nombre": "Medellín: Nororiente",
       "buscar": [
-        "Popular",
-        "Santa Cruz",
-        "Manrique",
-        "Aranjuez"
+        "Comuna 1 - Popular",
+        "Comuna 2 - Santa Cruz",
+        "Comuna 3 - Manrique",
+        "Comuna 4 - Aranjuez"
       ],
       "dentroDe": "Medellín",
       "horneada": null,
