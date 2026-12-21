@@ -140,12 +140,14 @@
         "tiles": 58,
         "adminLevel": 8
       },
-      "integrada": null,
+      "integrada": {
+        "fecha": "2026-12-21"
+      },
       "teletransporte": {
         "lat": 6.20059702324558,
         "lng": -75.56614308308924
       },
-      "notas": "Comuna 14."
+      "notas": "Comuna 14: 58 tiles, 7212 edificios (pico 297 en 24_37), 5623 tramos viales, 191 cuerpos de agua, 206 puentes (7 layer=2 incl. Avenida Las Vegas, 2 layer=0), 10 túneles (Calle 10A, Transversal Inferior, Carrera 35), 401 árboles, 166 semáforos, 956 cruces, 3 plazas (Plazoleta del estudiante en 22_39, plaza civica en 22_40), 19 postes street_lamp, 10 tramos de Metro Línea A (0 sin nombre) y 2 estaciones con vías en su mismo tile (Poblado en 22_37, Industriales en 23_33), 0 bus_station y 0 diferencias en bordes/esquinas (119 aristas, 207 esquinas). Umbral de trim reducido a 40 edificios/tile (26_36: 228k->3.5k vértices, 342->27.5 ms)."
     },
     {
       "id": "medellin-centro",
