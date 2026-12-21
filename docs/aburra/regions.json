@@ -50,9 +50,16 @@
         "Sabaneta"
       ],
       "dentroDe": null,
-      "horneada": null,
+      "horneada": {
+        "fecha": "2026-12-21",
+        "tiles": 69,
+        "adminLevel": 6
+      },
       "integrada": null,
-      "teletransporte": null,
+      "teletransporte": {
+        "lat": 6.1515344,
+        "lng": -75.6153715
+      },
       "notas": ""
     },
     {
