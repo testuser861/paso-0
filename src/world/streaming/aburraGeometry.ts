@@ -1473,7 +1473,10 @@ function buildBuildingsNearData(buildings: ReadonlyArray<TileBuilding>): {
         }
       );
 
-      if (arch.isHighDetail) {
+      if (
+        arch.isHighDetail &&
+        (buildings.length <= 150 || b.floors >= 4 || b.styleCode >= 3)
+      ) {
         const zocTopY = Math.min(topY - 0.5, baseGameY + 1.55);
         emitEdgeArchitecturalDetails(
           trimBuf,

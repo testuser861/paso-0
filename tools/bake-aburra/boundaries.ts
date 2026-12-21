@@ -313,7 +313,7 @@ export function buildBoundaryGridForTile(
     .filter((b) => b.adminLevel >= 8)
     .sort((a, b) => b.adminLevel - a.adminLevel);
 
-  const fallbackMuniId = internName(municipalities, fallbackMunicipality);
+  let fallbackMuniId = -1;
   const unknownBarrioId = -1;
 
   const municipalityIds: number[] = new Array(gridSide * gridSide);
@@ -325,7 +325,7 @@ export function buildBoundaryGridForTile(
       const x = tileMinX + (gx + 0.5) * cellSizeM;
       const cellIdx = gz * gridSide + gx;
 
-      let muniId = fallbackMuniId;
+      let muniId = -1;
       for (const b of muniCandidates) {
         if (
           x < b.bboxXZ.minX ||
@@ -339,6 +339,12 @@ export function buildBoundaryGridForTile(
           muniId = internName(municipalities, b.nombre);
           break;
         }
+      }
+      if (muniId < 0) {
+        if (fallbackMuniId < 0) {
+          fallbackMuniId = internName(municipalities, fallbackMunicipality);
+        }
+        muniId = fallbackMuniId;
       }
       municipalityIds[cellIdx] = muniId;
 

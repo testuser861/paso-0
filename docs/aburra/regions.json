@@ -119,12 +119,14 @@
         "tiles": 72,
         "adminLevel": 8
       },
-      "integrada": null,
+      "integrada": {
+        "fecha": "2026-12-21"
+      },
       "teletransporte": {
         "lat": 6.2251050505153875,
         "lng": -75.60053034037803
       },
-      "notas": "Comunas 15 y 16."
+      "notas": "Comunas 15 y 16 (primera región de Medellín, adminLevel 8): 72 tiles, 9560 edificios (pico 627 en 19_32), 6918 tramos viales, 200 puentes (12 layer=2), 13 túneles (7 Metroplús en 22_32), 2096 árboles, 245 semáforos, 1459 cruces, 12 plazas (Plaza Gardel en 20_35), 2 postes street_lamp, 2 bus_station, 0 rail/metro y 0 diferencias en bordes/esquinas globales (902 tiles). Limpiado trim excesivo en tiles densos (>150 edificios)."
     },
     {
       "id": "medellin-poblado",

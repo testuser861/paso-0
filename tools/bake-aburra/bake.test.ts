@@ -18,6 +18,7 @@ import { readGraphBin } from './graphBuilder';
 import { HEIGHT_SAMPLES_PER_SIDE, tileCenterXZ, tileKey, xToLng, zToLat } from './geometry';
 import { OverpassClient, buildCellOverpassQuery } from './osmClient';
 import { normalizeStationName, parseOsmCatalog } from './topology';
+import { buildBoundaryGridForTile } from './boundaries';
 import { createTwoNeighborBakeFixture } from './fixtures/twoNeighborRegionsFixture';
 import type { AburraManifest, LodSupertileData, OsmElement, RegionsFile, TileData } from './types';
 
@@ -1112,4 +1113,35 @@ test('diagonal neighbor corners lock exact height, verifyAllTileBorders detects 
   } finally {
     await fs.rm(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('buildBoundaryGridForTile only interns fallbackMunicipality when a cell misses all real boundaries', () => {
+  const municipalities: string[] = [];
+  const barrios: string[] = [];
+  const poly = [
+    [0, 0],
+    [1000, 0],
+    [1000, 1000],
+    [0, 1000],
+  ] as const;
+  const grid = buildBoundaryGridForTile(
+    0,
+    0,
+    10,
+    50,
+    [
+      {
+        id: 1,
+        nombre: 'Medellín',
+        adminLevel: 6,
+        polygons: [[poly.map(([x, z]) => [x, z] as [number, number])]],
+        bboxXZ: { minX: 0, maxX: 1000, minZ: 0, maxZ: 1000 },
+      },
+    ],
+    municipalities,
+    barrios,
+    'Medellín: Belén y Guayabal'
+  );
+  assert.deepEqual(municipalities, ['Medellín']);
+  assert.ok(grid.municipalityIds.every((id) => id === 0));
 });
