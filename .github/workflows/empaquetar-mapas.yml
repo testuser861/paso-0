@@ -24,8 +24,8 @@ jobs:
         with:
           node-version: '22'
 
-      - name: Restaurar tiles desde origin/respaldo-mapas
-        run: git checkout origin/respaldo-mapas -- public/maps/aburra/tiles
+      - name: Restaurar tiles y lod desde origin/respaldo-mapas
+        run: git checkout origin/respaldo-mapas -- public/maps/aburra/tiles public/maps/aburra/lod
 
       - name: Install dependencies
         run: npm install --legacy-peer-deps
