@@ -1,0 +1,2411 @@
+{
+  "version": 1,
+  "origin": {
+    "lat": 6.2175,
+    "lng": -75.59
+  },
+  "tileSize": 500,
+  "gridOriginXZ": {
+    "minX": -9959.868727854962,
+    "minZ": -17968.27499999996
+  },
+  "cols": 40,
+  "rows": 72,
+  "heightBase": 1300,
+  "heightSpacing": 4,
+  "regions": [
+    {
+      "id": "caldas",
+      "nombre": "Caldas",
+      "tiles": [
+        "0_60",
+        "10_60",
+        "10_61",
+        "10_62",
+        "10_63",
+        "10_64",
+        "10_65",
+        "10_66",
+        "10_67",
+        "10_68",
+        "10_69",
+        "10_70",
+        "10_71",
+        "11_60",
+        "11_61",
+        "11_62",
+        "11_63",
+        "11_64",
+        "11_65",
+        "11_66",
+        "11_67",
+        "11_68",
+        "11_69",
+        "11_70",
+        "11_71",
+        "12_60",
+        "12_61",
+        "12_62",
+        "12_63",
+        "12_64",
+        "12_65",
+        "12_66",
+        "12_67",
+        "12_68",
+        "12_69",
+        "12_70",
+        "12_71",
+        "13_60",
+        "13_61",
+        "13_62",
+        "13_63",
+        "13_64",
+        "13_65",
+        "13_66",
+        "13_67",
+        "13_68",
+        "13_69",
+        "13_70",
+        "13_71",
+        "14_59",
+        "14_60",
+        "14_61",
+        "14_62",
+        "14_63",
+        "14_64",
+        "14_65",
+        "14_66",
+        "14_67",
+        "14_68",
+        "14_69",
+        "14_70",
+        "14_71",
+        "15_59",
+        "15_60",
+        "15_61",
+        "15_62",
+        "15_63",
+        "15_64",
+        "15_65",
+        "15_66",
+        "15_67",
+        "15_68",
+        "15_69",
+        "15_70",
+        "15_71",
+        "16_58",
+        "16_59",
+        "16_60",
+        "16_61",
+        "16_62",
+        "16_63",
+        "16_64",
+        "16_65",
+        "16_66",
+        "16_67",
+        "16_68",
+        "16_69",
+        "16_70",
+        "16_71",
+        "17_59",
+        "17_60",
+        "17_61",
+        "17_62",
+        "17_63",
+        "17_64",
+        "17_65",
+        "17_66",
+        "17_67",
+        "17_68",
+        "17_69",
+        "17_70",
+        "17_71",
+        "18_59",
+        "18_60",
+        "18_61",
+        "18_62",
+        "18_63",
+        "18_64",
+        "18_65",
+        "18_66",
+        "18_67",
+        "18_68",
+        "18_69",
+        "18_70",
+        "18_71",
+        "19_59",
+        "19_60",
+        "19_61",
+        "19_62",
+        "19_63",
+        "19_64",
+        "19_65",
+        "19_66",
+        "19_67",
+        "19_68",
+        "19_69",
+        "19_70",
+        "19_71",
+        "1_58",
+        "1_59",
+        "1_60",
+        "1_61",
+        "1_62",
+        "1_63",
+        "1_64",
+        "1_65",
+        "20_59",
+        "20_60",
+        "20_61",
+        "20_62",
+        "20_63",
+        "20_64",
+        "20_65",
+        "20_66",
+        "20_67",
+        "20_68",
+        "20_69",
+        "20_70",
+        "20_71",
+        "21_60",
+        "21_61",
+        "21_62",
+        "21_63",
+        "21_64",
+        "21_70",
+        "21_71",
+        "22_60",
+        "22_61",
+        "22_62",
+        "23_61",
+        "2_58",
+        "2_59",
+        "2_60",
+        "2_61",
+        "2_62",
+        "2_63",
+        "2_64",
+        "2_65",
+        "2_66",
+        "2_67",
+        "2_68",
+        "2_69",
+        "2_70",
+        "2_71",
+        "3_59",
+        "3_60",
+        "3_61",
+        "3_62",
+        "3_63",
+        "3_64",
+        "3_65",
+        "3_66",
+        "3_67",
+        "3_68",
+        "3_69",
+        "3_70",
+        "3_71",
+        "4_60",
+        "4_61",
+        "4_62",
+        "4_63",
+        "4_64",
+        "4_65",
+        "4_66",
+        "4_67",
+        "4_68",
+        "4_69",
+        "4_70",
+        "4_71",
+        "5_60",
+        "5_61",
+        "5_62",
+        "5_63",
+        "5_64",
+        "5_65",
+        "5_66",
+        "5_67",
+        "5_68",
+        "5_69",
+        "5_70",
+        "5_71",
+        "6_60",
+        "6_61",
+        "6_62",
+        "6_63",
+        "6_64",
+        "6_65",
+        "6_66",
+        "6_67",
+        "6_68",
+        "6_69",
+        "6_70",
+        "6_71",
+        "7_60",
+        "7_61",
+        "7_62",
+        "7_63",
+        "7_64",
+        "7_65",
+        "7_66",
+        "7_67",
+        "7_68",
+        "7_69",
+        "7_70",
+        "7_71",
+        "8_59",
+        "8_60",
+        "8_61",
+        "8_62",
+        "8_63",
+        "8_64",
+        "8_65",
+        "8_66",
+        "8_67",
+        "8_68",
+        "8_69",
+        "8_70",
+        "8_71",
+        "9_59",
+        "9_60",
+        "9_61",
+        "9_62",
+        "9_63",
+        "9_64",
+        "9_65",
+        "9_66",
+        "9_67",
+        "9_68",
+        "9_69",
+        "9_70",
+        "9_71"
+      ]
+    }
+  ],
+  "municipalities": [
+    "caldas",
+    "Angelópolis",
+    "Caldas",
+    "La Estrella",
+    "Sabaneta",
+    "Envigado",
+    "El Retiro",
+    "Amagá"
+  ],
+  "barrios": [
+    "",
+    "Romeral",
+    "Vereda La Valeria",
+    "Vereda El Cano",
+    "Vereda La Miel",
+    "Vereda La Raya",
+    "La Clara",
+    "La Estación",
+    "Vereda La Aguacatala",
+    "Vereda La Corrala",
+    "Vereda Potrerillo",
+    "Vereda El Raizal",
+    "Maní de Las Mangas",
+    "Nicanor Restrepo",
+    "Vereda La Chuscala",
+    "Vereda La Clara",
+    "Vereda La Primavera",
+    "Vereda Salinas",
+    "Vereda La Quiebra",
+    "Vereda Maní del Cardal"
+  ],
+  "tiles": {
+    "1_58": {
+      "region": "caldas",
+      "bytes": 23406,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2366,
+      "maxY": 2584.7
+    },
+    "2_58": {
+      "region": "caldas",
+      "bytes": 23730,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 2379.1,
+      "maxY": 2575
+    },
+    "16_58": {
+      "region": "caldas",
+      "bytes": 24592,
+      "buildings": 0,
+      "roads": 4,
+      "minY": 2112.8,
+      "maxY": 2267
+    },
+    "1_59": {
+      "region": "caldas",
+      "bytes": 24416,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2283,
+      "maxY": 2520
+    },
+    "2_59": {
+      "region": "caldas",
+      "bytes": 23418,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2284.6,
+      "maxY": 2500.3
+    },
+    "3_59": {
+      "region": "caldas",
+      "bytes": 22439,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2277.5,
+      "maxY": 2481
+    },
+    "8_59": {
+      "region": "caldas",
+      "bytes": 28853,
+      "buildings": 1,
+      "roads": 28,
+      "minY": 1776,
+      "maxY": 1950.2
+    },
+    "9_59": {
+      "region": "caldas",
+      "bytes": 30269,
+      "buildings": 15,
+      "roads": 35,
+      "minY": 1703.3,
+      "maxY": 1804.2
+    },
+    "14_59": {
+      "region": "caldas",
+      "bytes": 23562,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 1872.5,
+      "maxY": 2088.2
+    },
+    "15_59": {
+      "region": "caldas",
+      "bytes": 23929,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 1898.1,
+      "maxY": 2137.3
+    },
+    "16_59": {
+      "region": "caldas",
+      "bytes": 24442,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 1983.4,
+      "maxY": 2185.1
+    },
+    "17_59": {
+      "region": "caldas",
+      "bytes": 22628,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2039.9,
+      "maxY": 2258.2
+    },
+    "18_59": {
+      "region": "caldas",
+      "bytes": 23881,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 2208.7,
+      "maxY": 2462.5
+    },
+    "19_59": {
+      "region": "caldas",
+      "bytes": 25293,
+      "buildings": 0,
+      "roads": 2,
+      "minY": 2282.8,
+      "maxY": 2619.2
+    },
+    "20_59": {
+      "region": "caldas",
+      "bytes": 25235,
+      "buildings": 0,
+      "roads": 7,
+      "minY": 2414.1,
+      "maxY": 2612.5
+    },
+    "0_60": {
+      "region": "caldas",
+      "bytes": 22963,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2240,
+      "maxY": 2486.4
+    },
+    "1_60": {
+      "region": "caldas",
+      "bytes": 23689,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2220.6,
+      "maxY": 2423.3
+    },
+    "2_60": {
+      "region": "caldas",
+      "bytes": 24877,
+      "buildings": 0,
+      "roads": 2,
+      "minY": 2186.8,
+      "maxY": 2426.4
+    },
+    "3_60": {
+      "region": "caldas",
+      "bytes": 23660,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 2202.3,
+      "maxY": 2405.9
+    },
+    "4_60": {
+      "region": "caldas",
+      "bytes": 24478,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 2210.5,
+      "maxY": 2470.3
+    },
+    "5_60": {
+      "region": "caldas",
+      "bytes": 23781,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2165.5,
+      "maxY": 2440.9
+    },
+    "6_60": {
+      "region": "caldas",
+      "bytes": 24103,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 1972.4,
+      "maxY": 2278.4
+    },
+    "7_60": {
+      "region": "caldas",
+      "bytes": 23013,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 1860.4,
+      "maxY": 2088.1
+    },
+    "8_60": {
+      "region": "caldas",
+      "bytes": 25883,
+      "buildings": 0,
+      "roads": 15,
+      "minY": 1780.7,
+      "maxY": 1950.8
+    },
+    "9_60": {
+      "region": "caldas",
+      "bytes": 29554,
+      "buildings": 22,
+      "roads": 34,
+      "minY": 1712.9,
+      "maxY": 1802.2
+    },
+    "10_60": {
+      "region": "caldas",
+      "bytes": 31744,
+      "buildings": 25,
+      "roads": 14,
+      "minY": 1725.6,
+      "maxY": 1972
+    },
+    "11_60": {
+      "region": "caldas",
+      "bytes": 22440,
+      "buildings": 0,
+      "roads": 2,
+      "minY": 1877.4,
+      "maxY": 2029.7
+    },
+    "12_60": {
+      "region": "caldas",
+      "bytes": 25034,
+      "buildings": 0,
+      "roads": 4,
+      "minY": 1824.5,
+      "maxY": 2023.3
+    },
+    "13_60": {
+      "region": "caldas",
+      "bytes": 22508,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 1811.1,
+      "maxY": 1980.2
+    },
+    "14_60": {
+      "region": "caldas",
+      "bytes": 22715,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 1822.9,
+      "maxY": 1971.5
+    },
+    "15_60": {
+      "region": "caldas",
+      "bytes": 24026,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 1890.3,
+      "maxY": 2055.7
+    },
+    "16_60": {
+      "region": "caldas",
+      "bytes": 24124,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 1933.3,
+      "maxY": 2145.8
+    },
+    "17_60": {
+      "region": "caldas",
+      "bytes": 24748,
+      "buildings": 0,
+      "roads": 2,
+      "minY": 2044.8,
+      "maxY": 2248.4
+    },
+    "18_60": {
+      "region": "caldas",
+      "bytes": 23951,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 2037.5,
+      "maxY": 2284.4
+    },
+    "19_60": {
+      "region": "caldas",
+      "bytes": 24250,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 2131.6,
+      "maxY": 2429.4
+    },
+    "20_60": {
+      "region": "caldas",
+      "bytes": 23854,
+      "buildings": 0,
+      "roads": 3,
+      "minY": 2278,
+      "maxY": 2463
+    },
+    "21_60": {
+      "region": "caldas",
+      "bytes": 27421,
+      "buildings": 0,
+      "roads": 10,
+      "minY": 2409.5,
+      "maxY": 2579.5
+    },
+    "22_60": {
+      "region": "caldas",
+      "bytes": 24105,
+      "buildings": 0,
+      "roads": 4,
+      "minY": 2546.5,
+      "maxY": 2683.1
+    },
+    "1_61": {
+      "region": "caldas",
+      "bytes": 23470,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2154.8,
+      "maxY": 2340.1
+    },
+    "2_61": {
+      "region": "caldas",
+      "bytes": 25886,
+      "buildings": 0,
+      "roads": 4,
+      "minY": 2131.9,
+      "maxY": 2321.5
+    },
+    "3_61": {
+      "region": "caldas",
+      "bytes": 24297,
+      "buildings": 0,
+      "roads": 4,
+      "minY": 2203,
+      "maxY": 2407.9
+    },
+    "4_61": {
+      "region": "caldas",
+      "bytes": 24386,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2101.4,
+      "maxY": 2399.9
+    },
+    "5_61": {
+      "region": "caldas",
+      "bytes": 22635,
+      "buildings": 1,
+      "roads": 0,
+      "minY": 2049.8,
+      "maxY": 2212.8
+    },
+    "6_61": {
+      "region": "caldas",
+      "bytes": 23670,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 1962.7,
+      "maxY": 2174.7
+    },
+    "7_61": {
+      "region": "caldas",
+      "bytes": 24511,
+      "buildings": 0,
+      "roads": 3,
+      "minY": 1866.6,
+      "maxY": 2040.2
+    },
+    "8_61": {
+      "region": "caldas",
+      "bytes": 27108,
+      "buildings": 9,
+      "roads": 16,
+      "minY": 1774.5,
+      "maxY": 1908.3
+    },
+    "9_61": {
+      "region": "caldas",
+      "bytes": 41699,
+      "buildings": 58,
+      "roads": 61,
+      "minY": 1715.5,
+      "maxY": 1808.5
+    },
+    "10_61": {
+      "region": "caldas",
+      "bytes": 32409,
+      "buildings": 27,
+      "roads": 15,
+      "minY": 1774.5,
+      "maxY": 1992.4
+    },
+    "11_61": {
+      "region": "caldas",
+      "bytes": 27333,
+      "buildings": 0,
+      "roads": 7,
+      "minY": 1756.4,
+      "maxY": 1995.9
+    },
+    "12_61": {
+      "region": "caldas",
+      "bytes": 28139,
+      "buildings": 0,
+      "roads": 23,
+      "minY": 1757.7,
+      "maxY": 1885.3
+    },
+    "13_61": {
+      "region": "caldas",
+      "bytes": 33684,
+      "buildings": 67,
+      "roads": 39,
+      "minY": 1782.8,
+      "maxY": 1856.5
+    },
+    "14_61": {
+      "region": "caldas",
+      "bytes": 30538,
+      "buildings": 3,
+      "roads": 19,
+      "minY": 1789.1,
+      "maxY": 1930.7
+    },
+    "15_61": {
+      "region": "caldas",
+      "bytes": 23590,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 1863,
+      "maxY": 2039.1
+    },
+    "16_61": {
+      "region": "caldas",
+      "bytes": 24718,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 1918.8,
+      "maxY": 2128.6
+    },
+    "17_61": {
+      "region": "caldas",
+      "bytes": 24704,
+      "buildings": 0,
+      "roads": 2,
+      "minY": 1953.1,
+      "maxY": 2175.7
+    },
+    "18_61": {
+      "region": "caldas",
+      "bytes": 24747,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 2018.5,
+      "maxY": 2339.7
+    },
+    "19_61": {
+      "region": "caldas",
+      "bytes": 23336,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2103.2,
+      "maxY": 2373.4
+    },
+    "20_61": {
+      "region": "caldas",
+      "bytes": 23039,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 2199.3,
+      "maxY": 2409.5
+    },
+    "21_61": {
+      "region": "caldas",
+      "bytes": 23862,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 2376.9,
+      "maxY": 2612.9
+    },
+    "22_61": {
+      "region": "caldas",
+      "bytes": 22406,
+      "buildings": 0,
+      "roads": 5,
+      "minY": 2562.7,
+      "maxY": 2719
+    },
+    "23_61": {
+      "region": "caldas",
+      "bytes": 22746,
+      "buildings": 0,
+      "roads": 3,
+      "minY": 2680.3,
+      "maxY": 2855.3
+    },
+    "1_62": {
+      "region": "caldas",
+      "bytes": 23508,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2113.1,
+      "maxY": 2317.3
+    },
+    "2_62": {
+      "region": "caldas",
+      "bytes": 21861,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 2084.5,
+      "maxY": 2203
+    },
+    "3_62": {
+      "region": "caldas",
+      "bytes": 25396,
+      "buildings": 0,
+      "roads": 2,
+      "minY": 2107,
+      "maxY": 2302.5
+    },
+    "4_62": {
+      "region": "caldas",
+      "bytes": 27008,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 2061.8,
+      "maxY": 2305.9
+    },
+    "5_62": {
+      "region": "caldas",
+      "bytes": 26388,
+      "buildings": 0,
+      "roads": 2,
+      "minY": 1914.9,
+      "maxY": 2102.9
+    },
+    "6_62": {
+      "region": "caldas",
+      "bytes": 24209,
+      "buildings": 0,
+      "roads": 2,
+      "minY": 1861.9,
+      "maxY": 2061.1
+    },
+    "7_62": {
+      "region": "caldas",
+      "bytes": 23145,
+      "buildings": 0,
+      "roads": 2,
+      "minY": 1856.8,
+      "maxY": 2017.4
+    },
+    "8_62": {
+      "region": "caldas",
+      "bytes": 22033,
+      "buildings": 9,
+      "roads": 5,
+      "minY": 1757.4,
+      "maxY": 1906.3
+    },
+    "9_62": {
+      "region": "caldas",
+      "bytes": 37948,
+      "buildings": 47,
+      "roads": 77,
+      "minY": 1722.7,
+      "maxY": 1799.5
+    },
+    "10_62": {
+      "region": "caldas",
+      "bytes": 42973,
+      "buildings": 127,
+      "roads": 51,
+      "minY": 1726.1,
+      "maxY": 1886.5
+    },
+    "11_62": {
+      "region": "caldas",
+      "bytes": 27125,
+      "buildings": 0,
+      "roads": 34,
+      "minY": 1745.4,
+      "maxY": 1860.3
+    },
+    "12_62": {
+      "region": "caldas",
+      "bytes": 29105,
+      "buildings": 0,
+      "roads": 17,
+      "minY": 1758.7,
+      "maxY": 1837.1
+    },
+    "13_62": {
+      "region": "caldas",
+      "bytes": 27484,
+      "buildings": 1,
+      "roads": 6,
+      "minY": 1796.7,
+      "maxY": 1924.1
+    },
+    "14_62": {
+      "region": "caldas",
+      "bytes": 24879,
+      "buildings": 0,
+      "roads": 7,
+      "minY": 1801.8,
+      "maxY": 1930
+    },
+    "15_62": {
+      "region": "caldas",
+      "bytes": 23509,
+      "buildings": 0,
+      "roads": 2,
+      "minY": 1844.6,
+      "maxY": 2007.4
+    },
+    "16_62": {
+      "region": "caldas",
+      "bytes": 28452,
+      "buildings": 0,
+      "roads": 5,
+      "minY": 1886.3,
+      "maxY": 2102.6
+    },
+    "17_62": {
+      "region": "caldas",
+      "bytes": 25624,
+      "buildings": 0,
+      "roads": 3,
+      "minY": 1976.8,
+      "maxY": 2254.2
+    },
+    "18_62": {
+      "region": "caldas",
+      "bytes": 24513,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2175.7,
+      "maxY": 2483.9
+    },
+    "19_62": {
+      "region": "caldas",
+      "bytes": 22920,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2315.1,
+      "maxY": 2553
+    },
+    "20_62": {
+      "region": "caldas",
+      "bytes": 23651,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2324.9,
+      "maxY": 2626.5
+    },
+    "21_62": {
+      "region": "caldas",
+      "bytes": 24372,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2377.2,
+      "maxY": 2734.1
+    },
+    "22_62": {
+      "region": "caldas",
+      "bytes": 23498,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2573.9,
+      "maxY": 2862.8
+    },
+    "1_63": {
+      "region": "caldas",
+      "bytes": 23070,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 2097,
+      "maxY": 2249.1
+    },
+    "2_63": {
+      "region": "caldas",
+      "bytes": 22630,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2016.4,
+      "maxY": 2182.1
+    },
+    "3_63": {
+      "region": "caldas",
+      "bytes": 23241,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 2022.1,
+      "maxY": 2194.3
+    },
+    "4_63": {
+      "region": "caldas",
+      "bytes": 21777,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 1968.2,
+      "maxY": 2139
+    },
+    "5_63": {
+      "region": "caldas",
+      "bytes": 27475,
+      "buildings": 0,
+      "roads": 3,
+      "minY": 1838.2,
+      "maxY": 2063.2
+    },
+    "6_63": {
+      "region": "caldas",
+      "bytes": 27543,
+      "buildings": 0,
+      "roads": 8,
+      "minY": 1814.7,
+      "maxY": 1977.7
+    },
+    "7_63": {
+      "region": "caldas",
+      "bytes": 27504,
+      "buildings": 0,
+      "roads": 25,
+      "minY": 1781.4,
+      "maxY": 1893.2
+    },
+    "8_63": {
+      "region": "caldas",
+      "bytes": 29732,
+      "buildings": 26,
+      "roads": 30,
+      "minY": 1756.6,
+      "maxY": 1887.9
+    },
+    "9_63": {
+      "region": "caldas",
+      "bytes": 51253,
+      "buildings": 343,
+      "roads": 136,
+      "minY": 1737.6,
+      "maxY": 1770.3
+    },
+    "10_63": {
+      "region": "caldas",
+      "bytes": 49798,
+      "buildings": 409,
+      "roads": 120,
+      "minY": 1724.7,
+      "maxY": 1776.2
+    },
+    "11_63": {
+      "region": "caldas",
+      "bytes": 41605,
+      "buildings": 69,
+      "roads": 72,
+      "minY": 1747.5,
+      "maxY": 1827.4
+    },
+    "12_63": {
+      "region": "caldas",
+      "bytes": 24494,
+      "buildings": 0,
+      "roads": 6,
+      "minY": 1776.2,
+      "maxY": 1859.9
+    },
+    "13_63": {
+      "region": "caldas",
+      "bytes": 23130,
+      "buildings": 0,
+      "roads": 3,
+      "minY": 1829.9,
+      "maxY": 1963.1
+    },
+    "14_63": {
+      "region": "caldas",
+      "bytes": 24299,
+      "buildings": 0,
+      "roads": 4,
+      "minY": 1826.5,
+      "maxY": 1991.5
+    },
+    "15_63": {
+      "region": "caldas",
+      "bytes": 24391,
+      "buildings": 0,
+      "roads": 2,
+      "minY": 1834.3,
+      "maxY": 1992.7
+    },
+    "16_63": {
+      "region": "caldas",
+      "bytes": 24796,
+      "buildings": 0,
+      "roads": 3,
+      "minY": 1876,
+      "maxY": 2120.5
+    },
+    "17_63": {
+      "region": "caldas",
+      "bytes": 23551,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 1958,
+      "maxY": 2244.9
+    },
+    "18_63": {
+      "region": "caldas",
+      "bytes": 23907,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2118.6,
+      "maxY": 2440.3
+    },
+    "19_63": {
+      "region": "caldas",
+      "bytes": 24511,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2272.5,
+      "maxY": 2586.5
+    },
+    "20_63": {
+      "region": "caldas",
+      "bytes": 23380,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2496,
+      "maxY": 2758
+    },
+    "21_63": {
+      "region": "caldas",
+      "bytes": 23898,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2584.4,
+      "maxY": 2881.3
+    },
+    "1_64": {
+      "region": "caldas",
+      "bytes": 23938,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 2014.5,
+      "maxY": 2197.2
+    },
+    "2_64": {
+      "region": "caldas",
+      "bytes": 21814,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 1984.2,
+      "maxY": 2167.9
+    },
+    "3_64": {
+      "region": "caldas",
+      "bytes": 26758,
+      "buildings": 0,
+      "roads": 6,
+      "minY": 1946,
+      "maxY": 2079.7
+    },
+    "4_64": {
+      "region": "caldas",
+      "bytes": 22668,
+      "buildings": 0,
+      "roads": 2,
+      "minY": 1915.7,
+      "maxY": 2022.1
+    },
+    "5_64": {
+      "region": "caldas",
+      "bytes": 26093,
+      "buildings": 0,
+      "roads": 3,
+      "minY": 1855.6,
+      "maxY": 1974.8
+    },
+    "6_64": {
+      "region": "caldas",
+      "bytes": 22406,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 1836.6,
+      "maxY": 1990.9
+    },
+    "7_64": {
+      "region": "caldas",
+      "bytes": 27220,
+      "buildings": 0,
+      "roads": 10,
+      "minY": 1810,
+      "maxY": 1931.5
+    },
+    "8_64": {
+      "region": "caldas",
+      "bytes": 27954,
+      "buildings": 1,
+      "roads": 27,
+      "minY": 1768.3,
+      "maxY": 1871.8
+    },
+    "9_64": {
+      "region": "caldas",
+      "bytes": 50542,
+      "buildings": 548,
+      "roads": 97,
+      "minY": 1751,
+      "maxY": 1812.8
+    },
+    "10_64": {
+      "region": "caldas",
+      "bytes": 61753,
+      "buildings": 445,
+      "roads": 168,
+      "minY": 1723.4,
+      "maxY": 1787.2
+    },
+    "11_64": {
+      "region": "caldas",
+      "bytes": 31591,
+      "buildings": 29,
+      "roads": 24,
+      "minY": 1765.2,
+      "maxY": 1873.4
+    },
+    "12_64": {
+      "region": "caldas",
+      "bytes": 25901,
+      "buildings": 0,
+      "roads": 19,
+      "minY": 1787.7,
+      "maxY": 1872.4
+    },
+    "13_64": {
+      "region": "caldas",
+      "bytes": 24451,
+      "buildings": 0,
+      "roads": 5,
+      "minY": 1837.9,
+      "maxY": 2052.4
+    },
+    "14_64": {
+      "region": "caldas",
+      "bytes": 24883,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 1944.6,
+      "maxY": 2117.6
+    },
+    "15_64": {
+      "region": "caldas",
+      "bytes": 23238,
+      "buildings": 0,
+      "roads": 2,
+      "minY": 1882.6,
+      "maxY": 2038.2
+    },
+    "16_64": {
+      "region": "caldas",
+      "bytes": 23329,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 1879.9,
+      "maxY": 2105.2
+    },
+    "17_64": {
+      "region": "caldas",
+      "bytes": 22255,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 1973.5,
+      "maxY": 2196.9
+    },
+    "18_64": {
+      "region": "caldas",
+      "bytes": 23742,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2133.5,
+      "maxY": 2432.9
+    },
+    "19_64": {
+      "region": "caldas",
+      "bytes": 24135,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2287.4,
+      "maxY": 2646.4
+    },
+    "20_64": {
+      "region": "caldas",
+      "bytes": 23952,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2500.3,
+      "maxY": 2781.6
+    },
+    "21_64": {
+      "region": "caldas",
+      "bytes": 22338,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2743,
+      "maxY": 2927.3
+    },
+    "1_65": {
+      "region": "caldas",
+      "bytes": 23071,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 1950.3,
+      "maxY": 2160.1
+    },
+    "2_65": {
+      "region": "caldas",
+      "bytes": 23877,
+      "buildings": 0,
+      "roads": 2,
+      "minY": 2005.7,
+      "maxY": 2158
+    },
+    "3_65": {
+      "region": "caldas",
+      "bytes": 21826,
+      "buildings": 0,
+      "roads": 2,
+      "minY": 1966.4,
+      "maxY": 2110.6
+    },
+    "4_65": {
+      "region": "caldas",
+      "bytes": 19851,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 1960.8,
+      "maxY": 2062.9
+    },
+    "5_65": {
+      "region": "caldas",
+      "bytes": 21891,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 1899.6,
+      "maxY": 2016.8
+    },
+    "6_65": {
+      "region": "caldas",
+      "bytes": 22731,
+      "buildings": 0,
+      "roads": 5,
+      "minY": 1913,
+      "maxY": 1984.3
+    },
+    "7_65": {
+      "region": "caldas",
+      "bytes": 27274,
+      "buildings": 0,
+      "roads": 4,
+      "minY": 1804.4,
+      "maxY": 1946.2
+    },
+    "8_65": {
+      "region": "caldas",
+      "bytes": 25175,
+      "buildings": 0,
+      "roads": 17,
+      "minY": 1781.9,
+      "maxY": 1869.3
+    },
+    "9_65": {
+      "region": "caldas",
+      "bytes": 49194,
+      "buildings": 225,
+      "roads": 124,
+      "minY": 1765.4,
+      "maxY": 1838.2
+    },
+    "10_65": {
+      "region": "caldas",
+      "bytes": 60568,
+      "buildings": 605,
+      "roads": 164,
+      "minY": 1733.6,
+      "maxY": 1805.1
+    },
+    "11_65": {
+      "region": "caldas",
+      "bytes": 23468,
+      "buildings": 0,
+      "roads": 9,
+      "minY": 1763.7,
+      "maxY": 1886.2
+    },
+    "12_65": {
+      "region": "caldas",
+      "bytes": 24783,
+      "buildings": 0,
+      "roads": 9,
+      "minY": 1826.9,
+      "maxY": 1946.2
+    },
+    "13_65": {
+      "region": "caldas",
+      "bytes": 23854,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 1857.9,
+      "maxY": 2052.6
+    },
+    "14_65": {
+      "region": "caldas",
+      "bytes": 23852,
+      "buildings": 0,
+      "roads": 3,
+      "minY": 1997.2,
+      "maxY": 2157.4
+    },
+    "15_65": {
+      "region": "caldas",
+      "bytes": 21812,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 1939.3,
+      "maxY": 2108.8
+    },
+    "16_65": {
+      "region": "caldas",
+      "bytes": 23413,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 1939.3,
+      "maxY": 2156.9
+    },
+    "17_65": {
+      "region": "caldas",
+      "bytes": 22574,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2031.7,
+      "maxY": 2235.3
+    },
+    "18_65": {
+      "region": "caldas",
+      "bytes": 23901,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2168.4,
+      "maxY": 2439.3
+    },
+    "19_65": {
+      "region": "caldas",
+      "bytes": 24074,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2356.3,
+      "maxY": 2646.4
+    },
+    "20_65": {
+      "region": "caldas",
+      "bytes": 23935,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2551.1,
+      "maxY": 2832.6
+    },
+    "2_66": {
+      "region": "caldas",
+      "bytes": 23066,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 1936.9,
+      "maxY": 2146.3
+    },
+    "3_66": {
+      "region": "caldas",
+      "bytes": 23714,
+      "buildings": 0,
+      "roads": 2,
+      "minY": 1959,
+      "maxY": 2148.3
+    },
+    "4_66": {
+      "region": "caldas",
+      "bytes": 21748,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 2007.2,
+      "maxY": 2080.9
+    },
+    "5_66": {
+      "region": "caldas",
+      "bytes": 21347,
+      "buildings": 0,
+      "roads": 4,
+      "minY": 1941.8,
+      "maxY": 2072.2
+    },
+    "6_66": {
+      "region": "caldas",
+      "bytes": 22938,
+      "buildings": 0,
+      "roads": 3,
+      "minY": 1913.4,
+      "maxY": 2039.1
+    },
+    "7_66": {
+      "region": "caldas",
+      "bytes": 23811,
+      "buildings": 0,
+      "roads": 3,
+      "minY": 1840.3,
+      "maxY": 1961.9
+    },
+    "8_66": {
+      "region": "caldas",
+      "bytes": 21947,
+      "buildings": 0,
+      "roads": 4,
+      "minY": 1796.4,
+      "maxY": 1884.7
+    },
+    "9_66": {
+      "region": "caldas",
+      "bytes": 37428,
+      "buildings": 95,
+      "roads": 45,
+      "minY": 1778.7,
+      "maxY": 1855.8
+    },
+    "10_66": {
+      "region": "caldas",
+      "bytes": 35750,
+      "buildings": 36,
+      "roads": 88,
+      "minY": 1738.6,
+      "maxY": 1806
+    },
+    "11_66": {
+      "region": "caldas",
+      "bytes": 21060,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 1772.8,
+      "maxY": 1904.2
+    },
+    "12_66": {
+      "region": "caldas",
+      "bytes": 21939,
+      "buildings": 0,
+      "roads": 2,
+      "minY": 1826.5,
+      "maxY": 1970.1
+    },
+    "13_66": {
+      "region": "caldas",
+      "bytes": 25378,
+      "buildings": 0,
+      "roads": 2,
+      "minY": 1884.9,
+      "maxY": 2103.4
+    },
+    "14_66": {
+      "region": "caldas",
+      "bytes": 26006,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 2027.5,
+      "maxY": 2334.1
+    },
+    "15_66": {
+      "region": "caldas",
+      "bytes": 24350,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 1981.4,
+      "maxY": 2354.2
+    },
+    "16_66": {
+      "region": "caldas",
+      "bytes": 23777,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 1983.5,
+      "maxY": 2222.5
+    },
+    "17_66": {
+      "region": "caldas",
+      "bytes": 22828,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2091.4,
+      "maxY": 2322.8
+    },
+    "18_66": {
+      "region": "caldas",
+      "bytes": 23323,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2235.3,
+      "maxY": 2510.1
+    },
+    "19_66": {
+      "region": "caldas",
+      "bytes": 25019,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2439.3,
+      "maxY": 2765.7
+    },
+    "20_66": {
+      "region": "caldas",
+      "bytes": 23026,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2627.2,
+      "maxY": 2867.2
+    },
+    "2_67": {
+      "region": "caldas",
+      "bytes": 23763,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 1884.3,
+      "maxY": 2062.2
+    },
+    "3_67": {
+      "region": "caldas",
+      "bytes": 22299,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 1883.3,
+      "maxY": 2062.2
+    },
+    "4_67": {
+      "region": "caldas",
+      "bytes": 23250,
+      "buildings": 0,
+      "roads": 2,
+      "minY": 1922.7,
+      "maxY": 2097.6
+    },
+    "5_67": {
+      "region": "caldas",
+      "bytes": 20313,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 2010.5,
+      "maxY": 2097.6
+    },
+    "6_67": {
+      "region": "caldas",
+      "bytes": 25840,
+      "buildings": 0,
+      "roads": 4,
+      "minY": 1922.1,
+      "maxY": 2078.5
+    },
+    "7_67": {
+      "region": "caldas",
+      "bytes": 24328,
+      "buildings": 0,
+      "roads": 4,
+      "minY": 1836.7,
+      "maxY": 1987.1
+    },
+    "8_67": {
+      "region": "caldas",
+      "bytes": 20117,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 1833.2,
+      "maxY": 1921.5
+    },
+    "9_67": {
+      "region": "caldas",
+      "bytes": 42981,
+      "buildings": 68,
+      "roads": 78,
+      "minY": 1798.2,
+      "maxY": 1919.4
+    },
+    "10_67": {
+      "region": "caldas",
+      "bytes": 27484,
+      "buildings": 9,
+      "roads": 20,
+      "minY": 1748.9,
+      "maxY": 1828
+    },
+    "11_67": {
+      "region": "caldas",
+      "bytes": 21018,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 1785.1,
+      "maxY": 1901.3
+    },
+    "12_67": {
+      "region": "caldas",
+      "bytes": 20200,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 1817.4,
+      "maxY": 1977.3
+    },
+    "13_67": {
+      "region": "caldas",
+      "bytes": 23572,
+      "buildings": 0,
+      "roads": 2,
+      "minY": 1868.1,
+      "maxY": 2068.3
+    },
+    "14_67": {
+      "region": "caldas",
+      "bytes": 23911,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2013.2,
+      "maxY": 2337.1
+    },
+    "15_67": {
+      "region": "caldas",
+      "bytes": 23789,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2211.5,
+      "maxY": 2420.9
+    },
+    "16_67": {
+      "region": "caldas",
+      "bytes": 24696,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2058.9,
+      "maxY": 2404.7
+    },
+    "17_67": {
+      "region": "caldas",
+      "bytes": 23600,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2080.3,
+      "maxY": 2310.3
+    },
+    "18_67": {
+      "region": "caldas",
+      "bytes": 23259,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2212.9,
+      "maxY": 2450.5
+    },
+    "19_67": {
+      "region": "caldas",
+      "bytes": 24011,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2396.9,
+      "maxY": 2673.5
+    },
+    "20_67": {
+      "region": "caldas",
+      "bytes": 23607,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2631.1,
+      "maxY": 2863.9
+    },
+    "2_68": {
+      "region": "caldas",
+      "bytes": 21143,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 1840,
+      "maxY": 1961.6
+    },
+    "3_68": {
+      "region": "caldas",
+      "bytes": 23361,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 1853.7,
+      "maxY": 2002.4
+    },
+    "4_68": {
+      "region": "caldas",
+      "bytes": 23707,
+      "buildings": 0,
+      "roads": 4,
+      "minY": 1907.3,
+      "maxY": 2054
+    },
+    "5_68": {
+      "region": "caldas",
+      "bytes": 20975,
+      "buildings": 0,
+      "roads": 3,
+      "minY": 2012.1,
+      "maxY": 2108
+    },
+    "6_68": {
+      "region": "caldas",
+      "bytes": 23654,
+      "buildings": 0,
+      "roads": 3,
+      "minY": 1920.7,
+      "maxY": 2076.9
+    },
+    "7_68": {
+      "region": "caldas",
+      "bytes": 24316,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 1866.8,
+      "maxY": 2037.3
+    },
+    "8_68": {
+      "region": "caldas",
+      "bytes": 20045,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 1868.9,
+      "maxY": 1954.2
+    },
+    "9_68": {
+      "region": "caldas",
+      "bytes": 34248,
+      "buildings": 26,
+      "roads": 36,
+      "minY": 1808.2,
+      "maxY": 1929.9
+    },
+    "10_68": {
+      "region": "caldas",
+      "bytes": 30840,
+      "buildings": 8,
+      "roads": 25,
+      "minY": 1755,
+      "maxY": 1843.2
+    },
+    "11_68": {
+      "region": "caldas",
+      "bytes": 25906,
+      "buildings": 0,
+      "roads": 5,
+      "minY": 1798.5,
+      "maxY": 1924.7
+    },
+    "12_68": {
+      "region": "caldas",
+      "bytes": 23601,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 1825.1,
+      "maxY": 1977.4
+    },
+    "13_68": {
+      "region": "caldas",
+      "bytes": 24309,
+      "buildings": 0,
+      "roads": 2,
+      "minY": 1889.8,
+      "maxY": 2152.9
+    },
+    "14_68": {
+      "region": "caldas",
+      "bytes": 22623,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2012.9,
+      "maxY": 2211.5
+    },
+    "15_68": {
+      "region": "caldas",
+      "bytes": 24256,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2149,
+      "maxY": 2433.5
+    },
+    "16_68": {
+      "region": "caldas",
+      "bytes": 24046,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2189.8,
+      "maxY": 2441.9
+    },
+    "17_68": {
+      "region": "caldas",
+      "bytes": 23464,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2193.6,
+      "maxY": 2475.6
+    },
+    "18_68": {
+      "region": "caldas",
+      "bytes": 23971,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2276.8,
+      "maxY": 2629.4
+    },
+    "19_68": {
+      "region": "caldas",
+      "bytes": 24186,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2392.3,
+      "maxY": 2746.7
+    },
+    "20_68": {
+      "region": "caldas",
+      "bytes": 23837,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2630.1,
+      "maxY": 2879
+    },
+    "2_69": {
+      "region": "caldas",
+      "bytes": 22520,
+      "buildings": 1,
+      "roads": 1,
+      "minY": 1838,
+      "maxY": 1952.5
+    },
+    "3_69": {
+      "region": "caldas",
+      "bytes": 23670,
+      "buildings": 0,
+      "roads": 2,
+      "minY": 1902.2,
+      "maxY": 2041
+    },
+    "4_69": {
+      "region": "caldas",
+      "bytes": 22682,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 1939.4,
+      "maxY": 2077.3
+    },
+    "5_69": {
+      "region": "caldas",
+      "bytes": 21814,
+      "buildings": 0,
+      "roads": 2,
+      "minY": 1983.7,
+      "maxY": 2122.4
+    },
+    "6_69": {
+      "region": "caldas",
+      "bytes": 23023,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 1980.3,
+      "maxY": 2079.8
+    },
+    "7_69": {
+      "region": "caldas",
+      "bytes": 25807,
+      "buildings": 0,
+      "roads": 3,
+      "minY": 1888.5,
+      "maxY": 2037
+    },
+    "8_69": {
+      "region": "caldas",
+      "bytes": 26179,
+      "buildings": 0,
+      "roads": 3,
+      "minY": 1829.2,
+      "maxY": 1949.1
+    },
+    "9_69": {
+      "region": "caldas",
+      "bytes": 28050,
+      "buildings": 32,
+      "roads": 13,
+      "minY": 1818.6,
+      "maxY": 1914.6
+    },
+    "10_69": {
+      "region": "caldas",
+      "bytes": 29266,
+      "buildings": 52,
+      "roads": 27,
+      "minY": 1761.2,
+      "maxY": 1882.9
+    },
+    "11_69": {
+      "region": "caldas",
+      "bytes": 21036,
+      "buildings": 0,
+      "roads": 4,
+      "minY": 1790.4,
+      "maxY": 1886.5
+    },
+    "12_69": {
+      "region": "caldas",
+      "bytes": 21399,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 1835.5,
+      "maxY": 2005.6
+    },
+    "13_69": {
+      "region": "caldas",
+      "bytes": 22504,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 1937.2,
+      "maxY": 2157.6
+    },
+    "14_69": {
+      "region": "caldas",
+      "bytes": 23497,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 1967.8,
+      "maxY": 2201.8
+    },
+    "15_69": {
+      "region": "caldas",
+      "bytes": 22352,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 1983.4,
+      "maxY": 2194
+    },
+    "16_69": {
+      "region": "caldas",
+      "bytes": 23793,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2028.6,
+      "maxY": 2400.7
+    },
+    "17_69": {
+      "region": "caldas",
+      "bytes": 24024,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2149.7,
+      "maxY": 2516.5
+    },
+    "18_69": {
+      "region": "caldas",
+      "bytes": 22929,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2384.5,
+      "maxY": 2659.7
+    },
+    "19_69": {
+      "region": "caldas",
+      "bytes": 24398,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2558.6,
+      "maxY": 2830.1
+    },
+    "20_69": {
+      "region": "caldas",
+      "bytes": 22078,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2746.7,
+      "maxY": 2930.3
+    },
+    "2_70": {
+      "region": "caldas",
+      "bytes": 22454,
+      "buildings": 1,
+      "roads": 2,
+      "minY": 1818.7,
+      "maxY": 1942.5
+    },
+    "3_70": {
+      "region": "caldas",
+      "bytes": 26290,
+      "buildings": 0,
+      "roads": 2,
+      "minY": 1875.1,
+      "maxY": 2016.8
+    },
+    "4_70": {
+      "region": "caldas",
+      "bytes": 23494,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 1856.4,
+      "maxY": 2055.5
+    },
+    "5_70": {
+      "region": "caldas",
+      "bytes": 24261,
+      "buildings": 0,
+      "roads": 2,
+      "minY": 1862.4,
+      "maxY": 2063.1
+    },
+    "6_70": {
+      "region": "caldas",
+      "bytes": 23383,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 1871.1,
+      "maxY": 2040.8
+    },
+    "7_70": {
+      "region": "caldas",
+      "bytes": 25138,
+      "buildings": 0,
+      "roads": 5,
+      "minY": 1850.5,
+      "maxY": 1994.4
+    },
+    "8_70": {
+      "region": "caldas",
+      "bytes": 24976,
+      "buildings": 0,
+      "roads": 8,
+      "minY": 1844.6,
+      "maxY": 1920.3
+    },
+    "9_70": {
+      "region": "caldas",
+      "bytes": 25056,
+      "buildings": 0,
+      "roads": 9,
+      "minY": 1863.2,
+      "maxY": 1953.4
+    },
+    "10_70": {
+      "region": "caldas",
+      "bytes": 26439,
+      "buildings": 7,
+      "roads": 13,
+      "minY": 1763.3,
+      "maxY": 1911.4
+    },
+    "11_70": {
+      "region": "caldas",
+      "bytes": 21041,
+      "buildings": 0,
+      "roads": 3,
+      "minY": 1777.5,
+      "maxY": 1900
+    },
+    "12_70": {
+      "region": "caldas",
+      "bytes": 22325,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 1817.1,
+      "maxY": 1979.5
+    },
+    "13_70": {
+      "region": "caldas",
+      "bytes": 21936,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 1845.9,
+      "maxY": 2005.7
+    },
+    "14_70": {
+      "region": "caldas",
+      "bytes": 21736,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 1887.1,
+      "maxY": 2062.7
+    },
+    "15_70": {
+      "region": "caldas",
+      "bytes": 22940,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 1953,
+      "maxY": 2162
+    },
+    "16_70": {
+      "region": "caldas",
+      "bytes": 23883,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2026.4,
+      "maxY": 2342.5
+    },
+    "17_70": {
+      "region": "caldas",
+      "bytes": 25103,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2151.8,
+      "maxY": 2515.7
+    },
+    "18_70": {
+      "region": "caldas",
+      "bytes": 23557,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2352.4,
+      "maxY": 2656.2
+    },
+    "19_70": {
+      "region": "caldas",
+      "bytes": 24337,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2543.3,
+      "maxY": 2839.2
+    },
+    "20_70": {
+      "region": "caldas",
+      "bytes": 22617,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2744.8,
+      "maxY": 2956.1
+    },
+    "21_70": {
+      "region": "caldas",
+      "bytes": 23804,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2887.8,
+      "maxY": 3107.3
+    },
+    "2_71": {
+      "region": "caldas",
+      "bytes": 23217,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 1814.3,
+      "maxY": 1954.9
+    },
+    "3_71": {
+      "region": "caldas",
+      "bytes": 23964,
+      "buildings": 0,
+      "roads": 2,
+      "minY": 1776.7,
+      "maxY": 1939.1
+    },
+    "4_71": {
+      "region": "caldas",
+      "bytes": 25327,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 1774.9,
+      "maxY": 1982.1
+    },
+    "5_71": {
+      "region": "caldas",
+      "bytes": 24672,
+      "buildings": 0,
+      "roads": 7,
+      "minY": 1790.8,
+      "maxY": 1985.5
+    },
+    "6_71": {
+      "region": "caldas",
+      "bytes": 24160,
+      "buildings": 0,
+      "roads": 5,
+      "minY": 1824,
+      "maxY": 1969.7
+    },
+    "7_71": {
+      "region": "caldas",
+      "bytes": 23303,
+      "buildings": 0,
+      "roads": 8,
+      "minY": 1853.3,
+      "maxY": 1972.3
+    },
+    "8_71": {
+      "region": "caldas",
+      "bytes": 29514,
+      "buildings": 0,
+      "roads": 24,
+      "minY": 1854.7,
+      "maxY": 1941.1
+    },
+    "9_71": {
+      "region": "caldas",
+      "bytes": 21929,
+      "buildings": 0,
+      "roads": 4,
+      "minY": 1879.9,
+      "maxY": 1961.8
+    },
+    "10_71": {
+      "region": "caldas",
+      "bytes": 21376,
+      "buildings": 0,
+      "roads": 5,
+      "minY": 1830.8,
+      "maxY": 1927.2
+    },
+    "11_71": {
+      "region": "caldas",
+      "bytes": 25871,
+      "buildings": 1,
+      "roads": 18,
+      "minY": 1780.5,
+      "maxY": 1852.8
+    },
+    "12_71": {
+      "region": "caldas",
+      "bytes": 21443,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 1814.5,
+      "maxY": 1974.2
+    },
+    "13_71": {
+      "region": "caldas",
+      "bytes": 19951,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 1887.4,
+      "maxY": 1979.2
+    },
+    "14_71": {
+      "region": "caldas",
+      "bytes": 20921,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 1926.2,
+      "maxY": 2075.5
+    },
+    "15_71": {
+      "region": "caldas",
+      "bytes": 23697,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2011.6,
+      "maxY": 2256.8
+    },
+    "16_71": {
+      "region": "caldas",
+      "bytes": 23459,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2138,
+      "maxY": 2383.3
+    },
+    "17_71": {
+      "region": "caldas",
+      "bytes": 25098,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2256.2,
+      "maxY": 2661.5
+    },
+    "18_71": {
+      "region": "caldas",
+      "bytes": 23533,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2475.7,
+      "maxY": 2686.2
+    },
+    "19_71": {
+      "region": "caldas",
+      "bytes": 24433,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2466.6,
+      "maxY": 2812.1
+    },
+    "20_71": {
+      "region": "caldas",
+      "bytes": 24891,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2500.8,
+      "maxY": 2900.5
+    },
+    "21_71": {
+      "region": "caldas",
+      "bytes": 24668,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2732.4,
+      "maxY": 3083
+    }
+  },
+  "attribution": [
+    "© OpenStreetMap contributors (ODbL)",
+    "Terrain Tiles (Terrarium) via AWS Open Data / Mapzen"
+  ]
+}
