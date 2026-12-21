@@ -1,0 +1,570 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import * as THREE from 'three';
+import { runBake } from '../../../tools/bake-aburra/pipeline';
+import { createTwoNeighborBakeFixture } from '../../../tools/bake-aburra/fixtures/twoNeighborRegionsFixture';
+import { tileCenterXZ, tileKey, tileToSupertile, supertileKey } from '../../../tools/bake-aburra/geometry';
+import { AburraStreamingWorld } from '../../game3d/AburraStreamingWorld';
+import type { AburraMaterialBundle } from '../../game3d/aburraWorldMaterials';
+import { getDrivableSegmentCount, setDynamicDrivableSegments } from '../../game/populationStreaming';
+import { StaticColliderIndex } from '../../game/staticColliderIndex';
+import {
+  BASE_CELLS_PER_SIDE,
+  BUILDING_BURY_DEPTH_M,
+  TERRAIN_SKIRT_DROP_M,
+  TileStreamer,
+  buildBaseSupertileGeometryData,
+  buildLodSupertileGeometryData,
+  buildTileMidGeometryBundle,
+  buildTileNearGeometryBundle,
+  buildTileStaticColliders,
+  buildTileTerrainGeometryData,
+  clampToPlayableArea,
+  compactBaseSupertileIndices,
+  dmToGameY,
+  evaluatePlayableArea,
+  graphYToGameY,
+  routeOnAburraGraph,
+  type DecodedHeightGrid,
+  type TileData,
+} from './index';
+
+function makeDiskFetchBytes(rootDir: string): (url: string) => Promise<Uint8Array> {
+  return async (url: string) => {
+    const rel = url.replace(/^\/maps\/aburra\//, '');
+    const full = path.join(rootDir, rel);
+    const buf = await fs.readFile(full);
+    return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+  };
+}
+
+function makeHeadlessMaterials(): {
+  bundle: AburraMaterialBundle;
+  materialDisposes: () => number;
+} {
+  let disposedCount = 0;
+  const makeMat = () => {
+    const m = new THREE.MeshStandardMaterial({ color: 0xffffff, vertexColors: true });
+    const orig = m.dispose.bind(m);
+    m.dispose = () => {
+      disposedCount++;
+      orig();
+    };
+    return m;
+  };
+  const sharedTerrain = makeMat();
+  const sharedBuilding = makeMat();
+  const mats: THREE.Material[] = [
+    sharedTerrain,
+    sharedBuilding,
+    makeMat(),
+    makeMat(),
+    makeMat(),
+    makeMat(),
+    makeMat(),
+    makeMat(),
+    makeMat(),
+    makeMat(),
+    makeMat(),
+    makeMat(),
+  ];
+  const bundle: AburraMaterialBundle = {
+    terrain: sharedTerrain,
+    baseTerrain: sharedTerrain,
+    roads: mats[2],
+    bridges: mats[3],
+    tunnelPortals: mats[4],
+    water: mats[5],
+    green: mats[6],
+    rail: mats[7],
+    walls: mats[8],
+    trim: mats[9],
+    roofs: mats[10],
+    windows: mats[11],
+    buildingsSimple: sharedBuilding,
+    lodVolumes: sharedBuilding,
+    dispose() {
+      for (let i = 0; i < mats.length; i++) mats[i].dispose();
+    },
+  };
+  return { bundle, materialDisposes: () => disposedCount };
+}
+
+async function bakeFixtureIntoTemp() {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'aburra-f5-test-'));
+  const outDir = path.join(tmpDir, 'out');
+  const regionsPath = path.join(tmpDir, 'regions.json');
+  const reportPath = path.join(tmpDir, 'report.md');
+  const fixture = createTwoNeighborBakeFixture();
+  await fs.writeFile(regionsPath, JSON.stringify(fixture.regionsFile, null, 2), 'utf8');
+
+  await runBake({
+    regionArg: 'siguiente',
+    outputDir: outDir,
+    regionsPath,
+    reportPath,
+    providers: fixture.providers,
+    baseSupertiles: { cols: 2, rows: 2 },
+    now: new Date('2026-12-21T12:00:00Z'),
+  });
+  await runBake({
+    regionArg: 'siguiente',
+    outputDir: outDir,
+    regionsPath,
+    reportPath,
+    providers: fixture.providers,
+    baseSupertiles: { cols: 2, rows: 2 },
+    now: new Date('2026-12-21T12:05:00Z'),
+  });
+
+  const southKey = tileKey(fixture.southTile.ix, fixture.southTile.iz);
+  const northKey = tileKey(fixture.northTile.ix, fixture.northTile.iz);
+  const st = tileToSupertile(fixture.southTile.ix, fixture.southTile.iz);
+  return {
+    tmpDir,
+    outDir,
+    southCenter: tileCenterXZ(fixture.southTile.ix, fixture.southTile.iz),
+    northCenter: tileCenterXZ(fixture.northTile.ix, fixture.northTile.iz),
+    southKey,
+    northKey,
+    southTile: fixture.southTile,
+    northTile: fixture.northTile,
+    supertileId: supertileKey(st.sx, st.sz),
+  };
+}
+
+function makeFlatHeightGrid(samplesPerSide: number, baseY: number, slopeX = 0): DecodedHeightGrid {
+  const count = samplesPerSide * samplesPerSide;
+  const heightsDm = new Int16Array(count);
+  const heightsY = new Float32Array(count);
+  for (let rz = 0; rz < samplesPerSide; rz++) {
+    for (let cx = 0; cx < samplesPerSide; cx++) {
+      const y = baseY + cx * slopeX;
+      const idx = rz * samplesPerSide + cx;
+      heightsY[idx] = y;
+      heightsDm[idx] = Math.round(y * 10);
+    }
+  }
+  let minGameY = Infinity;
+  let maxGameY = -Infinity;
+  for (let i = 0; i < heightsY.length; i++) {
+    if (heightsY[i] < minGameY) minGameY = heightsY[i];
+    if (heightsY[i] > maxGameY) maxGameY = heightsY[i];
+  }
+  return { samplesPerSide, heightsDm, heightsY, heightBase: 1300, minGameY, maxGameY };
+}
+
+test('F5 terrain builds local vertices, hanging skirts, neighbor normals, and 500 m base cutout', () => {
+  const N = 17;
+  const tileSize = 500;
+  const spacing = tileSize / (N - 1);
+  const grid = makeFlatHeightGrid(N, 200, 0);
+  const eastNeighbor = makeFlatHeightGrid(N, 220, 2);
+
+  const alone = buildTileTerrainGeometryData(grid, tileSize, spacing);
+  const stitched = buildTileTerrainGeometryData(grid, tileSize, spacing, { east: eastNeighbor });
+
+  // Local coords centered at origin [-250..250]
+  assert.equal(alone.positions[0], -tileSize * 0.5);
+  assert.equal(alone.positions[2], -tileSize * 0.5);
+  assert.equal(alone.positions[1], 200);
+
+  // Skirt vertices drop TERRAIN_SKIRT_DROP_M below the surface edge
+  const northSkirtY = alone.positions[N * N * 3 + 1];
+  assert.equal(northSkirtY, 200 - TERRAIN_SKIRT_DROP_M);
+
+  // Neighbor-aware normal on east border differs from isolated normal
+  const eastEdgeVertIdx = (N - 1) * 3;
+  assert.notEqual(alone.normals[eastEdgeVertIdx], stitched.normals[eastEdgeVertIdx]);
+
+  // Base supertile 4x4 (16 cells) cutout compaction
+  const baseGrid = makeFlatHeightGrid(101, 150, 0);
+  const baseData = buildBaseSupertileGeometryData(baseGrid, 2000, 20);
+  const scratch = new Uint16Array(baseData.fullIndices.length);
+  const fullCount = compactBaseSupertileIndices(baseData, scratch, 0);
+  assert.equal(fullCount, baseData.fullIndices.length);
+
+  // Hide 1 cell (bit 5) and verify index count shrinks cleanly by exactly 1/16
+  const oneHidden = compactBaseSupertileIndices(baseData, scratch, 1 << 5);
+  assert.equal(oneHidden, fullCount - baseData.cellIndexCounts[5]);
+  // Hide all 16 cells
+  const allHidden = compactBaseSupertileIndices(baseData, scratch, 0xffff);
+  assert.equal(allHidden, 0);
+  assert.equal(BASE_CELLS_PER_SIDE * BASE_CELLS_PER_SIDE, 16);
+});
+
+test('F5 near/mid/lod builders include roads, bridges, tunnel portals, water, green, rail, and 5 m buried buildings', () => {
+  const grid = makeFlatHeightGrid(11, 200, 0);
+  const syntheticTile: TileData = {
+    id: '10_10',
+    ix: 10,
+    iz: 10,
+    centerX: 0,
+    centerZ: 0,
+    region: 'caldas',
+    renderRoads: [
+      {
+        osmId: 1,
+        roadClass: 1,
+        widthM: 8,
+        oneway: 0,
+        name: 'Av. Principal',
+        bridge: false,
+        tunnel: false,
+        layer: 0,
+        ptsDm: [-1000, 0, 1000, 0],
+      },
+      {
+        osmId: 2,
+        roadClass: 1,
+        widthM: 8,
+        oneway: 0,
+        name: 'Puente Sur',
+        bridge: true,
+        tunnel: false,
+        layer: 1,
+        ptsDm: [-500, 200, 500, 200],
+        yDm: [2080, 2080],
+        pillarsDm: [0, 200],
+      },
+      {
+        osmId: 3,
+        roadClass: 0,
+        widthM: 9,
+        oneway: 1,
+        name: 'Túnel Prueba',
+        bridge: false,
+        tunnel: true,
+        layer: -1,
+        ptsDm: [-300, -400, 300, -400],
+        tunnelPortalsDm: [-300, -400, 300, -400],
+      },
+    ],
+    graphEdges: [],
+    buildings: [
+      {
+        osmId: 100,
+        styleCode: 0,
+        floors: 3,
+        heightDm: 90,
+        baseYdm: 2000,
+        name: 'Edificio',
+        polyDm: [-100, -100, 100, -100, 100, 100, -100, 100],
+      },
+    ],
+    water: [
+      {
+        osmId: 200,
+        isRiver: true,
+        isPolygon: false,
+        widthDm: 80,
+        name: 'Río',
+        ptsDm: [-800, 600, 800, 600],
+      },
+    ],
+    green: [
+      {
+        osmId: 300,
+        kind: 0,
+        name: 'Parque',
+        ptsDm: [200, 200, 500, 200, 500, 500, 200, 500],
+      },
+    ],
+    rail: [
+      {
+        osmId: 400,
+        kind: 'subway',
+        bridge: true,
+        tunnel: false,
+        layer: 1,
+        name: 'Viaducto',
+        ptsDm: [-1000, -800, 1000, -800],
+        yDm: [2100, 2100],
+        pillarsDm: [0, -800],
+      },
+    ],
+    pois: [],
+    boundaryGrid: { cellSizeM: 100, cols: 5, rows: 5, municipalityIds: new Array(25).fill(0), barrioIds: new Array(25).fill(0) },
+  };
+
+  const near = buildTileNearGeometryBundle(syntheticTile, grid, 500, 50);
+  assert.ok(near.roads && near.roads.positions.length > 0);
+  assert.ok(near.bridges && near.bridges.positions.length > 0);
+  assert.ok(near.tunnelPortals && near.tunnelPortals.positions.length > 0);
+  assert.ok(near.water && near.water.positions.length > 0);
+  assert.ok(near.green && near.green.positions.length > 0);
+  assert.ok(near.rail && near.rail.positions.length > 0);
+  assert.ok(near.walls && near.walls.matParams && near.walls.matParams.length > 0);
+  assert.ok(near.roofs && near.roofs.positions.length > 0);
+  assert.ok(near.windows && near.windows.positions.length > 0);
+
+  // Verify walls are buried 5 m below building baseY (200 - 5 = 195)
+  let minWallY = Infinity;
+  for (let i = 1; i < near.walls!.positions.length; i += 3) {
+    if (near.walls!.positions[i] < minWallY) minWallY = near.walls!.positions[i];
+  }
+  assert.equal(minWallY, dmToGameY(2000) - BUILDING_BURY_DEPTH_M);
+
+  const mid = buildTileMidGeometryBundle(syntheticTile, grid, 500, 50);
+  assert.ok(mid.buildingsSimple && mid.buildingsSimple.positions.length > 0);
+
+  const lod = buildLodSupertileGeometryData({
+    id: '0_0',
+    sx: 0,
+    sz: 0,
+    centerX: 0,
+    centerZ: 0,
+    volumes: [{ cxDm: 0, czDm: 0, widthDm: 200, depthDm: 200, baseYdm: 2000, heightDm: 120, styleCode: 2 }],
+  });
+  assert.ok(lod && lod.positions.length > 0);
+
+  // Static collider adapter emits 'box' colliders in world XZ
+  const cols = buildTileStaticColliders(syntheticTile);
+  assert.equal(cols.length, 1);
+  assert.equal(cols[0].kind, 'box');
+});
+
+test('F5 200-tile load/unload leak test, near-only colliders, build budget, boundary, population, and graph.y->gameY routing', async () => {
+  const fx = await bakeFixtureIntoTemp();
+  try {
+    const streamer = new TileStreamer({
+      baseUrl: '/maps/aburra',
+      preset: 'medium',
+      disableWorker: true,
+      fetchBytes: makeDiskFetchBytes(fx.outDir),
+    });
+
+    const scene = new THREE.Scene();
+    const { bundle, materialDisposes } = makeHeadlessMaterials();
+    const colliderIndex = new StaticColliderIndex();
+    const world = new AburraStreamingWorld({
+      scene,
+      streamer,
+      materials: bundle,
+      colliderIndex,
+      syncPopulationSegments: true,
+      regions: [
+        { id: 'sur', nombre: 'Sur', horneada: true },
+        { id: 'norte', nombre: 'Norte', horneada: true },
+        { id: 'envigado', nombre: 'Envigado', horneada: null },
+      ],
+    });
+
+    const baselineCaldasSegments = getDrivableSegmentCount();
+    assert.ok(baselineCaldasSegments > 0, 'Expected Caldas clásico baseline drivable segments');
+
+    await streamer.init();
+    // Initial position inside baked south tile
+    streamer.update(fx.southCenter.x, fx.southCenter.z, 0, 0, false);
+    await streamer.waitForIdle();
+
+    // Verify playable boundary & "Cargando zona…" before tiles are mounted vs outside baked union
+    const outsideEval = evaluatePlayableArea(streamer, 50000, 50000, [
+      { id: 'caldas', nombre: 'Caldas', horneada: null },
+    ]);
+    assert.equal(outsideEval.isInside, false);
+    assert.equal(outsideEval.warningText, 'Zona aún no disponible · Próximamente: Caldas');
+
+    // Sliding barrier keeps entity inside union of baked tiles
+    const clamped = clampToPlayableArea(
+      streamer,
+      fx.southCenter.x,
+      fx.southCenter.z,
+      fx.southCenter.x + 25000,
+      fx.southCenter.z
+    );
+    assert.equal(clamped.blocked, true);
+    assert.equal(clamped.x, fx.southCenter.x);
+
+    // Sync streamer -> build queue respects max 1 fine tile per frame
+    world.syncFromStreamer();
+    const firstBuilt = world.flushBuildQueue(1, 2.0);
+    assert.ok(firstBuilt >= 1);
+    const statsAfterOne = world.getStats();
+    assert.ok(statsAfterOne.nearTileRigs + statsAfterOne.midTileRigs <= 1);
+
+    // Flush remaining queued rigs
+    let safety = 0;
+    while (world.getStats().queuedBuilds > 0 && safety < 20) {
+      world.flushBuildQueue(1, 50);
+      safety++;
+    }
+
+    const readyEval = world.evaluatePlayerZone(fx.southCenter.x, fx.southCenter.z);
+    assert.equal(readyEval.isInside, true);
+    assert.equal(readyEval.tileReady, true);
+    assert.equal(readyEval.shouldFreezePlayer, false);
+    assert.equal(readyEval.warningText, null);
+
+    // Base supertile cutout hides loaded fine tiles whenever the supertile exists in base/
+    if (world.getStats().baseRigs > 0 && streamer.getBaseGrid(fx.supertileId)) {
+      assert.notEqual(world.getBaseHiddenMask(fx.supertileId), 0);
+    }
+
+    // Near-only colliders and dynamic population segments
+    const nearColliders = world.getStats().activeColliders;
+    assert.ok(nearColliders >= 0);
+    const nearSegments = world.getNearRoadSegments().length;
+    assert.equal(getDrivableSegmentCount(), nearSegments);
+
+    // Downgrade south tile to mid -> its colliders must be removed immediately
+    world.mountTile(fx.southKey, 'mid');
+    assert.equal(colliderIndex.hasTile(fx.southKey), false);
+
+    // Verify graph.y -> gameY conversion on routing
+    const manifest = streamer.getManifest()!;
+    const graph = streamer.getGraph()!;
+    assert.ok(graph.nodeCount > 0);
+    const aIdx = 0;
+    const bIdx = Math.min(graph.nodeCount - 1, 1);
+    const metersPerDegLng = 111320 * Math.cos((manifest.origin.lat * Math.PI) / 180);
+    const startLL = {
+      lat: manifest.origin.lat - graph.z[aIdx] / 110574,
+      lng: manifest.origin.lng + graph.x[aIdx] / metersPerDegLng,
+    };
+    const goalLL = {
+      lat: manifest.origin.lat - graph.z[bIdx] / 110574,
+      lng: manifest.origin.lng + graph.x[bIdx] / metersPerDegLng,
+    };
+    const t0 = performance.now();
+    const route = routeOnAburraGraph(graph, manifest.heightBase, manifest.origin, startLL, goalLL);
+    const routeMs = performance.now() - t0;
+    assert.ok(routeMs < 50, `Expected A* < 50 ms, got ${routeMs.toFixed(2)} ms`);
+    if (route.length > 0) {
+      assert.equal(route[0].y, graphYToGameY(route[0].altitudeM, manifest.heightBase));
+    }
+
+    // Verify sectorNameAt returns valid localized sector string
+    const sector = world.sectorNameAt(fx.southCenter.x, fx.southCenter.z);
+    assert.ok(typeof sector === 'string' && sector.length > 0);
+
+    // Snapshot mounted rigs before the 200-tile leak test
+    world.unloadTile(fx.southKey);
+    world.unloadTile(fx.northKey);
+    const beforeLeak = world.getStats();
+    const beforeChildren = world.rootGroup.children.length;
+    assert.equal(colliderIndex.size, 0);
+
+    // 200-tile mount/unload leak test (alternating near & mid rings)
+    for (let i = 0; i < 200; i++) {
+      const key = i % 2 === 0 ? fx.southKey : fx.northKey;
+      const ring = i % 3 === 0 ? 'mid' : 'near';
+      assert.equal(world.mountTile(key, ring), true);
+      assert.equal(world.unloadTile(key), true);
+    }
+
+    const afterLeak = world.getStats();
+    assert.equal(
+      afterLeak.activeGeometries,
+      beforeLeak.activeGeometries,
+      'Geometry leak detected after 200 load/unload cycles'
+    );
+    assert.equal(
+      afterLeak.geometriesCreated - afterLeak.geometriesDisposed,
+      beforeLeak.activeGeometries
+    );
+    assert.equal(colliderIndex.size, 0, 'Collider leak detected after 200 load/unload cycles');
+    assert.equal(world.rootGroup.children.length, beforeChildren, 'Scene graph nodes leaked after 200 cycles');
+    assert.equal(materialDisposes(), 0, 'Shared materials MUST NOT be disposed per tile');
+
+    // Disposing world unloads all remaining supertiles and restores Caldas clásico drivable segments
+    world.dispose();
+    assert.equal(world.getStats().activeGeometries, 0);
+    assert.equal(world.rootGroup.children.length, 0);
+    assert.equal(getDrivableSegmentCount(), baselineCaldasSegments);
+    assert.equal(materialDisposes(), 0, 'World with ownsMaterials=false must not dispose shared bundle');
+
+    streamer.dispose();
+    bundle.dispose();
+  } finally {
+    setDynamicDrivableSegments(null);
+    await fs.rm(fx.tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('F5 real baked Caldas routing and sector check (if public/maps/aburra exists)', async () => {
+  const realDir = path.resolve('public/maps/aburra');
+  try {
+    await fs.access(path.join(realDir, 'manifest.json'));
+  } catch {
+    return;
+  }
+
+  const streamer = new TileStreamer({
+    baseUrl: '/maps/aburra',
+    preset: 'low',
+    disableWorker: true,
+    fetchBytes: makeDiskFetchBytes(realDir),
+  });
+  await streamer.init();
+  streamer.update(0, 0, 0, 0, false);
+  await streamer.waitForIdle();
+
+  const manifest = streamer.getManifest()!;
+  const graph = streamer.getGraph()!;
+  assert.ok(graph.nodeCount > 100);
+
+  // Pick two nodes within the baked graph and verify game Y conversion & < 50 ms A*
+  const metersPerDegLng = 111320 * Math.cos((manifest.origin.lat * Math.PI) / 180);
+  const startNode = 0;
+  const goalNode = Math.min(graph.nodeCount - 1, 50);
+  const startLL = {
+    lat: manifest.origin.lat - graph.z[startNode] / 110574,
+    lng: manifest.origin.lng + graph.x[startNode] / metersPerDegLng,
+  };
+  const goalLL = {
+    lat: manifest.origin.lat - graph.z[goalNode] / 110574,
+    lng: manifest.origin.lng + graph.x[goalNode] / metersPerDegLng,
+  };
+  const t0 = performance.now();
+  const route = routeOnAburraGraph(graph, manifest.heightBase, manifest.origin, startLL, goalLL);
+  const ms = performance.now() - t0;
+  assert.ok(ms < 50, `Expected real Caldas A* < 50 ms, got ${ms.toFixed(2)} ms`);
+  for (let i = 0; i < Math.min(route.length, 5); i++) {
+    assert.ok(
+      Math.abs(route[i].y - (route[i].altitudeM - manifest.heightBase)) < 1e-4,
+      'route point y must be converted from real altitude to game Y'
+    );
+  }
+
+  // Pick a real baked tile from Caldas manifest (not origin 0,0 which is Medellín centro)
+  const firstTileKey = Object.keys(manifest.tiles)[0];
+  const [tix, tiz] = firstTileKey.split('_').map(Number);
+  const tileCenterX = manifest.gridOriginXZ.minX + (tix + 0.5) * manifest.tileSize;
+  const tileCenterZ = manifest.gridOriginXZ.minZ + (tiz + 0.5) * manifest.tileSize;
+  const stId = `${Math.floor(tix / 4)}_${Math.floor(tiz / 4)}`;
+
+  // Before loading tiles, standing inside a baked tile freezes the player with "Cargando zona…"
+  const loadingEval = evaluatePlayableArea(streamer, tileCenterX, tileCenterZ);
+  assert.equal(loadingEval.isInside, true);
+  assert.equal(loadingEval.tileReady, false);
+  assert.equal(loadingEval.shouldFreezePlayer, true);
+  assert.equal(loadingEval.warningText, 'Cargando zona…');
+
+  // Stream that real baked Caldas tile and verify base supertile 500 m cutout & sectorNameAt
+  streamer.update(tileCenterX, tileCenterZ, 0, 0, false);
+  await streamer.waitForIdle();
+
+  const scene = new THREE.Scene();
+  const { bundle } = makeHeadlessMaterials();
+  const world = new AburraStreamingWorld({ scene, streamer, materials: bundle });
+  assert.equal(world.mountTile(firstTileKey, 'near'), true);
+  assert.equal(world.mountBaseSupertile(stId), true);
+  assert.notEqual(world.getBaseHiddenMask(stId), 0, 'Real Caldas base supertile must cut out loaded 500 m tile');
+
+  const readyEval = world.evaluatePlayerZone(tileCenterX, tileCenterZ);
+  assert.equal(readyEval.tileReady, true);
+  assert.equal(readyEval.shouldFreezePlayer, false);
+  assert.equal(readyEval.warningText, null);
+
+  const sector = world.sectorNameAt(tileCenterX, tileCenterZ);
+  assert.ok(typeof sector === 'string' && sector.length > 0);
+
+  world.dispose();
+  assert.equal(world.getStats().activeGeometries, 0);
+  bundle.dispose();
+  streamer.dispose();
+});

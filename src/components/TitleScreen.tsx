@@ -19,9 +19,11 @@ import {
   stepGamepadMenuNav,
 } from '../game/gamepadMenu';
 import {
+  ABURRA_CREDITS,
   ABURRA_ENGINE_READY,
   MAP_CATALOG,
   getAburraCardStatusText,
+  getIntegratedAburraRegionNames,
   type AburraManifestSummary,
   type MapId,
 } from '../world/aburraConfig';
@@ -240,7 +242,12 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   }, [activeModal]);
 
   const gpHints = getGamepadMenuHints(gpStatus.profile);
-  const aburraStatusText = getAburraCardStatusText(ABURRA_ENGINE_READY, aburraManifest);
+  const integratedNames = getIntegratedAburraRegionNames();
+  const aburraStatusText = getAburraCardStatusText(
+    ABURRA_ENGINE_READY,
+    aburraManifest,
+    integratedNames
+  );
 
   return (
     <main
@@ -459,22 +466,34 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
         </div>
       </section>
 
-      {/* Bottom flat control hint line */}
-      <footer
-        className="relative z-10 flex flex-wrap items-center gap-2.5 text-[11px] uppercase tracking-wider text-[#f4f1ea]/85 px-3 py-1.5 rounded-sm border border-white/12 w-fit max-w-full"
-        style={{ backgroundColor: 'rgba(8, 12, 18, 0.82)' }}
-      >
-        <span>WASD / Stick Izq Mover</span>
-        <span aria-hidden="true" className="text-amber-400/70">·</span>
-        <span>Mouse / Stick Der Cámara</span>
-        <span aria-hidden="true" className="text-amber-400/70">·</span>
-        <span>Clic Der / LB Apuntar</span>
-        <span aria-hidden="true" className="text-amber-400/70">·</span>
-        <span>Clic Izq / RB Disparar</span>
-        <span aria-hidden="true" className="text-amber-400/70">·</span>
-        <span>F / Y-△ Subir</span>
-        <span aria-hidden="true" className="text-amber-400/70">·</span>
-        <span>Tab / D-Pad → Arma</span>
+      {/* Bottom flat control hint line + required OSM / Terrarium attribution */}
+      <footer className="relative z-10 flex flex-wrap items-center justify-between gap-2.5 w-full">
+        <div
+          className="flex flex-wrap items-center gap-2.5 text-[11px] uppercase tracking-wider text-[#f4f1ea]/85 px-3 py-1.5 rounded-sm border border-white/12 w-fit max-w-full"
+          style={{ backgroundColor: 'rgba(8, 12, 18, 0.82)' }}
+        >
+          <span>WASD / Stick Izq Mover</span>
+          <span aria-hidden="true" className="text-amber-400/70">·</span>
+          <span>Mouse / Stick Der Cámara</span>
+          <span aria-hidden="true" className="text-amber-400/70">·</span>
+          <span>Clic Der / LB Apuntar</span>
+          <span aria-hidden="true" className="text-amber-400/70">·</span>
+          <span>Clic Izq / RB Disparar</span>
+          <span aria-hidden="true" className="text-amber-400/70">·</span>
+          <span>F / Y-△ Subir</span>
+          <span aria-hidden="true" className="text-amber-400/70">·</span>
+          <span>Tab / D-Pad → Arma</span>
+        </div>
+
+        <div
+          data-testid="map-credits"
+          className="text-[11px] text-[#f4f1ea]/72 px-3 py-1.5 rounded-sm border border-white/10"
+          style={{ backgroundColor: 'rgba(8, 12, 18, 0.80)' }}
+        >
+          <span>{ABURRA_CREDITS[0]}</span>
+          <span aria-hidden="true" className="mx-1.5 text-amber-400/60">·</span>
+          <span>{ABURRA_CREDITS[1]}</span>
+        </div>
       </footer>
     </main>
   );

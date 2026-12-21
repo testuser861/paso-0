@@ -377,7 +377,13 @@ import { WeaponWheel } from './WeaponWheel';
 import type { CaldasrottenMinimapLiveState } from './CaldasrottenMinimap';
 import { RadioWheel } from './RadioWheel';
 import type { DeveloperMenuStateSnapshot } from './DeveloperMenuModal';
-import type { MapId } from '../world/aburraConfig';
+import {
+  ABURRA_CALDAS_SPAWN,
+  getAburraRegionTeleports,
+  type MapId,
+} from '../world/aburraConfig';
+import { buildVallePlaces } from '../world/valleMap';
+import type { ValleStreamingTelemetrySnapshot } from '../game3d/aburraWorldAdapter';
 
 const MapPickerModal = lazy(() =>
   import('./MapPickerModal').then((m) => ({ default: m.MapPickerModal }))
@@ -534,8 +540,14 @@ export const CaldasWorld: React.FC<CaldasWorldProps> = ({
     renderWidth: typeof window !== 'undefined' ? window.innerWidth : 1280,
     renderHeight: typeof window !== 'undefined' ? window.innerHeight : 720,
   });
-  const [placesUi] = useState<CaldasPlace[]>(() => [...getActiveMap().places]);
+  const [placesUi] = useState<CaldasPlace[]>(() =>
+    selectedMapId === 'aburra' ? buildVallePlaces() : [...getActiveMap().places]
+  );
   const [customWaypointUi, setCustomWaypointUi] = useState<CustomWaypoint | null>(null);
+  const [streamingOverlayOpen, setStreamingOverlayOpen] = useState(false);
+  const [streamingTelemetry, setStreamingTelemetry] =
+    useState<ValleStreamingTelemetrySnapshot | null>(null);
+  const regionTeleportsUi = getAburraRegionTeleports();
 
   const mapModalOpenRef = useRef(false);
   mapModalOpenRef.current = mapModalOpen;
@@ -616,10 +628,33 @@ export const CaldasWorld: React.FC<CaldasWorldProps> = ({
   });
   const mouseAimMovedRef = useRef<number>(0);
 
-  const playerRef = useRef<PlayerState>(createInitialPlayer());
-  const vehiclesRef = useRef<Vehicle[]>(createInitialVehicles());
-  const pedestriansRef = useRef<Pedestrian[]>(createInitialPedestrians());
-  const trafficSignalPolesRef = useRef<TrafficSignalPole[]>(createInitialTrafficSignalPoles());
+  const [initialWorldEntities] = useState(() => {
+    const p = createInitialPlayer();
+    if (selectedMapId === 'aburra') {
+      p.lat = ABURRA_CALDAS_SPAWN.lat;
+      p.lng = ABURRA_CALDAS_SPAWN.lng;
+      p.heading = ABURRA_CALDAS_SPAWN.headingRad;
+      p.verticalY = 0.1;
+      return {
+        player: p,
+        vehicles: [] as Vehicle[],
+        pedestrians: [] as Pedestrian[],
+        trafficSignalPoles: [] as TrafficSignalPole[],
+      };
+    }
+    return {
+      player: p,
+      vehicles: createInitialVehicles(),
+      pedestrians: createInitialPedestrians(),
+      trafficSignalPoles: createInitialTrafficSignalPoles(),
+    };
+  });
+  const playerRef = useRef<PlayerState>(initialWorldEntities.player);
+  const vehiclesRef = useRef<Vehicle[]>(initialWorldEntities.vehicles);
+  const pedestriansRef = useRef<Pedestrian[]>(initialWorldEntities.pedestrians);
+  const trafficSignalPolesRef = useRef<TrafficSignalPole[]>(
+    initialWorldEntities.trafficSignalPoles
+  );
   const customWaypointRef = useRef<CustomWaypoint | null>(null);
   const placesRef = useRef<CaldasPlace[]>([...getActiveMap().places]);
   const minimapLiveRef = useRef<CaldasrottenMinimapLiveState>({
@@ -805,10 +840,22 @@ export const CaldasWorld: React.FC<CaldasWorldProps> = ({
 
   const resetWorld = useCallback(
     (targetPhase: GamePhase) => {
-      playerRef.current = createInitialPlayer();
-      vehiclesRef.current = createInitialVehicles();
-      pedestriansRef.current = createInitialPedestrians();
-      trafficSignalPolesRef.current = createInitialTrafficSignalPoles();
+      const nextPlayer = createInitialPlayer();
+      if (selectedMapId === 'aburra') {
+        nextPlayer.lat = ABURRA_CALDAS_SPAWN.lat;
+        nextPlayer.lng = ABURRA_CALDAS_SPAWN.lng;
+        nextPlayer.heading = ABURRA_CALDAS_SPAWN.headingRad;
+        nextPlayer.verticalY = 0.1;
+        playerRef.current = nextPlayer;
+        vehiclesRef.current = [];
+        pedestriansRef.current = [];
+        trafficSignalPolesRef.current = [];
+      } else {
+        playerRef.current = nextPlayer;
+        vehiclesRef.current = createInitialVehicles();
+        pedestriansRef.current = createInitialPedestrians();
+        trafficSignalPolesRef.current = createInitialTrafficSignalPoles();
+      }
       worldPropsRef.current?.syncTrafficSignalPoles(trafficSignalPolesRef.current);
       customWaypointRef.current = null;
       minimapLiveRef.current.player = playerRef.current;
@@ -956,7 +1003,7 @@ export const CaldasWorld: React.FC<CaldasWorldProps> = ({
       noclipRef.current = false;
       godModeRef.current = false;
     },
-    [syncBodyState]
+    [selectedMapId, syncBodyState]
   );
 
   const startGame = useCallback(
@@ -1455,6 +1502,54 @@ export const CaldasWorld: React.FC<CaldasWorldProps> = ({
     [refreshDevMenuState, showToast]
   );
 
+  const handleDevTeleportRegion = useCallback(
+    (region: { id: string; nombre: string; lat: number; lng: number }) => {
+      const adapter = engineRef.current?.getValleAdapter();
+      const applyTeleport = () => {
+        const p = playerRef.current;
+        p.lat = region.lat;
+        p.lng = region.lng;
+        p.verticalY = 0.1;
+        p.verticalVel = 0;
+        p.speed = 0;
+        const xz = latLngToMetersXZ(region.lat, region.lng);
+        const groundY = surfaceHeightAtXZ(xz.x, xz.z);
+        const activeVeh = p.vehicleId
+          ? vehiclesRef.current.find((v) => v.id === p.vehicleId) ?? null
+          : null;
+        if (activeVeh) {
+          activeVeh.lat = region.lat;
+          activeVeh.lng = region.lng;
+          activeVeh.bodyY = groundY + 0.1;
+          activeVeh.verticalY = 0;
+          activeVeh.verticalVel = 0;
+          activeVeh.speed = 0;
+          activeVeh.lateralSpeed = 0;
+        }
+        refreshDevMenuState();
+        showToast(`Región: ${region.nombre}`, 2.2);
+      };
+      if (adapter) {
+        showToast(`Cargando ${region.nombre}…`, 1.8);
+        void adapter.teleportFocus(region.lat, region.lng).then(applyTeleport);
+      } else {
+        applyTeleport();
+      }
+    },
+    [refreshDevMenuState, showToast]
+  );
+
+  useEffect(() => {
+    if (!streamingOverlayOpen) return;
+    const poll = () => {
+      const adapter = engineRef.current?.getValleAdapter();
+      setStreamingTelemetry(adapter ? adapter.getStreamingTelemetry() : null);
+    };
+    poll();
+    const id = window.setInterval(poll, 250);
+    return () => window.clearInterval(id);
+  }, [streamingOverlayOpen]);
+
   const handleDevTeleportRandomRamp = useCallback(() => {
     const ramps = getActiveOutskirtsRamps();
     if (ramps.length === 0) return;
@@ -1635,7 +1730,13 @@ export const CaldasWorld: React.FC<CaldasWorldProps> = ({
   const handleSelectCustomDestination = useCallback(
     (dest: LatLng, label: string) => {
       const origin = { lat: playerRef.current.lat, lng: playerRef.current.lng };
-      const offlineRoute = buildGpsRoute(origin, dest);
+      const offlineRoute =
+        selectedMapId === 'aburra'
+          ? (() => {
+              const r = getActiveMap().roads.shortestPath(origin, dest);
+              return r.length >= 2 ? r : [origin, dest];
+            })()
+          : buildGpsRoute(origin, dest);
       const wp: CustomWaypoint = {
         lat: dest.lat,
         lng: dest.lng,
@@ -1648,7 +1749,7 @@ export const CaldasWorld: React.FC<CaldasWorldProps> = ({
       audioRef.current.playMissionChime(false);
       showToast(`Ruta GPS trazada: ${label}`, 2.6);
     },
-    [showToast]
+    [selectedMapId, showToast]
   );
 
   useEffect(() => {
@@ -2044,6 +2145,7 @@ export const CaldasWorld: React.FC<CaldasWorldProps> = ({
       if (cancelled) return;
       try {
         engine = new GameEngine(canvas, {
+      selectedMapId,
       onProgress: (progress, label) => {
         if (!cancelled) {
           onLoadProgressRef.current?.(progress, label);
@@ -2206,6 +2308,9 @@ export const CaldasWorld: React.FC<CaldasWorldProps> = ({
       }
       setEngineError(null);
       engineRef.current = engine;
+      if (selectedMapId === 'aburra') {
+        resetWorld('playing');
+      }
       onLoadProgressRef.current?.(0.95, 'Iniciando partida…');
       startGame(false);
       engine.start();
@@ -2631,6 +2736,7 @@ export const CaldasWorld: React.FC<CaldasWorldProps> = ({
           {mapModalOpen && (
             <MapPickerModal
               open={mapModalOpen}
+              mapId={selectedMapId}
               playerPos={{ lat: playerRef.current.lat, lng: playerRef.current.lng }}
               playerHeading={playerRef.current.heading}
               vehicles={vehiclesRef.current}
@@ -2754,9 +2860,55 @@ export const CaldasWorld: React.FC<CaldasWorldProps> = ({
               onTeleport={handleDevTeleport}
               onTeleportRandomRamp={handleDevTeleportRandomRamp}
               onRegenerateRamps={handleDevRegenerateRamps}
+              isValleMap={selectedMapId === 'aburra'}
+              regionTeleports={regionTeleportsUi}
+              onTeleportRegion={handleDevTeleportRegion}
+              streamingOverlayOpen={streamingOverlayOpen}
+              onToggleStreamingOverlay={() => setStreamingOverlayOpen((prev) => !prev)}
             />
           )}
         </Suspense>
+
+        {streamingOverlayOpen && (
+          <div
+            data-testid="streaming-overlay"
+            className="fixed top-3 left-3 z-[55] rounded border border-amber-400/50 px-3 py-2 text-[11px] font-mono-num text-[#f4f1ea] shadow-xl pointer-events-none select-none min-w-[230px]"
+            style={{ backgroundColor: 'rgba(8, 12, 18, 0.88)' }}
+          >
+            <div className="flex items-center justify-between gap-3 border-b border-white/10 pb-1 mb-1">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-amber-300">
+                {selectedMapId === 'aburra' ? 'Streaming Valle' : 'Rendimiento'}
+              </span>
+              <span className="font-bold text-emerald-300">{Math.round(perfTelemetry.fps)} FPS</span>
+            </div>
+            <div className="grid grid-cols-2 gap-x-3 gap-y-0.5 text-[10px]">
+              <span className="text-[#f4f1ea]/65">Draw calls</span>
+              <span className="text-right font-semibold">{perfTelemetry.drawCalls}</span>
+              <span className="text-[#f4f1ea]/65">Tiles (C / M / L)</span>
+              <span className="text-right font-semibold">
+                {streamingTelemetry
+                  ? `${streamingTelemetry.nearTiles} / ${streamingTelemetry.midTiles} / ${streamingTelemetry.farSupertiles}`
+                  : `${perfTelemetry.visibleChunks} / ${perfTelemetry.totalChunks}`}
+              </span>
+              <span className="text-[#f4f1ea]/65">Streaming ms/f</span>
+              <span className="text-right font-semibold">
+                {streamingTelemetry ? streamingTelemetry.streamingMsPerFrame.toFixed(2) : '0.00'}
+              </span>
+              <span className="text-[#f4f1ea]/65">Caché tiles</span>
+              <span className="text-right font-semibold">
+                {streamingTelemetry
+                  ? `${(streamingTelemetry.cacheBytes / (1024 * 1024)).toFixed(1)} MB (${streamingTelemetry.cachedTiles})`
+                  : '—'}
+              </span>
+              <span className="text-[#f4f1ea]/65">Memoria JS</span>
+              <span className="text-right font-semibold">
+                {streamingTelemetry?.jsHeapMb != null
+                  ? `${streamingTelemetry.jsHeapMb.toFixed(0)} MB`
+                  : 'N/D'}
+              </span>
+            </div>
+          </div>
+        )}
       </>
     </div>
   );

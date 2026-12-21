@@ -848,6 +848,8 @@ export interface HudSnapshot {
   elapsedSec: number;
   endReason: 'wasted' | 'busted' | null;
   toastText: string | null;
+  zoneWarningText?: string | null;
+  loadingZone?: boolean;
   vehicleBanner: VehicleBannerInfo | null;
   zoneBanner: ZoneBannerInfo | null;
   equippedWeapon?: WeaponId;

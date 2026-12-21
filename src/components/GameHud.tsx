@@ -392,6 +392,19 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
             {hud.toastText}
           </div>
         )}
+
+        {hud.zoneWarningText && (
+          <div
+            className={`rounded-sm border px-3.5 py-1 text-xs font-semibold max-w-[90vw] truncate shadow-md ${
+              hud.loadingZone
+                ? 'border-sky-400/50 text-sky-100'
+                : 'border-rose-400/50 text-rose-100'
+            }`}
+            style={{ backgroundColor: 'rgba(9, 13, 19, 0.92)' }}
+          >
+            {hud.zoneWarningText}
+          </div>
+        )}
       </div>
 
       {/* TOP-RIGHT: Cash + Wanted Stars + Controller Badge */}

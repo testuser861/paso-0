@@ -1,0 +1,416 @@
+import * as THREE from 'three';
+import { createWorldTextures, type WorldTextureSet } from './textures3d';
+import { compressCanvasToTexture, type TextureCompressionCaps } from './textureCompression';
+import {
+  createBuildingLightingUniforms,
+  enhanceBuildingLodMaterial,
+  enhanceBuildingMaterial,
+  enhanceBuildingWindowMaterial,
+  enhanceWorldStandardMaterial,
+  type BuildingLightingUniforms,
+} from './worldShaderEnhancer';
+
+/**
+ * Shared material bundle consumed by AburraStreamingWorld across all tiles and supertiles.
+ * Tile rigs MUST NEVER call dispose() on any material in this bundle; dispose() is called
+ * once when the streaming world itself is destroyed.
+ */
+export interface AburraMaterialBundle {
+  terrain: THREE.Material;
+  baseTerrain: THREE.Material;
+  roads: THREE.Material;
+  bridges: THREE.Material;
+  tunnelPortals: THREE.Material;
+  water: THREE.Material;
+  green: THREE.Material;
+  rail: THREE.Material;
+  walls: THREE.Material;
+  trim: THREE.Material;
+  roofs: THREE.Material;
+  windows: THREE.Material;
+  buildingsSimple: THREE.Material;
+  lodVolumes: THREE.Material;
+  /** Optional environment uniform updater (no-op for headless test bundles). */
+  updateEnvironment?: (timeSec: number, nightAmount: number, rainAmount: number) => void;
+  setAnisotropy?: (anisotropy: number) => void;
+  setGlobalLighting?: (
+    sunDir: THREE.Vector3,
+    sunColor: THREE.Color,
+    skyTopColor: THREE.Color,
+    horizonColor: THREE.Color,
+    groundBounceColor: THREE.Color,
+    twilight: number
+  ) => void;
+  dispose: () => void;
+}
+
+function makeRng(seed: number): () => number {
+  let s = seed >>> 0;
+  return () => {
+    s = (s * 1664525 + 1013904223) >>> 0;
+    return s / 4294967296;
+  };
+}
+
+/**
+ * Creates the Aburrá streaming world material bundle reusing the exact same
+ * textures, uniforms, and `onBeforeCompile` shader enhancers (`customProgramCacheKey`)
+ * as Caldas clásico (`worldProps3d.ts`) so zero parallel shader programs are created.
+ */
+export function createAburraWorldMaterials(
+  maxAnisotropy: number,
+  compressionCaps: TextureCompressionCaps = { s3tc: false, s3tcSrgb: false }
+): AburraMaterialBundle {
+  const textures: WorldTextureSet = createWorldTextures(maxAnisotropy, compressionCaps);
+  const disposables: Array<{ dispose: () => void }> = [];
+  const track = <T extends { dispose: () => void }>(item: T): T => {
+    disposables.push(item);
+    return item;
+  };
+
+  const nightBlendUniform = { value: 0 };
+  const rainWetnessUniform = { value: 0 };
+  const waterTimeUniform = { value: 0 };
+  const buildingLighting: BuildingLightingUniforms = createBuildingLightingUniforms(
+    nightBlendUniform,
+    rainWetnessUniform
+  );
+
+  // Terrain & coarse base terrain share the exact world shader variant and grass textures
+  const terrain = track(
+    enhanceWorldStandardMaterial(
+      new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        vertexColors: true,
+        map: textures.grassMap,
+        bumpMap: textures.grassBump,
+        bumpScale: 0.24,
+        roughness: 0.92,
+        metalness: 0.0,
+        polygonOffset: true,
+        polygonOffsetFactor: 4,
+        polygonOffsetUnits: 4,
+      }),
+      { cavityAo: 0.24, vertexAoIndirectBoost: 0.28, nightBlendUniform }
+    )
+  );
+
+  const baseTerrain = terrain;
+
+  const roads = track(
+    enhanceWorldStandardMaterial(
+      new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        vertexColors: true,
+        map: textures.asphaltMap,
+        bumpMap: textures.asphaltBump,
+        bumpScale: 0.22,
+        roughnessMap: textures.asphaltRoughness,
+        roughness: 0.94,
+        metalness: 0.02,
+        envMapIntensity: 0.20,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+        polygonOffsetUnits: -2,
+      }),
+      {
+        cavityAo: 0.20,
+        vertexAoIndirectBoost: 0.25,
+        asphaltWetFresnel: true,
+        wetnessUniform: rainWetnessUniform,
+        nightBlendUniform,
+      }
+    )
+  );
+
+  const bridges = track(
+    enhanceWorldStandardMaterial(
+      new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        vertexColors: true,
+        map: textures.asphaltPlainMap,
+        bumpMap: textures.asphaltBump,
+        bumpScale: 0.18,
+        roughnessMap: textures.asphaltRoughness,
+        roughness: 0.88,
+        metalness: 0.04,
+      }),
+      {
+        cavityAo: 0.28,
+        vertexAoIndirectBoost: 0.36,
+        asphaltWetFresnel: true,
+        wetnessUniform: rainWetnessUniform,
+        nightBlendUniform,
+      }
+    )
+  );
+
+  const tunnelPortals = track(
+    enhanceWorldStandardMaterial(
+      new THREE.MeshStandardMaterial({
+        color: 0xd6d3d1,
+        vertexColors: true,
+        map: textures.trimMap,
+        bumpMap: textures.trimBump,
+        bumpScale: 0.08,
+        roughnessMap: textures.trimRoughness,
+        roughness: 0.86,
+        metalness: 0.02,
+      }),
+      { cavityAo: 0.34, vertexAoIndirectBoost: 0.42, nightBlendUniform }
+    )
+  );
+
+  const green = track(
+    enhanceWorldStandardMaterial(
+      new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        vertexColors: true,
+        map: textures.grassMap,
+        bumpMap: textures.grassBump,
+        bumpScale: 0.16,
+        roughness: 0.95,
+        metalness: 0.0,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+        polygonOffsetUnits: -1,
+      }),
+      { cavityAo: 0.20, vertexAoIndirectBoost: 0.24, nightBlendUniform }
+    )
+  );
+
+  const rail = track(
+    enhanceWorldStandardMaterial(
+      new THREE.MeshStandardMaterial({
+        color: 0xd4d4d8,
+        vertexColors: true,
+        bumpMap: textures.trimBump,
+        bumpScale: 0.05,
+        roughness: 0.72,
+        metalness: 0.18,
+      }),
+      { cavityAo: 0.26, vertexAoIndirectBoost: 0.32, nightBlendUniform }
+    )
+  );
+
+  // Flowing water texture & program matching Río Medellín in worldProps3d.ts
+  const waterTex = (() => {
+    const c = document.createElement('canvas');
+    c.width = 256;
+    c.height = 256;
+    const ctx = c.getContext('2d')!;
+    const grad = ctx.createLinearGradient(0, 0, 256, 0);
+    grad.addColorStop(0.0, '#135f73');
+    grad.addColorStop(0.22, '#0e7490');
+    grad.addColorStop(0.5, '#11809d');
+    grad.addColorStop(0.78, '#0e7490');
+    grad.addColorStop(1.0, '#135f73');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 256, 256);
+
+    const wRng = makeRng(4419);
+    for (let i = 0; i < 160; i++) {
+      const rx = wRng() * 256;
+      const ry = wRng() * 256;
+      const rw = 2 + wRng() * 7;
+      const rh = 18 + wRng() * 44;
+      const bright = wRng() > 0.42;
+      ctx.fillStyle = bright ? 'rgba(165, 243, 252, 0.20)' : 'rgba(6, 55, 72, 0.24)';
+      ctx.fillRect(rx, ry, rw, rh);
+      if (ry + rh > 256) ctx.fillRect(rx, ry - 256, rw, rh);
+    }
+    return compressCanvasToTexture(c, {
+      isColor: true,
+      anisotropy: Math.min(4, maxAnisotropy),
+      wrapS: THREE.RepeatWrapping,
+      wrapT: THREE.RepeatWrapping,
+      caps: compressionCaps,
+      flipY: true,
+    });
+  })();
+  track(waterTex);
+
+  const water = track(
+    new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      map: waterTex,
+      emissive: 0x062d38,
+      emissiveIntensity: 0.2,
+      roughness: 0.10,
+      metalness: 0.34,
+      envMapIntensity: 1.35,
+      transparent: true,
+      opacity: 0.80,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+    })
+  );
+  water.onBeforeCompile = (shader) => {
+    shader.uniforms.uWaterTime = waterTimeUniform;
+    shader.fragmentShader =
+      'uniform float uWaterTime;\n' +
+      shader.fragmentShader
+        .replace(
+          '#include <map_fragment>',
+          `#ifdef USE_MAP
+            vec2 flowUvA = vMapUv + vec2(sin(vMapUv.y * 2.4 + uWaterTime * 1.1) * 0.014, -uWaterTime * 0.36);
+            vec2 flowUvB = vMapUv * vec2(1.45, 0.85) + vec2(0.21 + cos(vMapUv.y * 3.1 - uWaterTime * 0.8) * 0.012, -uWaterTime * 0.22);
+            vec4 sampleA = texture2D( map, flowUvA );
+            vec4 sampleB = texture2D( map, flowUvB );
+            vec4 mixedWater = mix( sampleA, sampleB, 0.45 );
+            float shimmer = smoothstep(0.42, 0.72, (sampleA.b + sampleB.g) * 0.5);
+            diffuseColor.rgb *= mixedWater.rgb + vec3(0.06, 0.11, 0.12) * shimmer;
+            diffuseColor.a = clamp(diffuseColor.a + shimmer * 0.12, 0.72, 0.90);
+          #endif`
+        )
+        .replace(
+          '#include <lights_fragment_end>',
+          `#include <lights_fragment_end>
+          {
+            float waterNdotV = clamp(dot(normal, normalize(vViewPosition)), 0.0, 1.0);
+            float waterFresnel = pow(1.0 - waterNdotV, 3.0);
+            reflectedLight.indirectSpecular += vec3(0.32, 0.48, 0.62) * waterFresnel * 0.55;
+          }`
+        );
+  };
+  water.customProgramCacheKey = () => 'medellin-flow-water-v2';
+
+  const walls = track(
+    enhanceBuildingMaterial(
+      new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        vertexColors: true,
+        map: textures.facadeMap,
+        bumpMap: textures.facadeBump,
+        bumpScale: 0.05,
+        roughnessMap: textures.facadeRoughness,
+        roughness: 0.84,
+        metalness: 0.03,
+      }),
+      {
+        cavityAo: 0.44,
+        vertexAoIndirectBoost: 0.56,
+        groundBounceStrength: 0.42,
+        microBumpStrength: 0.055,
+        useStyleAttribute: true,
+        weathering: true,
+        lighting: buildingLighting,
+      }
+    )
+  );
+
+  const trim = track(
+    enhanceBuildingMaterial(
+      new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        vertexColors: true,
+        map: textures.trimMap,
+        bumpMap: textures.trimBump,
+        bumpScale: 0.04,
+        roughnessMap: textures.trimRoughness,
+        roughness: 0.68,
+        metalness: 0.04,
+      }),
+      {
+        cavityAo: 0.44,
+        vertexAoIndirectBoost: 0.56,
+        groundBounceStrength: 0.46,
+        microBumpStrength: 0,
+        useStyleAttribute: false,
+        weathering: false,
+        lighting: buildingLighting,
+      }
+    )
+  );
+
+  const roofs = track(
+    enhanceBuildingMaterial(
+      new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        vertexColors: true,
+        map: textures.roofMap,
+        bumpMap: textures.roofBump,
+        bumpScale: 0.11,
+        roughnessMap: textures.roofRoughness,
+        roughness: 0.76,
+        metalness: 0.05,
+      }),
+      {
+        cavityAo: 0.30,
+        vertexAoIndirectBoost: 0.42,
+        groundBounceStrength: 0.22,
+        microBumpStrength: 0,
+        useStyleAttribute: false,
+        weathering: false,
+        lighting: buildingLighting,
+      }
+    )
+  );
+
+  const windows = track(
+    enhanceBuildingWindowMaterial(
+      new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        map: textures.windowMap,
+        roughness: 0.22,
+        metalness: 0.24,
+        envMapIntensity: 1.4,
+      }),
+      buildingLighting
+    )
+  );
+
+  // Mid & far building material shares buildingLod1Mat shader program from worldProps3d.ts
+  const buildingsSimple = track(
+    enhanceBuildingLodMaterial(
+      new THREE.MeshLambertMaterial({
+        color: 0xece2d6,
+        vertexColors: true,
+      }),
+      buildingLighting,
+      { isUnlit: false }
+    )
+  );
+
+  return {
+    terrain,
+    baseTerrain,
+    roads,
+    bridges,
+    tunnelPortals,
+    water,
+    green,
+    rail,
+    walls,
+    trim,
+    roofs,
+    windows,
+    buildingsSimple,
+    lodVolumes: buildingsSimple,
+    updateEnvironment(timeSec: number, nightAmount: number, rainAmount: number) {
+      waterTimeUniform.value = timeSec;
+      nightBlendUniform.value = nightAmount;
+      rainWetnessUniform.value = rainAmount;
+    },
+    setAnisotropy(anisotropy: number) {
+      textures.setAnisotropy(anisotropy);
+    },
+    setGlobalLighting(sunDir, sunColor, skyTopColor, horizonColor, groundBounceColor, twilight) {
+      buildingLighting.uSunDir.value.copy(sunDir).normalize();
+      buildingLighting.uSunColor.value.copy(sunColor);
+      buildingLighting.uSkyTopColor.value.copy(skyTopColor);
+      buildingLighting.uHorizonColor.value.copy(horizonColor);
+      buildingLighting.uGroundBounceColor.value.copy(groundBounceColor);
+      buildingLighting.uTwilight.value = twilight;
+    },
+    dispose() {
+      for (let i = 0; i < disposables.length; i++) {
+        disposables[i].dispose();
+      }
+      disposables.length = 0;
+      textures.dispose();
+    },
+  };
+}

@@ -470,10 +470,10 @@ export function createInitialPedestrians(): Pedestrian[] {
       }
     }
 
-    if (!found) {
+    if (!found && roadNodes.length > 0) {
       for (let attempt = 0; attempt < 28 && !found; attempt++) {
         const node = roadNodes[((i + attempt * 7) * stride) % roadNodes.length];
-        if (!node.neighbors || node.neighbors.length === 0) continue;
+        if (!node || !node.neighbors || node.neighbors.length === 0) continue;
         const nextId = node.neighbors[(i + attempt) % node.neighbors.length];
         const nb = getRoadNodeById(nextId);
         if (!nb) continue;

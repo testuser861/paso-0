@@ -326,16 +326,22 @@ function AppContent() {
     [flow.selectedMapId]
   );
 
-  const handleSelectTitleDestination = useCallback((dest: LatLng, label: string) => {
-    const activeMap = getActiveMap();
-    const routePath = buildGpsRoute(activeMap.origin, dest);
-    setTitleWaypoint({
-      lat: dest.lat,
-      lng: dest.lng,
-      label,
-      routePath,
-    });
-  }, []);
+  const handleSelectTitleDestination = useCallback(
+    (dest: LatLng, label: string) => {
+      const activeMap = getActiveMap();
+      const routePath =
+        flow.selectedMapId === 'aburra'
+          ? [activeMap.origin, dest]
+          : buildGpsRoute(activeMap.origin, dest);
+      setTitleWaypoint({
+        lat: dest.lat,
+        lng: dest.lng,
+        label,
+        routePath,
+      });
+    },
+    [flow.selectedMapId]
+  );
 
   if (flow.screen === 'title') {
     return (
@@ -357,6 +363,7 @@ function AppContent() {
           {titleModal === 'map' && (
             <MapPickerModal
               open={true}
+              mapId={flow.selectedMapId}
               playerPos={getActiveMap().origin}
               playerHeading={-Math.PI / 2}
               vehicles={[]}

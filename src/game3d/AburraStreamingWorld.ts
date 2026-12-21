@@ -1,0 +1,832 @@
+import * as THREE from 'three';
+import { setDynamicDrivableSegments } from '../game/populationStreaming';
+import { StaticColliderIndex } from '../game/staticColliderIndex';
+import type { RoadNode, RoadSegment } from '../game/types';
+import {
+  BASE_CELLS_PER_SIDE,
+  buildBaseSupertileGeometryData,
+  buildLodSupertileGeometryData,
+  buildTileMidGeometryBundle,
+  buildTileNearGeometryBundle,
+  buildTileTerrainGeometryData,
+  compactBaseSupertileIndices,
+  createIndexedBufferGeometry,
+  createNonIndexedBufferGeometry,
+  type BaseSupertileGeometryData,
+  type NeighborHeightGrids,
+  type RawNonIndexedGeometryData,
+} from '../world/streaming/aburraGeometry';
+import { routeOnAburraGraph, type AburraRoutePoint } from '../world/streaming/aburraRouting';
+import {
+  clampToPlayableArea,
+  evaluatePlayableArea,
+  type BarrierClampResult,
+  type PlayableAreaEvaluation,
+  type RegionOrderEntry,
+} from '../world/streaming/playableBoundary';
+import { buildTileRoadSegments, buildTileStaticColliders, type TileRoadGraphChunk } from '../world/streaming/tilePhysicsAdapter';
+import type { TileStreamer } from '../world/streaming/TileStreamer';
+import type { AburraLatLng, SupertileRing, TileRing } from '../world/streaming/types';
+import type { AburraMaterialBundle } from './aburraWorldMaterials';
+
+export const DEFAULT_MAX_TILES_PER_FRAME = 1;
+export const DEFAULT_BUILD_BUDGET_MS = 2.0;
+
+const NEIGHBOR_N = 1;
+const NEIGHBOR_S = 2;
+const NEIGHBOR_W = 4;
+const NEIGHBOR_E = 8;
+
+interface TileRig {
+  key: string;
+  ix: number;
+  iz: number;
+  ring: 'near' | 'mid';
+  group: THREE.Group;
+  terrainMesh: THREE.Mesh;
+  terrainGeom: THREE.BufferGeometry;
+  geometries: THREE.BufferGeometry[];
+  neighborMask: number;
+  hasUrban: boolean;
+  hasColliders: boolean;
+  roadChunk: TileRoadGraphChunk | null;
+}
+
+interface BaseSupertileRig {
+  key: string;
+  sx: number;
+  sz: number;
+  group: THREE.Group;
+  mesh: THREE.Mesh;
+  data: BaseSupertileGeometryData;
+  geometry: THREE.BufferGeometry;
+  hiddenMask16: number;
+  activeIndexCount: number;
+}
+
+interface LodSupertileRig {
+  key: string;
+  sx: number;
+  sz: number;
+  group: THREE.Group;
+  mesh: THREE.Mesh;
+  geometry: THREE.BufferGeometry;
+}
+
+interface BuildJob {
+  kind: 'tile' | 'base' | 'lod' | 'terrainNormals';
+  key: string;
+  targetRing?: 'near' | 'mid';
+  priority: number;
+}
+
+export interface AburraStreamingWorldOptions {
+  scene: THREE.Scene;
+  streamer: TileStreamer;
+  materials: AburraMaterialBundle;
+  colliderIndex?: StaticColliderIndex;
+  /** If true, pushes loaded near-tile RoadSegments to populationStreaming (default false). */
+  syncPopulationSegments?: boolean;
+  /** Optional regions.json order for "Próximamente: <nombre>" boundary banner. */
+  regions?: ReadonlyArray<RegionOrderEntry>;
+  /** If true, calls materials.dispose() inside world.dispose() (default false). */
+  ownsMaterials?: boolean;
+  /** Optional clock override for deterministic tests. */
+  nowMs?: () => number;
+}
+
+export interface AburraStreamingWorldStats {
+  nearTileRigs: number;
+  midTileRigs: number;
+  baseRigs: number;
+  lodRigs: number;
+  queuedBuilds: number;
+  geometriesCreated: number;
+  geometriesDisposed: number;
+  activeGeometries: number;
+  activeColliders: number;
+  nearRoadSegmentCount: number;
+  lastBuildMs: number;
+  buildsThisFlush: number;
+}
+
+function parseGridKey(key: string): [number, number] {
+  const sep = key.indexOf('_');
+  return [Number(key.slice(0, sep)), Number(key.slice(sep + 1))];
+}
+
+function addZeroLodWinAttribute(geom: THREE.BufferGeometry): void {
+  const posAttr = geom.getAttribute('position');
+  if (!posAttr) return;
+  const zeroAttr = new Float32Array(posAttr.count * 3);
+  geom.setAttribute('aLodWin', new THREE.BufferAttribute(zeroAttr, 3));
+}
+
+function nowDefault(): number {
+  return typeof performance !== 'undefined' && typeof performance.now === 'function'
+    ? performance.now()
+    : Date.now();
+}
+
+/**
+ * 3D visual, physics collider, boundary, routing, and population streaming layer
+ * for the Aburrá Valley world. Keeps Caldas clásico untouched.
+ */
+export class AburraStreamingWorld {
+  readonly rootGroup: THREE.Group;
+  readonly colliderIndex: StaticColliderIndex;
+  private readonly scene: THREE.Scene;
+  private readonly streamer: TileStreamer;
+  private readonly materials: AburraMaterialBundle;
+  private readonly ownsMaterials: boolean;
+  private readonly syncPopulationSegments: boolean;
+  private readonly regions?: ReadonlyArray<RegionOrderEntry>;
+  private readonly nowMs: () => number;
+
+  private readonly tileRigs = new Map<string, TileRig>();
+  private readonly baseRigs = new Map<string, BaseSupertileRig>();
+  private readonly lodRigs = new Map<string, LodSupertileRig>();
+  private readonly buildQueue: BuildJob[] = [];
+  private readonly queuedJobKeys = new Set<string>();
+
+  private desiredTileRings = new Map<string, TileRing>();
+  private desiredSupertileRings = new Map<string, SupertileRing>();
+  private populationDirty = false;
+  private nearRoadSegmentsCache: RoadSegment[] = [];
+  private nearRoadNodesCache: RoadNode[] = [];
+  private nearNodeGameYCache = new Map<string, number>();
+
+  private geometriesCreated = 0;
+  private geometriesDisposed = 0;
+  private lastBuildMs = 0;
+  private buildsThisFlush = 0;
+  private disposed = false;
+
+  constructor(options: AburraStreamingWorldOptions) {
+    this.scene = options.scene;
+    this.streamer = options.streamer;
+    this.materials = options.materials;
+    this.colliderIndex = options.colliderIndex ?? new StaticColliderIndex();
+    this.syncPopulationSegments = options.syncPopulationSegments ?? false;
+    this.regions = options.regions;
+    this.ownsMaterials = options.ownsMaterials ?? false;
+    this.nowMs = options.nowMs ?? nowDefault;
+
+    this.rootGroup = new THREE.Group();
+    this.rootGroup.name = 'aburra-streaming-world';
+    this.scene.add(this.rootGroup);
+  }
+
+  private trackGeometry(geom: THREE.BufferGeometry): THREE.BufferGeometry {
+    this.geometriesCreated++;
+    return geom;
+  }
+
+  private disposeGeometry(geom: THREE.BufferGeometry): void {
+    geom.dispose();
+    this.geometriesDisposed++;
+  }
+
+  private enqueueJob(job: BuildJob): void {
+    const jobKey = `${job.kind}:${job.key}`;
+    if (this.queuedJobKeys.has(jobKey)) {
+      const existing = this.buildQueue.find((j) => `${j.kind}:${j.key}` === jobKey);
+      if (existing) {
+        if (job.priority < existing.priority) existing.priority = job.priority;
+        if (job.targetRing) existing.targetRing = job.targetRing;
+      }
+      return;
+    }
+    this.queuedJobKeys.add(jobKey);
+    this.buildQueue.push(job);
+  }
+
+  private computeNeighborGrids(ix: number, iz: number): { grids: NeighborHeightGrids; mask: number } {
+    const north = this.streamer.getHeightGrid(`${ix}_${iz - 1}`);
+    const south = this.streamer.getHeightGrid(`${ix}_${iz + 1}`);
+    const west = this.streamer.getHeightGrid(`${ix - 1}_${iz}`);
+    const east = this.streamer.getHeightGrid(`${ix + 1}_${iz}`);
+    let mask = 0;
+    if (north) mask |= NEIGHBOR_N;
+    if (south) mask |= NEIGHBOR_S;
+    if (west) mask |= NEIGHBOR_W;
+    if (east) mask |= NEIGHBOR_E;
+    return { grids: { north, south, west, east }, mask };
+  }
+
+  private notifyNeighborsOfHeight(ix: number, iz: number): void {
+    const dirs: ReadonlyArray<readonly [number, number]> = [
+      [ix, iz - 1],
+      [ix, iz + 1],
+      [ix - 1, iz],
+      [ix + 1, iz],
+    ];
+    for (let i = 0; i < dirs.length; i++) {
+      const nKey = `${dirs[i][0]}_${dirs[i][1]}`;
+      const rig = this.tileRigs.get(nKey);
+      if (!rig) continue;
+      const { mask } = this.computeNeighborGrids(rig.ix, rig.iz);
+      if (mask !== rig.neighborMask) {
+        this.enqueueJob({ kind: 'terrainNormals', key: nKey, priority: 4 });
+      }
+    }
+  }
+
+  private refreshBaseCutoutForTile(ix: number, iz: number): void {
+    const sx = Math.floor(ix / BASE_CELLS_PER_SIDE);
+    const sz = Math.floor(iz / BASE_CELLS_PER_SIDE);
+    this.refreshBaseCutoutForSupertile(`${sx}_${sz}`);
+  }
+
+  private refreshBaseCutoutForSupertile(supertileKey: string): void {
+    const rig = this.baseRigs.get(supertileKey);
+    if (!rig) return;
+
+    const baseIx = rig.sx * BASE_CELLS_PER_SIDE;
+    const baseIz = rig.sz * BASE_CELLS_PER_SIDE;
+    let mask = 0;
+    for (let cz = 0; cz < BASE_CELLS_PER_SIDE; cz++) {
+      for (let cx = 0; cx < BASE_CELLS_PER_SIDE; cx++) {
+        if (this.tileRigs.has(`${baseIx + cx}_${baseIz + cz}`)) {
+          mask |= 1 << (cz * BASE_CELLS_PER_SIDE + cx);
+        }
+      }
+    }
+    if (mask === rig.hiddenMask16) return;
+
+    rig.hiddenMask16 = mask;
+    const idxAttr = rig.geometry.getIndex();
+    if (!idxAttr) return;
+    const arr = idxAttr.array as Uint16Array | Uint32Array;
+    const activeCount = compactBaseSupertileIndices(rig.data, arr, mask);
+    rig.activeIndexCount = activeCount;
+    idxAttr.needsUpdate = true;
+    rig.geometry.setDrawRange(0, activeCount);
+  }
+
+  /**
+   * Synchronizes desired ring sets from TileStreamer, unloads evicted/out-of-ring rigs,
+   * downgrades colliders cleanly when tiles leave the `near` ring, and queues needed builds.
+   */
+  syncFromStreamer(): void {
+    if (this.disposed) return;
+
+    const nearKeys = this.streamer.getActiveNearKeys();
+    const midKeys = this.streamer.getActiveMidKeys();
+    const farKeys = this.streamer.getActiveFarKeys();
+
+    this.desiredTileRings.clear();
+    for (let i = 0; i < nearKeys.length; i++) {
+      this.desiredTileRings.set(nearKeys[i], 'near');
+    }
+    for (let i = 0; i < midKeys.length; i++) {
+      if (!this.desiredTileRings.has(midKeys[i])) {
+        this.desiredTileRings.set(midKeys[i], 'mid');
+      }
+    }
+
+    this.desiredSupertileRings.clear();
+    for (let i = 0; i < farKeys.length; i++) {
+      this.desiredSupertileRings.set(farKeys[i], 'far');
+    }
+
+    // 1. Unload tile rigs no longer in near/mid
+    const tilesToUnload: string[] = [];
+    this.tileRigs.forEach((rig, key) => {
+      if (!this.desiredTileRings.has(key)) {
+        tilesToUnload.push(key);
+      }
+    });
+    for (let i = 0; i < tilesToUnload.length; i++) {
+      this.unloadTile(tilesToUnload[i]);
+    }
+
+    // 2. Ensure desired near/mid tiles are built or upgraded/downgraded
+    this.desiredTileRings.forEach((ring, key) => {
+      if (ring === 'none') return;
+      const existing = this.tileRigs.get(key);
+      if (existing && existing.ring === ring) return;
+
+      // Immediately remove colliders if downgrading from near -> mid
+      if (existing && existing.ring === 'near' && ring === 'mid' && existing.hasColliders) {
+        this.colliderIndex.removeTile(key);
+        existing.hasColliders = false;
+        existing.roadChunk = null;
+        this.populationDirty = true;
+      }
+
+      if (this.streamer.getTile(key) && this.streamer.getHeightGrid(key)) {
+        this.enqueueJob({
+          kind: 'tile',
+          key,
+          targetRing: ring,
+          priority: ring === 'near' ? 0 : 1,
+        });
+      }
+    });
+
+    // 3. Unload base/lod supertiles outside far ring
+    const baseToUnload: string[] = [];
+    this.baseRigs.forEach((_, key) => {
+      if (!this.desiredSupertileRings.has(key)) baseToUnload.push(key);
+    });
+    for (let i = 0; i < baseToUnload.length; i++) {
+      this.unloadBaseSupertile(baseToUnload[i]);
+    }
+
+    const lodToUnload: string[] = [];
+    this.lodRigs.forEach((_, key) => {
+      if (!this.desiredSupertileRings.has(key)) lodToUnload.push(key);
+    });
+    for (let i = 0; i < lodToUnload.length; i++) {
+      this.unloadLodSupertile(lodToUnload[i]);
+    }
+
+    // 4. Queue ready base & lod supertiles
+    this.desiredSupertileRings.forEach((_, key) => {
+      if (!this.baseRigs.has(key) && this.streamer.getBaseGrid(key)) {
+        this.enqueueJob({ kind: 'base', key, priority: 2 });
+      }
+      if (!this.lodRigs.has(key) && this.streamer.getLodSupertile(key)) {
+        this.enqueueJob({ kind: 'lod', key, priority: 3 });
+      }
+    });
+
+    if (this.populationDirty) {
+      this.rebuildNearRoadCaches();
+    }
+  }
+
+  /**
+   * Builds queued geometry rigs within the frame budget (default max 1 fine tile / 2 ms).
+   */
+  flushBuildQueue(
+    maxTiles: number = DEFAULT_MAX_TILES_PER_FRAME,
+    maxMs: number = DEFAULT_BUILD_BUDGET_MS
+  ): number {
+    if (this.disposed || this.buildQueue.length === 0) {
+      this.lastBuildMs = 0;
+      this.buildsThisFlush = 0;
+      return 0;
+    }
+
+    this.buildQueue.sort((a, b) => a.priority - b.priority);
+    const t0 = this.nowMs();
+    let tilesBuilt = 0;
+    let totalBuilt = 0;
+
+    while (this.buildQueue.length > 0) {
+      const next = this.buildQueue[0];
+      if (next.kind === 'tile' && tilesBuilt >= maxTiles) break;
+      if (totalBuilt > 0 && this.nowMs() - t0 >= maxMs) break;
+
+      const job = this.buildQueue.shift()!;
+      this.queuedJobKeys.delete(`${job.kind}:${job.key}`);
+
+      if (job.kind === 'tile') {
+        const ring = job.targetRing ?? this.desiredTileRings.get(job.key);
+        if (ring === 'near' || ring === 'mid') {
+          if (this.mountTile(job.key, ring)) {
+            tilesBuilt++;
+            totalBuilt++;
+          }
+        }
+      } else if (job.kind === 'base') {
+        if (!this.baseRigs.has(job.key) && this.mountBaseSupertile(job.key)) {
+          totalBuilt++;
+        }
+      } else if (job.kind === 'lod') {
+        if (!this.lodRigs.has(job.key) && this.mountLodSupertile(job.key)) {
+          totalBuilt++;
+        }
+      } else if (job.kind === 'terrainNormals') {
+        if (this.refreshTileTerrainNormals(job.key)) {
+          totalBuilt++;
+        }
+      }
+    }
+
+    if (this.populationDirty) {
+      this.rebuildNearRoadCaches();
+    }
+
+    this.lastBuildMs = this.nowMs() - t0;
+    this.buildsThisFlush = totalBuilt;
+    return totalBuilt;
+  }
+
+  /**
+   * Builds or rebuilds a single fine tile rig for the specified ring ('near' or 'mid').
+   * Public so callers and leak tests can mount tiles deterministically.
+   */
+  mountTile(key: string, ring: 'near' | 'mid'): boolean {
+    const manifest = this.streamer.getManifest();
+    const tile = this.streamer.getTile(key);
+    const grid = this.streamer.getHeightGrid(key);
+    if (!manifest || !tile || !grid) return false;
+
+    // Cleanly dispose any previous rig for this key before mounting the replacement
+    if (this.tileRigs.has(key)) {
+      this.unloadTile(key);
+    }
+
+    const { grids: neighbors, mask: neighborMask } = this.computeNeighborGrids(tile.ix, tile.iz);
+    const group = new THREE.Group();
+    group.name = `aburra-tile-${key}-${ring}`;
+    // Local vertices centered at tile origin avoid float precision jitter across the Valley
+    group.position.set(tile.centerX, 0, tile.centerZ);
+    group.matrixAutoUpdate = false;
+    group.updateMatrix();
+
+    const geometries: THREE.BufferGeometry[] = [];
+    const addMesh = (
+      geomData: RawNonIndexedGeometryData | null,
+      mat: THREE.Material,
+      name: string,
+      withLodWinAttr = false
+    ): void => {
+      if (!geomData) return;
+      const geom = this.trackGeometry(createNonIndexedBufferGeometry(geomData));
+      if (withLodWinAttr) addZeroLodWinAttribute(geom);
+      geometries.push(geom);
+      const mesh = new THREE.Mesh(geom, mat);
+      mesh.name = name;
+      mesh.matrixAutoUpdate = false;
+      mesh.updateMatrix();
+      group.add(mesh);
+    };
+
+    let terrainGeom: THREE.BufferGeometry;
+    let terrainMesh: THREE.Mesh;
+    const hasUrban = tile.buildings.length > 0 || tile.renderRoads.length > 0;
+
+    if (ring === 'near') {
+      const bundle = buildTileNearGeometryBundle(
+        tile,
+        grid,
+        manifest.tileSize,
+        manifest.heightSpacing,
+        neighbors
+      );
+      terrainGeom = this.trackGeometry(createIndexedBufferGeometry(bundle.terrain));
+      geometries.push(terrainGeom);
+      terrainMesh = new THREE.Mesh(terrainGeom, this.materials.terrain);
+      terrainMesh.name = 'terrain';
+      terrainMesh.matrixAutoUpdate = false;
+      terrainMesh.updateMatrix();
+      group.add(terrainMesh);
+
+      addMesh(bundle.roads, this.materials.roads, 'roads');
+      addMesh(bundle.bridges, this.materials.bridges, 'bridges');
+      addMesh(bundle.tunnelPortals, this.materials.tunnelPortals, 'tunnel-portals');
+      addMesh(bundle.water, this.materials.water, 'water');
+      addMesh(bundle.green, this.materials.green, 'green');
+      addMesh(bundle.rail, this.materials.rail, 'rail');
+      addMesh(bundle.walls, this.materials.walls, 'buildings-walls');
+      addMesh(bundle.trim, this.materials.trim, 'buildings-trim');
+      addMesh(bundle.roofs, this.materials.roofs, 'buildings-roofs');
+      addMesh(bundle.windows, this.materials.windows, 'buildings-windows');
+    } else {
+      const bundle = buildTileMidGeometryBundle(
+        tile,
+        grid,
+        manifest.tileSize,
+        manifest.heightSpacing,
+        neighbors
+      );
+      terrainGeom = this.trackGeometry(createIndexedBufferGeometry(bundle.terrain));
+      geometries.push(terrainGeom);
+      terrainMesh = new THREE.Mesh(terrainGeom, this.materials.terrain);
+      terrainMesh.name = 'terrain';
+      terrainMesh.matrixAutoUpdate = false;
+      terrainMesh.updateMatrix();
+      group.add(terrainMesh);
+
+      addMesh(bundle.roads, this.materials.roads, 'roads');
+      addMesh(bundle.bridges, this.materials.bridges, 'bridges');
+      addMesh(bundle.water, this.materials.water, 'water');
+      addMesh(bundle.green, this.materials.green, 'green');
+      addMesh(bundle.rail, this.materials.rail, 'rail');
+      addMesh(bundle.buildingsSimple, this.materials.buildingsSimple, 'buildings-simple', true);
+    }
+
+    this.rootGroup.add(group);
+
+    let hasColliders = false;
+    let roadChunk: TileRoadGraphChunk | null = null;
+    if (ring === 'near') {
+      this.colliderIndex.insertTile(key, buildTileStaticColliders(tile));
+      hasColliders = true;
+      roadChunk = buildTileRoadSegments(tile, manifest.origin);
+      this.populationDirty = true;
+    }
+
+    this.tileRigs.set(key, {
+      key,
+      ix: tile.ix,
+      iz: tile.iz,
+      ring,
+      group,
+      terrainMesh,
+      terrainGeom,
+      geometries,
+      neighborMask,
+      hasUrban,
+      hasColliders,
+      roadChunk,
+    });
+
+    this.refreshBaseCutoutForTile(tile.ix, tile.iz);
+    this.notifyNeighborsOfHeight(tile.ix, tile.iz);
+    return true;
+  }
+
+  /**
+   * Unloads a fine tile rig, disposing all tile-owned BufferGeometries (NEVER shared materials),
+   * removing its static colliders, and revealing the base supertile cell beneath it.
+   */
+  unloadTile(key: string): boolean {
+    const rig = this.tileRigs.get(key);
+    if (!rig) return false;
+
+    this.tileRigs.delete(key);
+    this.rootGroup.remove(rig.group);
+    rig.group.clear();
+
+    for (let i = 0; i < rig.geometries.length; i++) {
+      this.disposeGeometry(rig.geometries[i]);
+    }
+    rig.geometries.length = 0;
+
+    if (rig.hasColliders) {
+      this.colliderIndex.removeTile(key);
+      rig.hasColliders = false;
+      this.populationDirty = true;
+    }
+
+    this.refreshBaseCutoutForTile(rig.ix, rig.iz);
+    return true;
+  }
+
+  private refreshTileTerrainNormals(key: string): boolean {
+    const rig = this.tileRigs.get(key);
+    const manifest = this.streamer.getManifest();
+    const grid = this.streamer.getHeightGrid(key);
+    if (!rig || !manifest || !grid) return false;
+
+    const { grids: neighbors, mask } = this.computeNeighborGrids(rig.ix, rig.iz);
+    if (mask === rig.neighborMask) return false;
+
+    const nextData = buildTileTerrainGeometryData(
+      grid,
+      manifest.tileSize,
+      manifest.heightSpacing,
+      neighbors,
+      rig.hasUrban
+    );
+    const nextGeom = this.trackGeometry(createIndexedBufferGeometry(nextData));
+    const oldGeom = rig.terrainGeom;
+    rig.terrainMesh.geometry = nextGeom;
+    rig.terrainGeom = nextGeom;
+    rig.neighborMask = mask;
+
+    const listIdx = rig.geometries.indexOf(oldGeom);
+    if (listIdx >= 0) {
+      rig.geometries[listIdx] = nextGeom;
+    } else {
+      rig.geometries.push(nextGeom);
+    }
+    this.disposeGeometry(oldGeom);
+    return true;
+  }
+
+  mountBaseSupertile(key: string): boolean {
+    const baseIndex = this.streamer.getBaseIndex();
+    const grid = this.streamer.getBaseGrid(key);
+    if (!baseIndex || !grid) return false;
+
+    if (this.baseRigs.has(key)) {
+      this.unloadBaseSupertile(key);
+    }
+
+    const [sx, sz] = parseGridKey(key);
+    const centerX = baseIndex.gridOriginXZ.minX + (sx + 0.5) * baseIndex.tileSize;
+    const centerZ = baseIndex.gridOriginXZ.minZ + (sz + 0.5) * baseIndex.tileSize;
+
+    const data = buildBaseSupertileGeometryData(grid, baseIndex.tileSize, baseIndex.spacing);
+    const geometry = this.trackGeometry(createIndexedBufferGeometry(data));
+
+    const mesh = new THREE.Mesh(geometry, this.materials.baseTerrain);
+    mesh.name = `aburra-base-mesh-${key}`;
+    mesh.matrixAutoUpdate = false;
+    mesh.updateMatrix();
+
+    const group = new THREE.Group();
+    group.name = `aburra-base-${key}`;
+    group.position.set(centerX, 0, centerZ);
+    group.matrixAutoUpdate = false;
+    group.updateMatrix();
+    group.add(mesh);
+    this.rootGroup.add(group);
+
+    this.baseRigs.set(key, {
+      key,
+      sx,
+      sz,
+      group,
+      mesh,
+      data,
+      geometry,
+      hiddenMask16: 0,
+      activeIndexCount: data.fullIndices.length,
+    });
+
+    this.refreshBaseCutoutForSupertile(key);
+    return true;
+  }
+
+  unloadBaseSupertile(key: string): boolean {
+    const rig = this.baseRigs.get(key);
+    if (!rig) return false;
+    this.baseRigs.delete(key);
+    this.rootGroup.remove(rig.group);
+    rig.group.clear();
+    this.disposeGeometry(rig.geometry);
+    return true;
+  }
+
+  mountLodSupertile(key: string): boolean {
+    const lod = this.streamer.getLodSupertile(key);
+    if (!lod) return false;
+
+    if (this.lodRigs.has(key)) {
+      this.unloadLodSupertile(key);
+    }
+
+    const raw = buildLodSupertileGeometryData(lod);
+    if (!raw) return false;
+
+    const geometry = this.trackGeometry(createNonIndexedBufferGeometry(raw));
+    addZeroLodWinAttribute(geometry);
+
+    const mesh = new THREE.Mesh(geometry, this.materials.lodVolumes);
+    mesh.name = `aburra-lod-mesh-${key}`;
+    mesh.matrixAutoUpdate = false;
+    mesh.updateMatrix();
+
+    const group = new THREE.Group();
+    group.name = `aburra-lod-${key}`;
+    group.position.set(lod.centerX, 0, lod.centerZ);
+    group.matrixAutoUpdate = false;
+    group.updateMatrix();
+    group.add(mesh);
+    this.rootGroup.add(group);
+
+    this.lodRigs.set(key, { key, sx: lod.sx, sz: lod.sz, group, mesh, geometry });
+    return true;
+  }
+
+  unloadLodSupertile(key: string): boolean {
+    const rig = this.lodRigs.get(key);
+    if (!rig) return false;
+    this.lodRigs.delete(key);
+    this.rootGroup.remove(rig.group);
+    rig.group.clear();
+    this.disposeGeometry(rig.geometry);
+    return true;
+  }
+
+  private rebuildNearRoadCaches(): void {
+    this.populationDirty = false;
+    this.nearRoadSegmentsCache.length = 0;
+    this.nearRoadNodesCache.length = 0;
+    this.nearNodeGameYCache.clear();
+    const seenNodes = new Set<string>();
+
+    this.tileRigs.forEach((rig) => {
+      if (rig.ring !== 'near' || !rig.roadChunk) return;
+      const chunk = rig.roadChunk;
+      for (let i = 0; i < chunk.segments.length; i++) {
+        this.nearRoadSegmentsCache.push(chunk.segments[i]);
+      }
+      for (let i = 0; i < chunk.nodes.length; i++) {
+        const n = chunk.nodes[i];
+        if (!seenNodes.has(n.id)) {
+          seenNodes.add(n.id);
+          this.nearRoadNodesCache.push(n);
+          const gy = chunk.nodeGameY.get(n.id);
+          if (gy !== undefined) this.nearNodeGameYCache.set(n.id, gy);
+        }
+      }
+    });
+
+    if (this.syncPopulationSegments) {
+      setDynamicDrivableSegments(this.nearRoadSegmentsCache);
+    }
+  }
+
+  getNearRoadSegments(): ReadonlyArray<RoadSegment> {
+    return this.nearRoadSegmentsCache;
+  }
+
+  getNearRoadNodes(): ReadonlyArray<RoadNode> {
+    return this.nearRoadNodesCache;
+  }
+
+  getNodeGameY(nodeId: string): number | null {
+    return this.nearNodeGameYCache.get(nodeId) ?? null;
+  }
+
+  getBaseHiddenMask(key: string): number {
+    return this.baseRigs.get(key)?.hiddenMask16 ?? 0;
+  }
+
+  getBaseActiveIndexCount(key: string): number {
+    return this.baseRigs.get(key)?.activeIndexCount ?? 0;
+  }
+
+  heightAt(x: number, z: number): number | null {
+    return this.streamer.heightAt(x, z);
+  }
+
+  sectorNameAt(x: number, z: number): string {
+    return this.streamer.sectorNameAt(x, z);
+  }
+
+  evaluatePlayerZone(x: number, z: number): PlayableAreaEvaluation {
+    return evaluatePlayableArea(this.streamer, x, z, this.regions);
+  }
+
+  clampPlayerPosition(
+    prevX: number,
+    prevZ: number,
+    nextX: number,
+    nextZ: number,
+    out?: BarrierClampResult
+  ): BarrierClampResult {
+    return clampToPlayableArea(this.streamer, prevX, prevZ, nextX, nextZ, out);
+  }
+
+  /**
+   * Computes a route over graph.bin typed arrays returning points with `y` already
+   * converted from real altitude (`graph.y`) into game Y (`altitude - heightBase`).
+   */
+  routeBetween(start: AburraLatLng, goal: AburraLatLng): AburraRoutePoint[] {
+    const manifest = this.streamer.getManifest();
+    const graph = this.streamer.getGraph();
+    if (!manifest || !graph) return [];
+    return routeOnAburraGraph(graph, manifest.heightBase, manifest.origin, start, goal);
+  }
+
+  getStats(): AburraStreamingWorldStats {
+    let nearTileRigs = 0;
+    let midTileRigs = 0;
+    this.tileRigs.forEach((rig) => {
+      if (rig.ring === 'near') nearTileRigs++;
+      else midTileRigs++;
+    });
+    return {
+      nearTileRigs,
+      midTileRigs,
+      baseRigs: this.baseRigs.size,
+      lodRigs: this.lodRigs.size,
+      queuedBuilds: this.buildQueue.length,
+      geometriesCreated: this.geometriesCreated,
+      geometriesDisposed: this.geometriesDisposed,
+      activeGeometries: this.geometriesCreated - this.geometriesDisposed,
+      activeColliders: this.colliderIndex.size,
+      nearRoadSegmentCount: this.nearRoadSegmentsCache.length,
+      lastBuildMs: this.lastBuildMs,
+      buildsThisFlush: this.buildsThisFlush,
+    };
+  }
+
+  dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+
+    const tileKeys = Array.from(this.tileRigs.keys());
+    for (let i = 0; i < tileKeys.length; i++) this.unloadTile(tileKeys[i]);
+
+    const baseKeys = Array.from(this.baseRigs.keys());
+    for (let i = 0; i < baseKeys.length; i++) this.unloadBaseSupertile(baseKeys[i]);
+
+    const lodKeys = Array.from(this.lodRigs.keys());
+    for (let i = 0; i < lodKeys.length; i++) this.unloadLodSupertile(lodKeys[i]);
+
+    this.buildQueue.length = 0;
+    this.queuedJobKeys.clear();
+    this.nearRoadSegmentsCache.length = 0;
+    this.nearRoadNodesCache.length = 0;
+    this.nearNodeGameYCache.clear();
+
+    if (this.syncPopulationSegments) {
+      setDynamicDrivableSegments(null);
+    }
+
+    this.scene.remove(this.rootGroup);
+    if (this.ownsMaterials) {
+      this.materials.dispose();
+    }
+  }
+}

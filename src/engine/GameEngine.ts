@@ -358,6 +358,11 @@ import {
 } from '../game3d/heroShadow3d';
 import { createCaldasWorldProps3D, type WorldProps3D } from '../game3d/worldProps3d';
 import {
+  createValleWorldProps3D,
+  type ValleWorldProps3D,
+} from '../game3d/aburraWorldAdapter';
+import type { MapId } from '../world/aburraConfig';
+import {
   computePuddleSplashParams,
   getInitialWetnessForWeather,
   stepPuddleWetness,
@@ -591,6 +596,7 @@ export interface GameEngineCallbacks {
   inputControllerRef: MutableRef<InputController | null>;
   actionsRef: MutableRef<any>;
   onProgress?: (progress: number, label: string) => void;
+  selectedMapId?: MapId;
 }
 
 interface EngineMutableState {
@@ -824,6 +830,11 @@ export class GameEngine {
   private readonly camera!: THREE.PerspectiveCamera;
   private readonly weatherRig!: Weather3DRig;
   private readonly worldProps!: WorldProps3D;
+  private readonly valleAdapter: ValleWorldProps3D | null = null;
+  private lastSafeValleX: number | null = null;
+  private lastSafeValleZ: number | null = null;
+  private lastValleZoneWarning: string | null = null;
+  private lastValleLoadingZone = false;
   private readonly headlightMainBeam!: THREE.SpotLight;
   private readonly headlightMainTarget!: THREE.Object3D;
   private readonly headlightRightBeam!: THREE.SpotLight;
@@ -1277,11 +1288,24 @@ export class GameEngine {
       weatherRig.setSolarTimeHours(22.5);
     }
     callbacks.onProgress?.(0.62, 'Construyendo ciudad y terreno…');
-    const worldProps = createCaldasWorldProps3D(
-      scene,
-      Math.min(maxAnisotropyRef.current, initSettings.anisotropy),
-      compressionCaps
-    );
+    let worldProps: WorldProps3D;
+    if (callbacks.selectedMapId === 'aburra') {
+      const valleAdapter = createValleWorldProps3D(
+        scene,
+        Math.min(maxAnisotropyRef.current, initSettings.anisotropy),
+        compressionCaps,
+        initSettings.preset,
+        callbacks.onProgress
+      );
+      this.valleAdapter = valleAdapter;
+      worldProps = valleAdapter;
+    } else {
+      worldProps = createCaldasWorldProps3D(
+        scene,
+        Math.min(maxAnisotropyRef.current, initSettings.anisotropy),
+        compressionCaps
+      );
+    }
     worldPropsRef.current = worldProps;
     if (placesRef.current.length > 0) {
       worldProps.setLivePlaces(placesRef.current);
@@ -2044,6 +2068,10 @@ export class GameEngine {
 
   public resetSpeechState(): void {
     resetPlayerSpeechState(_playerSpeechState);
+  }
+
+  public getValleAdapter(): ValleWorldProps3D | null {
+    return this.valleAdapter;
   }
 
   public dispose(): void {
@@ -6329,6 +6357,43 @@ export class GameEngine {
           sunDirZ: weatherOut.sunDirZ,
         }
       );
+      if (this.valleAdapter) {
+        const playerState = playerRef.current;
+        const pxNow = _pxzScratch.x;
+        const pzNow = _pxzScratch.z;
+        const zone = this.valleAdapter.evaluatePlayerZone(pxNow, pzNow);
+        this.lastValleZoneWarning = zone.warningText;
+        this.lastValleLoadingZone = zone.shouldFreezePlayer;
+        if (this.lastSafeValleX === null || this.lastSafeValleZ === null) {
+          this.lastSafeValleX = pxNow;
+          this.lastSafeValleZ = pzNow;
+        }
+        if (zone.shouldFreezePlayer) {
+          const safeLL = metersXZToLatLng(this.lastSafeValleX, this.lastSafeValleZ);
+          playerState.lat = safeLL.lat;
+          playerState.lng = safeLL.lng;
+          playerState.speed = 0;
+          playerState.verticalVel = 0;
+        } else if (!zone.isInside) {
+          const clamped = this.valleAdapter.clampPlayerPosition(
+            this.lastSafeValleX,
+            this.lastSafeValleZ,
+            pxNow,
+            pzNow
+          );
+          if (clamped.blocked) {
+            const safeLL = metersXZToLatLng(clamped.x, clamped.z);
+            playerState.lat = safeLL.lat;
+            playerState.lng = safeLL.lng;
+            playerState.speed = 0;
+          }
+          this.lastSafeValleX = clamped.x;
+          this.lastSafeValleZ = clamped.z;
+        } else {
+          this.lastSafeValleX = pxNow;
+          this.lastSafeValleZ = pzNow;
+        }
+      }
       weatherRig.setAirborneFactor(worldProps.getAirborneFactor());
       if (shadowsActiveNow && (phase !== 'paused' || st.settingsChangedThisFrame)) {
         const shadowMoved = weatherRig.syncShadowLight(_targetWorld);
@@ -7178,6 +7243,8 @@ export class GameEngine {
           toastText: toastRef.current ? toastRef.current.text : null,
           vehicleBanner: vehicleBannerRef.current ? vehicleBannerRef.current.info : null,
           zoneBanner: zoneBannerRef.current ? zoneBannerRef.current.info : null,
+          zoneWarningText: this.valleAdapter ? this.lastValleZoneWarning : null,
+          loadingZone: this.valleAdapter ? this.lastValleLoadingZone : false,
           equippedWeapon: player.equippedWeapon ?? 'unarmed',
           pistolAmmo: player.pistolAmmo ?? PISTOL_MAG_SIZE,
           pistolMagSize: player.pistolMagSize ?? PISTOL_MAG_SIZE,

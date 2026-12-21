@@ -115,8 +115,8 @@ test('appFlow records ENGINE_ERROR and clears it on RETURN_TO_TITLE', () => {
   assert.equal(state.error, null);
 });
 
-test('aburraConfig keeps Valle disabled while ABURRA_ENGINE_READY is false or manifest has no regions', () => {
-  assert.equal(ABURRA_ENGINE_READY, false);
+test('aburraConfig enables Valle when ABURRA_ENGINE_READY is true and manifest has regions', () => {
+  assert.equal(ABURRA_ENGINE_READY, true);
   const manifestWithCaldas = { regions: [{ id: 'caldas', nombre: 'Caldas' }] };
   const emptyManifest = { regions: [] };
 

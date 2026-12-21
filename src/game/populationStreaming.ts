@@ -74,13 +74,17 @@ interface DrivableSegEntry {
 }
 
 let DRIVABLE_SEGMENTS: DrivableSegEntry[] = [];
+let dynamicSegmentsOverride: ReadonlyArray<RoadSegment> | null = null;
 
-function buildDrivableSegments(segments: ReadonlyArray<RoadSegment>): DrivableSegEntry[] {
+function buildDrivableSegments(
+  segments: ReadonlyArray<RoadSegment>,
+  requireActiveMapNodes: boolean
+): DrivableSegEntry[] {
   const list: DrivableSegEntry[] = [];
   for (let i = 0; i < segments.length; i++) {
     const seg = segments[i];
     if (seg.roadClass >= 5) continue;
-    if (!getRoadNodeById(seg.aId) || !getRoadNodeById(seg.bId)) continue;
+    if (requireActiveMapNodes && (!getRoadNodeById(seg.aId) || !getRoadNodeById(seg.bId))) continue;
     const dx = seg.bx - seg.ax;
     const dz = seg.bz - seg.az;
     const len = Math.hypot(dx, dz);
@@ -97,9 +101,28 @@ function buildDrivableSegments(segments: ReadonlyArray<RoadSegment>): DrivableSe
   return list;
 }
 
-DRIVABLE_SEGMENTS = buildDrivableSegments(getActiveMap().roads.segments);
+/**
+ * Restricts population spawning to loaded near-tile segments in streamed worlds.
+ * Pass `null` to restore the active static map's segments (Caldas clásico default).
+ */
+export function setDynamicDrivableSegments(segments: ReadonlyArray<RoadSegment> | null): void {
+  dynamicSegmentsOverride = segments;
+  if (segments === null) {
+    DRIVABLE_SEGMENTS = buildDrivableSegments(getActiveMap().roads.segments, true);
+  } else {
+    DRIVABLE_SEGMENTS = buildDrivableSegments(segments, false);
+  }
+}
+
+export function getDrivableSegmentCount(): number {
+  return DRIVABLE_SEGMENTS.length;
+}
+
+DRIVABLE_SEGMENTS = buildDrivableSegments(getActiveMap().roads.segments, true);
 subscribeActiveMap((map) => {
-  DRIVABLE_SEGMENTS = buildDrivableSegments(map.roads.segments);
+  if (dynamicSegmentsOverride === null) {
+    DRIVABLE_SEGMENTS = buildDrivableSegments(map.roads.segments, true);
+  }
 });
 
 // Pre-allocated typed-array scratch buffers & entity pools (zero steady-state GC)

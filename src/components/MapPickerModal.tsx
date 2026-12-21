@@ -1,10 +1,13 @@
 import React from 'react';
 import type { GamepadProfile } from '../game/gamepad';
 import type { CaldasPlace, CustomWaypoint, LatLng, Vehicle, WantedState } from '../game/types';
+import type { MapId } from '../world/aburraConfig';
 import { CaldasrottenMenuMap } from './CaldasrottenMenuMap';
+import { ValleMapModal } from './ValleMapModal';
 
 interface MapPickerModalProps {
   open: boolean;
+  mapId?: MapId;
   playerPos: LatLng;
   playerHeading?: number;
   vehicles?: Vehicle[];
@@ -22,6 +25,7 @@ interface MapPickerModalProps {
 
 export const MapPickerModal: React.FC<MapPickerModalProps> = ({
   open,
+  mapId = 'caldas',
   playerPos,
   playerHeading = -Math.PI / 2,
   vehicles = [],
@@ -36,6 +40,19 @@ export const MapPickerModal: React.FC<MapPickerModalProps> = ({
   onSelectDestination,
   onClearDestination,
 }) => {
+  if (mapId === 'aburra') {
+    return (
+      <ValleMapModal
+        open={open}
+        playerPos={playerPos}
+        activeWaypoint={activeWaypoint}
+        onClose={onClose}
+        onSelectDestination={onSelectDestination}
+        onClearDestination={onClearDestination}
+      />
+    );
+  }
+
   return (
     <CaldasrottenMenuMap
       open={open}

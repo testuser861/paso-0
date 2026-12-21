@@ -284,6 +284,27 @@ export class TileStreamer {
             resolver(msg);
           }
         });
+        const failWorker = (ev: Event) => {
+          const detail =
+            ev instanceof ErrorEvent && ev.message ? ev.message : 'Error en Web Worker de streaming';
+          const failed = this.worker;
+          this.worker = null;
+          failed?.terminate();
+          this.errorCount++;
+          this.callbacks.onError?.('tileWorker', detail);
+          for (const [reqId, resolver] of this.pendingWorkerResolvers.entries()) {
+            this.pendingWorkerResolvers.delete(reqId);
+            resolver({
+              type: 'error',
+              requestId: reqId,
+              kind: 'manifest',
+              message: detail,
+              aborted: false,
+            });
+          }
+        };
+        this.worker.addEventListener('error', failWorker);
+        this.worker.addEventListener('messageerror', failWorker);
       }
     }
   }

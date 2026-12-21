@@ -119,6 +119,8 @@ export function hudSnapshotsEqual(a: HudSnapshot, b: HudSnapshot): boolean {
     a.toastText !== b.toastText ||
     a.vehicleBanner !== b.vehicleBanner ||
     a.zoneBanner !== b.zoneBanner ||
+    (a.zoneWarningText ?? null) !== (b.zoneWarningText ?? null) ||
+    Boolean(a.loadingZone) !== Boolean(b.loadingZone) ||
     a.equippedWeapon !== b.equippedWeapon ||
     a.pistolAmmo !== b.pistolAmmo ||
     (a.molotovAmmo ?? MOLOTOV_INITIAL_AMMO) !== (b.molotovAmmo ?? MOLOTOV_INITIAL_AMMO) ||

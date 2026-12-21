@@ -83,6 +83,11 @@ interface DeveloperMenuModalProps {
   onTeleport: (spot: DevTeleportSpot) => void;
   onTeleportRandomRamp: () => void;
   onRegenerateRamps: () => void;
+  isValleMap?: boolean;
+  regionTeleports?: ReadonlyArray<{ id: string; nombre: string; lat: number; lng: number }>;
+  onTeleportRegion?: (region: { id: string; nombre: string; lat: number; lng: number }) => void;
+  streamingOverlayOpen?: boolean;
+  onToggleStreamingOverlay?: () => void;
 }
 
 const WEATHER_TRANSITION_MODES: ReadonlyArray<{
@@ -151,6 +156,11 @@ export const DeveloperMenuModal: React.FC<DeveloperMenuModalProps> = ({
   onTeleport,
   onTeleportRandomRamp,
   onRegenerateRamps,
+  isValleMap = false,
+  regionTeleports = [],
+  onTeleportRegion,
+  streamingOverlayOpen = false,
+  onToggleStreamingOverlay,
 }) => {
   const [activeTab, setActiveTab] = useState<DevMenuTabId>('player');
   const [selectedVehicle, setSelectedVehicle] = useState<VehicleKind>('wolverine');
@@ -773,10 +783,45 @@ export const DeveloperMenuModal: React.FC<DeveloperMenuModalProps> = ({
 
         {activeTab === 'tp' && (
           <>
+            {onToggleStreamingOverlay && (
+              <button
+                type="button"
+                onClick={onToggleStreamingOverlay}
+                className={`w-full px-2 py-1.5 rounded border text-[11px] font-bold transition-colors cursor-pointer ${
+                  streamingOverlayOpen
+                    ? 'border-emerald-400/70 bg-emerald-500/20 text-emerald-200'
+                    : 'border-white/15 bg-white/5 hover:bg-white/12 text-[#f4f1ea]/85'
+                }`}
+              >
+                {streamingOverlayOpen ? 'Overlay streaming: ON' : 'Overlay streaming: OFF'}
+              </button>
+            )}
+
+            {isValleMap && regionTeleports.length > 0 && onTeleportRegion && (
+              <div className="space-y-1">
+                <div className="text-[10px] font-bold uppercase tracking-wider text-amber-300">
+                  Regiones integradas (Valle)
+                </div>
+                <div className="grid grid-cols-2 gap-1.5">
+                  {regionTeleports.map((reg) => (
+                    <button
+                      key={reg.id}
+                      type="button"
+                      data-gp-default={reg.id === 'caldas' ? 'true' : undefined}
+                      onClick={() => onTeleportRegion(reg)}
+                      className="text-left px-2 py-1.5 rounded border border-amber-400/40 bg-amber-500/12 hover:bg-amber-500/22 text-[10px] font-semibold text-amber-100 leading-tight transition-colors cursor-pointer"
+                    >
+                      {reg.nombre}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
             <div className="grid grid-cols-2 gap-1.5">
               <button
                 type="button"
-                data-gp-default="true"
+                data-gp-default={!isValleMap ? 'true' : undefined}
                 onClick={onTeleportRandomRamp}
                 className="px-2 py-1.5 rounded bg-amber-500 hover:bg-amber-400 text-[#090d14] text-[11px] font-extrabold transition-colors cursor-pointer"
               >

@@ -1,0 +1,1135 @@
+import * as THREE from 'three';
+import {
+  computeBuildingArchSpec,
+  emitEdgeArchitecturalDetails,
+  emitRooftopDetails,
+  ensureOutwardPolygonWinding,
+  pushVerticalQuad,
+  type ArchLayerBuffer,
+} from '../../game3d/buildingArchitecture';
+import { sampleHeightGridBilinear } from './aburraReaders';
+import type {
+  DecodedHeightGrid,
+  LodSupertileData,
+  RenderRoad,
+  TileBuilding,
+  TileData,
+  TileGreenArea,
+  TileRail,
+  TileWater,
+} from './types';
+
+export const BUILDING_BURY_DEPTH_M = 5.0;
+export const TERRAIN_SKIRT_DROP_M = 18.0;
+export const BASE_CELLS_PER_SIDE = 4; // 4x4 = 16 cells of 500 m inside each 2x2 km supertile
+
+/** Converts absolute altitude in meters (as stored in graph.bin) to game Y (altitude - heightBase). */
+export function graphYToGameY(graphAltitudeM: number, heightBase: number): number {
+  return graphAltitudeM - heightBase;
+}
+
+/** Converts integer decimeters relative to heightBase (as stored in tiles) to game Y meters. */
+export function dmToGameY(dm: number): number {
+  return dm * 0.1;
+}
+
+/** Converts game Y meters back to absolute altitude in meters. */
+export function gameYToAltitudeM(gameY: number, heightBase: number): number {
+  return gameY + heightBase;
+}
+
+export interface NeighborHeightGrids {
+  north?: DecodedHeightGrid | null;
+  south?: DecodedHeightGrid | null;
+  west?: DecodedHeightGrid | null;
+  east?: DecodedHeightGrid | null;
+}
+
+export interface RawIndexedGeometryData {
+  positions: Float32Array;
+  normals: Float32Array;
+  uvs: Float32Array;
+  colors: Float32Array;
+  indices: Uint16Array | Uint32Array;
+}
+
+export interface BaseSupertileGeometryData extends RawIndexedGeometryData {
+  /** Index range metadata for each of the 16 (4x4) 500 m sub-cells (row-major sz*4 + sx). */
+  cellIndexOffsets: Int32Array;
+  cellIndexCounts: Int32Array;
+  /** Full unmasked index array so toggling visible fine-tile cells compacts with zero allocations. */
+  fullIndices: Uint16Array | Uint32Array;
+}
+
+export interface RawNonIndexedGeometryData {
+  positions: Float32Array;
+  normals: Float32Array;
+  uvs: Float32Array;
+  colors: Float32Array;
+  matParams?: Float32Array;
+}
+
+export interface TileNearGeometryBundle {
+  terrain: RawIndexedGeometryData;
+  roads: RawNonIndexedGeometryData | null;
+  bridges: RawNonIndexedGeometryData | null;
+  tunnelPortals: RawNonIndexedGeometryData | null;
+  water: RawNonIndexedGeometryData | null;
+  green: RawNonIndexedGeometryData | null;
+  rail: RawNonIndexedGeometryData | null;
+  walls: RawNonIndexedGeometryData | null;
+  trim: RawNonIndexedGeometryData | null;
+  roofs: RawNonIndexedGeometryData | null;
+  windows: RawNonIndexedGeometryData | null;
+}
+
+export interface TileMidGeometryBundle {
+  terrain: RawIndexedGeometryData;
+  roads: RawNonIndexedGeometryData | null;
+  bridges: RawNonIndexedGeometryData | null;
+  water: RawNonIndexedGeometryData | null;
+  green: RawNonIndexedGeometryData | null;
+  rail: RawNonIndexedGeometryData | null;
+  buildingsSimple: RawNonIndexedGeometryData | null;
+}
+
+// Style palette matching Caldas clásico (src/game/geo.ts style codes)
+const STYLE_WALL_COLORS: ReadonlyArray<readonly [number, number, number]> = [
+  [0.74, 0.38, 0.27], // 0 brick
+  [0.91, 0.87, 0.79], // 1 colonial
+  [0.78, 0.80, 0.82], // 2 modern
+  [0.92, 0.89, 0.82], // 3 church
+  [0.62, 0.65, 0.69], // 4 industrial
+  [0.88, 0.90, 0.92], // 5 hospital
+];
+
+const STYLE_ROOF_COLORS: ReadonlyArray<readonly [number, number, number]> = [
+  [0.58, 0.27, 0.17], // 0 brick clay tile
+  [0.62, 0.30, 0.19], // 1 colonial terracotta
+  [0.44, 0.46, 0.49], // 2 modern slab
+  [0.48, 0.22, 0.16], // 3 church roof
+  [0.39, 0.44, 0.48], // 4 industrial zinc
+  [0.52, 0.56, 0.60], // 5 hospital roof
+];
+
+const STYLE_NAMES = ['brick', 'colonial', 'modern', 'church', 'industrial', 'hospital'] as const;
+
+function lerp(a: number, b: number, t: number): number {
+  return a + (b - a) * t;
+}
+
+function clamp01(v: number): number {
+  return v < 0 ? 0 : v > 1 ? 1 : v;
+}
+
+function makeLayerBuf(): ArchLayerBuffer {
+  return { pos: [], norm: [], uv: [], col: [], matParams: [] };
+}
+
+function finalizeLayerBuf(buf: ArchLayerBuffer, includeMatParams = false): RawNonIndexedGeometryData | null {
+  if (buf.pos.length === 0) return null;
+  return {
+    positions: new Float32Array(buf.pos),
+    normals: new Float32Array(buf.norm),
+    uvs: new Float32Array(buf.uv),
+    colors: new Float32Array(buf.col),
+    matParams: includeMatParams && buf.matParams.length > 0 ? new Float32Array(buf.matParams) : undefined,
+  };
+}
+
+function pushTri(
+  buf: ArchLayerBuffer,
+  ax: number, ay: number, az: number,
+  bx: number, by: number, bz: number,
+  cx: number, cy: number, cz: number,
+  nx: number, ny: number, nz: number,
+  au: number, av: number,
+  bu: number, bv: number,
+  cu: number, cv: number,
+  r: number, g: number, b: number
+): void {
+  buf.pos.push(ax, ay, az, bx, by, bz, cx, cy, cz);
+  buf.norm.push(nx, ny, nz, nx, ny, nz, nx, ny, nz);
+  buf.uv.push(au, av, bu, bv, cu, cv);
+  buf.col.push(r, g, b, r, g, b, r, g, b);
+}
+
+function pushBox(
+  buf: ArchLayerBuffer,
+  cx: number,
+  minY: number,
+  cz: number,
+  halfW: number,
+  height: number,
+  halfD: number,
+  r: number,
+  g: number,
+  b: number,
+  topTint = 1.04,
+  sideShade = 0.88
+): void {
+  const x0 = cx - halfW;
+  const x1 = cx + halfW;
+  const z0 = cz - halfD;
+  const z1 = cz + halfD;
+  const y0 = minY;
+  const y1 = minY + height;
+
+  // Top (+Y)
+  pushTri(buf, x0, y1, z0, x0, y1, z1, x1, y1, z1, 0, 1, 0, 0, 0, 0, 1, 1, 1, r * topTint, g * topTint, b * topTint);
+  pushTri(buf, x0, y1, z0, x1, y1, z1, x1, y1, z0, 0, 1, 0, 0, 0, 1, 1, 1, 0, r * topTint, g * topTint, b * topTint);
+  // North (-Z)
+  pushTri(buf, x1, y0, z0, x1, y1, z0, x0, y1, z0, 0, 0, -1, 0, 0, 0, 1, 1, 1, r * sideShade, g * sideShade, b * sideShade);
+  pushTri(buf, x1, y0, z0, x0, y1, z0, x0, y0, z0, 0, 0, -1, 0, 0, 1, 1, 1, 0, r * sideShade, g * sideShade, b * sideShade);
+  // South (+Z)
+  pushTri(buf, x0, y0, z1, x0, y1, z1, x1, y1, z1, 0, 0, 1, 0, 0, 0, 1, 1, 1, r * sideShade, g * sideShade, b * sideShade);
+  pushTri(buf, x0, y0, z1, x1, y1, z1, x1, y0, z1, 0, 0, 1, 0, 0, 1, 1, 1, 0, r * sideShade, g * sideShade, b * sideShade);
+  // West (-X)
+  pushTri(buf, x0, y0, z0, x0, y1, z0, x0, y1, z1, -1, 0, 0, 0, 0, 0, 1, 1, 1, r * (sideShade * 0.94), g * (sideShade * 0.94), b * (sideShade * 0.94));
+  pushTri(buf, x0, y0, z0, x0, y1, z1, x0, y0, z1, -1, 0, 0, 0, 0, 1, 1, 1, 0, r * (sideShade * 0.94), g * (sideShade * 0.94), b * (sideShade * 0.94));
+  // East (+X)
+  pushTri(buf, x1, y0, z1, x1, y1, z1, x1, y1, z0, 1, 0, 0, 0, 0, 0, 1, 1, 1, r * (sideShade * 0.94), g * (sideShade * 0.94), b * (sideShade * 0.94));
+  pushTri(buf, x1, y0, z1, x1, y1, z0, x1, y0, z0, 1, 0, 0, 0, 0, 1, 1, 1, 0, r * (sideShade * 0.94), g * (sideShade * 0.94), b * (sideShade * 0.94));
+}
+
+function sampleLocalTileHeightY(grid: DecodedHeightGrid, tileSizeM: number, lx: number, lz: number): number {
+  const half = tileSizeM * 0.5;
+  const spacing = tileSizeM / (grid.samplesPerSide - 1);
+  return sampleHeightGridBilinear(
+    grid.heightsY,
+    -half,
+    -half,
+    grid.samplesPerSide,
+    grid.samplesPerSide,
+    spacing,
+    lx,
+    lz
+  );
+}
+
+function roadYOffsetForClass(roadClass: number): number {
+  if (roadClass <= 0) return 0.14;
+  if (roadClass === 1) return 0.125;
+  if (roadClass === 2) return 0.11;
+  if (roadClass === 3) return 0.095;
+  if (roadClass === 4) return 0.085;
+  return 0.075;
+}
+
+function sampleTerrainVertexColor(gameY: number, isUrban: boolean): [number, number, number] {
+  // Matches worldProps3d.ts terrain vertex color palette (urban gray-brown -> low/high Andean grass)
+  const hNorm = clamp01(gameY / 700);
+  const baseR = isUrban ? lerp(0.556, 0.361, 0.45) : 0.361;
+  const baseG = isUrban ? lerp(0.533, 0.541, 0.45) : 0.541;
+  const baseB = isUrban ? lerp(0.494, 0.278, 0.45) : 0.278;
+  const r = lerp(baseR, 0.263, hNorm * 0.72);
+  const g = lerp(baseG, 0.412, hNorm * 0.72);
+  const b = lerp(baseB, 0.212, hNorm * 0.72);
+  const ao = 0.88 + hNorm * 0.1;
+  return [r * ao, g * ao, b * ao];
+}
+
+/**
+ * Builds a local-space terrain BufferGeometry payload (centered at tile center) with:
+ * - Seamless edge normals using neighboring height grids when available
+ * - 18 m hanging skirts along all 4 sides to seal T-junctions against coarser base terrain
+ */
+export function buildTileTerrainGeometryData(
+  grid: DecodedHeightGrid,
+  tileSizeM: number,
+  spacingM: number,
+  neighbors?: NeighborHeightGrids,
+  hasUrbanFeatures = false
+): RawIndexedGeometryData {
+  const N = grid.samplesPerSide;
+  const half = tileSizeM * 0.5;
+  const segs = N - 1;
+  const baseVertCount = N * N;
+  const skirtVertCount = N * 4;
+  const totalVerts = baseVertCount + skirtVertCount;
+
+  const positions = new Float32Array(totalVerts * 3);
+  const normals = new Float32Array(totalVerts * 3);
+  const uvs = new Float32Array(totalVerts * 2);
+  const colors = new Float32Array(totalVerts * 3);
+
+  const sampleHeightWithNeighbors = (cx: number, rz: number): number => {
+    if (cx < 0) {
+      if (neighbors?.west && neighbors.west.samplesPerSide === N) {
+        return neighbors.west.heightsY[Math.max(0, Math.min(N - 1, rz)) * N + (N - 2)];
+      }
+      return grid.heightsY[Math.max(0, Math.min(N - 1, rz)) * N];
+    }
+    if (cx >= N) {
+      if (neighbors?.east && neighbors.east.samplesPerSide === N) {
+        return neighbors.east.heightsY[Math.max(0, Math.min(N - 1, rz)) * N + 1];
+      }
+      return grid.heightsY[Math.max(0, Math.min(N - 1, rz)) * N + (N - 1)];
+    }
+    if (rz < 0) {
+      if (neighbors?.north && neighbors.north.samplesPerSide === N) {
+        return neighbors.north.heightsY[(N - 2) * N + cx];
+      }
+      return grid.heightsY[cx];
+    }
+    if (rz >= N) {
+      if (neighbors?.south && neighbors.south.samplesPerSide === N) {
+        return neighbors.south.heightsY[N + cx];
+      }
+      return grid.heightsY[(N - 1) * N + cx];
+    }
+    return grid.heightsY[rz * N + cx];
+  };
+
+  for (let rz = 0; rz < N; rz++) {
+    const lz = -half + rz * spacingM;
+    const vCoord = 1 - rz / segs;
+    for (let cx = 0; cx < N; cx++) {
+      const idx = rz * N + cx;
+      const vi = idx * 3;
+      const ui = idx * 2;
+      const lx = -half + cx * spacingM;
+      const y = grid.heightsY[idx];
+
+      const hL = sampleHeightWithNeighbors(cx - 1, rz);
+      const hR = sampleHeightWithNeighbors(cx + 1, rz);
+      const hD = sampleHeightWithNeighbors(cx, rz - 1);
+      const hU = sampleHeightWithNeighbors(cx, rz + 1);
+      const nx = hL - hR;
+      const ny = spacingM * 2;
+      const nz = hD - hU;
+      const invLen = 1 / (Math.hypot(nx, ny, nz) || 1);
+
+      positions[vi] = lx;
+      positions[vi + 1] = y;
+      positions[vi + 2] = lz;
+
+      normals[vi] = nx * invLen;
+      normals[vi + 1] = ny * invLen;
+      normals[vi + 2] = nz * invLen;
+
+      uvs[ui] = cx / segs;
+      uvs[ui + 1] = vCoord;
+
+      const [cr, cg, cb] = sampleTerrainVertexColor(y, hasUrbanFeatures);
+      colors[vi] = cr;
+      colors[vi + 1] = cg;
+      colors[vi + 2] = cb;
+    }
+  }
+
+  // Hanging skirts along North, South, West, East borders
+  const northSkirtStart = baseVertCount;
+  const southSkirtStart = northSkirtStart + N;
+  const westSkirtStart = southSkirtStart + N;
+  const eastSkirtStart = westSkirtStart + N;
+
+  const copySkirtVert = (srcIdx: number, dstIdx: number, snx: number, snz: number) => {
+    const sv = srcIdx * 3;
+    const dv = dstIdx * 3;
+    const su = srcIdx * 2;
+    const du = dstIdx * 2;
+    positions[dv] = positions[sv];
+    positions[dv + 1] = positions[sv + 1] - TERRAIN_SKIRT_DROP_M;
+    positions[dv + 2] = positions[sv + 2];
+    normals[dv] = snx;
+    normals[dv + 1] = 0;
+    normals[dv + 2] = snz;
+    uvs[du] = uvs[su];
+    uvs[du + 1] = uvs[su + 1];
+    colors[dv] = colors[sv] * 0.72;
+    colors[dv + 1] = colors[sv + 1] * 0.72;
+    colors[dv + 2] = colors[sv + 2] * 0.72;
+  };
+
+  for (let i = 0; i < N; i++) {
+    copySkirtVert(i, northSkirtStart + i, 0, -1); // north (rz=0)
+    copySkirtVert((N - 1) * N + i, southSkirtStart + i, 0, 1); // south (rz=N-1)
+    copySkirtVert(i * N, westSkirtStart + i, -1, 0); // west (cx=0)
+    copySkirtVert(i * N + (N - 1), eastSkirtStart + i, 1, 0); // east (cx=N-1)
+  }
+
+  const surfaceTriIndices = segs * segs * 6;
+  const skirtTriIndices = 4 * segs * 6;
+  const indices = new Uint16Array(surfaceTriIndices + skirtTriIndices);
+  let ii = 0;
+
+  // Main terrain surface (CCW looking from +Y)
+  for (let rz = 0; rz < segs; rz++) {
+    for (let cx = 0; cx < segs; cx++) {
+      const a = rz * N + cx;
+      const b = a + 1;
+      const d = (rz + 1) * N + cx;
+      const e = d + 1;
+      indices[ii++] = a;
+      indices[ii++] = d;
+      indices[ii++] = b;
+      indices[ii++] = b;
+      indices[ii++] = d;
+      indices[ii++] = e;
+    }
+  }
+
+  // Skirts facing outward along each border
+  for (let i = 0; i < segs; i++) {
+    // North edge
+    const nt0 = i;
+    const nt1 = i + 1;
+    const nb0 = northSkirtStart + i;
+    const nb1 = northSkirtStart + i + 1;
+    indices[ii++] = nt0;
+    indices[ii++] = nt1;
+    indices[ii++] = nb0;
+    indices[ii++] = nb0;
+    indices[ii++] = nt1;
+    indices[ii++] = nb1;
+
+    // South edge
+    const st0 = (N - 1) * N + i;
+    const st1 = st0 + 1;
+    const sb0 = southSkirtStart + i;
+    const sb1 = southSkirtStart + i + 1;
+    indices[ii++] = st0;
+    indices[ii++] = sb0;
+    indices[ii++] = st1;
+    indices[ii++] = sb0;
+    indices[ii++] = sb1;
+    indices[ii++] = st1;
+
+    // West edge
+    const wt0 = i * N;
+    const wt1 = (i + 1) * N;
+    const wb0 = westSkirtStart + i;
+    const wb1 = westSkirtStart + i + 1;
+    indices[ii++] = wt0;
+    indices[ii++] = wb0;
+    indices[ii++] = wt1;
+    indices[ii++] = wb0;
+    indices[ii++] = wb1;
+    indices[ii++] = wt1;
+
+    // East edge
+    const et0 = i * N + (N - 1);
+    const et1 = (i + 1) * N + (N - 1);
+    const eb0 = eastSkirtStart + i;
+    const eb1 = eastSkirtStart + i + 1;
+    indices[ii++] = et0;
+    indices[ii++] = et1;
+    indices[ii++] = eb0;
+    indices[ii++] = eb0;
+    indices[ii++] = et1;
+    indices[ii++] = eb1;
+  }
+
+  return { positions, normals, uvs, colors, indices };
+}
+
+/**
+ * Builds a 2x2 km coarse base terrain supertile partitioned into 16 (4x4) 500 m geometry groups
+ * so cells covered by loaded fine terrain tiles can be masked out cleanly (0 z-fighting).
+ */
+export function buildBaseSupertileGeometryData(
+  grid: DecodedHeightGrid,
+  supertileSizeM: number,
+  spacingM: number
+): BaseSupertileGeometryData {
+  const N = grid.samplesPerSide;
+  const segs = N - 1;
+  const half = supertileSizeM * 0.5;
+  const vertCount = N * N;
+
+  const positions = new Float32Array(vertCount * 3);
+  const normals = new Float32Array(vertCount * 3);
+  const uvs = new Float32Array(vertCount * 2);
+  const colors = new Float32Array(vertCount * 3);
+
+  for (let rz = 0; rz < N; rz++) {
+    const lz = -half + rz * spacingM;
+    const vCoord = 1 - rz / segs;
+    for (let cx = 0; cx < N; cx++) {
+      const idx = rz * N + cx;
+      const vi = idx * 3;
+      const ui = idx * 2;
+      const lx = -half + cx * spacingM;
+      const y = grid.heightsY[idx];
+
+      const hL = grid.heightsY[rz * N + Math.max(0, cx - 1)];
+      const hR = grid.heightsY[rz * N + Math.min(N - 1, cx + 1)];
+      const hD = grid.heightsY[Math.max(0, rz - 1) * N + cx];
+      const hU = grid.heightsY[Math.min(N - 1, rz + 1) * N + cx];
+      const nx = hL - hR;
+      const ny = spacingM * 2;
+      const nz = hD - hU;
+      const invLen = 1 / (Math.hypot(nx, ny, nz) || 1);
+
+      positions[vi] = lx;
+      positions[vi + 1] = y;
+      positions[vi + 2] = lz;
+      normals[vi] = nx * invLen;
+      normals[vi + 1] = ny * invLen;
+      normals[vi + 2] = nz * invLen;
+      uvs[ui] = cx / segs;
+      uvs[ui + 1] = vCoord;
+
+      const [cr, cg, cb] = sampleTerrainVertexColor(y, false);
+      colors[vi] = cr;
+      colors[vi + 1] = cg;
+      colors[vi + 2] = cb;
+    }
+  }
+
+  const cellsPerSide = BASE_CELLS_PER_SIDE;
+  const segsPerCell = segs / cellsPerSide;
+  const cellCount = cellsPerSide * cellsPerSide;
+  const cellIndexOffsets = new Int32Array(cellCount);
+  const cellIndexCounts = new Int32Array(cellCount);
+  const fullIndices = new Uint16Array(segs * segs * 6);
+
+  let cursor = 0;
+  for (let cz = 0; cz < cellsPerSide; cz++) {
+    const r0 = Math.floor(cz * segsPerCell);
+    const r1 = Math.floor((cz + 1) * segsPerCell);
+    for (let cx = 0; cx < cellsPerSide; cx++) {
+      const c0 = Math.floor(cx * segsPerCell);
+      const c1 = Math.floor((cx + 1) * segsPerCell);
+      const cellIdx = cz * cellsPerSide + cx;
+      cellIndexOffsets[cellIdx] = cursor;
+      for (let r = r0; r < r1; r++) {
+        for (let c = c0; c < c1; c++) {
+          const a = r * N + c;
+          const b = a + 1;
+          const d = (r + 1) * N + c;
+          const e = d + 1;
+          fullIndices[cursor++] = a;
+          fullIndices[cursor++] = d;
+          fullIndices[cursor++] = b;
+          fullIndices[cursor++] = b;
+          fullIndices[cursor++] = d;
+          fullIndices[cursor++] = e;
+        }
+      }
+      cellIndexCounts[cellIdx] = cursor - cellIndexOffsets[cellIdx];
+    }
+  }
+
+  return {
+    positions,
+    normals,
+    uvs,
+    colors,
+    indices: new Uint16Array(fullIndices),
+    fullIndices,
+    cellIndexOffsets,
+    cellIndexCounts,
+  };
+}
+
+/**
+ * Rewrites a base supertile's active index buffer in-place to exclude any 500 m cell
+ * whose bit is set in `hiddenMask16` (zero allocations, single draw call).
+ * Returns the active index count to pass to `geometry.setDrawRange(0, count)`.
+ */
+export function compactBaseSupertileIndices(
+  data: BaseSupertileGeometryData,
+  targetIndices: Uint16Array | Uint32Array,
+  hiddenMask16: number
+): number {
+  let write = 0;
+  const full = data.fullIndices;
+  for (let cellIdx = 0; cellIdx < 16; cellIdx++) {
+    if ((hiddenMask16 & (1 << cellIdx)) !== 0) continue;
+    const off = data.cellIndexOffsets[cellIdx];
+    const end = off + data.cellIndexCounts[cellIdx];
+    for (let i = off; i < end; i++) {
+      targetIndices[write++] = full[i];
+    }
+  }
+  return write;
+}
+
+function appendRoadRibbon(
+  buf: ArchLayerBuffer,
+  road: RenderRoad,
+  grid: DecodedHeightGrid,
+  tileSizeM: number,
+  isBridge: boolean
+): void {
+  const pts = road.ptsDm;
+  const vertCount = Math.floor(pts.length / 2);
+  if (vertCount < 2) return;
+
+  const halfW = Math.max(1.5, road.widthM * 0.5);
+  const yOff = roadYOffsetForClass(road.roadClass);
+  const tint = road.roadClass <= 1 ? 0.94 : road.roadClass === 5 ? 1.18 : 1.0;
+
+  let accumDist = 0;
+  for (let i = 0; i < vertCount - 1; i++) {
+    const x0 = pts[i * 2] * 0.1;
+    const z0 = pts[i * 2 + 1] * 0.1;
+    const x1 = pts[(i + 1) * 2] * 0.1;
+    const z1 = pts[(i + 1) * 2 + 1] * 0.1;
+    const dx = x1 - x0;
+    const dz = z1 - z0;
+    const len = Math.hypot(dx, dz);
+    if (len < 0.05) continue;
+
+    const px = (-dz / len) * halfW;
+    const pz = (dx / len) * halfW;
+
+    const y0 =
+      isBridge && road.yDm && road.yDm[i] !== undefined
+        ? dmToGameY(road.yDm[i]) + 0.12
+        : sampleLocalTileHeightY(grid, tileSizeM, x0, z0) + yOff;
+    const y1 =
+      isBridge && road.yDm && road.yDm[i + 1] !== undefined
+        ? dmToGameY(road.yDm[i + 1]) + 0.12
+        : sampleLocalTileHeightY(grid, tileSizeM, x1, z1) + yOff;
+
+    const v0 = accumDist / 10;
+    accumDist += len;
+    const v1 = accumDist / 10;
+
+    pushTri(buf, x0 + px, y0, z0 + pz, x1 + px, y1, z1 + pz, x1 - px, y1, z1 - pz, 0, 1, 0, 0, v0, 0, v1, 1, v1, tint, tint, tint);
+    pushTri(buf, x0 + px, y0, z0 + pz, x1 - px, y1, z1 - pz, x0 - px, y0, z0 - pz, 0, 1, 0, 0, v0, 1, v1, 1, v0, tint, tint, tint);
+
+    if (isBridge) {
+      // Concrete bridge deck underside & side parapets
+      const deckThick = 0.85;
+      pushTri(buf, x0 - px, y0 - deckThick, z0 - pz, x1 - px, y1 - deckThick, z1 - pz, x1 + px, y1 - deckThick, z1 + pz, 0, -1, 0, 0, v0, 0, v1, 1, v1, 0.56, 0.58, 0.60);
+      pushTri(buf, x0 - px, y0 - deckThick, z0 - pz, x1 + px, y1 - deckThick, z1 + pz, x0 + px, y0 - deckThick, z0 + pz, 0, -1, 0, 0, v0, 1, v1, 1, v0, 0.56, 0.58, 0.60);
+
+      // Left parapet
+      pushTri(buf, x0 + px, y0 - deckThick, z0 + pz, x0 + px, y0 + 0.85, z0 + pz, x1 + px, y1 + 0.85, z1 + pz, -dz / len, 0, dx / len, 0, 0, 0, 1, 1, 1, 0.68, 0.69, 0.70);
+      pushTri(buf, x0 + px, y0 - deckThick, z0 + pz, x1 + px, y1 + 0.85, z1 + pz, x1 + px, y1 - deckThick, z1 + pz, -dz / len, 0, dx / len, 0, 0, 1, 1, 1, 0, 0.68, 0.69, 0.70);
+      // Right parapet
+      pushTri(buf, x1 - px, y1 - deckThick, z1 - pz, x1 - px, y1 + 0.85, z1 - pz, x0 - px, y0 + 0.85, z0 - pz, dz / len, 0, -dx / len, 0, 0, 0, 1, 1, 1, 0.68, 0.69, 0.70);
+      pushTri(buf, x1 - px, y1 - deckThick, z1 - pz, x0 - px, y0 + 0.85, z0 - pz, x0 - px, y0 - deckThick, z0 - pz, dz / len, 0, -dx / len, 0, 0, 1, 1, 1, 0, 0.68, 0.69, 0.70);
+    }
+  }
+
+  // Bridge support pillars extending straight into the terrain below
+  if (isBridge && road.pillarsDm && road.pillarsDm.length >= 2) {
+    for (let i = 0; i < road.pillarsDm.length - 1; i += 2) {
+      const px = road.pillarsDm[i] * 0.1;
+      const pz = road.pillarsDm[i + 1] * 0.1;
+      const groundY = sampleLocalTileHeightY(grid, tileSizeM, px, pz);
+      let deckY = groundY + Math.max(5.0, road.layer * 6.0);
+      if (road.yDm && road.yDm.length > 0) {
+        let bestD = Infinity;
+        for (let k = 0; k < vertCount; k++) {
+          const d = Math.hypot(pts[k * 2] * 0.1 - px, pts[k * 2 + 1] * 0.1 - pz);
+          if (d < bestD && road.yDm[k] !== undefined) {
+            bestD = d;
+            deckY = dmToGameY(road.yDm[k]);
+          }
+        }
+      }
+      const colH = Math.max(2.0, deckY - groundY + 1.5);
+      pushBox(buf, px, groundY - 1.5, pz, Math.min(1.4, halfW * 0.35), colH, Math.min(1.4, halfW * 0.35), 0.64, 0.65, 0.66);
+    }
+  }
+}
+
+function buildRoadAndTunnelData(
+  roads: ReadonlyArray<RenderRoad>,
+  grid: DecodedHeightGrid,
+  tileSizeM: number
+): {
+  roads: RawNonIndexedGeometryData | null;
+  bridges: RawNonIndexedGeometryData | null;
+  tunnelPortals: RawNonIndexedGeometryData | null;
+} {
+  const roadBuf = makeLayerBuf();
+  const bridgeBuf = makeLayerBuf();
+  const portalBuf = makeLayerBuf();
+
+  for (let i = 0; i < roads.length; i++) {
+    const r = roads[i];
+    if (r.tunnel) {
+      // Tunnels do not modify terrain; draw only their portals
+      if (r.tunnelPortalsDm && r.tunnelPortalsDm.length >= 2) {
+        const halfW = Math.max(3.5, r.widthM * 0.65);
+        for (let p = 0; p < r.tunnelPortalsDm.length - 1; p += 2) {
+          const px = r.tunnelPortalsDm[p] * 0.1;
+          const pz = r.tunnelPortalsDm[p + 1] * 0.1;
+          const gy = sampleLocalTileHeightY(grid, tileSizeM, px, pz);
+          // Concrete tunnel portal frame (two side piers + lintel)
+          pushBox(portalBuf, px - halfW, gy - 1.5, pz, 0.9, 6.2, 1.4, 0.52, 0.54, 0.56);
+          pushBox(portalBuf, px + halfW, gy - 1.5, pz, 0.9, 6.2, 1.4, 0.52, 0.54, 0.56);
+          pushBox(portalBuf, px, gy + 4.1, pz, halfW + 1.0, 1.6, 1.6, 0.45, 0.47, 0.49);
+        }
+      }
+      continue;
+    }
+    if (r.bridge) {
+      appendRoadRibbon(bridgeBuf, r, grid, tileSizeM, true);
+    } else {
+      appendRoadRibbon(roadBuf, r, grid, tileSizeM, false);
+    }
+  }
+
+  return {
+    roads: finalizeLayerBuf(roadBuf),
+    bridges: finalizeLayerBuf(bridgeBuf),
+    tunnelPortals: finalizeLayerBuf(portalBuf),
+  };
+}
+
+function appendPolygonFlat(
+  buf: ArchLayerBuffer,
+  ptsDm: ReadonlyArray<number>,
+  grid: DecodedHeightGrid,
+  tileSizeM: number,
+  yOffset: number,
+  r: number,
+  g: number,
+  b: number
+): void {
+  const n = Math.floor(ptsDm.length / 2);
+  if (n < 3) return;
+  const contour: THREE.Vector2[] = [];
+  let sumY = 0;
+  for (let i = 0; i < n; i++) {
+    const x = ptsDm[i * 2] * 0.1;
+    const z = ptsDm[i * 2 + 1] * 0.1;
+    contour.push(new THREE.Vector2(x, z));
+    sumY += sampleLocalTileHeightY(grid, tileSizeM, x, z);
+  }
+  const tris = THREE.ShapeUtils.triangulateShape(contour, []);
+  const avgY = sumY / n + yOffset;
+  for (let t = 0; t < tris.length; t++) {
+    const [ia, ib, ic] = tris[t];
+    const a = contour[ia];
+    const bPt = contour[ib];
+    const c = contour[ic];
+    // Ensure upward-facing winding (+Y)
+    const crossY = (bPt.x - a.x) * (c.y - a.y) - (bPt.y - a.y) * (c.x - a.x);
+    if (crossY <= 0) {
+      pushTri(buf, a.x, avgY, a.y, bPt.x, avgY, bPt.y, c.x, avgY, c.y, 0, 1, 0, a.x / 16, a.y / 16, bPt.x / 16, bPt.y / 16, c.x / 16, c.y / 16, r, g, b);
+    } else {
+      pushTri(buf, a.x, avgY, a.y, c.x, avgY, c.y, bPt.x, avgY, bPt.y, 0, 1, 0, a.x / 16, a.y / 16, c.x / 16, c.y / 16, bPt.x / 16, bPt.y / 16, r, g, b);
+    }
+  }
+}
+
+function buildWaterGeometryData(
+  water: ReadonlyArray<TileWater>,
+  grid: DecodedHeightGrid,
+  tileSizeM: number
+): RawNonIndexedGeometryData | null {
+  const buf = makeLayerBuf();
+  for (let i = 0; i < water.length; i++) {
+    const w = water[i];
+    if (w.isPolygon) {
+      appendPolygonFlat(buf, w.ptsDm, grid, tileSizeM, 0.22, 0.9, 0.96, 1.0);
+    } else {
+      const pts = w.ptsDm;
+      const n = Math.floor(pts.length / 2);
+      if (n < 2) continue;
+      const halfW = Math.max(1.2, (w.widthDm * 0.1) * 0.5);
+      let vDist = 0;
+      for (let k = 0; k < n - 1; k++) {
+        const x0 = pts[k * 2] * 0.1;
+        const z0 = pts[k * 2 + 1] * 0.1;
+        const x1 = pts[(k + 1) * 2] * 0.1;
+        const z1 = pts[(k + 1) * 2 + 1] * 0.1;
+        const dx = x1 - x0;
+        const dz = z1 - z0;
+        const len = Math.hypot(dx, dz);
+        if (len < 0.05) continue;
+        const px = (-dz / len) * halfW;
+        const pz = (dx / len) * halfW;
+        const y0 = sampleLocalTileHeightY(grid, tileSizeM, x0, z0) + 0.18;
+        const y1 = sampleLocalTileHeightY(grid, tileSizeM, x1, z1) + 0.18;
+        const v0 = vDist / 18;
+        vDist += len;
+        const v1 = vDist / 18;
+        pushTri(buf, x0 + px, y0, z0 + pz, x1 + px, y1, z1 + pz, x1 - px, y1, z1 - pz, 0, 1, 0, 0, v0, 0, v1, 1, v1, 1, 1, 1);
+        pushTri(buf, x0 + px, y0, z0 + pz, x1 - px, y1, z1 - pz, x0 - px, y0, z0 - pz, 0, 1, 0, 0, v0, 1, v1, 1, v0, 1, 1, 1);
+      }
+    }
+  }
+  return finalizeLayerBuf(buf);
+}
+
+function buildGreenGeometryData(
+  green: ReadonlyArray<TileGreenArea>,
+  grid: DecodedHeightGrid,
+  tileSizeM: number
+): RawNonIndexedGeometryData | null {
+  const buf = makeLayerBuf();
+  for (let i = 0; i < green.length; i++) {
+    const g = green[i];
+    if (g.kind === 3) continue; // skip broad urban landuse tint to avoid covering terrain/roads
+    const r = g.kind === 0 ? 0.34 : g.kind === 1 ? 0.28 : 0.30;
+    const gr = g.kind === 0 ? 0.56 : g.kind === 1 ? 0.62 : 0.52;
+    const b = g.kind === 0 ? 0.30 : g.kind === 1 ? 0.26 : 0.24;
+    appendPolygonFlat(buf, g.ptsDm, grid, tileSizeM, 0.045, r, gr, b);
+  }
+  return finalizeLayerBuf(buf);
+}
+
+function buildRailGeometryData(
+  rail: ReadonlyArray<TileRail>,
+  grid: DecodedHeightGrid,
+  tileSizeM: number
+): RawNonIndexedGeometryData | null {
+  const buf = makeLayerBuf();
+  for (let i = 0; i < rail.length; i++) {
+    const r = rail[i];
+    if (r.tunnel) continue;
+    const pts = r.ptsDm;
+    const n = Math.floor(pts.length / 2);
+    if (n < 2) continue;
+    const halfW = r.kind === 'gondola' || r.kind === 'cable_car' ? 0.45 : 3.2;
+    for (let k = 0; k < n - 1; k++) {
+      const x0 = pts[k * 2] * 0.1;
+      const z0 = pts[k * 2 + 1] * 0.1;
+      const x1 = pts[(k + 1) * 2] * 0.1;
+      const z1 = pts[(k + 1) * 2 + 1] * 0.1;
+      const dx = x1 - x0;
+      const dz = z1 - z0;
+      const len = Math.hypot(dx, dz);
+      if (len < 0.05) continue;
+      const px = (-dz / len) * halfW;
+      const pz = (dx / len) * halfW;
+      const y0 =
+        r.bridge && r.yDm && r.yDm[k] !== undefined
+          ? dmToGameY(r.yDm[k])
+          : sampleLocalTileHeightY(grid, tileSizeM, x0, z0) + 0.22;
+      const y1 =
+        r.bridge && r.yDm && r.yDm[k + 1] !== undefined
+          ? dmToGameY(r.yDm[k + 1])
+          : sampleLocalTileHeightY(grid, tileSizeM, x1, z1) + 0.22;
+      pushTri(buf, x0 + px, y0, z0 + pz, x1 + px, y1, z1 + pz, x1 - px, y1, z1 - pz, 0, 1, 0, 0, 0, 0, 1, 1, 1, 0.56, 0.58, 0.62);
+      pushTri(buf, x0 + px, y0, z0 + pz, x1 - px, y1, z1 - pz, x0 - px, y0, z0 - pz, 0, 1, 0, 0, 0, 1, 1, 1, 0, 0.56, 0.58, 0.62);
+      if (r.bridge) {
+        pushTri(buf, x0 - px, y0 - 1.2, z0 - pz, x1 - px, y1 - 1.2, z1 - pz, x1 + px, y1 - 1.2, z1 + pz, 0, -1, 0, 0, 0, 0, 1, 1, 1, 0.44, 0.46, 0.49);
+        pushTri(buf, x0 - px, y0 - 1.2, z0 - pz, x1 + px, y1 - 1.2, z1 + pz, x0 + px, y0 - 1.2, z0 + pz, 0, -1, 0, 0, 0, 1, 1, 1, 0, 0.44, 0.46, 0.49);
+      }
+    }
+    if (r.bridge && r.pillarsDm && r.pillarsDm.length >= 2) {
+      for (let p = 0; p < r.pillarsDm.length - 1; p += 2) {
+        const px = r.pillarsDm[p] * 0.1;
+        const pz = r.pillarsDm[p + 1] * 0.1;
+        const gy = sampleLocalTileHeightY(grid, tileSizeM, px, pz);
+        const h = Math.max(4, 8.0);
+        pushBox(buf, px, gy - 1.5, pz, 1.0, h + 1.5, 1.0, 0.62, 0.63, 0.66);
+      }
+    }
+  }
+  return finalizeLayerBuf(buf);
+}
+
+function buildingToLocalRing(b: TileBuilding): Array<[number, number]> {
+  const ring: Array<[number, number]> = [];
+  for (let i = 0; i < b.polyDm.length - 1; i += 2) {
+    ring.push([b.polyDm[i] * 0.1, b.polyDm[i + 1] * 0.1]);
+  }
+  return ring;
+}
+
+function buildBuildingsNearData(buildings: ReadonlyArray<TileBuilding>): {
+  walls: RawNonIndexedGeometryData | null;
+  trim: RawNonIndexedGeometryData | null;
+  roofs: RawNonIndexedGeometryData | null;
+  windows: RawNonIndexedGeometryData | null;
+} {
+  const wallsBuf = makeLayerBuf();
+  const trimBuf = makeLayerBuf();
+  const roofBuf = makeLayerBuf();
+  const winBuf = makeLayerBuf();
+
+  for (let i = 0; i < buildings.length; i++) {
+    const b = buildings[i];
+    const rawRing = buildingToLocalRing(b);
+    if (rawRing.length < 3) continue;
+
+    const poly = ensureOutwardPolygonWinding(rawRing);
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minZ = Infinity;
+    let maxZ = -Infinity;
+    for (let k = 0; k < poly.length; k++) {
+      const px = poly[k][0];
+      const pz = poly[k][1];
+      if (px < minX) minX = px;
+      if (px > maxX) maxX = px;
+      if (pz < minZ) minZ = pz;
+      if (pz > maxZ) maxZ = pz;
+    }
+
+    const baseGameY = dmToGameY(b.baseYdm);
+    const buriedY = baseGameY - BUILDING_BURY_DEPTH_M;
+    const height = Math.max(2.6, b.heightDm * 0.1);
+    const topY = baseGameY + height;
+    const styleIdx = Math.max(0, Math.min(5, b.styleCode));
+    const styleName = STYLE_NAMES[styleIdx];
+    const [wr, wg, wb] = STYLE_WALL_COLORS[styleIdx];
+    const [rr, rg, rb] = STYLE_ROOF_COLORS[styleIdx];
+    const arch = computeBuildingArchSpec(
+      String(b.osmId),
+      styleName,
+      maxX - minX,
+      maxZ - minZ,
+      height,
+      Math.max(1, b.floors)
+    );
+
+    const contour: THREE.Vector2[] = [];
+    for (let k = 0; k < poly.length; k++) {
+      contour.push(new THREE.Vector2(poly[k][0], poly[k][1]));
+    }
+
+    // Extruded walls (buried 5 m extra into mountain slope) + buildingArchitecture trim/windows
+    for (let e = 0; e < poly.length; e++) {
+      const p0 = poly[e];
+      const p1 = poly[(e + 1) % poly.length];
+      const dx = p1[0] - p0[0];
+      const dz = p1[1] - p0[1];
+      const edgeLen = Math.hypot(dx, dz);
+      if (edgeLen < 0.25) continue;
+      // Outward normal for CW/CCW ring ensured by ensureOutwardPolygonWinding
+      const nx = dz / edgeLen;
+      const nz = -dx / edgeLen;
+      const shade = 0.9 + 0.1 * Math.abs(nx);
+
+      pushVerticalQuad(
+        wallsBuf,
+        p0[0], p0[1],
+        p1[0], p1[1],
+        buriedY,
+        topY,
+        nx, nz,
+        {
+          r: wr * shade,
+          g: wg * shade,
+          b: wb * shade,
+          ao0: 0.72,
+          ao1: 1.0,
+          u0: 0,
+          u1: edgeLen / 4,
+          v0: 0,
+          v1: (topY - buriedY) / 4,
+          styleNorm: arch.styleNorm,
+          seed: arch.seed,
+        }
+      );
+
+      if (arch.isHighDetail) {
+        const zocTopY = Math.min(topY - 0.5, baseGameY + 1.55);
+        emitEdgeArchitecturalDetails(
+          trimBuf,
+          p0[0], p0[1],
+          p1[0], p1[1],
+          nx, nz,
+          edgeLen,
+          buriedY,
+          baseGameY,
+          topY,
+          zocTopY,
+          Math.max(1, b.floors),
+          arch,
+          e,
+          wr, wg, wb,
+          wr * 0.76, wg * 0.76, wb * 0.78
+        );
+      }
+
+      // Simple glazed window strip per floor for crisp architectural depth
+      const floorCount = Math.min(20, Math.max(1, b.floors));
+      if (edgeLen >= 3.2 && height >= 2.8) {
+        const floorH = height / floorCount;
+        const winCount = Math.max(1, Math.min(8, Math.floor(edgeLen / 3.4)));
+        const winW = Math.min(1.5, (edgeLen / winCount) * 0.52);
+        const winH = Math.min(1.45, floorH * 0.52);
+        for (let f = 0; f < floorCount; f++) {
+          const wy0 = baseGameY + f * floorH + floorH * 0.28;
+          const wy1 = wy0 + winH;
+          for (let wIdx = 0; wIdx < winCount; wIdx++) {
+            const tCenter = (wIdx + 0.5) / winCount;
+            const tHalf = (winW * 0.5) / edgeLen;
+            const wx0 = p0[0] + dx * (tCenter - tHalf) + nx * 0.04;
+            const wz0 = p0[1] + dz * (tCenter - tHalf) + nz * 0.04;
+            const wx1 = p0[0] + dx * (tCenter + tHalf) + nx * 0.04;
+            const wz1 = p0[1] + dz * (tCenter + tHalf) + nz * 0.04;
+            pushTri(winBuf, wx0, wy0, wz0, wx1, wy0, wz1, wx1, wy1, wz1, nx, 0, nz, 0, 0, 1, 0, 1, 1, 0.78, 0.86, 0.94);
+            pushTri(winBuf, wx0, wy0, wz0, wx1, wy1, wz1, wx0, wy1, wz0, nx, 0, nz, 0, 0, 1, 1, 0, 1, 0.78, 0.86, 0.94);
+          }
+        }
+      }
+    }
+
+    // Triangulated flat/cap roof
+    const tris = THREE.ShapeUtils.triangulateShape(contour, []);
+    for (let t = 0; t < tris.length; t++) {
+      const [ia, ib, ic] = tris[t];
+      const a = contour[ia];
+      const bPt = contour[ib];
+      const c = contour[ic];
+      const crossY = (bPt.x - a.x) * (c.y - a.y) - (bPt.y - a.y) * (c.x - a.x);
+      if (crossY <= 0) {
+        pushTri(roofBuf, a.x, topY, a.y, bPt.x, topY, bPt.y, c.x, topY, c.y, 0, 1, 0, a.x / 6, a.y / 6, bPt.x / 6, bPt.y / 6, c.x / 6, c.y / 6, rr, rg, rb);
+      } else {
+        pushTri(roofBuf, a.x, topY, a.y, c.x, topY, c.y, bPt.x, topY, bPt.y, 0, 1, 0, a.x / 6, a.y / 6, c.x / 6, c.y / 6, bPt.x / 6, bPt.y / 6, rr, rg, rb);
+      }
+    }
+
+    if (arch.hasRooftopDetails && !arch.isPitched) {
+      const cx = (minX + maxX) * 0.5;
+      const cz = (minZ + maxZ) * 0.5;
+      const spanW = maxX - minX;
+      const spanD = maxZ - minZ;
+      if (spanW >= 5 && spanD >= 5) {
+        emitRooftopDetails(trimBuf, cx, cz, topY, spanW, spanD, 0, arch, wr, wg, wb);
+      }
+    }
+  }
+
+  return {
+    walls: finalizeLayerBuf(wallsBuf, true),
+    trim: finalizeLayerBuf(trimBuf),
+    roofs: finalizeLayerBuf(roofBuf),
+    windows: finalizeLayerBuf(winBuf),
+  };
+}
+
+function buildBuildingsMidSimpleData(buildings: ReadonlyArray<TileBuilding>): RawNonIndexedGeometryData | null {
+  const buf = makeLayerBuf();
+  for (let i = 0; i < buildings.length; i++) {
+    const b = buildings[i];
+    const poly = buildingToLocalRing(b);
+    if (poly.length < 3) continue;
+
+    const baseGameY = dmToGameY(b.baseYdm);
+    const buriedY = baseGameY - BUILDING_BURY_DEPTH_M;
+    const topY = baseGameY + Math.max(2.6, b.heightDm * 0.1);
+    const styleIdx = Math.max(0, Math.min(5, b.styleCode));
+    const [wr, wg, wb] = STYLE_WALL_COLORS[styleIdx];
+    const [rr, rg, rb] = STYLE_ROOF_COLORS[styleIdx];
+
+    const contour: THREE.Vector2[] = [];
+    for (let k = 0; k < poly.length; k++) {
+      contour.push(new THREE.Vector2(poly[k][0], poly[k][1]));
+      const p0 = poly[k];
+      const p1 = poly[(k + 1) % poly.length];
+      const dx = p1[0] - p0[0];
+      const dz = p1[1] - p0[1];
+      const len = Math.hypot(dx, dz);
+      if (len < 0.25) continue;
+      const nx = dz / len;
+      const nz = -dx / len;
+      const shade = 0.85 + 0.15 * Math.abs(nx);
+      pushTri(buf, p0[0], buriedY, p0[1], p1[0], buriedY, p1[1], p1[0], topY, p1[1], nx, 0, nz, 0, 0, 1, 0, 1, 1, wr * shade, wg * shade, wb * shade);
+      pushTri(buf, p0[0], buriedY, p0[1], p1[0], topY, p1[1], p0[0], topY, p0[1], nx, 0, nz, 0, 0, 1, 1, 0, 1, wr * shade, wg * shade, wb * shade);
+    }
+
+    const tris = THREE.ShapeUtils.triangulateShape(contour, []);
+    for (let t = 0; t < tris.length; t++) {
+      const [ia, ib, ic] = tris[t];
+      const a = contour[ia];
+      const bPt = contour[ib];
+      const c = contour[ic];
+      const crossY = (bPt.x - a.x) * (c.y - a.y) - (bPt.y - a.y) * (c.x - a.x);
+      if (crossY <= 0) {
+        pushTri(buf, a.x, topY, a.y, bPt.x, topY, bPt.y, c.x, topY, c.y, 0, 1, 0, 0, 0, 1, 0, 0, 1, rr, rg, rb);
+      } else {
+        pushTri(buf, a.x, topY, a.y, c.x, topY, c.y, bPt.x, topY, bPt.y, 0, 1, 0, 0, 0, 0, 1, 1, 0, rr, rg, rb);
+      }
+    }
+  }
+  return finalizeLayerBuf(buf);
+}
+
+/**
+ * Builds the full detailed near-ring geometry bundle for a tile (local coordinates relative to tile center).
+ */
+export function buildTileNearGeometryBundle(
+  tile: TileData,
+  grid: DecodedHeightGrid,
+  tileSizeM: number,
+  heightSpacingM: number,
+  neighbors?: NeighborHeightGrids
+): TileNearGeometryBundle {
+  const hasUrban = tile.buildings.length > 0 || tile.renderRoads.length > 0;
+  const terrain = buildTileTerrainGeometryData(grid, tileSizeM, heightSpacingM, neighbors, hasUrban);
+  const { roads, bridges, tunnelPortals } = buildRoadAndTunnelData(tile.renderRoads, grid, tileSizeM);
+  const water = buildWaterGeometryData(tile.water, grid, tileSizeM);
+  const green = buildGreenGeometryData(tile.green, grid, tileSizeM);
+  const rail = buildRailGeometryData(tile.rail, grid, tileSizeM);
+  const { walls, trim, roofs, windows } = buildBuildingsNearData(tile.buildings);
+
+  return { terrain, roads, bridges, tunnelPortals, water, green, rail, walls, trim, roofs, windows };
+}
+
+/**
+ * Builds the lightweight mid-ring geometry bundle (simple merged buildings, no trim/windows/tunnel portals).
+ */
+export function buildTileMidGeometryBundle(
+  tile: TileData,
+  grid: DecodedHeightGrid,
+  tileSizeM: number,
+  heightSpacingM: number,
+  neighbors?: NeighborHeightGrids
+): TileMidGeometryBundle {
+  const hasUrban = tile.buildings.length > 0 || tile.renderRoads.length > 0;
+  const terrain = buildTileTerrainGeometryData(grid, tileSizeM, heightSpacingM, neighbors, hasUrban);
+  const { roads, bridges } = buildRoadAndTunnelData(tile.renderRoads, grid, tileSizeM);
+  const water = buildWaterGeometryData(tile.water, grid, tileSizeM);
+  const green = buildGreenGeometryData(tile.green, grid, tileSizeM);
+  const rail = buildRailGeometryData(tile.rail, grid, tileSizeM);
+  const buildingsSimple = buildBuildingsMidSimpleData(tile.buildings);
+
+  return { terrain, roads, bridges, water, green, rail, buildingsSimple };
+}
+
+/**
+ * Merges a 2x2 km LOD supertile's block volumes into a single lightweight geometry payload.
+ */
+export function buildLodSupertileGeometryData(lod: LodSupertileData): RawNonIndexedGeometryData | null {
+  if (lod.volumes.length === 0) return null;
+  const buf = makeLayerBuf();
+  for (let i = 0; i < lod.volumes.length; i++) {
+    const v = lod.volumes[i];
+    const styleIdx = Math.max(0, Math.min(5, v.styleCode));
+    const [wr, wg, wb] = STYLE_WALL_COLORS[styleIdx];
+    const cx = v.cxDm * 0.1;
+    const cz = v.czDm * 0.1;
+    const hw = Math.max(1.0, v.widthDm * 0.05);
+    const hd = Math.max(1.0, v.depthDm * 0.05);
+    const baseGameY = dmToGameY(v.baseYdm) - BUILDING_BURY_DEPTH_M;
+    const h = Math.max(3.0, v.heightDm * 0.1) + BUILDING_BURY_DEPTH_M;
+    pushBox(buf, cx, baseGameY, cz, hw, h, hd, wr, wg, wb, 1.0, 0.86);
+  }
+  return finalizeLayerBuf(buf);
+}
+
+/**
+ * Creates a Three.js BufferGeometry from a raw indexed payload.
+ */
+export function createIndexedBufferGeometry(data: RawIndexedGeometryData): THREE.BufferGeometry {
+  const geom = new THREE.BufferGeometry();
+  geom.setAttribute('position', new THREE.BufferAttribute(data.positions, 3));
+  geom.setAttribute('normal', new THREE.BufferAttribute(data.normals, 3));
+  geom.setAttribute('uv', new THREE.BufferAttribute(data.uvs, 2));
+  geom.setAttribute('color', new THREE.BufferAttribute(data.colors, 3));
+  geom.setIndex(new THREE.BufferAttribute(data.indices, 1));
+  geom.computeBoundingSphere();
+  return geom;
+}
+
+/**
+ * Creates a Three.js BufferGeometry from a raw non-indexed payload.
+ */
+export function createNonIndexedBufferGeometry(data: RawNonIndexedGeometryData): THREE.BufferGeometry {
+  const geom = new THREE.BufferGeometry();
+  geom.setAttribute('position', new THREE.BufferAttribute(data.positions, 3));
+  geom.setAttribute('normal', new THREE.BufferAttribute(data.normals, 3));
+  geom.setAttribute('uv', new THREE.BufferAttribute(data.uvs, 2));
+  geom.setAttribute('color', new THREE.BufferAttribute(data.colors, 3));
+  if (data.matParams) {
+    geom.setAttribute('aMatParams', new THREE.BufferAttribute(data.matParams, 2));
+  }
+  geom.computeBoundingSphere();
+  return geom;
+}

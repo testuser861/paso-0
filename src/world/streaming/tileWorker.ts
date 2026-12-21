@@ -144,7 +144,6 @@ const isDedicatedWorkerContext =
   typeof self !== 'undefined' &&
   typeof (self as unknown as { document?: unknown }).document === 'undefined' &&
   typeof (self as unknown as { postMessage?: unknown }).postMessage === 'function' &&
-  typeof (self as unknown as { importScripts?: unknown }).importScripts !== 'function' &&
   typeof (self as unknown as { WorkerGlobalScope?: unknown }).WorkerGlobalScope !== 'undefined';
 
 if (isDedicatedWorkerContext) {
