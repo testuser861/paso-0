@@ -280,6 +280,152 @@
         "9_70",
         "9_71"
       ]
+    },
+    {
+      "id": "la-estrella",
+      "nombre": "La Estrella",
+      "tiles": [
+        "0_47",
+        "0_48",
+        "0_49",
+        "0_50",
+        "0_51",
+        "0_52",
+        "10_48",
+        "10_49",
+        "10_54",
+        "10_55",
+        "10_56",
+        "10_57",
+        "10_58",
+        "10_59",
+        "11_49",
+        "11_55",
+        "11_56",
+        "11_57",
+        "11_58",
+        "11_59",
+        "12_55",
+        "12_56",
+        "12_57",
+        "12_58",
+        "12_59",
+        "13_56",
+        "13_57",
+        "13_58",
+        "13_59",
+        "14_56",
+        "14_57",
+        "14_58",
+        "15_57",
+        "15_58",
+        "1_47",
+        "1_48",
+        "1_49",
+        "1_50",
+        "1_51",
+        "1_52",
+        "1_53",
+        "1_54",
+        "1_55",
+        "1_56",
+        "2_48",
+        "2_49",
+        "2_50",
+        "2_51",
+        "2_52",
+        "2_53",
+        "2_54",
+        "2_55",
+        "2_56",
+        "2_57",
+        "3_47",
+        "3_48",
+        "3_49",
+        "3_50",
+        "3_51",
+        "3_52",
+        "3_53",
+        "3_54",
+        "3_55",
+        "3_56",
+        "3_57",
+        "3_58",
+        "4_47",
+        "4_48",
+        "4_49",
+        "4_50",
+        "4_51",
+        "4_52",
+        "4_53",
+        "4_54",
+        "4_55",
+        "4_56",
+        "4_57",
+        "4_58",
+        "4_59",
+        "5_47",
+        "5_48",
+        "5_49",
+        "5_50",
+        "5_51",
+        "5_52",
+        "5_53",
+        "5_54",
+        "5_55",
+        "5_56",
+        "5_57",
+        "5_58",
+        "5_59",
+        "6_47",
+        "6_48",
+        "6_49",
+        "6_50",
+        "6_51",
+        "6_52",
+        "6_53",
+        "6_54",
+        "6_55",
+        "6_56",
+        "6_57",
+        "6_58",
+        "6_59",
+        "7_47",
+        "7_48",
+        "7_49",
+        "7_50",
+        "7_51",
+        "7_52",
+        "7_53",
+        "7_54",
+        "7_55",
+        "7_56",
+        "7_57",
+        "7_58",
+        "7_59",
+        "8_48",
+        "8_49",
+        "8_50",
+        "8_51",
+        "8_52",
+        "8_53",
+        "8_54",
+        "8_55",
+        "8_56",
+        "8_57",
+        "8_58",
+        "9_48",
+        "9_49",
+        "9_50",
+        "9_51",
+        "9_52",
+        "9_53",
+        "9_54",
+        "9_55",
+        "9_56",
+        "9_57",
+        "9_58"
+      ]
     }
   ],
   "municipalities": [
@@ -289,7 +435,9 @@
     "Sabaneta",
     "Envigado",
     "El Retiro",
-    "Amagá"
+    "Amagá",
+    "Medellín",
+    "Itagüí"
   ],
   "barrios": [
     "Romeral",
@@ -2400,6 +2548,1126 @@
       "roads": 0,
       "minY": 2732.4,
       "maxY": 3083
+    },
+    "0_47": {
+      "region": "la-estrella",
+      "bytes": 26447,
+      "buildings": 0,
+      "roads": 3,
+      "minY": 2519,
+      "maxY": 2853.6
+    },
+    "1_47": {
+      "region": "la-estrella",
+      "bytes": 24607,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2354.9,
+      "maxY": 2625.9
+    },
+    "3_47": {
+      "region": "la-estrella",
+      "bytes": 22841,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 2054.7,
+      "maxY": 2276.5
+    },
+    "4_47": {
+      "region": "la-estrella",
+      "bytes": 27845,
+      "buildings": 1,
+      "roads": 13,
+      "minY": 1973.6,
+      "maxY": 2111.8
+    },
+    "5_47": {
+      "region": "la-estrella",
+      "bytes": 25249,
+      "buildings": 0,
+      "roads": 12,
+      "minY": 1889.3,
+      "maxY": 1994.5
+    },
+    "6_47": {
+      "region": "la-estrella",
+      "bytes": 26144,
+      "buildings": 0,
+      "roads": 25,
+      "minY": 1821.7,
+      "maxY": 1900.8
+    },
+    "7_47": {
+      "region": "la-estrella",
+      "bytes": 28575,
+      "buildings": 16,
+      "roads": 55,
+      "minY": 1764.3,
+      "maxY": 1833.4
+    },
+    "0_48": {
+      "region": "la-estrella",
+      "bytes": 25938,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 2543.3,
+      "maxY": 2853.6
+    },
+    "1_48": {
+      "region": "la-estrella",
+      "bytes": 25180,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2338.4,
+      "maxY": 2648.9
+    },
+    "2_48": {
+      "region": "la-estrella",
+      "bytes": 23947,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2169.9,
+      "maxY": 2412.2
+    },
+    "3_48": {
+      "region": "la-estrella",
+      "bytes": 23018,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2058.4,
+      "maxY": 2282.5
+    },
+    "4_48": {
+      "region": "la-estrella",
+      "bytes": 25791,
+      "buildings": 0,
+      "roads": 7,
+      "minY": 1969.8,
+      "maxY": 2129.2
+    },
+    "5_48": {
+      "region": "la-estrella",
+      "bytes": 25382,
+      "buildings": 3,
+      "roads": 24,
+      "minY": 1895.6,
+      "maxY": 1990
+    },
+    "6_48": {
+      "region": "la-estrella",
+      "bytes": 25866,
+      "buildings": 2,
+      "roads": 21,
+      "minY": 1821.7,
+      "maxY": 1901.5
+    },
+    "7_48": {
+      "region": "la-estrella",
+      "bytes": 25390,
+      "buildings": 19,
+      "roads": 46,
+      "minY": 1761.1,
+      "maxY": 1838.9
+    },
+    "8_48": {
+      "region": "la-estrella",
+      "bytes": 29043,
+      "buildings": 45,
+      "roads": 73,
+      "minY": 1718.4,
+      "maxY": 1776.9
+    },
+    "9_48": {
+      "region": "la-estrella",
+      "bytes": 26632,
+      "buildings": 3,
+      "roads": 72,
+      "minY": 1671.5,
+      "maxY": 1732
+    },
+    "10_48": {
+      "region": "la-estrella",
+      "bytes": 26397,
+      "buildings": 6,
+      "roads": 40,
+      "minY": 1633.5,
+      "maxY": 1692.5
+    },
+    "0_49": {
+      "region": "la-estrella",
+      "bytes": 26627,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 2539.1,
+      "maxY": 2854.6
+    },
+    "1_49": {
+      "region": "la-estrella",
+      "bytes": 24216,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2346.3,
+      "maxY": 2699.7
+    },
+    "2_49": {
+      "region": "la-estrella",
+      "bytes": 25135,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 2232.3,
+      "maxY": 2540.3
+    },
+    "3_49": {
+      "region": "la-estrella",
+      "bytes": 25872,
+      "buildings": 0,
+      "roads": 3,
+      "minY": 2054.4,
+      "maxY": 2320.4
+    },
+    "4_49": {
+      "region": "la-estrella",
+      "bytes": 30922,
+      "buildings": 2,
+      "roads": 14,
+      "minY": 1952,
+      "maxY": 2168.8
+    },
+    "5_49": {
+      "region": "la-estrella",
+      "bytes": 23347,
+      "buildings": 3,
+      "roads": 14,
+      "minY": 1873.9,
+      "maxY": 1998.4
+    },
+    "6_49": {
+      "region": "la-estrella",
+      "bytes": 23006,
+      "buildings": 1,
+      "roads": 16,
+      "minY": 1800.8,
+      "maxY": 1900.5
+    },
+    "7_49": {
+      "region": "la-estrella",
+      "bytes": 26692,
+      "buildings": 7,
+      "roads": 50,
+      "minY": 1753.1,
+      "maxY": 1837.7
+    },
+    "8_49": {
+      "region": "la-estrella",
+      "bytes": 30131,
+      "buildings": 7,
+      "roads": 56,
+      "minY": 1694.8,
+      "maxY": 1775.1
+    },
+    "9_49": {
+      "region": "la-estrella",
+      "bytes": 30808,
+      "buildings": 4,
+      "roads": 57,
+      "minY": 1652.7,
+      "maxY": 1724.2
+    },
+    "10_49": {
+      "region": "la-estrella",
+      "bytes": 26130,
+      "buildings": 23,
+      "roads": 29,
+      "minY": 1617.8,
+      "maxY": 1676.9
+    },
+    "11_49": {
+      "region": "la-estrella",
+      "bytes": 35395,
+      "buildings": 62,
+      "roads": 85,
+      "minY": 1588.5,
+      "maxY": 1654.7
+    },
+    "0_50": {
+      "region": "la-estrella",
+      "bytes": 26858,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 2699.7,
+      "maxY": 2947.1
+    },
+    "1_50": {
+      "region": "la-estrella",
+      "bytes": 25433,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2434.2,
+      "maxY": 2786.4
+    },
+    "2_50": {
+      "region": "la-estrella",
+      "bytes": 25896,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 2239.1,
+      "maxY": 2554.8
+    },
+    "3_50": {
+      "region": "la-estrella",
+      "bytes": 24503,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2105.2,
+      "maxY": 2402.4
+    },
+    "4_50": {
+      "region": "la-estrella",
+      "bytes": 28709,
+      "buildings": 0,
+      "roads": 5,
+      "minY": 1935.5,
+      "maxY": 2179.7
+    },
+    "5_50": {
+      "region": "la-estrella",
+      "bytes": 30133,
+      "buildings": 13,
+      "roads": 15,
+      "minY": 1849.2,
+      "maxY": 2004.6
+    },
+    "6_50": {
+      "region": "la-estrella",
+      "bytes": 29975,
+      "buildings": 9,
+      "roads": 28,
+      "minY": 1790.3,
+      "maxY": 1928.5
+    },
+    "7_50": {
+      "region": "la-estrella",
+      "bytes": 26707,
+      "buildings": 0,
+      "roads": 33,
+      "minY": 1725.5,
+      "maxY": 1810.8
+    },
+    "8_50": {
+      "region": "la-estrella",
+      "bytes": 31113,
+      "buildings": 21,
+      "roads": 41,
+      "minY": 1680.5,
+      "maxY": 1754.6
+    },
+    "9_50": {
+      "region": "la-estrella",
+      "bytes": 35721,
+      "buildings": 3,
+      "roads": 75,
+      "minY": 1635.5,
+      "maxY": 1711.6
+    },
+    "0_51": {
+      "region": "la-estrella",
+      "bytes": 24933,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 2721.5,
+      "maxY": 2925.3
+    },
+    "1_51": {
+      "region": "la-estrella",
+      "bytes": 25402,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2464.9,
+      "maxY": 2812.8
+    },
+    "2_51": {
+      "region": "la-estrella",
+      "bytes": 25287,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2278.4,
+      "maxY": 2614
+    },
+    "3_51": {
+      "region": "la-estrella",
+      "bytes": 24989,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2089,
+      "maxY": 2402
+    },
+    "4_51": {
+      "region": "la-estrella",
+      "bytes": 24900,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 1948.6,
+      "maxY": 2176.2
+    },
+    "5_51": {
+      "region": "la-estrella",
+      "bytes": 25816,
+      "buildings": 0,
+      "roads": 3,
+      "minY": 1913.2,
+      "maxY": 2066.4
+    },
+    "6_51": {
+      "region": "la-estrella",
+      "bytes": 29134,
+      "buildings": 0,
+      "roads": 4,
+      "minY": 1793.8,
+      "maxY": 1983.2
+    },
+    "7_51": {
+      "region": "la-estrella",
+      "bytes": 26204,
+      "buildings": 0,
+      "roads": 5,
+      "minY": 1716.5,
+      "maxY": 1843.3
+    },
+    "8_51": {
+      "region": "la-estrella",
+      "bytes": 26177,
+      "buildings": 0,
+      "roads": 15,
+      "minY": 1671.6,
+      "maxY": 1781
+    },
+    "9_51": {
+      "region": "la-estrella",
+      "bytes": 31091,
+      "buildings": 0,
+      "roads": 20,
+      "minY": 1640.8,
+      "maxY": 1769.5
+    },
+    "0_52": {
+      "region": "la-estrella",
+      "bytes": 24859,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 2659.5,
+      "maxY": 2885.5
+    },
+    "1_52": {
+      "region": "la-estrella",
+      "bytes": 25383,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2415.9,
+      "maxY": 2759.1
+    },
+    "2_52": {
+      "region": "la-estrella",
+      "bytes": 25078,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2169,
+      "maxY": 2479.5
+    },
+    "3_52": {
+      "region": "la-estrella",
+      "bytes": 24598,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 2057.5,
+      "maxY": 2327.8
+    },
+    "4_52": {
+      "region": "la-estrella",
+      "bytes": 24870,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 2025.1,
+      "maxY": 2271.3
+    },
+    "5_52": {
+      "region": "la-estrella",
+      "bytes": 26052,
+      "buildings": 0,
+      "roads": 2,
+      "minY": 1980.7,
+      "maxY": 2215.2
+    },
+    "6_52": {
+      "region": "la-estrella",
+      "bytes": 22903,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 1837.2,
+      "maxY": 2108.3
+    },
+    "7_52": {
+      "region": "la-estrella",
+      "bytes": 24574,
+      "buildings": 0,
+      "roads": 4,
+      "minY": 1747.8,
+      "maxY": 1920.5
+    },
+    "8_52": {
+      "region": "la-estrella",
+      "bytes": 19870,
+      "buildings": 0,
+      "roads": 4,
+      "minY": 1757,
+      "maxY": 1838.4
+    },
+    "9_52": {
+      "region": "la-estrella",
+      "bytes": 27380,
+      "buildings": 0,
+      "roads": 9,
+      "minY": 1690,
+      "maxY": 1815.8
+    },
+    "1_53": {
+      "region": "la-estrella",
+      "bytes": 25660,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2411,
+      "maxY": 2769.7
+    },
+    "2_53": {
+      "region": "la-estrella",
+      "bytes": 26382,
+      "buildings": 1,
+      "roads": 2,
+      "minY": 2198,
+      "maxY": 2540.5
+    },
+    "3_53": {
+      "region": "la-estrella",
+      "bytes": 24832,
+      "buildings": 0,
+      "roads": 3,
+      "minY": 2169.4,
+      "maxY": 2419.7
+    },
+    "4_53": {
+      "region": "la-estrella",
+      "bytes": 24745,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 2128.7,
+      "maxY": 2326.9
+    },
+    "5_53": {
+      "region": "la-estrella",
+      "bytes": 24298,
+      "buildings": 0,
+      "roads": 3,
+      "minY": 1970.8,
+      "maxY": 2233.3
+    },
+    "6_53": {
+      "region": "la-estrella",
+      "bytes": 25357,
+      "buildings": 0,
+      "roads": 5,
+      "minY": 1911.8,
+      "maxY": 2110.4
+    },
+    "7_53": {
+      "region": "la-estrella",
+      "bytes": 27495,
+      "buildings": 1,
+      "roads": 13,
+      "minY": 1821.7,
+      "maxY": 1970
+    },
+    "8_53": {
+      "region": "la-estrella",
+      "bytes": 23855,
+      "buildings": 2,
+      "roads": 30,
+      "minY": 1804.9,
+      "maxY": 1853.7
+    },
+    "9_53": {
+      "region": "la-estrella",
+      "bytes": 26204,
+      "buildings": 1,
+      "roads": 23,
+      "minY": 1691.5,
+      "maxY": 1842.9
+    },
+    "1_54": {
+      "region": "la-estrella",
+      "bytes": 26742,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 2531.3,
+      "maxY": 2823.1
+    },
+    "2_54": {
+      "region": "la-estrella",
+      "bytes": 28479,
+      "buildings": 0,
+      "roads": 4,
+      "minY": 2366.7,
+      "maxY": 2658
+    },
+    "3_54": {
+      "region": "la-estrella",
+      "bytes": 25743,
+      "buildings": 0,
+      "roads": 3,
+      "minY": 2316.9,
+      "maxY": 2481.9
+    },
+    "4_54": {
+      "region": "la-estrella",
+      "bytes": 25507,
+      "buildings": 0,
+      "roads": 3,
+      "minY": 2122,
+      "maxY": 2379.5
+    },
+    "5_54": {
+      "region": "la-estrella",
+      "bytes": 24020,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 1974.7,
+      "maxY": 2217.5
+    },
+    "6_54": {
+      "region": "la-estrella",
+      "bytes": 25335,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 1895.6,
+      "maxY": 2210.9
+    },
+    "7_54": {
+      "region": "la-estrella",
+      "bytes": 29645,
+      "buildings": 0,
+      "roads": 8,
+      "minY": 1819.9,
+      "maxY": 2031.8
+    },
+    "8_54": {
+      "region": "la-estrella",
+      "bytes": 25848,
+      "buildings": 17,
+      "roads": 10,
+      "minY": 1768.2,
+      "maxY": 1904.9
+    },
+    "9_54": {
+      "region": "la-estrella",
+      "bytes": 29011,
+      "buildings": 0,
+      "roads": 27,
+      "minY": 1692.4,
+      "maxY": 1828.3
+    },
+    "10_54": {
+      "region": "la-estrella",
+      "bytes": 30618,
+      "buildings": 2,
+      "roads": 31,
+      "minY": 1664.6,
+      "maxY": 1808.7
+    },
+    "1_55": {
+      "region": "la-estrella",
+      "bytes": 25219,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2491.5,
+      "maxY": 2809
+    },
+    "2_55": {
+      "region": "la-estrella",
+      "bytes": 24189,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 2322,
+      "maxY": 2593.1
+    },
+    "3_55": {
+      "region": "la-estrella",
+      "bytes": 24769,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 2215,
+      "maxY": 2445.9
+    },
+    "4_55": {
+      "region": "la-estrella",
+      "bytes": 24070,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 2127.2,
+      "maxY": 2353.5
+    },
+    "5_55": {
+      "region": "la-estrella",
+      "bytes": 23166,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 2102.2,
+      "maxY": 2309.5
+    },
+    "6_55": {
+      "region": "la-estrella",
+      "bytes": 24040,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 1989,
+      "maxY": 2259.8
+    },
+    "7_55": {
+      "region": "la-estrella",
+      "bytes": 23023,
+      "buildings": 0,
+      "roads": 2,
+      "minY": 1861,
+      "maxY": 2068.1
+    },
+    "8_55": {
+      "region": "la-estrella",
+      "bytes": 24638,
+      "buildings": 0,
+      "roads": 9,
+      "minY": 1778.3,
+      "maxY": 1922.6
+    },
+    "9_55": {
+      "region": "la-estrella",
+      "bytes": 26008,
+      "buildings": 1,
+      "roads": 18,
+      "minY": 1709.4,
+      "maxY": 1849.2
+    },
+    "10_55": {
+      "region": "la-estrella",
+      "bytes": 27602,
+      "buildings": 9,
+      "roads": 48,
+      "minY": 1677.5,
+      "maxY": 1781.9
+    },
+    "11_55": {
+      "region": "la-estrella",
+      "bytes": 30199,
+      "buildings": 0,
+      "roads": 15,
+      "minY": 1691.8,
+      "maxY": 1876.8
+    },
+    "12_55": {
+      "region": "la-estrella",
+      "bytes": 23363,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 1736.5,
+      "maxY": 1899.9
+    },
+    "1_56": {
+      "region": "la-estrella",
+      "bytes": 23764,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2497,
+      "maxY": 2739.4
+    },
+    "2_56": {
+      "region": "la-estrella",
+      "bytes": 25525,
+      "buildings": 0,
+      "roads": 2,
+      "minY": 2321.4,
+      "maxY": 2603.8
+    },
+    "3_56": {
+      "region": "la-estrella",
+      "bytes": 23234,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2305.7,
+      "maxY": 2563.6
+    },
+    "4_56": {
+      "region": "la-estrella",
+      "bytes": 24628,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2262,
+      "maxY": 2516.7
+    },
+    "5_56": {
+      "region": "la-estrella",
+      "bytes": 24009,
+      "buildings": 0,
+      "roads": 2,
+      "minY": 2150.9,
+      "maxY": 2345.7
+    },
+    "6_56": {
+      "region": "la-estrella",
+      "bytes": 27014,
+      "buildings": 1,
+      "roads": 2,
+      "minY": 2000.2,
+      "maxY": 2287.2
+    },
+    "7_56": {
+      "region": "la-estrella",
+      "bytes": 27860,
+      "buildings": 0,
+      "roads": 6,
+      "minY": 1864.1,
+      "maxY": 2143.8
+    },
+    "8_56": {
+      "region": "la-estrella",
+      "bytes": 28084,
+      "buildings": 0,
+      "roads": 17,
+      "minY": 1776.2,
+      "maxY": 1922.7
+    },
+    "9_56": {
+      "region": "la-estrella",
+      "bytes": 25084,
+      "buildings": 0,
+      "roads": 12,
+      "minY": 1721.6,
+      "maxY": 1867.2
+    },
+    "10_56": {
+      "region": "la-estrella",
+      "bytes": 22113,
+      "buildings": 4,
+      "roads": 16,
+      "minY": 1673.1,
+      "maxY": 1739.8
+    },
+    "11_56": {
+      "region": "la-estrella",
+      "bytes": 30083,
+      "buildings": 1,
+      "roads": 32,
+      "minY": 1701.5,
+      "maxY": 1786.2
+    },
+    "12_56": {
+      "region": "la-estrella",
+      "bytes": 29403,
+      "buildings": 0,
+      "roads": 11,
+      "minY": 1741.4,
+      "maxY": 1885.2
+    },
+    "13_56": {
+      "region": "la-estrella",
+      "bytes": 22365,
+      "buildings": 0,
+      "roads": 3,
+      "minY": 1773.9,
+      "maxY": 1965.8
+    },
+    "14_56": {
+      "region": "la-estrella",
+      "bytes": 24659,
+      "buildings": 0,
+      "roads": 5,
+      "minY": 1861,
+      "maxY": 2084.5
+    },
+    "2_57": {
+      "region": "la-estrella",
+      "bytes": 23373,
+      "buildings": 0,
+      "roads": 2,
+      "minY": 2453.7,
+      "maxY": 2612.3
+    },
+    "3_57": {
+      "region": "la-estrella",
+      "bytes": 24285,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 2354.6,
+      "maxY": 2591.8
+    },
+    "4_57": {
+      "region": "la-estrella",
+      "bytes": 24964,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2208.7,
+      "maxY": 2505.8
+    },
+    "5_57": {
+      "region": "la-estrella",
+      "bytes": 24212,
+      "buildings": 0,
+      "roads": 2,
+      "minY": 2134.3,
+      "maxY": 2354.8
+    },
+    "6_57": {
+      "region": "la-estrella",
+      "bytes": 28140,
+      "buildings": 0,
+      "roads": 7,
+      "minY": 1972.7,
+      "maxY": 2221.4
+    },
+    "7_57": {
+      "region": "la-estrella",
+      "bytes": 26983,
+      "buildings": 0,
+      "roads": 10,
+      "minY": 1863.5,
+      "maxY": 2083.2
+    },
+    "8_57": {
+      "region": "la-estrella",
+      "bytes": 26326,
+      "buildings": 1,
+      "roads": 11,
+      "minY": 1782.7,
+      "maxY": 1951.1
+    },
+    "9_57": {
+      "region": "la-estrella",
+      "bytes": 29507,
+      "buildings": 0,
+      "roads": 28,
+      "minY": 1722.1,
+      "maxY": 1877.4
+    },
+    "10_57": {
+      "region": "la-estrella",
+      "bytes": 26814,
+      "buildings": 13,
+      "roads": 56,
+      "minY": 1684.6,
+      "maxY": 1740.4
+    },
+    "11_57": {
+      "region": "la-estrella",
+      "bytes": 33275,
+      "buildings": 7,
+      "roads": 43,
+      "minY": 1701.5,
+      "maxY": 1781.3
+    },
+    "12_57": {
+      "region": "la-estrella",
+      "bytes": 31695,
+      "buildings": 1,
+      "roads": 18,
+      "minY": 1735.1,
+      "maxY": 1851.9
+    },
+    "13_57": {
+      "region": "la-estrella",
+      "bytes": 29703,
+      "buildings": 0,
+      "roads": 14,
+      "minY": 1765.5,
+      "maxY": 1944.7
+    },
+    "14_57": {
+      "region": "la-estrella",
+      "bytes": 22583,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 1833.6,
+      "maxY": 2044.3
+    },
+    "15_57": {
+      "region": "la-estrella",
+      "bytes": 24567,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 1977.5,
+      "maxY": 2249.1
+    },
+    "3_58": {
+      "region": "la-estrella",
+      "bytes": 24222,
+      "buildings": 0,
+      "roads": 2,
+      "minY": 2353.7,
+      "maxY": 2575
+    },
+    "4_58": {
+      "region": "la-estrella",
+      "bytes": 23966,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2235.5,
+      "maxY": 2447.6
+    },
+    "5_58": {
+      "region": "la-estrella",
+      "bytes": 25690,
+      "buildings": 0,
+      "roads": 2,
+      "minY": 2176.4,
+      "maxY": 2374
+    },
+    "6_58": {
+      "region": "la-estrella",
+      "bytes": 26736,
+      "buildings": 0,
+      "roads": 4,
+      "minY": 2001.3,
+      "maxY": 2276.1
+    },
+    "7_58": {
+      "region": "la-estrella",
+      "bytes": 26156,
+      "buildings": 0,
+      "roads": 8,
+      "minY": 1896.9,
+      "maxY": 2089.7
+    },
+    "8_58": {
+      "region": "la-estrella",
+      "bytes": 24448,
+      "buildings": 0,
+      "roads": 7,
+      "minY": 1775.5,
+      "maxY": 1961.1
+    },
+    "9_58": {
+      "region": "la-estrella",
+      "bytes": 27017,
+      "buildings": 0,
+      "roads": 20,
+      "minY": 1699.8,
+      "maxY": 1807
+    },
+    "10_58": {
+      "region": "la-estrella",
+      "bytes": 30899,
+      "buildings": 2,
+      "roads": 35,
+      "minY": 1694.5,
+      "maxY": 1818.4
+    },
+    "11_58": {
+      "region": "la-estrella",
+      "bytes": 33231,
+      "buildings": 4,
+      "roads": 27,
+      "minY": 1711.4,
+      "maxY": 1879.6
+    },
+    "12_58": {
+      "region": "la-estrella",
+      "bytes": 24751,
+      "buildings": 0,
+      "roads": 2,
+      "minY": 1753.4,
+      "maxY": 1917.4
+    },
+    "13_58": {
+      "region": "la-estrella",
+      "bytes": 24936,
+      "buildings": 0,
+      "roads": 6,
+      "minY": 1826.6,
+      "maxY": 2005.8
+    },
+    "14_58": {
+      "region": "la-estrella",
+      "bytes": 23675,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 1921.2,
+      "maxY": 2115.9
+    },
+    "15_58": {
+      "region": "la-estrella",
+      "bytes": 22762,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 1976.6,
+      "maxY": 2220.2
+    },
+    "4_59": {
+      "region": "la-estrella",
+      "bytes": 21917,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2299.4,
+      "maxY": 2484.9
+    },
+    "5_59": {
+      "region": "la-estrella",
+      "bytes": 23025,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2263.2,
+      "maxY": 2446.7
+    },
+    "6_59": {
+      "region": "la-estrella",
+      "bytes": 25906,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 2005.7,
+      "maxY": 2311.9
+    },
+    "7_59": {
+      "region": "la-estrella",
+      "bytes": 23546,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 1860,
+      "maxY": 2074.1
+    },
+    "10_59": {
+      "region": "la-estrella",
+      "bytes": 30924,
+      "buildings": 0,
+      "roads": 17,
+      "minY": 1713.9,
+      "maxY": 1919.6
+    },
+    "11_59": {
+      "region": "la-estrella",
+      "bytes": 28802,
+      "buildings": 0,
+      "roads": 8,
+      "minY": 1769.9,
+      "maxY": 2006
+    },
+    "12_59": {
+      "region": "la-estrella",
+      "bytes": 23001,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 1865.6,
+      "maxY": 2050.2
+    },
+    "13_59": {
+      "region": "la-estrella",
+      "bytes": 21830,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 1902.4,
+      "maxY": 2071.3
     }
   },
   "attribution": [
