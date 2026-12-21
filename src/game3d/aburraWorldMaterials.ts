@@ -9,6 +9,7 @@ import {
   enhanceWorldStandardMaterial,
   type BuildingLightingUniforms,
 } from './worldShaderEnhancer';
+import { createAburraPropGeometries, type AburraPropGeometries } from './aburraPropModels';
 
 /**
  * Shared material bundle consumed by AburraStreamingWorld across all tiles and supertiles.
@@ -23,6 +24,8 @@ export interface AburraMaterialBundle {
   tunnelPortals: THREE.Material;
   water: THREE.Material;
   green: THREE.Material;
+  plazas?: THREE.Material;
+  sidewalks?: THREE.Material;
   rail: THREE.Material;
   walls: THREE.Material;
   trim: THREE.Material;
@@ -30,6 +33,13 @@ export interface AburraMaterialBundle {
   windows: THREE.Material;
   buildingsSimple: THREE.Material;
   lodVolumes: THREE.Material;
+  treeTrunk?: THREE.Material;
+  treeCrown?: THREE.Material;
+  iron?: THREE.Material;
+  lampBulb?: THREE.Material;
+  signalTrim?: THREE.Material;
+  signalLens?: THREE.Material;
+  props?: AburraPropGeometries;
   /** Optional environment uniform updater (no-op for headless test bundles). */
   updateEnvironment?: (timeSec: number, nightAmount: number, rainAmount: number) => void;
   setAnisotropy?: (anisotropy: number) => void;
@@ -178,6 +188,79 @@ export function createAburraWorldMaterials(
       { cavityAo: 0.20, vertexAoIndirectBoost: 0.24, nightBlendUniform }
     )
   );
+
+  // Plaza cobble floor matching stoneMat in worldProps3d.ts
+  const plazas = track(
+    enhanceWorldStandardMaterial(
+      new THREE.MeshStandardMaterial({
+        color: 0xf2ebe0,
+        vertexColors: true,
+        map: textures.cobbleMap,
+        bumpMap: textures.cobbleBump,
+        bumpScale: 0.2,
+        roughnessMap: textures.cobbleRoughness,
+        roughness: 0.93,
+        envMapIntensity: 0.16,
+        polygonOffset: true,
+        polygonOffsetFactor: -3,
+        polygonOffsetUnits: -3,
+      }),
+      { cavityAo: 0.24, vertexAoIndirectBoost: 0.3, nightBlendUniform }
+    )
+  );
+
+  // Sidewalk cobble matching sidewalkMat in worldProps3d.ts
+  const sidewalks = track(
+    enhanceWorldStandardMaterial(
+      new THREE.MeshStandardMaterial({
+        color: 0xe6dfd3,
+        vertexColors: true,
+        map: textures.cobbleMap,
+        bumpMap: textures.cobbleBump,
+        bumpScale: 0.16,
+        roughnessMap: textures.cobbleRoughness,
+        roughness: 0.94,
+        metalness: 0.0,
+        envMapIntensity: 0.16,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+        polygonOffsetUnits: -1,
+      }),
+      { cavityAo: 0.30, vertexAoIndirectBoost: 0.45, nightBlendUniform }
+    )
+  );
+
+  // Prop materials matching worldProps3d.ts
+  const treeTrunk = track(
+    enhanceWorldStandardMaterial(
+      new THREE.MeshStandardMaterial({ color: 0x5c3a21, vertexColors: true, roughness: 0.9 }),
+      { cavityAo: 0.3, vertexAoIndirectBoost: 0.35, nightBlendUniform }
+    )
+  );
+  const treeCrown = track(
+    enhanceWorldStandardMaterial(
+      new THREE.MeshStandardMaterial({ color: 0xffffff, vertexColors: true, roughness: 0.84 }),
+      { cavityAo: 0.42, vertexAoIndirectBoost: 0.48, nightBlendUniform }
+    )
+  );
+  const iron = track(
+    new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.42, metalness: 0.68 })
+  );
+  const lampBulb = track(
+    new THREE.MeshStandardMaterial({
+      color: 0xfff5d6,
+      emissive: 0xffcf70,
+      emissiveIntensity: 0.4,
+      roughness: 0.2,
+    })
+  );
+  const signalTrim = track(
+    new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.45 })
+  );
+  const signalLens = track(
+    new THREE.MeshBasicMaterial({ color: 0xffffff })
+  );
+  const props = track(createAburraPropGeometries());
 
   const rail = track(
     enhanceWorldStandardMaterial(
@@ -382,6 +465,8 @@ export function createAburraWorldMaterials(
     tunnelPortals,
     water,
     green,
+    plazas,
+    sidewalks,
     rail,
     walls,
     trim,
@@ -389,6 +474,13 @@ export function createAburraWorldMaterials(
     windows,
     buildingsSimple,
     lodVolumes: buildingsSimple,
+    treeTrunk,
+    treeCrown,
+    iron,
+    lampBulb,
+    signalTrim,
+    signalLens,
+    props,
     updateEnvironment(timeSec: number, nightAmount: number, rainAmount: number) {
       waterTimeUniform.value = timeSec;
       nightBlendUniform.value = nightAmount;

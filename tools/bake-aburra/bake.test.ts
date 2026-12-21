@@ -10,6 +10,7 @@ import { runBake, selectTargetRegion } from './pipeline';
 import { readHeightTileGz } from './terrain';
 import { readGraphBin } from './graphBuilder';
 import { HEIGHT_SAMPLES_PER_SIDE, tileKey } from './geometry';
+import { buildCellOverpassQuery } from './osmClient';
 import { createTwoNeighborBakeFixture } from './fixtures/twoNeighborRegionsFixture';
 import type { AburraManifest, LodSupertileData, RegionsFile, TileData } from './types';
 
@@ -130,12 +131,31 @@ test('two-neighbor offline bake: shared border exact, region A immutable, CSR gr
     assert.ok(metro && metro.bridge && metro.pillarsDm && metro.pillarsDm.length >= 2);
     assert.ok(northTile.pois.some((p) => p.category === 'metro_station'));
 
+    // 5b. Trees, street lamps, traffic signals, crossings, and plazas (Parque Principal NOT in green)
+    assert.ok(southTile.trees && southTile.trees.some((t) => t.kind === 'tree'));
+    assert.ok(southTile.trees && southTile.trees.some((t) => t.kind === 'tree_row' && t.ptsDm.length >= 4));
+    assert.ok(southTile.streetLamps && southTile.streetLamps.length >= 1);
+    assert.ok(southTile.trafficSignals && southTile.trafficSignals.length >= 1);
+    assert.ok(southTile.crossings && southTile.crossings.some((c) => c.kind === 'crossing'));
+    assert.ok(southTile.crossings && southTile.crossings.some((c) => c.kind === 'stop'));
+    assert.ok(southTile.plazas && southTile.plazas.some((p) => p.name === 'Plaza Central'));
+    assert.ok(southTile.plazas && southTile.plazas.some((p) => p.name.includes('Parque Principal')));
+    assert.equal(southTile.green.some((g) => g.name.includes('Parque Principal')), false);
+    assert.ok(southTile.green.some((g) => g.name === 'Parque Sur'));
+    assert.ok(northTile.plazas && northTile.plazas.some((p) => p.name === 'Paseo Peatonal'));
+    assert.equal(northTile.renderRoads.some((r) => r.name === 'Paseo Peatonal'), false);
+
     // 6. Manifest, LOD supertiles, base terrain index, and regions.json updates
     const manifest = JSON.parse(await fs.readFile(path.join(outputDir, 'manifest.json'), 'utf8')) as AburraManifest;
     assert.equal(manifest.regions.length, 2);
     assert.ok(manifest.tiles[southId]);
     assert.ok(manifest.tiles[northId]);
     assert.ok(manifest.attribution.length >= 2);
+    // No duplicate municipality names (case-insensitive) and no empty barrio names
+    const lowerMunis = manifest.municipalities.map((m) => m.toLowerCase());
+    assert.equal(new Set(lowerMunis).size, lowerMunis.length);
+    assert.equal(manifest.municipalities.includes('region-sur'), false);
+    assert.equal(manifest.barrios.some((b) => b.trim() === ''), false);
 
     const lodFiles = await fs.readdir(path.join(outputDir, 'lod'));
     assert.ok(lodFiles.some((f) => f.endsWith('.json.gz')));
@@ -232,6 +252,139 @@ test('NaN elevation grid aborts bake and reports failing tile id', async () => {
 
     const reportMd = await fs.readFile(reportPath, 'utf8');
     assert.match(reportMd, /NaN/);
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('overpass query includes trees, street furniture, and plazas', () => {
+  const q = buildCellOverpassQuery({ south: 6.08, west: -75.65, north: 6.10, east: -75.63 });
+  assert.ok(q.includes('node["natural"="tree"]'));
+  assert.ok(q.includes('way["natural"="tree_row"]'));
+  assert.ok(q.includes('node["highway"~"^(street_lamp|traffic_signals|crossing|stop)$"]'));
+  assert.ok(q.includes('way["place"="square"]'));
+  assert.ok(q.includes('way["area:highway"]'));
+  assert.ok(q.includes('way["highway"="pedestrian"]["area"="yes"]'));
+});
+
+test('rehornear regenerates only target region tiles and does not change a single byte of other region tiles', async () => {
+  const tmpDir = await makeTempDir('aburra-bake-rebake-');
+  try {
+    const fixture = createTwoNeighborBakeFixture();
+    const outputDir = path.join(tmpDir, 'out');
+    const regionsPath = path.join(tmpDir, 'regions.json');
+    const reportPath = path.join(tmpDir, 'report.md');
+    await fs.writeFile(regionsPath, JSON.stringify(fixture.regionsFile, null, 2), 'utf8');
+
+    // Initial bake of both neighboring regions
+    await runBake({
+      regionArg: 'region-sur',
+      outputDir,
+      regionsPath,
+      reportPath,
+      providers: fixture.providers,
+      baseSupertiles: { cols: 2, rows: 2 },
+      now: new Date('2026-12-21T12:00:00Z'),
+    });
+    await runBake({
+      regionArg: 'region-norte',
+      outputDir,
+      regionsPath,
+      reportPath,
+      providers: fixture.providers,
+      baseSupertiles: { cols: 2, rows: 2 },
+      now: new Date('2026-12-21T12:05:00Z'),
+    });
+
+    const tilesDir = path.join(outputDir, 'tiles');
+    const southId = tileKey(fixture.southTile.ix, fixture.southTile.iz);
+    const northId = tileKey(fixture.northTile.ix, fixture.northTile.iz);
+    const northHPath = path.join(tilesDir, `h_${northId}.bin.gz`);
+    const northTPath = path.join(tilesDir, `t_${northId}.json.gz`);
+    const northHHashBefore = await sha256(northHPath);
+    const northTHashBefore = await sha256(northTPath);
+
+    // Re-bake ONLY region-sur using rehornear=true and slightly altered elevation provider
+    // (untouched region-norte border MUST remain locked bit-for-bit!)
+    const reReport = await runBake({
+      regionArg: 'region-sur',
+      rehornear: true,
+      outputDir,
+      regionsPath,
+      reportPath,
+      providers: {
+        ...fixture.providers,
+        sampleElevationGrid: async (minX, minZ, cols, rows, spacingM) => {
+          const base = await fixture.providers.sampleElevationGrid(minX, minZ, cols, rows, spacingM);
+          for (let i = 0; i < base.length; i++) base[i] += 12.0;
+          return base;
+        },
+      },
+      baseSupertiles: { cols: 2, rows: 2 },
+      now: new Date('2026-12-21T12:10:00Z'),
+    });
+
+    assert.equal(reReport.regionId, 'region-sur');
+    assert.equal(reReport.newTilesCount, 1);
+    assert.equal(reReport.skippedExistingTiles, 0);
+
+    // region-norte tile files must be byte-for-byte identical
+    assert.equal(await sha256(northHPath), northHHashBefore);
+    assert.equal(await sha256(northTPath), northTHashBefore);
+
+    // Shared border between re-baked region-sur and untouched region-norte must still match bit-for-bit
+    const southDm = await readHeightTileGz(path.join(tilesDir, `h_${southId}.bin.gz`));
+    const northDm = await readHeightTileGz(northHPath);
+    assert.ok(southDm !== null && northDm !== null);
+    const N = HEIGHT_SAMPLES_PER_SIDE;
+    for (let cx = 0; cx < N; cx++) {
+      assert.equal(southDm![cx], northDm![(N - 1) * N + cx]);
+    }
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('rehornear single region clears stale lowercase duplicate municipality and empty barrio', async () => {
+  const tmpDir = await makeTempDir('aburra-bake-clean-');
+  try {
+    const fixture = createTwoNeighborBakeFixture();
+    const outputDir = path.join(tmpDir, 'out');
+    const regionsPath = path.join(tmpDir, 'regions.json');
+    const reportPath = path.join(tmpDir, 'report.md');
+    await fs.writeFile(regionsPath, JSON.stringify(fixture.regionsFile, null, 2), 'utf8');
+
+    await runBake({
+      regionArg: 'region-sur',
+      outputDir,
+      regionsPath,
+      reportPath,
+      providers: fixture.providers,
+      baseSupertiles: { cols: 2, rows: 2 },
+      now: new Date('2026-12-21T12:00:00Z'),
+    });
+
+    // Simulate legacy manifest containing lowercase "region-sur" + "Región Sur" and empty barrio ""
+    const manifestPath = path.join(outputDir, 'manifest.json');
+    const manifest = JSON.parse(await fs.readFile(manifestPath, 'utf8')) as AburraManifest;
+    manifest.municipalities.push('region-sur');
+    manifest.barrios.push('');
+    await fs.writeFile(manifestPath, JSON.stringify(manifest, null, 2), 'utf8');
+
+    await runBake({
+      regionArg: 'region-sur',
+      rehornear: true,
+      outputDir,
+      regionsPath,
+      reportPath,
+      providers: fixture.providers,
+      baseSupertiles: { cols: 2, rows: 2 },
+      now: new Date('2026-12-21T12:15:00Z'),
+    });
+
+    const cleaned = JSON.parse(await fs.readFile(manifestPath, 'utf8')) as AburraManifest;
+    assert.deepEqual(cleaned.municipalities, ['Región Sur']);
+    assert.equal(cleaned.barrios.includes(''), false);
   } finally {
     await fs.rm(tmpDir, { recursive: true, force: true });
   }

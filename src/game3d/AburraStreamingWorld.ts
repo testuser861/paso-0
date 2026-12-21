@@ -17,6 +17,7 @@ import {
   type BaseSupertileGeometryData,
   type NeighborHeightGrids,
   type RawNonIndexedGeometryData,
+  type TilePropPlacements,
 } from '../world/streaming/aburraGeometry';
 import { routeOnAburraGraph, type AburraRoutePoint } from '../world/streaming/aburraRouting';
 import {
@@ -29,6 +30,7 @@ import {
 import { buildTileRoadSegments, buildTileStaticColliders, type TileRoadGraphChunk } from '../world/streaming/tilePhysicsAdapter';
 import type { TileStreamer } from '../world/streaming/TileStreamer';
 import type { AburraLatLng, SupertileRing, TileRing } from '../world/streaming/types';
+import { ABURRA_LEAF_COLORS } from './aburraPropModels';
 import type { AburraMaterialBundle } from './aburraWorldMaterials';
 
 export const DEFAULT_MAX_TILES_PER_FRAME = 1;
@@ -49,6 +51,7 @@ interface TileRig {
   terrainMesh: THREE.Mesh;
   terrainGeom: THREE.BufferGeometry;
   geometries: THREE.BufferGeometry[];
+  instancedMeshes: THREE.InstancedMesh[];
   neighborMask: number;
   hasUrban: boolean;
   hasColliders: boolean;
@@ -130,6 +133,17 @@ function nowDefault(): number {
     ? performance.now()
     : Date.now();
 }
+
+const _propDummy = new THREE.Object3D();
+const _sigPostMat = new THREE.Matrix4();
+const _sigLensLocalMat = new THREE.Matrix4();
+const _sigLensWorldMat = new THREE.Matrix4();
+const _sigLensLocalYs = [0.38, 0.0, -0.38];
+const _sigLensColors = [
+  new THREE.Color(0xef4444), // red
+  new THREE.Color(0x3a2a10), // amber off
+  new THREE.Color(0x22c55e), // green
+];
 
 /**
  * 3D visual, physics collider, boundary, routing, and population streaming layer
@@ -442,6 +456,7 @@ export class AburraStreamingWorld {
     group.updateMatrix();
 
     const geometries: THREE.BufferGeometry[] = [];
+    const instancedMeshes: THREE.InstancedMesh[] = [];
     const addMesh = (
       geomData: RawNonIndexedGeometryData | null,
       mat: THREE.Material,
@@ -459,9 +474,124 @@ export class AburraStreamingWorld {
       group.add(mesh);
     };
 
+    const mountTileProps = (props: TilePropPlacements): void => {
+      const pGeos = this.materials.props;
+      if (!pGeos) return;
+
+      if (props.trees.length > 0 && this.materials.treeTrunk && this.materials.treeCrown) {
+        const count = props.trees.length;
+        const trunksInst = new THREE.InstancedMesh(pGeos.trunkGeo, this.materials.treeTrunk, count);
+        const crownGeo = ring === 'near' ? pGeos.crownHiGeo : pGeos.crownLoGeo;
+        const crownsInst = new THREE.InstancedMesh(crownGeo, this.materials.treeCrown, count);
+        trunksInst.name = 'trees-trunks';
+        crownsInst.name = 'trees-crowns';
+        for (let i = 0; i < count; i++) {
+          const t = props.trees[i];
+          const hScale = t.isPalm ? t.scale * 1.35 : t.scale;
+          _propDummy.position.set(t.x, t.y + 1.9 * hScale, t.z);
+          _propDummy.rotation.set(0, t.rotY, 0);
+          _propDummy.scale.set(t.scale * (t.isPalm ? 0.78 : 1), hScale, t.scale * (t.isPalm ? 0.78 : 1));
+          _propDummy.updateMatrix();
+          trunksInst.setMatrixAt(i, _propDummy.matrix);
+
+          _propDummy.position.set(t.x, t.y + 4.15 * hScale, t.z);
+          _propDummy.scale.set(
+            t.scale * (t.isPalm ? 1.1 : 1.0),
+            t.scale * (t.isPalm ? 0.78 : 0.95),
+            t.scale * (t.isPalm ? 1.1 : 1.0)
+          );
+          _propDummy.updateMatrix();
+          crownsInst.setMatrixAt(i, _propDummy.matrix);
+          crownsInst.setColorAt(i, ABURRA_LEAF_COLORS[t.colorIdx % ABURRA_LEAF_COLORS.length]);
+        }
+        trunksInst.instanceMatrix.needsUpdate = true;
+        crownsInst.instanceMatrix.needsUpdate = true;
+        if (crownsInst.instanceColor) crownsInst.instanceColor.needsUpdate = true;
+        trunksInst.computeBoundingSphere();
+        crownsInst.computeBoundingSphere();
+        group.add(trunksInst, crownsInst);
+        instancedMeshes.push(trunksInst, crownsInst);
+      }
+
+      if (props.streetLamps.length > 0 && this.materials.iron && this.materials.lampBulb) {
+        const count = props.streetLamps.length;
+        const lampsInst = new THREE.InstancedMesh(pGeos.lampPoleGeo, this.materials.iron, count);
+        const bulbsInst = new THREE.InstancedMesh(pGeos.lampBulbGeo, this.materials.lampBulb, count);
+        lampsInst.name = 'street-lamps';
+        bulbsInst.name = 'street-lamp-bulbs';
+        for (let i = 0; i < count; i++) {
+          const lp = props.streetLamps[i];
+          _propDummy.position.set(lp.x, lp.y, lp.z);
+          _propDummy.rotation.set(0, lp.rotY, 0);
+          _propDummy.scale.set(1, 1, 1);
+          _propDummy.updateMatrix();
+          lampsInst.setMatrixAt(i, _propDummy.matrix);
+          bulbsInst.setMatrixAt(i, _propDummy.matrix);
+        }
+        lampsInst.instanceMatrix.needsUpdate = true;
+        bulbsInst.instanceMatrix.needsUpdate = true;
+        lampsInst.computeBoundingSphere();
+        bulbsInst.computeBoundingSphere();
+        group.add(lampsInst, bulbsInst);
+        instancedMeshes.push(lampsInst, bulbsInst);
+      }
+
+      if (
+        props.trafficSignals.length > 0 &&
+        this.materials.iron &&
+        this.materials.signalTrim &&
+        this.materials.signalLens
+      ) {
+        const count = props.trafficSignals.length;
+        const postsInst = new THREE.InstancedMesh(pGeos.sigPostIronGeo, this.materials.iron, count);
+        const trimsInst = new THREE.InstancedMesh(pGeos.sigTrimGeo, this.materials.signalTrim, count);
+        const lensesInst = new THREE.InstancedMesh(pGeos.sigLensGeo, this.materials.signalLens, count * 6);
+        postsInst.name = 'traffic-signals';
+        trimsInst.name = 'traffic-signal-trims';
+        lensesInst.name = 'traffic-signal-lenses';
+        for (let i = 0; i < count; i++) {
+          const sg = props.trafficSignals[i];
+          _propDummy.position.set(sg.x, sg.y, sg.z);
+          _propDummy.rotation.set(0, sg.rotY, 0);
+          _propDummy.scale.set(1, 1, 1);
+          _propDummy.updateMatrix();
+          _sigPostMat.copy(_propDummy.matrix);
+          postsInst.setMatrixAt(i, _sigPostMat);
+          trimsInst.setMatrixAt(i, _sigPostMat);
+
+          let lIdx = i * 6;
+          for (let li = 0; li < 3; li++) {
+            const ly = 4.82 + _sigLensLocalYs[li];
+            const col = _sigLensColors[li];
+            _sigLensLocalMat.makeTranslation(-2.65, ly, 0.17);
+            _sigLensWorldMat.multiplyMatrices(_sigPostMat, _sigLensLocalMat);
+            lensesInst.setMatrixAt(lIdx, _sigLensWorldMat);
+            lensesInst.setColorAt(lIdx, col);
+            lIdx++;
+            _sigLensLocalMat.makeTranslation(-2.65, ly, -0.17);
+            _sigLensWorldMat.multiplyMatrices(_sigPostMat, _sigLensLocalMat);
+            lensesInst.setMatrixAt(lIdx, _sigLensWorldMat);
+            lensesInst.setColorAt(lIdx, col);
+            lIdx++;
+          }
+        }
+        postsInst.instanceMatrix.needsUpdate = true;
+        trimsInst.instanceMatrix.needsUpdate = true;
+        lensesInst.instanceMatrix.needsUpdate = true;
+        if (lensesInst.instanceColor) lensesInst.instanceColor.needsUpdate = true;
+        postsInst.computeBoundingSphere();
+        trimsInst.computeBoundingSphere();
+        lensesInst.computeBoundingSphere();
+        group.add(postsInst, trimsInst, lensesInst);
+        instancedMeshes.push(postsInst, trimsInst, lensesInst);
+      }
+    };
+
     let terrainGeom: THREE.BufferGeometry;
     let terrainMesh: THREE.Mesh;
     const hasUrban = tile.buildings.length > 0 || tile.renderRoads.length > 0;
+    const plazaMat = this.materials.plazas ?? this.materials.green;
+    const sidewalkMat = this.materials.sidewalks ?? this.materials.tunnelPortals;
 
     if (ring === 'near') {
       const bundle = buildTileNearGeometryBundle(
@@ -480,15 +610,18 @@ export class AburraStreamingWorld {
       group.add(terrainMesh);
 
       addMesh(bundle.roads, this.materials.roads, 'roads');
+      addMesh(bundle.sidewalks, sidewalkMat, 'sidewalks');
       addMesh(bundle.bridges, this.materials.bridges, 'bridges');
       addMesh(bundle.tunnelPortals, this.materials.tunnelPortals, 'tunnel-portals');
       addMesh(bundle.water, this.materials.water, 'water');
       addMesh(bundle.green, this.materials.green, 'green');
+      addMesh(bundle.plazas, plazaMat, 'plazas');
       addMesh(bundle.rail, this.materials.rail, 'rail');
       addMesh(bundle.walls, this.materials.walls, 'buildings-walls');
       addMesh(bundle.trim, this.materials.trim, 'buildings-trim');
       addMesh(bundle.roofs, this.materials.roofs, 'buildings-roofs');
       addMesh(bundle.windows, this.materials.windows, 'buildings-windows');
+      mountTileProps(bundle.props);
     } else {
       const bundle = buildTileMidGeometryBundle(
         tile,
@@ -506,11 +639,14 @@ export class AburraStreamingWorld {
       group.add(terrainMesh);
 
       addMesh(bundle.roads, this.materials.roads, 'roads');
+      addMesh(bundle.sidewalks, sidewalkMat, 'sidewalks');
       addMesh(bundle.bridges, this.materials.bridges, 'bridges');
       addMesh(bundle.water, this.materials.water, 'water');
       addMesh(bundle.green, this.materials.green, 'green');
+      addMesh(bundle.plazas, plazaMat, 'plazas');
       addMesh(bundle.rail, this.materials.rail, 'rail');
       addMesh(bundle.buildingsSimple, this.materials.buildingsSimple, 'buildings-simple', true);
+      mountTileProps(bundle.props);
     }
 
     this.rootGroup.add(group);
@@ -537,6 +673,7 @@ export class AburraStreamingWorld {
       terrainMesh,
       terrainGeom,
       geometries,
+      instancedMeshes,
       neighborMask,
       hasUrban,
       hasColliders,
@@ -564,6 +701,11 @@ export class AburraStreamingWorld {
       this.disposeGeometry(rig.geometries[i]);
     }
     rig.geometries.length = 0;
+
+    for (let i = 0; i < rig.instancedMeshes.length; i++) {
+      rig.instancedMeshes[i].dispose();
+    }
+    rig.instancedMeshes.length = 0;
 
     if (rig.hasColliders) {
       this.colliderIndex.removeTile(key);

@@ -305,11 +305,48 @@ export function createTwoNeighborBakeFixture(): TwoNeighborFixture {
       building: 'hospital',
       amenity: 'hospital',
     }),
-    // Park
+    // Park (ordinary green park)
     makeRectWay(7001, southCenter.x + 90, southCenter.z - 80, southCenter.x + 160, southCenter.z - 20, {
       leisure: 'park',
       name: 'Parque Sur',
     }),
+    // Plaza (place=square) on south tile
+    makeRectWay(7002, southCenter.x - 140, southCenter.z - 120, southCenter.x - 90, southCenter.z - 70, {
+      place: 'square',
+      name: 'Plaza Central',
+    }),
+    // Park whose name contains "Parque Principal" -> must be classified as plaza, NOT grass
+    makeRectWay(7003, southCenter.x + 20, southCenter.z - 150, southCenter.x + 70, southCenter.z - 100, {
+      leisure: 'park',
+      name: 'Parque Principal Región Sur',
+    }),
+    // Pedestrian area plaza (must NOT be emitted as road strip)
+    makeRectWay(7004, northCenter.x - 160, northCenter.z + 100, northCenter.x - 110, northCenter.z + 140, {
+      highway: 'pedestrian',
+      area: 'yes',
+      name: 'Paseo Peatonal',
+    }),
+    // Individual tree nodes
+    makeNode(8001, southCenter.x + 105, southCenter.z - 60, { natural: 'tree' }),
+    makeNode(8002, northCenter.x + 20, northCenter.z + 30, { natural: 'tree' }),
+    // Tree row way
+    {
+      type: 'way',
+      id: 8010,
+      nodes: [8011, 8012],
+      tags: { natural: 'tree_row' },
+      geometry: [
+        { lat: zToLat(southCenter.z - 100), lon: xToLng(southCenter.x - 20) },
+        { lat: zToLat(southCenter.z - 100), lon: xToLng(southCenter.x + 20) },
+      ],
+    },
+    // Street lamps, traffic signals, crossing, and stop
+    makeNode(8101, roadX + 6, southCenter.z + 18, { highway: 'street_lamp' }),
+    makeNode(8102, roadX - 6, northCenter.z + 15, { highway: 'street_lamp' }),
+    makeNode(8201, roadX + 6, southCenter.z + 5, { highway: 'traffic_signals' }),
+    makeNode(8202, roadX - 6, northCenter.z + 60, { highway: 'traffic_signals' }),
+    makeNode(8301, roadX, southCenter.z + 10, { highway: 'crossing' }),
+    makeNode(8302, roadX + 35, southCenter.z, { highway: 'stop' }),
   ];
 
   const cellResponse: OsmResponse = { elements: cellElements };

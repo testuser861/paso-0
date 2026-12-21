@@ -39,10 +39,14 @@ import type {
   RenderRoad,
   ResolvedBoundary,
   TileBuilding,
+  TileCrossing,
   TileData,
   TileGreenArea,
+  TilePlaza,
   TilePoi,
+  TilePropPoint,
   TileRail,
+  TileTree,
   TileWater,
 } from './types';
 
@@ -108,6 +112,35 @@ export interface ParsedPoi {
   z: number;
 }
 
+export interface ParsedTreePoint {
+  osmId: number;
+  x: number;
+  z: number;
+}
+
+export interface ParsedTreeRow {
+  osmId: number;
+  pts: PointXZ[];
+  bbox: BBoxXZ;
+}
+
+export interface ParsedPropPoint {
+  osmId: number;
+  x: number;
+  z: number;
+}
+
+export interface ParsedCrossing extends ParsedPropPoint {
+  kind: 'crossing' | 'stop';
+}
+
+export interface ParsedPlaza {
+  osmId: number;
+  name: string;
+  pts: PointXZ[];
+  bbox: BBoxXZ;
+}
+
 export interface ParsedOsmCatalog {
   roads: ParsedRoadWay[];
   buildings: ParsedBuilding[];
@@ -115,6 +148,12 @@ export interface ParsedOsmCatalog {
   green: ParsedGreen[];
   rail: ParsedRail[];
   pois: ParsedPoi[];
+  treeNodes: ParsedTreePoint[];
+  treeRows: ParsedTreeRow[];
+  streetLamps: ParsedPropPoint[];
+  trafficSignals: ParsedPropPoint[];
+  crossings: ParsedCrossing[];
+  plazas: ParsedPlaza[];
   placeNodes: OsmNode[];
 }
 
@@ -254,6 +293,21 @@ function classifyGreenKind(tags: OsmTags): number | null {
   return null;
 }
 
+export function isPlazaParkName(name: string): boolean {
+  const n = normalizeName(name);
+  return n.includes('parque principal') || n.includes('plaza');
+}
+
+function isPlazaPolygon(tags: OsmTags): boolean {
+  if (tags.place === 'square') return true;
+  if (tags['area:highway']) return true;
+  if (tags.highway === 'pedestrian' && tags.area === 'yes') return true;
+  if ((tags.leisure === 'park' || tags.leisure === 'garden') && isPlazaParkName(tags.name ?? '')) {
+    return true;
+  }
+  return false;
+}
+
 function classifyRailKind(tags: OsmTags): TileRail['kind'] | null {
   const r = tags.railway;
   if (r === 'subway' || r === 'light_rail' || r === 'tram' || r === 'rail') return r;
@@ -282,6 +336,10 @@ export function parseOsmCatalog(responses: ReadonlyArray<OsmResponse>): ParsedOs
   const relSeen = new Set<number>();
   const nodePoiSeen = new Set<number>();
   const placeSeen = new Set<number>();
+  const treeNodeSeen = new Set<number>();
+  const lampSeen = new Set<number>();
+  const signalSeen = new Set<number>();
+  const crossingSeen = new Set<number>();
 
   const roads: ParsedRoadWay[] = [];
   const buildings: ParsedBuilding[] = [];
@@ -289,6 +347,12 @@ export function parseOsmCatalog(responses: ReadonlyArray<OsmResponse>): ParsedOs
   const green: ParsedGreen[] = [];
   const rail: ParsedRail[] = [];
   const pois: ParsedPoi[] = [];
+  const treeNodes: ParsedTreePoint[] = [];
+  const treeRows: ParsedTreeRow[] = [];
+  const streetLamps: ParsedPropPoint[] = [];
+  const trafficSignals: ParsedPropPoint[] = [];
+  const crossings: ParsedCrossing[] = [];
+  const plazas: ParsedPlaza[] = [];
   const placeNodes: OsmNode[] = [];
 
   for (const res of responses) {
@@ -322,6 +386,25 @@ export function parseOsmCatalog(responses: ReadonlyArray<OsmResponse>): ParsedOs
             });
           }
         }
+        if (tags.natural === 'tree' && !treeNodeSeen.has(el.id)) {
+          treeNodeSeen.add(el.id);
+          treeNodes.push({ osmId: el.id, x: lngToX(el.lon), z: latToZ(el.lat) });
+        }
+        if (tags.highway === 'street_lamp' && !lampSeen.has(el.id)) {
+          lampSeen.add(el.id);
+          streetLamps.push({ osmId: el.id, x: lngToX(el.lon), z: latToZ(el.lat) });
+        } else if (tags.highway === 'traffic_signals' && !signalSeen.has(el.id)) {
+          signalSeen.add(el.id);
+          trafficSignals.push({ osmId: el.id, x: lngToX(el.lon), z: latToZ(el.lat) });
+        } else if ((tags.highway === 'crossing' || tags.highway === 'stop') && !crossingSeen.has(el.id)) {
+          crossingSeen.add(el.id);
+          crossings.push({
+            osmId: el.id,
+            kind: tags.highway === 'stop' ? 'stop' : 'crossing',
+            x: lngToX(el.lon),
+            z: latToZ(el.lat),
+          });
+        }
         continue;
       }
 
@@ -348,7 +431,7 @@ export function parseOsmCatalog(responses: ReadonlyArray<OsmResponse>): ParsedOs
         }
         if (pts.length < 2) continue;
 
-        if (tags.highway) {
+        if (tags.highway && !(tags.highway === 'pedestrian' && tags.area === 'yes') && !tags['area:highway']) {
           const cls = classifyHighway(tags.highway, tags);
           if (cls) {
             let oneway: -1 | 0 | 1 = 0;
@@ -429,15 +512,32 @@ export function parseOsmCatalog(responses: ReadonlyArray<OsmResponse>): ParsedOs
           });
         }
 
-        const greenKind = classifyGreenKind(tags);
-        if (greenKind !== null && pts.length >= 3) {
-          green.push({
+        if (tags.natural === 'tree_row' && pts.length >= 2) {
+          treeRows.push({
             osmId: el.id,
-            kind: greenKind,
+            pts,
+            bbox: bboxOfPointsXZ(pts),
+          });
+        }
+
+        if (isPlazaPolygon(tags) && pts.length >= 3) {
+          plazas.push({
+            osmId: el.id,
             name: tags.name ?? '',
             pts,
             bbox: bboxOfPointsXZ(pts),
           });
+        } else {
+          const greenKind = classifyGreenKind(tags);
+          if (greenKind !== null && pts.length >= 3) {
+            green.push({
+              osmId: el.id,
+              kind: greenKind,
+              name: tags.name ?? '',
+              pts,
+              bbox: bboxOfPointsXZ(pts),
+            });
+          }
         }
         continue;
       }
@@ -486,7 +586,21 @@ export function parseOsmCatalog(responses: ReadonlyArray<OsmResponse>): ParsedOs
     }
   }
 
-  return { roads, buildings, water, green, rail, pois, placeNodes };
+  return {
+    roads,
+    buildings,
+    water,
+    green,
+    rail,
+    pois,
+    treeNodes,
+    treeRows,
+    streetLamps,
+    trafficSignals,
+    crossings,
+    plazas,
+    placeNodes,
+  };
 }
 
 /**
@@ -687,7 +801,8 @@ export function buildTileData(
   boundaries: ReadonlyArray<ResolvedBoundary>,
   municipalities: string[],
   barrios: string[],
-  lockedEdges: NeighborLockedEdges
+  lockedEdges: NeighborLockedEdges,
+  fallbackMunicipality: string = regionId
 ): BuiltTileResult {
   const bbox = tileBoundsXZ(ix, iz);
   const center = tileCenterXZ(ix, iz);
@@ -705,6 +820,8 @@ export function buildTileData(
   const nearbyWater = catalog.water.filter((w) => bboxesOverlapXZ(w.bbox, expandedBBox));
   const nearbyRail = catalog.rail.filter((r) => bboxesOverlapXZ(r.bbox, expandedBBox));
   const nearbyGreen = catalog.green.filter((g) => bboxesOverlapXZ(g.bbox, bbox));
+  const nearbyPlazas = catalog.plazas.filter((p) => bboxesOverlapXZ(p.bbox, bbox));
+  const nearbyTreeRows = catalog.treeRows.filter((tr) => bboxesOverlapXZ(tr.bbox, bbox));
 
   const gradedM = new Float32Array(baseHeightsM);
   gradeTileTerrain(gradedM, bbox, nearbyRoads, nearbyWater, lockedEdges);
@@ -1025,6 +1142,95 @@ export function buildTileData(
     });
   }
 
+  // Trees (individual points owned by tile + tree rows clipped to tile)
+  const trees: TileTree[] = [];
+  for (const t of catalog.treeNodes) {
+    const owner = worldToTileIndex(t.x, t.z);
+    if (owner.ix !== ix || owner.iz !== iz) continue;
+    trees.push({
+      osmId: t.osmId,
+      kind: 'tree',
+      ptsDm: [toLocalDm(t.x, center.x), toLocalDm(t.z, center.z)],
+    });
+  }
+  for (const row of nearbyTreeRows) {
+    let current: PointXZ[] = [];
+    for (let i = 0; i < row.pts.length - 1; i++) {
+      const clip = clipSegmentToBBoxXZ(row.pts[i][0], row.pts[i][1], row.pts[i + 1][0], row.pts[i + 1][1], bbox);
+      if (!clip) {
+        if (current.length >= 2) {
+          const ptsDm: number[] = [];
+          for (const p of current) ptsDm.push(toLocalDm(p[0], center.x), toLocalDm(p[1], center.z));
+          trees.push({ osmId: row.osmId, kind: 'tree_row', ptsDm });
+        }
+        current = [];
+        continue;
+      }
+      if (current.length === 0) current.push([clip.ax, clip.az]);
+      current.push([clip.bx, clip.bz]);
+    }
+    if (current.length >= 2) {
+      const ptsDm: number[] = [];
+      for (const p of current) ptsDm.push(toLocalDm(p[0], center.x), toLocalDm(p[1], center.z));
+      trees.push({ osmId: row.osmId, kind: 'tree_row', ptsDm });
+    }
+  }
+
+  // Street lamps strictly owned by this tile
+  const streetLamps: TilePropPoint[] = [];
+  for (const lamp of catalog.streetLamps) {
+    const owner = worldToTileIndex(lamp.x, lamp.z);
+    if (owner.ix !== ix || owner.iz !== iz) continue;
+    streetLamps.push({
+      osmId: lamp.osmId,
+      xDm: toLocalDm(lamp.x, center.x),
+      zDm: toLocalDm(lamp.z, center.z),
+      yDm: Math.round((sampleY(lamp.x, lamp.z) - HEIGHT_BASE_M) * 10),
+    });
+  }
+
+  // Traffic signals strictly owned by this tile
+  const trafficSignals: TilePropPoint[] = [];
+  for (const sig of catalog.trafficSignals) {
+    const owner = worldToTileIndex(sig.x, sig.z);
+    if (owner.ix !== ix || owner.iz !== iz) continue;
+    trafficSignals.push({
+      osmId: sig.osmId,
+      xDm: toLocalDm(sig.x, center.x),
+      zDm: toLocalDm(sig.z, center.z),
+      yDm: Math.round((sampleY(sig.x, sig.z) - HEIGHT_BASE_M) * 10),
+    });
+  }
+
+  // Crossings & stop signs strictly owned by this tile
+  const crossings: TileCrossing[] = [];
+  for (const cr of catalog.crossings) {
+    const owner = worldToTileIndex(cr.x, cr.z);
+    if (owner.ix !== ix || owner.iz !== iz) continue;
+    crossings.push({
+      osmId: cr.osmId,
+      kind: cr.kind,
+      xDm: toLocalDm(cr.x, center.x),
+      zDm: toLocalDm(cr.z, center.z),
+      yDm: Math.round((sampleY(cr.x, cr.z) - HEIGHT_BASE_M) * 10),
+    });
+  }
+
+  // Paved plazas clipped to this tile
+  const plazas: TilePlaza[] = [];
+  for (const pl of nearbyPlazas) {
+    const clipped = clipRingToBBoxXZ(pl.pts, bbox);
+    if (clipped.length >= 3) {
+      const ptsDm: number[] = [];
+      for (const p of clipped) ptsDm.push(toLocalDm(p[0], center.x), toLocalDm(p[1], center.z));
+      plazas.push({
+        osmId: pl.osmId,
+        name: pl.name,
+        ptsDm,
+      });
+    }
+  }
+
   const boundaryGrid = buildBoundaryGridForTile(
     bbox.minX,
     bbox.minZ,
@@ -1033,7 +1239,7 @@ export function buildTileData(
     boundaries,
     municipalities,
     barrios,
-    regionId
+    fallbackMunicipality
   );
 
   return {
@@ -1051,6 +1257,11 @@ export function buildTileData(
       green,
       rail,
       pois,
+      trees,
+      streetLamps,
+      trafficSignals,
+      crossings,
+      plazas,
       boundaryGrid,
     },
     heightDm,

@@ -8,6 +8,7 @@ import { runBake } from '../../../tools/bake-aburra/pipeline';
 import { createTwoNeighborBakeFixture } from '../../../tools/bake-aburra/fixtures/twoNeighborRegionsFixture';
 import { tileCenterXZ, tileKey, tileToSupertile, supertileKey } from '../../../tools/bake-aburra/geometry';
 import { AburraStreamingWorld } from '../../game3d/AburraStreamingWorld';
+import { createAburraPropGeometries } from '../../game3d/aburraPropModels';
 import type { AburraMaterialBundle } from '../../game3d/aburraWorldMaterials';
 import { getDrivableSegmentCount, setDynamicDrivableSegments } from '../../game/populationStreaming';
 import { StaticColliderIndex } from '../../game/staticColliderIndex';
@@ -61,19 +62,28 @@ function makeHeadlessMaterials(): {
   };
   const sharedTerrain = makeMat();
   const sharedBuilding = makeMat();
+  const props = createAburraPropGeometries();
   const mats: THREE.Material[] = [
     sharedTerrain,
     sharedBuilding,
-    makeMat(),
-    makeMat(),
-    makeMat(),
-    makeMat(),
-    makeMat(),
-    makeMat(),
-    makeMat(),
-    makeMat(),
-    makeMat(),
-    makeMat(),
+    makeMat(), // 2 roads
+    makeMat(), // 3 bridges
+    makeMat(), // 4 tunnelPortals
+    makeMat(), // 5 water
+    makeMat(), // 6 green
+    makeMat(), // 7 rail
+    makeMat(), // 8 walls
+    makeMat(), // 9 trim
+    makeMat(), // 10 roofs
+    makeMat(), // 11 windows
+    makeMat(), // 12 plazas
+    makeMat(), // 13 sidewalks
+    makeMat(), // 14 treeTrunk
+    makeMat(), // 15 treeCrown
+    makeMat(), // 16 iron
+    makeMat(), // 17 lampBulb
+    makeMat(), // 18 signalTrim
+    makeMat(), // 19 signalLens
   ];
   const bundle: AburraMaterialBundle = {
     terrain: sharedTerrain,
@@ -83,6 +93,8 @@ function makeHeadlessMaterials(): {
     tunnelPortals: mats[4],
     water: mats[5],
     green: mats[6],
+    plazas: mats[12],
+    sidewalks: mats[13],
     rail: mats[7],
     walls: mats[8],
     trim: mats[9],
@@ -90,8 +102,16 @@ function makeHeadlessMaterials(): {
     windows: mats[11],
     buildingsSimple: sharedBuilding,
     lodVolumes: sharedBuilding,
+    treeTrunk: mats[14],
+    treeCrown: mats[15],
+    iron: mats[16],
+    lampBulb: mats[17],
+    signalTrim: mats[18],
+    signalLens: mats[19],
+    props,
     dispose() {
       for (let i = 0; i < mats.length; i++) mats[i].dispose();
+      props.dispose();
     },
   };
   return { bundle, materialDisposes: () => disposedCount };
@@ -879,4 +899,179 @@ test('F5 real baked Caldas routing and sector check (if public/maps/aburra exist
   assert.equal(world.getStats().activeGeometries, 0);
   bundle.dispose();
   streamer.dispose();
+});
+
+test('F5 plazas use plaza material (not grass), 2 m sidewalks on roadClass 1-3, instanced props in near/mid, and circle colliders in near only', async () => {
+  const grid = makeFlatHeightGrid(11, 200, 0);
+  const tile: TileData = {
+    id: '20_20',
+    ix: 20,
+    iz: 20,
+    centerX: 0,
+    centerZ: 0,
+    region: 'caldas',
+    renderRoads: [
+      {
+        osmId: 1,
+        roadClass: 2,
+        widthM: 8,
+        oneway: 0,
+        name: 'Carrera 50',
+        bridge: false,
+        tunnel: false,
+        layer: 0,
+        ptsDm: [-500, 0, 500, 0],
+      },
+      {
+        osmId: 2,
+        roadClass: 0, // highway trunk: NO sidewalk
+        widthM: 14,
+        oneway: 1,
+        name: 'Autopista',
+        bridge: false,
+        tunnel: false,
+        layer: 0,
+        ptsDm: [-500, -400, 500, -400],
+      },
+      {
+        osmId: 3,
+        roadClass: 1, // bridge: NO sidewalk
+        widthM: 10,
+        oneway: 0,
+        name: 'Puente',
+        bridge: true,
+        tunnel: false,
+        layer: 1,
+        ptsDm: [-500, 400, 500, 400],
+        yDm: [2060, 2060],
+      },
+    ],
+    graphEdges: [],
+    buildings: [],
+    water: [],
+    green: [
+      {
+        osmId: 300,
+        kind: 0,
+        name: 'Parque Principal Legacy',
+        ptsDm: [-200, 100, 200, 100, 200, 300, -200, 300],
+      },
+      {
+        osmId: 301,
+        kind: 0,
+        name: 'Parque Verde',
+        ptsDm: [300, 100, 450, 100, 450, 250, 300, 250],
+      },
+    ],
+    plazas: [
+      {
+        osmId: 310,
+        name: 'Plaza Central',
+        ptsDm: [-400, -250, -200, -250, -200, -100, -400, -100],
+      },
+    ],
+    rail: [],
+    pois: [],
+    trees: [
+      { osmId: 801, kind: 'tree', ptsDm: [100, -100] },
+      { osmId: 802, kind: 'tree_row', ptsDm: [-200, -50, 200, -50] },
+    ],
+    streetLamps: [{ osmId: 901, xDm: 50, zDm: 60, yDm: 2000 }],
+    trafficSignals: [{ osmId: 902, xDm: -50, zDm: 60, yDm: 2000 }],
+    crossings: [{ osmId: 903, kind: 'crossing', xDm: 0, zDm: 0, yDm: 2000 }],
+    boundaryGrid: { cellSizeM: 100, cols: 5, rows: 5, municipalityIds: new Array(25).fill(0), barrioIds: new Array(25).fill(0) },
+  };
+
+  // 1. Near bundle geometry checks
+  const near = buildTileNearGeometryBundle(tile, grid, 500, 50);
+  const green = near.green;
+  const plazas = near.plazas;
+  assert.ok(plazas && plazas.positions.length > 0, 'Plaza geometry must be generated');
+  assert.ok(green && green.positions.length > 0, 'Ordinary park remains in green');
+  const greenPos: Float32Array = green.positions;
+  const plazaPos: Float32Array = plazas.positions;
+  // Parque Principal Legacy (x in [-20,20], z in [10,30]) must NOT appear in green geometry
+  for (let i = 0; i < greenPos.length; i += 3) {
+    const gx = greenPos[i];
+    const gz = greenPos[i + 2];
+    assert.equal(gx >= -20.1 && gx <= 20.1 && gz >= 10 && gz <= 30.1, false, 'Plaza park must NOT be drawn as grass');
+  }
+  // Parque Principal Legacy AND Plaza Central MUST appear in plazas geometry
+  let foundLegacyInPlaza = false;
+  let foundSquareInPlaza = false;
+  for (let i = 0; i < plazaPos.length; i += 3) {
+    const px = plazaPos[i];
+    const pz = plazaPos[i + 2];
+    if (px >= -20.1 && px <= 20.1 && pz >= 10 && pz <= 30.1) foundLegacyInPlaza = true;
+    if (px >= -40.1 && px <= -19.9 && pz >= -25.1 && pz <= -9.9) foundSquareInPlaza = true;
+  }
+  assert.equal(foundLegacyInPlaza, true);
+  assert.equal(foundSquareInPlaza, true);
+
+  // Sidewalks generated ONLY for roadClass 1-3 at-grade (Carrera 50, width=8 -> half=4 -> outer=6)
+  assert.ok(near.sidewalks && near.sidewalks.positions.length > 0);
+  let maxAbsSwZ = 0;
+  for (let i = 2; i < near.sidewalks!.positions.length; i += 3) {
+    maxAbsSwZ = Math.max(maxAbsSwZ, Math.abs(near.sidewalks!.positions[i]));
+  }
+  assert.ok(Math.abs(maxAbsSwZ - 6.0) < 0.05, `Expected 2m sidewalk outer edge at 6m, got ${maxAbsSwZ}`);
+
+  // Instanced props extracted (1 single tree + 6 sampled from 40 m row at 8 m spacing)
+  assert.equal(near.props.trees.length, 7);
+  assert.equal(near.props.streetLamps.length, 1);
+  assert.equal(near.props.trafficSignals.length, 1);
+
+  // 2. Circle colliders emitted for street lamps and traffic signals
+  const cols = buildTileStaticColliders(tile);
+  const circleCols = cols.filter((c) => c.kind === 'circle');
+  assert.equal(circleCols.length, 2);
+
+  // 3. AburraStreamingWorld mounts plazas (with plaza mat), sidewalks, and instanced props in near & mid
+  const fx = await bakeFixtureIntoTemp();
+  try {
+    const streamer = new TileStreamer({
+      baseUrl: '/maps/aburra',
+      preset: 'medium',
+      disableWorker: true,
+      fetchBytes: makeDiskFetchBytes(fx.outDir),
+    });
+    await streamer.init();
+    streamer.update(fx.southCenter.x, fx.southCenter.z, 0, 0, false);
+    await streamer.waitForIdle();
+    const scene = new THREE.Scene();
+    const { bundle, materialDisposes } = makeHeadlessMaterials();
+    const colliderIndex = new StaticColliderIndex();
+    const world = new AburraStreamingWorld({ scene, streamer, materials: bundle, colliderIndex });
+
+    assert.equal(world.mountTile(fx.southKey, 'near'), true);
+    const nearGrp = world.rootGroup.children.find((c) => c.name === `aburra-tile-${fx.southKey}-near`)!;
+    const plazaMesh = nearGrp.children.find((c) => c.name === 'plazas') as THREE.Mesh;
+    assert.ok(plazaMesh);
+    assert.equal(plazaMesh.material, bundle.plazas);
+    assert.notEqual(plazaMesh.material, bundle.green);
+    assert.ok(nearGrp.children.find((c) => c.name === 'sidewalks'));
+    const nearCrown = nearGrp.children.find((c) => c.name === 'trees-crowns') as THREE.InstancedMesh;
+    assert.ok(nearCrown && nearCrown.geometry === bundle.props!.crownHiGeo);
+    assert.ok(nearGrp.children.find((c) => c.name === 'street-lamps'));
+    assert.ok(nearGrp.children.find((c) => c.name === 'traffic-signals'));
+    const nearOut: ReturnType<typeof buildTileStaticColliders> = [];
+    colliderIndex.queryNear(fx.southCenter.x, fx.southCenter.z, 500, nearOut);
+    assert.ok(nearOut.some((c) => c.kind === 'circle'), 'Near ring must have circle colliders for poles');
+
+    // Downgrade to mid -> uses crownLoGeo and removes circle colliders
+    assert.equal(world.mountTile(fx.southKey, 'mid'), true);
+    const midGrp = world.rootGroup.children.find((c) => c.name === `aburra-tile-${fx.southKey}-mid`)!;
+    const midCrown = midGrp.children.find((c) => c.name === 'trees-crowns') as THREE.InstancedMesh;
+    assert.ok(midCrown && midCrown.geometry === bundle.props!.crownLoGeo);
+    assert.ok(midGrp.children.find((c) => c.name === 'street-lamps'));
+    assert.ok(midGrp.children.find((c) => c.name === 'traffic-signals'));
+    assert.equal(colliderIndex.size, 0, 'Mid ring must NOT keep pole colliders');
+
+    world.dispose();
+    assert.equal(materialDisposes(), 0);
+    bundle.dispose();
+    streamer.dispose();
+  } finally {
+    await fs.rm(fx.tmpDir, { recursive: true, force: true });
+  }
 });

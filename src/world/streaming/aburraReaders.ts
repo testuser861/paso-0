@@ -123,6 +123,11 @@ export function parseTileData(input: string | unknown): TileData {
     green: Array.isArray(obj.green) ? (obj.green as TileData['green']) : [],
     rail: Array.isArray(obj.rail) ? (obj.rail as TileData['rail']) : [],
     pois: Array.isArray(obj.pois) ? (obj.pois as TileData['pois']) : [],
+    trees: Array.isArray(obj.trees) ? (obj.trees as TileData['trees']) : [],
+    streetLamps: Array.isArray(obj.streetLamps) ? (obj.streetLamps as TileData['streetLamps']) : [],
+    trafficSignals: Array.isArray(obj.trafficSignals) ? (obj.trafficSignals as TileData['trafficSignals']) : [],
+    crossings: Array.isArray(obj.crossings) ? (obj.crossings as TileData['crossings']) : [],
+    plazas: Array.isArray(obj.plazas) ? (obj.plazas as TileData['plazas']) : [],
     boundaryGrid: {
       cellSizeM: assertFiniteNumber(boundaryObj.cellSizeM, 'tile.boundaryGrid.cellSizeM'),
       cols: assertFiniteNumber(boundaryObj.cols, 'tile.boundaryGrid.cols'),

@@ -15,9 +15,13 @@ import type {
   TileBuilding,
   TileData,
   TileGreenArea,
+  TilePlaza,
   TileRail,
   TileWater,
 } from './types';
+
+export const SIDEWALK_WIDTH_M = 2.0;
+export const TREE_ROW_SPACING_M = 8.0;
 
 export const BUILDING_BURY_DEPTH_M = 5.0;
 export const TERRAIN_SKIRT_DROP_M = 18.0;
@@ -71,28 +75,57 @@ export interface RawNonIndexedGeometryData {
   matParams?: Float32Array;
 }
 
+export interface TileTreeInstance {
+  x: number;
+  y: number;
+  z: number;
+  scale: number;
+  isPalm: boolean;
+  rotY: number;
+  colorIdx: number;
+}
+
+export interface TileOrientedPropInstance {
+  x: number;
+  y: number;
+  z: number;
+  rotY: number;
+}
+
+export interface TilePropPlacements {
+  trees: TileTreeInstance[];
+  streetLamps: TileOrientedPropInstance[];
+  trafficSignals: TileOrientedPropInstance[];
+}
+
 export interface TileNearGeometryBundle {
   terrain: RawIndexedGeometryData;
   roads: RawNonIndexedGeometryData | null;
+  sidewalks: RawNonIndexedGeometryData | null;
   bridges: RawNonIndexedGeometryData | null;
   tunnelPortals: RawNonIndexedGeometryData | null;
   water: RawNonIndexedGeometryData | null;
   green: RawNonIndexedGeometryData | null;
+  plazas: RawNonIndexedGeometryData | null;
   rail: RawNonIndexedGeometryData | null;
   walls: RawNonIndexedGeometryData | null;
   trim: RawNonIndexedGeometryData | null;
   roofs: RawNonIndexedGeometryData | null;
   windows: RawNonIndexedGeometryData | null;
+  props: TilePropPlacements;
 }
 
 export interface TileMidGeometryBundle {
   terrain: RawIndexedGeometryData;
   roads: RawNonIndexedGeometryData | null;
+  sidewalks: RawNonIndexedGeometryData | null;
   bridges: RawNonIndexedGeometryData | null;
   water: RawNonIndexedGeometryData | null;
   green: RawNonIndexedGeometryData | null;
+  plazas: RawNonIndexedGeometryData | null;
   rail: RawNonIndexedGeometryData | null;
   buildingsSimple: RawNonIndexedGeometryData | null;
+  props: TilePropPlacements;
 }
 
 // Style palette matching Caldas clásico (src/game/geo.ts style codes)
@@ -784,6 +817,15 @@ function buildWaterGeometryData(
   return finalizeLayerBuf(buf);
 }
 
+export function isPlazaParkName(name: string): boolean {
+  if (!name) return false;
+  const n = name
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+  return n.includes('parque principal') || n.includes('plaza');
+}
+
 function buildGreenGeometryData(
   green: ReadonlyArray<TileGreenArea>,
   grid: DecodedHeightGrid,
@@ -793,12 +835,246 @@ function buildGreenGeometryData(
   for (let i = 0; i < green.length; i++) {
     const g = green[i];
     if (g.kind === 3) continue; // skip broad urban landuse tint to avoid covering terrain/roads
+    if (g.kind === 0 && isPlazaParkName(g.name)) continue; // plazas draw with stone floor instead of grass
     const r = g.kind === 0 ? 0.34 : g.kind === 1 ? 0.28 : 0.30;
     const gr = g.kind === 0 ? 0.56 : g.kind === 1 ? 0.62 : 0.52;
     const b = g.kind === 0 ? 0.30 : g.kind === 1 ? 0.26 : 0.24;
     appendPolygonFlat(buf, g.ptsDm, grid, tileSizeM, 0.045, r, gr, b);
   }
   return finalizeLayerBuf(buf);
+}
+
+function buildPlazasGeometryData(
+  plazas: ReadonlyArray<TilePlaza>,
+  green: ReadonlyArray<TileGreenArea>,
+  grid: DecodedHeightGrid,
+  tileSizeM: number
+): RawNonIndexedGeometryData | null {
+  const buf = makeLayerBuf();
+  const seenIds = new Set<number>();
+  for (let i = 0; i < plazas.length; i++) {
+    const pl = plazas[i];
+    seenIds.add(pl.osmId);
+    appendPolygonFlat(buf, pl.ptsDm, grid, tileSizeM, 0.06, 0.95, 0.92, 0.88);
+  }
+  // Defensive fallback for legacy baked tiles where "Parque Principal" or "Plaza" still sits in tile.green
+  for (let i = 0; i < green.length; i++) {
+    const g = green[i];
+    if (g.kind === 0 && isPlazaParkName(g.name) && !seenIds.has(g.osmId)) {
+      appendPolygonFlat(buf, g.ptsDm, grid, tileSizeM, 0.06, 0.95, 0.92, 0.88);
+    }
+  }
+  return finalizeLayerBuf(buf);
+}
+
+function buildSidewalksGeometryData(
+  roads: ReadonlyArray<RenderRoad>,
+  grid: DecodedHeightGrid,
+  tileSizeM: number
+): RawNonIndexedGeometryData | null {
+  const buf = makeLayerBuf();
+  for (let i = 0; i < roads.length; i++) {
+    const r = roads[i];
+    if (r.bridge || r.tunnel || r.roadClass < 1 || r.roadClass > 3) continue;
+    const pts = r.ptsDm;
+    const vertCount = Math.floor(pts.length / 2);
+    if (vertCount < 2) continue;
+
+    const halfRoadW = Math.max(1.5, r.widthM * 0.5);
+    const outerDist = halfRoadW + SIDEWALK_WIDTH_M;
+    const yTopOff = roadYOffsetForClass(r.roadClass) + 0.11;
+    const yCurbBotOff = roadYOffsetForClass(r.roadClass) - 0.14;
+
+    let accumDist = 0;
+    for (let k = 0; k < vertCount - 1; k++) {
+      const x0 = pts[k * 2] * 0.1;
+      const z0 = pts[k * 2 + 1] * 0.1;
+      const x1 = pts[(k + 1) * 2] * 0.1;
+      const z1 = pts[(k + 1) * 2 + 1] * 0.1;
+      const dx = x1 - x0;
+      const dz = z1 - z0;
+      const len = Math.hypot(dx, dz);
+      if (len < 0.05) continue;
+
+      const nx = -dz / len;
+      const nz = dx / len;
+      const y0Base = sampleLocalTileHeightY(grid, tileSizeM, x0, z0);
+      const y1Base = sampleLocalTileHeightY(grid, tileSizeM, x1, z1);
+      const y0Top = y0Base + yTopOff;
+      const y1Top = y1Base + yTopOff;
+      const y0Bot = y0Base + yCurbBotOff;
+      const y1Bot = y1Base + yCurbBotOff;
+
+      const v0 = accumDist / 4;
+      accumDist += len;
+      const v1 = accumDist / 4;
+
+      for (const side of [1, -1] as const) {
+        const ix0 = x0 + nx * side * halfRoadW;
+        const iz0 = z0 + nz * side * halfRoadW;
+        const ix1 = x1 + nx * side * halfRoadW;
+        const iz1 = z1 + nz * side * halfRoadW;
+        const ox0 = x0 + nx * side * outerDist;
+        const oz0 = z0 + nz * side * outerDist;
+        const ox1 = x1 + nx * side * outerDist;
+        const oz1 = z1 + nz * side * outerDist;
+
+        // Top deck (+Y winding)
+        if (side === 1) {
+          pushTri(buf, ix0, y0Top, iz0, ox0, y0Top, oz0, ox1, y1Top, oz1, 0, 1, 0, 0, v0, 0.5, v0, 0.5, v1, 0.96, 0.94, 0.90);
+          pushTri(buf, ix0, y0Top, iz0, ox1, y1Top, oz1, ix1, y1Top, iz1, 0, 1, 0, 0, v0, 0.5, v1, 0, v1, 0.96, 0.94, 0.90);
+          // Inner curb face toward road
+          pushTri(buf, ix0, y0Bot, iz0, ix1, y1Bot, iz1, ix1, y1Top, iz1, -nx, 0, -nz, 0, v0, 0, v1, 0.12, v1, 0.78, 0.76, 0.73);
+          pushTri(buf, ix0, y0Bot, iz0, ix1, y1Top, iz1, ix0, y0Top, iz0, -nx, 0, -nz, 0, v0, 0.12, v1, 0.12, v0, 0.78, 0.76, 0.73);
+        } else {
+          pushTri(buf, ox0, y0Top, oz0, ix0, y0Top, iz0, ix1, y1Top, iz1, 0, 1, 0, 0.5, v0, 0, v0, 0, v1, 0.96, 0.94, 0.90);
+          pushTri(buf, ox0, y0Top, oz0, ix1, y1Top, iz1, ox1, y1Top, oz1, 0, 1, 0, 0.5, v0, 0, v1, 0.5, v1, 0.96, 0.94, 0.90);
+          // Inner curb face toward road
+          pushTri(buf, ix1, y1Bot, iz1, ix0, y0Bot, iz0, ix0, y0Top, iz0, nx, 0, nz, 0, v1, 0, v0, 0.12, v0, 0.78, 0.76, 0.73);
+          pushTri(buf, ix1, y1Bot, iz1, ix0, y0Top, iz0, ix1, y1Top, iz1, nx, 0, nz, 0, v1, 0.12, v0, 0.12, v1, 0.78, 0.76, 0.73);
+        }
+      }
+    }
+  }
+  return finalizeLayerBuf(buf);
+}
+
+function hashPropSeed(osmId: number, idx: number): number {
+  let h = (Math.imul(osmId | 0, 374761393) + Math.imul(idx + 1, 668265263)) | 0;
+  h = Math.imul(h ^ (h >>> 13), 1274126177) | 0;
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+}
+
+function findNearestRoadOrientation(
+  x: number,
+  z: number,
+  roads: ReadonlyArray<RenderRoad>,
+  mode: 'toward' | 'along'
+): number {
+  let bestDistSq = Infinity;
+  let bestRotY = 0;
+  for (let i = 0; i < roads.length; i++) {
+    const r = roads[i];
+    if (r.bridge || r.tunnel) continue;
+    const pts = r.ptsDm;
+    const n = Math.floor(pts.length / 2);
+    for (let k = 0; k < n - 1; k++) {
+      const ax = pts[k * 2] * 0.1;
+      const az = pts[k * 2 + 1] * 0.1;
+      const bx = pts[(k + 1) * 2] * 0.1;
+      const bz = pts[(k + 1) * 2 + 1] * 0.1;
+      const vx = bx - ax;
+      const vz = bz - az;
+      const lenSq = vx * vx + vz * vz;
+      if (lenSq < 1e-4) continue;
+      const t = Math.max(0, Math.min(1, ((x - ax) * vx + (z - az) * vz) / lenSq));
+      const px = ax + vx * t;
+      const pz = az + vz * t;
+      const dx = px - x;
+      const dz = pz - z;
+      const dSq = dx * dx + dz * dz;
+      if (dSq < bestDistSq) {
+        bestDistSq = dSq;
+        if (mode === 'toward' && dSq > 1e-4) {
+          bestRotY = Math.atan2(-dz, dx);
+        } else {
+          bestRotY = Math.atan2(-vz, vx);
+        }
+      }
+    }
+  }
+  return bestRotY;
+}
+
+export function buildTilePropPlacements(
+  tile: TileData,
+  grid: DecodedHeightGrid,
+  tileSizeM: number
+): TilePropPlacements {
+  const trees: TileTreeInstance[] = [];
+  const rawTrees = tile.trees ?? [];
+  for (let i = 0; i < rawTrees.length; i++) {
+    const entry = rawTrees[i];
+    if (entry.kind === 'tree' && entry.ptsDm.length >= 2) {
+      const x = entry.ptsDm[0] * 0.1;
+      const z = entry.ptsDm[1] * 0.1;
+      const h0 = hashPropSeed(entry.osmId, 0);
+      const h1 = hashPropSeed(entry.osmId, 1);
+      const h2 = hashPropSeed(entry.osmId, 2);
+      trees.push({
+        x,
+        y: sampleLocalTileHeightY(grid, tileSizeM, x, z),
+        z,
+        scale: 0.8 + h0 * 0.55,
+        isPalm: h1 < 0.25,
+        rotY: h2 * Math.PI * 2,
+        colorIdx: Math.floor(h2 * 5) % 5,
+      });
+    } else if (entry.kind === 'tree_row' && entry.ptsDm.length >= 4) {
+      const count = Math.floor(entry.ptsDm.length / 2);
+      let nextDist = 0;
+      let accum = 0;
+      let localIdx = 0;
+      for (let k = 0; k < count - 1; k++) {
+        const ax = entry.ptsDm[k * 2] * 0.1;
+        const az = entry.ptsDm[k * 2 + 1] * 0.1;
+        const bx = entry.ptsDm[(k + 1) * 2] * 0.1;
+        const bz = entry.ptsDm[(k + 1) * 2 + 1] * 0.1;
+        const segLen = Math.hypot(bx - ax, bz - az);
+        if (segLen < 0.2) continue;
+        while (accum + segLen >= nextDist) {
+          const t = Math.max(0, Math.min(1, (nextDist - accum) / segLen));
+          const x = ax + (bx - ax) * t;
+          const z = az + (bz - az) * t;
+          const h0 = hashPropSeed(entry.osmId, localIdx * 3);
+          const h1 = hashPropSeed(entry.osmId, localIdx * 3 + 1);
+          const h2 = hashPropSeed(entry.osmId, localIdx * 3 + 2);
+          trees.push({
+            x,
+            y: sampleLocalTileHeightY(grid, tileSizeM, x, z),
+            z,
+            scale: 0.8 + h0 * 0.55,
+            isPalm: h1 < 0.25,
+            rotY: h2 * Math.PI * 2,
+            colorIdx: Math.floor(h2 * 5) % 5,
+          });
+          localIdx++;
+          nextDist += TREE_ROW_SPACING_M;
+        }
+        accum += segLen;
+      }
+    }
+  }
+
+  const streetLamps: TileOrientedPropInstance[] = [];
+  const rawLamps = tile.streetLamps ?? [];
+  for (let i = 0; i < rawLamps.length; i++) {
+    const lp = rawLamps[i];
+    const x = lp.xDm * 0.1;
+    const z = lp.zDm * 0.1;
+    streetLamps.push({
+      x,
+      y: sampleLocalTileHeightY(grid, tileSizeM, x, z),
+      z,
+      rotY: findNearestRoadOrientation(x, z, tile.renderRoads, 'toward'),
+    });
+  }
+
+  const trafficSignals: TileOrientedPropInstance[] = [];
+  const rawSignals = tile.trafficSignals ?? [];
+  for (let i = 0; i < rawSignals.length; i++) {
+    const sg = rawSignals[i];
+    const x = sg.xDm * 0.1;
+    const z = sg.zDm * 0.1;
+    trafficSignals.push({
+      x,
+      y: sampleLocalTileHeightY(grid, tileSizeM, x, z),
+      z,
+      rotY: findNearestRoadOrientation(x, z, tile.renderRoads, 'along'),
+    });
+  }
+
+  return { trees, streetLamps, trafficSignals };
 }
 
 function buildRailGeometryData(
@@ -1093,12 +1369,30 @@ export function buildTileNearGeometryBundle(
     TERRAIN_NEAR_SAMPLE_STEP
   );
   const { roads, bridges, tunnelPortals } = buildRoadAndTunnelData(tile.renderRoads, grid, tileSizeM);
+  const sidewalks = buildSidewalksGeometryData(tile.renderRoads, grid, tileSizeM);
   const water = buildWaterGeometryData(tile.water, grid, tileSizeM);
   const green = buildGreenGeometryData(tile.green, grid, tileSizeM);
+  const plazas = buildPlazasGeometryData(tile.plazas ?? [], tile.green, grid, tileSizeM);
   const rail = buildRailGeometryData(tile.rail, grid, tileSizeM);
   const { walls, trim, roofs, windows } = buildBuildingsNearData(tile.buildings);
+  const props = buildTilePropPlacements(tile, grid, tileSizeM);
 
-  return { terrain, roads, bridges, tunnelPortals, water, green, rail, walls, trim, roofs, windows };
+  return {
+    terrain,
+    roads,
+    sidewalks,
+    bridges,
+    tunnelPortals,
+    water,
+    green,
+    plazas,
+    rail,
+    walls,
+    trim,
+    roofs,
+    windows,
+    props,
+  };
 }
 
 /**
@@ -1121,12 +1415,15 @@ export function buildTileMidGeometryBundle(
     TERRAIN_MID_SAMPLE_STEP
   );
   const { roads, bridges } = buildRoadAndTunnelData(tile.renderRoads, grid, tileSizeM);
+  const sidewalks = buildSidewalksGeometryData(tile.renderRoads, grid, tileSizeM);
   const water = buildWaterGeometryData(tile.water, grid, tileSizeM);
   const green = buildGreenGeometryData(tile.green, grid, tileSizeM);
+  const plazas = buildPlazasGeometryData(tile.plazas ?? [], tile.green, grid, tileSizeM);
   const rail = buildRailGeometryData(tile.rail, grid, tileSizeM);
   const buildingsSimple = buildBuildingsMidSimpleData(tile.buildings);
+  const props = buildTilePropPlacements(tile, grid, tileSizeM);
 
-  return { terrain, roads, bridges, water, green, rail, buildingsSimple };
+  return { terrain, roads, sidewalks, bridges, water, green, plazas, rail, buildingsSimple, props };
 }
 
 /**

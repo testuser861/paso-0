@@ -269,12 +269,25 @@ export function resolveRegionTeleportFromPlaces(
 }
 
 /**
- * Ensures a name exists in `table` and returns its stable integer ID.
+ * Ensures a non-empty name exists in `table` (case/accent-insensitive) and returns its stable integer ID.
+ * Returns -1 for empty/whitespace-only names so empty strings are never stored in the manifest tables.
  */
 export function internName(table: string[], name: string): number {
-  const idx = table.indexOf(name);
-  if (idx !== -1) return idx;
-  table.push(name);
+  const trimmed = name.trim();
+  if (!trimmed) return -1;
+  const norm = normalizeName(trimmed);
+  for (let i = 0; i < table.length; i++) {
+    const existing = table[i];
+    if (!existing || !existing.trim()) continue;
+    if (normalizeName(existing) === norm) {
+      // Upgrade an all-lowercase placeholder (e.g. "caldas") to proper casing (e.g. "Caldas") without changing IDs
+      if (existing === existing.toLowerCase() && trimmed !== trimmed.toLowerCase()) {
+        table[i] = trimmed;
+      }
+      return i;
+    }
+  }
+  table.push(trimmed);
   return table.length - 1;
 }
 
@@ -301,7 +314,7 @@ export function buildBoundaryGridForTile(
     .sort((a, b) => b.adminLevel - a.adminLevel);
 
   const fallbackMuniId = internName(municipalities, fallbackMunicipality);
-  const unknownBarrioId = internName(barrios, '');
+  const unknownBarrioId = -1;
 
   const municipalityIds: number[] = new Array(gridSide * gridSide);
   const barrioIds: number[] = new Array(gridSide * gridSide);

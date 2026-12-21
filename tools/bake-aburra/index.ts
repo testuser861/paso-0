@@ -1,8 +1,9 @@
 import path from 'node:path';
 import { runBake } from './pipeline';
 
-function parseArgs(argv: string[]): { regionArg: string } {
+function parseArgs(argv: string[]): { regionArg: string; rehornear: boolean } {
   let regionArg = 'siguiente';
+  let rehornear = false;
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg.startsWith('--region=')) {
@@ -10,13 +11,18 @@ function parseArgs(argv: string[]): { regionArg: string } {
     } else if (arg === '--region' && i + 1 < argv.length) {
       regionArg = argv[i + 1];
       i++;
+    } else if (arg === '--rehornear') {
+      rehornear = true;
+    } else if (arg.startsWith('--rehornear=')) {
+      const val = arg.slice('--rehornear='.length).trim().toLowerCase();
+      rehornear = val === 'true' || val === '1' || val === 'yes';
     }
   }
-  return { regionArg };
+  return { regionArg, rehornear };
 }
 
 async function main(): Promise<void> {
-  const { regionArg } = parseArgs(process.argv.slice(2));
+  const { regionArg, rehornear } = parseArgs(process.argv.slice(2));
   const cwd = process.cwd();
   const outputDir = path.join(cwd, 'public', 'maps', 'aburra');
   const regionsPath = path.join(cwd, 'docs', 'aburra', 'regions.json');
@@ -25,6 +31,7 @@ async function main(): Promise<void> {
 
   const report = await runBake({
     regionArg,
+    rehornear,
     outputDir,
     regionsPath,
     reportPath,

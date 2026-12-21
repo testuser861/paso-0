@@ -1,13 +1,14 @@
 import type { RoadNode, RoadSegment, StaticCollider } from '../../game/types';
+import { STREET_LAMP_LENS_HEIGHT_M } from '../../game/streetLamps';
+import { POLE_COLLISION_RADIUS, POLE_HEIGHT_M } from '../../game/trafficSignalPoles';
 import { dmToGameY } from './aburraGeometry';
 import type { AburraLatLng, TileData } from './types';
 
 const METERS_PER_DEG_LAT = 110574;
 
 /**
- * Builds static 'poly' colliders in world XZ for all buildings inside a near-ring tile,
- * preserving the real building footprint (rotated, L-shaped, etc.) centered on its centroid
- * with `radius = maxVertexDist + 0.5`, matching `buildStaticColliders` in `src/game/geo.ts`.
+ * Builds static 'poly' colliders in world XZ for all buildings and 'circle' colliders
+ * for street lamps and traffic signals inside a near-ring tile.
  */
 export function buildTileStaticColliders(tile: TileData): StaticCollider[] {
   const out: StaticCollider[] = [];
@@ -59,6 +60,34 @@ export function buildTileStaticColliders(tile: TileData): StaticCollider[] {
       pts,
       height: Math.max(2.6, b.heightDm * 0.1),
     });
+  }
+
+  if (tile.streetLamps) {
+    for (let i = 0; i < tile.streetLamps.length; i++) {
+      const lp = tile.streetLamps[i];
+      out.push({
+        kind: 'circle',
+        id: `aburra-lamp-${tile.id}-${lp.osmId}-${i}`,
+        x: cx + lp.xDm * 0.1,
+        z: cz + lp.zDm * 0.1,
+        radius: POLE_COLLISION_RADIUS,
+        height: STREET_LAMP_LENS_HEIGHT_M,
+      });
+    }
+  }
+
+  if (tile.trafficSignals) {
+    for (let i = 0; i < tile.trafficSignals.length; i++) {
+      const sg = tile.trafficSignals[i];
+      out.push({
+        kind: 'circle',
+        id: `aburra-sig-${tile.id}-${sg.osmId}-${i}`,
+        x: cx + sg.xDm * 0.1,
+        z: cz + sg.zDm * 0.1,
+        radius: POLE_COLLISION_RADIUS,
+        height: POLE_HEIGHT_M,
+      });
+    }
   }
 
   return out;

@@ -23,6 +23,11 @@ on:
           - medellin-nororiente
           - medellin-corregimientos
           - bello
+      rehornear:
+        description: 'Borrar y regenerar solo los tiles de esta región usando la caché'
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: write
@@ -56,7 +61,11 @@ jobs:
       - name: Run regional bake
         id: bake
         run: |
-          npm run bake:aburra -- --region="${{ inputs.region }}"
+          EXTRA_ARGS=""
+          if [ "${{ inputs.rehornear }}" = "true" ]; then
+            EXTRA_ARGS="--rehornear"
+          fi
+          npm run bake:aburra -- --region="${{ inputs.region }}" ${EXTRA_ARGS}
           if [ "${{ inputs.region }}" != "siguiente" ]; then
             RESOLVED_ID="${{ inputs.region }}"
           else

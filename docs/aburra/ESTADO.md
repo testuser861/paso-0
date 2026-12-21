@@ -14,7 +14,7 @@ Ver docs/aburra/regions.json ("horneada" la llena el workflow, "integrada" la ll
 - [x] `caldas` horneada (2026-12-21): 261 tiles, 3448 edificios, 246.78 km de vías, 70 puentes, 4 túneles, 9.47 MB, grafo 90.6% conectado (por calles cortadas en el borde de la región). Integrada el 2026-12-21.
 
 ## Siguiente paso
-Integrar siguiente región: `la-estrella` (ejecutar `bake-aburra` primero).
+Re-hornear caldas (workflow con rehornear=true) y luego hornear la-estrella
 
 ## Entregas pendientes
 (ninguna)
@@ -35,9 +35,15 @@ Integrar siguiente región: `la-estrella` (ejecutar `bake-aburra` primero).
   - Eliminada imagen sin uso `public/assets/aistudio/image_acd93af4.png`.
   - `src/world/streaming/aburraGeometry.ts` y `src/game3d/AburraStreamingWorld.ts`: añadido parámetro `sampleStep` a `buildTileTerrainGeometryData` con constantes `TERRAIN_NEAR_SAMPLE_STEP = 1` (126×126, 16 380 vértices con faldones) y `TERRAIN_MID_SAMPLE_STEP = 4` (32×32, 1 152 vértices con faldones, preservando muestras exactas de borde `0` y `srcN - 1` = `125` y normales de vecino a resolución completa). `TileRig` guarda `terrainSampleStep` para reconstruir al cambiar de anillo (`mid <-> near`) y conservar el paso en `refreshTileTerrainNormals`. Añadido test en `src/world/streaming/f5.test.ts` validando conteo de vértices por anillo, coincidencia exacta de bordes entre tiles cercano y medio vecinos (E-O y N-S), faldones y transiciones de anillo.
   - Limpieza: eliminado todo `public/assets/aistudio/` tras verificar 0 referencias en el código, agregado `public/assets/aistudio/` a `.gitignore` y anotada la regla en `docs/aburra/PLAN.md`.
+- Mejoras de mobiliario urbano, plazas, andenes y re-horneado del Valle (sin tocar Caldas clásico):
+  - `tools/bake-aburra/osmClient.ts`: añadidas en `buildCellOverpassQuery` únicamente las cláusulas `node["natural"="tree"]`, `way["natural"="tree_row"]`, `node["highway"~"^(street_lamp|traffic_signals|crossing|stop)$"]`, `way["place"="square"]`, `way["area:highway"]` y `way["highway"="pedestrian"]["area"="yes"]` (servidores, reintentos y mensajes de error intactos).
+  - `tools/bake-aburra/types.ts`, `tools/bake-aburra/topology.ts`, `src/world/streaming/types.ts` y `src/world/streaming/aburraReaders.ts`: añadidos y decodificados con fallback `[]` los campos `trees` (puntos y `tree_row`), `streetLamps`, `trafficSignals`, `crossings` (`crossing`/`stop`) y `plazas` (`place=square`, `area:highway`, `highway=pedestrian` con `area=yes` y parques cuyo nombre contenga `"Parque Principal"` o `"Plaza"`, excluidos de `green` y sin duplicarse como vías).
+  - `tools/bake-aburra/index.ts`, `tools/bake-aburra/pipeline.ts` y `.github/workflows/bake-aburra.yml`: añadida opción `--rehornear` e input booleano `rehornear` (por defecto `false`, resto del workflow intacto). Con `--rehornear` solo se borran y regeneran los tiles de la región pedida usando la caché y manteniendo el bloqueo de bordes con regiones vecinas. `tools/bake-aburra/boundaries.ts` normaliza nombres sin duplicar `"caldas"`/`"Caldas"` y no guarda barrios vacíos (`""`).
+  - `src/game3d/aburraPropModels.ts`, `src/game3d/aburraWorldMaterials.ts`, `src/world/streaming/aburraGeometry.ts`, `src/game3d/AburraStreamingWorld.ts` y `src/world/streaming/tilePhysicsAdapter.ts`: plazas renderizadas con material de piso de plaza (no pasto); andenes de 2 m a ambos lados de las vías con `roadClass` 1 a 3; árboles, postes de luz y semáforos instanciados por tile (solo anillos `near` y `mid`) reutilizando los modelos y materiales de Caldas clásico (`worldProps3d.ts` intacto); colliders `kind: 'circle'` para postes y semáforos únicamente en el anillo `near`.
+  - Tests actualizados en `tools/bake-aburra/bake.test.ts` (`twoNeighborRegionsFixture.ts` con árboles, semáforos y plazas; verificación byte a byte de que `--rehornear` no altera tiles de otra región; purga de municipio duplicado y barrio vacío) y `src/world/streaming/f5.test.ts` (plaza con material de plaza distinto a pasto, andenes de 2 m, instancias en `near`/`mid` y colliders `circle` solo en `near`).
 
 ## Problemas conocidos
-- El `manifest.json` tiene el municipio `"caldas"` duplicado con `"Caldas"` y un barrio con nombre vacío (no se editan los datos horneados a mano).
+- El `manifest.json` actual en `public/maps/aburra/` todavía conserva el municipio `"caldas"` duplicado con `"Caldas"` y un barrio vacío; la corrección ya está en el horneador y se limpiará al ejecutar el workflow con `rehornear=true` (no se editan los datos horneados a mano).
 
 ## Mediciones de rendimiento
 - Pruebas offline (Node.js, `public/maps/aburra/`): A* sobre `graph.bin.gz` de Caldas < 50 ms (~18 ms incluyendo decodificación), fuga de 200 tiles = 0 geometrías retenidas y `dispose()` = 0 geometrías activas. Carga y montaje completo inicial desde disco en test de integración (`f6.test.ts`): ~6.5 s.

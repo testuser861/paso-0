@@ -282,7 +282,11 @@ export async function runBake(
       allRegionTileIds.push(id);
       const tPath = path.join(tilesDir, `t_${id}.json.gz`);
       const hPath = path.join(tilesDir, `h_${id}.bin.gz`);
-      if ((await fileExists(tPath)) && (await fileExists(hPath))) {
+      if (options.rehornear) {
+        await fs.rm(tPath, { force: true });
+        await fs.rm(hPath, { force: true });
+        newTiles.push({ ix, iz });
+      } else if ((await fileExists(tPath)) && (await fileExists(hPath))) {
         skippedExistingTiles++;
       } else {
         newTiles.push({ ix, iz });
@@ -304,6 +308,19 @@ export async function runBake(
   // 6. Bake each new tile (strictly locking borders against existing neighbors, never touching existing tiles)
   const manifest = await loadExistingManifest(manifestPath);
   manifest.attribution = [...ATTRIBUTION];
+  if (options.rehornear) {
+    const hasOtherRegionTiles = Object.values(manifest.tiles).some((t) => t.region !== spec.id);
+    if (!hasOtherRegionTiles) {
+      manifest.municipalities = [];
+      manifest.barrios = [];
+    }
+    const targetTileSet = new Set(allRegionTileIds);
+    for (const key of Object.keys(manifest.tiles)) {
+      if (manifest.tiles[key].region === spec.id && !targetTileSet.has(key)) {
+        delete manifest.tiles[key];
+      }
+    }
+  }
 
   const affectedSupertileMap = new Map<string, { sx: number; sz: number }>();
   const nanTiles: string[] = [];
@@ -340,7 +357,8 @@ export async function runBake(
       boundaries,
       manifest.municipalities,
       manifest.barrios,
-      lockedEdges
+      lockedEdges,
+      spec.nombre
     );
 
     if (!Number.isFinite(built.minY) || !Number.isFinite(built.maxY)) {

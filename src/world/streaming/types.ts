@@ -99,6 +99,31 @@ export interface BoundaryGrid {
   barrioIds: number[];
 }
 
+export interface TileTree {
+  osmId: number;
+  kind: 'tree' | 'tree_row';
+  /** Local tile coords in integer decimeters relative to tile center: [xDm, zDm] for tree, [x0, z0, x1, z1, ...] for tree_row */
+  ptsDm: number[];
+}
+
+export interface TilePropPoint {
+  osmId: number;
+  xDm: number;
+  zDm: number;
+  yDm: number;
+}
+
+export interface TileCrossing extends TilePropPoint {
+  kind: 'crossing' | 'stop';
+}
+
+export interface TilePlaza {
+  osmId: number;
+  name: string;
+  /** Local tile polygon [x0, z0, x1, z1, ...] in integer decimeters relative to tile center */
+  ptsDm: number[];
+}
+
 export interface TileData {
   id: string;
   ix: number;
@@ -113,6 +138,11 @@ export interface TileData {
   green: TileGreenArea[];
   rail: TileRail[];
   pois: TilePoi[];
+  trees?: TileTree[];
+  streetLamps?: TilePropPoint[];
+  trafficSignals?: TilePropPoint[];
+  crossings?: TileCrossing[];
+  plazas?: TilePlaza[];
   boundaryGrid: BoundaryGrid;
 }
 

@@ -39,6 +39,12 @@ export function buildCellOverpassQuery(bbox: BBoxLatLng): string {
   node["amenity"](${b});
   node["railway"="station"](${b});
   node["place"](${b});
+  node["natural"="tree"](${b});
+  way["natural"="tree_row"](${b});
+  node["highway"~"^(street_lamp|traffic_signals|crossing|stop)$"](${b});
+  way["place"="square"](${b});
+  way["area:highway"](${b});
+  way["highway"="pedestrian"]["area"="yes"](${b});
 );
 out body;
 >;
