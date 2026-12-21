@@ -350,6 +350,14 @@ export interface DecodedGraphBin {
   names: string[];
 }
 
+export interface BorderCheckResult {
+  checkedEdges: number;
+  checkedCorners: number;
+  edgeDiffs: number;
+  cornerDiffs: number;
+  mismatches: string[];
+}
+
 export interface BakeReport {
   regionId: string;
   regionNombre: string;
@@ -362,6 +370,7 @@ export interface BakeReport {
   bridgesCount: number;
   tunnelsCount: number;
   nanTiles: string[];
+  borderCheck?: BorderCheckResult;
   graphStats: GraphBinStats;
   totalOutputBytes: number;
   warnings: string[];

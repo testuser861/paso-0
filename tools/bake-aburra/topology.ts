@@ -373,10 +373,13 @@ function isStopOrPlatformRole(role: string): boolean {
   );
 }
 
-function normalizeStationName(name: string): string {
+export function normalizeStationName(name: string): string {
   const base = normalizeName(name);
   if (!base) return '';
-  const stripped = base.replace(/\bestacion\b/g, '').replace(/\s+/g, ' ').trim();
+  const stripped = base
+    .replace(/\b(?:estacion|metro|de|del|la|el)\b/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
   return stripped || base;
 }
 
@@ -539,8 +542,10 @@ function deduplicateMetroStations(
       }
     }
     if (duplicateIdx >= 0) {
-      if (!merged[duplicateIdx].name && c.name) {
-        merged[duplicateIdx].name = c.name;
+      const candidateName = c.name.trim();
+      const existingName = merged[duplicateIdx].name.trim();
+      if (candidateName && (!existingName || candidateName.length < existingName.length)) {
+        merged[duplicateIdx].name = candidateName;
         merged[duplicateIdx].normName = norm;
       }
       continue;

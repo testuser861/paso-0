@@ -39,6 +39,10 @@ export interface NeighborLockedEdges {
   south: Int16Array | null; // iz + 1, north row -> our row N-1
   west: Int16Array | null;  // ix - 1, east col -> our col 0
   east: Int16Array | null;  // ix + 1, west col -> our col N-1
+  nw?: number | null; // (ix - 1, iz - 1) SE corner -> our [0]
+  ne?: number | null; // (ix + 1, iz - 1) SW corner -> our [N-1]
+  sw?: number | null; // (ix - 1, iz + 1) NE corner -> our [(N-1)*N]
+  se?: number | null; // (ix + 1, iz + 1) NW corner -> our [N*N-1]
 }
 
 function lngLatToTilePixel(lng: number, lat: number, zoom: number): { tx: number; ty: number; px: number; py: number } {
@@ -306,11 +310,15 @@ export async function loadExistingNeighborEdges(
   iz: number
 ): Promise<NeighborLockedEdges> {
   const N = HEIGHT_SAMPLES_PER_SIDE;
-  const [nGrid, sGrid, wGrid, eGrid] = await Promise.all([
+  const [nGrid, sGrid, wGrid, eGrid, nwGrid, neGrid, swGrid, seGrid] = await Promise.all([
     readHeightTileGz(path.join(tilesDir, `h_${tileKey(ix, iz - 1)}.bin.gz`)),
     readHeightTileGz(path.join(tilesDir, `h_${tileKey(ix, iz + 1)}.bin.gz`)),
     readHeightTileGz(path.join(tilesDir, `h_${tileKey(ix - 1, iz)}.bin.gz`)),
     readHeightTileGz(path.join(tilesDir, `h_${tileKey(ix + 1, iz)}.bin.gz`)),
+    readHeightTileGz(path.join(tilesDir, `h_${tileKey(ix - 1, iz - 1)}.bin.gz`)),
+    readHeightTileGz(path.join(tilesDir, `h_${tileKey(ix + 1, iz - 1)}.bin.gz`)),
+    readHeightTileGz(path.join(tilesDir, `h_${tileKey(ix - 1, iz + 1)}.bin.gz`)),
+    readHeightTileGz(path.join(tilesDir, `h_${tileKey(ix + 1, iz + 1)}.bin.gz`)),
   ]);
 
   let north: Int16Array | null = null;
@@ -339,7 +347,12 @@ export async function loadExistingNeighborEdges(
     }
   }
 
-  return { north, south, west, east };
+  const nw = nwGrid && nwGrid.length === N * N ? nwGrid[(N - 1) * N + (N - 1)] : null;
+  const ne = neGrid && neGrid.length === N * N ? neGrid[(N - 1) * N] : null;
+  const sw = swGrid && swGrid.length === N * N ? swGrid[N - 1] : null;
+  const se = seGrid && seGrid.length === N * N ? seGrid[0] : null;
+
+  return { north, south, west, east, nw, ne, sw, se };
 }
 
 export function buildLockedBorderMask(edges: NeighborLockedEdges): Uint8Array {
@@ -358,15 +371,23 @@ export function buildLockedBorderMask(edges: NeighborLockedEdges): Uint8Array {
   if (edges.east) {
     for (let rz = 0; rz < N; rz++) mask[rz * N + (N - 1)] = 1;
   }
+  if (edges.nw != null) mask[0] = 1;
+  if (edges.ne != null) mask[N - 1] = 1;
+  if (edges.sw != null) mask[(N - 1) * N] = 1;
+  if (edges.se != null) mask[(N - 1) * N + (N - 1)] = 1;
   return mask;
 }
 
 /**
- * Applies locked neighbor edge heights strictly so shared borders match to 0.0 m (exact Int16 dm).
- * Corners resolve deterministically favoring north/south over west/east if both exist.
+ * Applies locked neighbor edge and diagonal corner heights strictly so shared borders match
+ * to 0.0 m (exact Int16 dm).
  */
 export function applyLockedBordersToMeters(heightsM: Float32Array, edges: NeighborLockedEdges): void {
   const N = HEIGHT_SAMPLES_PER_SIDE;
+  if (edges.nw != null) heightsM[0] = HEIGHT_BASE_M + edges.nw * 0.1;
+  if (edges.ne != null) heightsM[N - 1] = HEIGHT_BASE_M + edges.ne * 0.1;
+  if (edges.sw != null) heightsM[(N - 1) * N] = HEIGHT_BASE_M + edges.sw * 0.1;
+  if (edges.se != null) heightsM[(N - 1) * N + (N - 1)] = HEIGHT_BASE_M + edges.se * 0.1;
   if (edges.west) {
     for (let rz = 0; rz < N; rz++) {
       heightsM[rz * N] = HEIGHT_BASE_M + edges.west[rz] * 0.1;
@@ -392,6 +413,10 @@ export function applyLockedBordersToMeters(heightsM: Float32Array, edges: Neighb
 
 export function applyLockedBordersToDm(gridDm: Int16Array, edges: NeighborLockedEdges): void {
   const N = HEIGHT_SAMPLES_PER_SIDE;
+  if (edges.nw != null) gridDm[0] = edges.nw;
+  if (edges.ne != null) gridDm[N - 1] = edges.ne;
+  if (edges.sw != null) gridDm[(N - 1) * N] = edges.sw;
+  if (edges.se != null) gridDm[(N - 1) * N + (N - 1)] = edges.se;
   if (edges.west) {
     for (let rz = 0; rz < N; rz++) {
       gridDm[rz * N] = edges.west[rz];
@@ -413,6 +438,114 @@ export function applyLockedBordersToDm(gridDm: Int16Array, edges: NeighborLocked
       gridDm[off + cx] = edges.south[cx];
     }
   }
+}
+
+/**
+ * Verifies exact Int16 height equality across all shared orthogonal edges and diagonal corners
+ * for the given baked tiles. Each shared edge (E/S) and diagonal corner (SE/SW) is checked once.
+ */
+export async function verifyAllTileBorders(
+  tilesDir: string,
+  tileIds: ReadonlyArray<string>
+): Promise<{
+  checkedEdges: number;
+  checkedCorners: number;
+  edgeDiffs: number;
+  cornerDiffs: number;
+  mismatches: string[];
+}> {
+  const N = HEIGHT_SAMPLES_PER_SIDE;
+  const uniqueIds = Array.from(new Set(tileIds)).sort();
+  const grids = new Map<string, Int16Array>();
+
+  for (const tid of uniqueIds) {
+    const g = await readHeightTileGz(path.join(tilesDir, `h_${tid}.bin.gz`));
+    if (g && g.length === N * N) {
+      grids.set(tid, g);
+    }
+  }
+
+  let checkedEdges = 0;
+  let checkedCorners = 0;
+  let edgeDiffs = 0;
+  let cornerDiffs = 0;
+  const mismatches: string[] = [];
+
+  for (const tid of uniqueIds) {
+    const g = grids.get(tid);
+    if (!g) continue;
+    const [ix, iz] = tid.split('_').map(Number);
+
+    const eastId = tileKey(ix + 1, iz);
+    const eastG = grids.get(eastId);
+    if (eastG) {
+      checkedEdges++;
+      for (let rz = 0; rz < N; rz++) {
+        const a = g[rz * N + (N - 1)];
+        const b = eastG[rz * N];
+        if (a !== b) {
+          edgeDiffs++;
+          if (mismatches.length < 50) {
+            mismatches.push(
+              `Borde ${tid} E ${eastId} fila=${rz}: ${a} vs ${b} (${((a - b) * 0.1).toFixed(1)} m)`
+            );
+          }
+        }
+      }
+    }
+
+    const southId = tileKey(ix, iz + 1);
+    const southG = grids.get(southId);
+    if (southG) {
+      checkedEdges++;
+      for (let cx = 0; cx < N; cx++) {
+        const a = g[(N - 1) * N + cx];
+        const b = southG[cx];
+        if (a !== b) {
+          edgeDiffs++;
+          if (mismatches.length < 50) {
+            mismatches.push(
+              `Borde ${tid} S ${southId} col=${cx}: ${a} vs ${b} (${((a - b) * 0.1).toFixed(1)} m)`
+            );
+          }
+        }
+      }
+    }
+
+    const seId = tileKey(ix + 1, iz + 1);
+    const seG = grids.get(seId);
+    if (seG) {
+      checkedCorners++;
+      const a = g[(N - 1) * N + (N - 1)];
+      const b = seG[0];
+      if (a !== b) {
+        cornerDiffs++;
+        if (mismatches.length < 50) {
+          mismatches.push(
+            `Esquina ${tid} SE ${seId}: ${a} vs ${b} (${((a - b) * 0.1).toFixed(1)} m)`
+          );
+        }
+      }
+    }
+
+    const swId = tileKey(ix - 1, iz + 1);
+    const swG = grids.get(swId);
+    if (swG) {
+      checkedCorners++;
+      const a = g[(N - 1) * N];
+      const b = swG[N - 1];
+      if (a !== b) {
+        cornerDiffs++;
+        if (mismatches.length < 50) {
+          mismatches.push(
+            `Esquina ${tid} SW ${swId}: ${a} vs ${b} (${((a - b) * 0.1).toFixed(1)} m)`
+          );
+        }
+      }
+    }
+  }
+
+  return { checkedEdges, checkedCorners, edgeDiffs, cornerDiffs, mismatches };
 }
 
 /**

@@ -7,11 +7,17 @@ import crypto from 'node:crypto';
 import zlib from 'node:zlib';
 import { promisify } from 'node:util';
 import { runBake, selectTargetRegion } from './pipeline';
-import { readHeightTileGz } from './terrain';
+import {
+  applyLockedBordersToDm,
+  loadExistingNeighborEdges,
+  readHeightTileGz,
+  verifyAllTileBorders,
+  writeHeightTileGz,
+} from './terrain';
 import { readGraphBin } from './graphBuilder';
 import { HEIGHT_SAMPLES_PER_SIDE, tileCenterXZ, tileKey, xToLng, zToLat } from './geometry';
 import { OverpassClient, buildCellOverpassQuery } from './osmClient';
-import { parseOsmCatalog } from './topology';
+import { normalizeStationName, parseOsmCatalog } from './topology';
 import { createTwoNeighborBakeFixture } from './fixtures/twoNeighborRegionsFixture';
 import type { AburraManifest, LodSupertileData, OsmElement, RegionsFile, TileData } from './types';
 
@@ -921,12 +927,12 @@ test('metro stations detected from way, stop_area, and route=subway stop/platfor
 
   assert.equal(metro.length, 4, `Expected exactly 4 metro stations, got ${JSON.stringify(metro)}`);
 
-  const itagui = metro.find((s) => s.name === 'Estación Itagüí');
-  assert.ok(itagui, 'Way station Estación Itagüí must exist once (merged with duplicate node)');
+  const itagui = metro.find((s) => s.name === 'Itagüí');
+  assert.ok(itagui, 'Way station + duplicate node must merge keeping shortest name "Itagüí"');
   assert.ok(Math.abs(itagui.x - 0) < 1 && Math.abs(itagui.z - 0) < 1, 'Way station should use centroid');
 
   assert.ok(metro.some((s) => s.name === 'Estación Envigado'), 'stop_area station must exist once');
-  assert.ok(metro.some((s) => s.name === 'Estación Ayurá'), 'route=subway stop member station must exist once');
+  assert.ok(metro.some((s) => s.name === 'Ayurá'), 'route=subway stop members must merge keeping shortest name "Ayurá"');
   assert.ok(metro.some((s) => s.name === 'Sabaneta'), 'Unnamed station must inherit nearest named stop');
   assert.equal(
     metro.some((s) => s.name === 'Parada Lejana'),
@@ -938,4 +944,172 @@ test('metro stations detected from way, stop_area, and route=subway stop/platfor
     false,
     'Bus-only stop_area must NOT be classified as metro_station'
   );
+});
+
+test('station normalization strips estacion/metro/de/del/la/el and merges Envigado duplicates keeping shortest name', () => {
+  assert.equal(normalizeStationName('Envigado'), 'envigado');
+  assert.equal(normalizeStationName('Estación del Metro Envigado'), 'envigado');
+  assert.equal(normalizeStationName('Estación de Metro de la Estrella'), 'estrella');
+  assert.equal(normalizeStationName('La Estrella'), 'estrella');
+  assert.equal(normalizeStationName('Estación del Metro El Poblado'), 'poblado');
+
+  const catalog = parseOsmCatalog([
+    {
+      elements: [
+        // Exact Envigado case: ~2.4 m apart, one long name and one short name
+        {
+          type: 'node',
+          id: 44685163,
+          lat: zToLat(-49.3),
+          lon: xToLng(-71.1),
+          tags: { railway: 'station', name: 'Envigado' },
+        },
+        {
+          type: 'node',
+          id: 13968486423,
+          lat: zToLat(-51.6),
+          lon: xToLng(-71.9),
+          tags: { railway: 'station', name: 'Estación del Metro Envigado' },
+        },
+        // La Estrella case: "Estación de Metro de la Estrella" vs "La Estrella"
+        {
+          type: 'node',
+          id: 50001,
+          lat: zToLat(600),
+          lon: xToLng(0),
+          tags: { railway: 'station', name: 'Estación de Metro de la Estrella' },
+        },
+        {
+          type: 'node',
+          id: 50002,
+          lat: zToLat(620),
+          lon: xToLng(10),
+          tags: { railway: 'halt', name: 'La Estrella' },
+        },
+      ],
+    },
+  ]);
+
+  const metro = catalog.pois.filter((p) => p.category === 'metro_station');
+  assert.equal(metro.length, 2, `Expected 2 merged stations, got ${JSON.stringify(metro)}`);
+  assert.ok(metro.some((s) => s.name === 'Envigado'), 'Envigado duplicate must keep shortest name "Envigado"');
+  assert.ok(
+    metro.some((s) => s.name === 'La Estrella'),
+    'La Estrella duplicate must keep shortest name "La Estrella"'
+  );
+});
+
+test('diagonal neighbor corners lock exact height, verifyAllTileBorders detects diffs, and runBake fails on mismatch', async () => {
+  const tmpDir = await makeTempDir('aburra-corner-test-');
+  try {
+    const N = HEIGHT_SAMPLES_PER_SIDE;
+    const tilesDir = path.join(tmpDir, 'tiles');
+    await fs.mkdir(tilesDir, { recursive: true });
+
+    // Replicate 32_45 (NE diagonal) baked before 31_46, then 32_46
+    const g3245 = new Int16Array(N * N).fill(12400);
+    g3245[(N - 1) * N] = 12655; // SW corner shared with 31_46.NE and 32_46.NW
+    await writeHeightTileGz(path.join(tilesDir, `h_${tileKey(32, 45)}.bin.gz`), g3245);
+
+    const edges3146 = await loadExistingNeighborEdges(tilesDir, 31, 46);
+    assert.equal(edges3146.north, null);
+    assert.equal(edges3146.east, null);
+    assert.equal(edges3146.ne, 12655, 'Must lock NE diagonal corner from 32_45.SW');
+
+    const g3146 = new Int16Array(N * N).fill(12653);
+    applyLockedBordersToDm(g3146, edges3146);
+    assert.equal(g3146[N - 1], 12655, '31_46.NE must copy 32_45.SW exactly');
+    await writeHeightTileGz(path.join(tilesDir, `h_${tileKey(31, 46)}.bin.gz`), g3146);
+
+    const edges3246 = await loadExistingNeighborEdges(tilesDir, 32, 46);
+    const g3246 = new Int16Array(N * N).fill(12500);
+    applyLockedBordersToDm(g3246, edges3246);
+    assert.equal(g3246[0], 12655, '32_46.NW must match both 32_45.SW and 31_46.NE');
+    await writeHeightTileGz(path.join(tilesDir, `h_${tileKey(32, 46)}.bin.gz`), g3246);
+
+    const cleanCheck = await verifyAllTileBorders(tilesDir, ['32_45', '31_46', '32_46']);
+    assert.equal(cleanCheck.edgeDiffs, 0);
+    assert.equal(cleanCheck.cornerDiffs, 0);
+    assert.equal(cleanCheck.checkedEdges, 2);
+    assert.equal(cleanCheck.checkedCorners, 1);
+
+    // Inject the real 0.2 m (2 dm) corner mismatch and confirm verification catches it
+    g3146[N - 1] = 12653;
+    await writeHeightTileGz(path.join(tilesDir, `h_${tileKey(31, 46)}.bin.gz`), g3146);
+    const badCheck = await verifyAllTileBorders(tilesDir, ['32_45', '31_46', '32_46']);
+    assert.equal(badCheck.edgeDiffs, 1);
+    assert.equal(badCheck.cornerDiffs, 1);
+    assert.ok(badCheck.mismatches.some((m) => m.includes('31_46') && m.includes('32_46')));
+
+    // Confirm runBake fails and writes border mismatch report when an existing border differs
+    const fixture = createTwoNeighborBakeFixture();
+    const outDir = path.join(tmpDir, 'out');
+    const regionsPath = path.join(tmpDir, 'regions.json');
+    const reportPath = path.join(tmpDir, 'report.md');
+    await fs.writeFile(regionsPath, JSON.stringify(fixture.regionsFile, null, 2), 'utf8');
+
+    const okReport = await runBake({
+      regionArg: 'region-sur',
+      outputDir: outDir,
+      regionsPath,
+      reportPath,
+      cacheDir: path.join(tmpDir, 'cache'),
+      providers: fixture.providers,
+      baseSupertiles: { cols: 2, rows: 2 },
+      now: new Date('2026-12-21T12:00:00Z'),
+    });
+    assert.equal(okReport.borderCheck?.edgeDiffs, 0);
+    assert.equal(okReport.borderCheck?.cornerDiffs, 0);
+    const okMd = await fs.readFile(reportPath, 'utf8');
+    assert.match(okMd, /Verificación de bordes y esquinas.*0 diferencias en bordes.*0 diferencias en esquinas/);
+
+    // Bake region-norte too so guaranteed shared borders exist, then corrupt one corner sample
+    await runBake({
+      regionArg: 'region-norte',
+      outputDir: outDir,
+      regionsPath,
+      reportPath,
+      cacheDir: path.join(tmpDir, 'cache'),
+      providers: fixture.providers,
+      baseSupertiles: { cols: 2, rows: 2 },
+      now: new Date('2026-12-21T12:00:30Z'),
+    });
+    const allIds = Object.keys(
+      (JSON.parse(await fs.readFile(path.join(outDir, 'manifest.json'), 'utf8')) as AburraManifest).tiles
+    );
+    const pairH = allIds.find((tid) => {
+      const [ix, iz] = tid.split('_').map(Number);
+      return allIds.includes(tileKey(ix + 1, iz));
+    });
+    const pairV = allIds.find((tid) => {
+      const [ix, iz] = tid.split('_').map(Number);
+      return allIds.includes(tileKey(ix, iz + 1));
+    });
+    const targetId = pairH ?? pairV;
+    assert.ok(targetId, 'Fixture must have at least two adjacent tiles');
+    const targetPath = path.join(outDir, 'tiles', `h_${targetId}.bin.gz`);
+    const corrupted = (await readHeightTileGz(targetPath))!;
+    const corruptIdx = pairH ? N - 1 : (N - 1) * N;
+    corrupted[corruptIdx] += 2;
+    await writeHeightTileGz(targetPath, corrupted);
+
+    await assert.rejects(
+      () =>
+        runBake({
+          regionArg: 'region-norte',
+          outputDir: outDir,
+          regionsPath,
+          reportPath,
+          cacheDir: path.join(tmpDir, 'cache'),
+          providers: fixture.providers,
+          baseSupertiles: { cols: 2, rows: 2 },
+          now: new Date('2026-12-21T12:01:00Z'),
+        }),
+      /diferencias de altura en bordes\/esquinas/
+    );
+    const failMd = await fs.readFile(reportPath, 'utf8');
+    assert.match(failMd, /Diferencias de bordes y esquinas/);
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
 });

@@ -37,6 +37,7 @@ import {
   detectNanInFloatGrid,
   ensureBaseTerrain,
   loadExistingNeighborEdges,
+  verifyAllTileBorders,
   writeHeightTileGz,
 } from './terrain';
 import { buildTileData, parseOsmCatalog, promoteNearestParkToPlaza } from './topology';
@@ -132,6 +133,17 @@ export function renderBakeReportMarkdown(report: BakeReport): string {
     } else if (report.candidatesOnError) {
       lines.push('', '_No se encontraron relaciones administrativas candidatas._');
     }
+    if (report.borderCheck && report.borderCheck.mismatches.length > 0) {
+      lines.push('', '## Diferencias de bordes y esquinas', '');
+      lines.push(
+        `- **Bordes con diferencia:** ${report.borderCheck.edgeDiffs}/${report.borderCheck.checkedEdges}`,
+        `- **Esquinas con diferencia:** ${report.borderCheck.cornerDiffs}/${report.borderCheck.checkedCorners}`,
+        ''
+      );
+      for (const m of report.borderCheck.mismatches.slice(0, 25)) {
+        lines.push(`- ${m}`);
+      }
+    }
     lines.push('');
     return lines.join('\n');
   }
@@ -146,6 +158,11 @@ export function renderBakeReportMarkdown(report: BakeReport): string {
     `- **Puentes (en tiles nuevos):** ${report.bridgesCount}`,
     `- **Túneles (en tiles nuevos):** ${report.tunnelsCount}`,
     `- **Tiles con NaN:** ${report.nanTiles.length === 0 ? '0' : report.nanTiles.join(', ')}`,
+    ...(report.borderCheck
+      ? [
+          `- **Verificación de bordes y esquinas:** ${report.borderCheck.edgeDiffs} diferencias en bordes (${report.borderCheck.checkedEdges} bordes), ${report.borderCheck.cornerDiffs} diferencias en esquinas (${report.borderCheck.checkedCorners} esquinas)`,
+        ]
+      : []),
     `- **Grafo global:** ${report.graphStats.nodeCount} nodos, ${report.graphStats.edgeCount} aristas dirigidas, ${report.graphStats.nameCount} nombres (${formatBytes(report.graphStats.bytes)})`,
     `- **Componente conectado más grande:** ${report.graphStats.largestComponentNodes}/${report.graphStats.nodeCount} (${report.graphStats.largestComponentPct.toFixed(1)}%)`,
     `- **Tamaño total de salida:** ${formatBytes(report.totalOutputBytes)}`,
@@ -433,6 +450,41 @@ export async function runBake(
     throw new Error(failReport.errorMessage);
   }
 
+  // 6b. Verify exact shared borders and diagonal corners across ALL baked tiles
+  const allBakedTileIds = Array.from(
+    new Set([...Object.keys(manifest.tiles), ...newTiles.map((t) => tileKey(t.ix, t.iz))])
+  );
+  const borderCheck = await verifyAllTileBorders(tilesDir, allBakedTileIds);
+  if (borderCheck.edgeDiffs > 0 || borderCheck.cornerDiffs > 0) {
+    const failReport: BakeReport = {
+      regionId: spec.id,
+      regionNombre: spec.nombre,
+      fecha,
+      newTilesCount: newTiles.length,
+      skippedExistingTiles,
+      skippedOtherRegionTiles,
+      buildingsCount,
+      roadKm: totalRoadMeters / 1000,
+      bridgesCount,
+      tunnelsCount,
+      nanTiles: [],
+      borderCheck,
+      graphStats: {
+        nodeCount: 0,
+        edgeCount: 0,
+        nameCount: 0,
+        largestComponentNodes: 0,
+        largestComponentPct: 0,
+        bytes: 0,
+      },
+      totalOutputBytes: await computeDirSizeBytes(options.outputDir),
+      warnings,
+      errorMessage: `Se detectaron diferencias de altura en bordes/esquinas (${borderCheck.edgeDiffs} bordes, ${borderCheck.cornerDiffs} esquinas): ${borderCheck.mismatches.slice(0, 5).join('; ')}`,
+    };
+    await writeReport(options.reportPath, failReport);
+    throw new Error(failReport.errorMessage);
+  }
+
   // 7. Rebuild only affected 2x2 km LOD supertiles
   await rebuildAffectedLodSupertiles(tilesDir, lodDir, Array.from(affectedSupertileMap.values()));
 
@@ -490,6 +542,7 @@ export async function runBake(
     bridgesCount,
     tunnelsCount,
     nanTiles: [],
+    borderCheck,
     graphStats,
     totalOutputBytes,
     warnings,
