@@ -16,6 +16,7 @@ import type {
   TileData,
   TileGreenArea,
   TilePlaza,
+  TilePoi,
   TileRail,
   TileWater,
 } from './types';
@@ -98,6 +99,17 @@ export interface TilePropPlacements {
   trafficSignals: TileOrientedPropInstance[];
 }
 
+export interface MetroStationPlacement {
+  osmId: number;
+  name: string;
+  x: number;
+  y: number;
+  groundY: number;
+  z: number;
+  rotY: number;
+  isElevated: boolean;
+}
+
 export interface TileNearGeometryBundle {
   terrain: RawIndexedGeometryData;
   roads: RawNonIndexedGeometryData | null;
@@ -108,6 +120,8 @@ export interface TileNearGeometryBundle {
   green: RawNonIndexedGeometryData | null;
   plazas: RawNonIndexedGeometryData | null;
   rail: RawNonIndexedGeometryData | null;
+  metroStationPlatforms: RawNonIndexedGeometryData | null;
+  metroStations: MetroStationPlacement[];
   walls: RawNonIndexedGeometryData | null;
   trim: RawNonIndexedGeometryData | null;
   roofs: RawNonIndexedGeometryData | null;
@@ -1129,6 +1143,241 @@ function buildRailGeometryData(
   return finalizeLayerBuf(buf);
 }
 
+function pushRotatedBox(
+  buf: ArchLayerBuffer,
+  cx: number,
+  minY: number,
+  cz: number,
+  tx: number,
+  tz: number,
+  halfLen: number,
+  halfW: number,
+  height: number,
+  r: number,
+  g: number,
+  b: number,
+  topTint = 1.04,
+  sideShade = 0.88
+): void {
+  const nx = -tz;
+  const nz = tx;
+  const y0 = minY;
+  const y1 = minY + height;
+
+  const p00x = cx - tx * halfLen - nx * halfW;
+  const p00z = cz - tz * halfLen - nz * halfW;
+  const p10x = cx + tx * halfLen - nx * halfW;
+  const p10z = cz + tz * halfLen - nz * halfW;
+  const p11x = cx + tx * halfLen + nx * halfW;
+  const p11z = cz + tz * halfLen + nz * halfW;
+  const p01x = cx - tx * halfLen + nx * halfW;
+  const p01z = cz - tz * halfLen + nz * halfW;
+
+  // Top (+Y)
+  pushTri(buf, p00x, y1, p00z, p01x, y1, p01z, p11x, y1, p11z, 0, 1, 0, 0, 0, 0, 1, 1, 1, r * topTint, g * topTint, b * topTint);
+  pushTri(buf, p00x, y1, p00z, p11x, y1, p11z, p10x, y1, p10z, 0, 1, 0, 0, 0, 1, 1, 1, 0, r * topTint, g * topTint, b * topTint);
+  // Side -n
+  pushTri(buf, p10x, y0, p10z, p10x, y1, p10z, p00x, y1, p00z, -nx, 0, -nz, 0, 0, 0, 1, 1, 1, r * sideShade, g * sideShade, b * sideShade);
+  pushTri(buf, p10x, y0, p10z, p00x, y1, p00z, p00x, y0, p00z, -nx, 0, -nz, 0, 0, 1, 1, 1, 0, r * sideShade, g * sideShade, b * sideShade);
+  // Side +n
+  pushTri(buf, p01x, y0, p01z, p01x, y1, p01z, p11x, y1, p11z, nx, 0, nz, 0, 0, 0, 1, 1, 1, r * sideShade, g * sideShade, b * sideShade);
+  pushTri(buf, p01x, y0, p01z, p11x, y1, p11z, p11x, y0, p11z, nx, 0, nz, 0, 0, 1, 1, 1, 0, r * sideShade, g * sideShade, b * sideShade);
+  // End -t
+  pushTri(buf, p00x, y0, p00z, p00x, y1, p00z, p01x, y1, p01z, -tx, 0, -tz, 0, 0, 0, 1, 1, 1, r * (sideShade * 0.94), g * (sideShade * 0.94), b * (sideShade * 0.94));
+  pushTri(buf, p00x, y0, p00z, p01x, y1, p01z, p01x, y0, p01z, -tx, 0, -tz, 0, 0, 1, 1, 1, 0, r * (sideShade * 0.94), g * (sideShade * 0.94), b * (sideShade * 0.94));
+  // End +t
+  pushTri(buf, p11x, y0, p11z, p11x, y1, p11z, p10x, y1, p10z, tx, 0, tz, 0, 0, 0, 1, 1, 1, r * (sideShade * 0.94), g * (sideShade * 0.94), b * (sideShade * 0.94));
+  pushTri(buf, p11x, y0, p11z, p10x, y1, p10z, p10x, y0, p10z, tx, 0, tz, 0, 0, 1, 1, 1, 0, r * (sideShade * 0.94), g * (sideShade * 0.94), b * (sideShade * 0.94));
+}
+
+function buildMetroStationsData(
+  pois: ReadonlyArray<TilePoi>,
+  rail: ReadonlyArray<TileRail>,
+  grid: DecodedHeightGrid,
+  tileSizeM: number
+): {
+  metroStationPlatforms: RawNonIndexedGeometryData | null;
+  metroStations: MetroStationPlacement[];
+} {
+  const stations: MetroStationPlacement[] = [];
+  const buf = makeLayerBuf();
+
+  for (let i = 0; i < pois.length; i++) {
+    const p = pois[i];
+    if (p.category !== 'metro_station') continue;
+
+    const px = p.xDm * 0.1;
+    const pz = p.zDm * 0.1;
+    const groundY = sampleLocalTileHeightY(grid, tileSizeM, px, pz);
+
+    // Find nearest non-tunnel rail segment to align platform alongside the line
+    let bestDistSq = Infinity;
+    let bestTx = 0;
+    let bestTz = 1;
+    let bestRailX = px;
+    let bestRailZ = pz;
+    let bestRailY: number | null = null;
+    let hasRail = false;
+
+    for (let rIdx = 0; rIdx < rail.length; rIdx++) {
+      const r = rail[rIdx];
+      if (r.tunnel) continue;
+      const isTransit = r.kind !== 'gondola' && r.kind !== 'cable_car';
+      const pts = r.ptsDm;
+      const n = Math.floor(pts.length / 2);
+      for (let k = 0; k < n - 1; k++) {
+        const x0 = pts[k * 2] * 0.1;
+        const z0 = pts[k * 2 + 1] * 0.1;
+        const x1 = pts[(k + 1) * 2] * 0.1;
+        const z1 = pts[(k + 1) * 2 + 1] * 0.1;
+        const vx = x1 - x0;
+        const vz = z1 - z0;
+        const lenSq = vx * vx + vz * vz;
+        if (lenSq < 0.01) continue;
+        const t = Math.max(0, Math.min(1, ((px - x0) * vx + (pz - z0) * vz) / lenSq));
+        const projX = x0 + t * vx;
+        const projZ = z0 + t * vz;
+        const dx = px - projX;
+        const dz = pz - projZ;
+        const dSq = (dx * dx + dz * dz) * (isTransit ? 1 : 4);
+        if (dSq < bestDistSq) {
+          bestDistSq = dSq;
+          const len = Math.sqrt(lenSq);
+          bestTx = vx / len;
+          bestTz = vz / len;
+          bestRailX = projX;
+          bestRailZ = projZ;
+          if (r.bridge && r.yDm && r.yDm[k] !== undefined && r.yDm[k + 1] !== undefined) {
+            bestRailY = dmToGameY(r.yDm[k] * (1 - t) + r.yDm[k + 1] * t);
+          } else {
+            bestRailY = null;
+          }
+          hasRail = true;
+        }
+      }
+    }
+
+    const nx = -bestTz;
+    const nz = bestTx;
+    let cx = px;
+    let cz = pz;
+    let trackSide = -1;
+    if (hasRail) {
+      const signedDist = (px - bestRailX) * nx + (pz - bestRailZ) * nz;
+      const absDist = Math.abs(signedDist);
+      if (absDist < 5.5) {
+        const sign = signedDist < 0 ? -1 : 1;
+        cx = bestRailX + nx * sign * 5.8;
+        cz = bestRailZ + nz * sign * 5.8;
+        trackSide = -sign;
+      } else {
+        trackSide = signedDist >= 0 ? -1 : 1;
+      }
+    }
+
+    const deckGroundY = sampleLocalTileHeightY(grid, tileSizeM, cx, cz);
+    const deckTopY =
+      bestRailY !== null && bestRailY > deckGroundY + 2.5 ? bestRailY + 0.6 : deckGroundY + 8.0;
+    const deckBottomY = deckTopY - 0.9;
+    const halfLen = 22.0;
+    const halfW = 2.5;
+
+    // 1. Concrete elevated deck
+    pushRotatedBox(buf, cx, deckBottomY, cz, bestTx, bestTz, halfLen, halfW, 0.9, 0.76, 0.78, 0.80);
+
+    // 2. Metro green trackside safety strip
+    const edgeOffset = trackSide * (halfW - 0.25);
+    pushRotatedBox(
+      buf,
+      cx + nx * edgeOffset,
+      deckTopY,
+      cz + nz * edgeOffset,
+      bestTx,
+      bestTz,
+      halfLen,
+      0.22,
+      0.18,
+      0.10,
+      0.56,
+      0.32
+    );
+
+    // 3. Support pillars down to ground (buried 1.5 m)
+    const pillarBaseY = Math.min(groundY, deckGroundY) - 1.5;
+    const pillarH = Math.max(2.0, deckBottomY - pillarBaseY);
+    for (const along of [-13.0, 13.0]) {
+      pushRotatedBox(
+        buf,
+        cx + bestTx * along,
+        pillarBaseY,
+        cz + bestTz * along,
+        bestTx,
+        bestTz,
+        1.1,
+        1.1,
+        pillarH,
+        0.64,
+        0.66,
+        0.70
+      );
+    }
+
+    // 4. Canopy posts & roof
+    const canopyH = 3.6;
+    const canopyTopY = deckTopY + canopyH;
+    for (const along of [-13.0, -4.3, 4.3, 13.0]) {
+      pushRotatedBox(
+        buf,
+        cx + bestTx * along,
+        deckTopY,
+        cz + bestTz * along,
+        bestTx,
+        bestTz,
+        0.22,
+        0.22,
+        canopyH,
+        0.34,
+        0.38,
+        0.43
+      );
+    }
+    pushRotatedBox(buf, cx, canopyTopY, cz, bestTx, bestTz, 17.0, 2.7, 0.35, 0.86, 0.89, 0.92);
+    // Metro green fascia strips on both canopy edges
+    for (const side of [-1, 1]) {
+      pushRotatedBox(
+        buf,
+        cx + nx * side * 2.68,
+        canopyTopY - 0.1,
+        cz + nz * side * 2.68,
+        bestTx,
+        bestTz,
+        17.0,
+        0.12,
+        0.48,
+        0.10,
+        0.56,
+        0.32
+      );
+    }
+
+    stations.push({
+      osmId: p.osmId,
+      name: p.name || 'Estación Metro',
+      x: cx,
+      y: deckTopY,
+      groundY: deckGroundY,
+      z: cz,
+      rotY: Math.atan2(bestTx, bestTz),
+      isElevated: true,
+    });
+  }
+
+  return {
+    metroStationPlatforms: finalizeLayerBuf(buf),
+    metroStations: stations,
+  };
+}
+
 function buildingToLocalRing(b: TileBuilding): Array<[number, number]> {
   const ring: Array<[number, number]> = [];
   for (let i = 0; i < b.polyDm.length - 1; i += 2) {
@@ -1374,6 +1623,12 @@ export function buildTileNearGeometryBundle(
   const green = buildGreenGeometryData(tile.green, grid, tileSizeM);
   const plazas = buildPlazasGeometryData(tile.plazas ?? [], tile.green, grid, tileSizeM);
   const rail = buildRailGeometryData(tile.rail, grid, tileSizeM);
+  const { metroStationPlatforms, metroStations } = buildMetroStationsData(
+    tile.pois,
+    tile.rail,
+    grid,
+    tileSizeM
+  );
   const { walls, trim, roofs, windows } = buildBuildingsNearData(tile.buildings);
   const props = buildTilePropPlacements(tile, grid, tileSizeM);
 
@@ -1387,6 +1642,8 @@ export function buildTileNearGeometryBundle(
     green,
     plazas,
     rail,
+    metroStationPlatforms,
+    metroStations,
     walls,
     trim,
     roofs,

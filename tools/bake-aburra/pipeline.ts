@@ -16,6 +16,8 @@ import {
   TILE_SIZE_M,
   bboxOfMultiPolygonXZ,
   buildDownloadCellsForTiles,
+  latToZ,
+  lngToX,
   pointInMultiPolygonXZ,
   supertileKey,
   tileBoundsXZ,
@@ -37,7 +39,7 @@ import {
   loadExistingNeighborEdges,
   writeHeightTileGz,
 } from './terrain';
-import { buildTileData, parseOsmCatalog } from './topology';
+import { buildTileData, parseOsmCatalog, promoteNearestParkToPlaza } from './topology';
 import { buildGlobalGraphBin } from './graphBuilder';
 import { rebuildAffectedLodSupertiles } from './lodBuilder';
 import type {
@@ -317,6 +319,7 @@ export async function runBake(
 
   // 5. Refine teleport from place node if available inside region polygon
   const teleport = resolveRegionTeleportFromPlaces(resolved, catalog.placeNodes);
+  promoteNearestParkToPlaza(catalog, lngToX(teleport.lng), latToZ(teleport.lat), 200);
 
   // 6. Bake each new tile (strictly locking borders against existing neighbors, never touching existing tiles)
   if (options.rehornear) {

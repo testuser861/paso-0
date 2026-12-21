@@ -1075,3 +1075,115 @@ test('F5 plazas use plaza material (not grass), 2 m sidewalks on roadClass 1-3, 
     await fs.rm(fx.tmpDir, { recursive: true, force: true });
   }
 });
+
+test('F5 near ring renders elevated metro station platform and label next to rail line, omits in mid ring', async () => {
+  const grid = makeFlatHeightGrid(11, 200, 0);
+  const baseTile: TileData = {
+    id: '21_21',
+    ix: 21,
+    iz: 21,
+    centerX: 0,
+    centerZ: 0,
+    region: 'la-estrella',
+    renderRoads: [],
+    graphEdges: [],
+    buildings: [],
+    water: [],
+    green: [],
+    plazas: [],
+    rail: [
+      {
+        osmId: 5001,
+        kind: 'subway',
+        bridge: true,
+        tunnel: false,
+        layer: 1,
+        name: 'Línea A',
+        ptsDm: [-1000, -50, 1000, -50],
+        yDm: [2080, 2080],
+      },
+    ],
+    pois: [
+      {
+        osmId: 6001,
+        name: 'Estación La Estrella',
+        category: 'metro_station',
+        xDm: 0,
+        zDm: 0,
+        yDm: 2000,
+      },
+    ],
+    trees: [],
+    streetLamps: [],
+    trafficSignals: [],
+    crossings: [],
+    boundaryGrid: { cellSizeM: 100, cols: 5, rows: 5, municipalityIds: new Array(25).fill(0), barrioIds: new Array(25).fill(0) },
+  };
+
+  // 1. Geometry bundle places elevated platform beside rail line
+  const near = buildTileNearGeometryBundle(baseTile, grid, 500, 50);
+  assert.ok(near.metroStationPlatforms && near.metroStationPlatforms.positions.length > 0);
+  assert.equal(near.metroStations.length, 1);
+  assert.equal(near.metroStations[0].name, 'Estación La Estrella');
+  assert.equal(near.metroStations[0].isElevated, true);
+  assert.ok(near.metroStations[0].y > near.metroStations[0].groundY + 5, 'Platform must be elevated above ground');
+
+  // 2. Mount in AburraStreamingWorld (near mounts platform + label, mid omits them)
+  const fx = await bakeFixtureIntoTemp();
+  try {
+    const streamer = new TileStreamer({
+      baseUrl: '/maps/aburra',
+      preset: 'medium',
+      disableWorker: true,
+      fetchBytes: makeDiskFetchBytes(fx.outDir),
+    });
+    await streamer.init();
+    streamer.update(fx.southCenter.x, fx.southCenter.z, 0, 0, false);
+    await streamer.waitForIdle();
+
+    // Inject metro station POI + rail line into the loaded south tile in memory
+    const southTile = streamer.getTile(fx.southKey)!;
+    southTile.rail.push({
+      osmId: 7001,
+      kind: 'subway',
+      bridge: true,
+      tunnel: false,
+      layer: 1,
+      name: 'Línea A',
+      ptsDm: [-1000, -50, 1000, -50],
+      yDm: [2080, 2080],
+    });
+    southTile.pois.push({
+      osmId: 8001,
+      name: 'Estación La Estrella',
+      category: 'metro_station',
+      xDm: 0,
+      zDm: 0,
+      yDm: 2000,
+    });
+
+    const scene = new THREE.Scene();
+    const { bundle, materialDisposes } = makeHeadlessMaterials();
+    const world = new AburraStreamingWorld({ scene, streamer, materials: bundle });
+
+    assert.equal(world.mountTile(fx.southKey, 'near'), true);
+    const nearGrp = world.rootGroup.children.find((c) => c.name === `aburra-tile-${fx.southKey}-near`)!;
+    assert.ok(nearGrp.children.find((c) => c.name === 'metro-stations'), 'Near ring must mount metro-stations mesh');
+    const labelNode = nearGrp.children.find((c) => c.name === 'metro-station-label-8001');
+    assert.ok(labelNode, 'Near ring must mount metro station label node');
+    assert.equal(labelNode.userData.label, 'Estación La Estrella');
+
+    assert.equal(world.mountTile(fx.southKey, 'mid'), true);
+    const midGrp = world.rootGroup.children.find((c) => c.name === `aburra-tile-${fx.southKey}-mid`)!;
+    assert.equal(midGrp.children.find((c) => c.name === 'metro-stations'), undefined, 'Mid ring must omit metro-stations');
+    assert.equal(midGrp.children.find((c) => c.name === 'metro-station-label-8001'), undefined, 'Mid ring must omit label');
+
+    world.dispose();
+    assert.equal(world.getStats().activeGeometries, 0);
+    assert.equal(materialDisposes(), 0);
+    bundle.dispose();
+    streamer.dispose();
+  } finally {
+    await fs.rm(fx.tmpDir, { recursive: true, force: true });
+  }
+});

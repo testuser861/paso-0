@@ -39,6 +39,7 @@ export function buildCellOverpassQuery(bbox: BBoxLatLng): string {
   way["landuse"~"^(grass|forest|meadow|residential|industrial|commercial|cemetery)$"](${b});
   node["amenity"](${b});
   node["railway"="station"](${b});
+  node["public_transport"="station"](${b});
   node["place"](${b});
   node["natural"="tree"](${b});
   way["natural"="tree_row"](${b});

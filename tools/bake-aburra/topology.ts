@@ -88,6 +88,7 @@ export interface ParsedWater {
 export interface ParsedGreen {
   osmId: number;
   kind: number;
+  isPark?: boolean;
   name: string;
   pts: PointXZ[];
   bbox: BBoxXZ;
@@ -355,10 +356,22 @@ export function parseOsmCatalog(responses: ReadonlyArray<OsmResponse>): ParsedOs
   const plazas: ParsedPlaza[] = [];
   const placeNodes: OsmNode[] = [];
 
+  const railLineByWayId = new Map<number, string>();
+
   for (const res of responses) {
     for (const el of res.elements) {
       if (el.type === 'node') {
         nodes.set(el.id, el);
+      } else if (el.type === 'relation' && el.tags?.route === 'subway') {
+        const relLabel = (el.tags.name ?? '').trim() || (el.tags.ref ?? '').trim();
+        if (!relLabel) continue;
+        for (const m of el.members) {
+          if (m.type === 'way') {
+            if (!railLineByWayId.has(m.ref) || el.tags.name?.trim()) {
+              railLineByWayId.set(m.ref, relLabel);
+            }
+          }
+        }
       }
     }
   }
@@ -372,11 +385,13 @@ export function parseOsmCatalog(responses: ReadonlyArray<OsmResponse>): ParsedOs
           placeSeen.add(el.id);
           placeNodes.push(el);
         }
-        if ((tags.amenity || tags.railway === 'station') && !nodePoiSeen.has(el.id)) {
+        const isMetroStation =
+          tags.railway === 'station' || tags.public_transport === 'station';
+        if ((tags.amenity || isMetroStation) && !nodePoiSeen.has(el.id)) {
           nodePoiSeen.add(el.id);
-          const category = tags.railway === 'station' ? 'metro_station' : tags.amenity ?? 'poi';
-          const name = tags.name ?? '';
-          if (name || tags.railway === 'station') {
+          const category = isMetroStation ? 'metro_station' : tags.amenity ?? 'poi';
+          const name = (tags.name ?? '').trim();
+          if (name || isMetroStation) {
             pois.push({
               osmId: el.id,
               name: name || category,
@@ -500,13 +515,18 @@ export function parseOsmCatalog(responses: ReadonlyArray<OsmResponse>): ParsedOs
         const railKind = classifyRailKind(tags);
         if (railKind) {
           const layer = Number.parseInt(tags.layer ?? '0', 10) || 0;
+          const railName =
+            (tags.name ?? '').trim() ||
+            (tags.ref ?? '').trim() ||
+            railLineByWayId.get(el.id) ||
+            '';
           rail.push({
             osmId: el.id,
             kind: railKind,
             bridge: isTruthyTag(tags.bridge),
             tunnel: isTruthyTag(tags.tunnel),
             layer,
-            name: tags.name ?? '',
+            name: railName,
             pts,
             bbox: bboxOfPointsXZ(pts),
           });
@@ -533,6 +553,7 @@ export function parseOsmCatalog(responses: ReadonlyArray<OsmResponse>): ParsedOs
             green.push({
               osmId: el.id,
               kind: greenKind,
+              isPark: tags.leisure === 'park',
               name: tags.name ?? '',
               pts,
               bbox: bboxOfPointsXZ(pts),
@@ -601,6 +622,62 @@ export function parseOsmCatalog(responses: ReadonlyArray<OsmResponse>): ParsedOs
     plazas,
     placeNodes,
   };
+}
+
+function pointToPolygonDistXZ(px: number, pz: number, pts: ReadonlyArray<PointXZ>): number {
+  if (pts.length < 3) return Infinity;
+  if (pointInPolygonXZ(px, pz, [pts as PointXZ[]])) return 0;
+  let bestSq = Infinity;
+  for (let i = 0; i < pts.length; i++) {
+    const a = pts[i];
+    const b = pts[(i + 1) % pts.length];
+    const dSq = pointToSegmentDistSqXZ(px, pz, a[0], a[1], b[0], b[1]);
+    if (dSq < bestSq) bestSq = dSq;
+  }
+  return Math.sqrt(bestSq);
+}
+
+/**
+ * Promotes the closest leisure=park (if closer than any existing plaza / place=square
+ * and within maxDistM of the region teleport point) from green to plazas.
+ */
+export function promoteNearestParkToPlaza(
+  catalog: ParsedOsmCatalog,
+  teleportX: number,
+  teleportZ: number,
+  maxDistM = 200
+): boolean {
+  let bestPlazaDist = Infinity;
+  for (let i = 0; i < catalog.plazas.length; i++) {
+    const plaza = catalog.plazas[i];
+    const d = pointToPolygonDistXZ(teleportX, teleportZ, plaza.pts);
+    if (d <= maxDistM && isPlazaParkName(plaza.name)) {
+      return false;
+    }
+    if (d < bestPlazaDist) bestPlazaDist = d;
+  }
+
+  let bestGreenIdx = -1;
+  let bestGreenDist = maxDistM;
+  for (let i = 0; i < catalog.green.length; i++) {
+    const g = catalog.green[i];
+    if (!g.isPark) continue;
+    const d = pointToPolygonDistXZ(teleportX, teleportZ, g.pts);
+    if (d <= bestGreenDist && d < bestPlazaDist) {
+      bestGreenDist = d;
+      bestGreenIdx = i;
+    }
+  }
+
+  if (bestGreenIdx < 0) return false;
+  const [promoted] = catalog.green.splice(bestGreenIdx, 1);
+  catalog.plazas.push({
+    osmId: promoted.osmId,
+    name: promoted.name,
+    pts: promoted.pts,
+    bbox: promoted.bbox,
+  });
+  return true;
 }
 
 /**

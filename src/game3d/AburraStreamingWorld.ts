@@ -15,6 +15,7 @@ import {
   createIndexedBufferGeometry,
   createNonIndexedBufferGeometry,
   type BaseSupertileGeometryData,
+  type MetroStationPlacement,
   type NeighborHeightGrids,
   type RawNonIndexedGeometryData,
   type TilePropPlacements,
@@ -52,6 +53,8 @@ interface TileRig {
   terrainGeom: THREE.BufferGeometry;
   geometries: THREE.BufferGeometry[];
   instancedMeshes: THREE.InstancedMesh[];
+  spriteMaterials: THREE.SpriteMaterial[];
+  textures: THREE.Texture[];
   neighborMask: number;
   hasUrban: boolean;
   hasColliders: boolean;
@@ -144,6 +147,73 @@ const _sigLensColors = [
   new THREE.Color(0x3a2a10), // amber off
   new THREE.Color(0x22c55e), // green
 ];
+
+function mountMetroStationLabels(
+  stations: ReadonlyArray<MetroStationPlacement>,
+  group: THREE.Group,
+  spriteMaterials: THREE.SpriteMaterial[],
+  textures: THREE.Texture[]
+): void {
+  for (let i = 0; i < stations.length; i++) {
+    const st = stations[i];
+    const labelText = (st.name || 'Estación Metro').trim();
+    const labelName = `metro-station-label-${st.osmId}`;
+
+    if (typeof document !== 'undefined') {
+      const canvas = document.createElement('canvas');
+      const ctx = canvas.getContext('2d');
+      if (ctx) {
+        const w = 512;
+        const h = 128;
+        canvas.width = w;
+        canvas.height = h;
+
+        // Metro green badge with white border and crisp label
+        ctx.fillStyle = '#0f6e3d';
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 8;
+        ctx.fillRect(8, 12, w - 16, h - 24);
+        ctx.strokeRect(8, 12, w - 16, h - 24);
+
+        ctx.fillStyle = '#e2fbe8';
+        ctx.font = 'bold 24px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('METRO', w / 2, 42);
+
+        ctx.fillStyle = '#ffffff';
+        const fontSize = labelText.length > 22 ? 32 : 40;
+        ctx.font = `bold ${fontSize}px sans-serif`;
+        ctx.fillText(labelText.slice(0, 32), w / 2, 82, w - 48);
+
+        const texture = new THREE.CanvasTexture(canvas);
+        texture.colorSpace = THREE.SRGBColorSpace;
+        texture.needsUpdate = true;
+        const mat = new THREE.SpriteMaterial({
+          map: texture,
+          transparent: true,
+          depthTest: true,
+        });
+        const sprite = new THREE.Sprite(mat);
+        sprite.name = labelName;
+        sprite.position.set(st.x, st.y + 5.6, st.z);
+        sprite.scale.set(16, 4, 1);
+        sprite.userData = { label: labelText, osmId: st.osmId };
+        group.add(sprite);
+        spriteMaterials.push(mat);
+        textures.push(texture);
+        continue;
+      }
+    }
+
+    // Headless fallback node preserving label metadata for tests without DOM canvas
+    const marker = new THREE.Object3D();
+    marker.name = labelName;
+    marker.position.set(st.x, st.y + 5.6, st.z);
+    marker.userData = { label: labelText, osmId: st.osmId };
+    group.add(marker);
+  }
+}
 
 /**
  * 3D visual, physics collider, boundary, routing, and population streaming layer
@@ -457,6 +527,8 @@ export class AburraStreamingWorld {
 
     const geometries: THREE.BufferGeometry[] = [];
     const instancedMeshes: THREE.InstancedMesh[] = [];
+    const spriteMaterials: THREE.SpriteMaterial[] = [];
+    const textures: THREE.Texture[] = [];
     const addMesh = (
       geomData: RawNonIndexedGeometryData | null,
       mat: THREE.Material,
@@ -617,6 +689,8 @@ export class AburraStreamingWorld {
       addMesh(bundle.green, this.materials.green, 'green');
       addMesh(bundle.plazas, plazaMat, 'plazas');
       addMesh(bundle.rail, this.materials.rail, 'rail');
+      addMesh(bundle.metroStationPlatforms, this.materials.rail, 'metro-stations');
+      mountMetroStationLabels(bundle.metroStations, group, spriteMaterials, textures);
       addMesh(bundle.walls, this.materials.walls, 'buildings-walls');
       addMesh(bundle.trim, this.materials.trim, 'buildings-trim');
       addMesh(bundle.roofs, this.materials.roofs, 'buildings-roofs');
@@ -674,6 +748,8 @@ export class AburraStreamingWorld {
       terrainGeom,
       geometries,
       instancedMeshes,
+      spriteMaterials,
+      textures,
       neighborMask,
       hasUrban,
       hasColliders,
@@ -706,6 +782,16 @@ export class AburraStreamingWorld {
       rig.instancedMeshes[i].dispose();
     }
     rig.instancedMeshes.length = 0;
+
+    for (let i = 0; i < rig.spriteMaterials.length; i++) {
+      rig.spriteMaterials[i].dispose();
+    }
+    rig.spriteMaterials.length = 0;
+
+    for (let i = 0; i < rig.textures.length; i++) {
+      rig.textures[i].dispose();
+    }
+    rig.textures.length = 0;
 
     if (rig.hasColliders) {
       this.colliderIndex.removeTile(key);

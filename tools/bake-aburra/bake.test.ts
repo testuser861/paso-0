@@ -9,10 +9,10 @@ import { promisify } from 'node:util';
 import { runBake, selectTargetRegion } from './pipeline';
 import { readHeightTileGz } from './terrain';
 import { readGraphBin } from './graphBuilder';
-import { HEIGHT_SAMPLES_PER_SIDE, tileKey } from './geometry';
+import { HEIGHT_SAMPLES_PER_SIDE, tileCenterXZ, tileKey, xToLng, zToLat } from './geometry';
 import { OverpassClient, buildCellOverpassQuery } from './osmClient';
 import { createTwoNeighborBakeFixture } from './fixtures/twoNeighborRegionsFixture';
-import type { AburraManifest, LodSupertileData, RegionsFile, TileData } from './types';
+import type { AburraManifest, LodSupertileData, OsmElement, RegionsFile, TileData } from './types';
 
 const gunzipAsync = promisify(zlib.gunzip);
 
@@ -560,6 +560,199 @@ test('rehornear leaves tiles owned by another region intact even if inside polyg
     // Markdown report explicitly documents the skipped tile count
     const reportMd = await fs.readFile(reportPath, 'utf8');
     assert.match(reportMd, /Omitidos por pertenecer a otra región:\*\*\s*1/);
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('metro stations (railway & public_transport), rail line names from relation/ref, and main park promotion within 200 m of teleport', async () => {
+  // Query includes public_transport=station selector
+  const q = buildCellOverpassQuery({ south: 6.1, west: -75.65, north: 6.12, east: -75.63 });
+  assert.match(q, /node\["railway"="station"\]/);
+  assert.match(q, /node\["public_transport"="station"\]/);
+
+  const tmpDir = await makeTempDir('aburra-bake-metro-plaza-');
+  try {
+    const fixture = createTwoNeighborBakeFixture();
+    const outputDir = path.join(tmpDir, 'out');
+    const regionsPath = path.join(tmpDir, 'regions.json');
+    const reportPath = path.join(tmpDir, 'report.md');
+
+    const { x: cx, z: cz } = tileCenterXZ(fixture.southTile.ix, fixture.southTile.iz);
+    const regionsFile: RegionsFile = {
+      ...fixture.regionsFile,
+      regiones: fixture.regionsFile.regiones.map((r) =>
+        r.id === 'region-sur'
+          ? {
+              ...r,
+              teletransporte: { lat: zToLat(cz), lng: xToLng(cx) },
+            }
+          : r
+      ),
+    };
+    await fs.writeFile(regionsPath, JSON.stringify(regionsFile, null, 2), 'utf8');
+
+    // Note: use a place node matching the teleport center so resolveRegionTeleportFromPlaces keeps (cx, cz)
+    const makeRect = (
+      id: number,
+      x0: number,
+      z0: number,
+      x1: number,
+      z1: number,
+      tags: Record<string, string>
+    ): OsmElement => ({
+      type: 'way',
+      id,
+      nodes: [id * 10 + 1, id * 10 + 2, id * 10 + 3, id * 10 + 4, id * 10 + 1],
+      tags,
+      geometry: [
+        { lat: zToLat(z0), lon: xToLng(x0) },
+        { lat: zToLat(z0), lon: xToLng(x1) },
+        { lat: zToLat(z1), lon: xToLng(x1) },
+        { lat: zToLat(z1), lon: xToLng(x0) },
+        { lat: zToLat(z0), lon: xToLng(x0) },
+      ],
+    });
+
+    const extraElements: OsmElement[] = [
+      // Region teleport place node right at tile center
+      {
+        type: 'node',
+        id: 99001,
+        lat: zToLat(cz),
+        lon: xToLng(cx),
+        tags: { place: 'town', name: 'La Estrella' },
+      },
+      // Metro station tagged railway=station + amenity (must become metro_station!)
+      {
+        type: 'node',
+        id: 99101,
+        lat: zToLat(cz + 60),
+        lon: xToLng(cx - 120),
+        tags: {
+          railway: 'station',
+          amenity: 'shelter',
+          name: 'Estación La Estrella',
+        },
+      },
+      // Metro station tagged ONLY public_transport=station (must become metro_station!)
+      {
+        type: 'node',
+        id: 99102,
+        lat: zToLat(cz - 60),
+        lon: xToLng(cx - 120),
+        tags: {
+          public_transport: 'station',
+          name: 'Estación Sabaneta',
+        },
+      },
+      // Subway way with NO name or ref -> inherits name from route=subway relation
+      {
+        type: 'way',
+        id: 99201,
+        nodes: [992011, 992012],
+        tags: { railway: 'subway', bridge: 'yes', layer: '1' },
+        geometry: [
+          { lat: zToLat(cz - 150), lon: xToLng(cx - 125) },
+          { lat: zToLat(cz + 150), lon: xToLng(cx - 125) },
+        ],
+      },
+      // Subway way with ref (no name) -> uses ref
+      {
+        type: 'way',
+        id: 99202,
+        nodes: [992021, 992022],
+        tags: { railway: 'subway', ref: 'Línea B' },
+        geometry: [
+          { lat: zToLat(cz - 120), lon: xToLng(cx - 140) },
+          { lat: zToLat(cz + 120), lon: xToLng(cx - 140) },
+        ],
+      },
+      // Subway relation naming way 99201
+      {
+        type: 'relation',
+        id: 99301,
+        tags: { type: 'route', route: 'subway', name: 'Línea A' },
+        members: [{ type: 'way', ref: 99201, role: '' }],
+      },
+      // Main park with custom name ("Parque La Estrella") within 200 m of teleport (dist ~ 40 m)
+      makeRect(99401, cx + 25, cz - 20, cx + 75, cz + 20, {
+        leisure: 'park',
+        name: 'Parque La Estrella',
+      }),
+      // Distant park > 200 m away -> must remain in green
+      makeRect(99402, cx + 215, cz + 180, cx + 240, cz + 210, {
+        leisure: 'park',
+        name: 'Parque Lejano',
+      }),
+    ];
+
+    await runBake({
+      regionArg: 'region-sur',
+      outputDir,
+      regionsPath,
+      reportPath,
+      providers: {
+        ...fixture.providers,
+        fetchCellOsm: async (bbox, cellKey) => {
+          const base = await fixture.providers.fetchCellOsm(bbox, cellKey);
+          return {
+            elements: [
+              ...base.elements.filter((el) => el.tags?.place !== 'town'),
+              // Remove pre-existing fixture plazas inside region-sur so Parque La Estrella is closest
+              ...extraElements,
+            ].filter(
+              (el) =>
+                !(
+                  el.type === 'way' &&
+                  (el.tags?.place === 'square' ||
+                    (el.tags?.leisure === 'park' && (el.tags?.name ?? '').includes('Parque Principal')))
+                )
+            ),
+          };
+        },
+      },
+      baseSupertiles: { cols: 2, rows: 2 },
+      now: new Date('2026-12-21T13:00:00Z'),
+    });
+
+    const southId = tileKey(fixture.southTile.ix, fixture.southTile.iz);
+    const tile = await readTileJson(path.join(outputDir, 'tiles'), southId);
+
+    // 1. Both railway=station and public_transport=station saved as metro_station
+    const metroPois = tile.pois.filter((p) => p.category === 'metro_station');
+    assert.equal(metroPois.length, 2, `Expected 2 metro_station POIs, got ${JSON.stringify(tile.pois)}`);
+    assert.ok(metroPois.some((p) => p.name === 'Estación La Estrella'));
+    assert.ok(metroPois.some((p) => p.name === 'Estación Sabaneta'));
+
+    // 2. Rail line names inherited from route=subway relation and ref
+    const lineA = tile.rail.find((r) => r.osmId === 99201);
+    const lineB = tile.rail.find((r) => r.osmId === 99202);
+    assert.ok(lineA, 'Expected way 99201 in tile.rail');
+    assert.equal(lineA.name, 'Línea A');
+    assert.ok(lineB, 'Expected way 99202 in tile.rail');
+    assert.equal(lineB.name, 'Línea B');
+
+    // 3. "Parque La Estrella" promoted to plazas and removed from green; "Parque Lejano" stays in green
+    const plazas = tile.plazas ?? [];
+    assert.ok(
+      plazas.some((p) => p.name === 'Parque La Estrella'),
+      'Parque La Estrella within 200 m of teleport must be promoted to plazas'
+    );
+    assert.equal(
+      tile.green.some((g) => g.name === 'Parque La Estrella'),
+      false,
+      'Promoted Parque La Estrella must NOT remain in green'
+    );
+    assert.ok(
+      tile.green.some((g) => g.name === 'Parque Lejano'),
+      'Parque Lejano (> 200 m) must stay in green'
+    );
+    assert.equal(
+      plazas.some((p) => p.name === 'Parque Lejano'),
+      false,
+      'Parque Lejano (> 200 m) must NOT be promoted to plazas'
+    );
   } finally {
     await fs.rm(tmpDir, { recursive: true, force: true });
   }
