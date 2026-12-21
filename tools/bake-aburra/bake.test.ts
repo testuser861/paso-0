@@ -10,7 +10,7 @@ import { runBake, selectTargetRegion } from './pipeline';
 import { readHeightTileGz } from './terrain';
 import { readGraphBin } from './graphBuilder';
 import { HEIGHT_SAMPLES_PER_SIDE, tileKey } from './geometry';
-import { buildCellOverpassQuery } from './osmClient';
+import { OverpassClient, buildCellOverpassQuery } from './osmClient';
 import { createTwoNeighborBakeFixture } from './fixtures/twoNeighborRegionsFixture';
 import type { AburraManifest, LodSupertileData, RegionsFile, TileData } from './types';
 
@@ -385,6 +385,181 @@ test('rehornear single region clears stale lowercase duplicate municipality and 
     const cleaned = JSON.parse(await fs.readFile(manifestPath, 'utf8')) as AburraManifest;
     assert.deepEqual(cleaned.municipalities, ['Región Sur']);
     assert.equal(cleaned.barrios.includes(''), false);
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('fetchCell ignores legacy cell_<celda>.json cache and stores under cell_<celda>_q<sha1_10>.json', async () => {
+  const tmpDir = await makeTempDir('aburra-osm-cache-');
+  const originalFetch = globalThis.fetch;
+  try {
+    const cacheDir = path.join(tmpDir, 'cache');
+    const osmDir = path.join(cacheDir, 'osm');
+    await fs.mkdir(osmDir, { recursive: true });
+
+    const bbox = { south: 6.08, west: -75.65, north: 6.10, east: -75.63 };
+    const cellKey = '3_4';
+    const expectedQuery = buildCellOverpassQuery(bbox);
+    const expectedHash = crypto.createHash('sha1').update(expectedQuery).digest('hex').slice(0, 10);
+    const expectedFile = path.join(osmDir, `cell_${cellKey}_q${expectedHash}.json`);
+
+    // Legacy cache file written by older query without trees/lamps/signals/plazas
+    await fs.writeFile(
+      path.join(osmDir, `cell_${cellKey}.json`),
+      JSON.stringify({ elements: [{ type: 'node', id: 999999, lat: 6.09, lon: -75.64 }] }),
+      'utf8'
+    );
+
+    let fetchCalls = 0;
+    const requestedKeys: string[] = [];
+    globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+      fetchCalls++;
+      const body = String(init?.body ?? '');
+      const params = new URLSearchParams(body);
+      requestedKeys.push(params.get('data') ?? '');
+      const isBoundaries = (params.get('data') ?? '').includes('boundary');
+      const payload = isBoundaries
+        ? { elements: [{ type: 'relation', id: 100, members: [], tags: { name: 'Test' } }] }
+        : { elements: [{ type: 'node', id: 4242, lat: 6.09, lon: -75.64 }] };
+      return new Response(JSON.stringify(payload), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }) as typeof fetch;
+
+    const client = new OverpassClient(cacheDir);
+    const first = await client.fetchCell(bbox, cellKey);
+    assert.equal(fetchCalls, 1, 'fetchCell must NOT reuse legacy cell_<celda>.json');
+    assert.equal(first.elements[0].id, 4242);
+    assert.equal(requestedKeys[0], expectedQuery);
+
+    // Hashed cache file exists and is reused on second call
+    await fs.access(expectedFile);
+    const second = await client.fetchCell(bbox, cellKey);
+    assert.equal(fetchCalls, 1, 'fetchCell should reuse matching hashed cache file');
+    assert.equal(second.elements[0].id, 4242);
+
+    // Boundaries cache key remains literally boundaries_aburra.json
+    const boundaries = await client.fetchBoundaries();
+    assert.equal(boundaries.elements[0].id, 100);
+    await fs.access(path.join(osmDir, 'boundaries_aburra.json'));
+  } finally {
+    globalThis.fetch = originalFetch;
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('rehornear leaves tiles owned by another region intact even if inside polygon and counts them in report', async () => {
+  const tmpDir = await makeTempDir('aburra-bake-other-owner-');
+  try {
+    const fixture = createTwoNeighborBakeFixture();
+    const outputDir = path.join(tmpDir, 'out');
+    const regionsPath = path.join(tmpDir, 'regions.json');
+    const reportPath = path.join(tmpDir, 'report.md');
+    await fs.writeFile(regionsPath, JSON.stringify(fixture.regionsFile, null, 2), 'utf8');
+
+    // Bake both regions normally
+    await runBake({
+      regionArg: 'region-sur',
+      outputDir,
+      regionsPath,
+      reportPath,
+      providers: fixture.providers,
+      baseSupertiles: { cols: 2, rows: 2 },
+      now: new Date('2026-12-21T12:00:00Z'),
+    });
+    await runBake({
+      regionArg: 'region-norte',
+      outputDir,
+      regionsPath,
+      reportPath,
+      providers: fixture.providers,
+      baseSupertiles: { cols: 2, rows: 2 },
+      now: new Date('2026-12-21T12:05:00Z'),
+    });
+
+    const tilesDir = path.join(outputDir, 'tiles');
+    const southId = tileKey(fixture.southTile.ix, fixture.southTile.iz);
+    const northId = tileKey(fixture.northTile.ix, fixture.northTile.iz);
+    const southHPath = path.join(tilesDir, `h_${southId}.bin.gz`);
+    const southTPath = path.join(tilesDir, `t_${southId}.json.gz`);
+    const southHHashBefore = await sha256(southHPath);
+    const southTHashBefore = await sha256(southTPath);
+
+    // Build overlapping boundaries where region-norte polygon ALSO covers southTile center
+    const baseBoundaries = await fixture.providers.fetchBoundaries();
+    const overlappingBoundaries = {
+      elements: baseBoundaries.elements.map((el) => {
+        if (el.type === 'relation' && el.tags?.name === 'Región Norte') {
+          const surEl = baseBoundaries.elements.find(
+            (x) => x.type === 'relation' && x.tags?.name === 'Región Sur'
+          );
+          if (surEl && surEl.type === 'relation') {
+            const surGeom = surEl.members[0]?.geometry ?? [];
+            const northGeom = el.members[0]?.geometry ?? [];
+            const lats = [...surGeom, ...northGeom].map((p) => p.lat);
+            const lons = [...surGeom, ...northGeom].map((p) => p.lon);
+            const minLat = Math.min(...lats);
+            const maxLat = Math.max(...lats);
+            const minLon = Math.min(...lons);
+            const maxLon = Math.max(...lons);
+            return {
+              ...el,
+              members: [
+                {
+                  ...el.members[0],
+                  geometry: [
+                    { lat: minLat, lon: minLon },
+                    { lat: minLat, lon: maxLon },
+                    { lat: maxLat, lon: maxLon },
+                    { lat: maxLat, lon: minLon },
+                    { lat: minLat, lon: minLon },
+                  ],
+                },
+              ],
+            };
+          }
+        }
+        return el;
+      }),
+    };
+
+    const reReport = await runBake({
+      regionArg: 'region-norte',
+      rehornear: true,
+      outputDir,
+      regionsPath,
+      reportPath,
+      providers: {
+        ...fixture.providers,
+        fetchBoundaries: async () => overlappingBoundaries,
+        sampleElevationGrid: async (minX, minZ, cols, rows, spacingM) => {
+          const base = await fixture.providers.sampleElevationGrid(minX, minZ, cols, rows, spacingM);
+          for (let i = 0; i < base.length; i++) base[i] += 15.0;
+          return base;
+        },
+      },
+      baseSupertiles: { cols: 2, rows: 2 },
+      now: new Date('2026-12-21T12:20:00Z'),
+    });
+
+    assert.equal(reReport.newTilesCount, 1, 'Only region-norte tile should be regenerated');
+    assert.equal(reReport.skippedOtherRegionTiles, 1, 'southTile owned by region-sur must be skipped');
+
+    // southTile files must remain byte-for-byte untouched
+    assert.equal(await sha256(southHPath), southHHashBefore);
+    assert.equal(await sha256(southTPath), southTHashBefore);
+
+    // Manifest ownership preserved and region-norte list excludes southTile
+    const manifest = JSON.parse(await fs.readFile(path.join(outputDir, 'manifest.json'), 'utf8')) as AburraManifest;
+    assert.equal(manifest.tiles[southId].region, 'region-sur');
+    assert.equal(manifest.tiles[northId].region, 'region-norte');
+    const northEntry = manifest.regions.find((r) => r.id === 'region-norte');
+    assert.ok(northEntry);
+    assert.equal(northEntry.tiles.includes(southId), false);
+    assert.equal(northEntry.tiles.includes(northId), true);
+
+    // Markdown report explicitly documents the skipped tile count
+    const reportMd = await fs.readFile(reportPath, 'utf8');
+    assert.match(reportMd, /Omitidos por pertenecer a otra región:\*\*\s*1/);
   } finally {
     await fs.rm(tmpDir, { recursive: true, force: true });
   }

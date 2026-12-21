@@ -138,6 +138,7 @@ export function renderBakeReportMarkdown(report: BakeReport): string {
     `- **Estado:** OK`,
     `- **Tiles nuevos:** ${report.newTilesCount}`,
     `- **Tiles existentes omitidos (intactos):** ${report.skippedExistingTiles}`,
+    `- **Omitidos por pertenecer a otra región:** ${report.skippedOtherRegionTiles}`,
     `- **Edificios:** ${report.buildingsCount}`,
     `- **Kilómetros de vías:** ${report.roadKm.toFixed(2)} km`,
     `- **Puentes (en tiles nuevos):** ${report.bridgesCount}`,
@@ -240,6 +241,7 @@ export async function runBake(
         fecha,
         newTilesCount: 0,
         skippedExistingTiles: 0,
+        skippedOtherRegionTiles: 0,
         buildingsCount: 0,
         roadKm: 0,
         bridgesCount: 0,
@@ -263,7 +265,10 @@ export async function runBake(
     throw err;
   }
 
-  // 3. Identify tiles whose centers lie inside the resolved region polygon
+  // 3. Load manifest and identify tiles whose centers lie inside the resolved region polygon
+  const manifest = await loadExistingManifest(manifestPath);
+  manifest.attribution = [...ATTRIBUTION];
+
   const regBBox = bboxOfMultiPolygonXZ(resolved.polygons);
   const ix0 = Math.max(0, Math.floor((regBBox.minX - GLOBAL_MIN_X) / TILE_SIZE_M));
   const ix1 = Math.min(GRID_COLS - 1, Math.ceil((regBBox.maxX - GLOBAL_MIN_X) / TILE_SIZE_M));
@@ -273,22 +278,30 @@ export async function runBake(
   const newTiles: Array<{ ix: number; iz: number }> = [];
   const allRegionTileIds: string[] = [];
   let skippedExistingTiles = 0;
+  let skippedOtherRegionTiles = 0;
 
   for (let iz = iz0; iz <= iz1; iz++) {
     for (let ix = ix0; ix <= ix1; ix++) {
       const center = tileCenterXZ(ix, iz);
       if (!pointInMultiPolygonXZ(center.x, center.z, resolved.polygons)) continue;
       const id = tileKey(ix, iz);
-      allRegionTileIds.push(id);
       const tPath = path.join(tilesDir, `t_${id}.json.gz`);
       const hPath = path.join(tilesDir, `h_${id}.bin.gz`);
       if (options.rehornear) {
+        const existingEntry = manifest.tiles[id];
+        if (existingEntry && existingEntry.region !== spec.id) {
+          skippedOtherRegionTiles++;
+          continue;
+        }
         await fs.rm(tPath, { force: true });
         await fs.rm(hPath, { force: true });
+        allRegionTileIds.push(id);
         newTiles.push({ ix, iz });
       } else if ((await fileExists(tPath)) && (await fileExists(hPath))) {
+        allRegionTileIds.push(id);
         skippedExistingTiles++;
       } else {
+        allRegionTileIds.push(id);
         newTiles.push({ ix, iz });
       }
     }
@@ -306,8 +319,6 @@ export async function runBake(
   const teleport = resolveRegionTeleportFromPlaces(resolved, catalog.placeNodes);
 
   // 6. Bake each new tile (strictly locking borders against existing neighbors, never touching existing tiles)
-  const manifest = await loadExistingManifest(manifestPath);
-  manifest.attribution = [...ATTRIBUTION];
   if (options.rehornear) {
     const hasOtherRegionTiles = Object.values(manifest.tiles).some((t) => t.region !== spec.id);
     if (!hasOtherRegionTiles) {
@@ -397,6 +408,7 @@ export async function runBake(
       fecha,
       newTilesCount: newTiles.length,
       skippedExistingTiles,
+      skippedOtherRegionTiles,
       buildingsCount,
       roadKm: totalRoadMeters / 1000,
       bridgesCount,
@@ -469,6 +481,7 @@ export async function runBake(
     fecha,
     newTilesCount: newTiles.length,
     skippedExistingTiles,
+    skippedOtherRegionTiles,
     buildingsCount,
     roadKm: totalRoadMeters / 1000,
     bridgesCount,

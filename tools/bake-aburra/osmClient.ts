@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import type { BBoxLatLng, OsmResponse } from './types';
@@ -183,6 +184,8 @@ export class OverpassClient {
   }
 
   fetchCell(bbox: BBoxLatLng, cellKey: string): Promise<OsmResponse> {
-    return this.executeQuery(`cell_${cellKey}`, buildCellOverpassQuery(bbox));
+    const query = buildCellOverpassQuery(bbox);
+    const hash = crypto.createHash('sha1').update(query).digest('hex').slice(0, 10);
+    return this.executeQuery(`cell_${cellKey}_q${hash}`, query);
   }
 }

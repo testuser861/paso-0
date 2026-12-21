@@ -356,6 +356,7 @@ export interface BakeReport {
   fecha: string;
   newTilesCount: number;
   skippedExistingTiles: number;
+  skippedOtherRegionTiles: number;
   buildingsCount: number;
   roadKm: number;
   bridgesCount: number;
