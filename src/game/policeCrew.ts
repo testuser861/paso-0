@@ -1,5 +1,5 @@
+import { getActiveMap } from './activeMap';
 import {
-  CALDAS_URBAN_BOUNDS,
   latToZ,
   lngToX,
   metersXZToLatLng,
@@ -330,8 +330,8 @@ export function spawnPoliceMotoPassengerDismount(
   const idNum = nextId ? nextId() : _motoPassengerDismountCounter++;
   const officer: Pedestrian = {
     id: `ped-moto-pass-${idNum}`,
-    lat: clamp(ll.lat, CALDAS_URBAN_BOUNDS.south, CALDAS_URBAN_BOUNDS.north),
-    lng: clamp(ll.lng, CALDAS_URBAN_BOUNDS.west, CALDAS_URBAN_BOUNDS.east),
+    lat: clamp(ll.lat, getActiveMap().urbanBounds.south, getActiveMap().urbanBounds.north),
+    lng: clamp(ll.lng, getActiveMap().urbanBounds.west, getActiveMap().urbanBounds.east),
     heading: anchors.outwardHeading,
     speed: 1.85,
     walkSpeed: 1.85,
@@ -426,8 +426,8 @@ export function stepPoliceDoorAnimation(
       setPoliceDoorAngle(patrol, side, lerp(getPoliceDoorAngle(patrol, side), 1.16, e));
     }
     const ll = metersXZToLatLng(anchors.seatX, anchors.seatZ);
-    officer.lat = clamp(ll.lat, CALDAS_URBAN_BOUNDS.south, CALDAS_URBAN_BOUNDS.north);
-    officer.lng = clamp(ll.lng, CALDAS_URBAN_BOUNDS.west, CALDAS_URBAN_BOUNDS.east);
+    officer.lat = clamp(ll.lat, getActiveMap().urbanBounds.south, getActiveMap().urbanBounds.north);
+    officer.lng = clamp(ll.lng, getActiveMap().urbanBounds.west, getActiveMap().urbanBounds.east);
     officer.heading = patrol.heading;
     officer.combatMoveSpeed = 0;
 
@@ -460,8 +460,8 @@ export function stepPoliceDoorAnimation(
     const curZ = lerp(anchors.seatZ, anchors.coverZ, e);
     const safe = pushOutFn(curX, curZ, 0.36);
     const ll = metersXZToLatLng(safe.x, safe.z);
-    officer.lat = clamp(ll.lat, CALDAS_URBAN_BOUNDS.south, CALDAS_URBAN_BOUNDS.north);
-    officer.lng = clamp(ll.lng, CALDAS_URBAN_BOUNDS.west, CALDAS_URBAN_BOUNDS.east);
+    officer.lat = clamp(ll.lat, getActiveMap().urbanBounds.south, getActiveMap().urbanBounds.north);
+    officer.lng = clamp(ll.lng, getActiveMap().urbanBounds.west, getActiveMap().urbanBounds.east);
     const facePlayer = Math.atan2(pz - safe.z, px - safe.x);
     officer.heading = lerpAngle(anchors.outwardHeading, facePlayer, e);
     officer.walkPhase = (officer.walkPhase + dt * 6.5) % (Math.PI * 2);
@@ -544,8 +544,8 @@ export function stepPoliceDoorAnimation(
     const nz = oz + (dz / d) * step;
     const safe = pushOutFn(nx, nz, 0.36);
     const ll = metersXZToLatLng(safe.x, safe.z);
-    officer.lat = clamp(ll.lat, CALDAS_URBAN_BOUNDS.south, CALDAS_URBAN_BOUNDS.north);
-    officer.lng = clamp(ll.lng, CALDAS_URBAN_BOUNDS.west, CALDAS_URBAN_BOUNDS.east);
+    officer.lat = clamp(ll.lat, getActiveMap().urbanBounds.south, getActiveMap().urbanBounds.north);
+    officer.lng = clamp(ll.lng, getActiveMap().urbanBounds.west, getActiveMap().urbanBounds.east);
     officer.heading = lerpAngle(officer.heading, Math.atan2(dz, dx), Math.min(1, dt * 12));
     officer.walkPhase = (officer.walkPhase + dt * (runSpeed * 2.8)) % (Math.PI * 2);
     officer.combatMoveSpeed = runSpeed;
@@ -563,8 +563,8 @@ export function stepPoliceDoorAnimation(
     const curX = lerp(anchors.standX, anchors.seatX, e);
     const curZ = lerp(anchors.standZ, anchors.seatZ, e);
     const ll = metersXZToLatLng(curX, curZ);
-    officer.lat = clamp(ll.lat, CALDAS_URBAN_BOUNDS.south, CALDAS_URBAN_BOUNDS.north);
-    officer.lng = clamp(ll.lng, CALDAS_URBAN_BOUNDS.west, CALDAS_URBAN_BOUNDS.east);
+    officer.lat = clamp(ll.lat, getActiveMap().urbanBounds.south, getActiveMap().urbanBounds.north);
+    officer.lng = clamp(ll.lng, getActiveMap().urbanBounds.west, getActiveMap().urbanBounds.east);
     officer.heading = lerpAngle(anchors.faceDoorHeading, patrol.heading, e);
     officer.combatMoveSpeed = 0;
 
@@ -592,8 +592,8 @@ export function stepPoliceDoorAnimation(
   const e = smoothstep(t);
   setPoliceDoorAngle(patrol, side, lerp(1.16, 0, e));
   const ll = metersXZToLatLng(anchors.seatX, anchors.seatZ);
-  officer.lat = clamp(ll.lat, CALDAS_URBAN_BOUNDS.south, CALDAS_URBAN_BOUNDS.north);
-  officer.lng = clamp(ll.lng, CALDAS_URBAN_BOUNDS.west, CALDAS_URBAN_BOUNDS.east);
+  officer.lat = clamp(ll.lat, getActiveMap().urbanBounds.south, getActiveMap().urbanBounds.north);
+  officer.lng = clamp(ll.lng, getActiveMap().urbanBounds.west, getActiveMap().urbanBounds.east);
   officer.heading = patrol.heading;
   officer.combatMoveSpeed = 0;
 

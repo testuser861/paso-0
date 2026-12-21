@@ -1,5 +1,5 @@
+import { getActiveMap } from './activeMap';
 import {
-  REAL_CALDAS_BOUNDS_XZ,
   REAL_ROAD_WAYS,
 } from './caldasRealMapData';
 import {
@@ -62,11 +62,12 @@ export const STREET_LAMP_LENS_HEIGHT_M = 5.96;
 export const STREET_LAMP_CURB_OFFSET_M = 0.48;
 export const STREET_LAMP_TARGET_REACH_M = 2.45;
 
+const _activeBounds = getActiveMap().boundsXZ;
 const DEFAULT_BOUNDS = {
-  minX: REAL_CALDAS_BOUNDS_XZ.minX + 32,
-  maxX: REAL_CALDAS_BOUNDS_XZ.maxX - 32,
-  minZ: REAL_CALDAS_BOUNDS_XZ.minZ + 32,
-  maxZ: REAL_CALDAS_BOUNDS_XZ.maxZ - 32,
+  minX: _activeBounds.minX + 32,
+  maxX: _activeBounds.maxX - 32,
+  minZ: _activeBounds.minZ + 32,
+  maxZ: _activeBounds.maxZ - 32,
 };
 
 /**

@@ -4,11 +4,8 @@ import { syncEntitiesToScene as syncEntitiesToSceneImpl, type SceneSyncContext }
 import { InputController } from './inputController';
 import { createOutdoorEnvironmentCubemaps } from '../game3d/environmentCubemap3d';
 import { GameAudio, computeSirenSpatialMix } from '../game/audio';
+import { getActiveMap } from '../game/activeMap';
 import {
-  CALDAS_BUILDINGS,
-  CALDAS_CENTER,
-  CALDAS_OFFLINE_PLACES,
-  CALDAS_URBAN_BOUNDS,
   elevationMetersAtXZ,
   findNearestRoadNode,
   findShortestRoadPath,
@@ -593,6 +590,7 @@ export interface GameEngineCallbacks {
   switchTopThrowable: () => void;
   inputControllerRef: MutableRef<InputController | null>;
   actionsRef: MutableRef<any>;
+  onProgress?: (progress: number, label: string) => void;
 }
 
 interface EngineMutableState {
@@ -813,6 +811,7 @@ export class GameEngine {
   private running = false;
   private readonly st: EngineMutableState;
   private readonly frame: FrameState;
+  private readonly _fearBuildingsScratch: import('../game/types').BuildingFootprint[] = [];
 
   private readonly isSoftwareGl!: boolean;
   private readonly renderer!: THREE.WebGLRenderer;
@@ -1245,6 +1244,7 @@ export class GameEngine {
     renderer.domElement.addEventListener('webglcontextlost', onContextLost);
     renderer.domElement.addEventListener('webglcontextrestored', onContextRestored);
 
+    callbacks.onProgress?.(0.22, 'Inicializando WebGL y postproceso…');
     maxAnisotropyRef.current = renderer.capabilities.getMaxAnisotropy();
 
     const scene = new THREE.Scene();
@@ -1261,6 +1261,7 @@ export class GameEngine {
     );
     camera.position.set(45, 22, 48);
 
+    callbacks.onProgress?.(0.4, 'Preparando cielo y clima…');
     const compressionCaps = detectTextureCompressionCaps(renderer, isSoftwareGl);
     const weatherRig = createWeather3DRig(scene, isSoftwareGl);
     weatherRigRef.current = weatherRig;
@@ -1275,6 +1276,7 @@ export class GameEngine {
     } else if (weatherRef.current.current === 'night') {
       weatherRig.setSolarTimeHours(22.5);
     }
+    callbacks.onProgress?.(0.62, 'Construyendo ciudad y terreno…');
     const worldProps = createCaldasWorldProps3D(
       scene,
       Math.min(maxAnisotropyRef.current, initSettings.anisotropy),
@@ -1284,6 +1286,7 @@ export class GameEngine {
     if (placesRef.current.length > 0) {
       worldProps.setLivePlaces(placesRef.current);
     }
+    callbacks.onProgress?.(0.84, 'Preparando vehículos y población…');
 
     // Dual physical farola headlight SpotLights (left/main + right; moto uses main beam only)
     const headlightMainBeam = new THREE.SpotLight(0xfff4d6, 0, 27, 0.33, 0.74, 1.0);
@@ -2110,8 +2113,15 @@ export class GameEngine {
       worldProps.dispose();
       envCubemaps.dispose();
       postProcess.dispose();
+      this.cb.audioRef.current.silenceLoops();
+      this.cb.radioPlayerRef.current.setPlaybackActive(false);
       resetCarBodyMirrorUniforms();
       renderer.dispose();
+      try {
+        renderer.forceContextLoss();
+      } catch {
+        // Ignore if WebGL context is already lost
+      }
       worldPropsRef.current = null;
       weatherRigRef.current = null;
       particles3dRef.current = null;
@@ -3305,7 +3315,7 @@ export class GameEngine {
                 vehicles,
                 input,
                 simDt,
-                CALDAS_URBAN_BOUNDS
+                getActiveMap().urbanBounds
               );
               if (approachRes.status === 'arrived' && targetVeh) {
                 const approachedSide = vehicleApproachRef.current.boardingSide;
@@ -3667,7 +3677,7 @@ export class GameEngine {
                 Boolean(input.handbrake),
                 f.wMods.gripMultiplier,
                 subDt,
-                CALDAS_URBAN_BOUNDS,
+                getActiveMap().urbanBounds,
                 (skLat: number, skLng: number) => {
                   particles3d.spawn(skLat, skLng, 0, 0, 1.6, 2.2, '#0f172a', 'skid');
                   if (
@@ -3767,7 +3777,7 @@ export class GameEngine {
                 player,
                 stepIn,
                 subDt,
-                CALDAS_URBAN_BOUNDS,
+                getActiveMap().urbanBounds,
                 activeCamYaw,
                 {
                   onJump: () => audioRef.current.playJump(),
@@ -3878,17 +3888,18 @@ export class GameEngine {
                     if (Number.isFinite(safePt.x) && Number.isFinite(safePt.z)) {
                       const nLat = zToLat(safePt.z);
                       const nLng = xToLng(safePt.x);
+                      const bounds = getActiveMap().urbanBounds;
                       player.lat =
-                        nLat < CALDAS_URBAN_BOUNDS.south
-                          ? CALDAS_URBAN_BOUNDS.south
-                          : nLat > CALDAS_URBAN_BOUNDS.north
-                          ? CALDAS_URBAN_BOUNDS.north
+                        nLat < bounds.south
+                          ? bounds.south
+                          : nLat > bounds.north
+                          ? bounds.north
                           : nLat;
                       player.lng =
-                        nLng < CALDAS_URBAN_BOUNDS.west
-                          ? CALDAS_URBAN_BOUNDS.west
-                          : nLng > CALDAS_URBAN_BOUNDS.east
-                          ? CALDAS_URBAN_BOUNDS.east
+                        nLng < bounds.west
+                          ? bounds.west
+                          : nLng > bounds.east
+                          ? bounds.east
                           : nLng;
                     }
                     if (player.airVx !== undefined && player.airVz !== undefined) {
@@ -4501,7 +4512,7 @@ export class GameEngine {
                 audioRef.current.playGunshot();
                 triggerGunshotFear(pxPre, pzPre, peds, {
                   isNpcShooter: false,
-                  buildings: CALDAS_BUILDINGS,
+                  buildings: getActiveMap().queryBuildingsNear(pxPre, pzPre, 64, this._fearBuildingsScratch),
                   isLineBlockedFn: isLineBlockedByBuildingXZ,
                   onDialogue: (target, text, dur, cd) =>
                     setPedReactionDialogue(target, text, 'danger', dur, cd),
@@ -4885,7 +4896,7 @@ export class GameEngine {
               const earInt = Math.max(0.18, Math.min(1.0, 1.0 - distToPlayer / 75));
               audioRef.current.playExplosion(earInt);
               triggerExplosionFear(ev.x, ev.z, peds, {
-                buildings: CALDAS_BUILDINGS,
+                buildings: getActiveMap().queryBuildingsNear(ev.x, ev.z, 64, this._fearBuildingsScratch),
                 isLineBlockedFn: isLineBlockedByBuildingXZ,
                 onDialogue: (target, text, dur, cd) =>
                   setPedReactionDialogue(target, text, 'danger', dur, cd),
@@ -5630,15 +5641,7 @@ export class GameEngine {
       inputControllerRef,
       actionsRef,
     } = this.cb;
-      if (phase === 'title') {
-        const orbitAngle = timeSec * 0.14 + 0.55;
-        const rad = 64;
-        _targetWorld.set(-14, 6, 0);
-        _camDesired.set(Math.cos(orbitAngle) * rad, 22, Math.sin(orbitAngle) * rad);
-        camera.position.lerp(_camDesired, Math.min(1, dt * 3));
-        camera.lookAt(_targetWorld);
-        camera.updateMatrixWorld();
-      } else if (phase === 'playing') {
+      if (phase === 'playing') {
         const activeVeh = findVehicleById(vehicles, player.vehicleId);
         const focusLat = activeVeh ? activeVeh.lat : player.lat;
         const focusLng = activeVeh ? activeVeh.lng : player.lng;

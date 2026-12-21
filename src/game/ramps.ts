@@ -1,6 +1,5 @@
+import { getActiveMap } from './activeMap';
 import {
-  CALDAS_ROAD_SEGMENTS,
-  CALDAS_URBAN_BOUNDS,
   createWaterSample,
   getSectorName,
   getWaterStateAtXZInPlace,
@@ -149,10 +148,11 @@ function isSpotBlockedByColliderOrWater(x: number, z: number, padM: number): boo
 }
 
 function isInsideSafeBounds(x: number, z: number, marginM = 24): boolean {
-  const minX = lngToX(CALDAS_URBAN_BOUNDS.west) + marginM;
-  const maxX = lngToX(CALDAS_URBAN_BOUNDS.east) - marginM;
-  const minZ = latToZ(CALDAS_URBAN_BOUNDS.north) + marginM;
-  const maxZ = latToZ(CALDAS_URBAN_BOUNDS.south) - marginM;
+  const bounds = getActiveMap().urbanBounds;
+  const minX = lngToX(bounds.west) + marginM;
+  const maxX = lngToX(bounds.east) - marginM;
+  const minZ = latToZ(bounds.north) + marginM;
+  const maxZ = latToZ(bounds.south) - marginM;
   return x >= minX && x <= maxX && z >= minZ && z <= maxZ;
 }
 
@@ -295,8 +295,9 @@ export function generateOutskirtsRamps(
 
   // Collect outskirts road segments as organic anchors so ramps sit near real outskirts driving lines
   const roadAnchors: Array<{ x: number; z: number; heading: number }> = [];
-  for (let i = 0; i < CALDAS_ROAD_SEGMENTS.length; i++) {
-    const seg = CALDAS_ROAD_SEGMENTS[i];
+  const segments = getActiveMap().roads.segments;
+  for (let i = 0; i < segments.length; i++) {
+    const seg = segments[i];
     if (seg.roadClass > 4) continue;
     const mx = (seg.ax + seg.bx) * 0.5;
     const mz = (seg.az + seg.bz) * 0.5;

@@ -2,8 +2,8 @@
 
 ## Fundación
 - [x] F0 Documentos y CI
-- [ ] F1 Menú nuevo (solo título, carga al elegir)
-- [ ] F2 MapDefinition
+- [x] F1 Menú nuevo (solo título, carga al elegir)
+- [x] F2 MapDefinition
 - [ ] F3 Horneado por regiones
 - [ ] F4 Streaming de datos
 - [ ] F5 Streaming visual, física y población
@@ -13,7 +13,7 @@
 Ver docs/aburra/regions.json ("horneada" la llena el workflow, "integrada" la llena la IA).
 
 ## Siguiente paso
-F1
+F3
 
 ## Entregas pendientes
 (ninguna)

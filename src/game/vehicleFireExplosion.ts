@@ -1,5 +1,5 @@
+import { getActiveMap } from './activeMap';
 import {
-  CALDAS_URBAN_BOUNDS,
   latToZ,
   lngToX,
   metersXZToLatLng,
@@ -497,8 +497,8 @@ export function detonateVehicleExplosion(
     const ux = Math.cos(ejectAng);
     const uz = Math.sin(ejectAng);
     const exitLL = metersXZToLatLng(vx + ux * (v.widthM * 0.5 + 0.65), vz + uz * (v.widthM * 0.5 + 0.65));
-    player.lat = clamp(exitLL.lat, CALDAS_URBAN_BOUNDS.south, CALDAS_URBAN_BOUNDS.north);
-    player.lng = clamp(exitLL.lng, CALDAS_URBAN_BOUNDS.west, CALDAS_URBAN_BOUNDS.east);
+    player.lat = clamp(exitLL.lat, getActiveMap().urbanBounds.south, getActiveMap().urbanBounds.north);
+    player.lng = clamp(exitLL.lng, getActiveMap().urbanBounds.west, getActiveMap().urbanBounds.east);
     player.heading = ejectAng;
     player.speed = 6.5;
     player.knockTimer = 6.0;

@@ -1,5 +1,5 @@
+import { getActiveMap } from './activeMap';
 import {
-  CALDAS_URBAN_BOUNDS,
   latToZ,
   lngToX,
   metersXZToLatLng,
@@ -481,8 +481,8 @@ export function stepPoliceArrestSequence(
       const copZ = lerp(holdCopZ, cuffCopZ, turnE);
       const copSafe = pushOutFn(copX, copZ, 0.42);
       const copLL = metersXZToLatLng(copSafe.x, copSafe.z);
-      officer.lat = clamp(copLL.lat, CALDAS_URBAN_BOUNDS.south, CALDAS_URBAN_BOUNDS.north);
-      officer.lng = clamp(copLL.lng, CALDAS_URBAN_BOUNDS.west, CALDAS_URBAN_BOUNDS.east);
+      officer.lat = clamp(copLL.lat, getActiveMap().urbanBounds.south, getActiveMap().urbanBounds.north);
+      officer.lng = clamp(copLL.lng, getActiveMap().urbanBounds.west, getActiveMap().urbanBounds.east);
       officer.heading = officerFaceHeading;
 
       player.heading = lerpAngle(seq.startPlayerHeading, officerFaceHeading, turnE);
@@ -509,8 +509,8 @@ export function stepPoliceArrestSequence(
       const copZ = lerp(seq.officerStartZ, holdCopZ, e);
       const copSafe = pushOutFn(copX, copZ, 0.42);
       const copLL = metersXZToLatLng(copSafe.x, copSafe.z);
-      officer.lat = clamp(copLL.lat, CALDAS_URBAN_BOUNDS.south, CALDAS_URBAN_BOUNDS.north);
-      officer.lng = clamp(copLL.lng, CALDAS_URBAN_BOUNDS.west, CALDAS_URBAN_BOUNDS.east);
+      officer.lat = clamp(copLL.lat, getActiveMap().urbanBounds.south, getActiveMap().urbanBounds.north);
+      officer.lng = clamp(copLL.lng, getActiveMap().urbanBounds.west, getActiveMap().urbanBounds.east);
       officer.heading = Math.atan2(pz - copSafe.z, px - copSafe.x);
       player.heading = lerpAngle(player.heading, seq.startPlayerHeading, Math.min(1, dt * 16));
       player.bustedProgress = Math.max(player.bustedProgress, lerp(0.15, 0.34, e));
@@ -528,8 +528,8 @@ export function stepPoliceArrestSequence(
 
     const copSafe = pushOutFn(holdCopX, holdCopZ, 0.42);
     const copLL = metersXZToLatLng(copSafe.x, copSafe.z);
-    officer.lat = clamp(copLL.lat, CALDAS_URBAN_BOUNDS.south, CALDAS_URBAN_BOUNDS.north);
-    officer.lng = clamp(copLL.lng, CALDAS_URBAN_BOUNDS.west, CALDAS_URBAN_BOUNDS.east);
+    officer.lat = clamp(copLL.lat, getActiveMap().urbanBounds.south, getActiveMap().urbanBounds.north);
+    officer.lng = clamp(copLL.lng, getActiveMap().urbanBounds.west, getActiveMap().urbanBounds.east);
     officer.heading = officerFaceHeading;
 
     player.heading = seq.startPlayerHeading;
@@ -589,8 +589,8 @@ export function stepPoliceArrestSequence(
     const rawPz = lerp(anchors.seatZ, holdZ, exitE);
     const pSafe = pushOutFn(rawPx, rawPz, 0.42);
     const pLL = metersXZToLatLng(pSafe.x, pSafe.z);
-    player.lat = clamp(pLL.lat, CALDAS_URBAN_BOUNDS.south, CALDAS_URBAN_BOUNDS.north);
-    player.lng = clamp(pLL.lng, CALDAS_URBAN_BOUNDS.west, CALDAS_URBAN_BOUNDS.east);
+    player.lat = clamp(pLL.lat, getActiveMap().urbanBounds.south, getActiveMap().urbanBounds.north);
+    player.lng = clamp(pLL.lng, getActiveMap().urbanBounds.west, getActiveMap().urbanBounds.east);
     player.heading = lerpAngle(veh.heading, anchors.outwardLeftHeading, exitE);
     player.speed = 0;
 
@@ -600,8 +600,8 @@ export function stepPoliceArrestSequence(
     const copZ = lerp(doorCopZ, cuffCopZ, exitE);
     const copSafe = pushOutFn(copX, copZ, 0.42);
     const copLL = metersXZToLatLng(copSafe.x, copSafe.z);
-    officer.lat = clamp(copLL.lat, CALDAS_URBAN_BOUNDS.south, CALDAS_URBAN_BOUNDS.north);
-    officer.lng = clamp(copLL.lng, CALDAS_URBAN_BOUNDS.west, CALDAS_URBAN_BOUNDS.east);
+    officer.lat = clamp(copLL.lat, getActiveMap().urbanBounds.south, getActiveMap().urbanBounds.north);
+    officer.lng = clamp(copLL.lng, getActiveMap().urbanBounds.west, getActiveMap().urbanBounds.east);
     officer.heading = lerpAngle(anchors.faceDoorHeading, anchors.outwardLeftHeading, exitE);
 
     player.bustedProgress = lerp(0.62, 1.0, e);
@@ -635,8 +635,8 @@ export function stepPoliceArrestSequence(
     const copZ = lerp(seq.officerStartZ, doorCopZ, e);
     const copSafe = pushOutFn(copX, copZ, 0.36);
     const copLL = metersXZToLatLng(copSafe.x, copSafe.z);
-    officer.lat = clamp(copLL.lat, CALDAS_URBAN_BOUNDS.south, CALDAS_URBAN_BOUNDS.north);
-    officer.lng = clamp(copLL.lng, CALDAS_URBAN_BOUNDS.west, CALDAS_URBAN_BOUNDS.east);
+    officer.lat = clamp(copLL.lat, getActiveMap().urbanBounds.south, getActiveMap().urbanBounds.north);
+    officer.lng = clamp(copLL.lng, getActiveMap().urbanBounds.west, getActiveMap().urbanBounds.east);
     officer.heading = anchors.faceDoorHeading;
 
     player.lat = veh.lat;
@@ -676,8 +676,8 @@ export function stepPoliceArrestSequence(
   const copZ = lerp(doorCopZ, copCoords.pullZ, copPullOut / 0.18);
   const copSafe = pushOutFn(copX, copZ, 0.36);
   const copLL = metersXZToLatLng(copSafe.x, copSafe.z);
-  officer.lat = clamp(copLL.lat, CALDAS_URBAN_BOUNDS.south, CALDAS_URBAN_BOUNDS.north);
-  officer.lng = clamp(copLL.lng, CALDAS_URBAN_BOUNDS.west, CALDAS_URBAN_BOUNDS.east);
+  officer.lat = clamp(copLL.lat, getActiveMap().urbanBounds.south, getActiveMap().urbanBounds.north);
+  officer.lng = clamp(copLL.lng, getActiveMap().urbanBounds.west, getActiveMap().urbanBounds.east);
   officer.heading = anchors.faceDoorHeading;
 
   // Player stays visually seated inside driverSeatAnchor (zero sink!); keep world coords anchored to vehicle

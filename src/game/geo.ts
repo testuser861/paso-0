@@ -1,4 +1,10 @@
 import {
+  ACTIVE_ORIGIN,
+  METERS_PER_DEG_LAT,
+  setActiveMap,
+  tryGetActiveMap,
+} from './activeMap';
+import {
   REAL_BUILDING_POLYS,
   REAL_CALDAS_BOUNDS_XZ,
   REAL_CALDAS_POIS,
@@ -6,7 +12,9 @@ import {
   REAL_ROAD_WAYS,
   REAL_WATERWAYS,
 } from './caldasRealMapData';
+import type { MapDefinition, MapPoi, MapSignalizedNode } from './mapDefinition';
 import { queryRampRiseAtXZ as getRampRiseAtXZ } from './rampHeight';
+import { StaticColliderIndex } from './staticColliderIndex';
 import type {
   BuildingFootprint,
   BuildingStyle,
@@ -21,44 +29,45 @@ import type {
 
 export const CALDAS_CENTER: LatLng = { lat: 6.09185, lng: -75.63567 };
 
-const METERS_PER_DEG_LAT = 110574;
-const METERS_PER_DEG_LNG = 111320 * Math.cos((CALDAS_CENTER.lat * Math.PI) / 180);
+const CALDAS_METERS_PER_DEG_LNG = 111320 * Math.cos((CALDAS_CENTER.lat * Math.PI) / 180);
 
 export function lngToX(lng: number): number {
-  return (lng - CALDAS_CENTER.lng) * METERS_PER_DEG_LNG;
+  return (lng - ACTIVE_ORIGIN.lng) * ACTIVE_ORIGIN.metersPerDegLng;
 }
 
 export function latToZ(lat: number): number {
-  return -(lat - CALDAS_CENTER.lat) * METERS_PER_DEG_LAT;
+  return -(lat - ACTIVE_ORIGIN.lat) * ACTIVE_ORIGIN.metersPerDegLat;
 }
 
 export function xToLng(x: number): number {
-  return CALDAS_CENTER.lng + x / METERS_PER_DEG_LNG;
+  return ACTIVE_ORIGIN.lng + x / ACTIVE_ORIGIN.metersPerDegLng;
 }
 
 export function zToLat(z: number): number {
-  return CALDAS_CENTER.lat - z / METERS_PER_DEG_LAT;
+  return ACTIVE_ORIGIN.lat - z / ACTIVE_ORIGIN.metersPerDegLat;
 }
 
 export function latLngToMetersXZ(lat: number, lng: number): { x: number; z: number } {
   return {
-    x: (lng - CALDAS_CENTER.lng) * METERS_PER_DEG_LNG,
-    z: -(lat - CALDAS_CENTER.lat) * METERS_PER_DEG_LAT,
+    x: (lng - ACTIVE_ORIGIN.lng) * ACTIVE_ORIGIN.metersPerDegLng,
+    z: -(lat - ACTIVE_ORIGIN.lat) * ACTIVE_ORIGIN.metersPerDegLat,
   };
 }
 
 export function metersXZToLatLng(x: number, z: number): LatLng {
   return {
-    lat: CALDAS_CENTER.lat - z / METERS_PER_DEG_LAT,
-    lng: CALDAS_CENTER.lng + x / METERS_PER_DEG_LNG,
+    lat: ACTIVE_ORIGIN.lat - z / ACTIVE_ORIGIN.metersPerDegLat,
+    lng: ACTIVE_ORIGIN.lng + x / ACTIVE_ORIGIN.metersPerDegLng,
   };
 }
 
+export const CALDAS_BOUNDS_XZ = REAL_CALDAS_BOUNDS_XZ;
+
 export const CALDAS_URBAN_BOUNDS: UrbanBounds = {
-  north: zToLat(REAL_CALDAS_BOUNDS_XZ.minZ + 12),
-  south: zToLat(REAL_CALDAS_BOUNDS_XZ.maxZ - 12),
-  west: xToLng(REAL_CALDAS_BOUNDS_XZ.minX + 12),
-  east: xToLng(REAL_CALDAS_BOUNDS_XZ.maxX - 12),
+  north: CALDAS_CENTER.lat - (REAL_CALDAS_BOUNDS_XZ.minZ + 12) / METERS_PER_DEG_LAT,
+  south: CALDAS_CENTER.lat - (REAL_CALDAS_BOUNDS_XZ.maxZ - 12) / METERS_PER_DEG_LAT,
+  west: CALDAS_CENTER.lng + (REAL_CALDAS_BOUNDS_XZ.minX + 12) / CALDAS_METERS_PER_DEG_LNG,
+  east: CALDAS_CENTER.lng + (REAL_CALDAS_BOUNDS_XZ.maxX - 12) / CALDAS_METERS_PER_DEG_LNG,
 };
 
 /** Exact real Parque Principal Santander Kiosco coordinates from 10cm orthophoto */
@@ -72,25 +81,42 @@ export const CALDAS_GLORIETA = {
   islandRadius: 11.5,
 } as const;
 
-export function clampToBounds(pos: LatLng, bounds: UrbanBounds = CALDAS_URBAN_BOUNDS): LatLng {
+export function clampToBounds(
+  pos: LatLng,
+  bounds: UrbanBounds = tryGetActiveMap()?.urbanBounds ?? CALDAS_URBAN_BOUNDS
+): LatLng {
   return {
     lat: Math.min(bounds.north, Math.max(bounds.south, pos.lat)),
     lng: Math.min(bounds.east, Math.max(bounds.west, pos.lng)),
   };
 }
 
-export function isInsideUrbanBoundsXZ(x: number, z: number, marginM = 8): boolean {
+function caldasIsInsideUrbanBoundsXZ(x: number, z: number, marginM = 8): boolean {
   const ll = metersXZToLatLng(x, z);
-  const minX = lngToX(CALDAS_URBAN_BOUNDS.west) + marginM;
-  const maxX = lngToX(CALDAS_URBAN_BOUNDS.east) - marginM;
-  const minZ = latToZ(CALDAS_URBAN_BOUNDS.north) + marginM;
-  const maxZ = latToZ(CALDAS_URBAN_BOUNDS.south) - marginM;
+  const minX = (CALDAS_URBAN_BOUNDS.west - CALDAS_CENTER.lng) * CALDAS_METERS_PER_DEG_LNG + marginM;
+  const maxX = (CALDAS_URBAN_BOUNDS.east - CALDAS_CENTER.lng) * CALDAS_METERS_PER_DEG_LNG - marginM;
+  const minZ = -(CALDAS_URBAN_BOUNDS.north - CALDAS_CENTER.lat) * METERS_PER_DEG_LAT + marginM;
+  const maxZ = -(CALDAS_URBAN_BOUNDS.south - CALDAS_CENTER.lat) * METERS_PER_DEG_LAT - marginM;
   return Number.isFinite(ll.lat) && Number.isFinite(ll.lng) && x >= minX && x <= maxX && z >= minZ && z <= maxZ;
 }
 
+export function isInsideUrbanBoundsXZ(x: number, z: number, marginM = 8): boolean {
+  const active = tryGetActiveMap();
+  if (!active || active.id === 'caldas') {
+    const b = active?.urbanBounds ?? CALDAS_URBAN_BOUNDS;
+    const ll = metersXZToLatLng(x, z);
+    const minX = lngToX(b.west) + marginM;
+    const maxX = lngToX(b.east) - marginM;
+    const minZ = latToZ(b.north) + marginM;
+    const maxZ = latToZ(b.south) - marginM;
+    return Number.isFinite(ll.lat) && Number.isFinite(ll.lng) && x >= minX && x <= maxX && z >= minZ && z <= maxZ;
+  }
+  return active.isInsidePlayableArea(x, z);
+}
+
 export function haversineMeters(a: LatLng, b: LatLng): number {
-  const dx = (b.lng - a.lng) * METERS_PER_DEG_LNG;
-  const dz = -(b.lat - a.lat) * METERS_PER_DEG_LAT;
+  const dx = (b.lng - a.lng) * ACTIVE_ORIGIN.metersPerDegLng;
+  const dz = -(b.lat - a.lat) * ACTIVE_ORIGIN.metersPerDegLat;
   return Math.sqrt(dx * dx + dz * dz);
 }
 
@@ -100,7 +126,7 @@ export function haversineMeters(a: LatLng, b: LatLng): number {
  * - Gentle valley dip toward Río Medellín on the east
  * - Rising Andean slopes toward Cristo Rey (-X) and La Valeria (+Z)
  */
-export function groundHeightAtXZ(x: number, z: number): number {
+function caldasGroundHeightAtXZ(x: number, z: number): number {
   const distSq = x * x + z * z;
   if (distSq <= 13225) return 0; // Flat central 115m Parque Principal plateau
   const distCenter = Math.sqrt(distSq);
@@ -116,6 +142,11 @@ export function groundHeightAtXZ(x: number, z: number): number {
     flatBlend;
 
   return (westHill + southHill + northDip + eastHill + undulation) * flatBlend;
+}
+
+export function groundHeightAtXZ(x: number, z: number): number {
+  const active = tryGetActiveMap();
+  return active ? active.heightAt(x, z) : caldasGroundHeightAtXZ(x, z);
 }
 
 export function elevationMetersAtXZ(x: number, z: number): number {
@@ -169,9 +200,7 @@ export function getTerrainSlopeXZ(
 /**
  * Clean, concise Caldas neighborhood names mapped 1:1 to real local coordinates.
  */
-export function getSectorName(lat: number, lng: number): string {
-  const x = (lng - CALDAS_CENTER.lng) * METERS_PER_DEG_LNG;
-  const z = -(lat - CALDAS_CENTER.lat) * METERS_PER_DEG_LAT;
+function caldasSectorNameAtXZ(x: number, z: number): string {
   if (x > -55 && x < 60 && z > -55 && z < 55) return 'Parque Principal';
   if (Math.hypot(x - 355, z - 295) < 115) return 'Unidad Deportiva';
   if (Math.hypot(x + 120, z - 229) < 65) return 'Parque El Carrusel';
@@ -186,6 +215,13 @@ export function getSectorName(lat: number, lng: number): string {
   if (x < -140 && z > 110) return 'El Triángulo';
   if (x > 90 && z < -30) return 'Brisas del Río';
   return 'Centro Urbano';
+}
+
+export function getSectorName(lat: number, lng: number): string {
+  const x = lngToX(lng);
+  const z = latToZ(lat);
+  const active = tryGetActiveMap();
+  return active ? active.sectorNameAt(x, z) : caldasSectorNameAtXZ(x, z);
 }
 
 /**
@@ -449,8 +485,13 @@ export function riverChannelDepthAtXZ(x: number, z: number): number {
  * Terrain elevation for visual ground chunks, carving Río Medellín and all tributary quebrada
  * channels cleanly below water surface level (including under bridges).
  */
+function caldasTerrainVisualHeightAtXZ(x: number, z: number): number {
+  return caldasGroundHeightAtXZ(x, z) - riverChannelDepthAtXZ(x, z);
+}
+
 export function terrainVisualHeightAtXZ(x: number, z: number): number {
-  return groundHeightAtXZ(x, z) - riverChannelDepthAtXZ(x, z);
+  const active = tryGetActiveMap();
+  return active ? active.visualHeightAt(x, z) : caldasTerrainVisualHeightAtXZ(x, z);
 }
 
 export function riverCenterXAtZ(z: number): number {
@@ -620,8 +661,13 @@ for (const id of mainComponentSet) {
   CALDAS_ROAD_NODES.push(rn);
 }
 
-export function getRoadNodeById(id: string): RoadNode | undefined {
+function caldasGetRoadNodeById(id: string): RoadNode | undefined {
   return nodeLookup.get(id);
+}
+
+export function getRoadNodeById(id: string): RoadNode | undefined {
+  const active = tryGetActiveMap();
+  return active ? active.roads.getNodeById(id) : nodeLookup.get(id);
 }
 
 // Precomputed typed-array coordinates & adjacency for O(1) spatial lookup and fast A*
@@ -678,7 +724,7 @@ for (let i = 0; i < ROAD_NODE_COUNT; i++) {
   ROAD_NODE_ADJ_DIST[i] = Float64Array.from(validDist);
 }
 
-export function findNearestRoadNodeXZ(x: number, z: number, minDegree = 1): RoadNode {
+function caldasFindNearestRoadNodeXZ(x: number, z: number, minDegree = 1): RoadNode {
   const baseCx = Math.floor(x / ROAD_NODE_CELL_SIZE);
   const baseCz = Math.floor(z / ROAD_NODE_CELL_SIZE);
   let bestIdx = -1;
@@ -730,6 +776,35 @@ export function findNearestRoadNodeXZ(x: number, z: number, minDegree = 1): Road
   return best;
 }
 
+function queryCaldasRoadNodesNear(x: number, z: number, r: number, out: RoadNode[]): RoadNode[] {
+  out.length = 0;
+  const minCx = Math.floor((x - r) / ROAD_NODE_CELL_SIZE);
+  const maxCx = Math.floor((x + r) / ROAD_NODE_CELL_SIZE);
+  const minCz = Math.floor((z - r) / ROAD_NODE_CELL_SIZE);
+  const maxCz = Math.floor((z + r) / ROAD_NODE_CELL_SIZE);
+  const rSq = r * r;
+  for (let cx = minCx; cx <= maxCx; cx++) {
+    for (let cz = minCz; cz <= maxCz; cz++) {
+      const bucket = roadNodeGrid.get(nodeCellHashKey(cx, cz));
+      if (!bucket) continue;
+      for (let i = 0; i < bucket.length; i++) {
+        const idx = bucket[i];
+        const dx = ROAD_NODE_X[idx] - x;
+        const dz = ROAD_NODE_Z[idx] - z;
+        if (dx * dx + dz * dz <= rSq) {
+          out.push(CALDAS_ROAD_NODES[idx]);
+        }
+      }
+    }
+  }
+  return out;
+}
+
+export function findNearestRoadNodeXZ(x: number, z: number, minDegree = 1): RoadNode {
+  const active = tryGetActiveMap();
+  return active ? active.roads.nearestNode(x, z, minDegree) : caldasFindNearestRoadNodeXZ(x, z, minDegree);
+}
+
 export function findNearestRoadNode(pos: LatLng): RoadNode {
   return findNearestRoadNodeXZ(lngToX(pos.lng), latToZ(pos.lat), 1);
 }
@@ -762,6 +837,10 @@ function cellHashKey(cx: number, cz: number): number {
   return ((cx + 2048) << 12) | ((cz + 2048) & 0xfff);
 }
 
+const roadSegIdxGrid = new Map<number, number[]>();
+const roadSegStamps = new Uint32Array(CALDAS_ROAD_SEGMENTS.length);
+let roadSegQueryStamp = 0;
+
 for (let i = 0; i < CALDAS_ROAD_SEGMENTS.length; i++) {
   const seg = CALDAS_ROAD_SEGMENTS[i];
   const pad = seg.widthM * 0.5 + 12;
@@ -773,13 +852,54 @@ for (let i = 0; i < CALDAS_ROAD_SEGMENTS.length; i++) {
     for (let cz = minCz; cz <= maxCz; cz++) {
       const k = cellHashKey(cx, cz);
       let b = roadSegGrid.get(k);
+      let ib = roadSegIdxGrid.get(k);
       if (!b) {
         b = [];
+        ib = [];
         roadSegGrid.set(k, b);
+        roadSegIdxGrid.set(k, ib);
       }
       b.push(seg);
+      ib!.push(i);
     }
   }
+}
+
+function queryCaldasRoadSegmentsNear(x: number, z: number, r: number, out: RoadSegment[]): RoadSegment[] {
+  out.length = 0;
+  const minCx = Math.floor((x - r) / ROAD_CELL_SIZE);
+  const maxCx = Math.floor((x + r) / ROAD_CELL_SIZE);
+  const minCz = Math.floor((z - r) / ROAD_CELL_SIZE);
+  const maxCz = Math.floor((z + r) / ROAD_CELL_SIZE);
+
+  if (minCx === maxCx && minCz === maxCz) {
+    const b = roadSegGrid.get(cellHashKey(minCx, minCz));
+    if (!b) return out;
+    for (let i = 0; i < b.length; i++) out.push(b[i]);
+    return out;
+  }
+
+  roadSegQueryStamp++;
+  if (roadSegQueryStamp === 0xffffffff) {
+    roadSegStamps.fill(0);
+    roadSegQueryStamp = 1;
+  }
+  const stamp = roadSegQueryStamp;
+
+  for (let cx = minCx; cx <= maxCx; cx++) {
+    for (let cz = minCz; cz <= maxCz; cz++) {
+      const ib = roadSegIdxGrid.get(cellHashKey(cx, cz));
+      if (!ib) continue;
+      for (let i = 0; i < ib.length; i++) {
+        const idx = ib[i];
+        if (roadSegStamps[idx] !== stamp) {
+          roadSegStamps[idx] = stamp;
+          out.push(CALDAS_ROAD_SEGMENTS[idx]);
+        }
+      }
+    }
+  }
+  return out;
 }
 
 /**
@@ -839,9 +959,14 @@ for (let i = 0; i < CALDAS_ROAD_SEGMENTS.length; i++) {
   roadSegmentLookup.set(CALDAS_ROAD_SEGMENTS[i].id, CALDAS_ROAD_SEGMENTS[i]);
 }
 
-export function getRoadSegmentBetween(aId: string, bId: string): RoadSegment | undefined {
+function caldasGetRoadSegmentBetween(aId: string, bId: string): RoadSegment | undefined {
   const key = aId < bId ? `${aId}__${bId}` : `${bId}__${aId}`;
   return roadSegmentLookup.get(key);
+}
+
+export function getRoadSegmentBetween(aId: string, bId: string): RoadSegment | undefined {
+  const active = tryGetActiveMap();
+  return active ? active.roads.getSegmentBetween(aId, bId) : caldasGetRoadSegmentBetween(aId, bId);
 }
 
 /**
@@ -1583,9 +1708,9 @@ function heapPop(size: number): number {
 /**
  * Fast O(E log V) binary-heap A* shortest road path over the real 1:1 connected Caldas street graph.
  */
-export function findShortestRoadPath(origin: LatLng, dest: LatLng): LatLng[] {
-  const startNode = findNearestRoadNode(origin);
-  const endNode = findNearestRoadNode(dest);
+function caldasFindShortestRoadPath(origin: LatLng, dest: LatLng): LatLng[] {
+  const startNode = caldasFindNearestRoadNodeXZ(lngToX(origin.lng), latToZ(origin.lat), 1);
+  const endNode = caldasFindNearestRoadNodeXZ(lngToX(dest.lng), latToZ(dest.lat), 1);
   if (!startNode || !endNode || startNode.id === endNode.id) {
     return [origin, dest];
   }
@@ -1647,6 +1772,11 @@ export function findShortestRoadPath(origin: LatLng, dest: LatLng): LatLng[] {
   }
 
   return [origin, ...chain, dest];
+}
+
+export function findShortestRoadPath(origin: LatLng, dest: LatLng): LatLng[] {
+  const active = tryGetActiveMap();
+  return active ? active.roads.shortestPath(origin, dest) : caldasFindShortestRoadPath(origin, dest);
 }
 
 /**
@@ -1935,73 +2065,175 @@ function buildStaticColliders(): StaticCollider[] {
 
 export const CALDAS_STATIC_COLLIDERS: StaticCollider[] = buildStaticColliders();
 
-// Fast O(1) zero-allocation spatial hash grid (40m cells) for static colliders
-const COLLIDER_CELL_SIZE = 40;
-const EMPTY_COLLIDERS: StaticCollider[] = [];
-const colliderGrid = new Map<number, StaticCollider[]>();
-const colliderIndexGrid = new Map<number, number[]>();
+// Spatial hash grid (64m cells) for zero-GC building queries (used by NPC cover/fear systems)
+const BUILDING_CELL_SIZE = 64;
+const buildingIdxGrid = new Map<number, number[]>();
+const buildingQueryStamps = new Uint32Array(CALDAS_BUILDINGS.length);
+let buildingQueryStamp = 0;
 
-for (let i = 0; i < CALDAS_STATIC_COLLIDERS.length; i++) {
-  const col = CALDAS_STATIC_COLLIDERS[i];
-  const rx = col.kind === 'box' ? col.halfW : col.radius;
-  const rz = col.kind === 'box' ? col.halfD : col.radius;
-  const minCx = Math.floor((col.x - rx) / COLLIDER_CELL_SIZE);
-  const maxCx = Math.floor((col.x + rx) / COLLIDER_CELL_SIZE);
-  const minCz = Math.floor((col.z - rz) / COLLIDER_CELL_SIZE);
-  const maxCz = Math.floor((col.z + rz) / COLLIDER_CELL_SIZE);
+for (let i = 0; i < CALDAS_BUILDINGS.length; i++) {
+  const b = CALDAS_BUILDINGS[i];
+  const rx = b.width * 0.5 + 2;
+  const rz = b.depth * 0.5 + 2;
+  const minCx = Math.floor((b.x - rx) / BUILDING_CELL_SIZE);
+  const maxCx = Math.floor((b.x + rx) / BUILDING_CELL_SIZE);
+  const minCz = Math.floor((b.z - rz) / BUILDING_CELL_SIZE);
+  const maxCz = Math.floor((b.z + rz) / BUILDING_CELL_SIZE);
   for (let cx = minCx; cx <= maxCx; cx++) {
     for (let cz = minCz; cz <= maxCz; cz++) {
       const key = cellHashKey(cx, cz);
-      let bucket = colliderGrid.get(key);
-      let idxBucket = colliderIndexGrid.get(key);
+      let bucket = buildingIdxGrid.get(key);
       if (!bucket) {
         bucket = [];
-        idxBucket = [];
-        colliderGrid.set(key, bucket);
-        colliderIndexGrid.set(key, idxBucket);
+        buildingIdxGrid.set(key, bucket);
       }
-      bucket.push(col);
-      idxBucket!.push(i);
+      bucket.push(i);
     }
   }
 }
 
-const colliderStamps = new Uint32Array(CALDAS_STATIC_COLLIDERS.length);
-let colliderQueryStamp = 0;
-const sharedQueryResult: StaticCollider[] = [];
-
-export function queryStaticCollidersNear(x: number, z: number, padRadius: number): StaticCollider[] {
-  const minCx = Math.floor((x - padRadius) / COLLIDER_CELL_SIZE);
-  const maxCx = Math.floor((x + padRadius) / COLLIDER_CELL_SIZE);
-  const minCz = Math.floor((z - padRadius) / COLLIDER_CELL_SIZE);
-  const maxCz = Math.floor((z + padRadius) / COLLIDER_CELL_SIZE);
+function queryCaldasBuildingsNear(
+  x: number,
+  z: number,
+  r: number,
+  out: BuildingFootprint[]
+): BuildingFootprint[] {
+  out.length = 0;
+  const minCx = Math.floor((x - r) / BUILDING_CELL_SIZE);
+  const maxCx = Math.floor((x + r) / BUILDING_CELL_SIZE);
+  const minCz = Math.floor((z - r) / BUILDING_CELL_SIZE);
+  const maxCz = Math.floor((z + r) / BUILDING_CELL_SIZE);
 
   if (minCx === maxCx && minCz === maxCz) {
-    return colliderGrid.get(cellHashKey(minCx, minCz)) ?? EMPTY_COLLIDERS;
+    const bucket = buildingIdxGrid.get(cellHashKey(minCx, minCz));
+    if (!bucket) return out;
+    for (let i = 0; i < bucket.length; i++) {
+      out.push(CALDAS_BUILDINGS[bucket[i]]);
+    }
+    return out;
   }
 
-  colliderQueryStamp++;
-  if (colliderQueryStamp === 0xffffffff) {
-    colliderStamps.fill(0);
-    colliderQueryStamp = 1;
+  buildingQueryStamp++;
+  if (buildingQueryStamp === 0xffffffff) {
+    buildingQueryStamps.fill(0);
+    buildingQueryStamp = 1;
   }
+  const stamp = buildingQueryStamp;
 
-  sharedQueryResult.length = 0;
   for (let cx = minCx; cx <= maxCx; cx++) {
     for (let cz = minCz; cz <= maxCz; cz++) {
-      const idxBucket = colliderIndexGrid.get(cellHashKey(cx, cz));
-      if (!idxBucket) continue;
-      for (let k = 0; k < idxBucket.length; k++) {
-        const idx = idxBucket[k];
-        if (colliderStamps[idx] !== colliderQueryStamp) {
-          colliderStamps[idx] = colliderQueryStamp;
-          sharedQueryResult.push(CALDAS_STATIC_COLLIDERS[idx]);
+      const bucket = buildingIdxGrid.get(cellHashKey(cx, cz));
+      if (!bucket) continue;
+      for (let i = 0; i < bucket.length; i++) {
+        const idx = bucket[i];
+        if (buildingQueryStamps[idx] !== stamp) {
+          buildingQueryStamps[idx] = stamp;
+          out.push(CALDAS_BUILDINGS[idx]);
         }
       }
     }
   }
-  return sharedQueryResult;
+  return out;
 }
+
+// 32m spatial hash collider index backing CALDAS_MAP and queryStaticCollidersNear
+export const CALDAS_COLLIDER_INDEX = new StaticColliderIndex(32);
+CALDAS_COLLIDER_INDEX.insertTile('caldas-base', CALDAS_STATIC_COLLIDERS);
+
+const _sharedColliderQueryResult: StaticCollider[] = [];
+
+export function queryStaticCollidersNear(x: number, z: number, padRadius: number): StaticCollider[] {
+  const active = tryGetActiveMap();
+  const index = active ? active.colliders : CALDAS_COLLIDER_INDEX;
+  return index.queryNear(x, z, padRadius, _sharedColliderQueryResult);
+}
+
+/**
+ * Real signalized intersections across Caldas, Antioquia resolved onto the exact
+ * 1:1 connected road graph (Parque Principal, Cra 50, Cra 49, Cll 128–132 Sur, Variante Sur).
+ */
+const CALDAS_SIGNAL_ANCHORS: ReadonlyArray<{
+  x: number;
+  z: number;
+  label: string;
+  phaseOffsetSec: number;
+}> = [
+  { x: -35, z: -36, label: 'Cra 50 x Cll 129 Sur', phaseOffsetSec: 0 },
+  { x: 35, z: -38, label: 'Cra 49 x Cll 129 Sur', phaseOffsetSec: 2 },
+  { x: -28, z: 34, label: 'Cra 50 x Cll 130 Sur', phaseOffsetSec: 4 },
+  { x: 32, z: 36, label: 'Cra 49 x Cll 130 Sur', phaseOffsetSec: 6 },
+  { x: -38, z: -120, label: 'Cra 50 x Cll 128 Sur', phaseOffsetSec: 3 },
+  { x: 40, z: -120, label: 'Cra 49 x Cll 128 Sur', phaseOffsetSec: 5 },
+  { x: -35, z: -215, label: 'Cra 50 x Cll 127 Sur', phaseOffsetSec: 7 },
+  { x: 42, z: -215, label: 'Cra 49 x Cll 127 Sur', phaseOffsetSec: 9 },
+  { x: -34, z: 120, label: 'Cra 50 x Cll 131 Sur', phaseOffsetSec: 8 },
+  { x: 38, z: 120, label: 'Cra 49 x Cll 131 Sur', phaseOffsetSec: 10 },
+  { x: -38, z: 215, label: 'Cra 50 x Cll 132 Sur', phaseOffsetSec: 12 },
+  { x: 145, z: -46, label: 'Cra 48 x Cll 129 Sur', phaseOffsetSec: 1 },
+  { x: 140, z: 38, label: 'Cra 48 x Cll 130 Sur', phaseOffsetSec: 6 },
+  { x: -120, z: 229, label: 'Parque El Carrusel', phaseOffsetSec: 11 },
+];
+
+export const CALDAS_SIGNALIZED_NODES: ReadonlyArray<MapSignalizedNode> = (() => {
+  const seen = new Set<string>();
+  const resolved: MapSignalizedNode[] = [];
+  for (const spec of CALDAS_SIGNAL_ANCHORS) {
+    const node = caldasFindNearestRoadNodeXZ(spec.x, spec.z, 3) ?? caldasFindNearestRoadNodeXZ(spec.x, spec.z, 1);
+    if (!node || seen.has(node.id)) continue;
+    seen.add(node.id);
+    resolved.push({
+      nodeId: node.id,
+      label: spec.label,
+      phaseOffsetSec: spec.phaseOffsetSec,
+    });
+  }
+  return resolved;
+})();
+
+export const CALDAS_POIS: ReadonlyArray<MapPoi> = REAL_CALDAS_POIS.map(([name, x, z, category]) => ({
+  name,
+  x,
+  z,
+  category,
+}));
+
+export const CALDAS_MAP: MapDefinition = {
+  id: 'caldas',
+  displayName: 'Caldas clásico',
+  origin: CALDAS_CENTER,
+  boundsXZ: CALDAS_BOUNDS_XZ,
+  urbanBounds: CALDAS_URBAN_BOUNDS,
+  spawn: {
+    lat: CALDAS_CENTER.lat - -24.5 / METERS_PER_DEG_LAT,
+    lng: CALDAS_CENTER.lng + 2.5 / CALDAS_METERS_PER_DEG_LNG,
+    headingRad: -Math.PI / 2,
+  },
+  kioscoXZ: CALDAS_KIOSCO_XZ,
+  glorieta: CALDAS_GLORIETA,
+  heightAt: caldasGroundHeightAtXZ,
+  visualHeightAt: caldasTerrainVisualHeightAtXZ,
+  roads: {
+    nodes: CALDAS_ROAD_NODES,
+    segments: CALDAS_ROAD_SEGMENTS,
+    signalizedNodes: CALDAS_SIGNALIZED_NODES,
+    nearestNode: caldasFindNearestRoadNodeXZ,
+    shortestPath: caldasFindShortestRoadPath,
+    getNodeById: caldasGetRoadNodeById,
+    getSegmentBetween: caldasGetRoadSegmentBetween,
+    querySegmentsNear: queryCaldasRoadSegmentsNear,
+    queryNodesNear: queryCaldasRoadNodesNear,
+  },
+  buildings: CALDAS_BUILDINGS,
+  colliders: CALDAS_COLLIDER_INDEX,
+  places: CALDAS_OFFLINE_PLACES,
+  pois: CALDAS_POIS,
+  sectorNameAt: caldasSectorNameAtXZ,
+  isInsidePlayableArea: (x: number, z: number) => caldasIsInsideUrbanBoundsXZ(x, z, 8),
+  streaming: false,
+  queryBuildingsNear: queryCaldasBuildingsNear,
+};
+
+setActiveMap(CALDAS_MAP);
 
 function pointCollidesStaticColliderXZ(
   x: number,

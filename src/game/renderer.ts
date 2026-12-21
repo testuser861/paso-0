@@ -1,5 +1,8 @@
-import { CALDAS_ROAD_SEGMENTS, latToZ, lngToX } from './geo';
-import type { CustomWaypoint, PlayerState, Vehicle } from './types';
+import { getActiveMap } from './activeMap';
+import { latToZ, lngToX } from './geo';
+import type { CustomWaypoint, PlayerState, RoadSegment, Vehicle } from './types';
+
+const _radarSegScratch: RoadSegment[] = [];
 
 export function renderRadarMinimap(
   ctx: CanvasRenderingContext2D,
@@ -27,13 +30,15 @@ export function renderRadarMinimap(
   const px = lngToX(player.lng);
   const pz = latToZ(player.lat);
 
-  // Batch Caldas road network into 2 single path strokes (secondary + main) instead of 90+ strokes!
+  const segs = getActiveMap().roads.querySegmentsNear(px, pz, 240, _radarSegScratch);
+
+  // Batch road network into 2 single path strokes (secondary + main) instead of 90+ strokes!
   ctx.lineCap = 'round';
   ctx.strokeStyle = 'rgba(148, 163, 184, 0.2)';
   ctx.lineWidth = Math.max(1.5, 11.2 * scale * 0.55);
   ctx.beginPath();
-  for (let i = 0; i < CALDAS_ROAD_SEGMENTS.length; i++) {
-    const seg = CALDAS_ROAD_SEGMENTS[i];
+  for (let i = 0; i < segs.length; i++) {
+    const seg = segs[i];
     if (seg.isMain) continue;
     ctx.moveTo(half + (seg.ax - px) * scale, half + (seg.az - pz) * scale);
     ctx.lineTo(half + (seg.bx - px) * scale, half + (seg.bz - pz) * scale);
@@ -43,8 +48,8 @@ export function renderRadarMinimap(
   ctx.strokeStyle = 'rgba(226, 232, 240, 0.34)';
   ctx.lineWidth = Math.max(1.5, 13.8 * scale * 0.55);
   ctx.beginPath();
-  for (let i = 0; i < CALDAS_ROAD_SEGMENTS.length; i++) {
-    const seg = CALDAS_ROAD_SEGMENTS[i];
+  for (let i = 0; i < segs.length; i++) {
+    const seg = segs[i];
     if (!seg.isMain) continue;
     ctx.moveTo(half + (seg.ax - px) * scale, half + (seg.az - pz) * scale);
     ctx.lineTo(half + (seg.bx - px) * scale, half + (seg.bz - pz) * scale);

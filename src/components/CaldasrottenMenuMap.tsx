@@ -10,8 +10,8 @@ import {
   Search,
   X,
 } from 'lucide-react';
+import { getActiveMap } from '../game/activeMap';
 import {
-  CALDAS_OFFLINE_PLACES,
   getRoadNameAtXZ,
   getSectorName,
   haversineMeters,
@@ -117,7 +117,7 @@ export const CaldasrottenMenuMap: React.FC<CaldasrottenMenuMapProps> = ({
   const mapCursorModeRef = useRef(true);
 
   const mergedPlaces = useMemo(() => {
-    return places.length > 0 ? places : CALDAS_OFFLINE_PLACES;
+    return places.length > 0 ? places : getActiveMap().places;
   }, [places]);
 
   const filteredPlaces = useMemo(() => {

@@ -1,5 +1,5 @@
+import { getActiveMap } from './activeMap';
 import {
-  CALDAS_URBAN_BOUNDS,
   isPointInsideStaticColliderXZ,
   latToZ,
   lngToX,
@@ -1118,8 +1118,8 @@ export function resolveVehicleDoorCollisions(
         const pz = latToZ(player.lat);
         const hit = collideCharacter(px, pz, 0.34, (outX, outZ) => {
           const ll = metersXZToLatLng(outX, outZ);
-          player.lat = clamp(ll.lat, CALDAS_URBAN_BOUNDS.south, CALDAS_URBAN_BOUNDS.north);
-          player.lng = clamp(ll.lng, CALDAS_URBAN_BOUNDS.west, CALDAS_URBAN_BOUNDS.east);
+          player.lat = clamp(ll.lat, getActiveMap().urbanBounds.south, getActiveMap().urbanBounds.north);
+          player.lng = clamp(ll.lng, getActiveMap().urbanBounds.west, getActiveMap().urbanBounds.east);
         });
         if (hit) result.characterHit = true;
       }
@@ -1148,8 +1148,8 @@ export function resolveVehicleDoorCollisions(
         if (ddx * ddx + ddz * ddz > 18) continue;
         const hit = collideCharacter(px, pz, 0.32, (outX, outZ) => {
           const ll = metersXZToLatLng(outX, outZ);
-          p.lat = clamp(ll.lat, CALDAS_URBAN_BOUNDS.south, CALDAS_URBAN_BOUNDS.north);
-          p.lng = clamp(ll.lng, CALDAS_URBAN_BOUNDS.west, CALDAS_URBAN_BOUNDS.east);
+          p.lat = clamp(ll.lat, getActiveMap().urbanBounds.south, getActiveMap().urbanBounds.north);
+          p.lng = clamp(ll.lng, getActiveMap().urbanBounds.west, getActiveMap().urbanBounds.east);
         });
         if (hit) result.characterHit = true;
       }

@@ -1,7 +1,5 @@
+import { getActiveMap } from './activeMap';
 import {
-  CALDAS_BUILDINGS,
-  CALDAS_ROAD_NODES,
-  CALDAS_URBAN_BOUNDS,
   clampToBounds,
   createWaterSample,
   findNearestRoadNodeXZ,
@@ -73,6 +71,7 @@ import {
 import { getSignalStateAt, isSignalizedNode, mustStopForSignal } from './trafficSignals';
 import {
   resolvePedWalkSpeed,
+  type BuildingFootprint,
   type InputSnapshot,
   type Pedestrian,
   type PlayerState,
@@ -81,6 +80,9 @@ import {
   type UrbanBounds,
   type Vehicle,
 } from './types';
+
+const _fearBuildingsScratch: BuildingFootprint[] = [];
+const _dispatchNodesScratch: RoadNode[] = [];
 import { planPathToVehicleDoor } from './vehicleApproach';
 import {
   getVehicleCabinBallisticSpec,
@@ -2352,7 +2354,7 @@ export function stepTrafficAI(
         v,
         gripMultiplier,
         dt,
-        CALDAS_URBAN_BOUNDS,
+        getActiveMap().urbanBounds,
         pushVehicleOutOfWorldForPassive,
         undefined,
         peds ? { player, peds } : undefined
@@ -2380,7 +2382,7 @@ export function stepTrafficAI(
         true,
         gripMultiplier,
         dt,
-        CALDAS_URBAN_BOUNDS,
+        getActiveMap().urbanBounds,
         undefined,
         undefined,
         undefined,
@@ -2632,7 +2634,7 @@ export function stepTrafficAI(
           v.maxSpeed = policeCap;
           v.accel = Math.max(v.accel, 26.5);
         }
-        stepVehiclePhysics(v, throttle, steer, policeHandbrake, gripMultiplier, dt, CALDAS_URBAN_BOUNDS);
+        stepVehiclePhysics(v, throttle, steer, policeHandbrake, gripMultiplier, dt, getActiveMap().urbanBounds);
         v.maxSpeed = prevMaxSpeed;
         v.accel = prevAccel;
         if (policeCap < v.maxSpeed && v.speed > policeCap) {
@@ -2653,7 +2655,7 @@ export function stepTrafficAI(
         policeHandbrake,
         gripMultiplier,
         dt,
-        CALDAS_URBAN_BOUNDS,
+        getActiveMap().urbanBounds,
         undefined,
         undefined,
         undefined,
@@ -2676,7 +2678,7 @@ export function stepTrafficAI(
 
     // Check lane tracking BEFORE advancing nodes so 90° intersection turns do not false-trigger recovery
     const preLaneInfo = computeDistanceToLaneCenter(vx, vz, v.aiPrevNodeId, v.aiTargetNodeId);
-    const preTargetNode = getRoadNodeById(v.aiTargetNodeId) ?? CALDAS_ROAD_NODES[0];
+    const preTargetNode = getRoadNodeById(v.aiTargetNodeId) ?? getActiveMap().roads.nodes[0];
     const prePrevNode = v.aiPrevNodeId ? getRoadNodeById(v.aiPrevNodeId) : undefined;
     const preNodeDist = Math.hypot(lngToX(preTargetNode.lng) - vx, latToZ(preTargetNode.lat) - vz);
     const prePrevNodeDist = prePrevNode
@@ -2712,7 +2714,7 @@ export function stepTrafficAI(
 
     let goalX = vx;
     let goalZ = vz;
-    let targetNode = getRoadNodeById(v.aiTargetNodeId) ?? CALDAS_ROAD_NODES[0];
+    let targetNode = getRoadNodeById(v.aiTargetNodeId) ?? getActiveMap().roads.nodes[0];
     let tx = lngToX(targetNode.lng);
     let tz = latToZ(targetNode.lat);
     let nodeDist = Math.hypot(tx - vx, tz - vz);
@@ -2753,7 +2755,7 @@ export function stepTrafficAI(
         }
       }
 
-      targetNode = getRoadNodeById(v.aiTargetNodeId) ?? CALDAS_ROAD_NODES[0];
+      targetNode = getRoadNodeById(v.aiTargetNodeId) ?? getActiveMap().roads.nodes[0];
       tx = lngToX(targetNode.lng);
       tz = latToZ(targetNode.lat);
       nodeDist = Math.hypot(tx - vx, tz - vz);
@@ -3103,7 +3105,7 @@ export function stepTrafficAI(
       inputs.handbrake,
       gripMultiplier,
       dt,
-      CALDAS_URBAN_BOUNDS,
+      getActiveMap().urbanBounds,
       undefined,
       undefined,
       undefined,
@@ -3448,7 +3450,7 @@ function resolvePedResumeHeading(ped: Pedestrian, px: number, pz: number): numbe
     const radialCorrection = (14.5 - rad) * 0.25;
     return Math.atan2(tangZ + (pz / rad) * radialCorrection, tangX + (px / rad) * radialCorrection);
   }
-  const targetNode = getRoadNodeById(ped.targetNodeId) ?? CALDAS_ROAD_NODES[0];
+  const targetNode = getRoadNodeById(ped.targetNodeId) ?? getActiveMap().roads.nodes[0];
   const tx = lngToX(targetNode.lng);
   const tz = latToZ(targetNode.lat);
   const prevNode = ped.prevNodeId ? getRoadNodeById(ped.prevNodeId) : undefined;
@@ -3542,10 +3544,11 @@ export function stepPedestrians(
     player.wantedState === 'active' &&
     (player.wantedDispatchLeft ?? 0) <= 0;
 
-  const bSouth = CALDAS_URBAN_BOUNDS.south;
-  const bNorth = CALDAS_URBAN_BOUNDS.north;
-  const bWest = CALDAS_URBAN_BOUNDS.west;
-  const bEast = CALDAS_URBAN_BOUNDS.east;
+  const activeBounds = getActiveMap().urbanBounds;
+  const bSouth = activeBounds.south;
+  const bNorth = activeBounds.north;
+  const bWest = activeBounds.west;
+  const bEast = activeBounds.east;
 
   for (let p = 0; p < pCount; p++) {
     const ped = peds[p];
@@ -3664,7 +3667,7 @@ export function stepPedestrians(
       const stillDown = stepPedestrianBallistics(
         ped,
         dt,
-        CALDAS_URBAN_BOUNDS,
+        activeBounds,
         pushPointOutOfWorldForKnock,
         canGetup,
         vehicles
@@ -3675,7 +3678,7 @@ export function stepPedestrians(
             ped,
             playerX,
             playerZ,
-            CALDAS_BUILDINGS,
+            getActiveMap().queryBuildingsNear(_pedXBuf[p], _pedZBuf[p], 42, _fearBuildingsScratch),
             rng,
             (target, text, dur, cd) =>
               setPedReactionDialogue(target, text, 'danger', dur, cd)
@@ -3709,7 +3712,7 @@ export function stepPedestrians(
       const stillStumbling = stepEuphoriaBody(
         ped,
         dt,
-        CALDAS_URBAN_BOUNDS,
+        activeBounds,
         pushPointOutOfWorldForKnock,
         (ped.hp ?? 100) > 0
       );
@@ -4078,7 +4081,7 @@ export function stepPedestrians(
           triggerGunshotFear(startX, startZ, peds, {
             isNpcShooter: true,
             shooterPedId: ped.id,
-            buildings: CALDAS_BUILDINGS,
+            buildings: getActiveMap().queryBuildingsNear(startX, startZ, 64, _fearBuildingsScratch),
             isLineBlockedFn: isLineBlockedByBuildingXZ,
             rng,
             onDialogue: (target, text, dur, cd) =>
@@ -4774,7 +4777,7 @@ export function stepPedestrians(
                             originZ: vz,
                             sourceIsNpc: !isPlayerVehThreat,
                             durationSec: isPlayerVehThreat ? 6.5 : 7.5,
-                            buildings: CALDAS_BUILDINGS,
+                            buildings: getActiveMap().queryBuildingsNear(vx, vz, 42, _fearBuildingsScratch),
                             seed: p,
                             rng,
                             onDialogue: (target, text, dur, cd) =>
@@ -5099,7 +5102,7 @@ export function stepPedestrians(
       if (nz < -20.5) nz = -20.5;
       movedStep = true;
     } else {
-      const targetNode = getRoadNodeById(ped.targetNodeId) ?? CALDAS_ROAD_NODES[0];
+      const targetNode = getRoadNodeById(ped.targetNodeId) ?? getActiveMap().roads.nodes[0];
       const tx = lngToX(targetNode.lng);
       const tz = latToZ(targetNode.lat);
       const prevNode = ped.prevNodeId ? getRoadNodeById(ped.prevNodeId) : undefined;
@@ -5387,10 +5390,11 @@ export function resolveCollisions(
   rebuildVehGrid(vCount);
   rebuildPedGrid(pCount);
 
-  const bSouth = CALDAS_URBAN_BOUNDS.south;
-  const bNorth = CALDAS_URBAN_BOUNDS.north;
-  const bWest = CALDAS_URBAN_BOUNDS.west;
-  const bEast = CALDAS_URBAN_BOUNDS.east;
+  const activeBounds = getActiveMap().urbanBounds;
+  const bSouth = activeBounds.south;
+  const bNorth = activeBounds.north;
+  const bWest = activeBounds.west;
+  const bEast = activeBounds.east;
 
   for (let i = 0; i < vCount; i++) {
     const a = vehicles[i];
@@ -5841,7 +5845,7 @@ export function resolveCollisions(
                           originZ: curAz,
                           sourceIsNpc: a.occupiedBy !== 'player',
                           durationSec: 8.5,
-                          buildings: CALDAS_BUILDINGS,
+                          buildings: getActiveMap().queryBuildingsNear(curAx, curAz, 42, _fearBuildingsScratch),
                           quoteOverride: pickReactionQuote(HIT_SURVIVED_QUOTES, p),
                           seed: p,
                           onDialogue: (target, text, dur, cd) => {
@@ -6333,8 +6337,9 @@ export function findOutOfViewPoliceSpawn(
     const rMax2 = rMax * rMax;
     let bestScore = -Infinity;
 
-    for (let i = 0; i < CALDAS_ROAD_NODES.length; i++) {
-      const node = CALDAS_ROAD_NODES[i];
+    const nearbyNodes = getActiveMap().roads.queryNodesNear(playerX, playerZ, rMax, _dispatchNodesScratch);
+    for (let i = 0; i < nearbyNodes.length; i++) {
+      const node = nearbyNodes[i];
       if (node.neighbors.length === 0) continue;
       const nx = lngToX(node.lng);
       const nz = latToZ(node.lat);

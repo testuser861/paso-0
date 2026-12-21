@@ -1,5 +1,5 @@
+import { getActiveMap } from './activeMap';
 import {
-  CALDAS_ROAD_NODES,
   findNearestDrivableSegmentXZ,
   findPursuitRoadNodeChain,
   getRightLaneOffsetForSegment,
@@ -239,7 +239,7 @@ export function planNpcRoadRecoveryRoute(
   }
 
   // Fallback: route to the nearest connected road node
-  const fallbackNode = getRoadNodeById(v.aiTargetNodeId) ?? CALDAS_ROAD_NODES[0];
+  const fallbackNode = getRoadNodeById(v.aiTargetNodeId) ?? getActiveMap().roads.nodes[0];
   const prevFallback = v.aiPrevNodeId || fallbackNode.id;
   return {
     routeIds: [fallbackNode.id],
@@ -260,7 +260,7 @@ export function computeDistanceToLaneCenter(
   prevNodeId: string,
   targetNodeId: string
 ): { distToLane: number; dirX: number; dirZ: number } {
-  const targetNode = getRoadNodeById(targetNodeId) ?? CALDAS_ROAD_NODES[0];
+  const targetNode = getRoadNodeById(targetNodeId) ?? getActiveMap().roads.nodes[0];
   const tx = lngToX(targetNode.lng);
   const tz = latToZ(targetNode.lat);
   const prevNode = prevNodeId ? getRoadNodeById(prevNodeId) : undefined;

@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from 'react';
-import { CALDAS_OFFLINE_PLACES } from './geo';
+import { getActiveMap } from './activeMap';
+import './geo';
 import { WEATHER_LABELS } from './weather';
 import {
   GRENADE_INITIAL_AMMO,
@@ -44,7 +45,7 @@ export const INITIAL_HUD: HudSnapshot = {
   mapType: 'hybrid',
   cameraMode: 'chase',
   muted: false,
-  placesLoadedCount: CALDAS_OFFLINE_PLACES.length,
+  placesLoadedCount: getActiveMap().places.length,
   elapsedSec: 0,
   endReason: null,
   toastText: null,

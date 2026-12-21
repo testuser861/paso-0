@@ -1,3 +1,4 @@
+import { getActiveMap } from './activeMap';
 import {
   getRoadNodeById,
   groundHeightAtXZ,
@@ -8,7 +9,6 @@ import {
   xToLng,
   zToLat,
 } from './geo';
-import { CALDAS_SIGNALIZED_NODES } from './trafficSignals';
 import type { Pedestrian, PlayerState, Vehicle } from './types';
 import {
   MOTO_EJECT_DV_THRESHOLD,
@@ -200,7 +200,7 @@ export function createInitialTrafficSignalPoles(
   groundFn: (x: number, z: number) => number = groundHeightAtXZ
 ): TrafficSignalPole[] {
   const poles: TrafficSignalPole[] = [];
-  for (const cfg of CALDAS_SIGNALIZED_NODES) {
+  for (const cfg of getActiveMap().roads.signalizedNodes) {
     const node = getRoadNodeById(cfg.nodeId);
     if (!node) continue;
     const xz = latLngToMetersXZ(node.lat, node.lng);

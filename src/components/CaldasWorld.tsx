@@ -5,11 +5,8 @@ import { InputController } from '../engine/inputController';
 import * as THREE from 'three';
 import { createOutdoorEnvironmentCubemaps } from '../game3d/environmentCubemap3d';
 import { GameAudio, computeSirenSpatialMix } from '../game/audio';
+import { getActiveMap } from '../game/activeMap';
 import {
-  CALDAS_BUILDINGS,
-  CALDAS_CENTER,
-  CALDAS_OFFLINE_PLACES,
-  CALDAS_URBAN_BOUNDS,
   elevationMetersAtXZ,
   findNearestRoadNode,
   findShortestRoadPath,
@@ -378,9 +375,9 @@ import { ModalErrorBoundary } from './ModalErrorBoundary';
 import { StatusModal } from './StatusModal';
 import { WeaponWheel } from './WeaponWheel';
 import type { CaldasrottenMinimapLiveState } from './CaldasrottenMinimap';
-import { TitleOverlay } from './TitleOverlay';
 import { RadioWheel } from './RadioWheel';
 import type { DeveloperMenuStateSnapshot } from './DeveloperMenuModal';
+import type { MapId } from '../world/aburraConfig';
 
 const MapPickerModal = lazy(() =>
   import('./MapPickerModal').then((m) => ({ default: m.MapPickerModal }))
@@ -419,7 +416,29 @@ const CAMERA_LABELS: Record<CameraPreset, string> = {
   hood: 'Capó / Cerca',
 };
 
-export const CaldasWorld: React.FC = () => {
+export interface CaldasWorldProps {
+  selectedMapId?: MapId;
+  onLoadProgress?: (progress: number, label: string) => void;
+  onEngineReady?: () => void;
+  onEngineError?: (message: string) => void;
+  onReturnToTitle: () => void;
+}
+
+export const CaldasWorld: React.FC<CaldasWorldProps> = ({
+  selectedMapId = 'caldas',
+  onLoadProgress,
+  onEngineReady,
+  onEngineError,
+  onReturnToTitle,
+}) => {
+  const onLoadProgressRef = useRef(onLoadProgress);
+  onLoadProgressRef.current = onLoadProgress;
+  const onEngineReadyRef = useRef(onEngineReady);
+  onEngineReadyRef.current = onEngineReady;
+  const onEngineErrorRef = useRef(onEngineError);
+  onEngineErrorRef.current = onEngineError;
+  const onReturnToTitleRef = useRef(onReturnToTitle);
+  onReturnToTitleRef.current = onReturnToTitle;
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const engineRef = useRef<GameEngine | null>(null);
 
@@ -515,7 +534,7 @@ export const CaldasWorld: React.FC = () => {
     renderWidth: typeof window !== 'undefined' ? window.innerWidth : 1280,
     renderHeight: typeof window !== 'undefined' ? window.innerHeight : 720,
   });
-  const [placesUi] = useState<CaldasPlace[]>(() => CALDAS_OFFLINE_PLACES);
+  const [placesUi] = useState<CaldasPlace[]>(() => [...getActiveMap().places]);
   const [customWaypointUi, setCustomWaypointUi] = useState<CustomWaypoint | null>(null);
 
   const mapModalOpenRef = useRef(false);
@@ -578,7 +597,7 @@ export const CaldasWorld: React.FC = () => {
   const streamIdCounterRef = useRef({ vehicle: 1, ped: 1 });
   const lastStreamRef = useRef({ x: 0, z: 0, timer: 0, densityKey: '' });
 
-  const phaseRef = useRef<GamePhase>('title');
+  const phaseRef = useRef<GamePhase>('playing');
   const cameraPresetRef = useRef<CameraPreset>('chase');
   const chaseCamStateRef = useRef<ChaseCameraState>(createChaseCameraState(-Math.PI / 2));
   const userOrbitOffsetRef = useRef<number>(0);
@@ -602,7 +621,7 @@ export const CaldasWorld: React.FC = () => {
   const pedestriansRef = useRef<Pedestrian[]>(createInitialPedestrians());
   const trafficSignalPolesRef = useRef<TrafficSignalPole[]>(createInitialTrafficSignalPoles());
   const customWaypointRef = useRef<CustomWaypoint | null>(null);
-  const placesRef = useRef<CaldasPlace[]>(CALDAS_OFFLINE_PLACES);
+  const placesRef = useRef<CaldasPlace[]>([...getActiveMap().places]);
   const minimapLiveRef = useRef<CaldasrottenMinimapLiveState>({
     player: playerRef.current,
     vehicles: vehiclesRef.current,
@@ -739,7 +758,9 @@ export const CaldasWorld: React.FC = () => {
   const toastRef = useRef<{ text: string; timer: number } | null>(null);
   const vehicleBannerRef = useRef<{ info: VehicleBannerInfo; timer: number } | null>(null);
   const zoneBannerRef = useRef<{ info: ZoneBannerInfo; timer: number } | null>(null);
-  const lastSectorRef = useRef<string>(getSectorName(CALDAS_CENTER.lat, CALDAS_CENTER.lng));
+  const lastSectorRef = useRef<string>(
+    getSectorName(getActiveMap().origin.lat, getActiveMap().origin.lng)
+  );
   const nextPoliceSpawnIdRef = useRef<number>(1);
 
   const keysHeldRef = useRef<Record<string, boolean>>({});
@@ -1812,10 +1833,8 @@ export const CaldasWorld: React.FC = () => {
           );
         }
       }
-    } else {
-      syncBodyState('title');
     }
-  }, [startGame, syncBodyState]);
+  }, [startGame]);
 
   const triggerQuickWeaponCycle = useCallback(() => {
     const curW = playerRef.current.equippedWeapon ?? 'unarmed';
@@ -1918,7 +1937,13 @@ export const CaldasWorld: React.FC = () => {
     onOpenMap: handleOpenMap,
     onOpenSettings: handleOpenSettings,
     onTogglePause: togglePause,
-    onResetWorld: resetWorld,
+    onResetWorld: (targetPhase: GamePhase) => {
+      if (targetPhase === 'title') {
+        handleReturnToTitle();
+      } else {
+        resetWorld(targetPhase);
+      }
+    },
     onSwitchTopThrowable: switchTopThrowable,
     onCycleWeather: handleCycleWeather,
     onCycleCamera: handleCycleCamera,
@@ -1994,12 +2019,36 @@ export const CaldasWorld: React.FC = () => {
     refreshDevMenuState,
   };
 
+  const handleReturnToTitle = useCallback(() => {
+    try {
+      document.exitPointerLock?.();
+    } catch {
+      // Ignore pointer lock exit errors
+    }
+    audioRef.current.silenceLoops();
+    radioPlayerRef.current.setPlaybackActive(false);
+    engineRef.current?.dispose();
+    engineRef.current = null;
+    onReturnToTitleRef.current();
+  }, []);
+
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    let engine: GameEngine;
-    try {
-      engine = new GameEngine(canvas, {
+    let cancelled = false;
+    let engine: GameEngine | null = null;
+    const mapLabel = selectedMapId === 'aburra' ? 'Valle de Aburrá 1:1' : 'Caldas clásico';
+    onLoadProgressRef.current?.(0.08, `Preparando ${mapLabel}…`);
+
+    const rafId = requestAnimationFrame(() => {
+      if (cancelled) return;
+      try {
+        engine = new GameEngine(canvas, {
+      onProgress: (progress, label) => {
+        if (!cancelled) {
+          onLoadProgressRef.current?.(progress, label);
+        }
+      },
       onGraphicsSettingsInit: setGraphicsSettings,
       speechBubbleRefs,
       speechBoxRefs,
@@ -2151,19 +2200,34 @@ export const CaldasWorld: React.FC = () => {
       inputControllerRef,
       actionsRef,
     });
+      if (cancelled) {
+        engine.dispose();
+        return;
+      }
       setEngineError(null);
       engineRef.current = engine;
+      onLoadProgressRef.current?.(0.95, 'Iniciando partida…');
+      startGame(false);
       engine.start();
+      onLoadProgressRef.current?.(1, 'Listo');
+      onEngineReadyRef.current?.();
     } catch (err) {
+      if (cancelled) return;
       const msg = err instanceof Error ? err.message : String(err);
       setEngineError(msg || 'No se pudo inicializar WebGL en este navegador.');
-      return;
+      onEngineErrorRef.current?.(msg || 'No se pudo inicializar WebGL en este navegador.');
     }
+    });
+
     return () => {
-      engine.dispose();
+      cancelled = true;
+      cancelAnimationFrame(rafId);
+      audioRef.current.silenceLoops();
+      radioPlayerRef.current.setPlaybackActive(false);
+      engine?.dispose();
       engineRef.current = null;
     };
-  }, []);
+  }, [selectedMapId, startGame]);
 
   useEffect(() => {
     engineRef.current?.setGraphicsSettings(graphicsSettings);
@@ -2508,16 +2572,7 @@ export const CaldasWorld: React.FC = () => {
         </div>
       </div>
 
-      {hudPhase === 'title' && (
-        <TitleOverlay
-          onStart={() => startGame(true)}
-          onOpenMap={handleOpenMap}
-          onOpenSettings={handleOpenSettings}
-          gamepadConnected={hudGamepadConnected}
-          gamepadProfile={hudGamepadProfile}
-          gamepadLabel={hudGamepadLabel}
-        />
-      )}
+
 
       <>
         {hudPhase !== 'title' && (
@@ -2612,7 +2667,7 @@ export const CaldasWorld: React.FC = () => {
             onOpenSettings={handleOpenSettings}
             onToggleFullscreen={handleToggleFullscreen}
             onRestart={() => resetWorld('playing')}
-            onReturnTitle={() => resetWorld('title')}
+            onReturnTitle={handleReturnToTitle}
           />
         )}
 

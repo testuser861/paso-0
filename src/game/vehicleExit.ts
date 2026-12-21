@@ -1,5 +1,5 @@
+import { getActiveMap } from './activeMap';
 import {
-  CALDAS_URBAN_BOUNDS,
   latToZ,
   lngToX,
   metersXZToLatLng,
@@ -246,8 +246,8 @@ export function startVehicleExit(
     const rawBailZ = anchors.vz + anchors.fwdZ * anchors.seatLocalX + exitDirZ * bailClearLat;
     const safeBail = pushOutFn(rawBailX, rawBailZ, 0.42);
     const bailLL = metersXZToLatLng(safeBail.x, safeBail.z);
-    player.lat = clamp(bailLL.lat, CALDAS_URBAN_BOUNDS.south, CALDAS_URBAN_BOUNDS.north);
-    player.lng = clamp(bailLL.lng, CALDAS_URBAN_BOUNDS.west, CALDAS_URBAN_BOUNDS.east);
+    player.lat = clamp(bailLL.lat, getActiveMap().urbanBounds.south, getActiveMap().urbanBounds.north);
+    player.lng = clamp(bailLL.lng, getActiveMap().urbanBounds.west, getActiveMap().urbanBounds.east);
 
     const vehVx = anchors.fwdX * vehicle.speed + anchors.rightX * vehicle.lateralSpeed;
     const vehVz = anchors.fwdZ * vehicle.speed + anchors.rightZ * vehicle.lateralSpeed;
@@ -307,8 +307,8 @@ export function startVehicleExit(
     }
     const safe = pushOutFn(anchors.standX, anchors.standZ, 0.54);
     const exitLL = metersXZToLatLng(safe.x, safe.z);
-    player.lat = clamp(exitLL.lat, CALDAS_URBAN_BOUNDS.south, CALDAS_URBAN_BOUNDS.north);
-    player.lng = clamp(exitLL.lng, CALDAS_URBAN_BOUNDS.west, CALDAS_URBAN_BOUNDS.east);
+    player.lat = clamp(exitLL.lat, getActiveMap().urbanBounds.south, getActiveMap().urbanBounds.north);
+    player.lng = clamp(exitLL.lng, getActiveMap().urbanBounds.west, getActiveMap().urbanBounds.east);
     player.speed = 0;
     player.exitGraceVehicleId = vehicle.id;
     player.exitGraceTimer = 0.45;
@@ -408,8 +408,8 @@ export function stepVehicleExitSequence(
       const px = lerp(anchors.seatX, anchors.standX, e);
       const pz = lerp(anchors.seatZ, anchors.standZ, e);
       const ll = metersXZToLatLng(px, pz);
-      player.lat = clamp(ll.lat, CALDAS_URBAN_BOUNDS.south, CALDAS_URBAN_BOUNDS.north);
-      player.lng = clamp(ll.lng, CALDAS_URBAN_BOUNDS.west, CALDAS_URBAN_BOUNDS.east);
+      player.lat = clamp(ll.lat, getActiveMap().urbanBounds.south, getActiveMap().urbanBounds.north);
+      player.lng = clamp(ll.lng, getActiveMap().urbanBounds.west, getActiveMap().urbanBounds.east);
       player.heading = lerpAngle(seq.startHeading, anchors.outwardLeftHeading, e);
       player.exitGraceVehicleId = vehicle.id;
       player.exitGraceTimer = 0.45;
@@ -418,8 +418,8 @@ export function stepVehicleExitSequence(
 
     const safe = pushOutFn(anchors.standX, anchors.standZ, 0.45);
     const finLL = metersXZToLatLng(safe.x, safe.z);
-    player.lat = clamp(finLL.lat, CALDAS_URBAN_BOUNDS.south, CALDAS_URBAN_BOUNDS.north);
-    player.lng = clamp(finLL.lng, CALDAS_URBAN_BOUNDS.west, CALDAS_URBAN_BOUNDS.east);
+    player.lat = clamp(finLL.lat, getActiveMap().urbanBounds.south, getActiveMap().urbanBounds.north);
+    player.lng = clamp(finLL.lng, getActiveMap().urbanBounds.west, getActiveMap().urbanBounds.east);
     player.heading = anchors.outwardLeftHeading;
     player.speed = 0;
     player.exitGraceVehicleId = vehicle.id;
@@ -492,8 +492,8 @@ export function stepVehicleExitSequence(
     const px = lerp(anchors.seatX, anchors.standX, e);
     const pz = lerp(anchors.seatZ, anchors.standZ, e);
     const ll = metersXZToLatLng(px, pz);
-    player.lat = clamp(ll.lat, CALDAS_URBAN_BOUNDS.south, CALDAS_URBAN_BOUNDS.north);
-    player.lng = clamp(ll.lng, CALDAS_URBAN_BOUNDS.west, CALDAS_URBAN_BOUNDS.east);
+    player.lat = clamp(ll.lat, getActiveMap().urbanBounds.south, getActiveMap().urbanBounds.north);
+    player.lng = clamp(ll.lng, getActiveMap().urbanBounds.west, getActiveMap().urbanBounds.east);
     player.heading = lerpAngle(vehicle.heading, anchors.outwardLeftHeading, e);
     player.exitGraceVehicleId = vehicle.id;
     player.exitGraceTimer = 0.60;
@@ -525,8 +525,8 @@ export function stepVehicleExitSequence(
     const stepOutX = anchors.standX + anchors.leftX * (0.16 * e);
     const stepOutZ = anchors.standZ + anchors.leftZ * (0.16 * e);
     const ll = metersXZToLatLng(stepOutX, stepOutZ);
-    player.lat = clamp(ll.lat, CALDAS_URBAN_BOUNDS.south, CALDAS_URBAN_BOUNDS.north);
-    player.lng = clamp(ll.lng, CALDAS_URBAN_BOUNDS.west, CALDAS_URBAN_BOUNDS.east);
+    player.lat = clamp(ll.lat, getActiveMap().urbanBounds.south, getActiveMap().urbanBounds.north);
+    player.lng = clamp(ll.lng, getActiveMap().urbanBounds.west, getActiveMap().urbanBounds.east);
     player.heading = lerpAngle(anchors.outwardLeftHeading, anchors.faceDoorHeading, Math.min(1, e * 0.6));
     player.exitGraceVehicleId = vehicle.id;
     player.exitGraceTimer = 0.50;
@@ -542,8 +542,8 @@ export function stepVehicleExitSequence(
   const finalRawZ = anchors.standZ + anchors.leftZ * 0.16;
   const safe = pushOutFn(finalRawX, finalRawZ, 0.45);
   const finLL = metersXZToLatLng(safe.x, safe.z);
-  player.lat = clamp(finLL.lat, CALDAS_URBAN_BOUNDS.south, CALDAS_URBAN_BOUNDS.north);
-  player.lng = clamp(finLL.lng, CALDAS_URBAN_BOUNDS.west, CALDAS_URBAN_BOUNDS.east);
+  player.lat = clamp(finLL.lat, getActiveMap().urbanBounds.south, getActiveMap().urbanBounds.north);
+  player.lng = clamp(finLL.lng, getActiveMap().urbanBounds.west, getActiveMap().urbanBounds.east);
   player.speed = 0;
   player.exitGraceVehicleId = vehicle.id;
   player.exitGraceTimer = 0.45;

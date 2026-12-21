@@ -1,4 +1,5 @@
 import type { GamepadBindableInput } from './gamepad';
+import type { MapId } from '../world/aburraConfig';
 
 export type HudScaleMode = 'compact' | 'normal' | 'large';
 export type FullscreenResolutionMode =
@@ -45,6 +46,7 @@ export interface DisplaySettings {
   hudScale: HudScaleMode;
   showControlHints: boolean;
   showZoneBanners: boolean;
+  selectedMapId: MapId;
 }
 
 export interface AudioSettings {
@@ -127,6 +129,7 @@ export function getDefaultDisplaySettings(): DisplaySettings {
     hudScale: 'normal',
     showControlHints: true,
     showZoneBanners: true,
+    selectedMapId: 'caldas',
   };
 }
 
@@ -147,6 +150,7 @@ export function sanitizeDisplaySettings(
     raw.hudScale === 'compact' || raw.hudScale === 'normal' || raw.hudScale === 'large'
       ? raw.hudScale
       : def.hudScale;
+  const selectedMapId: MapId = raw.selectedMapId === 'aburra' ? 'aburra' : 'caldas';
   return {
     fullscreenResolution,
     hudScale,
@@ -154,6 +158,7 @@ export function sanitizeDisplaySettings(
       typeof raw.showControlHints === 'boolean' ? raw.showControlHints : def.showControlHints,
     showZoneBanners:
       typeof raw.showZoneBanners === 'boolean' ? raw.showZoneBanners : def.showZoneBanners,
+    selectedMapId,
   };
 }
 

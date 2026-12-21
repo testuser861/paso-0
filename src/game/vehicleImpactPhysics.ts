@@ -1,5 +1,5 @@
+import { getActiveMap } from './activeMap';
 import {
-  CALDAS_URBAN_BOUNDS,
   createWaterSample,
   getSurfaceAtXZ,
   getTerrainSlopeXZInPlace,
@@ -671,8 +671,8 @@ export function triggerMotoCrashEjection(
     const startX = mx + spawnPushX + rightX * fallSide * (flyTogether ? 0.65 : 0.45);
     const startZ = mz + spawnPushZ + rightZ * fallSide * (flyTogether ? 0.65 : 0.45);
     const ll = metersXZToLatLng(startX, startZ);
-    player.lat = clamp(ll.lat, CALDAS_URBAN_BOUNDS.south, CALDAS_URBAN_BOUNDS.north);
-    player.lng = clamp(ll.lng, CALDAS_URBAN_BOUNDS.west, CALDAS_URBAN_BOUNDS.east);
+    player.lat = clamp(ll.lat, getActiveMap().urbanBounds.south, getActiveMap().urbanBounds.north);
+    player.lng = clamp(ll.lng, getActiveMap().urbanBounds.west, getActiveMap().urbanBounds.east);
     player.heading = Math.atan2(launchDirZ, launchDirX);
     player.speed = Math.hypot(launchVx, launchVz);
     const startVertY = Math.max(0.55, (moto.verticalY ?? 0) + 0.55);
@@ -781,8 +781,8 @@ export function triggerMotoCrashEjection(
 
         const officer: Pedestrian = {
           id: `ped-moto-fall-${idNum}`,
-          lat: clamp(ll.lat, CALDAS_URBAN_BOUNDS.south, CALDAS_URBAN_BOUNDS.north),
-          lng: clamp(ll.lng, CALDAS_URBAN_BOUNDS.west, CALDAS_URBAN_BOUNDS.east),
+          lat: clamp(ll.lat, getActiveMap().urbanBounds.south, getActiveMap().urbanBounds.north),
+          lng: clamp(ll.lng, getActiveMap().urbanBounds.west, getActiveMap().urbanBounds.east),
           heading: Math.atan2(offDirZ, offDirX),
           speed: Math.hypot(offVx, offVz),
           walkSpeed: 1.85,
@@ -840,8 +840,8 @@ export function triggerMotoCrashEjection(
     const hpLeft = Math.max(0, (moto.driverHp ?? 80) - dmg);
     const ped: Pedestrian = {
       id: `ped-moto-fall-${idNum}`,
-      lat: clamp(ll.lat, CALDAS_URBAN_BOUNDS.south, CALDAS_URBAN_BOUNDS.north),
-      lng: clamp(ll.lng, CALDAS_URBAN_BOUNDS.west, CALDAS_URBAN_BOUNDS.east),
+      lat: clamp(ll.lat, getActiveMap().urbanBounds.south, getActiveMap().urbanBounds.north),
+      lng: clamp(ll.lng, getActiveMap().urbanBounds.west, getActiveMap().urbanBounds.east),
       heading: Math.atan2(launchDirZ, launchDirX),
       speed: Math.hypot(launchVx, launchVz),
       walkSpeed: 1.65,
@@ -2324,8 +2324,8 @@ export function ejectStrandedPoliceMotoPassenger(
 
   const officer: Pedestrian = {
     id: `ped-moto-fall-${idNum}`,
-    lat: clamp(ll.lat, CALDAS_URBAN_BOUNDS.south, CALDAS_URBAN_BOUNDS.north),
-    lng: clamp(ll.lng, CALDAS_URBAN_BOUNDS.west, CALDAS_URBAN_BOUNDS.east),
+    lat: clamp(ll.lat, getActiveMap().urbanBounds.south, getActiveMap().urbanBounds.north),
+    lng: clamp(ll.lng, getActiveMap().urbanBounds.west, getActiveMap().urbanBounds.east),
     heading: Math.atan2(offDirZ, offDirX),
     speed: Math.hypot(offVx, offVz),
     walkSpeed: 1.85,
@@ -2814,8 +2814,8 @@ export function tryCarWindshieldEjection(
     : { x: rawStartX, z: rawStartZ, hit: false };
 
   const startLL = metersXZToLatLng(safeStart.x, safeStart.z);
-  player.lat = clamp(startLL.lat, CALDAS_URBAN_BOUNDS.south, CALDAS_URBAN_BOUNDS.north);
-  player.lng = clamp(startLL.lng, CALDAS_URBAN_BOUNDS.west, CALDAS_URBAN_BOUNDS.east);
+  player.lat = clamp(startLL.lat, getActiveMap().urbanBounds.south, getActiveMap().urbanBounds.north);
+  player.lng = clamp(startLL.lng, getActiveMap().urbanBounds.west, getActiveMap().urbanBounds.east);
 
   const launchVx = preVx * 0.88;
   const launchVz = preVz * 0.88;

@@ -1,5 +1,5 @@
+import { getActiveMap } from './activeMap';
 import {
-  CALDAS_ROAD_NODES,
   findBestSidewalkPointForSegmentXZ,
   findNearestRoadNodeXZ,
   getRightLaneOffsetForSegment,
@@ -340,7 +340,8 @@ export function createInitialVehicles(): Vehicle[] {
 
   // Spread 18 NPC vehicles evenly across real Caldas drivable streets in their right lane
   const targetCount = 18;
-  const totalNodes = CALDAS_ROAD_NODES.length;
+  const roadNodes = getActiveMap().roads.nodes;
+  const totalNodes = roadNodes.length;
   const stride = Math.max(1, Math.floor(totalNodes / (targetCount + 4)));
   const placedVehXZ: Array<{ x: number; z: number }> = list.map((v) => ({
     x: lngToX(v.lng),
@@ -349,7 +350,7 @@ export function createInitialVehicles(): Vehicle[] {
   let idx = 0;
 
   for (let nIdx = 0; nIdx < totalNodes && idx < targetCount; nIdx += stride) {
-    const node = CALDAS_ROAD_NODES[nIdx];
+    const node = roadNodes[nIdx];
     const nx = lngToX(node.lng);
     const nz = latToZ(node.lat);
     // Keep immediate spawn plaza clear so NPC cars don't spawn on top of hero cars
@@ -423,7 +424,8 @@ const POLICE_QUOTES = [
 export function createInitialPedestrians(): Pedestrian[] {
   const list: Pedestrian[] = [];
   const total = 28;
-  const stride = Math.max(1, Math.floor(CALDAS_ROAD_NODES.length / total));
+  const roadNodes = getActiveMap().roads.nodes;
+  const stride = Math.max(1, Math.floor(roadNodes.length / total));
   const placedPedXZ: Array<{ x: number; z: number }> = [];
 
   const isSpotClear = (cx: number, cz: number, minDist = 3.8): boolean => {
@@ -470,7 +472,7 @@ export function createInitialPedestrians(): Pedestrian[] {
 
     if (!found) {
       for (let attempt = 0; attempt < 28 && !found; attempt++) {
-        const node = CALDAS_ROAD_NODES[((i + attempt * 7) * stride) % CALDAS_ROAD_NODES.length];
+        const node = roadNodes[((i + attempt * 7) * stride) % roadNodes.length];
         if (!node.neighbors || node.neighbors.length === 0) continue;
         const nextId = node.neighbors[(i + attempt) % node.neighbors.length];
         const nb = getRoadNodeById(nextId);

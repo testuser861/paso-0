@@ -6,10 +6,8 @@ import {
   REAL_ROAD_WAYS,
   REAL_WATERWAYS,
 } from '../game/caldasRealMapData';
+import { getActiveMap } from '../game/activeMap';
 import {
-  CALDAS_BUILDINGS,
-  CALDAS_KIOSCO_XZ,
-  CALDAS_ROAD_NODES,
   MEDELLIN_RIVER_SURFACE_OFFSET,
   PARQUE_PRINCIPAL_POLY,
   SURFACE_PARK_HEIGHT,
@@ -27,7 +25,7 @@ import {
   riverChannelDepthAtXZ,
   terrainVisualHeightAtXZ,
 } from '../game/geo';
-import { CALDAS_SIGNALIZED_NODES, getSignalStateAt, type SignalColor } from '../game/trafficSignals';
+import { getSignalStateAt, type SignalColor } from '../game/trafficSignals';
 import type { TrafficSignalPole } from '../game/trafficSignalPoles';
 import {
   STREET_LAMP_ARM_REACH_M,
@@ -287,9 +285,12 @@ export function createCaldasWorldProps3D(
 
   const worldNightBlendUniform = { value: 0 };
 
+  const activeMap = getActiveMap();
+  const mapBuildings = activeMap.buildings;
+  const mapRoadNodes = activeMap.roads.nodes;
   const distantSkyline = createDistantSkylineLayer(
     worldGroup,
-    CALDAS_BUILDINGS,
+    mapBuildings as typeof mapBuildings & import('../game/types').BuildingFootprint[],
     maxAnisotropy,
     compressionCaps
   );
@@ -884,8 +885,8 @@ export function createCaldasWorldProps3D(
     }
     return g;
   };
-  for (let i = 0; i < CALDAS_ROAD_NODES.length; i++) {
-    const node = CALDAS_ROAD_NODES[i];
+  for (let i = 0; i < mapRoadNodes.length; i++) {
+    const node = mapRoadNodes[i];
     if (node.neighbors.length < 3) continue;
     const nx = lngToX(node.lng);
     const nz = latToZ(node.lat);
@@ -1299,8 +1300,8 @@ export function createCaldasWorldProps3D(
   const cZoc = new THREE.Color();
   const cRoof = new THREE.Color();
 
-  for (let i = 0; i < CALDAS_BUILDINGS.length; i++) {
-    const b = CALDAS_BUILDINGS[i];
+  for (let i = 0; i < mapBuildings.length; i++) {
+    const b = mapBuildings[i];
     const rawPts = b.polygon;
     if (!rawPts || rawPts.length < 3) continue;
 
@@ -1947,8 +1948,8 @@ export function createCaldasWorldProps3D(
   // 4A. Central Kiosco / Bandstand at Parque Principal
   const parkGroup = new THREE.Group();
   worldGroup.add(parkGroup);
-  const kx = CALDAS_KIOSCO_XZ.x;
-  const kz = CALDAS_KIOSCO_XZ.z;
+  const kx = activeMap.kioscoXZ?.x ?? -1.0;
+  const kz = activeMap.kioscoXZ?.z ?? 2.0;
   const ky = groundHeightAtXZ(kx, kz);
 
   const podium = new THREE.Mesh(track(new THREE.CylinderGeometry(4.8, 5.2, 0.72, 8)), ringMat);
@@ -2043,7 +2044,7 @@ export function createCaldasWorldProps3D(
   parkGroup.add(benchesInst);
 
   // 4B. Catedral Nuestra Señora de las Mercedes (batched twin towers by shared material)
-  const catedralBldg = CALDAS_BUILDINGS.find((b) => b.id === 'bldg-catedral');
+  const catedralBldg = mapBuildings.find((b) => b.id === 'bldg-catedral');
   if (catedralBldg) {
     const cx = catedralBldg.x;
     const cz = catedralBldg.z;
@@ -2744,7 +2745,7 @@ export function createCaldasWorldProps3D(
   const sigLensMat = track(new THREE.MeshBasicMaterial({ color: 0xffffff }));
 
   const signalPostPlacements: Array<{ px: number; py: number; pz: number; rotY: number }> = [];
-  for (const cfg of CALDAS_SIGNALIZED_NODES) {
+  for (const cfg of activeMap.roads.signalizedNodes) {
     const node = getRoadNodeById(cfg.nodeId);
     if (!node) continue;
     const xz = latLngToMetersXZ(node.lat, node.lng);

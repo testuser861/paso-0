@@ -1,5 +1,5 @@
+import { getActiveMap, subscribe as subscribeActiveMap } from './activeMap';
 import {
-  CALDAS_ROAD_SEGMENTS,
   findBestSidewalkPointForSegmentXZ,
   getRightLaneOffsetForSegment,
   getRoadNodeById,
@@ -73,10 +73,12 @@ interface DrivableSegEntry {
   len: number;
 }
 
-const DRIVABLE_SEGMENTS: DrivableSegEntry[] = (() => {
+let DRIVABLE_SEGMENTS: DrivableSegEntry[] = [];
+
+function buildDrivableSegments(segments: ReadonlyArray<RoadSegment>): DrivableSegEntry[] {
   const list: DrivableSegEntry[] = [];
-  for (let i = 0; i < CALDAS_ROAD_SEGMENTS.length; i++) {
-    const seg = CALDAS_ROAD_SEGMENTS[i];
+  for (let i = 0; i < segments.length; i++) {
+    const seg = segments[i];
     if (seg.roadClass >= 5) continue;
     if (!getRoadNodeById(seg.aId) || !getRoadNodeById(seg.bId)) continue;
     const dx = seg.bx - seg.ax;
@@ -93,7 +95,12 @@ const DRIVABLE_SEGMENTS: DrivableSegEntry[] = (() => {
     });
   }
   return list;
-})();
+}
+
+DRIVABLE_SEGMENTS = buildDrivableSegments(getActiveMap().roads.segments);
+subscribeActiveMap((map) => {
+  DRIVABLE_SEGMENTS = buildDrivableSegments(map.roads.segments);
+});
 
 // Pre-allocated typed-array scratch buffers & entity pools (zero steady-state GC)
 let _avoidVehX = new Float64Array(256);
