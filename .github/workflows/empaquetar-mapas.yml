@@ -1,0 +1,84 @@
+name: Empaquetar mapas del Valle de Aburrá
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  pack:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Restaurar tiles y lod desde origin/respaldo-mapas
+        run: git checkout origin/respaldo-mapas -- public/maps/aburra/tiles public/maps/aburra/lod
+
+      - name: Install dependencies
+        run: npm install --legacy-peer-deps
+
+      - name: Empaquetar datos por supertile
+        run: npm run maps:pack
+
+      - name: Verificar que no queden archivos sueltos
+        run: |
+          if [ -d public/maps/aburra/tiles ]; then
+            COUNT=$(find public/maps/aburra/tiles -type f | wc -l)
+            if [ "$COUNT" -ne 0 ]; then
+              echo "ERROR: quedan $COUNT archivos en public/maps/aburra/tiles"
+              exit 1
+            fi
+          fi
+          if [ -d public/maps/aburra/lod ]; then
+            COUNT=$(find public/maps/aburra/lod -type f | wc -l)
+            if [ "$COUNT" -ne 0 ]; then
+              echo "ERROR: quedan $COUNT archivos en public/maps/aburra/lod"
+              exit 1
+            fi
+          fi
+          BASE_LOOSE=$(find public/maps/aburra/base -maxdepth 1 -type f -name 'b_*' | wc -l)
+          if [ "$BASE_LOOSE" -ne 0 ]; then
+            echo "ERROR: quedan $BASE_LOOSE archivos b_* en public/maps/aburra/base"
+            exit 1
+          fi
+          PACK_COUNT=$(find public/maps/aburra/packs -maxdepth 1 -type f -name '*.bin' | wc -l)
+          TOTAL_COUNT=$(find public/maps/aburra -type f | wc -l)
+          echo "OK: $PACK_COUNT paquetes en packs/, $TOTAL_COUNT archivos totales en public/maps/aburra/"
+
+      - name: Abrir Pull Request con los paquetes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          BRANCH="map-data/empaquetado"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B "$BRANCH"
+          git add -A public/maps/aburra
+          if git diff --cached --quiet; then
+            echo "No map pack changes to commit."
+            exit 0
+          fi
+          git commit -m "data(aburra): empaquetar mapas por supertile (ABPK v1)"
+          git push --force origin "$BRANCH"
+          if ! gh pr create \
+            --base main \
+            --head "$BRANCH" \
+            --title "Empaquetar datos del Valle por supertile" \
+            --body "Restaura public/maps/aburra/tiles desde origin/respaldo-mapas y empaqueta tiles (p_), lod y base/b_* (f_) en public/maps/aburra/packs/ verificando byte a byte cada entrada."; then
+            PR_URL="https://github.com/${GITHUB_REPOSITORY}/compare/main...${BRANCH}?expand=1"
+            echo "No se pudo crear el PR automáticamente (revisa permisos de Actions para crear PRs)." >> "$GITHUB_STEP_SUMMARY"
+            echo "Rama publicada: \`${BRANCH}\` — [Abrir PR manualmente](${PR_URL})" >> "$GITHUB_STEP_SUMMARY"
+          fi

@@ -81,11 +81,13 @@ test('F6: ABURRA_ENGINE_READY, credits, VALLE_MAP descriptor, and regions.json i
   assert.ok(teleports.some((tp) => tp.id === 'la-estrella' && tp.nombre === 'La Estrella'));
   assert.ok(teleports.some((tp) => tp.id === 'sabaneta' && tp.nombre === 'Sabaneta'));
   assert.ok(teleports.some((tp) => tp.id === 'itagui' && tp.nombre === 'Itagüí'));
+  assert.ok(teleports.some((tp) => tp.id === 'envigado' && tp.nombre === 'Envigado'));
   const integratedNames = getIntegratedAburraRegionNames();
   assert.ok(integratedNames.includes('Caldas'));
   assert.ok(integratedNames.includes('La Estrella'));
   assert.ok(integratedNames.includes('Sabaneta'));
   assert.ok(integratedNames.includes('Itagüí'));
+  assert.ok(integratedNames.includes('Envigado'));
 
   const manifestSummary = {
     regions: [
@@ -93,12 +95,13 @@ test('F6: ABURRA_ENGINE_READY, credits, VALLE_MAP descriptor, and regions.json i
       { id: 'la-estrella', nombre: 'La Estrella' },
       { id: 'sabaneta', nombre: 'Sabaneta' },
       { id: 'itagui', nombre: 'Itagüí' },
+      { id: 'envigado', nombre: 'Envigado' },
     ],
   };
   assert.equal(isAburraSelectable(ABURRA_ENGINE_READY, manifestSummary), true);
   assert.equal(
     getAburraCardStatusText(ABURRA_ENGINE_READY, manifestSummary, integratedNames),
-    'Disponible: Caldas, La Estrella, Sabaneta, Itagüí'
+    'Disponible: Caldas, La Estrella, Sabaneta, Itagüí, Envigado'
   );
 
   const places = buildVallePlaces();
@@ -564,6 +567,184 @@ test('Section 9: itagui baked region integrates cleanly with street lamps, tunne
       [estrellaRegion.teletransporte!, itaguiRegion.teletransporte!, 20],
       [itaguiRegion.teletransporte!, caldasRegion.teletransporte!, 20],
       [caldasRegion.teletransporte!, itaguiRegion.teletransporte!, 20],
+    ] as const) {
+      const tRoute = performance.now();
+      const route = routeOnAburraGraph(graph, manifest.heightBase, manifest.origin, from, to);
+      const routeMs = performance.now() - tRoute;
+      assert.ok(route.length >= minPts, `Expected route >= ${minPts} pts, got ${route.length}`);
+      assert.ok(routeMs < 50, `Cross-region A* route took ${routeMs.toFixed(1)}ms (> 50ms budget)`);
+    }
+
+    world.dispose();
+    streamer.dispose();
+    assert.equal(world.getStats().activeGeometries, 0, 'dispose must free all geometries');
+  } finally {
+    setActiveMap(CALDAS_MAP);
+  }
+});
+
+test('Section 9: envigado baked region integrates cleanly with deduplicated Metro station, viaduct, plaza, exact corners, and bidirectional routing', async () => {
+  const bakedRoot = path.resolve(process.cwd(), 'public/maps/aburra');
+  const scene = new THREE.Scene();
+  const props = createAburraPropGeometries();
+  const baseMat = new THREE.MeshStandardMaterial({ color: 0xffffff, vertexColors: true });
+  const materials: AburraMaterialBundle = {
+    terrain: baseMat,
+    baseTerrain: baseMat,
+    roads: baseMat,
+    sidewalks: baseMat,
+    bridges: baseMat,
+    tunnelPortals: baseMat,
+    water: baseMat,
+    green: baseMat,
+    plazas: baseMat,
+    rail: baseMat,
+    walls: baseMat,
+    trim: baseMat,
+    roofs: baseMat,
+    windows: baseMat,
+    buildingsSimple: baseMat,
+    lodVolumes: baseMat,
+    treeTrunk: baseMat,
+    treeCrown: baseMat,
+    iron: baseMat,
+    lampBulb: baseMat,
+    signalTrim: baseMat,
+    signalLens: baseMat,
+    props,
+    dispose() {
+      baseMat.dispose();
+      props.dispose();
+    },
+  };
+  const streamer = new TileStreamer({
+    baseUrl: '/maps/aburra',
+    preset: 'medium',
+    fetchBytes: makeDiskFetchBytes(bakedRoot),
+  });
+  const world = new AburraStreamingWorld({
+    scene,
+    streamer,
+    materials,
+    syncPopulationSegments: false,
+    regions: ABURRA_REGIONS,
+    ownsMaterials: true,
+  });
+
+  try {
+    await streamer.init();
+    const manifest = streamer.getManifest();
+    assert.ok(manifest, 'manifest must load from disk');
+    assert.ok(manifest.regions.some((r) => r.id === 'envigado'), 'manifest must include envigado');
+
+    const mapDef = createValleMapDefinition(streamer, world, manifest);
+    setActiveMap(mapDef);
+
+    const caldasRegion = ABURRA_REGIONS.find((r) => r.id === 'caldas')!;
+    const estrellaRegion = ABURRA_REGIONS.find((r) => r.id === 'la-estrella')!;
+    const sabanetaRegion = ABURRA_REGIONS.find((r) => r.id === 'sabaneta')!;
+    const itaguiRegion = ABURRA_REGIONS.find((r) => r.id === 'itagui')!;
+    const envigadoRegion = ABURRA_REGIONS.find((r) => r.id === 'envigado')!;
+    assert.ok(envigadoRegion.horneada !== null, 'envigado must be horneada');
+    assert.ok(envigadoRegion.integrada !== null, 'envigado must be integrada');
+
+    const tp = envigadoRegion.teletransporte!;
+    const mPerDegLng = 111320 * Math.cos((manifest.origin.lat * Math.PI) / 180);
+    const tx = (tp.lng - manifest.origin.lng) * mPerDegLng;
+    const tz = -(tp.lat - manifest.origin.lat) * METERS_PER_DEG_LAT;
+
+    streamer.update(tx, tz, 0, 0, false);
+    await streamer.waitForIdle();
+    world.syncFromStreamer();
+    let guard = 0;
+    while (world.getStats().queuedBuilds > 0 && guard < 30) {
+      world.flushBuildQueue(1, 16);
+      guard++;
+    }
+
+    // Playable boundary & solid ground at Envigado teleport (Parque de Envigado, tile 20_46)
+    const evalPt = evaluatePlayableArea(streamer, tx, tz, ABURRA_REGIONS);
+    assert.equal(evalPt.isInside, true, 'Envigado teleport must lie inside baked union');
+    assert.equal(evalPt.tileReady, true, 'Envigado teleport tile must be loaded');
+    assert.equal(evalPt.shouldFreezePlayer, false);
+
+    const groundY = world.heightAt(tx, tz);
+    assert.ok(groundY !== null && Number.isFinite(groundY), 'heightAt must return finite ground');
+    const hudAlt = elevationMetersAtXZ(tx, tz);
+    assert.ok(
+      hudAlt > 1520 && hudAlt < 1630,
+      `Expected Envigado teleport altitude ~1550-1600m, got ${hudAlt.toFixed(1)}m`
+    );
+
+    const sector = world.sectorNameAt(tx, tz);
+    assert.match(sector, /Envigado/);
+
+    // Verify Parque de Envigado plaza mounts on teleport tile 20_46
+    {
+      const near2046 = world.rootGroup.children.find((c) => c.name === 'aburra-tile-20_46-near');
+      assert.ok(near2046 || world.mountTile('20_46', 'near'), 'Tile 20_46 must mount in near ring');
+      const grp2046 = world.rootGroup.children.find((c) => c.name === 'aburra-tile-20_46-near');
+      assert.ok(grp2046?.children.find((c) => c.name === 'plazas'), 'Tile 20_46 must mount Parque de Envigado plaza');
+    }
+
+    // Verify single deduplicated Metro station "Envigado" mounts with elevated platform + label on 18_45
+    {
+      const [ix, iz] = [18, 45];
+      const cx = manifest.gridOriginXZ.minX + (ix + 0.5) * manifest.tileSize;
+      const cz = manifest.gridOriginXZ.minZ + (iz + 0.5) * manifest.tileSize;
+      streamer.update(cx, cz, 0, 0, false);
+      await streamer.waitForIdle();
+      assert.equal(world.mountTile('18_45', 'near'), true, 'Tile 18_45 must mount in near ring');
+      const grp1845 = world.rootGroup.children.find((c) => c.name === 'aburra-tile-18_45-near');
+      assert.ok(grp1845?.children.find((c) => c.name === 'rail'), 'Tile 18_45 must mount Metro rail tracks');
+      assert.ok(grp1845?.children.find((c) => c.name === 'metro-stations'), 'Tile 18_45 must mount metro-stations mesh');
+      const labels = (grp1845?.children ?? []).filter((c) => c.name.startsWith('metro-station-label-'));
+      assert.equal(labels.length, 1, `Expected 1 deduplicated Metro station on 18_45, got ${labels.length}`);
+      assert.equal(labels[0].userData.label, 'Envigado');
+    }
+
+    // Verify rail viaduct tile 19_44 and street lamp tile 21_46 mount cleanly
+    for (const [tid, expectedChild] of [
+      ['19_44', 'rail'],
+      ['21_46', 'street-lamps'],
+    ] as const) {
+      const [ix, iz] = tid.split('_').map(Number);
+      const cx = manifest.gridOriginXZ.minX + (ix + 0.5) * manifest.tileSize;
+      const cz = manifest.gridOriginXZ.minZ + (iz + 0.5) * manifest.tileSize;
+      streamer.update(cx, cz, 0, 0, false);
+      await streamer.waitForIdle();
+      assert.equal(world.mountTile(tid, 'near'), true, `Tile ${tid} must mount in near ring`);
+      const grp = world.rootGroup.children.find((c) => c.name === `aburra-tile-${tid}-near`);
+      assert.ok(grp?.children.find((c) => c.name === expectedChild), `Tile ${tid} must mount ${expectedChild}`);
+    }
+
+    // Verify previously mismatched diagonal corner 31_46.NE / 32_46.NW / 32_45.SW is now exact
+    {
+      const cx = manifest.gridOriginXZ.minX + 32 * manifest.tileSize;
+      const cz = manifest.gridOriginXZ.minZ + 46 * manifest.tileSize;
+      streamer.update(cx, cz, 0, 0, false);
+      await streamer.waitForIdle();
+      const N = 126;
+      const h3146 = streamer.getHeightGrid('31_46')?.heightsDm;
+      const h3246 = streamer.getHeightGrid('32_46')?.heightsDm;
+      const h3245 = streamer.getHeightGrid('32_45')?.heightsDm;
+      assert.ok(h3146 && h3246 && h3245, 'Corner tiles 31_46, 32_46, 32_45 must load');
+      assert.equal(h3146[N - 1], h3246[0], '31_46.NE must match 32_46.NW');
+      assert.equal(h3146[N - 1], h3245[(N - 1) * N], '31_46.NE must match 32_45.SW');
+    }
+
+    // Bidirectional cross-region A* routing involving Envigado (< 50 ms each)
+    const graph = streamer.getGraph();
+    assert.ok(graph && graph.nodeCount > 80000, 'merged graph must cover caldas..envigado');
+    for (const [from, to, minPts] of [
+      [envigadoRegion.teletransporte!, itaguiRegion.teletransporte!, 20],
+      [itaguiRegion.teletransporte!, envigadoRegion.teletransporte!, 20],
+      [envigadoRegion.teletransporte!, sabanetaRegion.teletransporte!, 20],
+      [sabanetaRegion.teletransporte!, envigadoRegion.teletransporte!, 20],
+      [envigadoRegion.teletransporte!, estrellaRegion.teletransporte!, 20],
+      [estrellaRegion.teletransporte!, envigadoRegion.teletransporte!, 20],
+      [envigadoRegion.teletransporte!, caldasRegion.teletransporte!, 20],
+      [caldasRegion.teletransporte!, envigadoRegion.teletransporte!, 20],
     ] as const) {
       const tRoute = performance.now();
       const route = routeOnAburraGraph(graph, manifest.heightBase, manifest.origin, from, to);

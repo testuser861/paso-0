@@ -97,12 +97,14 @@
         "tiles": 285,
         "adminLevel": 6
       },
-      "integrada": null,
+      "integrada": {
+        "fecha": "2026-12-21"
+      },
       "teletransporte": {
         "lat": 6.1701348,
         "lng": -75.587415
       },
-      "notas": ""
+      "notas": "Primera región con estación de Metro y sus dos líneas férreas en el mismo tile (Envigado en 18_45, sin duplicados), 2 tramos de viaducto Metro en 19_44, 117 puentes (9 layer=2), 1 túnel, 3 plazas (Parque de Envigado en 20_46), 125 semáforos y 0 diferencias en bordes y esquinas (incl. 31_46/32_46/32_45)."
     },
     {
       "id": "medellin-belen-guayabal",
