@@ -114,9 +114,16 @@
         "Comuna 15 - Guayabal"
       ],
       "dentroDe": "Medellín",
-      "horneada": null,
+      "horneada": {
+        "fecha": "2026-12-21",
+        "tiles": 72,
+        "adminLevel": 8
+      },
       "integrada": null,
-      "teletransporte": null,
+      "teletransporte": {
+        "lat": 6.2251050505153875,
+        "lng": -75.60053034037803
+      },
       "notas": "Comunas 15 y 16."
     },
     {
