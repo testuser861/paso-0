@@ -5536,7 +5536,7 @@
     },
     "18_45": {
       "region": "envigado",
-      "bytes": 38990,
+      "bytes": 38958,
       "buildings": 2,
       "roads": 137,
       "minY": 1514.5,
@@ -5808,7 +5808,7 @@
     },
     "31_46": {
       "region": "envigado",
-      "bytes": 22726,
+      "bytes": 22728,
       "buildings": 0,
       "roads": 23,
       "minY": 2493.6,
