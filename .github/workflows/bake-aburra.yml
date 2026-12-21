@@ -31,7 +31,7 @@ permissions:
 jobs:
   bake:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 120
 
     steps:
       - name: Checkout repository
@@ -43,10 +43,10 @@ jobs:
           node-version: '22'
 
       - name: Restore bake cache (OSM + Terrarium)
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: tools/bake-aburra/.cache
-          key: bake-aburra-cache-${{ inputs.region }}-${{ github.run_id }}
+          key: bake-aburra-cache-${{ inputs.region }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             bake-aburra-cache-
 
@@ -63,6 +63,14 @@ jobs:
             RESOLVED_ID=$(node -e 'const {execSync}=require("child_process"); const before=JSON.parse(execSync("git show HEAD:docs/aburra/regions.json")); const after=require("./docs/aburra/regions.json"); const prev=Object.fromEntries(before.regiones.map(x=>[x.id, JSON.stringify(x.horneada)])); const r=after.regiones.find(x=>x.horneada && JSON.stringify(x.horneada)!==prev[x.id]); if(!r) process.exit(1); console.log(r.id);')
           fi
           echo "region_id=${RESOLVED_ID}" >> "$GITHUB_OUTPUT"
+
+      - name: Save bake cache (aunque falle)
+        if: always()
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: tools/bake-aburra/.cache
+          key: bake-aburra-cache-${{ inputs.region }}-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Upload bake report artifact
         if: always()
