@@ -88,9 +88,16 @@
         "Envigado"
       ],
       "dentroDe": null,
-      "horneada": null,
+      "horneada": {
+        "fecha": "2026-12-21",
+        "tiles": 285,
+        "adminLevel": 6
+      },
       "integrada": null,
-      "teletransporte": null,
+      "teletransporte": {
+        "lat": 6.1701348,
+        "lng": -75.587415
+      },
       "notas": ""
     },
     {
