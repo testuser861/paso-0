@@ -135,9 +135,16 @@
         "Comuna 14 - El Poblado"
       ],
       "dentroDe": "Medellín",
-      "horneada": null,
+      "horneada": {
+        "fecha": "2026-12-21",
+        "tiles": 58,
+        "adminLevel": 8
+      },
       "integrada": null,
-      "teletransporte": null,
+      "teletransporte": {
+        "lat": 6.20059702324558,
+        "lng": -75.56614308308924
+      },
       "notas": "Comuna 14."
     },
     {
