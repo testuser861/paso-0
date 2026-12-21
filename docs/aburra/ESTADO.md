@@ -11,10 +11,11 @@
 
 ## Regiones
 Ver docs/aburra/regions.json ("horneada" la llena el workflow, "integrada" la llena la IA).
-- [x] `caldas` horneada (2026-12-21): 261 tiles, 3448 edificios, 246.78 km de vías, 70 puentes, 4 túneles, 9.47 MB, grafo 90.6% conectado (por calles cortadas en el borde de la región). Integrada el 2026-12-21.
+- [x] `caldas` horneada (2026-12-21, re-horneada con mobiliario y plazas): 261 tiles, 3448 edificios, 2244 tramos viales, 70 puentes, 4 túneles, 175 árboles/filas, 9 semáforos, 204 cruces/pares, 9 plazas, sin duplicados de municipio ni barrios vacíos. Integrada el 2026-12-21.
+- [x] `la-estrella` horneada (2026-12-21): 140 tiles, 318 edificios, 1697 tramos viales, 39 puentes, 0 túneles, 113 árboles/filas, 5 semáforos, 59 cruces/pares, 0 plazas, 0 vías/estaciones de Metro en su polígono; borde compartido con `caldas` exacto (20 aristas, 0 diferencias); grafo global 25 567 nodos / 50 760 aristas dirigidas (93.3% conectado en el componente mayor, unido con `caldas`). Integrada el 2026-12-21.
 
 ## Siguiente paso
-Re-hornear caldas (workflow con rehornear=true) y luego hornear la-estrella
+Hornear siguiente región: `sabaneta` (ejecutar `bake-aburra` en GitHub Actions).
 
 ## Entregas pendientes
 (ninguna)
@@ -45,10 +46,13 @@ Re-hornear caldas (workflow con rehornear=true) y luego hornear la-estrella
   - `tools/bake-aburra/osmClient.ts`: `fetchCell` ahora incluye un hash SHA-1 de 10 caracteres (`node:crypto`) del texto de la consulta en la clave de caché (`cell_<celda>_q<hash>`) para no reutilizar respuestas descargadas con una consulta anterior; `boundaries_aburra`, servidores, reintentos y mensajes de error permanecen intactos. Test añadido en `tools/bake-aburra/bake.test.ts` comprobando que un `cell_<celda>.json` viejo se ignora.
   - `tools/bake-aburra/pipeline.ts` y `tools/bake-aburra/types.ts`: con `--rehornear` solo se borran y regeneran tiles cuyo `manifest.tiles[id].region` coincida con la región objetivo (o que no estén en el manifest). Si un tile cae dentro del polígono pero pertenece a otra región, queda intacto y se informa en `report.md` (`Omitidos por pertenecer a otra región`). Test añadido en `tools/bake-aburra/bake.test.ts`.
   - `public/assets/aistudio/image_c4d83ecb.png` no se encontraba en el repositorio ni tenía referencias en el código (sin cambios pendientes).
+- Región `la-estrella` integrada (sección 9) y marcada como `"integrada": { "fecha": "2026-12-21" }` en `docs/aburra/regions.json`. Verificada en `src/world/f6.test.ts` junto con `caldas` re-horneada: 401 tiles reales construidos sin errores ni vértices no finitos, borde compartido `caldas <-> la-estrella` exacto (20 bordes, 0 diferencias), `manifest.json` sin municipios duplicados ni barrios vacíos, `sectorNameAt` devuelve `La Estrella` (y veredas mapeadas en el borde sur), teletransporte `(6.1576781, -75.6433878)` sobre suelo sólido y ruta dirigida A* `la-estrella -> caldas` (502 segmentos) en el grafo global conectado (93.3% en componente mayor no dirigido, `< 50 ms`). `aburraConfig.ts` y `valleMap.ts` ya exponen dinámicamente todas las regiones integradas en tarjeta del Valle, lista de lugares y teletransportes del menú de desarrollador.
 
 ## Problemas conocidos
-- El `manifest.json` actual en `public/maps/aburra/` todavía conserva el municipio `"caldas"` duplicado con `"Caldas"` y un barrio vacío; la corrección ya está en el horneador y se limpiará al ejecutar el workflow con `rehornear=true` (no se editan los datos horneados a mano).
+- En el grafo dirigido actual, la ruta `la-estrella -> caldas` está conectada (502 segmentos), pero el regreso en sentido norte hasta el parque de La Estrella queda cortado porque las vías de acceso norte pasan por `sabaneta`/`itagui` aún sin hornear (se reconectará automáticamente al hornearlas).
+- En los datos OSM horneados de `la-estrella` no aparecen vías ni estaciones de Metro (la estación La Estrella queda en el límite norte hacia Sabaneta/Itagüí), ni plazas ni postes `street_lamp`, y la mayor parte de la grilla de barrios fuera de las veredas del borde sur devuelve solo `"La Estrella"` (sin cambiar datos horneados a mano).
+- `caldas` también tiene `0` postes `street_lamp` en OSM; el municipio duplicado `"caldas"` y el barrio vacío ya quedaron resueltos tras el re-horneado.
 
 ## Mediciones de rendimiento
-- Pruebas offline (Node.js, `public/maps/aburra/`): A* sobre `graph.bin.gz` de Caldas < 50 ms (~18 ms incluyendo decodificación), fuga de 200 tiles = 0 geometrías retenidas y `dispose()` = 0 geometrías activas. Carga y montaje completo inicial desde disco en test de integración (`f6.test.ts`): ~6.5 s.
+- Pruebas offline (Node.js, `public/maps/aburra/`): 401 tiles (`caldas` + `la-estrella`) construidos con 0 errores (`6 568 380` vértices si todos fueran `near` vs `461 952` en `mid`, reducción 14.2× en terreno medio), A* cruzado `la-estrella -> caldas` (502 segmentos) sobre `graph.bin.gz` (25 567 nodos / 50 760 aristas) < 50 ms, fuga de 200 tiles = 0 geometrías retenidas y `dispose()` = 0 geometrías activas.
 - Pendiente de comprobación visual/GPU en navegador con preset medio (draw calls ≤ 250, streaming ≤ 2 ms/frame, RAM ≤ 1.5 GB, sin tirones > 50 ms) mediante el overlay del menú de desarrollador.

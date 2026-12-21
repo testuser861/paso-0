@@ -34,7 +34,9 @@
         "tiles": 140,
         "adminLevel": 6
       },
-      "integrada": null,
+      "integrada": {
+        "fecha": "2026-12-21"
+      },
       "teletransporte": {
         "lat": 6.1576781,
         "lng": -75.6433878

@@ -2677,8 +2677,14 @@ export function stepTrafficAI(
     }
 
     // Check lane tracking BEFORE advancing nodes so 90° intersection turns do not false-trigger recovery
-    const preLaneInfo = computeDistanceToLaneCenter(vx, vz, v.aiPrevNodeId, v.aiTargetNodeId);
     const preTargetNode = getRoadNodeById(v.aiTargetNodeId) ?? getActiveMap().roads.nodes[0];
+    if (!preTargetNode) {
+      stepVehiclePhysics(v, 0, 0, true, gripMultiplier, dt, getActiveMap().urbanBounds, undefined, undefined, undefined, 0, timeSec);
+      _vehXBuf[i] = lngToX(v.lng);
+      _vehZBuf[i] = latToZ(v.lat);
+      continue;
+    }
+    const preLaneInfo = computeDistanceToLaneCenter(vx, vz, v.aiPrevNodeId, v.aiTargetNodeId);
     const prePrevNode = v.aiPrevNodeId ? getRoadNodeById(v.aiPrevNodeId) : undefined;
     const preNodeDist = Math.hypot(lngToX(preTargetNode.lng) - vx, latToZ(preTargetNode.lat) - vz);
     const prePrevNodeDist = prePrevNode
@@ -2714,7 +2720,7 @@ export function stepTrafficAI(
 
     let goalX = vx;
     let goalZ = vz;
-    let targetNode = getRoadNodeById(v.aiTargetNodeId) ?? getActiveMap().roads.nodes[0];
+    let targetNode = getRoadNodeById(v.aiTargetNodeId) ?? preTargetNode;
     let tx = lngToX(targetNode.lng);
     let tz = latToZ(targetNode.lat);
     let nodeDist = Math.hypot(tx - vx, tz - vz);
@@ -2755,7 +2761,7 @@ export function stepTrafficAI(
         }
       }
 
-      targetNode = getRoadNodeById(v.aiTargetNodeId) ?? getActiveMap().roads.nodes[0];
+      targetNode = getRoadNodeById(v.aiTargetNodeId) ?? preTargetNode;
       tx = lngToX(targetNode.lng);
       tz = latToZ(targetNode.lat);
       nodeDist = Math.hypot(tx - vx, tz - vz);
@@ -3451,6 +3457,7 @@ function resolvePedResumeHeading(ped: Pedestrian, px: number, pz: number): numbe
     return Math.atan2(tangZ + (pz / rad) * radialCorrection, tangX + (px / rad) * radialCorrection);
   }
   const targetNode = getRoadNodeById(ped.targetNodeId) ?? getActiveMap().roads.nodes[0];
+  if (!targetNode) return ped.heading;
   const tx = lngToX(targetNode.lng);
   const tz = latToZ(targetNode.lat);
   const prevNode = ped.prevNodeId ? getRoadNodeById(ped.prevNodeId) : undefined;
@@ -5103,6 +5110,7 @@ export function stepPedestrians(
       movedStep = true;
     } else {
       const targetNode = getRoadNodeById(ped.targetNodeId) ?? getActiveMap().roads.nodes[0];
+      if (!targetNode) continue;
       const tx = lngToX(targetNode.lng);
       const tz = latToZ(targetNode.lat);
       const prevNode = ped.prevNodeId ? getRoadNodeById(ped.prevNodeId) : undefined;

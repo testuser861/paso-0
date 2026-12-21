@@ -240,6 +240,17 @@ export function planNpcRoadRecoveryRoute(
 
   // Fallback: route to the nearest connected road node
   const fallbackNode = getRoadNodeById(v.aiTargetNodeId) ?? getActiveMap().roads.nodes[0];
+  if (!fallbackNode) {
+    const prevFallback = v.aiPrevNodeId || v.aiTargetNodeId || '';
+    const targetFallback = v.aiTargetNodeId || prevFallback;
+    return {
+      routeIds: targetFallback ? [targetFallback] : [],
+      prevNodeId: prevFallback,
+      targetNodeId: targetFallback,
+      goalPrevNodeId: prevFallback,
+      goalTargetNodeId: targetFallback,
+    };
+  }
   const prevFallback = v.aiPrevNodeId || fallbackNode.id;
   return {
     routeIds: [fallbackNode.id],
@@ -261,6 +272,9 @@ export function computeDistanceToLaneCenter(
   targetNodeId: string
 ): { distToLane: number; dirX: number; dirZ: number } {
   const targetNode = getRoadNodeById(targetNodeId) ?? getActiveMap().roads.nodes[0];
+  if (!targetNode) {
+    return { distToLane: 0, dirX: 1, dirZ: 0 };
+  }
   const tx = lngToX(targetNode.lng);
   const tz = latToZ(targetNode.lat);
   const prevNode = prevNodeId ? getRoadNodeById(prevNodeId) : undefined;
