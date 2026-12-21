@@ -33,8 +33,10 @@ import type {
   BBoxXZ,
   GraphEdge,
   OsmNode,
+  OsmRelation,
   OsmResponse,
   OsmTags,
+  OsmWay,
   PointXZ,
   RenderRoad,
   ResolvedBoundary,
@@ -328,11 +330,245 @@ function isMedellinRiver(name: string, waterway: string | undefined): boolean {
   return waterway === 'river';
 }
 
+function hasRailPublicTransportTag(tags: OsmTags): boolean {
+  return (
+    tags.subway === 'yes' ||
+    tags.train === 'yes' ||
+    tags.light_rail === 'yes' ||
+    tags.tram === 'yes' ||
+    tags.station === 'subway' ||
+    tags.station === 'light_rail'
+  );
+}
+
+function isRailStationTags(tags: OsmTags): boolean {
+  return (
+    tags.railway === 'station' ||
+    tags.railway === 'halt' ||
+    (tags.public_transport === 'station' && hasRailPublicTransportTag(tags))
+  );
+}
+
+function isRailwayMemberTags(tags: OsmTags | undefined): boolean {
+  if (!tags) return false;
+  return (
+    tags.railway === 'station' ||
+    tags.railway === 'halt' ||
+    tags.railway === 'stop' ||
+    tags.railway === 'subway' ||
+    tags.railway === 'light_rail' ||
+    tags.railway === 'tram' ||
+    tags.railway === 'rail' ||
+    tags.railway === 'platform' ||
+    hasRailPublicTransportTag(tags)
+  );
+}
+
+function isStopOrPlatformRole(role: string): boolean {
+  return (
+    role === 'stop' ||
+    role === 'platform' ||
+    role.startsWith('stop_') ||
+    role.startsWith('platform_')
+  );
+}
+
+function normalizeStationName(name: string): string {
+  const base = normalizeName(name);
+  if (!base) return '';
+  const stripped = base.replace(/\bestacion\b/g, '').replace(/\s+/g, ' ').trim();
+  return stripped || base;
+}
+
+function averagePointsXZ(pts: ReadonlyArray<PointXZ>): PointXZ | null {
+  if (pts.length === 0) return null;
+  let sx = 0;
+  let sz = 0;
+  for (let i = 0; i < pts.length; i++) {
+    sx += pts[i][0];
+    sz += pts[i][1];
+  }
+  return [sx / pts.length, sz / pts.length];
+}
+
+function computeWayPointsXZ(way: OsmWay, nodes: Map<number, OsmNode>): PointXZ[] {
+  const pts: PointXZ[] = [];
+  if (way.geometry && way.geometry.length >= 1) {
+    for (let i = 0; i < way.geometry.length; i++) {
+      pts.push([lngToX(way.geometry[i].lon), latToZ(way.geometry[i].lat)]);
+    }
+  } else {
+    for (const nid of way.nodes) {
+      const n = nodes.get(nid);
+      if (!n) continue;
+      pts.push([lngToX(n.lon), latToZ(n.lat)]);
+    }
+  }
+  return pts;
+}
+
+function computeWayCenterXZ(way: OsmWay, nodes: Map<number, OsmNode>): PointXZ | null {
+  const pts = computeWayPointsXZ(way, nodes);
+  if (pts.length === 0) return null;
+  if (pts.length >= 3) {
+    const c = ringCentroidXZ(pts);
+    if (Number.isFinite(c[0]) && Number.isFinite(c[1])) return c;
+  }
+  return averagePointsXZ(pts);
+}
+
+interface MetroStationCandidate {
+  osmId: number;
+  elKey: string;
+  name: string;
+  x: number;
+  z: number;
+  priority: number;
+}
+
+interface NamedMemberStop {
+  name: string;
+  x: number;
+  z: number;
+}
+
+function resolveMemberCenterAndTags(
+  member: OsmRelation['members'][number],
+  nodes: Map<number, OsmNode>,
+  waysById: Map<number, OsmWay>
+): { center: PointXZ; tags: OsmTags | undefined; key: string } | null {
+  if (member.type === 'node') {
+    const node = nodes.get(member.ref);
+    if (node) {
+      return {
+        center: [lngToX(node.lon), latToZ(node.lat)],
+        tags: node.tags,
+        key: `node:${member.ref}`,
+      };
+    }
+    if (member.lat !== undefined && member.lon !== undefined) {
+      return {
+        center: [lngToX(member.lon), latToZ(member.lat)],
+        tags: undefined,
+        key: `node:${member.ref}`,
+      };
+    }
+    return null;
+  }
+  if (member.type === 'way') {
+    const way = waysById.get(member.ref);
+    if (way) {
+      const center = computeWayCenterXZ(way, nodes);
+      if (!center) return null;
+      return { center, tags: way.tags, key: `way:${member.ref}` };
+    }
+    if (member.geometry && member.geometry.length >= 1) {
+      const pts: PointXZ[] = member.geometry.map((g) => [lngToX(g.lon), latToZ(g.lat)]);
+      const center = pts.length >= 3 ? ringCentroidXZ(pts) : averagePointsXZ(pts);
+      if (!center || !Number.isFinite(center[0]) || !Number.isFinite(center[1])) {
+        const avg = averagePointsXZ(pts);
+        return avg ? { center: avg, tags: undefined, key: `way:${member.ref}` } : null;
+      }
+      return { center, tags: undefined, key: `way:${member.ref}` };
+    }
+  }
+  return null;
+}
+
+function pickNearestNamedStop(
+  x: number,
+  z: number,
+  stops: ReadonlyArray<NamedMemberStop>
+): string {
+  let bestName = '';
+  let bestDistSq = Infinity;
+  for (let i = 0; i < stops.length; i++) {
+    const s = stops[i];
+    if (!s.name) continue;
+    const dx = s.x - x;
+    const dz = s.z - z;
+    const dSq = dx * dx + dz * dz;
+    if (dSq < bestDistSq) {
+      bestDistSq = dSq;
+      bestName = s.name;
+    }
+  }
+  return bestName;
+}
+
+function deduplicateMetroStations(
+  candidates: MetroStationCandidate[],
+  namedStopsByElKey: Map<string, NamedMemberStop[]>
+): ParsedPoi[] {
+  // Resolve unnamed stations using nearest named stop/platform in the same relation
+  for (let i = 0; i < candidates.length; i++) {
+    const c = candidates[i];
+    if (!c.name) {
+      const relStops = namedStopsByElKey.get(c.elKey);
+      if (relStops && relStops.length > 0) {
+        c.name = pickNearestNamedStop(c.x, c.z, relStops);
+      }
+    }
+  }
+
+  candidates.sort((a, b) => {
+    if (b.priority !== a.priority) return b.priority - a.priority;
+    const aHas = a.name.length > 0 ? 1 : 0;
+    const bHas = b.name.length > 0 ? 1 : 0;
+    if (bHas !== aHas) return bHas - aHas;
+    return a.osmId - b.osmId;
+  });
+
+  const merged: Array<{ osmId: number; name: string; normName: string; x: number; z: number }> = [];
+  const MERGE_DIST_SQ = 200 * 200;
+
+  for (let i = 0; i < candidates.length; i++) {
+    const c = candidates[i];
+    const norm = normalizeStationName(c.name);
+    let duplicateIdx = -1;
+    if (norm) {
+      for (let j = 0; j < merged.length; j++) {
+        const e = merged[j];
+        if (e.normName !== norm) continue;
+        const dx = e.x - c.x;
+        const dz = e.z - c.z;
+        if (dx * dx + dz * dz < MERGE_DIST_SQ) {
+          duplicateIdx = j;
+          break;
+        }
+      }
+    }
+    if (duplicateIdx >= 0) {
+      if (!merged[duplicateIdx].name && c.name) {
+        merged[duplicateIdx].name = c.name;
+        merged[duplicateIdx].normName = norm;
+      }
+      continue;
+    }
+    merged.push({
+      osmId: c.osmId,
+      name: c.name,
+      normName: norm,
+      x: c.x,
+      z: c.z,
+    });
+  }
+
+  return merged.map((st) => ({
+    osmId: st.osmId,
+    name: st.name || 'metro_station',
+    category: 'metro_station',
+    x: st.x,
+    z: st.z,
+  }));
+}
+
 /**
  * Parses and deduplicates all OSM elements from downloaded 2x2 km cells into typed world-XZ structures.
  */
 export function parseOsmCatalog(responses: ReadonlyArray<OsmResponse>): ParsedOsmCatalog {
   const nodes = new Map<number, OsmNode>();
+  const waysById = new Map<number, OsmWay>();
   const waySeen = new Set<number>();
   const relSeen = new Set<number>();
   const nodePoiSeen = new Set<number>();
@@ -348,6 +584,8 @@ export function parseOsmCatalog(responses: ReadonlyArray<OsmResponse>): ParsedOs
   const green: ParsedGreen[] = [];
   const rail: ParsedRail[] = [];
   const pois: ParsedPoi[] = [];
+  const stationCandidates: MetroStationCandidate[] = [];
+  const namedStopsByElKey = new Map<string, NamedMemberStop[]>();
   const treeNodes: ParsedTreePoint[] = [];
   const treeRows: ParsedTreeRow[] = [];
   const streetLamps: ParsedPropPoint[] = [];
@@ -362,6 +600,8 @@ export function parseOsmCatalog(responses: ReadonlyArray<OsmResponse>): ParsedOs
     for (const el of res.elements) {
       if (el.type === 'node') {
         nodes.set(el.id, el);
+      } else if (el.type === 'way') {
+        waysById.set(el.id, el);
       } else if (
         el.type === 'relation' &&
         (el.tags?.route === 'subway' ||
@@ -390,28 +630,26 @@ export function parseOsmCatalog(responses: ReadonlyArray<OsmResponse>): ParsedOs
           placeSeen.add(el.id);
           placeNodes.push(el);
         }
-        const isRailPublicTransport =
-          tags.public_transport === 'station' &&
-          (tags.subway === 'yes' ||
-            tags.train === 'yes' ||
-            tags.light_rail === 'yes' ||
-            tags.tram === 'yes' ||
-            tags.station === 'subway' ||
-            tags.station === 'light_rail');
-        const isMetroStation = tags.railway === 'station' || isRailPublicTransport;
+        const isMetroStation = isRailStationTags(tags);
         const isBusStation = !isMetroStation && tags.public_transport === 'station';
-        if ((tags.amenity || isMetroStation || isBusStation) && !nodePoiSeen.has(el.id)) {
+        if (isMetroStation && !nodePoiSeen.has(el.id)) {
           nodePoiSeen.add(el.id);
-          const category = isMetroStation
-            ? 'metro_station'
-            : isBusStation
-              ? 'bus_station'
-              : tags.amenity ?? 'poi';
+          stationCandidates.push({
+            osmId: el.id,
+            elKey: `node:${el.id}`,
+            name: (tags.name ?? '').trim(),
+            x: lngToX(el.lon),
+            z: latToZ(el.lat),
+            priority: 3,
+          });
+        } else if ((tags.amenity || isBusStation) && !nodePoiSeen.has(el.id)) {
+          nodePoiSeen.add(el.id);
+          const category = isBusStation ? 'bus_station' : tags.amenity ?? 'poi';
           const name = (tags.name ?? '').trim();
-          if (name || isMetroStation) {
+          if (name) {
             pois.push({
               osmId: el.id,
-              name: name || category,
+              name,
               category,
               x: lngToX(el.lon),
               z: latToZ(el.lat),
@@ -557,6 +795,20 @@ export function parseOsmCatalog(responses: ReadonlyArray<OsmResponse>): ParsedOs
           });
         }
 
+        if (isRailStationTags(tags)) {
+          const center = computeWayCenterXZ(el, nodes) ?? averagePointsXZ(pts);
+          if (center) {
+            stationCandidates.push({
+              osmId: el.id,
+              elKey: `way:${el.id}`,
+              name: (tags.name ?? '').trim(),
+              x: center[0],
+              z: center[1],
+              priority: 3,
+            });
+          }
+        }
+
         if (isPlazaPolygon(tags) && pts.length >= 3) {
           plazas.push({
             osmId: el.id,
@@ -619,9 +871,101 @@ export function parseOsmCatalog(responses: ReadonlyArray<OsmResponse>): ParsedOs
               });
             }
           }
+        } else if (tags.public_transport === 'stop_area') {
+          const resolvedMembers: Array<{
+            center: PointXZ;
+            tags: OsmTags | undefined;
+            key: string;
+            role: string;
+          }> = [];
+          const namedStops: NamedMemberStop[] = [];
+          let hasRailMember = false;
+
+          for (const m of el.members) {
+            const info = resolveMemberCenterAndTags(m, nodes, waysById);
+            if (!info) continue;
+            resolvedMembers.push({ ...info, role: m.role });
+            if (isRailwayMemberTags(info.tags)) {
+              hasRailMember = true;
+            }
+            const mName = (info.tags?.name ?? '').trim();
+            if (mName && isStopOrPlatformRole(m.role)) {
+              namedStops.push({ name: mName, x: info.center[0], z: info.center[1] });
+            }
+          }
+
+          if (namedStops.length > 0) {
+            for (const rm of resolvedMembers) {
+              let bucket = namedStopsByElKey.get(rm.key);
+              if (!bucket) {
+                bucket = [];
+                namedStopsByElKey.set(rm.key, bucket);
+              }
+              bucket.push(...namedStops);
+            }
+          }
+
+          if (hasRailMember && resolvedMembers.length > 0) {
+            const preferred = resolvedMembers.filter(
+              (rm) => isRailwayMemberTags(rm.tags) || isStopOrPlatformRole(rm.role)
+            );
+            const centerPts = (preferred.length > 0 ? preferred : resolvedMembers).map(
+              (rm) => rm.center
+            );
+            const center = averagePointsXZ(centerPts);
+            if (center) {
+              const relName = (tags.name ?? '').trim();
+              const stationName = relName || pickNearestNamedStop(center[0], center[1], namedStops);
+              if (stationName) {
+                stationCandidates.push({
+                  osmId: el.id,
+                  elKey: `rel:${el.id}`,
+                  name: stationName,
+                  x: center[0],
+                  z: center[1],
+                  priority: 2,
+                });
+              }
+            }
+          }
+        } else if (tags.route === 'subway') {
+          const namedStops: NamedMemberStop[] = [];
+          const memberKeys: string[] = [];
+          for (const m of el.members) {
+            const info = resolveMemberCenterAndTags(m, nodes, waysById);
+            if (!info) continue;
+            memberKeys.push(info.key);
+            if (!isStopOrPlatformRole(m.role)) continue;
+            const mName = (info.tags?.name ?? '').trim();
+            if (!mName) continue;
+            namedStops.push({ name: mName, x: info.center[0], z: info.center[1] });
+            stationCandidates.push({
+              osmId: m.ref,
+              elKey: info.key,
+              name: mName,
+              x: info.center[0],
+              z: info.center[1],
+              priority: 1,
+            });
+          }
+          if (namedStops.length > 0) {
+            for (const mk of memberKeys) {
+              let bucket = namedStopsByElKey.get(mk);
+              if (!bucket) {
+                bucket = [];
+                namedStopsByElKey.set(mk, bucket);
+              }
+              bucket.push(...namedStops);
+            }
+          }
         }
       }
     }
+  }
+
+  const mergedStations = deduplicateMetroStations(stationCandidates, namedStopsByElKey);
+  for (const st of mergedStations) {
+    pois.push(st);
   }
 
   return {

@@ -11,6 +11,7 @@ import { readHeightTileGz } from './terrain';
 import { readGraphBin } from './graphBuilder';
 import { HEIGHT_SAMPLES_PER_SIDE, tileCenterXZ, tileKey, xToLng, zToLat } from './geometry';
 import { OverpassClient, buildCellOverpassQuery } from './osmClient';
+import { parseOsmCatalog } from './topology';
 import { createTwoNeighborBakeFixture } from './fixtures/twoNeighborRegionsFixture';
 import type { AburraManifest, LodSupertileData, OsmElement, RegionsFile, TileData } from './types';
 
@@ -778,4 +779,163 @@ test('metro stations (railway & public_transport), rail line names from relation
   } finally {
     await fs.rm(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('metro stations detected from way, stop_area, and route=subway stop/platform members, deduplicated within 200 m, and unnamed uses nearest stop', () => {
+  const q = buildCellOverpassQuery({ south: 6.1, west: -75.65, north: 6.12, east: -75.63 });
+  assert.match(q, /way\["railway"="station"\]/);
+  assert.match(q, /way\["public_transport"="station"\]/);
+  assert.match(q, /relation\["public_transport"="stop_area"\]/);
+  assert.match(q, /node\["railway"="halt"\]/);
+
+  const makeRect = (
+    id: number,
+    x0: number,
+    z0: number,
+    x1: number,
+    z1: number,
+    tags: Record<string, string>
+  ): OsmElement => ({
+    type: 'way',
+    id,
+    nodes: [id * 10 + 1, id * 10 + 2, id * 10 + 3, id * 10 + 4, id * 10 + 1],
+    tags,
+    geometry: [
+      { lat: zToLat(z0), lon: xToLng(x0) },
+      { lat: zToLat(z0), lon: xToLng(x1) },
+      { lat: zToLat(z1), lon: xToLng(x1) },
+      { lat: zToLat(z1), lon: xToLng(x0) },
+      { lat: zToLat(z0), lon: xToLng(x0) },
+    ],
+  });
+
+  const elements: OsmElement[] = [
+    // 1. Station drawn as a way (railway=station + building=yes) + duplicate node "Itagüí" 30 m away -> 1 station
+    makeRect(1001, -20, -10, 20, 10, {
+      railway: 'station',
+      building: 'yes',
+      name: 'Estación Itagüí',
+    }),
+    {
+      type: 'node',
+      id: 1002,
+      lat: zToLat(0),
+      lon: xToLng(30),
+      tags: { railway: 'station', name: 'Itagüí' },
+    },
+
+    // 2. Station represented ONLY as a public_transport=stop_area relation with a railway member -> 1 station
+    {
+      type: 'node',
+      id: 2001,
+      lat: zToLat(0),
+      lon: xToLng(500),
+      tags: { railway: 'stop', name: 'Envigado' },
+    },
+    makeRect(2002, 480, -12, 520, -4, {
+      railway: 'platform',
+      name: 'Andén Envigado',
+    }),
+    {
+      type: 'relation',
+      id: 2010,
+      tags: { type: 'public_transport', public_transport: 'stop_area', name: 'Estación Envigado' },
+      members: [
+        { type: 'node', ref: 2001, role: 'stop' },
+        { type: 'way', ref: 2002, role: 'platform' },
+      ],
+    },
+
+    // 3. Station present ONLY as named "stop"/"platform" members inside route=subway -> 1 station (merged!)
+    {
+      type: 'node',
+      id: 3001,
+      lat: zToLat(0),
+      lon: xToLng(1000),
+      tags: { name: 'Estación Ayurá' },
+    },
+    {
+      type: 'node',
+      id: 3002,
+      lat: zToLat(35),
+      lon: xToLng(1020),
+      tags: { name: 'Ayurá' },
+    },
+    {
+      type: 'relation',
+      id: 3010,
+      tags: { type: 'route', route: 'subway', name: 'Línea A' },
+      members: [
+        { type: 'node', ref: 3001, role: 'stop' },
+        { type: 'node', ref: 3002, role: 'platform' },
+      ],
+    },
+
+    // 4. Unnamed railway=station way inside stop_area -> picks NEAREST named stop in same relation ("Sabaneta")
+    makeRect(4001, 1480, -10, 1520, 10, {
+      railway: 'station',
+    }),
+    {
+      type: 'node',
+      id: 4002,
+      lat: zToLat(0),
+      lon: xToLng(1515),
+      tags: { railway: 'stop', name: 'Sabaneta' },
+    },
+    {
+      type: 'node',
+      id: 4003,
+      lat: zToLat(0),
+      lon: xToLng(1620),
+      tags: { railway: 'stop', name: 'Parada Lejana' },
+    },
+    {
+      type: 'relation',
+      id: 4010,
+      tags: { type: 'public_transport', public_transport: 'stop_area' },
+      members: [
+        { type: 'way', ref: 4001, role: '' },
+        { type: 'node', ref: 4002, role: 'stop' },
+        { type: 'node', ref: 4003, role: 'stop' },
+      ],
+    },
+
+    // 5. Non-rail stop_area (bus only) -> MUST NOT become metro_station
+    {
+      type: 'node',
+      id: 5001,
+      lat: zToLat(400),
+      lon: xToLng(0),
+      tags: { highway: 'bus_stop', bus: 'yes', name: 'Terminal Norte' },
+    },
+    {
+      type: 'relation',
+      id: 5010,
+      tags: { type: 'public_transport', public_transport: 'stop_area', name: 'Terminal Norte' },
+      members: [{ type: 'node', ref: 5001, role: 'stop' }],
+    },
+  ];
+
+  const catalog = parseOsmCatalog([{ elements }]);
+  const metro = catalog.pois.filter((p) => p.category === 'metro_station');
+
+  assert.equal(metro.length, 4, `Expected exactly 4 metro stations, got ${JSON.stringify(metro)}`);
+
+  const itagui = metro.find((s) => s.name === 'Estación Itagüí');
+  assert.ok(itagui, 'Way station Estación Itagüí must exist once (merged with duplicate node)');
+  assert.ok(Math.abs(itagui.x - 0) < 1 && Math.abs(itagui.z - 0) < 1, 'Way station should use centroid');
+
+  assert.ok(metro.some((s) => s.name === 'Estación Envigado'), 'stop_area station must exist once');
+  assert.ok(metro.some((s) => s.name === 'Estación Ayurá'), 'route=subway stop member station must exist once');
+  assert.ok(metro.some((s) => s.name === 'Sabaneta'), 'Unnamed station must inherit nearest named stop');
+  assert.equal(
+    metro.some((s) => s.name === 'Parada Lejana'),
+    false,
+    'Farther stop name must not override nearest stop for unnamed station'
+  );
+  assert.equal(
+    metro.some((s) => s.name === 'Terminal Norte'),
+    false,
+    'Bus-only stop_area must NOT be classified as metro_station'
+  );
 });
