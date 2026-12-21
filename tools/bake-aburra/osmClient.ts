@@ -2,9 +2,16 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import type { BBoxLatLng, OsmResponse } from './types';
 
+/**
+ * Servidores Overpass, en orden de preferencia. Se rota al siguiente en cada fallo.
+ * - overpass.osm.lat: instancia AC3 Colombia, gratuita para proyectos comunitarios en Colombia.
+ * - overpass.private.coffee: antes overpass.kumi.systems.
+ * - overpass-api.de: instancia principal (FOSSGIS), suele estar saturada.
+ */
 export const OVERPASS_ENDPOINTS = [
+  'https://overpass.osm.lat/api/interpreter',
+  'https://overpass.private.coffee/api/interpreter',
   'https://overpass-api.de/api/interpreter',
-  'https://overpass.kumi.systems/api/interpreter',
 ] as const;
 
 export const MAX_CONCURRENT_REQUESTS = 2;
@@ -112,7 +119,7 @@ export class OverpassClient {
     const cached = await this.readCache(cacheFile);
     if (cached) return cached;
 
-    const maxAttempts = 8;
+    const maxAttempts = 9;
     let lastError: unknown;
 
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
@@ -152,15 +159,7 @@ export class OverpassClient {
       } catch (err) {
         lastError = err;
         console.warn(`[bake:aburra] Intento ${attempt}/${maxAttempts} fallido para "${cacheKey}": ${String(err)}`);
-        if (this.endpointIdx === 0) {
-          this.consecutivePrimaryFailures++;
-          if (this.consecutivePrimaryFailures >= PRIMARY_FAILURE_SWITCH_THRESHOLD) {
-            this.endpointIdx = 1;
-          }
-        } else {
-          this.endpointIdx = 0;
-          this.consecutivePrimaryFailures = 0;
-        }
+        this.endpointIdx = (this.endpointIdx + 1) % OVERPASS_ENDPOINTS.length;
         if (attempt < maxAttempts) {
           const backoffMs = Math.min(120000, 5000 * Math.pow(2, attempt - 1));
           await sleep(backoffMs);
