@@ -951,6 +951,70 @@
         "22_35",
         "22_36"
       ]
+    },
+    {
+      "id": "medellin-poblado",
+      "nombre": "Medellín: El Poblado",
+      "tiles": [
+        "22_37",
+        "22_38",
+        "22_39",
+        "22_40",
+        "22_41",
+        "22_42",
+        "22_43",
+        "23_33",
+        "23_34",
+        "23_35",
+        "23_36",
+        "23_37",
+        "23_38",
+        "23_39",
+        "23_40",
+        "23_41",
+        "23_42",
+        "23_43",
+        "24_34",
+        "24_35",
+        "24_36",
+        "24_37",
+        "24_38",
+        "24_39",
+        "24_40",
+        "24_41",
+        "24_42",
+        "24_43",
+        "25_36",
+        "25_37",
+        "25_38",
+        "25_39",
+        "25_40",
+        "25_41",
+        "25_42",
+        "25_43",
+        "25_44",
+        "26_36",
+        "26_37",
+        "26_38",
+        "26_39",
+        "26_40",
+        "26_41",
+        "26_42",
+        "26_43",
+        "26_44",
+        "27_36",
+        "27_37",
+        "27_38",
+        "27_39",
+        "27_40",
+        "27_41",
+        "27_42",
+        "27_43",
+        "27_44",
+        "28_37",
+        "28_38",
+        "28_39"
+      ]
     }
   ],
   "municipalities": [
@@ -989,7 +1053,8 @@
     "Comuna 14 - El Poblado",
     "Comuna 16 - Belén",
     "Comuna 11 - Laureles-Estadio",
-    "Comuna 10 - La Candelaria"
+    "Comuna 10 - La Candelaria",
+    "Comuna 9 - Buenos Aires"
   ],
   "tiles": {
     "1_58": {
@@ -8207,6 +8272,470 @@
       "roads": 119,
       "minY": 1487,
       "maxY": 1517.9
+    },
+    "23_33": {
+      "region": "medellin-poblado",
+      "bytes": 33351,
+      "buildings": 164,
+      "roads": 90,
+      "minY": 1465.4,
+      "maxY": 1499.3
+    },
+    "23_34": {
+      "region": "medellin-poblado",
+      "bytes": 33473,
+      "buildings": 88,
+      "roads": 103,
+      "minY": 1478.9,
+      "maxY": 1497.4
+    },
+    "24_34": {
+      "region": "medellin-poblado",
+      "bytes": 43478,
+      "buildings": 142,
+      "roads": 111,
+      "minY": 1483.1,
+      "maxY": 1559.7
+    },
+    "23_35": {
+      "region": "medellin-poblado",
+      "bytes": 29541,
+      "buildings": 69,
+      "roads": 90,
+      "minY": 1480,
+      "maxY": 1512.3
+    },
+    "24_35": {
+      "region": "medellin-poblado",
+      "bytes": 40860,
+      "buildings": 120,
+      "roads": 62,
+      "minY": 1486.9,
+      "maxY": 1592.3
+    },
+    "23_36": {
+      "region": "medellin-poblado",
+      "bytes": 43779,
+      "buildings": 249,
+      "roads": 112,
+      "minY": 1488,
+      "maxY": 1522.8
+    },
+    "24_36": {
+      "region": "medellin-poblado",
+      "bytes": 41065,
+      "buildings": 169,
+      "roads": 104,
+      "minY": 1506.2,
+      "maxY": 1610.1
+    },
+    "25_36": {
+      "region": "medellin-poblado",
+      "bytes": 44615,
+      "buildings": 101,
+      "roads": 90,
+      "minY": 1565,
+      "maxY": 1676.4
+    },
+    "26_36": {
+      "region": "medellin-poblado",
+      "bytes": 39011,
+      "buildings": 121,
+      "roads": 76,
+      "minY": 1606.5,
+      "maxY": 1722.6
+    },
+    "27_36": {
+      "region": "medellin-poblado",
+      "bytes": 42863,
+      "buildings": 158,
+      "roads": 64,
+      "minY": 1668.5,
+      "maxY": 1798.5
+    },
+    "22_37": {
+      "region": "medellin-poblado",
+      "bytes": 31480,
+      "buildings": 91,
+      "roads": 96,
+      "minY": 1480.2,
+      "maxY": 1512.5
+    },
+    "23_37": {
+      "region": "medellin-poblado",
+      "bytes": 48532,
+      "buildings": 242,
+      "roads": 121,
+      "minY": 1491.2,
+      "maxY": 1533.9
+    },
+    "24_37": {
+      "region": "medellin-poblado",
+      "bytes": 55420,
+      "buildings": 297,
+      "roads": 177,
+      "minY": 1517.9,
+      "maxY": 1602.4
+    },
+    "25_37": {
+      "region": "medellin-poblado",
+      "bytes": 51440,
+      "buildings": 186,
+      "roads": 157,
+      "minY": 1550.3,
+      "maxY": 1614.7
+    },
+    "26_37": {
+      "region": "medellin-poblado",
+      "bytes": 39907,
+      "buildings": 93,
+      "roads": 93,
+      "minY": 1597.7,
+      "maxY": 1676.8
+    },
+    "27_37": {
+      "region": "medellin-poblado",
+      "bytes": 41442,
+      "buildings": 193,
+      "roads": 89,
+      "minY": 1665.6,
+      "maxY": 1749.1
+    },
+    "28_37": {
+      "region": "medellin-poblado",
+      "bytes": 35919,
+      "buildings": 111,
+      "roads": 63,
+      "minY": 1723.1,
+      "maxY": 1834.2
+    },
+    "22_38": {
+      "region": "medellin-poblado",
+      "bytes": 35681,
+      "buildings": 63,
+      "roads": 124,
+      "minY": 1484.6,
+      "maxY": 1511.7
+    },
+    "23_38": {
+      "region": "medellin-poblado",
+      "bytes": 43750,
+      "buildings": 163,
+      "roads": 120,
+      "minY": 1496.6,
+      "maxY": 1551.5
+    },
+    "24_38": {
+      "region": "medellin-poblado",
+      "bytes": 42404,
+      "buildings": 93,
+      "roads": 98,
+      "minY": 1519,
+      "maxY": 1604
+    },
+    "25_38": {
+      "region": "medellin-poblado",
+      "bytes": 47904,
+      "buildings": 189,
+      "roads": 112,
+      "minY": 1550.6,
+      "maxY": 1635.6
+    },
+    "26_38": {
+      "region": "medellin-poblado",
+      "bytes": 49154,
+      "buildings": 90,
+      "roads": 116,
+      "minY": 1603.2,
+      "maxY": 1709.5
+    },
+    "27_38": {
+      "region": "medellin-poblado",
+      "bytes": 47876,
+      "buildings": 215,
+      "roads": 95,
+      "minY": 1670,
+      "maxY": 1810.6
+    },
+    "28_38": {
+      "region": "medellin-poblado",
+      "bytes": 37391,
+      "buildings": 162,
+      "roads": 59,
+      "minY": 1740.5,
+      "maxY": 1888.3
+    },
+    "22_39": {
+      "region": "medellin-poblado",
+      "bytes": 61553,
+      "buildings": 116,
+      "roads": 277,
+      "minY": 1485.2,
+      "maxY": 1535.1
+    },
+    "23_39": {
+      "region": "medellin-poblado",
+      "bytes": 52585,
+      "buildings": 66,
+      "roads": 195,
+      "minY": 1503.6,
+      "maxY": 1571.9
+    },
+    "24_39": {
+      "region": "medellin-poblado",
+      "bytes": 40891,
+      "buildings": 92,
+      "roads": 97,
+      "minY": 1538.4,
+      "maxY": 1625.2
+    },
+    "25_39": {
+      "region": "medellin-poblado",
+      "bytes": 50070,
+      "buildings": 119,
+      "roads": 134,
+      "minY": 1590.7,
+      "maxY": 1661.4
+    },
+    "26_39": {
+      "region": "medellin-poblado",
+      "bytes": 40393,
+      "buildings": 129,
+      "roads": 77,
+      "minY": 1621.1,
+      "maxY": 1736.9
+    },
+    "27_39": {
+      "region": "medellin-poblado",
+      "bytes": 40625,
+      "buildings": 111,
+      "roads": 79,
+      "minY": 1700.5,
+      "maxY": 1816
+    },
+    "28_39": {
+      "region": "medellin-poblado",
+      "bytes": 34718,
+      "buildings": 65,
+      "roads": 57,
+      "minY": 1782.4,
+      "maxY": 1959
+    },
+    "22_40": {
+      "region": "medellin-poblado",
+      "bytes": 49641,
+      "buildings": 80,
+      "roads": 152,
+      "minY": 1487.9,
+      "maxY": 1552.4
+    },
+    "23_40": {
+      "region": "medellin-poblado",
+      "bytes": 70840,
+      "buildings": 64,
+      "roads": 200,
+      "minY": 1522.8,
+      "maxY": 1623.1
+    },
+    "24_40": {
+      "region": "medellin-poblado",
+      "bytes": 46936,
+      "buildings": 174,
+      "roads": 97,
+      "minY": 1560.8,
+      "maxY": 1657.9
+    },
+    "25_40": {
+      "region": "medellin-poblado",
+      "bytes": 47171,
+      "buildings": 196,
+      "roads": 119,
+      "minY": 1614.9,
+      "maxY": 1694.4
+    },
+    "26_40": {
+      "region": "medellin-poblado",
+      "bytes": 45895,
+      "buildings": 70,
+      "roads": 117,
+      "minY": 1660.6,
+      "maxY": 1769.6
+    },
+    "27_40": {
+      "region": "medellin-poblado",
+      "bytes": 45090,
+      "buildings": 78,
+      "roads": 111,
+      "minY": 1716.9,
+      "maxY": 1859.6
+    },
+    "22_41": {
+      "region": "medellin-poblado",
+      "bytes": 55474,
+      "buildings": 104,
+      "roads": 142,
+      "minY": 1508,
+      "maxY": 1562.9
+    },
+    "23_41": {
+      "region": "medellin-poblado",
+      "bytes": 42633,
+      "buildings": 47,
+      "roads": 89,
+      "minY": 1541.9,
+      "maxY": 1619.5
+    },
+    "24_41": {
+      "region": "medellin-poblado",
+      "bytes": 48491,
+      "buildings": 188,
+      "roads": 126,
+      "minY": 1596.4,
+      "maxY": 1690.6
+    },
+    "25_41": {
+      "region": "medellin-poblado",
+      "bytes": 38861,
+      "buildings": 91,
+      "roads": 77,
+      "minY": 1635.2,
+      "maxY": 1754.1
+    },
+    "26_41": {
+      "region": "medellin-poblado",
+      "bytes": 36948,
+      "buildings": 89,
+      "roads": 55,
+      "minY": 1694,
+      "maxY": 1808.2
+    },
+    "27_41": {
+      "region": "medellin-poblado",
+      "bytes": 37665,
+      "buildings": 138,
+      "roads": 64,
+      "minY": 1769.3,
+      "maxY": 1892.3
+    },
+    "22_42": {
+      "region": "medellin-poblado",
+      "bytes": 35124,
+      "buildings": 85,
+      "roads": 80,
+      "minY": 1517,
+      "maxY": 1596.4
+    },
+    "23_42": {
+      "region": "medellin-poblado",
+      "bytes": 31035,
+      "buildings": 69,
+      "roads": 21,
+      "minY": 1560.7,
+      "maxY": 1634
+    },
+    "24_42": {
+      "region": "medellin-poblado",
+      "bytes": 33745,
+      "buildings": 36,
+      "roads": 54,
+      "minY": 1595.9,
+      "maxY": 1681.4
+    },
+    "25_42": {
+      "region": "medellin-poblado",
+      "bytes": 39410,
+      "buildings": 83,
+      "roads": 67,
+      "minY": 1646.5,
+      "maxY": 1762.4
+    },
+    "26_42": {
+      "region": "medellin-poblado",
+      "bytes": 42525,
+      "buildings": 68,
+      "roads": 78,
+      "minY": 1724.4,
+      "maxY": 1838.2
+    },
+    "27_42": {
+      "region": "medellin-poblado",
+      "bytes": 31583,
+      "buildings": 85,
+      "roads": 40,
+      "minY": 1789.6,
+      "maxY": 1914.1
+    },
+    "22_43": {
+      "region": "medellin-poblado",
+      "bytes": 44222,
+      "buildings": 122,
+      "roads": 120,
+      "minY": 1527.8,
+      "maxY": 1596.2
+    },
+    "23_43": {
+      "region": "medellin-poblado",
+      "bytes": 37743,
+      "buildings": 101,
+      "roads": 45,
+      "minY": 1561.4,
+      "maxY": 1664.1
+    },
+    "24_43": {
+      "region": "medellin-poblado",
+      "bytes": 43639,
+      "buildings": 116,
+      "roads": 107,
+      "minY": 1622.2,
+      "maxY": 1720.8
+    },
+    "25_43": {
+      "region": "medellin-poblado",
+      "bytes": 40692,
+      "buildings": 234,
+      "roads": 67,
+      "minY": 1676.1,
+      "maxY": 1763.6
+    },
+    "26_43": {
+      "region": "medellin-poblado",
+      "bytes": 41078,
+      "buildings": 184,
+      "roads": 67,
+      "minY": 1720.8,
+      "maxY": 1833.6
+    },
+    "27_43": {
+      "region": "medellin-poblado",
+      "bytes": 33108,
+      "buildings": 59,
+      "roads": 35,
+      "minY": 1807.4,
+      "maxY": 1919.1
+    },
+    "25_44": {
+      "region": "medellin-poblado",
+      "bytes": 33378,
+      "buildings": 121,
+      "roads": 49,
+      "minY": 1712.3,
+      "maxY": 1780.2
+    },
+    "26_44": {
+      "region": "medellin-poblado",
+      "bytes": 36808,
+      "buildings": 171,
+      "roads": 69,
+      "minY": 1758.2,
+      "maxY": 1836.1
+    },
+    "27_44": {
+      "region": "medellin-poblado",
+      "bytes": 33978,
+      "buildings": 92,
+      "roads": 37,
+      "minY": 1806.1,
+      "maxY": 1979.5
     }
   },
   "attribution": [
