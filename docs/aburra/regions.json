@@ -29,9 +29,16 @@
         "La Estrella"
       ],
       "dentroDe": null,
-      "horneada": null,
+      "horneada": {
+        "fecha": "2026-12-21",
+        "tiles": 140,
+        "adminLevel": 6
+      },
       "integrada": null,
-      "teletransporte": null,
+      "teletransporte": {
+        "lat": 6.1576781,
+        "lng": -75.6433878
+      },
       "notas": "Posible primera aparición del Metro (línea A), según los datos."
     },
     {
