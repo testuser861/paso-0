@@ -1,0 +1,1063 @@
+import {
+  BOUNDARY_CELL_M,
+  BOUNDARY_GRID_SIDE,
+  HEIGHT_BASE_M,
+  HEIGHT_SAMPLES_PER_SIDE,
+  HEIGHT_SPACING_M,
+  bboxOfPointsXZ,
+  bboxesOverlapXZ,
+  clipRingToBBoxXZ,
+  clipSegmentToBBoxXZ,
+  latToZ,
+  lngToX,
+  normalizeName,
+  pointInPolygonXZ,
+  pointToSegmentDistSqXZ,
+  ringCentroidXZ,
+  simplifyPolygonRing,
+  tileBoundsXZ,
+  tileCenterXZ,
+  tileKey,
+  worldToTileIndex,
+} from './geometry';
+import { buildBoundaryGridForTile, extractRelationMultiPolygonXZ } from './boundaries';
+import {
+  applyLockedBordersToDm,
+  applyLockedBordersToMeters,
+  buildLockedBorderMask,
+  floatMetersToHeightDm,
+  sampleHeightGridBilinear,
+  type NeighborLockedEdges,
+} from './terrain';
+import type {
+  BBoxXZ,
+  GraphEdge,
+  OsmNode,
+  OsmResponse,
+  OsmTags,
+  PointXZ,
+  RenderRoad,
+  ResolvedBoundary,
+  TileBuilding,
+  TileData,
+  TileGreenArea,
+  TilePoi,
+  TileRail,
+  TileWater,
+} from './types';
+
+export interface ParsedRoadWay {
+  osmId: number;
+  nodeIds: number[];
+  pts: PointXZ[];
+  bbox: BBoxXZ;
+  roadClass: number;
+  widthM: number;
+  oneway: -1 | 0 | 1;
+  bridge: boolean;
+  tunnel: boolean;
+  layer: number;
+  name: string;
+}
+
+export interface ParsedBuilding {
+  osmId: number;
+  ring: PointXZ[];
+  bbox: BBoxXZ;
+  centroid: PointXZ;
+  styleCode: number;
+  floors: number;
+  heightM: number;
+  name: string;
+}
+
+export interface ParsedWater {
+  osmId: number;
+  isRiver: boolean;
+  isPolygon: boolean;
+  widthM: number;
+  name: string;
+  pts: PointXZ[];
+  bbox: BBoxXZ;
+}
+
+export interface ParsedGreen {
+  osmId: number;
+  kind: number;
+  name: string;
+  pts: PointXZ[];
+  bbox: BBoxXZ;
+}
+
+export interface ParsedRail {
+  osmId: number;
+  kind: TileRail['kind'];
+  bridge: boolean;
+  tunnel: boolean;
+  layer: number;
+  name: string;
+  pts: PointXZ[];
+  bbox: BBoxXZ;
+}
+
+export interface ParsedPoi {
+  osmId: number;
+  name: string;
+  category: string;
+  x: number;
+  z: number;
+}
+
+export interface ParsedOsmCatalog {
+  roads: ParsedRoadWay[];
+  buildings: ParsedBuilding[];
+  water: ParsedWater[];
+  green: ParsedGreen[];
+  rail: ParsedRail[];
+  pois: ParsedPoi[];
+  placeNodes: OsmNode[];
+}
+
+export interface BuiltTileResult {
+  tile: TileData;
+  heightDm: Int16Array;
+  minY: number;
+  maxY: number;
+  roadMeters: number;
+  bridgesCount: number;
+  tunnelsCount: number;
+}
+
+function parseNumericTag(raw: string | undefined): number | null {
+  if (!raw) return null;
+  const cleaned = raw.trim().replace(',', '.');
+  const m = cleaned.match(/^([+-]?\d+(?:\.\d+)?)/);
+  if (!m) return null;
+  const val = Number.parseFloat(m[1]);
+  return Number.isFinite(val) && val > 0 ? val : null;
+}
+
+function isTruthyTag(raw: string | undefined): boolean {
+  if (!raw) return false;
+  const v = raw.toLowerCase().trim();
+  return v !== 'no' && v !== 'false' && v !== '0';
+}
+
+export function classifyHighway(highway: string, tags: OsmTags): { roadClass: number; widthM: number } | null {
+  let roadClass: number;
+  let defaultWidth: number;
+  switch (highway) {
+    case 'motorway':
+    case 'motorway_link':
+    case 'trunk':
+    case 'trunk_link':
+      roadClass = 0;
+      defaultWidth = 14;
+      break;
+    case 'primary':
+    case 'primary_link':
+      roadClass = 1;
+      defaultWidth = 11;
+      break;
+    case 'secondary':
+    case 'secondary_link':
+      roadClass = 1;
+      defaultWidth = 9;
+      break;
+    case 'tertiary':
+    case 'tertiary_link':
+      roadClass = 2;
+      defaultWidth = 8;
+      break;
+    case 'residential':
+    case 'unclassified':
+    case 'living_street':
+      roadClass = 3;
+      defaultWidth = 6;
+      break;
+    case 'service':
+      roadClass = 4;
+      defaultWidth = 4;
+      break;
+    case 'pedestrian':
+    case 'footway':
+    case 'path':
+    case 'steps':
+    case 'cycleway':
+      roadClass = 5;
+      defaultWidth = 3;
+      break;
+    default:
+      return null;
+  }
+
+  const explicitWidth = parseNumericTag(tags.width);
+  if (explicitWidth !== null && explicitWidth >= 1.5 && explicitWidth <= 40) {
+    return { roadClass, widthM: explicitWidth };
+  }
+  const lanes = parseNumericTag(tags.lanes);
+  if (lanes !== null && lanes >= 1 && lanes <= 12) {
+    return { roadClass, widthM: Math.max(defaultWidth * 0.6, lanes * 3.5) };
+  }
+  return { roadClass, widthM: defaultWidth };
+}
+
+function classifyBuilding(tags: OsmTags): { styleCode: number; floors: number; heightM: number } {
+  const b = (tags.building ?? '').toLowerCase();
+  const amenity = (tags.amenity ?? '').toLowerCase();
+
+  let styleCode = 0; // brick default
+  let defaultHeight = 6.4;
+  if (amenity === 'hospital' || amenity === 'clinic' || b === 'hospital') {
+    styleCode = 5;
+    defaultHeight = 12;
+  } else if (amenity === 'place_of_worship' || b === 'church' || b === 'cathedral' || b === 'chapel') {
+    styleCode = 3;
+    defaultHeight = 14;
+  } else if (b === 'industrial' || b === 'warehouse' || b === 'factory') {
+    styleCode = 4;
+    defaultHeight = 9;
+  } else if (b === 'apartments' || b === 'residential' && Number(tags['building:levels'] ?? 0) >= 4) {
+    styleCode = 2;
+    defaultHeight = 12;
+  } else if (b === 'commercial' || b === 'retail' || b === 'office') {
+    styleCode = 2;
+    defaultHeight = 8;
+  } else if (b === 'colonial' || b === 'civic' || b === 'public') {
+    styleCode = 1;
+    defaultHeight = 7.5;
+  } else if (b === 'house' || b === 'detached') {
+    styleCode = 0;
+    defaultHeight = 6.4;
+  }
+
+  const explicitHeight = parseNumericTag(tags.height);
+  const explicitLevels = parseNumericTag(tags['building:levels']);
+  const heightM =
+    explicitHeight !== null
+      ? Math.max(2.5, Math.min(200, explicitHeight))
+      : explicitLevels !== null
+        ? Math.max(2.8, Math.min(200, explicitLevels * 3.2))
+        : defaultHeight;
+
+  const floors = explicitLevels !== null ? Math.max(1, Math.round(explicitLevels)) : Math.max(1, Math.round(heightM / 3.2));
+  return { styleCode, floors, heightM };
+}
+
+function classifyGreenKind(tags: OsmTags): number | null {
+  const leisure = tags.leisure;
+  const landuse = tags.landuse;
+  if (leisure === 'park' || leisure === 'garden') return 0;
+  if (leisure === 'pitch' || leisure === 'playground') return 1;
+  if (landuse === 'grass' || landuse === 'forest' || landuse === 'meadow' || landuse === 'cemetery') return 2;
+  if (landuse === 'residential' || landuse === 'industrial' || landuse === 'commercial') return 3;
+  return null;
+}
+
+function classifyRailKind(tags: OsmTags): TileRail['kind'] | null {
+  const r = tags.railway;
+  if (r === 'subway' || r === 'light_rail' || r === 'tram' || r === 'rail') return r;
+  const a = tags.aerialway;
+  if (a === 'gondola' || a === 'cable_car') return a;
+  return null;
+}
+
+function toLocalDm(valM: number, centerM: number): number {
+  return Math.round((valM - centerM) * 10);
+}
+
+function isMedellinRiver(name: string, waterway: string | undefined): boolean {
+  const n = normalizeName(name);
+  if (waterway === 'river' && (n.includes('medellin') || n.includes('aburra'))) return true;
+  if (n.includes('rio medellin') || n.includes('rio aburra')) return true;
+  return waterway === 'river';
+}
+
+/**
+ * Parses and deduplicates all OSM elements from downloaded 2x2 km cells into typed world-XZ structures.
+ */
+export function parseOsmCatalog(responses: ReadonlyArray<OsmResponse>): ParsedOsmCatalog {
+  const nodes = new Map<number, OsmNode>();
+  const waySeen = new Set<number>();
+  const relSeen = new Set<number>();
+  const nodePoiSeen = new Set<number>();
+  const placeSeen = new Set<number>();
+
+  const roads: ParsedRoadWay[] = [];
+  const buildings: ParsedBuilding[] = [];
+  const water: ParsedWater[] = [];
+  const green: ParsedGreen[] = [];
+  const rail: ParsedRail[] = [];
+  const pois: ParsedPoi[] = [];
+  const placeNodes: OsmNode[] = [];
+
+  for (const res of responses) {
+    for (const el of res.elements) {
+      if (el.type === 'node') {
+        nodes.set(el.id, el);
+      }
+    }
+  }
+
+  for (const res of responses) {
+    for (const el of res.elements) {
+      if (el.type === 'node') {
+        const tags = el.tags;
+        if (!tags) continue;
+        if (tags.place && !placeSeen.has(el.id)) {
+          placeSeen.add(el.id);
+          placeNodes.push(el);
+        }
+        if ((tags.amenity || tags.railway === 'station') && !nodePoiSeen.has(el.id)) {
+          nodePoiSeen.add(el.id);
+          const category = tags.railway === 'station' ? 'metro_station' : tags.amenity ?? 'poi';
+          const name = tags.name ?? '';
+          if (name || tags.railway === 'station') {
+            pois.push({
+              osmId: el.id,
+              name: name || category,
+              category,
+              x: lngToX(el.lon),
+              z: latToZ(el.lat),
+            });
+          }
+        }
+        continue;
+      }
+
+      if (el.type === 'way') {
+        if (waySeen.has(el.id)) continue;
+        waySeen.add(el.id);
+        const tags = el.tags;
+        if (!tags) continue;
+
+        const pts: PointXZ[] = [];
+        const nodeIds: number[] = [];
+        if (el.geometry && el.geometry.length >= 2) {
+          for (let i = 0; i < el.geometry.length; i++) {
+            pts.push([lngToX(el.geometry[i].lon), latToZ(el.geometry[i].lat)]);
+            nodeIds.push(el.nodes?.[i] ?? -(el.id * 1000 + i));
+          }
+        } else {
+          for (const nid of el.nodes) {
+            const n = nodes.get(nid);
+            if (!n) continue;
+            pts.push([lngToX(n.lon), latToZ(n.lat)]);
+            nodeIds.push(nid);
+          }
+        }
+        if (pts.length < 2) continue;
+
+        if (tags.highway) {
+          const cls = classifyHighway(tags.highway, tags);
+          if (cls) {
+            let oneway: -1 | 0 | 1 = 0;
+            if (tags.oneway === '-1') oneway = -1;
+            else if (isTruthyTag(tags.oneway) || tags.junction === 'roundabout') oneway = 1;
+            const layer = Number.parseInt(tags.layer ?? '0', 10) || 0;
+            roads.push({
+              osmId: el.id,
+              nodeIds,
+              pts,
+              bbox: bboxOfPointsXZ(pts),
+              roadClass: cls.roadClass,
+              widthM: cls.widthM,
+              oneway,
+              bridge: isTruthyTag(tags.bridge),
+              tunnel: isTruthyTag(tags.tunnel),
+              layer,
+              name: tags.name ?? '',
+            });
+          }
+        }
+
+        if (tags.building && pts.length >= 3) {
+          const ring = simplifyPolygonRing(pts, 0.3, 32);
+          if (ring.length >= 3) {
+            const info = classifyBuilding(tags);
+            buildings.push({
+              osmId: el.id,
+              ring,
+              bbox: bboxOfPointsXZ(ring),
+              centroid: ringCentroidXZ(ring),
+              styleCode: info.styleCode,
+              floors: info.floors,
+              heightM: info.heightM,
+              name: tags.name ?? '',
+            });
+          }
+        }
+
+        if (tags.waterway === 'river' || tags.waterway === 'stream' || tags.waterway === 'canal') {
+          const name = tags.name ?? '';
+          const isRiver = isMedellinRiver(name, tags.waterway);
+          const widthM = parseNumericTag(tags.width) ?? (isRiver ? 22 : tags.waterway === 'canal' ? 6 : 4);
+          water.push({
+            osmId: el.id,
+            isRiver,
+            isPolygon: false,
+            widthM,
+            name,
+            pts,
+            bbox: bboxOfPointsXZ(pts),
+          });
+        } else if (tags.natural === 'water' && pts.length >= 3) {
+          const name = tags.name ?? '';
+          water.push({
+            osmId: el.id,
+            isRiver: isMedellinRiver(name, undefined),
+            isPolygon: true,
+            widthM: 0,
+            name,
+            pts,
+            bbox: bboxOfPointsXZ(pts),
+          });
+        }
+
+        const railKind = classifyRailKind(tags);
+        if (railKind) {
+          const layer = Number.parseInt(tags.layer ?? '0', 10) || 0;
+          rail.push({
+            osmId: el.id,
+            kind: railKind,
+            bridge: isTruthyTag(tags.bridge),
+            tunnel: isTruthyTag(tags.tunnel),
+            layer,
+            name: tags.name ?? '',
+            pts,
+            bbox: bboxOfPointsXZ(pts),
+          });
+        }
+
+        const greenKind = classifyGreenKind(tags);
+        if (greenKind !== null && pts.length >= 3) {
+          green.push({
+            osmId: el.id,
+            kind: greenKind,
+            name: tags.name ?? '',
+            pts,
+            bbox: bboxOfPointsXZ(pts),
+          });
+        }
+        continue;
+      }
+
+      if (el.type === 'relation') {
+        if (relSeen.has(el.id)) continue;
+        relSeen.add(el.id);
+        const tags = el.tags;
+        if (!tags) continue;
+        if (tags.building) {
+          const mp = extractRelationMultiPolygonXZ(el);
+          const info = classifyBuilding(tags);
+          for (const poly of mp) {
+            const ring = simplifyPolygonRing(poly[0], 0.3, 32);
+            if (ring.length >= 3) {
+              buildings.push({
+                osmId: el.id,
+                ring,
+                bbox: bboxOfPointsXZ(ring),
+                centroid: ringCentroidXZ(ring),
+                styleCode: info.styleCode,
+                floors: info.floors,
+                heightM: info.heightM,
+                name: tags.name ?? '',
+              });
+            }
+          }
+        } else if (tags.natural === 'water') {
+          const mp = extractRelationMultiPolygonXZ(el);
+          const name = tags.name ?? '';
+          for (const poly of mp) {
+            if (poly[0].length >= 3) {
+              water.push({
+                osmId: el.id,
+                isRiver: isMedellinRiver(name, undefined),
+                isPolygon: true,
+                widthM: 0,
+                name,
+                pts: poly[0],
+                bbox: bboxOfPointsXZ(poly[0]),
+              });
+            }
+          }
+        }
+      }
+    }
+  }
+
+  return { roads, buildings, water, green, rail, pois, placeNodes };
+}
+
+/**
+ * Smooths longitudinal road elevations and clamps maximum grade to 18%.
+ */
+function computeSmoothedRoadElevations(
+  pts: ReadonlyArray<PointXZ>,
+  baseHeightsM: Float32Array,
+  minX: number,
+  minZ: number
+): number[] {
+  const n = HEIGHT_SAMPLES_PER_SIDE;
+  const raw = pts.map((p) =>
+    sampleHeightGridBilinear(
+      baseHeightsM,
+      minX,
+      minZ,
+      HEIGHT_SAMPLES_PER_SIDE,
+      HEIGHT_SAMPLES_PER_SIDE,
+      HEIGHT_SPACING_M,
+      p[0],
+      p[1]
+    )
+  );
+  if (raw.length <= 1) return raw;
+
+  // Light moving average along polyline
+  const smoothed = raw.slice();
+  for (let i = 1; i < raw.length - 1; i++) {
+    smoothed[i] = raw[i - 1] * 0.25 + raw[i] * 0.5 + raw[i + 1] * 0.25;
+  }
+
+  // Forward/backward clamp to 18% longitudinal slope
+  const maxSlope = 0.18;
+  for (let i = 1; i < smoothed.length; i++) {
+    const dist = Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
+    const maxDelta = dist * maxSlope;
+    const diff = smoothed[i] - smoothed[i - 1];
+    if (diff > maxDelta) smoothed[i] = smoothed[i - 1] + maxDelta;
+    else if (diff < -maxDelta) smoothed[i] = smoothed[i - 1] - maxDelta;
+  }
+  for (let i = smoothed.length - 2; i >= 0; i--) {
+    const dist = Math.hypot(pts[i + 1][0] - pts[i][0], pts[i + 1][1] - pts[i][1]);
+    const maxDelta = dist * maxSlope;
+    const diff = smoothed[i] - smoothed[i + 1];
+    if (diff > maxDelta) smoothed[i] = smoothed[i + 1] + maxDelta;
+    else if (diff < -maxDelta) smoothed[i] = smoothed[i + 1] - maxDelta;
+  }
+  void n;
+  return smoothed;
+}
+
+/**
+ * Grades terrain for at-grade roads (flat width + 4m corridor, 6m talud) and carves water channels.
+ * Never overwrites locked border cells shared with already-baked neighboring tiles.
+ */
+function gradeTileTerrain(
+  heightsM: Float32Array,
+  tileBBox: BBoxXZ,
+  roads: ReadonlyArray<ParsedRoadWay>,
+  waterList: ReadonlyArray<ParsedWater>,
+  lockedEdges: NeighborLockedEdges
+): void {
+  const N = HEIGHT_SAMPLES_PER_SIDE;
+  const lockedMask = buildLockedBorderMask(lockedEdges);
+  const originalHeights = new Float32Array(heightsM);
+
+  // 1. At-grade roads (skip bridges and tunnels)
+  for (const r of roads) {
+    if (r.bridge || r.tunnel) continue;
+    const roadElevs = computeSmoothedRoadElevations(r.pts, originalHeights, tileBBox.minX, tileBBox.minZ);
+    const flatHalf = r.widthM * 0.5 + 2.0; // (width + 4m) flat corridor
+    const outerHalf = flatHalf + 6.0; // 6 m embankment blend
+
+    for (let i = 0; i < r.pts.length - 1; i++) {
+      const a = r.pts[i];
+      const b = r.pts[i + 1];
+      const segMinX = Math.min(a[0], b[0]) - outerHalf;
+      const segMaxX = Math.max(a[0], b[0]) + outerHalf;
+      const segMinZ = Math.min(a[1], b[1]) - outerHalf;
+      const segMaxZ = Math.max(a[1], b[1]) + outerHalf;
+      if (segMaxX < tileBBox.minX || segMinX > tileBBox.maxX || segMaxZ < tileBBox.minZ || segMinZ > tileBBox.maxZ) {
+        continue;
+      }
+
+      const cx0 = Math.max(0, Math.floor((segMinX - tileBBox.minX) / HEIGHT_SPACING_M));
+      const cx1 = Math.min(N - 1, Math.ceil((segMaxX - tileBBox.minX) / HEIGHT_SPACING_M));
+      const rz0 = Math.max(0, Math.floor((segMinZ - tileBBox.minZ) / HEIGHT_SPACING_M));
+      const rz1 = Math.min(N - 1, Math.ceil((segMaxZ - tileBBox.minZ) / HEIGHT_SPACING_M));
+
+      const vx = b[0] - a[0];
+      const vz = b[1] - a[1];
+      const lenSq = vx * vx + vz * vz;
+
+      for (let rz = rz0; rz <= rz1; rz++) {
+        const wz = tileBBox.minZ + rz * HEIGHT_SPACING_M;
+        for (let cx = cx0; cx <= cx1; cx++) {
+          const idx = rz * N + cx;
+          if (lockedMask[idx]) continue;
+          const wx = tileBBox.minX + cx * HEIGHT_SPACING_M;
+          const t = lenSq > 1e-8 ? Math.max(0, Math.min(1, ((wx - a[0]) * vx + (wz - a[1]) * vz) / lenSq)) : 0;
+          const px = a[0] + t * vx;
+          const pz = a[1] + t * vz;
+          const dist = Math.hypot(wx - px, wz - pz);
+          if (dist > outerHalf) continue;
+
+          const targetY = roadElevs[i] * (1 - t) + roadElevs[i + 1] * t;
+          const weight = dist <= flatHalf ? 1 : 1 - (dist - flatHalf) / 6.0;
+          const smoothW = weight * weight * (3 - 2 * weight);
+          heightsM[idx] = heightsM[idx] * (1 - smoothW) + targetY * smoothW;
+        }
+      }
+    }
+  }
+
+  // 2. Water carving (Río Medellín 5 m deep, streams/quebradas 1.5 m deep)
+  for (const w of waterList) {
+    const carveDepth = w.isRiver ? 5.0 : 1.5;
+    if (w.isPolygon) {
+      const cx0 = Math.max(0, Math.floor((w.bbox.minX - tileBBox.minX) / HEIGHT_SPACING_M));
+      const cx1 = Math.min(N - 1, Math.ceil((w.bbox.maxX - tileBBox.minX) / HEIGHT_SPACING_M));
+      const rz0 = Math.max(0, Math.floor((w.bbox.minZ - tileBBox.minZ) / HEIGHT_SPACING_M));
+      const rz1 = Math.min(N - 1, Math.ceil((w.bbox.maxZ - tileBBox.minZ) / HEIGHT_SPACING_M));
+      for (let rz = rz0; rz <= rz1; rz++) {
+        const wz = tileBBox.minZ + rz * HEIGHT_SPACING_M;
+        for (let cx = cx0; cx <= cx1; cx++) {
+          const idx = rz * N + cx;
+          if (lockedMask[idx]) continue;
+          const wx = tileBBox.minX + cx * HEIGHT_SPACING_M;
+          if (pointInPolygonXZ(wx, wz, [w.pts])) {
+            heightsM[idx] = Math.min(heightsM[idx], originalHeights[idx] - carveDepth);
+          }
+        }
+      }
+    } else {
+      const halfW = Math.max(2, w.widthM * 0.5);
+      const bankW = halfW + 4.0;
+      for (let i = 0; i < w.pts.length - 1; i++) {
+        const a = w.pts[i];
+        const b = w.pts[i + 1];
+        const cx0 = Math.max(0, Math.floor((Math.min(a[0], b[0]) - bankW - tileBBox.minX) / HEIGHT_SPACING_M));
+        const cx1 = Math.min(N - 1, Math.ceil((Math.max(a[0], b[0]) + bankW - tileBBox.minX) / HEIGHT_SPACING_M));
+        const rz0 = Math.max(0, Math.floor((Math.min(a[1], b[1]) - bankW - tileBBox.minZ) / HEIGHT_SPACING_M));
+        const rz1 = Math.min(N - 1, Math.ceil((Math.max(a[1], b[1]) + bankW - tileBBox.minZ) / HEIGHT_SPACING_M));
+
+        for (let rz = rz0; rz <= rz1; rz++) {
+          const wz = tileBBox.minZ + rz * HEIGHT_SPACING_M;
+          for (let cx = cx0; cx <= cx1; cx++) {
+            const idx = rz * N + cx;
+            if (lockedMask[idx]) continue;
+            const wx = tileBBox.minX + cx * HEIGHT_SPACING_M;
+            const dist = Math.sqrt(pointToSegmentDistSqXZ(wx, wz, a[0], a[1], b[0], b[1]));
+            if (dist > bankW) continue;
+            const factor = dist <= halfW ? 1 : 1 - (dist - halfW) / 4.0;
+            heightsM[idx] -= carveDepth * factor;
+          }
+        }
+      }
+    }
+  }
+
+  // Strictly lock shared neighbor border heights (0.0 m seam)
+  applyLockedBordersToMeters(heightsM, lockedEdges);
+}
+
+function samplePillarsAlongPolyline(
+  pts: ReadonlyArray<PointXZ>,
+  intervalM: number,
+  centerX: number,
+  centerZ: number
+): number[] {
+  const out: number[] = [];
+  let acc = 0;
+  let nextDist = intervalM;
+  for (let i = 0; i < pts.length - 1; i++) {
+    const a = pts[i];
+    const b = pts[i + 1];
+    const segLen = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    if (segLen < 0.1) continue;
+    while (acc + segLen >= nextDist) {
+      const t = (nextDist - acc) / segLen;
+      const px = a[0] + t * (b[0] - a[0]);
+      const pz = a[1] + t * (b[1] - a[1]);
+      out.push(toLocalDm(px, centerX), toLocalDm(pz, centerZ));
+      nextDist += intervalM;
+    }
+    acc += segLen;
+  }
+  return out;
+}
+
+export function buildTileData(
+  ix: number,
+  iz: number,
+  regionId: string,
+  baseHeightsM: Float32Array,
+  catalog: ParsedOsmCatalog,
+  boundaries: ReadonlyArray<ResolvedBoundary>,
+  municipalities: string[],
+  barrios: string[],
+  lockedEdges: NeighborLockedEdges
+): BuiltTileResult {
+  const bbox = tileBoundsXZ(ix, iz);
+  const center = tileCenterXZ(ix, iz);
+  const id = tileKey(ix, iz);
+
+  // Clone base heights and apply margin-filtered local features
+  const expandedBBox: BBoxXZ = {
+    minX: bbox.minX - 60,
+    maxX: bbox.maxX + 60,
+    minZ: bbox.minZ - 60,
+    maxZ: bbox.maxZ + 60,
+  };
+
+  const nearbyRoads = catalog.roads.filter((r) => bboxesOverlapXZ(r.bbox, expandedBBox));
+  const nearbyWater = catalog.water.filter((w) => bboxesOverlapXZ(w.bbox, expandedBBox));
+  const nearbyRail = catalog.rail.filter((r) => bboxesOverlapXZ(r.bbox, expandedBBox));
+  const nearbyGreen = catalog.green.filter((g) => bboxesOverlapXZ(g.bbox, bbox));
+
+  const gradedM = new Float32Array(baseHeightsM);
+  gradeTileTerrain(gradedM, bbox, nearbyRoads, nearbyWater, lockedEdges);
+
+  const heightDm = floatMetersToHeightDm(gradedM);
+  // Guarantee bit-exact match with locked neighbor Int16 border samples
+  applyLockedBordersToDm(heightDm, lockedEdges);
+
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (let i = 0; i < heightDm.length; i++) {
+    const m = HEIGHT_BASE_M + heightDm[i] * 0.1;
+    if (m < minY) minY = m;
+    if (m > maxY) maxY = m;
+  }
+
+  const sampleY = (wx: number, wz: number): number =>
+    sampleHeightGridBilinear(gradedM, bbox.minX, bbox.minZ, HEIGHT_SAMPLES_PER_SIDE, HEIGHT_SAMPLES_PER_SIDE, HEIGHT_SPACING_M, wx, wz);
+
+  // Roads: split into clipped renderRoads and unclipped graphEdges (owned strictly by midpoint tile)
+  const renderRoads: RenderRoad[] = [];
+  const graphEdges: GraphEdge[] = [];
+  let roadMeters = 0;
+  let bridgesCount = 0;
+  let tunnelsCount = 0;
+
+  for (const r of nearbyRoads) {
+    let bridgeStartY = 0;
+    let bridgeEndY = 0;
+    let totalLen = 0;
+    const cumLen: number[] = [0];
+    for (let i = 0; i < r.pts.length - 1; i++) {
+      totalLen += Math.hypot(r.pts[i + 1][0] - r.pts[i][0], r.pts[i + 1][1] - r.pts[i][1]);
+      cumLen.push(totalLen);
+    }
+    if (r.bridge && r.pts.length >= 2) {
+      bridgeStartY = sampleY(r.pts[0][0], r.pts[0][1]);
+      bridgeEndY = sampleY(r.pts[r.pts.length - 1][0], r.pts[r.pts.length - 1][1]);
+    }
+    const minClearance = Math.max(5, r.layer * 6);
+
+    const clippedRuns: Array<{ pts: PointXZ[]; yM: number[]; hasBridge: boolean }> = [];
+    let currentPts: PointXZ[] = [];
+    let currentY: number[] = [];
+
+    for (let i = 0; i < r.pts.length - 1; i++) {
+      const a = r.pts[i];
+      const b = r.pts[i + 1];
+
+      // Graph edge ownership: strictly the single tile whose index matches the unclipped midpoint
+      const midX = (a[0] + b[0]) * 0.5;
+      const midZ = (a[1] + b[1]) * 0.5;
+      const midTile = worldToTileIndex(midX, midZ);
+      if (midTile.ix === ix && midTile.iz === iz) {
+        const segLen = Math.hypot(b[0] - a[0], b[1] - a[1]);
+        roadMeters += segLen;
+        const aFrac = totalLen > 1e-6 ? cumLen[i] / totalLen : 0;
+        const bFrac = totalLen > 1e-6 ? cumLen[i + 1] / totalLen : 1;
+        const aY = r.bridge
+          ? Math.max(sampleY(a[0], a[1]) + minClearance, bridgeStartY + (bridgeEndY - bridgeStartY) * aFrac)
+          : sampleY(a[0], a[1]);
+        const bY = r.bridge
+          ? Math.max(sampleY(b[0], b[1]) + minClearance, bridgeStartY + (bridgeEndY - bridgeStartY) * bFrac)
+          : sampleY(b[0], b[1]);
+
+        graphEdges.push({
+          aOsmId: r.nodeIds[i],
+          bOsmId: r.nodeIds[i + 1],
+          ax: a[0],
+          az: a[1],
+          bx: b[0],
+          bz: b[1],
+          aYdm: Math.round((aY - HEIGHT_BASE_M) * 10),
+          bYdm: Math.round((bY - HEIGHT_BASE_M) * 10),
+          roadClass: r.roadClass,
+          widthM: r.widthM,
+          oneway: r.oneway,
+          bridge: r.bridge,
+          tunnel: r.tunnel,
+          layer: r.layer,
+          name: r.name,
+        });
+      }
+
+      // Render road clipping (half-open on maxX / maxZ to prevent double-drawing on shared borders)
+      const clip = clipSegmentToBBoxXZ(a[0], a[1], b[0], b[1], bbox);
+      if (!clip) {
+        if (currentPts.length >= 2) {
+          clippedRuns.push({ pts: currentPts, yM: currentY, hasBridge: r.bridge });
+        }
+        currentPts = [];
+        currentY = [];
+        continue;
+      }
+
+      const yAt = (tSeg: number, wx: number, wz: number): number => {
+        if (!r.bridge) return sampleY(wx, wz);
+        const sFrac = totalLen > 1e-6 ? (cumLen[i] + tSeg * (cumLen[i + 1] - cumLen[i])) / totalLen : 0;
+        const deckLinear = bridgeStartY + (bridgeEndY - bridgeStartY) * sFrac;
+        return Math.max(sampleY(wx, wz) + minClearance, deckLinear);
+      };
+
+      const startPt: PointXZ = [clip.ax, clip.az];
+      const endPt: PointXZ = [clip.bx, clip.bz];
+      if (currentPts.length === 0) {
+        currentPts.push(startPt);
+        currentY.push(yAt(clip.t0, startPt[0], startPt[1]));
+      }
+      currentPts.push(endPt);
+      currentY.push(yAt(clip.t1, endPt[0], endPt[1]));
+    }
+    if (currentPts.length >= 2) {
+      clippedRuns.push({ pts: currentPts, yM: currentY, hasBridge: r.bridge });
+    }
+
+    if (r.bridge && clippedRuns.length > 0) bridgesCount++;
+    if (r.tunnel && clippedRuns.length > 0) tunnelsCount++;
+
+    for (const run of clippedRuns) {
+      const ptsDm: number[] = [];
+      for (const p of run.pts) {
+        ptsDm.push(toLocalDm(p[0], center.x), toLocalDm(p[1], center.z));
+      }
+      const roadObj: RenderRoad = {
+        osmId: r.osmId,
+        roadClass: r.roadClass,
+        widthM: r.widthM,
+        oneway: r.oneway,
+        name: r.name,
+        bridge: r.bridge,
+        tunnel: r.tunnel,
+        layer: r.layer,
+        ptsDm,
+      };
+      if (r.bridge) {
+        roadObj.yDm = run.yM.map((y) => Math.round((y - HEIGHT_BASE_M) * 10));
+        roadObj.pillarsDm = samplePillarsAlongPolyline(run.pts, 25, center.x, center.z);
+      }
+      if (r.tunnel && r.pts.length >= 2) {
+        const portals: number[] = [];
+        for (const ep of [r.pts[0], r.pts[r.pts.length - 1]]) {
+          if (ep[0] >= bbox.minX && ep[0] < bbox.maxX && ep[1] >= bbox.minZ && ep[1] < bbox.maxZ) {
+            portals.push(toLocalDm(ep[0], center.x), toLocalDm(ep[1], center.z));
+          }
+        }
+        if (portals.length > 0) roadObj.tunnelPortalsDm = portals;
+      }
+      renderRoads.push(roadObj);
+    }
+  }
+
+  // Buildings: strictly owned by the tile containing centroid
+  const buildings: TileBuilding[] = [];
+  for (const b of catalog.buildings) {
+    const owner = worldToTileIndex(b.centroid[0], b.centroid[1]);
+    if (owner.ix !== ix || owner.iz !== iz) continue;
+    let minBase = Infinity;
+    const polyDm: number[] = [];
+    for (const p of b.ring) {
+      const y = sampleY(p[0], p[1]);
+      if (y < minBase) minBase = y;
+      polyDm.push(toLocalDm(p[0], center.x), toLocalDm(p[1], center.z));
+    }
+    if (!Number.isFinite(minBase)) minBase = HEIGHT_BASE_M;
+    buildings.push({
+      osmId: b.osmId,
+      styleCode: b.styleCode,
+      floors: b.floors,
+      heightDm: Math.round(b.heightM * 10),
+      baseYdm: Math.round((minBase - HEIGHT_BASE_M) * 10),
+      name: b.name,
+      polyDm,
+    });
+  }
+
+  // Water
+  const water: TileWater[] = [];
+  for (const w of nearbyWater) {
+    if (w.isPolygon) {
+      const clipped = clipRingToBBoxXZ(w.pts, bbox);
+      if (clipped.length >= 3) {
+        const ptsDm: number[] = [];
+        for (const p of clipped) ptsDm.push(toLocalDm(p[0], center.x), toLocalDm(p[1], center.z));
+        water.push({
+          osmId: w.osmId,
+          isRiver: w.isRiver,
+          isPolygon: true,
+          widthDm: 0,
+          name: w.name,
+          ptsDm,
+        });
+      }
+    } else {
+      let current: PointXZ[] = [];
+      for (let i = 0; i < w.pts.length - 1; i++) {
+        const clip = clipSegmentToBBoxXZ(w.pts[i][0], w.pts[i][1], w.pts[i + 1][0], w.pts[i + 1][1], bbox);
+        if (!clip) {
+          if (current.length >= 2) {
+            const ptsDm: number[] = [];
+            for (const p of current) ptsDm.push(toLocalDm(p[0], center.x), toLocalDm(p[1], center.z));
+            water.push({
+              osmId: w.osmId,
+              isRiver: w.isRiver,
+              isPolygon: false,
+              widthDm: Math.round(w.widthM * 10),
+              name: w.name,
+              ptsDm,
+            });
+          }
+          current = [];
+          continue;
+        }
+        if (current.length === 0) current.push([clip.ax, clip.az]);
+        current.push([clip.bx, clip.bz]);
+      }
+      if (current.length >= 2) {
+        const ptsDm: number[] = [];
+        for (const p of current) ptsDm.push(toLocalDm(p[0], center.x), toLocalDm(p[1], center.z));
+        water.push({
+          osmId: w.osmId,
+          isRiver: w.isRiver,
+          isPolygon: false,
+          widthDm: Math.round(w.widthM * 10),
+          name: w.name,
+          ptsDm,
+        });
+      }
+    }
+  }
+
+  // Green areas
+  const green: TileGreenArea[] = [];
+  for (const g of nearbyGreen) {
+    const clipped = clipRingToBBoxXZ(g.pts, bbox);
+    if (clipped.length >= 3) {
+      const ptsDm: number[] = [];
+      for (const p of clipped) ptsDm.push(toLocalDm(p[0], center.x), toLocalDm(p[1], center.z));
+      green.push({
+        osmId: g.osmId,
+        kind: g.kind,
+        name: g.name,
+        ptsDm,
+      });
+    }
+  }
+
+  // Rail / Metro viaducts (clearance 8m, pillars every 30m)
+  const rail: TileRail[] = [];
+  for (const rl of nearbyRail) {
+    let current: PointXZ[] = [];
+    for (let i = 0; i < rl.pts.length - 1; i++) {
+      const clip = clipSegmentToBBoxXZ(rl.pts[i][0], rl.pts[i][1], rl.pts[i + 1][0], rl.pts[i + 1][1], bbox);
+      if (!clip) {
+        if (current.length >= 2) {
+          const ptsDm: number[] = [];
+          const yDm: number[] = [];
+          for (const p of current) {
+            ptsDm.push(toLocalDm(p[0], center.x), toLocalDm(p[1], center.z));
+            yDm.push(Math.round((sampleY(p[0], p[1]) + (rl.bridge ? 8 : 0) - HEIGHT_BASE_M) * 10));
+          }
+          const railObj: TileRail = {
+            osmId: rl.osmId,
+            kind: rl.kind,
+            bridge: rl.bridge,
+            tunnel: rl.tunnel,
+            layer: rl.layer,
+            name: rl.name,
+            ptsDm,
+          };
+          if (rl.bridge) {
+            railObj.yDm = yDm;
+            railObj.pillarsDm = samplePillarsAlongPolyline(current, 30, center.x, center.z);
+          }
+          rail.push(railObj);
+        }
+        current = [];
+        continue;
+      }
+      if (current.length === 0) current.push([clip.ax, clip.az]);
+      current.push([clip.bx, clip.bz]);
+    }
+    if (current.length >= 2) {
+      const ptsDm: number[] = [];
+      const yDm: number[] = [];
+      for (const p of current) {
+        ptsDm.push(toLocalDm(p[0], center.x), toLocalDm(p[1], center.z));
+        yDm.push(Math.round((sampleY(p[0], p[1]) + (rl.bridge ? 8 : 0) - HEIGHT_BASE_M) * 10));
+      }
+      const railObj: TileRail = {
+        osmId: rl.osmId,
+        kind: rl.kind,
+        bridge: rl.bridge,
+        tunnel: rl.tunnel,
+        layer: rl.layer,
+        name: rl.name,
+        ptsDm,
+      };
+      if (rl.bridge) {
+        railObj.yDm = yDm;
+        railObj.pillarsDm = samplePillarsAlongPolyline(current, 30, center.x, center.z);
+      }
+      rail.push(railObj);
+    }
+  }
+
+  // POIs strictly owned by this tile
+  const pois: TilePoi[] = [];
+  for (const poi of catalog.pois) {
+    const owner = worldToTileIndex(poi.x, poi.z);
+    if (owner.ix !== ix || owner.iz !== iz) continue;
+    pois.push({
+      osmId: poi.osmId,
+      name: poi.name,
+      category: poi.category,
+      xDm: toLocalDm(poi.x, center.x),
+      zDm: toLocalDm(poi.z, center.z),
+      yDm: Math.round((sampleY(poi.x, poi.z) - HEIGHT_BASE_M) * 10),
+    });
+  }
+
+  const boundaryGrid = buildBoundaryGridForTile(
+    bbox.minX,
+    bbox.minZ,
+    BOUNDARY_GRID_SIDE,
+    BOUNDARY_CELL_M,
+    boundaries,
+    municipalities,
+    barrios,
+    regionId
+  );
+
+  return {
+    tile: {
+      id,
+      ix,
+      iz,
+      centerX: center.x,
+      centerZ: center.z,
+      region: regionId,
+      renderRoads,
+      graphEdges,
+      buildings,
+      water,
+      green,
+      rail,
+      pois,
+      boundaryGrid,
+    },
+    heightDm,
+    minY,
+    maxY,
+    roadMeters,
+    bridgesCount,
+    tunnelsCount,
+  };
+}

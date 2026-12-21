@@ -1,0 +1,97 @@
+name: Hornear región Valle de Aburrá
+
+on:
+  workflow_dispatch:
+    inputs:
+      region:
+        description: 'Región a hornear (o "siguiente" para la primera pendiente)'
+        required: true
+        default: 'siguiente'
+        type: choice
+        options:
+          - siguiente
+          - caldas
+          - la-estrella
+          - sabaneta
+          - itagui
+          - envigado
+          - medellin-belen-guayabal
+          - medellin-poblado
+          - medellin-centro
+          - medellin-oriente
+          - medellin-noroccidente
+          - medellin-nororiente
+          - medellin-corregimientos
+          - bello
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  bake:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Restore bake cache (OSM + Terrarium)
+        uses: actions/cache@v4
+        with:
+          path: tools/bake-aburra/.cache
+          key: bake-aburra-cache-${{ inputs.region }}-${{ github.run_id }}
+          restore-keys: |
+            bake-aburra-cache-
+
+      - name: Install dependencies
+        run: npm install --legacy-peer-deps
+
+      - name: Run regional bake
+        id: bake
+        run: |
+          npm run bake:aburra -- --region="${{ inputs.region }}"
+          RESOLVED_ID=$(node -e 'const fs=require("fs"); const md=fs.readFileSync("tools/bake-aburra/report.md","utf8"); const m=md.match(/\(\x60([^\x60]+)\x60\)/); if(!m) process.exit(1); console.log(m[1]);')
+          echo "region_id=${RESOLVED_ID}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload bake report artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bake-report-${{ inputs.region }}-${{ github.run_id }}
+          path: tools/bake-aburra/report.md
+          if-no-files-found: warn
+
+      - name: Create branch and open Pull Request
+        if: success()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REGION_ID: ${{ steps.bake.outputs.region_id }}
+        run: |
+          BRANCH="map-data/${REGION_ID}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B "$BRANCH"
+          git add public/maps/aburra docs/aburra/regions.json
+          if git diff --cached --quiet; then
+            echo "No map data changes to commit."
+            exit 0
+          fi
+          git commit -m "data(aburra): hornear región ${REGION_ID}"
+          git push --force origin "$BRANCH"
+          if ! gh pr create \
+            --base main \
+            --head "$BRANCH" \
+            --title "Hornear región ${REGION_ID}" \
+            --body-file tools/bake-aburra/report.md; then
+            PR_URL="https://github.com/${GITHUB_REPOSITORY}/compare/main...${BRANCH}?expand=1"
+            echo "No se pudo crear el PR automáticamente (revisa permisos de Actions para crear PRs)." >> "$GITHUB_STEP_SUMMARY"
+            echo "Rama publicada: \`${BRANCH}\` — [Abrir PR manualmente](${PR_URL})" >> "$GITHUB_STEP_SUMMARY"
+          fi

@@ -1,0 +1,155 @@
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import type { BBoxLatLng, OsmResponse } from './types';
+
+export const OVERPASS_ENDPOINTS = [
+  'https://overpass-api.de/api/interpreter',
+  'https://overpass.kumi.systems/api/interpreter',
+] as const;
+
+export const MAX_CONCURRENT_REQUESTS = 2;
+export const MIN_REQUEST_INTERVAL_MS = 2000;
+export const PRIMARY_FAILURE_SWITCH_THRESHOLD = 3;
+
+export function formatOverpassBbox(bbox: BBoxLatLng): string {
+  return `${bbox.south.toFixed(6)},${bbox.west.toFixed(6)},${bbox.north.toFixed(6)},${bbox.east.toFixed(6)}`;
+}
+
+export function buildCellOverpassQuery(bbox: BBoxLatLng): string {
+  const b = formatOverpassBbox(bbox);
+  return `[out:json][timeout:120];
+(
+  way["highway"](${b});
+  way["building"](${b});
+  relation["building"](${b});
+  way["waterway"~"^(river|stream|canal)$"](${b});
+  way["natural"="water"](${b});
+  relation["natural"="water"](${b});
+  way["railway"~"^(subway|light_rail|tram|rail)$"](${b});
+  way["aerialway"~"^(gondola|cable_car)$"](${b});
+  way["leisure"~"^(park|pitch|playground|garden)$"](${b});
+  way["landuse"~"^(grass|forest|meadow|residential|industrial|commercial|cemetery)$"](${b});
+  node["amenity"](${b});
+  node["railway"="station"](${b});
+  node["place"](${b});
+);
+out body;
+>;
+out skel qt;`;
+}
+
+export function buildBoundariesOverpassQuery(): string {
+  return `[out:json][timeout:180];
+relation["boundary"="administrative"]["admin_level"~"^(6|7|8|9|10)$"](6.0550,-75.6800,6.3800,-75.5000);
+out geom;`;
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+export class OverpassClient {
+  private readonly cacheDir: string;
+  private endpointIdx = 0;
+  private consecutivePrimaryFailures = 0;
+  private inFlight = 0;
+  private lastDispatchMs = 0;
+  private readonly waiters: Array<() => void> = [];
+
+  constructor(cacheDir: string) {
+    this.cacheDir = cacheDir;
+  }
+
+  private async acquireSlot(): Promise<void> {
+    if (this.inFlight >= MAX_CONCURRENT_REQUESTS) {
+      await new Promise<void>((resolve) => this.waiters.push(resolve));
+    }
+    this.inFlight++;
+    const now = Date.now();
+    const waitMs = Math.max(0, this.lastDispatchMs + MIN_REQUEST_INTERVAL_MS - now);
+    this.lastDispatchMs = now + waitMs;
+    if (waitMs > 0) {
+      await sleep(waitMs);
+    }
+  }
+
+  private releaseSlot(): void {
+    this.inFlight--;
+    const next = this.waiters.shift();
+    if (next) next();
+  }
+
+  private async readCache(cacheFile: string): Promise<OsmResponse | null> {
+    try {
+      const raw = await fs.readFile(cacheFile, 'utf8');
+      return JSON.parse(raw) as OsmResponse;
+    } catch {
+      return null;
+    }
+  }
+
+  private async writeCache(cacheFile: string, data: OsmResponse): Promise<void> {
+    await fs.mkdir(path.dirname(cacheFile), { recursive: true });
+    await fs.writeFile(cacheFile, JSON.stringify(data), 'utf8');
+  }
+
+  private async executeQuery(cacheKey: string, query: string): Promise<OsmResponse> {
+    const cacheFile = path.join(this.cacheDir, 'osm', `${cacheKey}.json`);
+    const cached = await this.readCache(cacheFile);
+    if (cached) return cached;
+
+    const maxAttempts = 6;
+    let lastError: unknown;
+
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      await this.acquireSlot();
+      const endpoint = OVERPASS_ENDPOINTS[this.endpointIdx];
+      try {
+        const res = await fetch(endpoint, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8',
+            'User-Agent': 'caldas-zona-sur-aburra-baker/1.0',
+          },
+          body: new URLSearchParams({ data: query }).toString(),
+        });
+
+        if (res.status === 429 || res.status === 504 || res.status >= 500) {
+          throw new Error(`Overpass HTTP ${res.status} at ${endpoint}`);
+        }
+        if (!res.ok) {
+          throw new Error(`Overpass fatal HTTP ${res.status} at ${endpoint}`);
+        }
+
+        const data = (await res.json()) as OsmResponse;
+        this.consecutivePrimaryFailures = 0;
+        await this.writeCache(cacheFile, data);
+        return data;
+      } catch (err) {
+        lastError = err;
+        if (this.endpointIdx === 0) {
+          this.consecutivePrimaryFailures++;
+          if (this.consecutivePrimaryFailures >= PRIMARY_FAILURE_SWITCH_THRESHOLD) {
+            this.endpointIdx = 1;
+          }
+        }
+        if (attempt < maxAttempts) {
+          const backoffMs = Math.min(30000, 1500 * Math.pow(2, attempt - 1));
+          await sleep(backoffMs);
+        }
+      } finally {
+        this.releaseSlot();
+      }
+    }
+
+    throw new Error(`Failed Overpass query "${cacheKey}": ${String(lastError)}`);
+  }
+
+  fetchBoundaries(): Promise<OsmResponse> {
+    return this.executeQuery('boundaries_aburra', buildBoundariesOverpassQuery());
+  }
+
+  fetchCell(bbox: BBoxLatLng, cellKey: string): Promise<OsmResponse> {
+    return this.executeQuery(`cell_${cellKey}`, buildCellOverpassQuery(bbox));
+  }
+}

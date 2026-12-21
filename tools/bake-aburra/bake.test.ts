@@ -1,0 +1,238 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import zlib from 'node:zlib';
+import { promisify } from 'node:util';
+import { runBake, selectTargetRegion } from './pipeline';
+import { readHeightTileGz } from './terrain';
+import { readGraphBin } from './graphBuilder';
+import { HEIGHT_SAMPLES_PER_SIDE, tileKey } from './geometry';
+import { createTwoNeighborBakeFixture } from './fixtures/twoNeighborRegionsFixture';
+import type { AburraManifest, LodSupertileData, RegionsFile, TileData } from './types';
+
+const gunzipAsync = promisify(zlib.gunzip);
+
+async function sha256(filePath: string): Promise<string> {
+  const data = await fs.readFile(filePath);
+  return crypto.createHash('sha256').update(data).digest('hex');
+}
+
+async function readTileJson(tilesDir: string, id: string): Promise<TileData> {
+  const gz = await fs.readFile(path.join(tilesDir, `t_${id}.json.gz`));
+  const raw = await gunzipAsync(gz);
+  return JSON.parse(raw.toString('utf8')) as TileData;
+}
+
+async function makeTempDir(prefix: string): Promise<string> {
+  return fs.mkdtemp(path.join(os.tmpdir(), prefix));
+}
+
+test('two-neighbor offline bake: shared border exact, region A immutable, CSR graph connected, no duplicate border roads', async () => {
+  const tmpDir = await makeTempDir('aburra-bake-test-');
+  try {
+    const fixture = createTwoNeighborBakeFixture();
+    const outputDir = path.join(tmpDir, 'out');
+    const regionsPath = path.join(tmpDir, 'regions.json');
+    const reportPath = path.join(tmpDir, 'report.md');
+    await fs.writeFile(regionsPath, JSON.stringify(fixture.regionsFile, null, 2), 'utf8');
+
+    // Bake region 1 (region-sur)
+    const report1 = await runBake({
+      regionArg: 'siguiente',
+      outputDir,
+      regionsPath,
+      reportPath,
+      providers: fixture.providers,
+      baseSupertiles: { cols: 2, rows: 2 },
+      now: new Date('2026-12-21T12:00:00Z'),
+    });
+
+    assert.equal(report1.regionId, 'region-sur');
+    assert.equal(report1.newTilesCount, 1);
+    assert.equal(report1.nanTiles.length, 0);
+
+    const tilesDir = path.join(outputDir, 'tiles');
+    const southId = tileKey(fixture.southTile.ix, fixture.southTile.iz);
+    const northId = tileKey(fixture.northTile.ix, fixture.northTile.iz);
+
+    const southHeightPath = path.join(tilesDir, `h_${southId}.bin.gz`);
+    const southJsonPath = path.join(tilesDir, `t_${southId}.json.gz`);
+    const southHeightHashBefore = await sha256(southHeightPath);
+    const southJsonHashBefore = await sha256(southJsonPath);
+
+    // Bake region 2 (region-norte) using "siguiente"
+    const report2 = await runBake({
+      regionArg: 'siguiente',
+      outputDir,
+      regionsPath,
+      reportPath,
+      providers: fixture.providers,
+      baseSupertiles: { cols: 2, rows: 2 },
+      now: new Date('2026-12-21T12:05:00Z'),
+    });
+
+    assert.equal(report2.regionId, 'region-norte');
+    assert.equal(report2.newTilesCount, 1);
+    assert.equal(report2.nanTiles.length, 0);
+    assert.equal(report2.bridgesCount >= 1, true);
+    assert.equal(report2.tunnelsCount >= 1, true);
+
+    // 1. Existing region A tile files are untouched byte-for-byte
+    assert.equal(await sha256(southHeightPath), southHeightHashBefore);
+    assert.equal(await sha256(southJsonPath), southJsonHashBefore);
+
+    // 2. Shared terrain border matches bit-for-bit (exact Int16 dm across all 126 border samples)
+    const southDm = await readHeightTileGz(southHeightPath);
+    const northDm = await readHeightTileGz(path.join(tilesDir, `h_${northId}.bin.gz`));
+    assert.ok(southDm !== null && northDm !== null);
+    if (!southDm || !northDm) throw new Error('Missing height tiles');
+    const N = HEIGHT_SAMPLES_PER_SIDE;
+    for (let cx = 0; cx < N; cx++) {
+      const northBottom: number = northDm[(N - 1) * N + cx];
+      const southTop: number = southDm[cx];
+      assert.equal(northBottom, southTop, `Shared border mismatch at col ${cx}: north=${northBottom} south=${southTop}`);
+    }
+
+    // 3. Global CSR graph.bin.gz merges across both regions into a single connected network
+    const graphGz = await fs.readFile(path.join(outputDir, 'graph.bin.gz'));
+    const graph = await readGraphBin(graphGz);
+    assert.ok(graph.nodeCount >= 10, `Expected >=10 merged graph nodes, got ${graph.nodeCount}`);
+    assert.ok(graph.edgeCount >= 10, `Expected >=10 directed edges, got ${graph.edgeCount}`);
+    assert.equal(report2.graphStats.largestComponentPct, 100);
+    assert.ok(graph.names.includes('Avenida Regional'));
+    assert.ok(graph.names.includes('Calle Frontera'));
+
+    // 4. Collinear border road ("Calle Frontera") must NOT be emitted in renderRoads of BOTH tiles
+    const southTile = await readTileJson(tilesDir, southId);
+    const northTile = await readTileJson(tilesDir, northId);
+    const southBorderRoads = southTile.renderRoads.filter((r) => r.name === 'Calle Frontera');
+    const northBorderRoads = northTile.renderRoads.filter((r) => r.name === 'Calle Frontera');
+    assert.equal(
+      southBorderRoads.length + northBorderRoads.length,
+      1,
+      `Expected border road to appear in exactly 1 tile, got south=${southBorderRoads.length}, north=${northBorderRoads.length}`
+    );
+
+    // 5. Bridge, tunnel, metro viaduct, and station POI checks
+    const bridge = northTile.renderRoads.find((r) => r.name === 'Puente Río');
+    assert.ok(bridge && bridge.bridge);
+    assert.ok(bridge.yDm && bridge.yDm.length >= 2);
+    assert.ok(bridge.pillarsDm && bridge.pillarsDm.length >= 2);
+
+    const tunnel = northTile.renderRoads.find((r) => r.name === 'Túnel Norte');
+    assert.ok(tunnel && tunnel.tunnel);
+    assert.ok(tunnel.tunnelPortalsDm && tunnel.tunnelPortalsDm.length >= 2);
+
+    const metro = northTile.rail.find((r) => r.kind === 'subway');
+    assert.ok(metro && metro.bridge && metro.pillarsDm && metro.pillarsDm.length >= 2);
+    assert.ok(northTile.pois.some((p) => p.category === 'metro_station'));
+
+    // 6. Manifest, LOD supertiles, base terrain index, and regions.json updates
+    const manifest = JSON.parse(await fs.readFile(path.join(outputDir, 'manifest.json'), 'utf8')) as AburraManifest;
+    assert.equal(manifest.regions.length, 2);
+    assert.ok(manifest.tiles[southId]);
+    assert.ok(manifest.tiles[northId]);
+    assert.ok(manifest.attribution.length >= 2);
+
+    const lodFiles = await fs.readdir(path.join(outputDir, 'lod'));
+    assert.ok(lodFiles.some((f) => f.endsWith('.json.gz')));
+    const lodRaw = await gunzipAsync(await fs.readFile(path.join(outputDir, 'lod', lodFiles[0])));
+    const lodData = JSON.parse(lodRaw.toString('utf8')) as LodSupertileData;
+    assert.ok(lodData.volumes.length >= 1);
+
+    const baseIndex = JSON.parse(await fs.readFile(path.join(outputDir, 'base', 'index.json'), 'utf8'));
+    assert.equal(baseIndex.files.length, 4);
+
+    const updatedRegions = JSON.parse(await fs.readFile(regionsPath, 'utf8')) as RegionsFile;
+    assert.equal(updatedRegions.regiones[0].horneada?.tiles, 1);
+    assert.equal(updatedRegions.regiones[0].horneada?.adminLevel, 6);
+    assert.ok(updatedRegions.regiones[0].teletransporte !== null);
+    assert.equal(updatedRegions.regiones[1].horneada?.tiles, 1);
+    assert.ok(updatedRegions.regiones[1].teletransporte !== null);
+
+    // Selecting "siguiente" when all regions are baked throws clearly
+    assert.throws(() => selectTargetRegion(updatedRegions, 'siguiente'));
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('ambiguous region boundary aborts without baking and writes candidate list to report.md', async () => {
+  const tmpDir = await makeTempDir('aburra-bake-ambig-');
+  try {
+    const fixture = createTwoNeighborBakeFixture();
+    const outputDir = path.join(tmpDir, 'out');
+    const regionsPath = path.join(tmpDir, 'regions.json');
+    const reportPath = path.join(tmpDir, 'report.md');
+    await fs.writeFile(regionsPath, JSON.stringify(fixture.regionsFile, null, 2), 'utf8');
+
+    await assert.rejects(
+      () =>
+        runBake({
+          regionArg: 'region-sur',
+          outputDir,
+          regionsPath,
+          reportPath,
+          baseSupertiles: { cols: 1, rows: 1 },
+          providers: {
+            ...fixture.providers,
+            fetchBoundaries: async () => fixture.ambiguousBoundaries,
+          },
+        }),
+      /múltiples coincidencias/
+    );
+
+    // No tiles written
+    const tilesDir = path.join(outputDir, 'tiles');
+    const files = await fs.readdir(tilesDir);
+    assert.equal(files.length, 0);
+
+    // report.md contains candidate table
+    const reportMd = await fs.readFile(reportPath, 'utf8');
+    assert.match(reportMd, /Relaciones administrativas candidatas/);
+    assert.match(reportMd, /9501/);
+    assert.match(reportMd, /9502/);
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('NaN elevation grid aborts bake and reports failing tile id', async () => {
+  const tmpDir = await makeTempDir('aburra-bake-nan-');
+  try {
+    const fixture = createTwoNeighborBakeFixture();
+    const outputDir = path.join(tmpDir, 'out');
+    const regionsPath = path.join(tmpDir, 'regions.json');
+    const reportPath = path.join(tmpDir, 'report.md');
+    await fs.writeFile(regionsPath, JSON.stringify(fixture.regionsFile, null, 2), 'utf8');
+
+    await assert.rejects(
+      () =>
+        runBake({
+          regionArg: 'region-sur',
+          outputDir,
+          regionsPath,
+          reportPath,
+          baseSupertiles: { cols: 1, rows: 1 },
+          providers: {
+            ...fixture.providers,
+            sampleElevationGrid: async (_minX, _minZ, cols, rows) => {
+              const arr = new Float32Array(cols * rows);
+              arr.fill(1500);
+              if (cols === HEIGHT_SAMPLES_PER_SIDE) arr[42] = Number.NaN;
+              return arr;
+            },
+          },
+        }),
+      /NaN/
+    );
+
+    const reportMd = await fs.readFile(reportPath, 'utf8');
+    assert.match(reportMd, /NaN/);
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
