@@ -16,6 +16,8 @@ import { CALDAS_MAP, isPointInsideStaticColliderXZ } from '../../game/geo';
 import {
   BASE_CELLS_PER_SIDE,
   BUILDING_BURY_DEPTH_M,
+  TERRAIN_MID_SAMPLE_STEP,
+  TERRAIN_NEAR_SAMPLE_STEP,
   TERRAIN_SKIRT_DROP_M,
   TileStreamer,
   buildBaseSupertileGeometryData,
@@ -196,6 +198,211 @@ test('F5 terrain builds local vertices, hanging skirts, neighbor normals, and 50
   const allHidden = compactBaseSupertileIndices(baseData, scratch, 0xffff);
   assert.equal(allHidden, 0);
   assert.equal(BASE_CELLS_PER_SIDE * BASE_CELLS_PER_SIDE, 16);
+});
+
+test('F5 terrain sampleStep: near 126x126, mid 32x32, exact shared borders, skirts, and ring transitions', async () => {
+  const srcN = 126;
+  const tileSize = 500;
+  const spacing = 4;
+
+  // Build undulating height grids sharing exact east-west and north-south borders
+  const makeWaveGrid = (originX: number, originZ: number): DecodedHeightGrid => {
+    const count = srcN * srcN;
+    const heightsDm = new Int16Array(count);
+    const heightsY = new Float32Array(count);
+    let minGameY = Infinity;
+    let maxGameY = -Infinity;
+    for (let rz = 0; rz < srcN; rz++) {
+      const wz = originZ + rz * spacing;
+      for (let cx = 0; cx < srcN; cx++) {
+        const wx = originX + cx * spacing;
+        const y = 320 + Math.sin(wx * 0.017) * 28 + Math.cos(wz * 0.023) * 19 + (wx - wz) * 0.03;
+        const dm = Math.round(y * 10);
+        const quantizedY = dm * 0.1;
+        const idx = rz * srcN + cx;
+        heightsDm[idx] = dm;
+        heightsY[idx] = quantizedY;
+        if (quantizedY < minGameY) minGameY = quantizedY;
+        if (quantizedY > maxGameY) maxGameY = quantizedY;
+      }
+    }
+    return { samplesPerSide: srcN, heightsDm, heightsY, heightBase: 1300, minGameY, maxGameY };
+  };
+
+  const westNearGrid = makeWaveGrid(0, 0);
+  const eastMidGrid = makeWaveGrid(tileSize, 0);
+  const southMidGrid = makeWaveGrid(0, tileSize);
+  const southEastMidGrid = makeWaveGrid(tileSize, tileSize);
+
+  const nearGeom = buildTileTerrainGeometryData(
+    westNearGrid,
+    tileSize,
+    spacing,
+    { east: eastMidGrid, south: southMidGrid },
+    false,
+    TERRAIN_NEAR_SAMPLE_STEP
+  );
+  const midEastGeom = buildTileTerrainGeometryData(
+    eastMidGrid,
+    tileSize,
+    spacing,
+    { west: westNearGrid, south: southEastMidGrid },
+    false,
+    TERRAIN_MID_SAMPLE_STEP
+  );
+  const midSouthGeom = buildTileTerrainGeometryData(
+    southMidGrid,
+    tileSize,
+    spacing,
+    { north: westNearGrid, east: southEastMidGrid },
+    false,
+    TERRAIN_MID_SAMPLE_STEP
+  );
+
+  // Near: 126x126 surface + 4*126 skirts = 16380 vertices
+  const expectedNearVerts = 126 * 126 + 4 * 126;
+  assert.equal(nearGeom.positions.length / 3, expectedNearVerts);
+  assert.equal(nearGeom.indices.length, (125 * 125 + 4 * 125) * 6);
+
+  // Mid: 32x32 surface + 4*32 skirts = 1152 vertices
+  const expectedMidVerts = 32 * 32 + 4 * 32;
+  assert.equal(midEastGeom.positions.length / 3, expectedMidVerts);
+  assert.equal(midEastGeom.indices.length, (31 * 31 + 4 * 31) * 6);
+  assert.equal(midSouthGeom.positions.length / 3, expectedMidVerts);
+
+  // Build lookup of near tile east border (local x = +250) keyed by local z
+  const nearEastByZ = new Map<string, { y: number; nx: number; ny: number; nz: number }>();
+  for (let rz = 0; rz < 126; rz++) {
+    const idx = rz * 126 + 125;
+    const vi = idx * 3;
+    assert.equal(nearGeom.positions[vi], tileSize * 0.5);
+    nearEastByZ.set(nearGeom.positions[vi + 2].toFixed(3), {
+      y: nearGeom.positions[vi + 1],
+      nx: nearGeom.normals[vi],
+      ny: nearGeom.normals[vi + 1],
+      nz: nearGeom.normals[vi + 2],
+    });
+  }
+
+  // Every vertex on the mid east tile's west border (local x = -250) matches near east border exactly (incl. last edge rz=31 -> z=+250)
+  const midN = 32;
+  for (let rz = 0; rz < midN; rz++) {
+    const idx = rz * midN;
+    const vi = idx * 3;
+    assert.equal(midEastGeom.positions[vi], -tileSize * 0.5);
+    const zVal = midEastGeom.positions[vi + 2];
+    if (rz === 0) assert.equal(zVal, -tileSize * 0.5);
+    if (rz === midN - 1) assert.equal(zVal, tileSize * 0.5);
+    const match = nearEastByZ.get(zVal.toFixed(3));
+    assert.ok(match, `Missing near east border vertex for z=${zVal}`);
+    assert.equal(midEastGeom.positions[vi + 1], match.y, `Height mismatch at east-west border z=${zVal}`);
+    assert.ok(Math.abs(midEastGeom.normals[vi] - match.nx) < 1e-6);
+    assert.ok(Math.abs(midEastGeom.normals[vi + 1] - match.ny) < 1e-6);
+    assert.ok(Math.abs(midEastGeom.normals[vi + 2] - match.nz) < 1e-6);
+
+    // Hanging skirt vertex directly below west border edge
+    const skirtVi = (midN * midN + midN * 2 + rz) * 3;
+    assert.equal(midEastGeom.positions[skirtVi], -tileSize * 0.5);
+    assert.equal(midEastGeom.positions[skirtVi + 1], match.y - TERRAIN_SKIRT_DROP_M);
+    assert.equal(midEastGeom.positions[skirtVi + 2], zVal);
+  }
+
+  // Also verify north-south shared border (near z = +250 vs mid south z = -250)
+  const nearSouthByX = new Map<string, { y: number; nx: number; ny: number; nz: number }>();
+  for (let cx = 0; cx < 126; cx++) {
+    const idx = 125 * 126 + cx;
+    const vi = idx * 3;
+    assert.equal(nearGeom.positions[vi + 2], tileSize * 0.5);
+    nearSouthByX.set(nearGeom.positions[vi].toFixed(3), {
+      y: nearGeom.positions[vi + 1],
+      nx: nearGeom.normals[vi],
+      ny: nearGeom.normals[vi + 1],
+      nz: nearGeom.normals[vi + 2],
+    });
+  }
+  for (let cx = 0; cx < midN; cx++) {
+    const vi = cx * 3;
+    assert.equal(midSouthGeom.positions[vi + 2], -tileSize * 0.5);
+    const xVal = midSouthGeom.positions[vi];
+    if (cx === 0) assert.equal(xVal, -tileSize * 0.5);
+    if (cx === midN - 1) assert.equal(xVal, tileSize * 0.5);
+    const match = nearSouthByX.get(xVal.toFixed(3));
+    assert.ok(match, `Missing near south border vertex for x=${xVal}`);
+    assert.equal(midSouthGeom.positions[vi + 1], match.y, `Height mismatch at north-south border x=${xVal}`);
+    assert.ok(Math.abs(midSouthGeom.normals[vi] - match.nx) < 1e-6);
+    assert.ok(Math.abs(midSouthGeom.normals[vi + 1] - match.ny) < 1e-6);
+    assert.ok(Math.abs(midSouthGeom.normals[vi + 2] - match.nz) < 1e-6);
+  }
+
+  // Verify ring transitions (mid -> near -> mid) rebuild terrain vertex count & keep step on neighbor normal refresh
+  const realDir = path.resolve('public/maps/aburra');
+  let hasRealCaldas = false;
+  try {
+    await fs.access(path.join(realDir, 'manifest.json'));
+    hasRealCaldas = true;
+  } catch {
+    hasRealCaldas = false;
+  }
+  if (hasRealCaldas) {
+    const streamer = new TileStreamer({
+      baseUrl: '/maps/aburra',
+      preset: 'medium',
+      disableWorker: true,
+      fetchBytes: makeDiskFetchBytes(realDir),
+    });
+    await streamer.init();
+    const manifest = streamer.getManifest()!;
+    const tileKeys = Object.keys(manifest.tiles);
+    const key = tileKeys[0];
+    const [ix, iz] = key.split('_').map(Number);
+    const cx = manifest.gridOriginXZ.minX + (ix + 0.5) * manifest.tileSize;
+    const cz = manifest.gridOriginXZ.minZ + (iz + 0.5) * manifest.tileSize;
+    streamer.update(cx, cz, 0, 0, false);
+    await streamer.waitForIdle();
+
+    const scene = new THREE.Scene();
+    const { bundle } = makeHeadlessMaterials();
+    const world = new AburraStreamingWorld({ scene, streamer, materials: bundle });
+    const getTerrainVertCount = (tileId: string): number => {
+      const grp = world.rootGroup.children.find((c) => c.name.startsWith(`aburra-tile-${tileId}-`));
+      assert.ok(grp, `Expected mounted tile group for ${tileId}`);
+      const terrain = grp.children.find((c) => c.name === 'terrain') as THREE.Mesh | undefined;
+      assert.ok(terrain, `Expected terrain mesh for ${tileId}`);
+      return terrain.geometry.getAttribute('position').count;
+    };
+
+    assert.equal(world.mountTile(key, 'mid'), true);
+    assert.equal(getTerrainVertCount(key), expectedMidVerts);
+
+    // Trigger neighbor mount while tile is mid -> neighbor normal refresh must keep step 4 (1152 verts)
+    const midNeighborKey = streamer.getActiveMidKeys().find((k) => {
+      if (k === key) return false;
+      const [nx, nz] = k.split('_').map(Number);
+      return Math.abs(nx - ix) + Math.abs(nz - iz) === 1;
+    }) ?? streamer.getActiveNearKeys().find((k) => {
+      if (k === key) return false;
+      const [nx, nz] = k.split('_').map(Number);
+      return Math.abs(nx - ix) + Math.abs(nz - iz) === 1;
+    });
+    if (midNeighborKey) {
+      world.mountTile(midNeighborKey, 'mid');
+      world.flushBuildQueue(1, 50);
+      assert.equal(getTerrainVertCount(key), expectedMidVerts);
+      assert.equal(getTerrainVertCount(midNeighborKey), expectedMidVerts);
+    }
+
+    // Upgrade mid -> near
+    assert.equal(world.mountTile(key, 'near'), true);
+    assert.equal(getTerrainVertCount(key), expectedNearVerts);
+
+    // Downgrade near -> mid
+    assert.equal(world.mountTile(key, 'mid'), true);
+    assert.equal(getTerrainVertCount(key), expectedMidVerts);
+
+    world.dispose();
+    bundle.dispose();
+    streamer.dispose();
+  }
 });
 
 test('F5 near/mid/lod builders include roads, bridges, tunnel portals, water, green, rail, and 5 m buried buildings', () => {

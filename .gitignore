@@ -7,3 +7,4 @@ coverage/
 .env*
 !.env.example
 tools/bake-aburra/.cache/
+public/assets/aistudio/

@@ -33,6 +33,8 @@ Integrar siguiente región: `la-estrella` (ejecutar `bake-aburra` primero).
   - `src/world/streaming/tileWorker.ts` y `src/world/streaming/playableBoundary.ts`: corregida detección de Web Worker de módulo (`importScripts` existe en Chromium) y estado «Cargando zona…» mientras carga el manifiesto.
   - `src/game/devTools.ts`: límites verticales de `stepNoclipMovement` relativos al terreno (`nextSurfY - 24` a `nextSurfY + 260`).
   - Eliminada imagen sin uso `public/assets/aistudio/image_acd93af4.png`.
+  - `src/world/streaming/aburraGeometry.ts` y `src/game3d/AburraStreamingWorld.ts`: añadido parámetro `sampleStep` a `buildTileTerrainGeometryData` con constantes `TERRAIN_NEAR_SAMPLE_STEP = 1` (126×126, 16 380 vértices con faldones) y `TERRAIN_MID_SAMPLE_STEP = 4` (32×32, 1 152 vértices con faldones, preservando muestras exactas de borde `0` y `srcN - 1` = `125` y normales de vecino a resolución completa). `TileRig` guarda `terrainSampleStep` para reconstruir al cambiar de anillo (`mid <-> near`) y conservar el paso en `refreshTileTerrainNormals`. Añadido test en `src/world/streaming/f5.test.ts` validando conteo de vértices por anillo, coincidencia exacta de bordes entre tiles cercano y medio vecinos (E-O y N-S), faldones y transiciones de anillo.
+  - Limpieza: eliminado todo `public/assets/aistudio/` tras verificar 0 referencias en el código, agregado `public/assets/aistudio/` a `.gitignore` y anotada la regla en `docs/aburra/PLAN.md`.
 
 ## Problemas conocidos
 - El `manifest.json` tiene el municipio `"caldas"` duplicado con `"Caldas"` y un barrio con nombre vacío (no se editan los datos horneados a mano).

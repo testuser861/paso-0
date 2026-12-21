@@ -4,6 +4,8 @@ import { StaticColliderIndex } from '../game/staticColliderIndex';
 import type { RoadNode, RoadSegment } from '../game/types';
 import {
   BASE_CELLS_PER_SIDE,
+  TERRAIN_MID_SAMPLE_STEP,
+  TERRAIN_NEAR_SAMPLE_STEP,
   buildBaseSupertileGeometryData,
   buildLodSupertileGeometryData,
   buildTileMidGeometryBundle,
@@ -42,6 +44,7 @@ interface TileRig {
   ix: number;
   iz: number;
   ring: 'near' | 'mid';
+  terrainSampleStep: number;
   group: THREE.Group;
   terrainMesh: THREE.Mesh;
   terrainGeom: THREE.BufferGeometry;
@@ -521,11 +524,15 @@ export class AburraStreamingWorld {
       this.populationDirty = true;
     }
 
+    const terrainSampleStep =
+      ring === 'near' ? TERRAIN_NEAR_SAMPLE_STEP : TERRAIN_MID_SAMPLE_STEP;
+
     this.tileRigs.set(key, {
       key,
       ix: tile.ix,
       iz: tile.iz,
       ring,
+      terrainSampleStep,
       group,
       terrainMesh,
       terrainGeom,
@@ -582,7 +589,8 @@ export class AburraStreamingWorld {
       manifest.tileSize,
       manifest.heightSpacing,
       neighbors,
-      rig.hasUrban
+      rig.hasUrban,
+      rig.terrainSampleStep
     );
     const nextGeom = this.trackGeometry(createIndexedBufferGeometry(nextData));
     const oldGeom = rig.terrainGeom;

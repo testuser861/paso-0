@@ -21,6 +21,8 @@ import type {
 
 export const BUILDING_BURY_DEPTH_M = 5.0;
 export const TERRAIN_SKIRT_DROP_M = 18.0;
+export const TERRAIN_NEAR_SAMPLE_STEP = 1;
+export const TERRAIN_MID_SAMPLE_STEP = 4;
 export const BASE_CELLS_PER_SIDE = 4; // 4x4 = 16 cells of 500 m inside each 2x2 km supertile
 
 /** Converts absolute altitude in meters (as stored in graph.bin) to game Y (altitude - heightBase). */
@@ -230,18 +232,46 @@ function sampleTerrainVertexColor(gameY: number, isUrban: boolean): [number, num
 }
 
 /**
+ * Builds 1D source height-grid indices for a given sampling step.
+ * Always includes index 0 and the exact border index (srcN - 1) so coarser rings
+ * share exact edge vertices with full-resolution neighbors.
+ * For srcN = 126: step 1 -> 126 samples (0..125), step 4 -> 32 samples (0, 4, ..., 120, 125).
+ */
+function buildTerrainSampleIndices(srcN: number, sampleStep: number): Int32Array {
+  const step = Math.max(1, Math.floor(sampleStep));
+  if (step === 1 || srcN <= 2) {
+    const out = new Int32Array(srcN);
+    for (let i = 0; i < srcN; i++) out[i] = i;
+    return out;
+  }
+  const outN = Math.max(2, Math.floor((srcN - 1) / step) + 1);
+  const out = new Int32Array(outN);
+  for (let i = 0; i < outN - 1; i++) {
+    out[i] = i * step;
+  }
+  out[outN - 1] = srcN - 1;
+  return out;
+}
+
+/**
  * Builds a local-space terrain BufferGeometry payload (centered at tile center) with:
+ * - Optional downsampling via `sampleStep` (1 = full resolution, 4 = 32x32 for 126x126 grids)
+ *   always preserving exact border samples 0 and srcN - 1
  * - Seamless edge normals using neighboring height grids when available
- * - 18 m hanging skirts along all 4 sides to seal T-junctions against coarser base terrain
+ * - 18 m hanging skirts along all 4 sides to seal T-junctions against coarser base/neighbor terrain
  */
 export function buildTileTerrainGeometryData(
   grid: DecodedHeightGrid,
   tileSizeM: number,
   spacingM: number,
   neighbors?: NeighborHeightGrids,
-  hasUrbanFeatures = false
+  hasUrbanFeatures = false,
+  sampleStep: number = TERRAIN_NEAR_SAMPLE_STEP
 ): RawIndexedGeometryData {
-  const N = grid.samplesPerSide;
+  const srcN = grid.samplesPerSide;
+  const srcSegs = srcN - 1;
+  const sampleIdx = buildTerrainSampleIndices(srcN, sampleStep);
+  const N = sampleIdx.length;
   const half = tileSizeM * 0.5;
   const segs = N - 1;
   const baseVertCount = N * N;
@@ -255,46 +285,48 @@ export function buildTileTerrainGeometryData(
 
   const sampleHeightWithNeighbors = (cx: number, rz: number): number => {
     if (cx < 0) {
-      if (neighbors?.west && neighbors.west.samplesPerSide === N) {
-        return neighbors.west.heightsY[Math.max(0, Math.min(N - 1, rz)) * N + (N - 2)];
+      if (neighbors?.west && neighbors.west.samplesPerSide === srcN) {
+        return neighbors.west.heightsY[Math.max(0, Math.min(srcN - 1, rz)) * srcN + (srcN - 2)];
       }
-      return grid.heightsY[Math.max(0, Math.min(N - 1, rz)) * N];
+      return grid.heightsY[Math.max(0, Math.min(srcN - 1, rz)) * srcN];
     }
-    if (cx >= N) {
-      if (neighbors?.east && neighbors.east.samplesPerSide === N) {
-        return neighbors.east.heightsY[Math.max(0, Math.min(N - 1, rz)) * N + 1];
+    if (cx >= srcN) {
+      if (neighbors?.east && neighbors.east.samplesPerSide === srcN) {
+        return neighbors.east.heightsY[Math.max(0, Math.min(srcN - 1, rz)) * srcN + 1];
       }
-      return grid.heightsY[Math.max(0, Math.min(N - 1, rz)) * N + (N - 1)];
+      return grid.heightsY[Math.max(0, Math.min(srcN - 1, rz)) * srcN + (srcN - 1)];
     }
     if (rz < 0) {
-      if (neighbors?.north && neighbors.north.samplesPerSide === N) {
-        return neighbors.north.heightsY[(N - 2) * N + cx];
+      if (neighbors?.north && neighbors.north.samplesPerSide === srcN) {
+        return neighbors.north.heightsY[(srcN - 2) * srcN + cx];
       }
       return grid.heightsY[cx];
     }
-    if (rz >= N) {
-      if (neighbors?.south && neighbors.south.samplesPerSide === N) {
-        return neighbors.south.heightsY[N + cx];
+    if (rz >= srcN) {
+      if (neighbors?.south && neighbors.south.samplesPerSide === srcN) {
+        return neighbors.south.heightsY[srcN + cx];
       }
-      return grid.heightsY[(N - 1) * N + cx];
+      return grid.heightsY[(srcN - 1) * srcN + cx];
     }
-    return grid.heightsY[rz * N + cx];
+    return grid.heightsY[rz * srcN + cx];
   };
 
   for (let rz = 0; rz < N; rz++) {
-    const lz = -half + rz * spacingM;
-    const vCoord = 1 - rz / segs;
+    const sz = sampleIdx[rz];
+    const lz = -half + sz * spacingM;
+    const vCoord = 1 - sz / srcSegs;
     for (let cx = 0; cx < N; cx++) {
+      const sx = sampleIdx[cx];
       const idx = rz * N + cx;
       const vi = idx * 3;
       const ui = idx * 2;
-      const lx = -half + cx * spacingM;
-      const y = grid.heightsY[idx];
+      const lx = -half + sx * spacingM;
+      const y = grid.heightsY[sz * srcN + sx];
 
-      const hL = sampleHeightWithNeighbors(cx - 1, rz);
-      const hR = sampleHeightWithNeighbors(cx + 1, rz);
-      const hD = sampleHeightWithNeighbors(cx, rz - 1);
-      const hU = sampleHeightWithNeighbors(cx, rz + 1);
+      const hL = sampleHeightWithNeighbors(sx - 1, sz);
+      const hR = sampleHeightWithNeighbors(sx + 1, sz);
+      const hD = sampleHeightWithNeighbors(sx, sz - 1);
+      const hU = sampleHeightWithNeighbors(sx, sz + 1);
       const nx = hL - hR;
       const ny = spacingM * 2;
       const nz = hD - hU;
@@ -308,7 +340,7 @@ export function buildTileTerrainGeometryData(
       normals[vi + 1] = ny * invLen;
       normals[vi + 2] = nz * invLen;
 
-      uvs[ui] = cx / segs;
+      uvs[ui] = sx / srcSegs;
       uvs[ui + 1] = vCoord;
 
       const [cr, cg, cb] = sampleTerrainVertexColor(y, hasUrbanFeatures);
@@ -1052,7 +1084,14 @@ export function buildTileNearGeometryBundle(
   neighbors?: NeighborHeightGrids
 ): TileNearGeometryBundle {
   const hasUrban = tile.buildings.length > 0 || tile.renderRoads.length > 0;
-  const terrain = buildTileTerrainGeometryData(grid, tileSizeM, heightSpacingM, neighbors, hasUrban);
+  const terrain = buildTileTerrainGeometryData(
+    grid,
+    tileSizeM,
+    heightSpacingM,
+    neighbors,
+    hasUrban,
+    TERRAIN_NEAR_SAMPLE_STEP
+  );
   const { roads, bridges, tunnelPortals } = buildRoadAndTunnelData(tile.renderRoads, grid, tileSizeM);
   const water = buildWaterGeometryData(tile.water, grid, tileSizeM);
   const green = buildGreenGeometryData(tile.green, grid, tileSizeM);
@@ -1073,7 +1112,14 @@ export function buildTileMidGeometryBundle(
   neighbors?: NeighborHeightGrids
 ): TileMidGeometryBundle {
   const hasUrban = tile.buildings.length > 0 || tile.renderRoads.length > 0;
-  const terrain = buildTileTerrainGeometryData(grid, tileSizeM, heightSpacingM, neighbors, hasUrban);
+  const terrain = buildTileTerrainGeometryData(
+    grid,
+    tileSizeM,
+    heightSpacingM,
+    neighbors,
+    hasUrban,
+    TERRAIN_MID_SAMPLE_STEP
+  );
   const { roads, bridges } = buildRoadAndTunnelData(tile.renderRoads, grid, tileSizeM);
   const water = buildWaterGeometryData(tile.water, grid, tileSizeM);
   const green = buildGreenGeometryData(tile.green, grid, tileSizeM);
