@@ -501,6 +501,87 @@
         "19_57",
         "19_58"
       ]
+    },
+    {
+      "id": "itagui",
+      "nombre": "Itagüí",
+      "tiles": [
+        "10_43",
+        "10_44",
+        "10_45",
+        "10_46",
+        "10_47",
+        "11_42",
+        "11_43",
+        "11_44",
+        "11_45",
+        "11_46",
+        "11_47",
+        "11_48",
+        "12_41",
+        "12_42",
+        "12_43",
+        "12_44",
+        "12_45",
+        "12_46",
+        "12_47",
+        "12_48",
+        "12_49",
+        "13_41",
+        "13_42",
+        "13_43",
+        "13_44",
+        "13_45",
+        "13_46",
+        "13_47",
+        "13_48",
+        "14_40",
+        "14_41",
+        "14_42",
+        "14_43",
+        "14_44",
+        "14_45",
+        "14_46",
+        "14_47",
+        "14_48",
+        "15_40",
+        "15_41",
+        "15_42",
+        "15_43",
+        "15_44",
+        "15_45",
+        "15_46",
+        "15_47",
+        "16_40",
+        "16_41",
+        "16_42",
+        "16_43",
+        "16_44",
+        "16_45",
+        "16_46",
+        "16_47",
+        "17_40",
+        "17_41",
+        "17_42",
+        "17_43",
+        "17_44",
+        "17_45",
+        "18_41",
+        "18_42",
+        "18_43",
+        "18_44",
+        "19_41",
+        "19_42",
+        "19_43",
+        "20_40",
+        "20_41",
+        "20_42",
+        "21_41",
+        "8_46",
+        "8_47",
+        "9_46",
+        "9_47"
+      ]
     }
   ],
   "municipalities": [
@@ -533,7 +614,9 @@
     "Vereda La Primavera",
     "Vereda Salinas",
     "Vereda La Quiebra",
-    "Vereda Maní del Cardal"
+    "Vereda Maní del Cardal",
+    "Comuna 15 - Guayabal",
+    "Comuna 14 - El Poblado"
   ],
   "tiles": {
     "1_58": {
@@ -4295,6 +4378,606 @@
       "roads": 0,
       "minY": 2299.5,
       "maxY": 2617.1
+    },
+    "14_40": {
+      "region": "itagui",
+      "bytes": 24994,
+      "buildings": 0,
+      "roads": 2,
+      "minY": 1801.6,
+      "maxY": 2002.1
+    },
+    "15_40": {
+      "region": "itagui",
+      "bytes": 30514,
+      "buildings": 10,
+      "roads": 12,
+      "minY": 1681.8,
+      "maxY": 1899.7
+    },
+    "16_40": {
+      "region": "itagui",
+      "bytes": 29983,
+      "buildings": 51,
+      "roads": 16,
+      "minY": 1637.4,
+      "maxY": 1807.7
+    },
+    "17_40": {
+      "region": "itagui",
+      "bytes": 37338,
+      "buildings": 1,
+      "roads": 33,
+      "minY": 1542.6,
+      "maxY": 1729.3
+    },
+    "20_40": {
+      "region": "itagui",
+      "bytes": 26813,
+      "buildings": 23,
+      "roads": 85,
+      "minY": 1503.8,
+      "maxY": 1519.3
+    },
+    "12_41": {
+      "region": "itagui",
+      "bytes": 24937,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 1858,
+      "maxY": 2104.5
+    },
+    "13_41": {
+      "region": "itagui",
+      "bytes": 27385,
+      "buildings": 6,
+      "roads": 11,
+      "minY": 1786.1,
+      "maxY": 1970
+    },
+    "14_41": {
+      "region": "itagui",
+      "bytes": 26228,
+      "buildings": 2,
+      "roads": 7,
+      "minY": 1717.4,
+      "maxY": 1930
+    },
+    "15_41": {
+      "region": "itagui",
+      "bytes": 28636,
+      "buildings": 1,
+      "roads": 17,
+      "minY": 1652.7,
+      "maxY": 1801.6
+    },
+    "16_41": {
+      "region": "itagui",
+      "bytes": 30115,
+      "buildings": 1,
+      "roads": 16,
+      "minY": 1569.3,
+      "maxY": 1699.7
+    },
+    "17_41": {
+      "region": "itagui",
+      "bytes": 39069,
+      "buildings": 21,
+      "roads": 66,
+      "minY": 1526.5,
+      "maxY": 1637.4
+    },
+    "18_41": {
+      "region": "itagui",
+      "bytes": 39845,
+      "buildings": 68,
+      "roads": 146,
+      "minY": 1517.9,
+      "maxY": 1559.3
+    },
+    "19_41": {
+      "region": "itagui",
+      "bytes": 34987,
+      "buildings": 45,
+      "roads": 152,
+      "minY": 1508.5,
+      "maxY": 1530.6
+    },
+    "20_41": {
+      "region": "itagui",
+      "bytes": 21536,
+      "buildings": 7,
+      "roads": 62,
+      "minY": 1490.9,
+      "maxY": 1519.2
+    },
+    "21_41": {
+      "region": "itagui",
+      "bytes": 30602,
+      "buildings": 96,
+      "roads": 80,
+      "minY": 1494.6,
+      "maxY": 1526
+    },
+    "11_42": {
+      "region": "itagui",
+      "bytes": 22852,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 1891.6,
+      "maxY": 2102.5
+    },
+    "12_42": {
+      "region": "itagui",
+      "bytes": 23394,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 1780.8,
+      "maxY": 2024.3
+    },
+    "13_42": {
+      "region": "itagui",
+      "bytes": 29089,
+      "buildings": 25,
+      "roads": 12,
+      "minY": 1710.9,
+      "maxY": 1886.3
+    },
+    "14_42": {
+      "region": "itagui",
+      "bytes": 27678,
+      "buildings": 5,
+      "roads": 21,
+      "minY": 1653.6,
+      "maxY": 1786.1
+    },
+    "15_42": {
+      "region": "itagui",
+      "bytes": 23446,
+      "buildings": 0,
+      "roads": 10,
+      "minY": 1567,
+      "maxY": 1727.9
+    },
+    "16_42": {
+      "region": "itagui",
+      "bytes": 32813,
+      "buildings": 3,
+      "roads": 40,
+      "minY": 1566.1,
+      "maxY": 1663.6
+    },
+    "17_42": {
+      "region": "itagui",
+      "bytes": 28992,
+      "buildings": 11,
+      "roads": 60,
+      "minY": 1525.8,
+      "maxY": 1607.3
+    },
+    "18_42": {
+      "region": "itagui",
+      "bytes": 30321,
+      "buildings": 27,
+      "roads": 102,
+      "minY": 1522.1,
+      "maxY": 1547.9
+    },
+    "19_42": {
+      "region": "itagui",
+      "bytes": 50202,
+      "buildings": 23,
+      "roads": 250,
+      "minY": 1509.4,
+      "maxY": 1535.3
+    },
+    "20_42": {
+      "region": "itagui",
+      "bytes": 42551,
+      "buildings": 25,
+      "roads": 167,
+      "minY": 1495.6,
+      "maxY": 1533.2
+    },
+    "10_43": {
+      "region": "itagui",
+      "bytes": 27936,
+      "buildings": 15,
+      "roads": 9,
+      "minY": 1723.9,
+      "maxY": 1915.9
+    },
+    "11_43": {
+      "region": "itagui",
+      "bytes": 23977,
+      "buildings": 0,
+      "roads": 3,
+      "minY": 1757.7,
+      "maxY": 2005.2
+    },
+    "12_43": {
+      "region": "itagui",
+      "bytes": 23004,
+      "buildings": 0,
+      "roads": 2,
+      "minY": 1779.2,
+      "maxY": 1965.7
+    },
+    "13_43": {
+      "region": "itagui",
+      "bytes": 22219,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 1699.2,
+      "maxY": 1858.2
+    },
+    "14_43": {
+      "region": "itagui",
+      "bytes": 26691,
+      "buildings": 3,
+      "roads": 13,
+      "minY": 1609.1,
+      "maxY": 1772.5
+    },
+    "15_43": {
+      "region": "itagui",
+      "bytes": 30197,
+      "buildings": 5,
+      "roads": 68,
+      "minY": 1566,
+      "maxY": 1655.6
+    },
+    "16_43": {
+      "region": "itagui",
+      "bytes": 27822,
+      "buildings": 19,
+      "roads": 69,
+      "minY": 1548.4,
+      "maxY": 1618.4
+    },
+    "17_43": {
+      "region": "itagui",
+      "bytes": 36463,
+      "buildings": 44,
+      "roads": 106,
+      "minY": 1524.8,
+      "maxY": 1582.9
+    },
+    "18_43": {
+      "region": "itagui",
+      "bytes": 27035,
+      "buildings": 13,
+      "roads": 83,
+      "minY": 1523.9,
+      "maxY": 1543.2
+    },
+    "19_43": {
+      "region": "itagui",
+      "bytes": 28383,
+      "buildings": 19,
+      "roads": 97,
+      "minY": 1505.9,
+      "maxY": 1537.1
+    },
+    "10_44": {
+      "region": "itagui",
+      "bytes": 25251,
+      "buildings": 0,
+      "roads": 3,
+      "minY": 1630.5,
+      "maxY": 1774.1
+    },
+    "11_44": {
+      "region": "itagui",
+      "bytes": 26436,
+      "buildings": 0,
+      "roads": 7,
+      "minY": 1653,
+      "maxY": 1818.6
+    },
+    "12_44": {
+      "region": "itagui",
+      "bytes": 24278,
+      "buildings": 0,
+      "roads": 4,
+      "minY": 1672.7,
+      "maxY": 1898.2
+    },
+    "13_44": {
+      "region": "itagui",
+      "bytes": 23768,
+      "buildings": 0,
+      "roads": 3,
+      "minY": 1637,
+      "maxY": 1862.1
+    },
+    "14_44": {
+      "region": "itagui",
+      "bytes": 31970,
+      "buildings": 4,
+      "roads": 47,
+      "minY": 1572,
+      "maxY": 1716.5
+    },
+    "15_44": {
+      "region": "itagui",
+      "bytes": 37466,
+      "buildings": 10,
+      "roads": 118,
+      "minY": 1562.8,
+      "maxY": 1633.2
+    },
+    "16_44": {
+      "region": "itagui",
+      "bytes": 35810,
+      "buildings": 26,
+      "roads": 116,
+      "minY": 1537.7,
+      "maxY": 1611.6
+    },
+    "17_44": {
+      "region": "itagui",
+      "bytes": 35273,
+      "buildings": 24,
+      "roads": 111,
+      "minY": 1534.5,
+      "maxY": 1574.1
+    },
+    "18_44": {
+      "region": "itagui",
+      "bytes": 24952,
+      "buildings": 15,
+      "roads": 91,
+      "minY": 1514.5,
+      "maxY": 1547.9
+    },
+    "10_45": {
+      "region": "itagui",
+      "bytes": 33324,
+      "buildings": 18,
+      "roads": 77,
+      "minY": 1616.5,
+      "maxY": 1677.7
+    },
+    "11_45": {
+      "region": "itagui",
+      "bytes": 29885,
+      "buildings": 35,
+      "roads": 43,
+      "minY": 1588.3,
+      "maxY": 1733.2
+    },
+    "12_45": {
+      "region": "itagui",
+      "bytes": 26372,
+      "buildings": 5,
+      "roads": 22,
+      "minY": 1582.4,
+      "maxY": 1749.3
+    },
+    "13_45": {
+      "region": "itagui",
+      "bytes": 30444,
+      "buildings": 5,
+      "roads": 50,
+      "minY": 1572.6,
+      "maxY": 1744.2
+    },
+    "14_45": {
+      "region": "itagui",
+      "bytes": 27984,
+      "buildings": 13,
+      "roads": 84,
+      "minY": 1560.2,
+      "maxY": 1644.7
+    },
+    "15_45": {
+      "region": "itagui",
+      "bytes": 34727,
+      "buildings": 11,
+      "roads": 152,
+      "minY": 1555.6,
+      "maxY": 1583.7
+    },
+    "16_45": {
+      "region": "itagui",
+      "bytes": 29481,
+      "buildings": 37,
+      "roads": 119,
+      "minY": 1544.8,
+      "maxY": 1566.2
+    },
+    "17_45": {
+      "region": "itagui",
+      "bytes": 20538,
+      "buildings": 9,
+      "roads": 40,
+      "minY": 1528.5,
+      "maxY": 1557.6
+    },
+    "8_46": {
+      "region": "itagui",
+      "bytes": 27347,
+      "buildings": 29,
+      "roads": 47,
+      "minY": 1707,
+      "maxY": 1774.8
+    },
+    "9_46": {
+      "region": "itagui",
+      "bytes": 28077,
+      "buildings": 33,
+      "roads": 37,
+      "minY": 1658.7,
+      "maxY": 1715.7
+    },
+    "10_46": {
+      "region": "itagui",
+      "bytes": 28306,
+      "buildings": 13,
+      "roads": 52,
+      "minY": 1619.2,
+      "maxY": 1677
+    },
+    "11_46": {
+      "region": "itagui",
+      "bytes": 31702,
+      "buildings": 9,
+      "roads": 62,
+      "minY": 1603.1,
+      "maxY": 1651.8
+    },
+    "12_46": {
+      "region": "itagui",
+      "bytes": 29214,
+      "buildings": 96,
+      "roads": 66,
+      "minY": 1584.8,
+      "maxY": 1619.4
+    },
+    "13_46": {
+      "region": "itagui",
+      "bytes": 38909,
+      "buildings": 33,
+      "roads": 117,
+      "minY": 1571.5,
+      "maxY": 1601.2
+    },
+    "14_46": {
+      "region": "itagui",
+      "bytes": 30379,
+      "buildings": 35,
+      "roads": 111,
+      "minY": 1569.2,
+      "maxY": 1587.3
+    },
+    "15_46": {
+      "region": "itagui",
+      "bytes": 31120,
+      "buildings": 35,
+      "roads": 128,
+      "minY": 1556.6,
+      "maxY": 1577.8
+    },
+    "16_46": {
+      "region": "itagui",
+      "bytes": 28256,
+      "buildings": 41,
+      "roads": 113,
+      "minY": 1542.9,
+      "maxY": 1570.2
+    },
+    "8_47": {
+      "region": "itagui",
+      "bytes": 30476,
+      "buildings": 38,
+      "roads": 67,
+      "minY": 1703.9,
+      "maxY": 1774
+    },
+    "9_47": {
+      "region": "itagui",
+      "bytes": 26201,
+      "buildings": 19,
+      "roads": 42,
+      "minY": 1673.1,
+      "maxY": 1725.6
+    },
+    "10_47": {
+      "region": "itagui",
+      "bytes": 27119,
+      "buildings": 1,
+      "roads": 61,
+      "minY": 1631,
+      "maxY": 1688.3
+    },
+    "11_47": {
+      "region": "itagui",
+      "bytes": 23794,
+      "buildings": 31,
+      "roads": 41,
+      "minY": 1606.2,
+      "maxY": 1655.6
+    },
+    "12_47": {
+      "region": "itagui",
+      "bytes": 31894,
+      "buildings": 188,
+      "roads": 93,
+      "minY": 1597.9,
+      "maxY": 1627.4
+    },
+    "13_47": {
+      "region": "itagui",
+      "bytes": 32557,
+      "buildings": 159,
+      "roads": 117,
+      "minY": 1576.8,
+      "maxY": 1612.2
+    },
+    "14_47": {
+      "region": "itagui",
+      "bytes": 25525,
+      "buildings": 36,
+      "roads": 79,
+      "minY": 1560,
+      "maxY": 1590.3
+    },
+    "15_47": {
+      "region": "itagui",
+      "bytes": 20395,
+      "buildings": 35,
+      "roads": 45,
+      "minY": 1551.6,
+      "maxY": 1575.3
+    },
+    "16_47": {
+      "region": "itagui",
+      "bytes": 30342,
+      "buildings": 29,
+      "roads": 88,
+      "minY": 1530.8,
+      "maxY": 1561
+    },
+    "11_48": {
+      "region": "itagui",
+      "bytes": 30398,
+      "buildings": 109,
+      "roads": 81,
+      "minY": 1619.5,
+      "maxY": 1655.6
+    },
+    "12_48": {
+      "region": "itagui",
+      "bytes": 28189,
+      "buildings": 93,
+      "roads": 70,
+      "minY": 1595.1,
+      "maxY": 1637.7
+    },
+    "13_48": {
+      "region": "itagui",
+      "bytes": 29250,
+      "buildings": 37,
+      "roads": 64,
+      "minY": 1570.1,
+      "maxY": 1610.8
+    },
+    "14_48": {
+      "region": "itagui",
+      "bytes": 26703,
+      "buildings": 32,
+      "roads": 77,
+      "minY": 1558.4,
+      "maxY": 1587.4
+    },
+    "12_49": {
+      "region": "itagui",
+      "bytes": 35966,
+      "buildings": 29,
+      "roads": 87,
+      "minY": 1563.4,
+      "maxY": 1639.4
     }
   },
   "attribution": [
