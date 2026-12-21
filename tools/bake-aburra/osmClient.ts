@@ -44,6 +44,20 @@ relation["boundary"="administrative"]["admin_level"~"^(6|7|8|9|10)$"](6.0550,-75
 out geom;`;
 }
 
+/** Resume la respuesta de Overpass para los logs (extrae el mensaje de error de las páginas XML/HTML). */
+export function describeOverpassBody(text: string): string {
+  const trimmed = text.trim();
+  if (trimmed.startsWith('{')) return trimmed.slice(0, 300);
+  const messages: string[] = [];
+  const re = /<p>\s*<strong[^>]*>\s*Error\s*<\/strong>\s*:?\s*([\s\S]*?)<\/p>/gi;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(trimmed)) !== null) {
+    messages.push(m[1].replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim());
+  }
+  if (messages.length > 0) return messages.join(' | ').slice(0, 600);
+  return trimmed.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 300);
+}
+
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -98,7 +112,7 @@ export class OverpassClient {
     const cached = await this.readCache(cacheFile);
     if (cached) return cached;
 
-    const maxAttempts = 6;
+    const maxAttempts = 8;
     let lastError: unknown;
 
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
@@ -109,32 +123,46 @@ export class OverpassClient {
           method: 'POST',
           headers: {
             'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8',
-            'User-Agent': 'caldas-zona-sur-aburra-baker/1.0',
+            Accept: 'application/json',
+            'User-Agent': 'caldas-zona-sur-aburra-baker/1.0 (+https://github.com)',
           },
           body: new URLSearchParams({ data: query }).toString(),
         });
 
-        if (res.status === 429 || res.status === 504 || res.status >= 500) {
-          throw new Error(`Overpass HTTP ${res.status} at ${endpoint}`);
-        }
+        const text = await res.text();
+        const detail = describeOverpassBody(text);
+
         if (!res.ok) {
-          throw new Error(`Overpass fatal HTTP ${res.status} at ${endpoint}`);
+          throw new Error(`Overpass HTTP ${res.status} at ${endpoint}: ${detail}`);
         }
 
-        const data = (await res.json()) as OsmResponse;
+        let data: OsmResponse & { remark?: string };
+        try {
+          data = JSON.parse(text) as OsmResponse & { remark?: string };
+        } catch {
+          throw new Error(`Overpass devolvió algo que no es JSON en ${endpoint}: ${detail}`);
+        }
+        if (typeof data.remark === 'string' && /error/i.test(data.remark)) {
+          throw new Error(`Overpass remark en ${endpoint}: ${data.remark}`);
+        }
+
         this.consecutivePrimaryFailures = 0;
         await this.writeCache(cacheFile, data);
         return data;
       } catch (err) {
         lastError = err;
+        console.warn(`[bake:aburra] Intento ${attempt}/${maxAttempts} fallido para "${cacheKey}": ${String(err)}`);
         if (this.endpointIdx === 0) {
           this.consecutivePrimaryFailures++;
           if (this.consecutivePrimaryFailures >= PRIMARY_FAILURE_SWITCH_THRESHOLD) {
             this.endpointIdx = 1;
           }
+        } else {
+          this.endpointIdx = 0;
+          this.consecutivePrimaryFailures = 0;
         }
         if (attempt < maxAttempts) {
-          const backoffMs = Math.min(30000, 1500 * Math.pow(2, attempt - 1));
+          const backoffMs = Math.min(120000, 5000 * Math.pow(2, attempt - 1));
           await sleep(backoffMs);
         }
       } finally {
