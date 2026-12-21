@@ -582,6 +582,297 @@
         "9_46",
         "9_47"
       ]
+    },
+    {
+      "id": "envigado",
+      "nombre": "Envigado",
+      "tiles": [
+        "17_46",
+        "17_47",
+        "17_48",
+        "17_49",
+        "18_45",
+        "18_46",
+        "18_47",
+        "18_48",
+        "18_49",
+        "18_50",
+        "19_44",
+        "19_45",
+        "19_46",
+        "19_47",
+        "19_48",
+        "19_49",
+        "19_50",
+        "19_51",
+        "19_53",
+        "19_54",
+        "20_43",
+        "20_44",
+        "20_45",
+        "20_46",
+        "20_47",
+        "20_48",
+        "20_49",
+        "20_50",
+        "20_51",
+        "20_52",
+        "20_53",
+        "20_54",
+        "20_55",
+        "20_56",
+        "20_57",
+        "20_58",
+        "21_42",
+        "21_43",
+        "21_44",
+        "21_45",
+        "21_46",
+        "21_47",
+        "21_48",
+        "21_49",
+        "21_50",
+        "21_51",
+        "21_52",
+        "21_53",
+        "21_54",
+        "21_55",
+        "21_56",
+        "21_57",
+        "21_58",
+        "21_59",
+        "22_44",
+        "22_45",
+        "22_46",
+        "22_47",
+        "22_48",
+        "22_49",
+        "22_50",
+        "22_51",
+        "22_52",
+        "22_53",
+        "22_54",
+        "22_55",
+        "22_56",
+        "22_57",
+        "22_58",
+        "22_59",
+        "23_44",
+        "23_45",
+        "23_46",
+        "23_47",
+        "23_48",
+        "23_49",
+        "23_50",
+        "23_51",
+        "23_52",
+        "23_53",
+        "23_54",
+        "23_55",
+        "23_56",
+        "23_57",
+        "23_58",
+        "23_59",
+        "23_60",
+        "24_44",
+        "24_45",
+        "24_46",
+        "24_47",
+        "24_48",
+        "24_49",
+        "24_50",
+        "24_51",
+        "24_52",
+        "24_53",
+        "24_54",
+        "24_55",
+        "24_56",
+        "24_57",
+        "24_58",
+        "24_59",
+        "24_60",
+        "24_61",
+        "25_45",
+        "25_46",
+        "25_47",
+        "25_48",
+        "25_49",
+        "25_50",
+        "25_51",
+        "25_52",
+        "25_53",
+        "25_54",
+        "25_55",
+        "25_56",
+        "25_57",
+        "25_58",
+        "25_59",
+        "25_60",
+        "26_45",
+        "26_46",
+        "26_47",
+        "26_48",
+        "26_49",
+        "26_50",
+        "26_51",
+        "26_52",
+        "26_53",
+        "26_54",
+        "26_55",
+        "26_56",
+        "26_57",
+        "26_58",
+        "26_59",
+        "26_60",
+        "27_45",
+        "27_46",
+        "27_47",
+        "27_48",
+        "27_49",
+        "27_50",
+        "27_51",
+        "27_52",
+        "27_53",
+        "27_54",
+        "27_55",
+        "27_56",
+        "27_57",
+        "27_58",
+        "27_59",
+        "27_60",
+        "28_45",
+        "28_46",
+        "28_47",
+        "28_48",
+        "28_49",
+        "28_50",
+        "28_51",
+        "28_52",
+        "28_53",
+        "28_54",
+        "28_55",
+        "28_56",
+        "28_57",
+        "28_58",
+        "28_59",
+        "28_60",
+        "29_45",
+        "29_46",
+        "29_47",
+        "29_48",
+        "29_49",
+        "29_50",
+        "29_51",
+        "29_52",
+        "29_53",
+        "29_54",
+        "29_55",
+        "29_56",
+        "29_57",
+        "29_58",
+        "30_46",
+        "30_47",
+        "30_48",
+        "30_49",
+        "30_50",
+        "30_51",
+        "30_52",
+        "30_53",
+        "30_54",
+        "30_55",
+        "30_56",
+        "31_46",
+        "31_47",
+        "31_48",
+        "31_49",
+        "31_50",
+        "31_51",
+        "31_52",
+        "31_53",
+        "31_54",
+        "31_55",
+        "32_45",
+        "32_46",
+        "32_47",
+        "32_48",
+        "32_49",
+        "32_50",
+        "32_51",
+        "32_52",
+        "32_53",
+        "32_54",
+        "33_43",
+        "33_44",
+        "33_45",
+        "33_46",
+        "33_47",
+        "33_48",
+        "33_49",
+        "33_50",
+        "33_51",
+        "33_52",
+        "33_53",
+        "34_41",
+        "34_42",
+        "34_43",
+        "34_44",
+        "34_45",
+        "34_46",
+        "34_47",
+        "34_48",
+        "34_49",
+        "34_50",
+        "34_51",
+        "34_52",
+        "34_53",
+        "34_54",
+        "35_41",
+        "35_42",
+        "35_43",
+        "35_44",
+        "35_45",
+        "35_46",
+        "35_47",
+        "35_48",
+        "35_49",
+        "35_50",
+        "35_51",
+        "35_53",
+        "36_41",
+        "36_42",
+        "36_43",
+        "36_44",
+        "36_45",
+        "36_46",
+        "36_47",
+        "36_48",
+        "36_49",
+        "36_50",
+        "37_41",
+        "37_42",
+        "37_43",
+        "37_44",
+        "37_45",
+        "37_46",
+        "37_47",
+        "37_48",
+        "38_42",
+        "38_43",
+        "38_44",
+        "38_45",
+        "38_46",
+        "38_47",
+        "38_48",
+        "38_49",
+        "39_42",
+        "39_43",
+        "39_44",
+        "39_45",
+        "39_46",
+        "39_47",
+        "39_48",
+        "39_49"
+      ]
     }
   ],
   "municipalities": [
@@ -4978,6 +5269,2286 @@
       "roads": 87,
       "minY": 1563.4,
       "maxY": 1639.4
+    },
+    "34_41": {
+      "region": "envigado",
+      "bytes": 18730,
+      "buildings": 0,
+      "roads": 6,
+      "minY": 2732,
+      "maxY": 2793.1
+    },
+    "35_41": {
+      "region": "envigado",
+      "bytes": 22205,
+      "buildings": 0,
+      "roads": 5,
+      "minY": 2693.7,
+      "maxY": 2782.3
+    },
+    "36_41": {
+      "region": "envigado",
+      "bytes": 18552,
+      "buildings": 0,
+      "roads": 3,
+      "minY": 2670.6,
+      "maxY": 2730.2
+    },
+    "37_41": {
+      "region": "envigado",
+      "bytes": 16172,
+      "buildings": 0,
+      "roads": 5,
+      "minY": 2689.1,
+      "maxY": 2738.2
+    },
+    "21_42": {
+      "region": "envigado",
+      "bytes": 46002,
+      "buildings": 64,
+      "roads": 130,
+      "minY": 1499.7,
+      "maxY": 1529.1
+    },
+    "34_42": {
+      "region": "envigado",
+      "bytes": 19334,
+      "buildings": 0,
+      "roads": 3,
+      "minY": 2697.3,
+      "maxY": 2764.4
+    },
+    "35_42": {
+      "region": "envigado",
+      "bytes": 21532,
+      "buildings": 0,
+      "roads": 3,
+      "minY": 2612.1,
+      "maxY": 2737
+    },
+    "36_42": {
+      "region": "envigado",
+      "bytes": 23116,
+      "buildings": 0,
+      "roads": 5,
+      "minY": 2586.2,
+      "maxY": 2699.1
+    },
+    "37_42": {
+      "region": "envigado",
+      "bytes": 23496,
+      "buildings": 0,
+      "roads": 9,
+      "minY": 2607,
+      "maxY": 2712.2
+    },
+    "38_42": {
+      "region": "envigado",
+      "bytes": 25127,
+      "buildings": 0,
+      "roads": 10,
+      "minY": 2575.6,
+      "maxY": 2702.5
+    },
+    "39_42": {
+      "region": "envigado",
+      "bytes": 21165,
+      "buildings": 0,
+      "roads": 12,
+      "minY": 2580.7,
+      "maxY": 2652.9
+    },
+    "20_43": {
+      "region": "envigado",
+      "bytes": 33288,
+      "buildings": 21,
+      "roads": 102,
+      "minY": 1503.6,
+      "maxY": 1546.8
+    },
+    "21_43": {
+      "region": "envigado",
+      "bytes": 45531,
+      "buildings": 34,
+      "roads": 162,
+      "minY": 1513.9,
+      "maxY": 1548.8
+    },
+    "33_43": {
+      "region": "envigado",
+      "bytes": 19228,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2619.1,
+      "maxY": 2749.8
+    },
+    "34_43": {
+      "region": "envigado",
+      "bytes": 21904,
+      "buildings": 0,
+      "roads": 5,
+      "minY": 2582.5,
+      "maxY": 2746.5
+    },
+    "35_43": {
+      "region": "envigado",
+      "bytes": 24602,
+      "buildings": 0,
+      "roads": 7,
+      "minY": 2568.3,
+      "maxY": 2697.3
+    },
+    "36_43": {
+      "region": "envigado",
+      "bytes": 19609,
+      "buildings": 0,
+      "roads": 2,
+      "minY": 2544.2,
+      "maxY": 2612.6
+    },
+    "37_43": {
+      "region": "envigado",
+      "bytes": 22111,
+      "buildings": 0,
+      "roads": 6,
+      "minY": 2549.3,
+      "maxY": 2664.3
+    },
+    "38_43": {
+      "region": "envigado",
+      "bytes": 24576,
+      "buildings": 0,
+      "roads": 10,
+      "minY": 2529,
+      "maxY": 2660.1
+    },
+    "39_43": {
+      "region": "envigado",
+      "bytes": 21532,
+      "buildings": 0,
+      "roads": 6,
+      "minY": 2524,
+      "maxY": 2641.2
+    },
+    "19_44": {
+      "region": "envigado",
+      "bytes": 29830,
+      "buildings": 12,
+      "roads": 86,
+      "minY": 1502.3,
+      "maxY": 1541.9
+    },
+    "20_44": {
+      "region": "envigado",
+      "bytes": 36119,
+      "buildings": 17,
+      "roads": 127,
+      "minY": 1521.7,
+      "maxY": 1549.5
+    },
+    "21_44": {
+      "region": "envigado",
+      "bytes": 34238,
+      "buildings": 17,
+      "roads": 105,
+      "minY": 1536.1,
+      "maxY": 1557.3
+    },
+    "22_44": {
+      "region": "envigado",
+      "bytes": 37404,
+      "buildings": 56,
+      "roads": 92,
+      "minY": 1537.6,
+      "maxY": 1595.1
+    },
+    "23_44": {
+      "region": "envigado",
+      "bytes": 32653,
+      "buildings": 31,
+      "roads": 65,
+      "minY": 1579.4,
+      "maxY": 1651.8
+    },
+    "24_44": {
+      "region": "envigado",
+      "bytes": 38004,
+      "buildings": 125,
+      "roads": 72,
+      "minY": 1639.9,
+      "maxY": 1726.2
+    },
+    "33_44": {
+      "region": "envigado",
+      "bytes": 21850,
+      "buildings": 2,
+      "roads": 10,
+      "minY": 2565.7,
+      "maxY": 2663.4
+    },
+    "34_44": {
+      "region": "envigado",
+      "bytes": 22211,
+      "buildings": 2,
+      "roads": 14,
+      "minY": 2541.8,
+      "maxY": 2623.9
+    },
+    "35_44": {
+      "region": "envigado",
+      "bytes": 23776,
+      "buildings": 1,
+      "roads": 23,
+      "minY": 2534.1,
+      "maxY": 2596.6
+    },
+    "36_44": {
+      "region": "envigado",
+      "bytes": 17370,
+      "buildings": 0,
+      "roads": 8,
+      "minY": 2542,
+      "maxY": 2586.1
+    },
+    "37_44": {
+      "region": "envigado",
+      "bytes": 16743,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 2553,
+      "maxY": 2619
+    },
+    "38_44": {
+      "region": "envigado",
+      "bytes": 21597,
+      "buildings": 0,
+      "roads": 2,
+      "minY": 2518.8,
+      "maxY": 2628.1
+    },
+    "39_44": {
+      "region": "envigado",
+      "bytes": 22256,
+      "buildings": 0,
+      "roads": 7,
+      "minY": 2507.7,
+      "maxY": 2594.2
+    },
+    "18_45": {
+      "region": "envigado",
+      "bytes": 38990,
+      "buildings": 2,
+      "roads": 137,
+      "minY": 1514.5,
+      "maxY": 1553.7
+    },
+    "19_45": {
+      "region": "envigado",
+      "bytes": 39774,
+      "buildings": 10,
+      "roads": 158,
+      "minY": 1514.5,
+      "maxY": 1556.3
+    },
+    "20_45": {
+      "region": "envigado",
+      "bytes": 35818,
+      "buildings": 10,
+      "roads": 121,
+      "minY": 1525.9,
+      "maxY": 1571
+    },
+    "21_45": {
+      "region": "envigado",
+      "bytes": 27096,
+      "buildings": 1,
+      "roads": 73,
+      "minY": 1547.8,
+      "maxY": 1572.4
+    },
+    "22_45": {
+      "region": "envigado",
+      "bytes": 41749,
+      "buildings": 2,
+      "roads": 120,
+      "minY": 1547.2,
+      "maxY": 1640.5
+    },
+    "23_45": {
+      "region": "envigado",
+      "bytes": 33767,
+      "buildings": 0,
+      "roads": 55,
+      "minY": 1582.1,
+      "maxY": 1682.8
+    },
+    "24_45": {
+      "region": "envigado",
+      "bytes": 33541,
+      "buildings": 22,
+      "roads": 84,
+      "minY": 1642.3,
+      "maxY": 1750.7
+    },
+    "25_45": {
+      "region": "envigado",
+      "bytes": 37684,
+      "buildings": 98,
+      "roads": 60,
+      "minY": 1689.9,
+      "maxY": 1794.2
+    },
+    "26_45": {
+      "region": "envigado",
+      "bytes": 35535,
+      "buildings": 23,
+      "roads": 63,
+      "minY": 1760,
+      "maxY": 1877.6
+    },
+    "27_45": {
+      "region": "envigado",
+      "bytes": 26242,
+      "buildings": 17,
+      "roads": 9,
+      "minY": 1835.5,
+      "maxY": 1994.1
+    },
+    "28_45": {
+      "region": "envigado",
+      "bytes": 26700,
+      "buildings": 7,
+      "roads": 10,
+      "minY": 1977.1,
+      "maxY": 2193.3
+    },
+    "29_45": {
+      "region": "envigado",
+      "bytes": 30542,
+      "buildings": 0,
+      "roads": 22,
+      "minY": 2120.7,
+      "maxY": 2393.5
+    },
+    "32_45": {
+      "region": "envigado",
+      "bytes": 20368,
+      "buildings": 0,
+      "roads": 23,
+      "minY": 2525.3,
+      "maxY": 2580.1
+    },
+    "33_45": {
+      "region": "envigado",
+      "bytes": 18398,
+      "buildings": 0,
+      "roads": 14,
+      "minY": 2544.3,
+      "maxY": 2583.9
+    },
+    "34_45": {
+      "region": "envigado",
+      "bytes": 20938,
+      "buildings": 3,
+      "roads": 20,
+      "minY": 2526.9,
+      "maxY": 2576.2
+    },
+    "35_45": {
+      "region": "envigado",
+      "bytes": 17140,
+      "buildings": 0,
+      "roads": 10,
+      "minY": 2534.8,
+      "maxY": 2579.5
+    },
+    "36_45": {
+      "region": "envigado",
+      "bytes": 17325,
+      "buildings": 0,
+      "roads": 8,
+      "minY": 2562.2,
+      "maxY": 2605.8
+    },
+    "37_45": {
+      "region": "envigado",
+      "bytes": 17902,
+      "buildings": 0,
+      "roads": 2,
+      "minY": 2576.9,
+      "maxY": 2659.9
+    },
+    "38_45": {
+      "region": "envigado",
+      "bytes": 22073,
+      "buildings": 0,
+      "roads": 3,
+      "minY": 2518.8,
+      "maxY": 2656.9
+    },
+    "39_45": {
+      "region": "envigado",
+      "bytes": 18847,
+      "buildings": 0,
+      "roads": 2,
+      "minY": 2500.4,
+      "maxY": 2562.8
+    },
+    "17_46": {
+      "region": "envigado",
+      "bytes": 25411,
+      "buildings": 5,
+      "roads": 53,
+      "minY": 1524.3,
+      "maxY": 1554.2
+    },
+    "18_46": {
+      "region": "envigado",
+      "bytes": 34511,
+      "buildings": 14,
+      "roads": 141,
+      "minY": 1530.8,
+      "maxY": 1557.4
+    },
+    "19_46": {
+      "region": "envigado",
+      "bytes": 35027,
+      "buildings": 11,
+      "roads": 124,
+      "minY": 1531.3,
+      "maxY": 1575
+    },
+    "20_46": {
+      "region": "envigado",
+      "bytes": 33444,
+      "buildings": 38,
+      "roads": 107,
+      "minY": 1549.1,
+      "maxY": 1586.5
+    },
+    "21_46": {
+      "region": "envigado",
+      "bytes": 30715,
+      "buildings": 19,
+      "roads": 92,
+      "minY": 1557.5,
+      "maxY": 1589.7
+    },
+    "22_46": {
+      "region": "envigado",
+      "bytes": 41904,
+      "buildings": 8,
+      "roads": 121,
+      "minY": 1558,
+      "maxY": 1660.4
+    },
+    "23_46": {
+      "region": "envigado",
+      "bytes": 32663,
+      "buildings": 6,
+      "roads": 60,
+      "minY": 1612.3,
+      "maxY": 1673.8
+    },
+    "24_46": {
+      "region": "envigado",
+      "bytes": 33588,
+      "buildings": 2,
+      "roads": 68,
+      "minY": 1650.9,
+      "maxY": 1754.5
+    },
+    "25_46": {
+      "region": "envigado",
+      "bytes": 32869,
+      "buildings": 2,
+      "roads": 62,
+      "minY": 1729.5,
+      "maxY": 1826.4
+    },
+    "26_46": {
+      "region": "envigado",
+      "bytes": 31994,
+      "buildings": 20,
+      "roads": 57,
+      "minY": 1793,
+      "maxY": 1910.9
+    },
+    "27_46": {
+      "region": "envigado",
+      "bytes": 28681,
+      "buildings": 0,
+      "roads": 25,
+      "minY": 1869.6,
+      "maxY": 2034.3
+    },
+    "28_46": {
+      "region": "envigado",
+      "bytes": 26306,
+      "buildings": 6,
+      "roads": 8,
+      "minY": 1989.6,
+      "maxY": 2191.7
+    },
+    "29_46": {
+      "region": "envigado",
+      "bytes": 27570,
+      "buildings": 0,
+      "roads": 11,
+      "minY": 2137.8,
+      "maxY": 2388.8
+    },
+    "30_46": {
+      "region": "envigado",
+      "bytes": 24469,
+      "buildings": 0,
+      "roads": 3,
+      "minY": 2359.1,
+      "maxY": 2611.7
+    },
+    "31_46": {
+      "region": "envigado",
+      "bytes": 22726,
+      "buildings": 0,
+      "roads": 23,
+      "minY": 2493.6,
+      "maxY": 2614.9
+    },
+    "32_46": {
+      "region": "envigado",
+      "bytes": 24459,
+      "buildings": 0,
+      "roads": 27,
+      "minY": 2515.2,
+      "maxY": 2568.3
+    },
+    "33_46": {
+      "region": "envigado",
+      "bytes": 19284,
+      "buildings": 1,
+      "roads": 18,
+      "minY": 2520.4,
+      "maxY": 2562.3
+    },
+    "34_46": {
+      "region": "envigado",
+      "bytes": 17175,
+      "buildings": 0,
+      "roads": 10,
+      "minY": 2525.9,
+      "maxY": 2559.6
+    },
+    "35_46": {
+      "region": "envigado",
+      "bytes": 18202,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 2537.9,
+      "maxY": 2602.8
+    },
+    "36_46": {
+      "region": "envigado",
+      "bytes": 20819,
+      "buildings": 0,
+      "roads": 5,
+      "minY": 2563.7,
+      "maxY": 2638.4
+    },
+    "37_46": {
+      "region": "envigado",
+      "bytes": 19136,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 2605.3,
+      "maxY": 2692.9
+    },
+    "38_46": {
+      "region": "envigado",
+      "bytes": 20953,
+      "buildings": 0,
+      "roads": 2,
+      "minY": 2556.1,
+      "maxY": 2693
+    },
+    "39_46": {
+      "region": "envigado",
+      "bytes": 21352,
+      "buildings": 1,
+      "roads": 3,
+      "minY": 2483,
+      "maxY": 2597.1
+    },
+    "17_47": {
+      "region": "envigado",
+      "bytes": 26602,
+      "buildings": 24,
+      "roads": 69,
+      "minY": 1531.9,
+      "maxY": 1561.2
+    },
+    "18_47": {
+      "region": "envigado",
+      "bytes": 30481,
+      "buildings": 32,
+      "roads": 105,
+      "minY": 1537.1,
+      "maxY": 1568.1
+    },
+    "19_47": {
+      "region": "envigado",
+      "bytes": 29836,
+      "buildings": 5,
+      "roads": 89,
+      "minY": 1538.9,
+      "maxY": 1588.9
+    },
+    "20_47": {
+      "region": "envigado",
+      "bytes": 31357,
+      "buildings": 6,
+      "roads": 109,
+      "minY": 1568.7,
+      "maxY": 1603.6
+    },
+    "21_47": {
+      "region": "envigado",
+      "bytes": 44938,
+      "buildings": 5,
+      "roads": 182,
+      "minY": 1577.3,
+      "maxY": 1608.6
+    },
+    "22_47": {
+      "region": "envigado",
+      "bytes": 42384,
+      "buildings": 36,
+      "roads": 111,
+      "minY": 1575.8,
+      "maxY": 1660.6
+    },
+    "23_47": {
+      "region": "envigado",
+      "bytes": 36193,
+      "buildings": 2,
+      "roads": 98,
+      "minY": 1606.3,
+      "maxY": 1694.1
+    },
+    "24_47": {
+      "region": "envigado",
+      "bytes": 37848,
+      "buildings": 0,
+      "roads": 84,
+      "minY": 1664.8,
+      "maxY": 1754.5
+    },
+    "25_47": {
+      "region": "envigado",
+      "bytes": 26300,
+      "buildings": 0,
+      "roads": 26,
+      "minY": 1714.8,
+      "maxY": 1835.8
+    },
+    "26_47": {
+      "region": "envigado",
+      "bytes": 28000,
+      "buildings": 2,
+      "roads": 27,
+      "minY": 1798.8,
+      "maxY": 1935.3
+    },
+    "27_47": {
+      "region": "envigado",
+      "bytes": 32382,
+      "buildings": 0,
+      "roads": 27,
+      "minY": 1899.8,
+      "maxY": 2049.5
+    },
+    "28_47": {
+      "region": "envigado",
+      "bytes": 28357,
+      "buildings": 1,
+      "roads": 9,
+      "minY": 2028.4,
+      "maxY": 2211.9
+    },
+    "29_47": {
+      "region": "envigado",
+      "bytes": 30165,
+      "buildings": 0,
+      "roads": 5,
+      "minY": 2138.1,
+      "maxY": 2423.2
+    },
+    "30_47": {
+      "region": "envigado",
+      "bytes": 26268,
+      "buildings": 0,
+      "roads": 17,
+      "minY": 2349.5,
+      "maxY": 2593.1
+    },
+    "31_47": {
+      "region": "envigado",
+      "bytes": 22667,
+      "buildings": 0,
+      "roads": 17,
+      "minY": 2503,
+      "maxY": 2582
+    },
+    "32_47": {
+      "region": "envigado",
+      "bytes": 26033,
+      "buildings": 1,
+      "roads": 27,
+      "minY": 2499.5,
+      "maxY": 2560.6
+    },
+    "33_47": {
+      "region": "envigado",
+      "bytes": 23719,
+      "buildings": 2,
+      "roads": 14,
+      "minY": 2485.5,
+      "maxY": 2553.5
+    },
+    "34_47": {
+      "region": "envigado",
+      "bytes": 19489,
+      "buildings": 0,
+      "roads": 14,
+      "minY": 2500.8,
+      "maxY": 2551.4
+    },
+    "35_47": {
+      "region": "envigado",
+      "bytes": 18231,
+      "buildings": 0,
+      "roads": 10,
+      "minY": 2525.7,
+      "maxY": 2588.7
+    },
+    "36_47": {
+      "region": "envigado",
+      "bytes": 19174,
+      "buildings": 0,
+      "roads": 7,
+      "minY": 2561.9,
+      "maxY": 2627.7
+    },
+    "37_47": {
+      "region": "envigado",
+      "bytes": 18037,
+      "buildings": 0,
+      "roads": 2,
+      "minY": 2587.3,
+      "maxY": 2681
+    },
+    "38_47": {
+      "region": "envigado",
+      "bytes": 22930,
+      "buildings": 0,
+      "roads": 11,
+      "minY": 2579.4,
+      "maxY": 2681
+    },
+    "39_47": {
+      "region": "envigado",
+      "bytes": 25476,
+      "buildings": 1,
+      "roads": 15,
+      "minY": 2476.7,
+      "maxY": 2602.6
+    },
+    "17_48": {
+      "region": "envigado",
+      "bytes": 35777,
+      "buildings": 24,
+      "roads": 108,
+      "minY": 1550.9,
+      "maxY": 1633.2
+    },
+    "18_48": {
+      "region": "envigado",
+      "bytes": 34689,
+      "buildings": 44,
+      "roads": 96,
+      "minY": 1543.8,
+      "maxY": 1599.3
+    },
+    "19_48": {
+      "region": "envigado",
+      "bytes": 31199,
+      "buildings": 36,
+      "roads": 74,
+      "minY": 1563,
+      "maxY": 1624
+    },
+    "20_48": {
+      "region": "envigado",
+      "bytes": 30938,
+      "buildings": 13,
+      "roads": 47,
+      "minY": 1576.3,
+      "maxY": 1656.6
+    },
+    "21_48": {
+      "region": "envigado",
+      "bytes": 35487,
+      "buildings": 24,
+      "roads": 95,
+      "minY": 1585.7,
+      "maxY": 1658.3
+    },
+    "22_48": {
+      "region": "envigado",
+      "bytes": 29885,
+      "buildings": 7,
+      "roads": 60,
+      "minY": 1595.7,
+      "maxY": 1700.2
+    },
+    "23_48": {
+      "region": "envigado",
+      "bytes": 30173,
+      "buildings": 3,
+      "roads": 41,
+      "minY": 1653.8,
+      "maxY": 1765.4
+    },
+    "24_48": {
+      "region": "envigado",
+      "bytes": 34255,
+      "buildings": 1,
+      "roads": 60,
+      "minY": 1691.7,
+      "maxY": 1796.2
+    },
+    "25_48": {
+      "region": "envigado",
+      "bytes": 27710,
+      "buildings": 0,
+      "roads": 35,
+      "minY": 1722.9,
+      "maxY": 1886.8
+    },
+    "26_48": {
+      "region": "envigado",
+      "bytes": 23799,
+      "buildings": 0,
+      "roads": 3,
+      "minY": 1835.8,
+      "maxY": 2043
+    },
+    "27_48": {
+      "region": "envigado",
+      "bytes": 25657,
+      "buildings": 1,
+      "roads": 8,
+      "minY": 1935.2,
+      "maxY": 2170.7
+    },
+    "28_48": {
+      "region": "envigado",
+      "bytes": 24755,
+      "buildings": 0,
+      "roads": 3,
+      "minY": 2049.5,
+      "maxY": 2303.5
+    },
+    "29_48": {
+      "region": "envigado",
+      "bytes": 30735,
+      "buildings": 0,
+      "roads": 4,
+      "minY": 2198.5,
+      "maxY": 2473.1
+    },
+    "30_48": {
+      "region": "envigado",
+      "bytes": 21984,
+      "buildings": 1,
+      "roads": 8,
+      "minY": 2404.9,
+      "maxY": 2549.2
+    },
+    "31_48": {
+      "region": "envigado",
+      "bytes": 20381,
+      "buildings": 0,
+      "roads": 10,
+      "minY": 2500.7,
+      "maxY": 2552.5
+    },
+    "32_48": {
+      "region": "envigado",
+      "bytes": 22256,
+      "buildings": 0,
+      "roads": 11,
+      "minY": 2489,
+      "maxY": 2530.5
+    },
+    "33_48": {
+      "region": "envigado",
+      "bytes": 22468,
+      "buildings": 3,
+      "roads": 20,
+      "minY": 2487.6,
+      "maxY": 2572
+    },
+    "34_48": {
+      "region": "envigado",
+      "bytes": 23514,
+      "buildings": 1,
+      "roads": 32,
+      "minY": 2507.5,
+      "maxY": 2577.9
+    },
+    "35_48": {
+      "region": "envigado",
+      "bytes": 19409,
+      "buildings": 1,
+      "roads": 25,
+      "minY": 2517.9,
+      "maxY": 2571.8
+    },
+    "36_48": {
+      "region": "envigado",
+      "bytes": 22533,
+      "buildings": 2,
+      "roads": 19,
+      "minY": 2539,
+      "maxY": 2602.5
+    },
+    "37_48": {
+      "region": "envigado",
+      "bytes": 17480,
+      "buildings": 0,
+      "roads": 10,
+      "minY": 2575.6,
+      "maxY": 2631.8
+    },
+    "38_48": {
+      "region": "envigado",
+      "bytes": 28142,
+      "buildings": 0,
+      "roads": 32,
+      "minY": 2546.3,
+      "maxY": 2636.2
+    },
+    "39_48": {
+      "region": "envigado",
+      "bytes": 25019,
+      "buildings": 0,
+      "roads": 11,
+      "minY": 2445,
+      "maxY": 2579.4
+    },
+    "17_49": {
+      "region": "envigado",
+      "bytes": 29568,
+      "buildings": 14,
+      "roads": 39,
+      "minY": 1598.6,
+      "maxY": 1698.9
+    },
+    "18_49": {
+      "region": "envigado",
+      "bytes": 34539,
+      "buildings": 43,
+      "roads": 34,
+      "minY": 1569.2,
+      "maxY": 1714.1
+    },
+    "19_49": {
+      "region": "envigado",
+      "bytes": 30273,
+      "buildings": 11,
+      "roads": 34,
+      "minY": 1578.9,
+      "maxY": 1734.5
+    },
+    "20_49": {
+      "region": "envigado",
+      "bytes": 32740,
+      "buildings": 2,
+      "roads": 40,
+      "minY": 1606.8,
+      "maxY": 1718.4
+    },
+    "21_49": {
+      "region": "envigado",
+      "bytes": 33299,
+      "buildings": 2,
+      "roads": 63,
+      "minY": 1615.9,
+      "maxY": 1707.2
+    },
+    "22_49": {
+      "region": "envigado",
+      "bytes": 30741,
+      "buildings": 5,
+      "roads": 37,
+      "minY": 1612.6,
+      "maxY": 1710.2
+    },
+    "23_49": {
+      "region": "envigado",
+      "bytes": 30622,
+      "buildings": 0,
+      "roads": 25,
+      "minY": 1675.4,
+      "maxY": 1802.3
+    },
+    "24_49": {
+      "region": "envigado",
+      "bytes": 27257,
+      "buildings": 0,
+      "roads": 35,
+      "minY": 1756.2,
+      "maxY": 1864.8
+    },
+    "25_49": {
+      "region": "envigado",
+      "bytes": 28435,
+      "buildings": 0,
+      "roads": 35,
+      "minY": 1786.8,
+      "maxY": 1926.6
+    },
+    "26_49": {
+      "region": "envigado",
+      "bytes": 25674,
+      "buildings": 0,
+      "roads": 13,
+      "minY": 1884.3,
+      "maxY": 2043.7
+    },
+    "27_49": {
+      "region": "envigado",
+      "bytes": 26422,
+      "buildings": 0,
+      "roads": 8,
+      "minY": 2021.3,
+      "maxY": 2233.5
+    },
+    "28_49": {
+      "region": "envigado",
+      "bytes": 28913,
+      "buildings": 0,
+      "roads": 12,
+      "minY": 2170.7,
+      "maxY": 2353.5
+    },
+    "29_49": {
+      "region": "envigado",
+      "bytes": 32012,
+      "buildings": 1,
+      "roads": 15,
+      "minY": 2300.7,
+      "maxY": 2497.3
+    },
+    "30_49": {
+      "region": "envigado",
+      "bytes": 22543,
+      "buildings": 28,
+      "roads": 11,
+      "minY": 2458.6,
+      "maxY": 2546.7
+    },
+    "31_49": {
+      "region": "envigado",
+      "bytes": 33574,
+      "buildings": 9,
+      "roads": 48,
+      "minY": 2469.5,
+      "maxY": 2546.3
+    },
+    "32_49": {
+      "region": "envigado",
+      "bytes": 33016,
+      "buildings": 3,
+      "roads": 46,
+      "minY": 2466.9,
+      "maxY": 2539.7
+    },
+    "33_49": {
+      "region": "envigado",
+      "bytes": 24285,
+      "buildings": 0,
+      "roads": 18,
+      "minY": 2491.5,
+      "maxY": 2572.4
+    },
+    "34_49": {
+      "region": "envigado",
+      "bytes": 20491,
+      "buildings": 2,
+      "roads": 13,
+      "minY": 2517.7,
+      "maxY": 2577.3
+    },
+    "35_49": {
+      "region": "envigado",
+      "bytes": 22902,
+      "buildings": 2,
+      "roads": 32,
+      "minY": 2537.7,
+      "maxY": 2582.3
+    },
+    "36_49": {
+      "region": "envigado",
+      "bytes": 21831,
+      "buildings": 2,
+      "roads": 18,
+      "minY": 2538.8,
+      "maxY": 2602.9
+    },
+    "38_49": {
+      "region": "envigado",
+      "bytes": 23947,
+      "buildings": 0,
+      "roads": 9,
+      "minY": 2492.6,
+      "maxY": 2591.7
+    },
+    "39_49": {
+      "region": "envigado",
+      "bytes": 24510,
+      "buildings": 0,
+      "roads": 9,
+      "minY": 2420,
+      "maxY": 2546.3
+    },
+    "18_50": {
+      "region": "envigado",
+      "bytes": 26795,
+      "buildings": 7,
+      "roads": 7,
+      "minY": 1680.1,
+      "maxY": 1868.5
+    },
+    "19_50": {
+      "region": "envigado",
+      "bytes": 23064,
+      "buildings": 0,
+      "roads": 2,
+      "minY": 1683.6,
+      "maxY": 1892.1
+    },
+    "20_50": {
+      "region": "envigado",
+      "bytes": 33219,
+      "buildings": 1,
+      "roads": 24,
+      "minY": 1682.3,
+      "maxY": 1813.9
+    },
+    "21_50": {
+      "region": "envigado",
+      "bytes": 29956,
+      "buildings": 2,
+      "roads": 32,
+      "minY": 1663.6,
+      "maxY": 1742.1
+    },
+    "22_50": {
+      "region": "envigado",
+      "bytes": 29947,
+      "buildings": 3,
+      "roads": 31,
+      "minY": 1644.5,
+      "maxY": 1739.4
+    },
+    "23_50": {
+      "region": "envigado",
+      "bytes": 30651,
+      "buildings": 0,
+      "roads": 28,
+      "minY": 1665.7,
+      "maxY": 1802.1
+    },
+    "24_50": {
+      "region": "envigado",
+      "bytes": 28482,
+      "buildings": 0,
+      "roads": 28,
+      "minY": 1756.7,
+      "maxY": 1879.8
+    },
+    "25_50": {
+      "region": "envigado",
+      "bytes": 28525,
+      "buildings": 0,
+      "roads": 22,
+      "minY": 1858.1,
+      "maxY": 1959.2
+    },
+    "26_50": {
+      "region": "envigado",
+      "bytes": 25258,
+      "buildings": 0,
+      "roads": 8,
+      "minY": 1907.4,
+      "maxY": 2082.2
+    },
+    "27_50": {
+      "region": "envigado",
+      "bytes": 24462,
+      "buildings": 0,
+      "roads": 3,
+      "minY": 2043.7,
+      "maxY": 2252.8
+    },
+    "28_50": {
+      "region": "envigado",
+      "bytes": 26336,
+      "buildings": 0,
+      "roads": 7,
+      "minY": 2217.9,
+      "maxY": 2481.2
+    },
+    "29_50": {
+      "region": "envigado",
+      "bytes": 32392,
+      "buildings": 1,
+      "roads": 23,
+      "minY": 2349.1,
+      "maxY": 2543.1
+    },
+    "30_50": {
+      "region": "envigado",
+      "bytes": 33761,
+      "buildings": 80,
+      "roads": 49,
+      "minY": 2453.9,
+      "maxY": 2540.6
+    },
+    "31_50": {
+      "region": "envigado",
+      "bytes": 29930,
+      "buildings": 21,
+      "roads": 30,
+      "minY": 2475.9,
+      "maxY": 2529
+    },
+    "32_50": {
+      "region": "envigado",
+      "bytes": 28938,
+      "buildings": 10,
+      "roads": 46,
+      "minY": 2454.5,
+      "maxY": 2528.1
+    },
+    "33_50": {
+      "region": "envigado",
+      "bytes": 22059,
+      "buildings": 2,
+      "roads": 18,
+      "minY": 2454.2,
+      "maxY": 2526.8
+    },
+    "34_50": {
+      "region": "envigado",
+      "bytes": 21214,
+      "buildings": 0,
+      "roads": 10,
+      "minY": 2478,
+      "maxY": 2563.5
+    },
+    "35_50": {
+      "region": "envigado",
+      "bytes": 21722,
+      "buildings": 1,
+      "roads": 5,
+      "minY": 2535.9,
+      "maxY": 2638.6
+    },
+    "36_50": {
+      "region": "envigado",
+      "bytes": 22634,
+      "buildings": 0,
+      "roads": 12,
+      "minY": 2569.6,
+      "maxY": 2652.3
+    },
+    "19_51": {
+      "region": "envigado",
+      "bytes": 26715,
+      "buildings": 0,
+      "roads": 7,
+      "minY": 1813.9,
+      "maxY": 2051.9
+    },
+    "20_51": {
+      "region": "envigado",
+      "bytes": 25040,
+      "buildings": 0,
+      "roads": 2,
+      "minY": 1735.9,
+      "maxY": 1980.3
+    },
+    "21_51": {
+      "region": "envigado",
+      "bytes": 27716,
+      "buildings": 0,
+      "roads": 7,
+      "minY": 1725.8,
+      "maxY": 1902.6
+    },
+    "22_51": {
+      "region": "envigado",
+      "bytes": 31540,
+      "buildings": 1,
+      "roads": 21,
+      "minY": 1674.8,
+      "maxY": 1805.5
+    },
+    "23_51": {
+      "region": "envigado",
+      "bytes": 27601,
+      "buildings": 0,
+      "roads": 19,
+      "minY": 1674.8,
+      "maxY": 1823
+    },
+    "24_51": {
+      "region": "envigado",
+      "bytes": 29891,
+      "buildings": 2,
+      "roads": 17,
+      "minY": 1762.5,
+      "maxY": 1902.9
+    },
+    "25_51": {
+      "region": "envigado",
+      "bytes": 33862,
+      "buildings": 0,
+      "roads": 18,
+      "minY": 1835.2,
+      "maxY": 2013
+    },
+    "26_51": {
+      "region": "envigado",
+      "bytes": 33954,
+      "buildings": 0,
+      "roads": 13,
+      "minY": 1943.6,
+      "maxY": 2147.7
+    },
+    "27_51": {
+      "region": "envigado",
+      "bytes": 24133,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2082.2,
+      "maxY": 2410.8
+    },
+    "28_51": {
+      "region": "envigado",
+      "bytes": 22913,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2252.8,
+      "maxY": 2543.7
+    },
+    "29_51": {
+      "region": "envigado",
+      "bytes": 23824,
+      "buildings": 0,
+      "roads": 5,
+      "minY": 2481.2,
+      "maxY": 2592.4
+    },
+    "30_51": {
+      "region": "envigado",
+      "bytes": 25002,
+      "buildings": 0,
+      "roads": 9,
+      "minY": 2496.9,
+      "maxY": 2621.7
+    },
+    "31_51": {
+      "region": "envigado",
+      "bytes": 24224,
+      "buildings": 0,
+      "roads": 15,
+      "minY": 2496,
+      "maxY": 2580.1
+    },
+    "32_51": {
+      "region": "envigado",
+      "bytes": 27329,
+      "buildings": 0,
+      "roads": 23,
+      "minY": 2464,
+      "maxY": 2538.6
+    },
+    "33_51": {
+      "region": "envigado",
+      "bytes": 23251,
+      "buildings": 0,
+      "roads": 15,
+      "minY": 2451,
+      "maxY": 2509.1
+    },
+    "34_51": {
+      "region": "envigado",
+      "bytes": 23402,
+      "buildings": 0,
+      "roads": 14,
+      "minY": 2455.1,
+      "maxY": 2541.2
+    },
+    "35_51": {
+      "region": "envigado",
+      "bytes": 21991,
+      "buildings": 0,
+      "roads": 4,
+      "minY": 2467.3,
+      "maxY": 2644.2
+    },
+    "20_52": {
+      "region": "envigado",
+      "bytes": 26744,
+      "buildings": 0,
+      "roads": 2,
+      "minY": 1863.1,
+      "maxY": 2081.1
+    },
+    "21_52": {
+      "region": "envigado",
+      "bytes": 25392,
+      "buildings": 0,
+      "roads": 6,
+      "minY": 1750.7,
+      "maxY": 1925.4
+    },
+    "22_52": {
+      "region": "envigado",
+      "bytes": 27888,
+      "buildings": 0,
+      "roads": 11,
+      "minY": 1708.5,
+      "maxY": 1904.4
+    },
+    "23_52": {
+      "region": "envigado",
+      "bytes": 31670,
+      "buildings": 0,
+      "roads": 23,
+      "minY": 1706.4,
+      "maxY": 1849.9
+    },
+    "24_52": {
+      "region": "envigado",
+      "bytes": 23280,
+      "buildings": 0,
+      "roads": 5,
+      "minY": 1788.9,
+      "maxY": 1924.9
+    },
+    "25_52": {
+      "region": "envigado",
+      "bytes": 25875,
+      "buildings": 0,
+      "roads": 4,
+      "minY": 1875.7,
+      "maxY": 2052.1
+    },
+    "26_52": {
+      "region": "envigado",
+      "bytes": 28555,
+      "buildings": 0,
+      "roads": 9,
+      "minY": 1983.5,
+      "maxY": 2154.7
+    },
+    "27_52": {
+      "region": "envigado",
+      "bytes": 24634,
+      "buildings": 0,
+      "roads": 2,
+      "minY": 2126,
+      "maxY": 2378.8
+    },
+    "28_52": {
+      "region": "envigado",
+      "bytes": 24577,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 2359.3,
+      "maxY": 2605.1
+    },
+    "29_52": {
+      "region": "envigado",
+      "bytes": 24037,
+      "buildings": 0,
+      "roads": 4,
+      "minY": 2542.3,
+      "maxY": 2721.3
+    },
+    "30_52": {
+      "region": "envigado",
+      "bytes": 25148,
+      "buildings": 0,
+      "roads": 4,
+      "minY": 2544.3,
+      "maxY": 2721.2
+    },
+    "31_52": {
+      "region": "envigado",
+      "bytes": 27646,
+      "buildings": 0,
+      "roads": 16,
+      "minY": 2516.8,
+      "maxY": 2612.2
+    },
+    "32_52": {
+      "region": "envigado",
+      "bytes": 26975,
+      "buildings": 0,
+      "roads": 7,
+      "minY": 2469,
+      "maxY": 2548.9
+    },
+    "33_52": {
+      "region": "envigado",
+      "bytes": 22575,
+      "buildings": 0,
+      "roads": 9,
+      "minY": 2451.2,
+      "maxY": 2519.4
+    },
+    "34_52": {
+      "region": "envigado",
+      "bytes": 24053,
+      "buildings": 0,
+      "roads": 30,
+      "minY": 2434.4,
+      "maxY": 2487.9
+    },
+    "19_53": {
+      "region": "envigado",
+      "bytes": 24256,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 2016.1,
+      "maxY": 2205.5
+    },
+    "20_53": {
+      "region": "envigado",
+      "bytes": 23782,
+      "buildings": 0,
+      "roads": 4,
+      "minY": 1872.2,
+      "maxY": 2076.5
+    },
+    "21_53": {
+      "region": "envigado",
+      "bytes": 29732,
+      "buildings": 0,
+      "roads": 11,
+      "minY": 1813.7,
+      "maxY": 2002.4
+    },
+    "22_53": {
+      "region": "envigado",
+      "bytes": 29748,
+      "buildings": 0,
+      "roads": 12,
+      "minY": 1816.3,
+      "maxY": 2022.3
+    },
+    "23_53": {
+      "region": "envigado",
+      "bytes": 27263,
+      "buildings": 0,
+      "roads": 5,
+      "minY": 1754.2,
+      "maxY": 1931.3
+    },
+    "24_53": {
+      "region": "envigado",
+      "bytes": 29507,
+      "buildings": 18,
+      "roads": 9,
+      "minY": 1782,
+      "maxY": 1925.1
+    },
+    "25_53": {
+      "region": "envigado",
+      "bytes": 24591,
+      "buildings": 0,
+      "roads": 6,
+      "minY": 1846.2,
+      "maxY": 2045
+    },
+    "26_53": {
+      "region": "envigado",
+      "bytes": 27187,
+      "buildings": 0,
+      "roads": 7,
+      "minY": 1961.8,
+      "maxY": 2168.4
+    },
+    "27_53": {
+      "region": "envigado",
+      "bytes": 30106,
+      "buildings": 0,
+      "roads": 6,
+      "minY": 2102.9,
+      "maxY": 2369.3
+    },
+    "28_53": {
+      "region": "envigado",
+      "bytes": 24744,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2257.8,
+      "maxY": 2593.6
+    },
+    "29_53": {
+      "region": "envigado",
+      "bytes": 24656,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 2454.8,
+      "maxY": 2721.7
+    },
+    "30_53": {
+      "region": "envigado",
+      "bytes": 23857,
+      "buildings": 0,
+      "roads": 2,
+      "minY": 2528.4,
+      "maxY": 2721.7
+    },
+    "31_53": {
+      "region": "envigado",
+      "bytes": 27419,
+      "buildings": 0,
+      "roads": 16,
+      "minY": 2499.2,
+      "maxY": 2578.2
+    },
+    "32_53": {
+      "region": "envigado",
+      "bytes": 20775,
+      "buildings": 0,
+      "roads": 7,
+      "minY": 2474.2,
+      "maxY": 2535.7
+    },
+    "33_53": {
+      "region": "envigado",
+      "bytes": 25796,
+      "buildings": 0,
+      "roads": 11,
+      "minY": 2461.5,
+      "maxY": 2534
+    },
+    "34_53": {
+      "region": "envigado",
+      "bytes": 22147,
+      "buildings": 0,
+      "roads": 8,
+      "minY": 2428.9,
+      "maxY": 2519.8
+    },
+    "35_53": {
+      "region": "envigado",
+      "bytes": 25763,
+      "buildings": 8,
+      "roads": 13,
+      "minY": 2379.2,
+      "maxY": 2490
+    },
+    "19_54": {
+      "region": "envigado",
+      "bytes": 24681,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 2053.9,
+      "maxY": 2256
+    },
+    "20_54": {
+      "region": "envigado",
+      "bytes": 26875,
+      "buildings": 0,
+      "roads": 4,
+      "minY": 1921.9,
+      "maxY": 2129.1
+    },
+    "21_54": {
+      "region": "envigado",
+      "bytes": 25731,
+      "buildings": 0,
+      "roads": 6,
+      "minY": 1931.2,
+      "maxY": 2161
+    },
+    "22_54": {
+      "region": "envigado",
+      "bytes": 29696,
+      "buildings": 0,
+      "roads": 9,
+      "minY": 1870.4,
+      "maxY": 2120.7
+    },
+    "23_54": {
+      "region": "envigado",
+      "bytes": 26243,
+      "buildings": 0,
+      "roads": 6,
+      "minY": 1822.1,
+      "maxY": 2017
+    },
+    "24_54": {
+      "region": "envigado",
+      "bytes": 29651,
+      "buildings": 0,
+      "roads": 10,
+      "minY": 1848.2,
+      "maxY": 2090.2
+    },
+    "25_54": {
+      "region": "envigado",
+      "bytes": 28544,
+      "buildings": 0,
+      "roads": 7,
+      "minY": 1848.4,
+      "maxY": 2098.9
+    },
+    "26_54": {
+      "region": "envigado",
+      "bytes": 25407,
+      "buildings": 0,
+      "roads": 4,
+      "minY": 1954.8,
+      "maxY": 2143.2
+    },
+    "27_54": {
+      "region": "envigado",
+      "bytes": 24269,
+      "buildings": 0,
+      "roads": 9,
+      "minY": 2068,
+      "maxY": 2259.4
+    },
+    "28_54": {
+      "region": "envigado",
+      "bytes": 24340,
+      "buildings": 0,
+      "roads": 4,
+      "minY": 2202,
+      "maxY": 2481.2
+    },
+    "29_54": {
+      "region": "envigado",
+      "bytes": 22888,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2438.4,
+      "maxY": 2697.8
+    },
+    "30_54": {
+      "region": "envigado",
+      "bytes": 22793,
+      "buildings": 0,
+      "roads": 4,
+      "minY": 2560.2,
+      "maxY": 2720
+    },
+    "31_54": {
+      "region": "envigado",
+      "bytes": 23150,
+      "buildings": 0,
+      "roads": 5,
+      "minY": 2496.9,
+      "maxY": 2628.7
+    },
+    "32_54": {
+      "region": "envigado",
+      "bytes": 22332,
+      "buildings": 0,
+      "roads": 16,
+      "minY": 2480.3,
+      "maxY": 2543.4
+    },
+    "34_54": {
+      "region": "envigado",
+      "bytes": 19654,
+      "buildings": 0,
+      "roads": 6,
+      "minY": 2419.3,
+      "maxY": 2478.6
+    },
+    "20_55": {
+      "region": "envigado",
+      "bytes": 29687,
+      "buildings": 0,
+      "roads": 5,
+      "minY": 2060.5,
+      "maxY": 2301.9
+    },
+    "21_55": {
+      "region": "envigado",
+      "bytes": 23891,
+      "buildings": 0,
+      "roads": 2,
+      "minY": 2004.5,
+      "maxY": 2199.3
+    },
+    "22_55": {
+      "region": "envigado",
+      "bytes": 23887,
+      "buildings": 0,
+      "roads": 4,
+      "minY": 1916.5,
+      "maxY": 2112.1
+    },
+    "23_55": {
+      "region": "envigado",
+      "bytes": 23877,
+      "buildings": 0,
+      "roads": 2,
+      "minY": 1907.6,
+      "maxY": 2127.5
+    },
+    "24_55": {
+      "region": "envigado",
+      "bytes": 29010,
+      "buildings": 0,
+      "roads": 19,
+      "minY": 2000.6,
+      "maxY": 2216.1
+    },
+    "25_55": {
+      "region": "envigado",
+      "bytes": 29514,
+      "buildings": 0,
+      "roads": 9,
+      "minY": 1946.6,
+      "maxY": 2163
+    },
+    "26_55": {
+      "region": "envigado",
+      "bytes": 25292,
+      "buildings": 0,
+      "roads": 2,
+      "minY": 1976.2,
+      "maxY": 2190.4
+    },
+    "27_55": {
+      "region": "envigado",
+      "bytes": 22606,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 2026.4,
+      "maxY": 2216.5
+    },
+    "28_55": {
+      "region": "envigado",
+      "bytes": 27450,
+      "buildings": 0,
+      "roads": 3,
+      "minY": 2180.3,
+      "maxY": 2444.3
+    },
+    "29_55": {
+      "region": "envigado",
+      "bytes": 24186,
+      "buildings": 0,
+      "roads": 2,
+      "minY": 2359.3,
+      "maxY": 2667.1
+    },
+    "30_55": {
+      "region": "envigado",
+      "bytes": 24621,
+      "buildings": 0,
+      "roads": 11,
+      "minY": 2612.9,
+      "maxY": 2697.4
+    },
+    "31_55": {
+      "region": "envigado",
+      "bytes": 22914,
+      "buildings": 0,
+      "roads": 3,
+      "minY": 2535.1,
+      "maxY": 2657
+    },
+    "20_56": {
+      "region": "envigado",
+      "bytes": 27206,
+      "buildings": 0,
+      "roads": 4,
+      "minY": 2117.1,
+      "maxY": 2332.5
+    },
+    "21_56": {
+      "region": "envigado",
+      "bytes": 22901,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2013,
+      "maxY": 2202.7
+    },
+    "22_56": {
+      "region": "envigado",
+      "bytes": 23508,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2017.5,
+      "maxY": 2296.5
+    },
+    "23_56": {
+      "region": "envigado",
+      "bytes": 23287,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2037.7,
+      "maxY": 2285.7
+    },
+    "24_56": {
+      "region": "envigado",
+      "bytes": 24059,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 2108.3,
+      "maxY": 2329.3
+    },
+    "25_56": {
+      "region": "envigado",
+      "bytes": 27857,
+      "buildings": 1,
+      "roads": 5,
+      "minY": 2053.7,
+      "maxY": 2311.7
+    },
+    "26_56": {
+      "region": "envigado",
+      "bytes": 27551,
+      "buildings": 0,
+      "roads": 5,
+      "minY": 2074.9,
+      "maxY": 2328.6
+    },
+    "27_56": {
+      "region": "envigado",
+      "bytes": 23533,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2080,
+      "maxY": 2323.4
+    },
+    "28_56": {
+      "region": "envigado",
+      "bytes": 23112,
+      "buildings": 0,
+      "roads": 2,
+      "minY": 2178.7,
+      "maxY": 2363
+    },
+    "29_56": {
+      "region": "envigado",
+      "bytes": 28587,
+      "buildings": 0,
+      "roads": 4,
+      "minY": 2314,
+      "maxY": 2634.2
+    },
+    "30_56": {
+      "region": "envigado",
+      "bytes": 25744,
+      "buildings": 1,
+      "roads": 14,
+      "minY": 2539.3,
+      "maxY": 2656.5
+    },
+    "20_57": {
+      "region": "envigado",
+      "bytes": 30270,
+      "buildings": 7,
+      "roads": 16,
+      "minY": 2169,
+      "maxY": 2448.1
+    },
+    "21_57": {
+      "region": "envigado",
+      "bytes": 24672,
+      "buildings": 6,
+      "roads": 3,
+      "minY": 2129.4,
+      "maxY": 2367.8
+    },
+    "22_57": {
+      "region": "envigado",
+      "bytes": 23695,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2141.9,
+      "maxY": 2384.7
+    },
+    "23_57": {
+      "region": "envigado",
+      "bytes": 23396,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2258.6,
+      "maxY": 2519.9
+    },
+    "24_57": {
+      "region": "envigado",
+      "bytes": 22616,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2262.8,
+      "maxY": 2503.2
+    },
+    "25_57": {
+      "region": "envigado",
+      "bytes": 27351,
+      "buildings": 0,
+      "roads": 4,
+      "minY": 2191.3,
+      "maxY": 2440.6
+    },
+    "26_57": {
+      "region": "envigado",
+      "bytes": 27467,
+      "buildings": 0,
+      "roads": 4,
+      "minY": 2203.1,
+      "maxY": 2474.1
+    },
+    "27_57": {
+      "region": "envigado",
+      "bytes": 23772,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2181,
+      "maxY": 2438.1
+    },
+    "28_57": {
+      "region": "envigado",
+      "bytes": 23673,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2195.9,
+      "maxY": 2533.5
+    },
+    "29_57": {
+      "region": "envigado",
+      "bytes": 27433,
+      "buildings": 0,
+      "roads": 3,
+      "minY": 2334.2,
+      "maxY": 2579.1
+    },
+    "20_58": {
+      "region": "envigado",
+      "bytes": 28655,
+      "buildings": 5,
+      "roads": 10,
+      "minY": 2353.7,
+      "maxY": 2600
+    },
+    "21_58": {
+      "region": "envigado",
+      "bytes": 25259,
+      "buildings": 4,
+      "roads": 6,
+      "minY": 2311.5,
+      "maxY": 2514.2
+    },
+    "22_58": {
+      "region": "envigado",
+      "bytes": 24632,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2288.5,
+      "maxY": 2611.4
+    },
+    "23_58": {
+      "region": "envigado",
+      "bytes": 24131,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2347.2,
+      "maxY": 2642.2
+    },
+    "24_58": {
+      "region": "envigado",
+      "bytes": 23595,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2440.6,
+      "maxY": 2737.6
+    },
+    "25_58": {
+      "region": "envigado",
+      "bytes": 24371,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2374.3,
+      "maxY": 2686.9
+    },
+    "26_58": {
+      "region": "envigado",
+      "bytes": 27451,
+      "buildings": 0,
+      "roads": 4,
+      "minY": 2350.6,
+      "maxY": 2586.1
+    },
+    "27_58": {
+      "region": "envigado",
+      "bytes": 24207,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2291.4,
+      "maxY": 2541.2
+    },
+    "28_58": {
+      "region": "envigado",
+      "bytes": 24617,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2304.8,
+      "maxY": 2631.2
+    },
+    "29_58": {
+      "region": "envigado",
+      "bytes": 24993,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 2521.4,
+      "maxY": 2732.8
+    },
+    "21_59": {
+      "region": "envigado",
+      "bytes": 25059,
+      "buildings": 0,
+      "roads": 11,
+      "minY": 2462.9,
+      "maxY": 2591.9
+    },
+    "22_59": {
+      "region": "envigado",
+      "bytes": 22720,
+      "buildings": 0,
+      "roads": 4,
+      "minY": 2484,
+      "maxY": 2640.3
+    },
+    "23_59": {
+      "region": "envigado",
+      "bytes": 21672,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2603,
+      "maxY": 2754.8
+    },
+    "24_59": {
+      "region": "envigado",
+      "bytes": 22740,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2612,
+      "maxY": 2874.2
+    },
+    "25_59": {
+      "region": "envigado",
+      "bytes": 24312,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 2561.5,
+      "maxY": 2874.7
+    },
+    "26_59": {
+      "region": "envigado",
+      "bytes": 28101,
+      "buildings": 0,
+      "roads": 6,
+      "minY": 2535.4,
+      "maxY": 2794.4
+    },
+    "27_59": {
+      "region": "envigado",
+      "bytes": 24067,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 2479,
+      "maxY": 2742.5
+    },
+    "28_59": {
+      "region": "envigado",
+      "bytes": 24732,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 2488.5,
+      "maxY": 2844.2
+    },
+    "23_60": {
+      "region": "envigado",
+      "bytes": 21316,
+      "buildings": 1,
+      "roads": 3,
+      "minY": 2623.9,
+      "maxY": 2792.2
+    },
+    "24_60": {
+      "region": "envigado",
+      "bytes": 20411,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2741.7,
+      "maxY": 2889
+    },
+    "25_60": {
+      "region": "envigado",
+      "bytes": 20724,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 2794.4,
+      "maxY": 2903
+    },
+    "26_60": {
+      "region": "envigado",
+      "bytes": 23578,
+      "buildings": 0,
+      "roads": 2,
+      "minY": 2675,
+      "maxY": 2917.8
+    },
+    "27_60": {
+      "region": "envigado",
+      "bytes": 25873,
+      "buildings": 0,
+      "roads": 3,
+      "minY": 2690.5,
+      "maxY": 2947.9
+    },
+    "28_60": {
+      "region": "envigado",
+      "bytes": 25050,
+      "buildings": 0,
+      "roads": 3,
+      "minY": 2742.5,
+      "maxY": 2952
+    },
+    "24_61": {
+      "region": "envigado",
+      "bytes": 18688,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2792.2,
+      "maxY": 2873.1
     }
   },
   "attribution": [
