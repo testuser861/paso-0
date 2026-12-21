@@ -362,7 +362,12 @@ export function parseOsmCatalog(responses: ReadonlyArray<OsmResponse>): ParsedOs
     for (const el of res.elements) {
       if (el.type === 'node') {
         nodes.set(el.id, el);
-      } else if (el.type === 'relation' && el.tags?.route === 'subway') {
+      } else if (
+        el.type === 'relation' &&
+        (el.tags?.route === 'subway' ||
+          el.tags?.route === 'light_rail' ||
+          el.tags?.route === 'tram')
+      ) {
         const relLabel = (el.tags.name ?? '').trim() || (el.tags.ref ?? '').trim();
         if (!relLabel) continue;
         for (const m of el.members) {
@@ -385,11 +390,23 @@ export function parseOsmCatalog(responses: ReadonlyArray<OsmResponse>): ParsedOs
           placeSeen.add(el.id);
           placeNodes.push(el);
         }
-        const isMetroStation =
-          tags.railway === 'station' || tags.public_transport === 'station';
-        if ((tags.amenity || isMetroStation) && !nodePoiSeen.has(el.id)) {
+        const isRailPublicTransport =
+          tags.public_transport === 'station' &&
+          (tags.subway === 'yes' ||
+            tags.train === 'yes' ||
+            tags.light_rail === 'yes' ||
+            tags.tram === 'yes' ||
+            tags.station === 'subway' ||
+            tags.station === 'light_rail');
+        const isMetroStation = tags.railway === 'station' || isRailPublicTransport;
+        const isBusStation = !isMetroStation && tags.public_transport === 'station';
+        if ((tags.amenity || isMetroStation || isBusStation) && !nodePoiSeen.has(el.id)) {
           nodePoiSeen.add(el.id);
-          const category = isMetroStation ? 'metro_station' : tags.amenity ?? 'poi';
+          const category = isMetroStation
+            ? 'metro_station'
+            : isBusStation
+              ? 'bus_station'
+              : tags.amenity ?? 'poi';
           const name = (tags.name ?? '').trim();
           if (name || isMetroStation) {
             pois.push({

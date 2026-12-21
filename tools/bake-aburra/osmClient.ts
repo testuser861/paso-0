@@ -34,6 +34,7 @@ export function buildCellOverpassQuery(bbox: BBoxLatLng): string {
   way["natural"="water"](${b});
   relation["natural"="water"](${b});
   way["railway"~"^(subway|light_rail|tram|rail)$"](${b});
+  relation["route"~"^(subway|light_rail|tram)$"](${b});
   way["aerialway"~"^(gondola|cable_car)$"](${b});
   way["leisure"~"^(park|pitch|playground|garden)$"](${b});
   way["landuse"~"^(grass|forest|meadow|residential|industrial|commercial|cemetery)$"](${b});

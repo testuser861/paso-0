@@ -566,10 +566,11 @@ test('rehornear leaves tiles owned by another region intact even if inside polyg
 });
 
 test('metro stations (railway & public_transport), rail line names from relation/ref, and main park promotion within 200 m of teleport', async () => {
-  // Query includes public_transport=station selector
+  // Query includes public_transport=station and route relations for subway/light_rail/tram
   const q = buildCellOverpassQuery({ south: 6.1, west: -75.65, north: 6.12, east: -75.63 });
   assert.match(q, /node\["railway"="station"\]/);
   assert.match(q, /node\["public_transport"="station"\]/);
+  assert.match(q, /relation\["route"~"\^\(subway\|light_rail\|tram\)\$"\]/);
 
   const tmpDir = await makeTempDir('aburra-bake-metro-plaza-');
   try {
@@ -635,7 +636,7 @@ test('metro stations (railway & public_transport), rail line names from relation
           name: 'Estación La Estrella',
         },
       },
-      // Metro station tagged ONLY public_transport=station (must become metro_station!)
+      // Metro station tagged public_transport=station WITH subway=yes (must become metro_station!)
       {
         type: 'node',
         id: 99102,
@@ -643,7 +644,20 @@ test('metro stations (railway & public_transport), rail line names from relation
         lon: xToLng(cx - 120),
         tags: {
           public_transport: 'station',
+          subway: 'yes',
           name: 'Estación Sabaneta',
+        },
+      },
+      // Bus terminal / Metroplús station tagged public_transport=station WITHOUT rail tags -> bus_station
+      {
+        type: 'node',
+        id: 99103,
+        lat: zToLat(cz - 20),
+        lon: xToLng(cx - 60),
+        tags: {
+          public_transport: 'station',
+          bus: 'yes',
+          name: 'Terminal del Sur',
         },
       },
       // Subway way with NO name or ref -> inherits name from route=subway relation
@@ -719,11 +733,19 @@ test('metro stations (railway & public_transport), rail line names from relation
     const southId = tileKey(fixture.southTile.ix, fixture.southTile.iz);
     const tile = await readTileJson(path.join(outputDir, 'tiles'), southId);
 
-    // 1. Both railway=station and public_transport=station saved as metro_station
+    // 1. Only rail stations become metro_station; bus terminal becomes bus_station
     const metroPois = tile.pois.filter((p) => p.category === 'metro_station');
     assert.equal(metroPois.length, 2, `Expected 2 metro_station POIs, got ${JSON.stringify(tile.pois)}`);
     assert.ok(metroPois.some((p) => p.name === 'Estación La Estrella'));
     assert.ok(metroPois.some((p) => p.name === 'Estación Sabaneta'));
+    assert.equal(
+      metroPois.some((p) => p.name === 'Terminal del Sur'),
+      false,
+      'Bus terminal with public_transport=station must NOT be metro_station'
+    );
+    const busPois = tile.pois.filter((p) => p.category === 'bus_station');
+    assert.equal(busPois.length, 1, `Expected 1 bus_station POI, got ${JSON.stringify(tile.pois)}`);
+    assert.equal(busPois[0].name, 'Terminal del Sur');
 
     // 2. Rail line names inherited from route=subway relation and ref
     const lineA = tile.rail.find((r) => r.osmId === 99201);
