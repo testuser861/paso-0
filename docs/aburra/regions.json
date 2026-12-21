@@ -157,9 +157,16 @@
         "Comuna 13 - San Javier"
       ],
       "dentroDe": "Medellín",
-      "horneada": null,
+      "horneada": {
+        "fecha": "2026-12-21",
+        "tiles": 104,
+        "adminLevel": 8
+      },
       "integrada": null,
-      "teletransporte": null,
+      "teletransporte": {
+        "lat": 6.2504293584496455,
+        "lng": -75.59159918319651
+      },
       "notas": "Comunas 10 a 13."
     },
     {

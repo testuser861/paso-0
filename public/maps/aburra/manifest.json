@@ -1015,6 +1015,116 @@
         "28_38",
         "28_39"
       ]
+    },
+    {
+      "id": "medellin-centro",
+      "nombre": "Medellín: Centro y occidente",
+      "tiles": [
+        "10_28",
+        "10_29",
+        "11_26",
+        "11_27",
+        "11_28",
+        "11_29",
+        "12_26",
+        "12_27",
+        "12_28",
+        "12_29",
+        "13_24",
+        "13_26",
+        "13_27",
+        "13_28",
+        "13_29",
+        "13_30",
+        "14_24",
+        "14_25",
+        "14_26",
+        "14_27",
+        "14_28",
+        "14_29",
+        "14_30",
+        "15_24",
+        "15_25",
+        "15_26",
+        "15_27",
+        "15_28",
+        "15_29",
+        "15_30",
+        "16_23",
+        "16_24",
+        "16_25",
+        "16_26",
+        "16_27",
+        "16_28",
+        "16_29",
+        "16_30",
+        "16_31",
+        "17_23",
+        "17_24",
+        "17_25",
+        "17_26",
+        "17_27",
+        "17_28",
+        "17_29",
+        "17_30",
+        "18_24",
+        "18_25",
+        "18_26",
+        "18_27",
+        "18_28",
+        "18_29",
+        "18_30",
+        "19_25",
+        "19_26",
+        "19_27",
+        "19_28",
+        "19_29",
+        "19_30",
+        "20_25",
+        "20_26",
+        "20_27",
+        "20_28",
+        "20_29",
+        "20_30",
+        "21_26",
+        "21_27",
+        "21_28",
+        "21_29",
+        "21_30",
+        "22_27",
+        "22_28",
+        "22_29",
+        "22_30",
+        "23_26",
+        "23_27",
+        "23_28",
+        "23_29",
+        "23_30",
+        "23_31",
+        "23_32",
+        "24_25",
+        "24_26",
+        "24_27",
+        "24_28",
+        "24_29",
+        "24_30",
+        "24_31",
+        "24_32",
+        "24_33",
+        "25_26",
+        "25_27",
+        "25_28",
+        "25_29",
+        "25_30",
+        "25_31",
+        "26_26",
+        "26_28",
+        "26_29",
+        "26_30",
+        "27_28",
+        "27_29",
+        "9_29"
+      ]
     }
   ],
   "municipalities": [
@@ -1054,7 +1164,16 @@
     "Comuna 16 - Belén",
     "Comuna 11 - Laureles-Estadio",
     "Comuna 10 - La Candelaria",
-    "Comuna 9 - Buenos Aires"
+    "Comuna 9 - Buenos Aires",
+    "Comuna 13 - San Javier",
+    "Comuna 7 - Robledo",
+    "Comuna 12 - La América",
+    "Comuna 4 - Aranjuez",
+    "La Mansión",
+    "San Miguel",
+    "La Ladera",
+    "Enciso",
+    "Sucre"
   ],
   "tiles": {
     "1_58": {
@@ -8736,6 +8855,838 @@
       "roads": 37,
       "minY": 1806.1,
       "maxY": 1979.5
+    },
+    "16_23": {
+      "region": "medellin-centro",
+      "bytes": 38714,
+      "buildings": 153,
+      "roads": 29,
+      "minY": 1560.8,
+      "maxY": 1694
+    },
+    "17_23": {
+      "region": "medellin-centro",
+      "bytes": 39928,
+      "buildings": 252,
+      "roads": 42,
+      "minY": 1537.5,
+      "maxY": 1646
+    },
+    "13_24": {
+      "region": "medellin-centro",
+      "bytes": 29089,
+      "buildings": 29,
+      "roads": 10,
+      "minY": 1692.2,
+      "maxY": 1878.7
+    },
+    "14_24": {
+      "region": "medellin-centro",
+      "bytes": 87321,
+      "buildings": 914,
+      "roads": 138,
+      "minY": 1646.3,
+      "maxY": 1815.4
+    },
+    "15_24": {
+      "region": "medellin-centro",
+      "bytes": 30963,
+      "buildings": 67,
+      "roads": 17,
+      "minY": 1584.2,
+      "maxY": 1765.2
+    },
+    "16_24": {
+      "region": "medellin-centro",
+      "bytes": 37017,
+      "buildings": 1,
+      "roads": 39,
+      "minY": 1530.9,
+      "maxY": 1663.7
+    },
+    "17_24": {
+      "region": "medellin-centro",
+      "bytes": 43082,
+      "buildings": 3,
+      "roads": 74,
+      "minY": 1518.8,
+      "maxY": 1646
+    },
+    "18_24": {
+      "region": "medellin-centro",
+      "bytes": 37166,
+      "buildings": 116,
+      "roads": 89,
+      "minY": 1504.6,
+      "maxY": 1570.9
+    },
+    "14_25": {
+      "region": "medellin-centro",
+      "bytes": 72867,
+      "buildings": 670,
+      "roads": 97,
+      "minY": 1567.9,
+      "maxY": 1704.6
+    },
+    "15_25": {
+      "region": "medellin-centro",
+      "bytes": 101580,
+      "buildings": 1227,
+      "roads": 178,
+      "minY": 1553.2,
+      "maxY": 1706.7
+    },
+    "16_25": {
+      "region": "medellin-centro",
+      "bytes": 34561,
+      "buildings": 78,
+      "roads": 60,
+      "minY": 1510.7,
+      "maxY": 1600.4
+    },
+    "17_25": {
+      "region": "medellin-centro",
+      "bytes": 33318,
+      "buildings": 4,
+      "roads": 77,
+      "minY": 1497.6,
+      "maxY": 1551.2
+    },
+    "18_25": {
+      "region": "medellin-centro",
+      "bytes": 41369,
+      "buildings": 3,
+      "roads": 130,
+      "minY": 1492.5,
+      "maxY": 1524.7
+    },
+    "19_25": {
+      "region": "medellin-centro",
+      "bytes": 23871,
+      "buildings": 67,
+      "roads": 55,
+      "minY": 1482.8,
+      "maxY": 1510.3
+    },
+    "20_25": {
+      "region": "medellin-centro",
+      "bytes": 31071,
+      "buildings": 63,
+      "roads": 78,
+      "minY": 1478.6,
+      "maxY": 1552.1
+    },
+    "24_25": {
+      "region": "medellin-centro",
+      "bytes": 67476,
+      "buildings": 39,
+      "roads": 356,
+      "minY": 1446.1,
+      "maxY": 1474.3
+    },
+    "11_26": {
+      "region": "medellin-centro",
+      "bytes": 35852,
+      "buildings": 238,
+      "roads": 35,
+      "minY": 1607.7,
+      "maxY": 1732
+    },
+    "12_26": {
+      "region": "medellin-centro",
+      "bytes": 34026,
+      "buildings": 190,
+      "roads": 20,
+      "minY": 1579.2,
+      "maxY": 1717.4
+    },
+    "13_26": {
+      "region": "medellin-centro",
+      "bytes": 40480,
+      "buildings": 108,
+      "roads": 69,
+      "minY": 1539.3,
+      "maxY": 1641
+    },
+    "14_26": {
+      "region": "medellin-centro",
+      "bytes": 44253,
+      "buildings": 197,
+      "roads": 81,
+      "minY": 1521.7,
+      "maxY": 1623.3
+    },
+    "15_26": {
+      "region": "medellin-centro",
+      "bytes": 81809,
+      "buildings": 1104,
+      "roads": 136,
+      "minY": 1513.1,
+      "maxY": 1609
+    },
+    "16_26": {
+      "region": "medellin-centro",
+      "bytes": 51376,
+      "buildings": 258,
+      "roads": 190,
+      "minY": 1502,
+      "maxY": 1553.9
+    },
+    "17_26": {
+      "region": "medellin-centro",
+      "bytes": 38766,
+      "buildings": 29,
+      "roads": 145,
+      "minY": 1488.7,
+      "maxY": 1516.7
+    },
+    "18_26": {
+      "region": "medellin-centro",
+      "bytes": 33317,
+      "buildings": 61,
+      "roads": 107,
+      "minY": 1483.2,
+      "maxY": 1519.2
+    },
+    "19_26": {
+      "region": "medellin-centro",
+      "bytes": 30512,
+      "buildings": 98,
+      "roads": 79,
+      "minY": 1480.8,
+      "maxY": 1507.7
+    },
+    "20_26": {
+      "region": "medellin-centro",
+      "bytes": 38641,
+      "buildings": 63,
+      "roads": 123,
+      "minY": 1471.2,
+      "maxY": 1498
+    },
+    "21_26": {
+      "region": "medellin-centro",
+      "bytes": 62645,
+      "buildings": 489,
+      "roads": 103,
+      "minY": 1458.1,
+      "maxY": 1559.9
+    },
+    "23_26": {
+      "region": "medellin-centro",
+      "bytes": 53138,
+      "buildings": 15,
+      "roads": 168,
+      "minY": 1437.8,
+      "maxY": 1473.4
+    },
+    "24_26": {
+      "region": "medellin-centro",
+      "bytes": 37394,
+      "buildings": 25,
+      "roads": 117,
+      "minY": 1453.8,
+      "maxY": 1486.9
+    },
+    "25_26": {
+      "region": "medellin-centro",
+      "bytes": 38752,
+      "buildings": 29,
+      "roads": 142,
+      "minY": 1466.8,
+      "maxY": 1509.8
+    },
+    "26_26": {
+      "region": "medellin-centro",
+      "bytes": 32398,
+      "buildings": 31,
+      "roads": 84,
+      "minY": 1492,
+      "maxY": 1565
+    },
+    "11_27": {
+      "region": "medellin-centro",
+      "bytes": 48780,
+      "buildings": 133,
+      "roads": 73,
+      "minY": 1586.8,
+      "maxY": 1716.8
+    },
+    "12_27": {
+      "region": "medellin-centro",
+      "bytes": 35327,
+      "buildings": 65,
+      "roads": 61,
+      "minY": 1568.8,
+      "maxY": 1619.7
+    },
+    "13_27": {
+      "region": "medellin-centro",
+      "bytes": 34370,
+      "buildings": 36,
+      "roads": 74,
+      "minY": 1542.5,
+      "maxY": 1583.7
+    },
+    "14_27": {
+      "region": "medellin-centro",
+      "bytes": 58308,
+      "buildings": 69,
+      "roads": 174,
+      "minY": 1521.2,
+      "maxY": 1575.3
+    },
+    "15_27": {
+      "region": "medellin-centro",
+      "bytes": 34561,
+      "buildings": 49,
+      "roads": 99,
+      "minY": 1511.6,
+      "maxY": 1553.9
+    },
+    "16_27": {
+      "region": "medellin-centro",
+      "bytes": 30078,
+      "buildings": 39,
+      "roads": 65,
+      "minY": 1501.6,
+      "maxY": 1539.4
+    },
+    "17_27": {
+      "region": "medellin-centro",
+      "bytes": 33453,
+      "buildings": 53,
+      "roads": 92,
+      "minY": 1494.8,
+      "maxY": 1520.3
+    },
+    "18_27": {
+      "region": "medellin-centro",
+      "bytes": 29632,
+      "buildings": 80,
+      "roads": 82,
+      "minY": 1483.2,
+      "maxY": 1508.5
+    },
+    "19_27": {
+      "region": "medellin-centro",
+      "bytes": 48810,
+      "buildings": 40,
+      "roads": 149,
+      "minY": 1467.4,
+      "maxY": 1503.2
+    },
+    "20_27": {
+      "region": "medellin-centro",
+      "bytes": 38385,
+      "buildings": 79,
+      "roads": 127,
+      "minY": 1470.3,
+      "maxY": 1510.5
+    },
+    "21_27": {
+      "region": "medellin-centro",
+      "bytes": 38962,
+      "buildings": 92,
+      "roads": 158,
+      "minY": 1467.9,
+      "maxY": 1493.4
+    },
+    "22_27": {
+      "region": "medellin-centro",
+      "bytes": 57584,
+      "buildings": 97,
+      "roads": 219,
+      "minY": 1451.6,
+      "maxY": 1495
+    },
+    "23_27": {
+      "region": "medellin-centro",
+      "bytes": 54464,
+      "buildings": 213,
+      "roads": 149,
+      "minY": 1449.1,
+      "maxY": 1482.7
+    },
+    "24_27": {
+      "region": "medellin-centro",
+      "bytes": 42772,
+      "buildings": 18,
+      "roads": 154,
+      "minY": 1464.3,
+      "maxY": 1497.1
+    },
+    "25_27": {
+      "region": "medellin-centro",
+      "bytes": 43080,
+      "buildings": 12,
+      "roads": 150,
+      "minY": 1472,
+      "maxY": 1507.1
+    },
+    "10_28": {
+      "region": "medellin-centro",
+      "bytes": 34988,
+      "buildings": 94,
+      "roads": 23,
+      "minY": 1667.5,
+      "maxY": 1882.7
+    },
+    "11_28": {
+      "region": "medellin-centro",
+      "bytes": 47626,
+      "buildings": 174,
+      "roads": 52,
+      "minY": 1588.5,
+      "maxY": 1740.7
+    },
+    "12_28": {
+      "region": "medellin-centro",
+      "bytes": 36777,
+      "buildings": 65,
+      "roads": 41,
+      "minY": 1566.5,
+      "maxY": 1690.8
+    },
+    "13_28": {
+      "region": "medellin-centro",
+      "bytes": 37720,
+      "buildings": 153,
+      "roads": 79,
+      "minY": 1547.6,
+      "maxY": 1630.6
+    },
+    "14_28": {
+      "region": "medellin-centro",
+      "bytes": 44267,
+      "buildings": 89,
+      "roads": 110,
+      "minY": 1546.9,
+      "maxY": 1611
+    },
+    "15_28": {
+      "region": "medellin-centro",
+      "bytes": 28251,
+      "buildings": 47,
+      "roads": 77,
+      "minY": 1534.9,
+      "maxY": 1570.8
+    },
+    "16_28": {
+      "region": "medellin-centro",
+      "bytes": 33869,
+      "buildings": 102,
+      "roads": 111,
+      "minY": 1515.4,
+      "maxY": 1552.9
+    },
+    "17_28": {
+      "region": "medellin-centro",
+      "bytes": 54545,
+      "buildings": 194,
+      "roads": 159,
+      "minY": 1502.3,
+      "maxY": 1531.4
+    },
+    "18_28": {
+      "region": "medellin-centro",
+      "bytes": 31367,
+      "buildings": 39,
+      "roads": 106,
+      "minY": 1488.7,
+      "maxY": 1516.1
+    },
+    "19_28": {
+      "region": "medellin-centro",
+      "bytes": 29459,
+      "buildings": 56,
+      "roads": 82,
+      "minY": 1461.9,
+      "maxY": 1501
+    },
+    "20_28": {
+      "region": "medellin-centro",
+      "bytes": 37564,
+      "buildings": 36,
+      "roads": 163,
+      "minY": 1463.8,
+      "maxY": 1495.1
+    },
+    "21_28": {
+      "region": "medellin-centro",
+      "bytes": 41636,
+      "buildings": 8,
+      "roads": 157,
+      "minY": 1461.6,
+      "maxY": 1508.7
+    },
+    "22_28": {
+      "region": "medellin-centro",
+      "bytes": 34720,
+      "buildings": 6,
+      "roads": 96,
+      "minY": 1445.6,
+      "maxY": 1508.7
+    },
+    "23_28": {
+      "region": "medellin-centro",
+      "bytes": 48070,
+      "buildings": 137,
+      "roads": 163,
+      "minY": 1460.9,
+      "maxY": 1485.8
+    },
+    "24_28": {
+      "region": "medellin-centro",
+      "bytes": 56681,
+      "buildings": 105,
+      "roads": 133,
+      "minY": 1467.7,
+      "maxY": 1525
+    },
+    "25_28": {
+      "region": "medellin-centro",
+      "bytes": 44109,
+      "buildings": 71,
+      "roads": 125,
+      "minY": 1483.2,
+      "maxY": 1528.1
+    },
+    "26_28": {
+      "region": "medellin-centro",
+      "bytes": 39611,
+      "buildings": 80,
+      "roads": 154,
+      "minY": 1486.5,
+      "maxY": 1536.5
+    },
+    "27_28": {
+      "region": "medellin-centro",
+      "bytes": 37191,
+      "buildings": 81,
+      "roads": 109,
+      "minY": 1516.6,
+      "maxY": 1593.9
+    },
+    "9_29": {
+      "region": "medellin-centro",
+      "bytes": 30985,
+      "buildings": 80,
+      "roads": 9,
+      "minY": 1815.1,
+      "maxY": 2013.3
+    },
+    "10_29": {
+      "region": "medellin-centro",
+      "bytes": 30083,
+      "buildings": 49,
+      "roads": 20,
+      "minY": 1716,
+      "maxY": 1877.4
+    },
+    "11_29": {
+      "region": "medellin-centro",
+      "bytes": 37953,
+      "buildings": 154,
+      "roads": 34,
+      "minY": 1680.3,
+      "maxY": 1807.7
+    },
+    "12_29": {
+      "region": "medellin-centro",
+      "bytes": 41793,
+      "buildings": 115,
+      "roads": 47,
+      "minY": 1610.8,
+      "maxY": 1753.9
+    },
+    "13_29": {
+      "region": "medellin-centro",
+      "bytes": 36582,
+      "buildings": 175,
+      "roads": 56,
+      "minY": 1589.4,
+      "maxY": 1669.9
+    },
+    "14_29": {
+      "region": "medellin-centro",
+      "bytes": 30203,
+      "buildings": 13,
+      "roads": 82,
+      "minY": 1568.8,
+      "maxY": 1619.2
+    },
+    "15_29": {
+      "region": "medellin-centro",
+      "bytes": 26615,
+      "buildings": 10,
+      "roads": 53,
+      "minY": 1547.9,
+      "maxY": 1587.8
+    },
+    "16_29": {
+      "region": "medellin-centro",
+      "bytes": 35331,
+      "buildings": 341,
+      "roads": 61,
+      "minY": 1524.8,
+      "maxY": 1559.4
+    },
+    "17_29": {
+      "region": "medellin-centro",
+      "bytes": 42728,
+      "buildings": 227,
+      "roads": 115,
+      "minY": 1509.1,
+      "maxY": 1539.2
+    },
+    "18_29": {
+      "region": "medellin-centro",
+      "bytes": 57720,
+      "buildings": 143,
+      "roads": 191,
+      "minY": 1494.4,
+      "maxY": 1530.8
+    },
+    "19_29": {
+      "region": "medellin-centro",
+      "bytes": 42708,
+      "buildings": 209,
+      "roads": 132,
+      "minY": 1480.9,
+      "maxY": 1505.9
+    },
+    "20_29": {
+      "region": "medellin-centro",
+      "bytes": 55352,
+      "buildings": 627,
+      "roads": 150,
+      "minY": 1473.8,
+      "maxY": 1493.9
+    },
+    "21_29": {
+      "region": "medellin-centro",
+      "bytes": 56681,
+      "buildings": 257,
+      "roads": 191,
+      "minY": 1460.9,
+      "maxY": 1491.1
+    },
+    "22_29": {
+      "region": "medellin-centro",
+      "bytes": 58725,
+      "buildings": 8,
+      "roads": 169,
+      "minY": 1439.7,
+      "maxY": 1525.6
+    },
+    "23_29": {
+      "region": "medellin-centro",
+      "bytes": 44737,
+      "buildings": 32,
+      "roads": 144,
+      "minY": 1462.1,
+      "maxY": 1501.8
+    },
+    "24_29": {
+      "region": "medellin-centro",
+      "bytes": 53907,
+      "buildings": 36,
+      "roads": 249,
+      "minY": 1470.7,
+      "maxY": 1525
+    },
+    "25_29": {
+      "region": "medellin-centro",
+      "bytes": 53105,
+      "buildings": 53,
+      "roads": 182,
+      "minY": 1485.6,
+      "maxY": 1534.7
+    },
+    "26_29": {
+      "region": "medellin-centro",
+      "bytes": 48225,
+      "buildings": 68,
+      "roads": 145,
+      "minY": 1494.6,
+      "maxY": 1520.1
+    },
+    "27_29": {
+      "region": "medellin-centro",
+      "bytes": 31782,
+      "buildings": 23,
+      "roads": 104,
+      "minY": 1507.6,
+      "maxY": 1555.5
+    },
+    "13_30": {
+      "region": "medellin-centro",
+      "bytes": 31452,
+      "buildings": 138,
+      "roads": 25,
+      "minY": 1602.5,
+      "maxY": 1714.8
+    },
+    "14_30": {
+      "region": "medellin-centro",
+      "bytes": 41657,
+      "buildings": 52,
+      "roads": 67,
+      "minY": 1573,
+      "maxY": 1648.4
+    },
+    "15_30": {
+      "region": "medellin-centro",
+      "bytes": 32325,
+      "buildings": 44,
+      "roads": 77,
+      "minY": 1543,
+      "maxY": 1634.4
+    },
+    "16_30": {
+      "region": "medellin-centro",
+      "bytes": 31546,
+      "buildings": 218,
+      "roads": 62,
+      "minY": 1526.7,
+      "maxY": 1566.1
+    },
+    "17_30": {
+      "region": "medellin-centro",
+      "bytes": 35172,
+      "buildings": 83,
+      "roads": 102,
+      "minY": 1510.7,
+      "maxY": 1536.8
+    },
+    "18_30": {
+      "region": "medellin-centro",
+      "bytes": 36270,
+      "buildings": 44,
+      "roads": 117,
+      "minY": 1496.4,
+      "maxY": 1529
+    },
+    "19_30": {
+      "region": "medellin-centro",
+      "bytes": 46398,
+      "buildings": 231,
+      "roads": 113,
+      "minY": 1481.4,
+      "maxY": 1514.3
+    },
+    "20_30": {
+      "region": "medellin-centro",
+      "bytes": 53899,
+      "buildings": 124,
+      "roads": 177,
+      "minY": 1469.9,
+      "maxY": 1497.9
+    },
+    "21_30": {
+      "region": "medellin-centro",
+      "bytes": 34610,
+      "buildings": 41,
+      "roads": 141,
+      "minY": 1467.1,
+      "maxY": 1500.2
+    },
+    "22_30": {
+      "region": "medellin-centro",
+      "bytes": 63437,
+      "buildings": 26,
+      "roads": 262,
+      "minY": 1448.4,
+      "maxY": 1505.6
+    },
+    "23_30": {
+      "region": "medellin-centro",
+      "bytes": 46812,
+      "buildings": 30,
+      "roads": 172,
+      "minY": 1452,
+      "maxY": 1501.8
+    },
+    "24_30": {
+      "region": "medellin-centro",
+      "bytes": 41862,
+      "buildings": 6,
+      "roads": 174,
+      "minY": 1469.8,
+      "maxY": 1509.8
+    },
+    "25_30": {
+      "region": "medellin-centro",
+      "bytes": 33568,
+      "buildings": 6,
+      "roads": 85,
+      "minY": 1487.8,
+      "maxY": 1574.1
+    },
+    "26_30": {
+      "region": "medellin-centro",
+      "bytes": 39428,
+      "buildings": 34,
+      "roads": 112,
+      "minY": 1504.4,
+      "maxY": 1580.7
+    },
+    "16_31": {
+      "region": "medellin-centro",
+      "bytes": 28538,
+      "buildings": 88,
+      "roads": 64,
+      "minY": 1521.6,
+      "maxY": 1571.6
+    },
+    "23_31": {
+      "region": "medellin-centro",
+      "bytes": 49765,
+      "buildings": 19,
+      "roads": 200,
+      "minY": 1453,
+      "maxY": 1490.8
+    },
+    "24_31": {
+      "region": "medellin-centro",
+      "bytes": 49822,
+      "buildings": 57,
+      "roads": 124,
+      "minY": 1468.8,
+      "maxY": 1562.7
+    },
+    "25_31": {
+      "region": "medellin-centro",
+      "bytes": 41308,
+      "buildings": 1,
+      "roads": 71,
+      "minY": 1509.7,
+      "maxY": 1623.1
+    },
+    "23_32": {
+      "region": "medellin-centro",
+      "bytes": 45271,
+      "buildings": 71,
+      "roads": 164,
+      "minY": 1452.6,
+      "maxY": 1491.5
+    },
+    "24_32": {
+      "region": "medellin-centro",
+      "bytes": 37967,
+      "buildings": 100,
+      "roads": 99,
+      "minY": 1472.1,
+      "maxY": 1557.8
+    },
+    "24_33": {
+      "region": "medellin-centro",
+      "bytes": 40560,
+      "buildings": 80,
+      "roads": 79,
+      "minY": 1475.8,
+      "maxY": 1547.9
     }
   },
   "attribution": [
