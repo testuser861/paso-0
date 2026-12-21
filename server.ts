@@ -125,6 +125,22 @@ function getCachedRadioCatalog(radioRoot: string): CachedRadioPayload {
   return payload;
 }
 
+export function mountMapsStatic(app: express.Express, mapsDir: string): void {
+  const staticHandler = express.static(mapsDir, {
+    index: false,
+    etag: true,
+    lastModified: true,
+    setHeaders: (res) => {
+      res.setHeader('Cache-Control', 'no-cache');
+    },
+  });
+  app.use('/maps', staticHandler);
+  app.use('/maps', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-cache');
+    res.status(404).end();
+  });
+}
+
 async function startServer() {
   const app = express();
   app.disable('x-powered-by');
@@ -498,6 +514,7 @@ async function startServer() {
   });
 
   if (!IS_PROD && USE_UNBUNDLED_VITE) {
+    mountMapsStatic(app, path.join(__dirname, 'public', 'maps'));
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
@@ -627,6 +644,7 @@ async function startServer() {
     });
 
     app.use(ensureBundleReady);
+    mountMapsStatic(app, path.join(distDir, 'maps'));
     app.use('/assets', (req, res, next) => {
       const rel = path.normalize(decodeURIComponent(req.path || '')).replace(/^(\.\.[/\\])+/, '');
       const fullPath = path.join(distAssetsDir, rel);
@@ -699,4 +717,9 @@ async function startServer() {
   });
 }
 
-void startServer();
+const isDirectRun =
+  Boolean(process.argv[1]) &&
+  path.resolve(process.argv[1]) === path.resolve(__filename);
+if (isDirectRun) {
+  void startServer();
+}

@@ -32,7 +32,7 @@ function collectUniqueBuffers(buffers: ArrayBufferLike[]): Transferable[] {
 const utf8Decoder = new TextDecoder('utf-8');
 
 export async function defaultFetchBytes(url: string, signal?: AbortSignal): Promise<Uint8Array> {
-  const res = await fetch(url, { signal });
+  const res = await fetch(url, { signal, cache: 'no-cache' });
   if (!res.ok) {
     throw new Error(`HTTP ${res.status} al cargar ${url}`);
   }
