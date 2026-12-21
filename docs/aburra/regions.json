@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "regiones": [
+    { "id": "caldas", "nombre": "Caldas", "buscar": ["Caldas"], "dentroDe": null, "horneada": null, "integrada": null, "teletransporte": null, "notas": "Primera región. Punto de aparición del Valle." },
+    { "id": "la-estrella", "nombre": "La Estrella", "buscar": ["La Estrella"], "dentroDe": null, "horneada": null, "integrada": null, "teletransporte": null, "notas": "Posible primera aparición del Metro (línea A), según los datos." },
+    { "id": "sabaneta", "nombre": "Sabaneta", "buscar": ["Sabaneta"], "dentroDe": null, "horneada": null, "integrada": null, "teletransporte": null, "notas": "" },
+    { "id": "itagui", "nombre": "Itagüí", "buscar": ["Itagüí"], "dentroDe": null, "horneada": null, "integrada": null, "teletransporte": null, "notas": "" },
+    { "id": "envigado", "nombre": "Envigado", "buscar": ["Envigado"], "dentroDe": null, "horneada": null, "integrada": null, "teletransporte": null, "notas": "" },
+    { "id": "medellin-belen-guayabal", "nombre": "Medellín: Belén y Guayabal", "buscar": ["Belén", "Guayabal"], "dentroDe": "Medellín", "horneada": null, "integrada": null, "teletransporte": null, "notas": "Comunas 15 y 16." },
+    { "id": "medellin-poblado", "nombre": "Medellín: El Poblado", "buscar": ["El Poblado"], "dentroDe": "Medellín", "horneada": null, "integrada": null, "teletransporte": null, "notas": "Comuna 14." },
+    { "id": "medellin-centro", "nombre": "Medellín: Centro y occidente", "buscar": ["La Candelaria", "Laureles", "La América", "San Javier"], "dentroDe": "Medellín", "horneada": null, "integrada": null, "teletransporte": null, "notas": "Comunas 10 a 13." },
+    { "id": "medellin-oriente", "nombre": "Medellín: Villa Hermosa y Buenos Aires", "buscar": ["Villa Hermosa", "Buenos Aires"], "dentroDe": "Medellín", "horneada": null, "integrada": null, "teletransporte": null, "notas": "Comunas 8 y 9." },
+    { "id": "medellin-noroccidente", "nombre": "Medellín: Noroccidente", "buscar": ["Castilla", "Doce de Octubre", "Robledo"], "dentroDe": "Medellín", "horneada": null, "integrada": null, "teletransporte": null, "notas": "Comunas 5 a 7." },
+    { "id": "medellin-nororiente", "nombre": "Medellín: Nororiente", "buscar": ["Popular", "Santa Cruz", "Manrique", "Aranjuez"], "dentroDe": "Medellín", "horneada": null, "integrada": null, "teletransporte": null, "notas": "Comunas 1 a 4." },
+    { "id": "medellin-corregimientos", "nombre": "Medellín: Corregimientos", "buscar": ["San Antonio de Prado", "AltaVista", "San Cristóbal"], "dentroDe": "Medellín", "horneada": null, "integrada": null, "teletransporte": null, "notas": "Solo la parte dentro del rectángulo global. Mayormente montaña." },
+    { "id": "bello", "nombre": "Bello", "buscar": ["Bello"], "dentroDe": null, "horneada": null, "integrada": null, "teletransporte": null, "notas": "Última región." }
+  ]
+}

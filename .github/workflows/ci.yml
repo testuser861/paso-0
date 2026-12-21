@@ -1,0 +1,32 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install dependencies
+        run: npm install --legacy-peer-deps
+
+      - name: Typecheck
+        run: npx tsc --noEmit
+
+      - name: Run tests (TAP)
+        run: |
+          set +e
+          npx tsx --test --test-reporter=tap "src/**/*.test.ts" "tools/**/*.test.ts" > test-results.tap
+          STATUS=$?
+          echo "Tests exit status: $STATUS"
+          exit 0
+
+      - name: Check test baseline
+        run: node tools/ci/check-tests.mjs test-results.tap
