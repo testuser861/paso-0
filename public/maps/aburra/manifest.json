@@ -426,6 +426,81 @@
         "9_57",
         "9_58"
       ]
+    },
+    {
+      "id": "sabaneta",
+      "nombre": "Sabaneta",
+      "tiles": [
+        "10_50",
+        "10_51",
+        "10_52",
+        "10_53",
+        "11_50",
+        "11_51",
+        "11_52",
+        "11_53",
+        "11_54",
+        "12_50",
+        "12_51",
+        "12_52",
+        "12_53",
+        "12_54",
+        "13_49",
+        "13_50",
+        "13_51",
+        "13_52",
+        "13_53",
+        "13_54",
+        "13_55",
+        "14_49",
+        "14_50",
+        "14_51",
+        "14_52",
+        "14_53",
+        "14_54",
+        "14_55",
+        "15_48",
+        "15_49",
+        "15_50",
+        "15_51",
+        "15_52",
+        "15_53",
+        "15_54",
+        "15_55",
+        "15_56",
+        "16_48",
+        "16_49",
+        "16_50",
+        "16_51",
+        "16_52",
+        "16_53",
+        "16_54",
+        "16_55",
+        "16_56",
+        "16_57",
+        "17_50",
+        "17_51",
+        "17_52",
+        "17_53",
+        "17_54",
+        "17_55",
+        "17_56",
+        "17_57",
+        "17_58",
+        "18_51",
+        "18_52",
+        "18_53",
+        "18_54",
+        "18_55",
+        "18_56",
+        "18_57",
+        "18_58",
+        "19_52",
+        "19_55",
+        "19_56",
+        "19_57",
+        "19_58"
+      ]
     }
   ],
   "municipalities": [
@@ -3668,6 +3743,558 @@
       "roads": 0,
       "minY": 1902.4,
       "maxY": 2071.3
+    },
+    "15_48": {
+      "region": "sabaneta",
+      "bytes": 28326,
+      "buildings": 23,
+      "roads": 78,
+      "minY": 1544.9,
+      "maxY": 1577.2
+    },
+    "16_48": {
+      "region": "sabaneta",
+      "bytes": 51047,
+      "buildings": 33,
+      "roads": 161,
+      "minY": 1531,
+      "maxY": 1608.7
+    },
+    "13_49": {
+      "region": "sabaneta",
+      "bytes": 22867,
+      "buildings": 26,
+      "roads": 50,
+      "minY": 1562.3,
+      "maxY": 1604.9
+    },
+    "14_49": {
+      "region": "sabaneta",
+      "bytes": 31629,
+      "buildings": 62,
+      "roads": 101,
+      "minY": 1559.8,
+      "maxY": 1592.9
+    },
+    "15_49": {
+      "region": "sabaneta",
+      "bytes": 38720,
+      "buildings": 59,
+      "roads": 164,
+      "minY": 1556.1,
+      "maxY": 1599.4
+    },
+    "16_49": {
+      "region": "sabaneta",
+      "bytes": 57777,
+      "buildings": 107,
+      "roads": 192,
+      "minY": 1565.1,
+      "maxY": 1639.6
+    },
+    "10_50": {
+      "region": "sabaneta",
+      "bytes": 32966,
+      "buildings": 5,
+      "roads": 77,
+      "minY": 1595,
+      "maxY": 1666.8
+    },
+    "11_50": {
+      "region": "sabaneta",
+      "bytes": 27610,
+      "buildings": 38,
+      "roads": 67,
+      "minY": 1583,
+      "maxY": 1629.5
+    },
+    "12_50": {
+      "region": "sabaneta",
+      "bytes": 47596,
+      "buildings": 20,
+      "roads": 158,
+      "minY": 1579.3,
+      "maxY": 1609
+    },
+    "13_50": {
+      "region": "sabaneta",
+      "bytes": 27103,
+      "buildings": 45,
+      "roads": 94,
+      "minY": 1585.1,
+      "maxY": 1606.3
+    },
+    "14_50": {
+      "region": "sabaneta",
+      "bytes": 35093,
+      "buildings": 65,
+      "roads": 126,
+      "minY": 1573.1,
+      "maxY": 1616
+    },
+    "15_50": {
+      "region": "sabaneta",
+      "bytes": 38272,
+      "buildings": 56,
+      "roads": 84,
+      "minY": 1578.1,
+      "maxY": 1647.3
+    },
+    "16_50": {
+      "region": "sabaneta",
+      "bytes": 41564,
+      "buildings": 51,
+      "roads": 87,
+      "minY": 1596,
+      "maxY": 1734.3
+    },
+    "17_50": {
+      "region": "sabaneta",
+      "bytes": 29599,
+      "buildings": 19,
+      "roads": 25,
+      "minY": 1638.9,
+      "maxY": 1771
+    },
+    "10_51": {
+      "region": "sabaneta",
+      "bytes": 26354,
+      "buildings": 1,
+      "roads": 19,
+      "minY": 1621.7,
+      "maxY": 1696
+    },
+    "11_51": {
+      "region": "sabaneta",
+      "bytes": 25493,
+      "buildings": 14,
+      "roads": 24,
+      "minY": 1601,
+      "maxY": 1733.8
+    },
+    "12_51": {
+      "region": "sabaneta",
+      "bytes": 32354,
+      "buildings": 41,
+      "roads": 86,
+      "minY": 1593.5,
+      "maxY": 1649.9
+    },
+    "13_51": {
+      "region": "sabaneta",
+      "bytes": 32276,
+      "buildings": 25,
+      "roads": 66,
+      "minY": 1591.8,
+      "maxY": 1647
+    },
+    "14_51": {
+      "region": "sabaneta",
+      "bytes": 35469,
+      "buildings": 12,
+      "roads": 62,
+      "minY": 1598.8,
+      "maxY": 1722.4
+    },
+    "15_51": {
+      "region": "sabaneta",
+      "bytes": 31019,
+      "buildings": 7,
+      "roads": 35,
+      "minY": 1613.3,
+      "maxY": 1771.9
+    },
+    "16_51": {
+      "region": "sabaneta",
+      "bytes": 31851,
+      "buildings": 7,
+      "roads": 29,
+      "minY": 1643.1,
+      "maxY": 1801.4
+    },
+    "17_51": {
+      "region": "sabaneta",
+      "bytes": 29104,
+      "buildings": 43,
+      "roads": 17,
+      "minY": 1710.9,
+      "maxY": 1864.2
+    },
+    "18_51": {
+      "region": "sabaneta",
+      "bytes": 27957,
+      "buildings": 9,
+      "roads": 12,
+      "minY": 1761.7,
+      "maxY": 1996
+    },
+    "10_52": {
+      "region": "sabaneta",
+      "bytes": 28948,
+      "buildings": 4,
+      "roads": 37,
+      "minY": 1643,
+      "maxY": 1726.9
+    },
+    "11_52": {
+      "region": "sabaneta",
+      "bytes": 24922,
+      "buildings": 2,
+      "roads": 8,
+      "minY": 1632.6,
+      "maxY": 1780.5
+    },
+    "12_52": {
+      "region": "sabaneta",
+      "bytes": 26172,
+      "buildings": 2,
+      "roads": 30,
+      "minY": 1612.6,
+      "maxY": 1764.6
+    },
+    "13_52": {
+      "region": "sabaneta",
+      "bytes": 28816,
+      "buildings": 18,
+      "roads": 72,
+      "minY": 1614.8,
+      "maxY": 1683.6
+    },
+    "14_52": {
+      "region": "sabaneta",
+      "bytes": 30394,
+      "buildings": 27,
+      "roads": 45,
+      "minY": 1616.4,
+      "maxY": 1709.5
+    },
+    "15_52": {
+      "region": "sabaneta",
+      "bytes": 32687,
+      "buildings": 13,
+      "roads": 38,
+      "minY": 1660.2,
+      "maxY": 1797.2
+    },
+    "16_52": {
+      "region": "sabaneta",
+      "bytes": 29528,
+      "buildings": 0,
+      "roads": 18,
+      "minY": 1730.6,
+      "maxY": 1894.5
+    },
+    "17_52": {
+      "region": "sabaneta",
+      "bytes": 27253,
+      "buildings": 12,
+      "roads": 9,
+      "minY": 1801.4,
+      "maxY": 1977.3
+    },
+    "18_52": {
+      "region": "sabaneta",
+      "bytes": 22926,
+      "buildings": 0,
+      "roads": 2,
+      "minY": 1824.3,
+      "maxY": 2024.5
+    },
+    "19_52": {
+      "region": "sabaneta",
+      "bytes": 23474,
+      "buildings": 1,
+      "roads": 1,
+      "minY": 1969.4,
+      "maxY": 2129.7
+    },
+    "10_53": {
+      "region": "sabaneta",
+      "bytes": 36361,
+      "buildings": 2,
+      "roads": 54,
+      "minY": 1654.1,
+      "maxY": 1770.5
+    },
+    "11_53": {
+      "region": "sabaneta",
+      "bytes": 28850,
+      "buildings": 0,
+      "roads": 22,
+      "minY": 1726.1,
+      "maxY": 1864.8
+    },
+    "12_53": {
+      "region": "sabaneta",
+      "bytes": 23224,
+      "buildings": 0,
+      "roads": 5,
+      "minY": 1664.9,
+      "maxY": 1800.6
+    },
+    "13_53": {
+      "region": "sabaneta",
+      "bytes": 27426,
+      "buildings": 0,
+      "roads": 14,
+      "minY": 1643.1,
+      "maxY": 1767
+    },
+    "14_53": {
+      "region": "sabaneta",
+      "bytes": 25240,
+      "buildings": 0,
+      "roads": 13,
+      "minY": 1655,
+      "maxY": 1766
+    },
+    "15_53": {
+      "region": "sabaneta",
+      "bytes": 30980,
+      "buildings": 1,
+      "roads": 23,
+      "minY": 1656.1,
+      "maxY": 1758
+    },
+    "16_53": {
+      "region": "sabaneta",
+      "bytes": 24412,
+      "buildings": 5,
+      "roads": 8,
+      "minY": 1730.1,
+      "maxY": 1835.9
+    },
+    "17_53": {
+      "region": "sabaneta",
+      "bytes": 30213,
+      "buildings": 0,
+      "roads": 17,
+      "minY": 1803,
+      "maxY": 1976.1
+    },
+    "18_53": {
+      "region": "sabaneta",
+      "bytes": 26168,
+      "buildings": 0,
+      "roads": 4,
+      "minY": 1925.5,
+      "maxY": 2144.2
+    },
+    "11_54": {
+      "region": "sabaneta",
+      "bytes": 23660,
+      "buildings": 0,
+      "roads": 3,
+      "minY": 1768.3,
+      "maxY": 1912.3
+    },
+    "12_54": {
+      "region": "sabaneta",
+      "bytes": 22684,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 1704.8,
+      "maxY": 1895.6
+    },
+    "13_54": {
+      "region": "sabaneta",
+      "bytes": 25028,
+      "buildings": 0,
+      "roads": 3,
+      "minY": 1681.4,
+      "maxY": 1837
+    },
+    "14_54": {
+      "region": "sabaneta",
+      "bytes": 24145,
+      "buildings": 0,
+      "roads": 4,
+      "minY": 1696.7,
+      "maxY": 1893.5
+    },
+    "15_54": {
+      "region": "sabaneta",
+      "bytes": 30314,
+      "buildings": 0,
+      "roads": 14,
+      "minY": 1685.2,
+      "maxY": 1871.8
+    },
+    "16_54": {
+      "region": "sabaneta",
+      "bytes": 29046,
+      "buildings": 9,
+      "roads": 10,
+      "minY": 1715.9,
+      "maxY": 1860.3
+    },
+    "17_54": {
+      "region": "sabaneta",
+      "bytes": 34124,
+      "buildings": 0,
+      "roads": 15,
+      "minY": 1788.4,
+      "maxY": 2006.7
+    },
+    "18_54": {
+      "region": "sabaneta",
+      "bytes": 28426,
+      "buildings": 0,
+      "roads": 5,
+      "minY": 1928.1,
+      "maxY": 2188.5
+    },
+    "13_55": {
+      "region": "sabaneta",
+      "bytes": 26548,
+      "buildings": 0,
+      "roads": 4,
+      "minY": 1775.8,
+      "maxY": 1970
+    },
+    "14_55": {
+      "region": "sabaneta",
+      "bytes": 25126,
+      "buildings": 0,
+      "roads": 7,
+      "minY": 1782.6,
+      "maxY": 2018.9
+    },
+    "15_55": {
+      "region": "sabaneta",
+      "bytes": 26505,
+      "buildings": 0,
+      "roads": 5,
+      "minY": 1794.6,
+      "maxY": 1980.5
+    },
+    "16_55": {
+      "region": "sabaneta",
+      "bytes": 26702,
+      "buildings": 0,
+      "roads": 4,
+      "minY": 1761.2,
+      "maxY": 2005.3
+    },
+    "17_55": {
+      "region": "sabaneta",
+      "bytes": 31590,
+      "buildings": 0,
+      "roads": 7,
+      "minY": 1812.5,
+      "maxY": 2033.9
+    },
+    "18_55": {
+      "region": "sabaneta",
+      "bytes": 25721,
+      "buildings": 1,
+      "roads": 1,
+      "minY": 1935.6,
+      "maxY": 2181.2
+    },
+    "19_55": {
+      "region": "sabaneta",
+      "bytes": 23668,
+      "buildings": 0,
+      "roads": 2,
+      "minY": 2105.3,
+      "maxY": 2291.1
+    },
+    "15_56": {
+      "region": "sabaneta",
+      "bytes": 25376,
+      "buildings": 0,
+      "roads": 5,
+      "minY": 1883.5,
+      "maxY": 2170.8
+    },
+    "16_56": {
+      "region": "sabaneta",
+      "bytes": 24773,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 1856.7,
+      "maxY": 2123.1
+    },
+    "17_56": {
+      "region": "sabaneta",
+      "bytes": 29924,
+      "buildings": 0,
+      "roads": 6,
+      "minY": 1854.9,
+      "maxY": 2082.4
+    },
+    "18_56": {
+      "region": "sabaneta",
+      "bytes": 23940,
+      "buildings": 0,
+      "roads": 4,
+      "minY": 1980.5,
+      "maxY": 2154.8
+    },
+    "19_56": {
+      "region": "sabaneta",
+      "bytes": 26528,
+      "buildings": 0,
+      "roads": 6,
+      "minY": 2118.1,
+      "maxY": 2316.5
+    },
+    "16_57": {
+      "region": "sabaneta",
+      "bytes": 26341,
+      "buildings": 0,
+      "roads": 2,
+      "minY": 2003.1,
+      "maxY": 2254.9
+    },
+    "17_57": {
+      "region": "sabaneta",
+      "bytes": 25190,
+      "buildings": 0,
+      "roads": 4,
+      "minY": 1986.4,
+      "maxY": 2199.5
+    },
+    "18_57": {
+      "region": "sabaneta",
+      "bytes": 27502,
+      "buildings": 10,
+      "roads": 9,
+      "minY": 2081.7,
+      "maxY": 2299.7
+    },
+    "19_57": {
+      "region": "sabaneta",
+      "bytes": 25124,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 2133,
+      "maxY": 2449.2
+    },
+    "17_58": {
+      "region": "sabaneta",
+      "bytes": 24469,
+      "buildings": 0,
+      "roads": 3,
+      "minY": 2118.4,
+      "maxY": 2292
+    },
+    "18_58": {
+      "region": "sabaneta",
+      "bytes": 23216,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 2199.1,
+      "maxY": 2481.8
+    },
+    "19_58": {
+      "region": "sabaneta",
+      "bytes": 24280,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2299.5,
+      "maxY": 2617.1
     }
   },
   "attribution": [
