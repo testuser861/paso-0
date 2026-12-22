@@ -1125,6 +1125,70 @@
         "27_29",
         "9_29"
       ]
+    },
+    {
+      "id": "medellin-oriente",
+      "nombre": "Medellín: Villa Hermosa y Buenos Aires",
+      "tiles": [
+        "25_32",
+        "25_33",
+        "25_34",
+        "25_35",
+        "26_27",
+        "26_31",
+        "26_32",
+        "26_33",
+        "26_34",
+        "26_35",
+        "27_26",
+        "27_27",
+        "27_30",
+        "27_31",
+        "27_32",
+        "27_33",
+        "27_34",
+        "27_35",
+        "28_26",
+        "28_27",
+        "28_28",
+        "28_29",
+        "28_30",
+        "28_31",
+        "28_32",
+        "28_33",
+        "28_36",
+        "29_26",
+        "29_27",
+        "29_28",
+        "29_29",
+        "29_30",
+        "29_31",
+        "29_32",
+        "29_33",
+        "30_27",
+        "30_28",
+        "30_29",
+        "30_30",
+        "30_31",
+        "30_32",
+        "30_33",
+        "31_27",
+        "31_28",
+        "31_30",
+        "31_31",
+        "31_32",
+        "31_33",
+        "32_31",
+        "32_32",
+        "32_33",
+        "32_34",
+        "33_30",
+        "33_31",
+        "33_32",
+        "33_33",
+        "34_31",
+        "34_33"
+      ]
     }
   ],
   "municipalities": [
@@ -1173,7 +1237,22 @@
     "San Miguel",
     "La Ladera",
     "Enciso",
-    "Sucre"
+    "Sucre",
+    "Comuna 3 - Manrique",
+    "Villa Hermosa",
+    "Batallón Girardot",
+    "Comuna 8 - Villa Hermosa",
+    "Los Mangos",
+    "El Pinal",
+    "Trece de Noviembre",
+    "La Libertad",
+    "Villa Tina",
+    "San Antonio",
+    "Las Estancias",
+    "Villa Turbay",
+    "Villa Lilliam",
+    "La Sierra",
+    "Pablo Escobar"
   ],
   "tiles": {
     "1_58": {
@@ -9687,6 +9766,470 @@
       "roads": 79,
       "minY": 1475.8,
       "maxY": 1547.9
+    },
+    "27_26": {
+      "region": "medellin-oriente",
+      "bytes": 39467,
+      "buildings": 86,
+      "roads": 106,
+      "minY": 1546.2,
+      "maxY": 1623
+    },
+    "28_26": {
+      "region": "medellin-oriente",
+      "bytes": 29578,
+      "buildings": 95,
+      "roads": 35,
+      "minY": 1592.6,
+      "maxY": 1683.5
+    },
+    "29_26": {
+      "region": "medellin-oriente",
+      "bytes": 30484,
+      "buildings": 30,
+      "roads": 36,
+      "minY": 1659.1,
+      "maxY": 1772.1
+    },
+    "26_27": {
+      "region": "medellin-oriente",
+      "bytes": 38122,
+      "buildings": 17,
+      "roads": 135,
+      "minY": 1486.9,
+      "maxY": 1560.4
+    },
+    "27_27": {
+      "region": "medellin-oriente",
+      "bytes": 29859,
+      "buildings": 44,
+      "roads": 81,
+      "minY": 1532.2,
+      "maxY": 1618
+    },
+    "28_27": {
+      "region": "medellin-oriente",
+      "bytes": 29355,
+      "buildings": 64,
+      "roads": 46,
+      "minY": 1580,
+      "maxY": 1681.2
+    },
+    "29_27": {
+      "region": "medellin-oriente",
+      "bytes": 24897,
+      "buildings": 8,
+      "roads": 13,
+      "minY": 1651.4,
+      "maxY": 1790.2
+    },
+    "30_27": {
+      "region": "medellin-oriente",
+      "bytes": 39936,
+      "buildings": 303,
+      "roads": 19,
+      "minY": 1747.2,
+      "maxY": 1960.2
+    },
+    "31_27": {
+      "region": "medellin-oriente",
+      "bytes": 90302,
+      "buildings": 628,
+      "roads": 127,
+      "minY": 1882.6,
+      "maxY": 2117.6
+    },
+    "28_28": {
+      "region": "medellin-oriente",
+      "bytes": 33673,
+      "buildings": 166,
+      "roads": 44,
+      "minY": 1545.5,
+      "maxY": 1651.4
+    },
+    "29_28": {
+      "region": "medellin-oriente",
+      "bytes": 48438,
+      "buildings": 495,
+      "roads": 55,
+      "minY": 1616.6,
+      "maxY": 1779.6
+    },
+    "30_28": {
+      "region": "medellin-oriente",
+      "bytes": 106513,
+      "buildings": 1568,
+      "roads": 121,
+      "minY": 1739.3,
+      "maxY": 1952.1
+    },
+    "31_28": {
+      "region": "medellin-oriente",
+      "bytes": 106837,
+      "buildings": 1108,
+      "roads": 150,
+      "minY": 1847.5,
+      "maxY": 2108.6
+    },
+    "28_29": {
+      "region": "medellin-oriente",
+      "bytes": 42206,
+      "buildings": 111,
+      "roads": 107,
+      "minY": 1531.4,
+      "maxY": 1621.2
+    },
+    "29_29": {
+      "region": "medellin-oriente",
+      "bytes": 46233,
+      "buildings": 227,
+      "roads": 74,
+      "minY": 1576,
+      "maxY": 1740.8
+    },
+    "30_29": {
+      "region": "medellin-oriente",
+      "bytes": 68315,
+      "buildings": 744,
+      "roads": 82,
+      "minY": 1659,
+      "maxY": 1867.5
+    },
+    "27_30": {
+      "region": "medellin-oriente",
+      "bytes": 35247,
+      "buildings": 54,
+      "roads": 103,
+      "minY": 1515.4,
+      "maxY": 1572.4
+    },
+    "28_30": {
+      "region": "medellin-oriente",
+      "bytes": 37237,
+      "buildings": 28,
+      "roads": 103,
+      "minY": 1522.5,
+      "maxY": 1588.4
+    },
+    "29_30": {
+      "region": "medellin-oriente",
+      "bytes": 41596,
+      "buildings": 126,
+      "roads": 69,
+      "minY": 1543.2,
+      "maxY": 1661.7
+    },
+    "30_30": {
+      "region": "medellin-oriente",
+      "bytes": 75971,
+      "buildings": 991,
+      "roads": 110,
+      "minY": 1589.9,
+      "maxY": 1796.3
+    },
+    "31_30": {
+      "region": "medellin-oriente",
+      "bytes": 104519,
+      "buildings": 1112,
+      "roads": 129,
+      "minY": 1694.4,
+      "maxY": 1975.3
+    },
+    "33_30": {
+      "region": "medellin-oriente",
+      "bytes": 26055,
+      "buildings": 4,
+      "roads": 7,
+      "minY": 1844.2,
+      "maxY": 2045.4
+    },
+    "26_31": {
+      "region": "medellin-oriente",
+      "bytes": 30126,
+      "buildings": 1,
+      "roads": 72,
+      "minY": 1531.6,
+      "maxY": 1601.1
+    },
+    "27_31": {
+      "region": "medellin-oriente",
+      "bytes": 28948,
+      "buildings": 14,
+      "roads": 62,
+      "minY": 1549.6,
+      "maxY": 1638.3
+    },
+    "28_31": {
+      "region": "medellin-oriente",
+      "bytes": 41209,
+      "buildings": 28,
+      "roads": 106,
+      "minY": 1560.1,
+      "maxY": 1639
+    },
+    "29_31": {
+      "region": "medellin-oriente",
+      "bytes": 42711,
+      "buildings": 197,
+      "roads": 111,
+      "minY": 1572,
+      "maxY": 1645.2
+    },
+    "30_31": {
+      "region": "medellin-oriente",
+      "bytes": 76732,
+      "buildings": 1189,
+      "roads": 97,
+      "minY": 1578.5,
+      "maxY": 1711.4
+    },
+    "31_31": {
+      "region": "medellin-oriente",
+      "bytes": 102568,
+      "buildings": 1558,
+      "roads": 119,
+      "minY": 1649.2,
+      "maxY": 1815.1
+    },
+    "32_31": {
+      "region": "medellin-oriente",
+      "bytes": 106323,
+      "buildings": 1457,
+      "roads": 128,
+      "minY": 1670.6,
+      "maxY": 1860.8
+    },
+    "33_31": {
+      "region": "medellin-oriente",
+      "bytes": 100779,
+      "buildings": 994,
+      "roads": 144,
+      "minY": 1779,
+      "maxY": 1995.2
+    },
+    "34_31": {
+      "region": "medellin-oriente",
+      "bytes": 36270,
+      "buildings": 52,
+      "roads": 31,
+      "minY": 1862,
+      "maxY": 2020.3
+    },
+    "25_32": {
+      "region": "medellin-oriente",
+      "bytes": 50530,
+      "buildings": 63,
+      "roads": 56,
+      "minY": 1503.5,
+      "maxY": 1642
+    },
+    "26_32": {
+      "region": "medellin-oriente",
+      "bytes": 32461,
+      "buildings": 12,
+      "roads": 56,
+      "minY": 1560.2,
+      "maxY": 1716.2
+    },
+    "27_32": {
+      "region": "medellin-oriente",
+      "bytes": 32515,
+      "buildings": 6,
+      "roads": 83,
+      "minY": 1601.1,
+      "maxY": 1729.2
+    },
+    "28_32": {
+      "region": "medellin-oriente",
+      "bytes": 32250,
+      "buildings": 33,
+      "roads": 73,
+      "minY": 1618.3,
+      "maxY": 1708.2
+    },
+    "29_32": {
+      "region": "medellin-oriente",
+      "bytes": 37039,
+      "buildings": 67,
+      "roads": 98,
+      "minY": 1628.1,
+      "maxY": 1710.4
+    },
+    "30_32": {
+      "region": "medellin-oriente",
+      "bytes": 67546,
+      "buildings": 674,
+      "roads": 145,
+      "minY": 1607.5,
+      "maxY": 1690
+    },
+    "31_32": {
+      "region": "medellin-oriente",
+      "bytes": 86568,
+      "buildings": 1177,
+      "roads": 138,
+      "minY": 1617.6,
+      "maxY": 1697.2
+    },
+    "32_32": {
+      "region": "medellin-oriente",
+      "bytes": 97632,
+      "buildings": 1648,
+      "roads": 112,
+      "minY": 1654.4,
+      "maxY": 1779
+    },
+    "33_32": {
+      "region": "medellin-oriente",
+      "bytes": 93169,
+      "buildings": 1132,
+      "roads": 100,
+      "minY": 1712.8,
+      "maxY": 1919.2
+    },
+    "25_33": {
+      "region": "medellin-oriente",
+      "bytes": 45596,
+      "buildings": 43,
+      "roads": 91,
+      "minY": 1508.6,
+      "maxY": 1649.6
+    },
+    "26_33": {
+      "region": "medellin-oriente",
+      "bytes": 36982,
+      "buildings": 14,
+      "roads": 64,
+      "minY": 1629.9,
+      "maxY": 1766.7
+    },
+    "27_33": {
+      "region": "medellin-oriente",
+      "bytes": 27490,
+      "buildings": 6,
+      "roads": 29,
+      "minY": 1705.2,
+      "maxY": 1830.3
+    },
+    "28_33": {
+      "region": "medellin-oriente",
+      "bytes": 25381,
+      "buildings": 4,
+      "roads": 28,
+      "minY": 1695.5,
+      "maxY": 1828.5
+    },
+    "29_33": {
+      "region": "medellin-oriente",
+      "bytes": 33317,
+      "buildings": 67,
+      "roads": 66,
+      "minY": 1690,
+      "maxY": 1813.6
+    },
+    "30_33": {
+      "region": "medellin-oriente",
+      "bytes": 42835,
+      "buildings": 80,
+      "roads": 127,
+      "minY": 1672.9,
+      "maxY": 1791.1
+    },
+    "31_33": {
+      "region": "medellin-oriente",
+      "bytes": 32485,
+      "buildings": 59,
+      "roads": 26,
+      "minY": 1673.9,
+      "maxY": 1831.1
+    },
+    "32_33": {
+      "region": "medellin-oriente",
+      "bytes": 54796,
+      "buildings": 414,
+      "roads": 63,
+      "minY": 1674.1,
+      "maxY": 1847.7
+    },
+    "33_33": {
+      "region": "medellin-oriente",
+      "bytes": 60192,
+      "buildings": 737,
+      "roads": 61,
+      "minY": 1700.6,
+      "maxY": 1929.6
+    },
+    "34_33": {
+      "region": "medellin-oriente",
+      "bytes": 43578,
+      "buildings": 248,
+      "roads": 22,
+      "minY": 1752.4,
+      "maxY": 1960.8
+    },
+    "25_34": {
+      "region": "medellin-oriente",
+      "bytes": 32802,
+      "buildings": 46,
+      "roads": 35,
+      "minY": 1513.6,
+      "maxY": 1691.1
+    },
+    "26_34": {
+      "region": "medellin-oriente",
+      "bytes": 29979,
+      "buildings": 9,
+      "roads": 40,
+      "minY": 1616.4,
+      "maxY": 1807.4
+    },
+    "27_34": {
+      "region": "medellin-oriente",
+      "bytes": 23615,
+      "buildings": 9,
+      "roads": 10,
+      "minY": 1763.7,
+      "maxY": 1888.6
+    },
+    "32_34": {
+      "region": "medellin-oriente",
+      "bytes": 35583,
+      "buildings": 4,
+      "roads": 36,
+      "minY": 1812.1,
+      "maxY": 2029.8
+    },
+    "25_35": {
+      "region": "medellin-oriente",
+      "bytes": 40710,
+      "buildings": 31,
+      "roads": 49,
+      "minY": 1559.7,
+      "maxY": 1738.4
+    },
+    "26_35": {
+      "region": "medellin-oriente",
+      "bytes": 39419,
+      "buildings": 44,
+      "roads": 63,
+      "minY": 1667.9,
+      "maxY": 1799.8
+    },
+    "27_35": {
+      "region": "medellin-oriente",
+      "bytes": 31114,
+      "buildings": 13,
+      "roads": 35,
+      "minY": 1718.3,
+      "maxY": 1866.9
+    },
+    "28_36": {
+      "region": "medellin-oriente",
+      "bytes": 29729,
+      "buildings": 35,
+      "roads": 32,
+      "minY": 1747.6,
+      "maxY": 1924.2
     }
   },
   "attribution": [
