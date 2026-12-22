@@ -2194,12 +2194,42 @@ export const CaldasWorld: React.FC<CaldasWorldProps> = ({
     } catch {
       // Ignore pointer lock exit errors
     }
-    audioRef.current.silenceLoops();
-    radioPlayerRef.current.setPlaybackActive(false);
-    engineRef.current?.dispose();
-    engineRef.current = null;
-    onReturnToTitleRef.current();
-  }, []);
+    phaseRef.current = 'title';
+    setMapModalOpen(false);
+    setSettingsModalOpen(false);
+    setDevMenuOpen(false);
+    keysHeldRef.current = {};
+    lookBehindRef.current = false;
+    steerInputRef.current = 0;
+    try {
+      audioRef.current.silenceLoops();
+    } catch {
+      // Ignore audio teardown errors
+    }
+    try {
+      radioPlayerRef.current.setPlaybackActive(false);
+    } catch {
+      // Ignore radio teardown errors
+    }
+    try {
+      engineRef.current?.dispose();
+    } catch {
+      // Ignore WebGL/engine teardown errors so navigation back to title never blocks
+    } finally {
+      engineRef.current = null;
+      syncBodyState('title');
+      hudStore.set((prev) => ({
+        ...prev,
+        phase: 'title',
+        customWaypoint: null,
+        endReason: null,
+        toastText: null,
+        vehicleBanner: null,
+        zoneBanner: null,
+      }));
+      onReturnToTitleRef.current();
+    }
+  }, [syncBodyState]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -2207,6 +2237,8 @@ export const CaldasWorld: React.FC<CaldasWorldProps> = ({
     let cancelled = false;
     let engine: GameEngine | null = null;
     const mapLabel = selectedMapId === 'aburra' ? 'Valle de Aburrá 1:1' : 'Caldas clásico';
+    phaseRef.current = 'title';
+    hudStore.set((prev) => ({ ...prev, phase: 'title', endReason: null }));
     onLoadProgressRef.current?.(0.08, `Preparando ${mapLabel}…`);
 
     const rafId = requestAnimationFrame(() => {
@@ -2395,6 +2427,8 @@ export const CaldasWorld: React.FC<CaldasWorldProps> = ({
       onEngineReadyRef.current?.();
     } catch (err) {
       if (cancelled) return;
+      phaseRef.current = 'title';
+      hudStore.set((prev) => ({ ...prev, phase: 'title', endReason: null }));
       const msg = err instanceof Error ? err.message : String(err);
       setEngineError(msg || 'No se pudo inicializar WebGL en este navegador.');
       onEngineErrorRef.current?.(msg || 'No se pudo inicializar WebGL en este navegador.');
@@ -2404,10 +2438,23 @@ export const CaldasWorld: React.FC<CaldasWorldProps> = ({
     return () => {
       cancelled = true;
       cancelAnimationFrame(rafId);
-      audioRef.current.silenceLoops();
-      radioPlayerRef.current.setPlaybackActive(false);
-      engine?.dispose();
-      engineRef.current = null;
+      try {
+        audioRef.current.silenceLoops();
+      } catch {
+        // Ignore audio teardown errors
+      }
+      try {
+        radioPlayerRef.current.setPlaybackActive(false);
+      } catch {
+        // Ignore radio teardown errors
+      }
+      try {
+        engine?.dispose();
+      } catch {
+        // Ignore WebGL/engine teardown errors during unmount
+      } finally {
+        engineRef.current = null;
+      }
     };
   }, [selectedMapId, startGame]);
 
@@ -2447,13 +2494,22 @@ export const CaldasWorld: React.FC<CaldasWorldProps> = ({
             <p className="mt-2 text-xs font-mono-num text-rose-300/90 break-words">
               {engineError}
             </p>
-            <button
-              type="button"
-              onClick={() => window.location.reload()}
-              className="mt-4 px-4 py-2 rounded-sm bg-amber-500 hover:bg-amber-400 text-[#080c12] text-xs font-extrabold uppercase tracking-wider cursor-pointer"
-            >
-              Recargar juego
-            </button>
+            <div className="mt-4 flex flex-wrap items-center justify-center gap-2.5">
+              <button
+                type="button"
+                onClick={() => window.location.reload()}
+                className="px-4 py-2 rounded-sm bg-amber-500 hover:bg-amber-400 text-[#080c12] text-xs font-extrabold uppercase tracking-wider cursor-pointer"
+              >
+                Recargar juego
+              </button>
+              <button
+                type="button"
+                onClick={handleReturnToTitle}
+                className="px-4 py-2 rounded-sm border border-white/20 hover:border-amber-400/70 bg-white/5 hover:bg-white/10 text-[#f4f1ea] text-xs font-extrabold uppercase tracking-wider cursor-pointer"
+              >
+                Menú principal
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -2770,6 +2826,7 @@ export const CaldasWorld: React.FC<CaldasWorldProps> = ({
             onClearWaypoint={handleClearWaypoint}
             onTriggerInteract={handleTriggerInteract}
             onZTargetDialogueChoice={handleZTargetDialogueChoice}
+            onTogglePause={togglePause}
           />
         )}
 

@@ -659,6 +659,7 @@ interface EngineMutableState {
   aimedPedIdNow: string | null;
   prevGpTriggerFire: boolean;
   prevGpWheelHeld: boolean;
+  gpEdgesPrimed: boolean;
   devMenuComboState: DevMenuComboState;
   devMenuRefreshAcc: number;
   devComboVisible: boolean;
@@ -1003,6 +1004,7 @@ export class GameEngine {
       aimedPedIdNow: null,
       prevGpTriggerFire: false,
       prevGpWheelHeld: false,
+      gpEdgesPrimed: false,
       devMenuComboState: createDevMenuComboState(),
       devMenuRefreshAcc: 0,
       devComboVisible: false,
@@ -1709,6 +1711,7 @@ export class GameEngine {
     const autoAimState = createAutoAimState();
     st.prevGpTriggerFire = false;
     st.prevGpWheelHeld = false;
+    st.gpEdgesPrimed = false;
     const gpRadioHold = createRadioHoldState();
     st.gpRadioDoubleTapOriginId = null;
     st.settingsChangedThisFrame = false;
@@ -2099,29 +2102,40 @@ export class GameEngine {
       worldPropsRef, weatherRigRef, particles3dRef, puddleField3dRef,
       bulletDecals3dRef, fireFx3dRef, dynamicLightPool3dRef,
     } = this.cb;
-      st.disposed = true;
-      cancelAnimationFrame(st.frameId);
-      clearTimeout(st.frameId);
-      canvasEl.removeEventListener('webglcontextlost', onContextLost);
-      canvasEl.removeEventListener('webglcontextrestored', onContextRestored);
-      input.detach();
-      window.removeEventListener('resize', onResize);
+    const safeDispose = (fn: () => void): void => {
+      try {
+        fn();
+      } catch {
+        // Ignore individual teardown errors so the rest of cleanup completes
+      }
+    };
 
-      for (const rig of vehicleRigs.values()) {
+    st.disposed = true;
+    cancelAnimationFrame(st.frameId);
+    clearTimeout(st.frameId);
+    safeDispose(() => canvasEl.removeEventListener('webglcontextlost', onContextLost));
+    safeDispose(() => canvasEl.removeEventListener('webglcontextrestored', onContextRestored));
+    safeDispose(() => input.detach());
+    safeDispose(() => window.removeEventListener('resize', onResize));
+
+    for (const rig of vehicleRigs.values()) {
+      safeDispose(() => {
         if (playerRig.root.parent === rig.driverSeatAnchor) {
           scene.add(playerRig.root);
         }
         disposeActiveVehicleRig(rig);
-      }
-      vehicleRigs.clear();
-      vehicleRigPool.dispose();
+      });
+    }
+    vehicleRigs.clear();
+    safeDispose(() => vehicleRigPool.dispose());
 
-      for (const rig of pedRigs.values()) {
-        disposeActiveCharacterRig(rig);
-      }
-      pedRigs.clear();
-      pedRigPool.dispose();
+    for (const rig of pedRigs.values()) {
+      safeDispose(() => disposeActiveCharacterRig(rig));
+    }
+    pedRigs.clear();
+    safeDispose(() => pedRigPool.dispose());
 
+    safeDispose(() =>
       scene.remove(
         playerRig.root,
         ejectedNpcRig.root,
@@ -2135,33 +2149,30 @@ export class GameEngine {
         taillightRight,
         taillightRightTarget,
         sirenLightRed
-      );
-      particles3d.dispose();
-      puddleField3d.dispose();
-      bulletDecals3d.dispose();
-      fireFx3d.dispose();
-      dynamicLightPool3d.dispose();
-      this.heroShadow.dispose();
-      weatherRig.dispose();
-      worldProps.dispose();
-      envCubemaps.dispose();
-      postProcess.dispose();
-      this.cb.audioRef.current.silenceLoops();
-      this.cb.radioPlayerRef.current.setPlaybackActive(false);
-      resetCarBodyMirrorUniforms();
-      renderer.dispose();
-      try {
-        renderer.forceContextLoss();
-      } catch {
-        // Ignore if WebGL context is already lost
-      }
-      worldPropsRef.current = null;
-      weatherRigRef.current = null;
-      particles3dRef.current = null;
-      puddleField3dRef.current = null;
-      bulletDecals3dRef.current = null;
-      fireFx3dRef.current = null;
-      dynamicLightPool3dRef.current = null;
+      )
+    );
+    safeDispose(() => particles3d.dispose());
+    safeDispose(() => puddleField3d.dispose());
+    safeDispose(() => bulletDecals3d.dispose());
+    safeDispose(() => fireFx3d.dispose());
+    safeDispose(() => dynamicLightPool3d.dispose());
+    safeDispose(() => this.heroShadow.dispose());
+    safeDispose(() => weatherRig.dispose());
+    safeDispose(() => worldProps.dispose());
+    safeDispose(() => envCubemaps.dispose());
+    safeDispose(() => postProcess.dispose());
+    safeDispose(() => this.cb.audioRef.current.silenceLoops());
+    safeDispose(() => this.cb.radioPlayerRef.current.setPlaybackActive(false));
+    safeDispose(() => resetCarBodyMirrorUniforms());
+    safeDispose(() => renderer.dispose());
+    safeDispose(() => renderer.forceContextLoss());
+    worldPropsRef.current = null;
+    weatherRigRef.current = null;
+    particles3dRef.current = null;
+    puddleField3dRef.current = null;
+    bulletDecals3dRef.current = null;
+    fireFx3dRef.current = null;
+    dynamicLightPool3dRef.current = null;
   }
 
   private readonly tick = (): void => {
@@ -2422,6 +2433,29 @@ export class GameEngine {
       }
       f.gp = decodeGamepad(activePad, gpCtrl.deadzone);
       f.gpEdges = stepGamepadEdges(gamepadEdgeTrackerRef.current, f.gp);
+      if (!f.gp.connected) {
+        st.gpEdgesPrimed = false;
+      } else if (!st.gpEdgesPrimed) {
+        st.gpEdgesPrimed = true;
+        f.gpEdges = {
+          start: false,
+          back: false,
+          boardVehicle: false,
+          jumpOrHandbrake: false,
+          missionOrBack: false,
+          sprintOrAlt: false,
+          lb: false,
+          rb: false,
+          lt: false,
+          rt: false,
+          l3: false,
+          r3: false,
+          dpadUp: false,
+          dpadDown: false,
+          dpadLeft: false,
+          dpadRight: false,
+        };
+      }
       if (isGamepadLiveInput(f.gp)) {
         activeInputDeviceRef.current = 'gamepad';
       }

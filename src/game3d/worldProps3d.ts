@@ -4236,12 +4236,34 @@ export function createCaldasWorldProps3D(
   };
 
   const dispose = () => {
-    clearLivePlaces();
-    clearRampMeshes();
-    distantSkyline.dispose();
+    try {
+      clearLivePlaces();
+    } catch {
+      // ignore teardown errors
+    }
+    try {
+      clearRampMeshes();
+    } catch {
+      // ignore teardown errors
+    }
+    try {
+      distantSkyline.dispose();
+    } catch {
+      // ignore teardown errors
+    }
     scene.remove(worldGroup);
-    textures.dispose();
-    for (const d of disposables) d.dispose();
+    for (const d of disposables) {
+      try {
+        d.dispose();
+      } catch {
+        // ignore teardown errors
+      }
+    }
+    try {
+      textures.dispose();
+    } catch {
+      // ignore teardown errors
+    }
   };
 
   return {

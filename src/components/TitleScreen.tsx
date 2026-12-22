@@ -88,6 +88,8 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
     let lastProfile: GamepadProfile = 'xbox';
     let lastLabel = '';
     let lastTimeMs = performance.now();
+    let gpPrimed = false;
+    const confirmUnlockMs = performance.now() + 280;
 
     const syncStatus = (connected: boolean, profile: GamepadProfile, label: string) => {
       if (
@@ -144,13 +146,15 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
       const edges = stepGamepadEdges(edgeTracker, readout);
 
       if (readout.connected) {
-        syncStatus(true, readout.profile, readout.displayName);
-      } else {
-        syncStatus(false, 'xbox', '');
-      }
-
-      if (readout.connected) {
         const navEv = stepGamepadMenuNav(repeater, readout, edges, nowMs);
+        syncStatus(true, readout.profile, readout.displayName);
+        if (!gpPrimed) {
+          // Baseline buttons/sticks already held when TitleScreen mounts so returning from
+          // StatusModal with A / Start never immediately clicks "Jugar" again.
+          gpPrimed = true;
+          rafId = requestAnimationFrame(tick);
+          return;
+        }
         const modal = stateRef.current.activeModal;
 
         if (modal === 'settings') {
@@ -178,21 +182,30 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
               })
             );
           }
-        } else if (navEv.dir || navEv.confirm || navEv.start) {
-          const container = menuRef.current;
-          if (navEv.dir || navEv.confirm) {
-            if (container) {
-              applyGamepadMenuEventToDom(container, navEv);
-            }
-          } else if (navEv.start) {
-            const focused = container?.querySelector<HTMLElement>('[data-gp-focused="true"]');
-            if (focused) {
-              focused.click();
-            } else {
-              stateRef.current.onStart();
+        } else {
+          const allowConfirm = nowMs >= confirmUnlockMs;
+          const safeEv = allowConfirm
+            ? navEv
+            : { ...navEv, confirm: false, start: false };
+          if (safeEv.dir || safeEv.confirm || safeEv.start) {
+            const container = menuRef.current;
+            if (safeEv.dir || safeEv.confirm) {
+              if (container) {
+                applyGamepadMenuEventToDom(container, safeEv);
+              }
+            } else if (safeEv.start) {
+              const focused = container?.querySelector<HTMLElement>('[data-gp-focused="true"]');
+              if (focused) {
+                focused.click();
+              } else {
+                stateRef.current.onStart();
+              }
             }
           }
         }
+      } else {
+        gpPrimed = false;
+        syncStatus(false, 'xbox', '');
       }
 
       rafId = requestAnimationFrame(tick);

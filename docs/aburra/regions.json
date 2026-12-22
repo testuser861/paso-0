@@ -277,12 +277,14 @@
         "tiles": 443,
         "adminLevel": 6
       },
-      "integrada": null,
+      "integrada": {
+        "fecha": "2026-12-22"
+      },
       "teletransporte": {
         "lat": 6.334997,
         "lng": -75.5582665
       },
-      "notas": "Última región."
+      "notas": "Última región del Valle (adminLevel 6): 443 tiles (1375.0–3148.5 m, nuevo mínimo y máximo globales), 12607 edificios (récord global de densidad: 2288 en 32_17 y 1842 en 21_13), 7346 tramos viales, 718 cuerpos de agua, 935 zonas verdes, 12 plazas (Parque Principal de Bello en 26_9/26_10/27_9/27_10, Tulio Ospina en 29_9/29_10), 820 árboles, 6 postes street_lamp (26_13, 28_11), 100 semáforos, 735 cruces, 183 puentes (7 layer=2 peatonales en 28_10/29_9/30_9, 1 layer=0 en 20_13), 1 túnel sin nombre (25_13), 98 tramos ferroviarios (97 subway Metro Línea A con 75 sin nombre en talleres/Patios de Bello, 1 gondola Línea L en 33_19), 4 estaciones con rail en su mismo tile (Niquía en 30_9, Antigua Estación de Bello del Ferrocarril en 27_10, Bello en 27_11, Madera en 27_14), 0 bus_station y 0 diferencias en bordes/esquinas (864 aristas, 848 esquinas). Grafo global 316927 nodos / 633395 aristas (98.10% conectado); bello <-> caldas 14.6/8.7 ms en caliente (frío 21.4 ms)."
     }
   ]
 }

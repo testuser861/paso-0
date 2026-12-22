@@ -147,7 +147,10 @@ export const CaldasrottenMenuMap: React.FC<CaldasrottenMenuMapProps> = ({
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape' || e.code === 'Escape') {
+        e.preventDefault();
+        onClose();
+      }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -246,6 +249,11 @@ export const CaldasrottenMenuMap: React.FC<CaldasrottenMenuMapProps> = ({
       if (!detail) return;
       const { ev, panX, panY, zoomDelta, dt } = detail;
 
+      if (ev.back || ev.start) {
+        onClose();
+        return;
+      }
+
       if (ev.altX) {
         setTheme((prev) => (prev === 'tactical' ? 'topo' : 'tactical'));
         return;
@@ -304,7 +312,7 @@ export const CaldasrottenMenuMap: React.FC<CaldasrottenMenuMapProps> = ({
 
     window.addEventListener('caldas:gp-map-control', onGpMapControl);
     return () => window.removeEventListener('caldas:gp-map-control', onGpMapControl);
-  }, [focusOnLatLng, open, playerPos.lat, playerPos.lng, selectPointAtWorldXZ]);
+  }, [focusOnLatLng, onClose, open, playerPos.lat, playerPos.lng, selectPointAtWorldXZ]);
 
   // Draw the full 1:1 Offline Caldasrotten Menu Map
   useEffect(() => {

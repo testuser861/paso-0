@@ -1,5 +1,5 @@
 import React from 'react';
-import { Gamepad2, Navigation, X } from 'lucide-react';
+import { Gamepad2, Navigation, Pause, X } from 'lucide-react';
 import { getGamepadInputLabel, getGamepadLabels } from '../game/gamepad';
 import {
   formatPcBindingLabel,
@@ -45,6 +45,7 @@ interface GameHudProps {
   onClearWaypoint: () => void;
   onTriggerInteract: () => void;
   onZTargetDialogueChoice?: (choice: ZTargetDialogueChoice) => void;
+  onTogglePause?: () => void;
 }
 
 function renderZTargetButtonBadge(
@@ -184,6 +185,7 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
   onClearWaypoint,
   onTriggerInteract,
   onZTargetDialogueChoice,
+  onTogglePause,
 }) => {
   const storeHud = useHudSnapshot();
   const hud = hudProp ?? storeHud;
@@ -429,15 +431,33 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
         className="absolute top-3 right-3 flex flex-col items-end gap-2 origin-top-right"
         style={{ transform: `scale(${hudScaleFactor})` }}
       >
-        <div
-          className="rounded-sm border border-white/12 px-3 py-1.5 flex flex-col items-end shadow-lg"
-          style={{ backgroundColor: 'rgba(9, 13, 19, 0.84)' }}
-        >
-          <div className="flex items-baseline gap-2.5">
-            <span className="font-mono-num text-2xl font-extrabold text-emerald-400 leading-none tracking-tight">
-              ${Math.round(hud.cash)}
-            </span>
-          </div>
+        <div className="flex items-start gap-2">
+          {onTogglePause && hud.phase === 'playing' && (
+            <button
+              type="button"
+              tabIndex={-1}
+              data-testid="hud-pause-button"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onTogglePause();
+              }}
+              className="pointer-events-auto h-9 w-9 rounded-sm border border-white/15 hover:border-amber-400/70 text-[#f4f1ea]/85 hover:text-amber-300 flex items-center justify-center shadow-lg transition-colors cursor-pointer"
+              style={{ backgroundColor: 'rgba(9, 13, 19, 0.84)' }}
+              aria-label="Pausa y menú principal"
+              title="Pausa / Menú principal (Esc o P)"
+            >
+              <Pause className="w-4 h-4" />
+            </button>
+          )}
+          <div
+            className="rounded-sm border border-white/12 px-3 py-1.5 flex flex-col items-end shadow-lg"
+            style={{ backgroundColor: 'rgba(9, 13, 19, 0.84)' }}
+          >
+            <div className="flex items-baseline gap-2.5">
+              <span className="font-mono-num text-2xl font-extrabold text-emerald-400 leading-none tracking-tight">
+                ${Math.round(hud.cash)}
+              </span>
+            </div>
 
           <div
             className="mt-1 flex items-center gap-0.5"
@@ -480,6 +500,7 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
                 : 'PERSECUCIÓN'}
             </div>
           )}
+          </div>
         </div>
 
         {hud.wantedLevel > 0 && hud.wantedState === 'passive' && (

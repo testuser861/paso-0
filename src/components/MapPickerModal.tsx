@@ -45,6 +45,7 @@ export const MapPickerModal: React.FC<MapPickerModalProps> = ({
       <ValleMapModal
         open={open}
         playerPos={playerPos}
+        playerHeading={playerHeading}
         activeWaypoint={activeWaypoint}
         onClose={onClose}
         onSelectDestination={onSelectDestination}
