@@ -16,6 +16,8 @@ import {
 } from './roadSurfaceIndex';
 import type { IntersectionExclusionZone } from './roadIntersections';
 import {
+  MAX_VEHICULAR_ROAD_CLASS,
+  PEDESTRIAN_Y_OFFSET_M,
   ROAD_UNIFIED_Y_OFFSET_M,
   applyJunctionTransitionsToProfiles,
   buildJunctionDebugData,
@@ -348,8 +350,8 @@ function sampleLocalTileHeightY(
   );
 }
 
-function roadYOffsetForClass(_roadClass: number): number {
-  return ROAD_UNIFIED_Y_OFFSET_M;
+function roadYOffsetForClass(roadClass: number): number {
+  return roadClass > MAX_VEHICULAR_ROAD_CLASS ? PEDESTRIAN_Y_OFFSET_M : ROAD_UNIFIED_Y_OFFSET_M;
 }
 
 function sampleTerrainVertexColor(gameY: number, isUrban: boolean): [number, number, number] {
@@ -1530,7 +1532,8 @@ function appendConformedRoadRibbon(
   grid: DecodedHeightGrid,
   tileSizeM: number,
   gradedGrid?: DecodedHeightGrid,
-  binding?: ProfileEndpointBinding
+  binding?: ProfileEndpointBinding,
+  pedClipFn?: ((x: number, z: number) => boolean) | null
 ): void {
   const { road, isBridge, halfW, count, xs, zs, lOffX, lOffZ, rOffX, rOffZ, perpX, perpZ, leftYs, rightYs, dists, nxs, nys, nzs } = prof;
   const tint = road.roadClass <= 1 ? 0.94 : road.roadClass === 5 ? 1.18 : 1.0;
@@ -1538,6 +1541,7 @@ function appendConformedRoadRibbon(
   const terrainGrid = gradedGrid ?? grid;
   const hasStartJ = Boolean(binding?.startJunction && binding?.startLeg);
   const hasEndJ = Boolean(binding?.endJunction && binding?.endLeg);
+  const clipPedestrian = !isBridge && road.roadClass > MAX_VEHICULAR_ROAD_CLASS && pedClipFn != null;
 
   for (let i = 0; i < count - 1; i++) {
     const lx0 = xs[i] + lOffX[i];
@@ -1553,6 +1557,27 @@ function appendConformedRoadRibbon(
     const rz1 = zs[i + 1] + rOffZ[i + 1];
     const ly1 = leftYs[i + 1];
     const ry1 = rightYs[i + 1];
+
+    // Pedestrian ribbons (roadClass 5) are never drawn inside vehicular roadways or junction polygons
+    if (clipPedestrian) {
+      let blocked = false;
+      const segLen = Math.hypot(xs[i + 1] - xs[i], zs[i + 1] - zs[i]);
+      const steps = Math.max(2, Math.ceil(segLen / 1.5));
+      for (let s = 0; s <= steps; s++) {
+        const t = s / steps;
+        const clx = lx0 + (lx1 - lx0) * t;
+        const clz = lz0 + (lz1 - lz0) * t;
+        const crx = rx0 + (rx1 - rx0) * t;
+        const crz = rz0 + (rz1 - rz0) * t;
+        const cmx = 0.5 * (clx + crx);
+        const cmz = 0.5 * (clz + crz);
+        if (pedClipFn(clx, clz) || pedClipFn(crx, crz) || pedClipFn(cmx, cmz)) {
+          blocked = true;
+          break;
+        }
+      }
+      if (blocked) continue;
+    }
 
     const v0 = dists[i] / 10;
     const v1 = dists[i + 1] / 10;
@@ -1657,13 +1682,93 @@ function appendConformedRoadRibbon(
   }
 }
 
+function buildPedestrianClipChecker(
+  profiles: ReadonlyArray<ConformedRoadProfile>,
+  tileSizeM: number,
+  junctions?: ReadonlyArray<ComputedJunction>
+): ((x: number, z: number) => boolean) | null {
+  const hasJunc = Boolean(junctions && junctions.length > 0);
+  let hasPed = false;
+  let hasVeh = false;
+  for (let i = 0; i < profiles.length; i++) {
+    const p = profiles[i];
+    if (p.isBridge || p.road.tunnel || p.count < 2) continue;
+    if (p.road.roadClass > MAX_VEHICULAR_ROAD_CLASS) hasPed = true;
+    else hasVeh = true;
+  }
+  if (!hasPed || (!hasVeh && !hasJunc)) return null;
+
+  const cellSize = 16;
+  const invCell = 1 / cellSize;
+  const half = tileSizeM * 0.5;
+  const gridDim = Math.max(1, Math.ceil(tileSizeM / cellSize));
+  const buckets: Array<RoadSegMaskEntry[] | null> = new Array(gridDim * gridDim).fill(null);
+
+  if (hasVeh) {
+    for (let i = 0; i < profiles.length; i++) {
+      const p = profiles[i];
+      if (p.isBridge || p.road.tunnel || p.road.roadClass > MAX_VEHICULAR_ROAD_CLASS || p.count < 2) continue;
+      const pad = p.halfW + 0.12;
+      const threshSq = pad * pad;
+      const { xs, zs } = p;
+      for (let k = 0; k < p.count - 1; k++) {
+        const ax = xs[k];
+        const az = zs[k];
+        const bx = xs[k + 1];
+        const bz = zs[k + 1];
+        const vx = bx - ax;
+        const vz = bz - az;
+        const lenSq = vx * vx + vz * vz;
+        if (lenSq < 1e-4) continue;
+        const entry: RoadSegMaskEntry = { osmId: p.road.osmId, ax, az, vx, vz, invLenSq: 1 / lenSq, threshSq };
+        const c0 = Math.max(0, Math.min(gridDim - 1, Math.floor(((ax < bx ? ax : bx) - pad + half) * invCell)));
+        const c1 = Math.max(0, Math.min(gridDim - 1, Math.floor(((ax > bx ? ax : bx) + pad + half) * invCell)));
+        const r0 = Math.max(0, Math.min(gridDim - 1, Math.floor(((az < bz ? az : bz) - pad + half) * invCell)));
+        const r1 = Math.max(0, Math.min(gridDim - 1, Math.floor(((az > bz ? az : bz) + pad + half) * invCell)));
+        for (let r = r0; r <= r1; r++) {
+          const rowOff = r * gridDim;
+          for (let c = c0; c <= c1; c++) {
+            const ci = rowOff + c;
+            let b = buckets[ci];
+            if (!b) {
+              b = [];
+              buckets[ci] = b;
+            }
+            b.push(entry);
+          }
+        }
+      }
+    }
+  }
+
+  return (x: number, z: number): boolean => {
+    if (hasJunc && isPointInAnyJunctionPolygon(x, z, junctions!, 0.08)) return true;
+    if (!hasVeh) return false;
+    const c = Math.max(0, Math.min(gridDim - 1, Math.floor((x + half) * invCell)));
+    const r = Math.max(0, Math.min(gridDim - 1, Math.floor((z + half) * invCell)));
+    const b = buckets[r * gridDim + c];
+    if (!b) return false;
+    for (let i = 0; i < b.length; i++) {
+      const s = b[i];
+      let t = ((x - s.ax) * s.vx + (z - s.az) * s.vz) * s.invLenSq;
+      if (t < 0) t = 0;
+      else if (t > 1) t = 1;
+      const dx = x - (s.ax + s.vx * t);
+      const dz = z - (s.az + s.vz * t);
+      if (dx * dx + dz * dz < s.threshSq) return true;
+    }
+    return false;
+  };
+}
+
 function buildRoadAndTunnelData(
   roads: ReadonlyArray<RenderRoad>,
   grid: DecodedHeightGrid,
   tileSizeM: number,
   precomputedProfiles?: ReadonlyArray<ConformedRoadProfile>,
   gradedGrid?: DecodedHeightGrid,
-  bindings?: ReadonlyArray<ProfileEndpointBinding>
+  bindings?: ReadonlyArray<ProfileEndpointBinding>,
+  junctions?: ReadonlyArray<ComputedJunction>
 ): {
   roads: RawNonIndexedGeometryData | null;
   bridges: RawNonIndexedGeometryData | null;
@@ -1689,12 +1794,13 @@ function buildRoadAndTunnelData(
   }
 
   const profiles = precomputedProfiles ?? buildAllConformedRoadProfiles(roads, grid, tileSizeM, false);
+  const pedClipFn = buildPedestrianClipChecker(profiles, tileSizeM, junctions);
   for (let i = 0; i < profiles.length; i++) {
     const prof = profiles[i];
     if (prof.isBridge) {
-      appendConformedRoadRibbon(bridgeBuf, prof, grid, tileSizeM, gradedGrid, bindings?.[i]);
+      appendConformedRoadRibbon(bridgeBuf, prof, grid, tileSizeM, gradedGrid, bindings?.[i], null);
     } else {
-      appendConformedRoadRibbon(roadBuf, prof, grid, tileSizeM, gradedGrid, bindings?.[i]);
+      appendConformedRoadRibbon(roadBuf, prof, grid, tileSizeM, gradedGrid, bindings?.[i], pedClipFn);
     }
   }
 
@@ -2337,10 +2443,10 @@ function buildSidewalksGeometryData(
           const oz0 = iz0 + c.outNZ[s] * SIDEWALK_WIDTH_M;
           const ox1 = ix1 + c.outNX[s + 1] * SIDEWALK_WIDTH_M;
           const oz1 = iz1 + c.outNZ[s + 1] * SIDEWALK_WIDTH_M;
-          // Ensure curved sidewalk never crosses back inside another junction polygon
+          // Ensure curved sidewalk never crosses back inside any junction polygon
           const mx = 0.25 * (ix0 + ix1 + ox0 + ox1);
           const mz = 0.25 * (iz0 + iz1 + oz0 + oz1);
-          if (isPointInAnyJunctionPolygon(mx, mz, junctions, -0.05)) continue;
+          if (isPointInAnyJunctionPolygon(mx, mz, junctions, 0.02)) continue;
           const v0 = vDist / 4;
           vDist += segLen;
           const v1 = vDist / 4;
@@ -3157,7 +3263,8 @@ export function buildTileNearGeometryBundle(
     tileSizeM,
     roadProfiles,
     gradedGrid,
-    bindings
+    bindings,
+    junctionNetwork.junctions
   );
   const sidewalks = buildSidewalksGeometryData(
     tile.renderRoads,
@@ -3327,7 +3434,8 @@ export function buildTileMidGeometryBundle(
     tileSizeM,
     roadProfiles,
     gradedGrid,
-    bindings
+    bindings,
+    junctionNetwork.junctions
   );
   const sidewalks = buildSidewalksGeometryData(
     tile.renderRoads,

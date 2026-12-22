@@ -17,8 +17,11 @@ import {
 } from './types';
 import { TileStreamer } from './TileStreamer';
 import {
+  JUNCTION_MAX_CLUSTER_DIST_M,
   JUNCTION_MAX_SLOPE,
   JUNCTION_TERRAIN_SINK_M,
+  MAX_VEHICULAR_ROAD_CLASS,
+  PEDESTRIAN_Y_OFFSET_M,
   ROAD_UNIFIED_Y_OFFSET_M,
   applyJunctionTransitionsToProfiles,
   buildSyntheticGraphFromRoads,
@@ -26,6 +29,7 @@ import {
   isPointInAnyJunctionPolygon,
   isPolygonSelfIntersecting,
   pointToPolygonSignedDistXZ,
+  pointToSegmentDistSq,
   splitAndTrimRoadsAtJunctions,
   type ComputedJunction,
   type ProfileEndpointBinding,
@@ -775,5 +779,215 @@ test('Real baked Valle tiles: Caldas 9_63 & Medellin Centro 23_31 invariants and
     console.log(
       `[roadJunctions bench] ${id} (${label}): junctions=${junctions.length} (owned=${junctions.filter((j) => j.ownedByTile).length}), buildMs=${buildMs.toFixed(1)} ms, juncVerts=${juncVerts}, markVerts=${markVerts}, roadVerts=${roadVerts}, overhead=${overheadPct.toFixed(1)}%, maxLegStep=${(maxLegStep * 100).toFixed(3)} cm, tx=${tx}, tz=${tz}`
     );
+  }
+});
+
+test('Short block (> 12 m) between wide vehicular junctions never clusters together', () => {
+  const N = 126;
+  const tileSize = 500;
+  const grid = makeHeightGrid(N, tileSize, () => 140);
+  // Two 4-way intersections at x = -7 and x = +7 (14 m apart > 12 m) with 12 m wide roads
+  // (0.6 * (12 + 12) = 14.4 m would erroneously cluster without the 12 m cap).
+  const roads = [
+    makeRoad([[-100, 0], [-7, 0], [7, 0], [100, 0]], { osmId: 1, roadClass: 0, widthM: 12 }),
+    makeRoad([[-7, -80], [-7, 0], [-7, 80]], { osmId: 2, roadClass: 0, widthM: 12 }),
+    makeRoad([[7, -80], [7, 0], [7, 80]], { osmId: 3, roadClass: 0, widthM: 12 }),
+  ];
+  const graph = buildSyntheticGraphFromRoads(roads, 0, 0);
+  const net = computeTileJunctionNetwork(graph, roads, 0, 0, tileSize, grid);
+  assert.equal(net.ownedJunctions.length, 2, 'two junctions 14 m apart must remain separate');
+  for (const j of net.ownedJunctions) {
+    assert.equal(j.nodeIds.length, 1);
+    assert.ok(JUNCTION_MAX_CLUSTER_DIST_M <= 12.0);
+  }
+});
+
+test('Pedestrian ways (roadClass 5) never create junction legs, sit 4 cm lower, and clip out of roads/junctions', () => {
+  const N = 126;
+  const tileSize = 500;
+  const spacing = tileSize / (N - 1);
+  const grid = makeHeightGrid(N, tileSize, () => 140);
+  const roads = [
+    makeRoad([[-80, 0], [0, 0], [80, 0]], { osmId: 1, roadClass: 2, widthM: 8 }),
+    makeRoad([[0, -80], [0, 0], [0, 80]], { osmId: 2, roadClass: 3, widthM: 7 }),
+    // Pedestrian path crossing both the junction center and a straight vehicular arm
+    makeRoad([[-40, -40], [0, 0], [40, 40]], { osmId: 3, roadClass: 5, widthM: 2.5 }),
+    makeRoad([[35, -35], [35, 0], [35, 35]], { osmId: 4, roadClass: 5, widthM: 2.5 }),
+  ];
+  const graph = buildSyntheticGraphFromRoads(roads, 0, 0);
+  // Pedestrian edges must still be kept out of junction topology without mutating vehicular graph edges
+  const tile = makeTile(roads);
+  const bundle = buildTileNearGeometryBundle(tile, grid, tileSize, spacing, undefined, graph);
+  const junctions = bundle.junctions ?? [];
+  assert.equal(junctions.length, 1, 'only the single vehicular X-crossing should form a junction');
+  assert.equal(junctions[0].legs.length, 4);
+  for (const leg of junctions[0].legs) {
+    assert.ok(leg.roadClass <= MAX_VEHICULAR_ROAD_CLASS, 'no pedestrian leg allowed in junction');
+  }
+  assert.ok(Math.abs(PEDESTRIAN_Y_OFFSET_M - (ROAD_UNIFIED_Y_OFFSET_M - 0.04)) < 1e-6);
+
+  // Check emitted pedestrian triangles (vertex color tint 1.18 > 1.10) sit strictly outside junction and vehicular deck
+  assert.ok(bundle.roads && bundle.roads.colors);
+  const pos = bundle.roads.positions;
+  const nrm = bundle.roads.normals;
+  const col = bundle.roads.colors;
+  const triCount = Math.floor(pos.length / 9);
+  let pedTris = 0;
+  for (let t = 0; t < triCount; t++) {
+    const o = t * 9;
+    if (nrm[o + 1] < 0.5 && nrm[o + 4] < 0.5 && nrm[o + 7] < 0.5) continue;
+    if (col[o] < 1.10) continue;
+    pedTris++;
+    const mx = (pos[o] + pos[o + 3] + pos[o + 6]) / 3;
+    const my = (pos[o + 1] + pos[o + 4] + pos[o + 7]) / 3;
+    const mz = (pos[o + 2] + pos[o + 5] + pos[o + 8]) / 3;
+    assert.ok(
+      Math.abs(my - (140 + PEDESTRIAN_Y_OFFSET_M)) < 0.015,
+      `pedestrian deck Y (${my.toFixed(3)}) must be at terrain + PEDESTRIAN_Y_OFFSET_M`
+    );
+    assert.ok(
+      pointToPolygonSignedDistXZ(mx, mz, junctions[0].polyX, junctions[0].polyZ) >= -0.02,
+      'pedestrian ribbon triangle must not sit inside junction polygon'
+    );
+    const dToEW = Math.sqrt(pointToSegmentDistSq(mx, mz, -80, 0, 80, 0));
+    const dToNS = Math.sqrt(pointToSegmentDistSq(mx, mz, 0, -80, 0, 80));
+    assert.ok(dToEW >= 4.0 - 0.05 && dToNS >= 3.5 - 0.05, 'pedestrian ribbon triangle must not overlap vehicular ribbon');
+  }
+  assert.ok(pedTris > 0, 'non-overlapping pedestrian path segments should still be rendered');
+});
+
+test('Real baked Valle acceptance criteria: 9_63 (Caldas Parque Principal) & 21_28 (Medellin Centro max junctions)', async () => {
+  const aburraDir = path.resolve(process.cwd(), 'public/maps/aburra');
+  try {
+    await fs.access(path.join(aburraDir, 'manifest.json'));
+  } catch {
+    return;
+  }
+
+  const fetchBytes = async (url: string): Promise<Uint8Array> => {
+    const rel = url.replace(/^\/maps\/aburra\//, '');
+    const buf = await fs.readFile(path.join(aburraDir, rel));
+    return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+  };
+
+  const streamer = new TileStreamer({
+    baseUrl: '/maps/aburra',
+    preset: 'medium',
+    disableWorker: true,
+    fetchBytes,
+  });
+  await streamer.init();
+  const manifest = streamer.getManifest()!;
+  const graph = streamer.getGraph()!;
+
+  const polyArea = (px: ReadonlyArray<number>, pz: ReadonlyArray<number>): number => {
+    let a = 0;
+    for (let i = 0; i < px.length; i++) {
+      const j = (i + 1) % px.length;
+      a += px[i] * pz[j] - px[j] * pz[i];
+    }
+    return Math.abs(a) * 0.5;
+  };
+
+  for (const { id, label } of [
+    { id: '9_63', label: 'Caldas Parque Principal' },
+    { id: '21_28', label: 'Medellin Centro (max vehicular junctions)' },
+  ]) {
+    const [tx, tz] = id.split('_').map(Number);
+    const cx = manifest.gridOriginXZ.minX + (tx + 0.5) * manifest.tileSize;
+    const cz = manifest.gridOriginXZ.minZ + (tz + 0.5) * manifest.tileSize;
+    streamer.update(cx, cz, 0, 0, false);
+    await streamer.waitForIdle();
+
+    const tile = streamer.getTile(id)!;
+    const grid = streamer.getHeightGrid(id)!;
+    const spacing = manifest.tileSize / (grid.samplesPerSide - 1);
+    const bundle = buildTileNearGeometryBundle(tile, grid, manifest.tileSize, spacing, undefined, graph);
+    const owned = (bundle.junctions ?? []).filter((j) => j.ownedByTile);
+
+    let pedLegs = 0;
+    let maxLegs = 0;
+    let hulls = 0;
+    let jArea = 0;
+    let maxClusterDiam = 0;
+    const trims: number[] = [];
+
+    for (const j of owned) {
+      assert.ok(!isPolygonSelfIntersecting(j.polyX, j.polyZ), `${label} (${id}): self-intersecting ${j.id}`);
+      if (j.usedConvexHull) hulls++;
+      if (j.legs.length > maxLegs) maxLegs = j.legs.length;
+      for (const l of j.legs) {
+        if (l.roadClass > MAX_VEHICULAR_ROAD_CLASS) pedLegs++;
+        trims.push(l.trimDistM);
+      }
+      jArea += polyArea(j.polyX, j.polyZ);
+      for (let a = 0; a < j.nodeIds.length; a++) {
+        for (let b = a + 1; b < j.nodeIds.length; b++) {
+          const d = Math.hypot(graph.x[j.nodeIds[a]] - graph.x[j.nodeIds[b]], graph.z[j.nodeIds[a]] - graph.z[j.nodeIds[b]]);
+          if (d > maxClusterDiam) maxClusterDiam = d;
+        }
+      }
+    }
+
+    trims.sort((a, b) => a - b);
+    const medTrim = trims[Math.floor(trims.length / 2)];
+    const hullPct = (100 * hulls) / owned.length;
+
+    let vehRoadArea = 0;
+    const vehSegs: Array<{ ax: number; az: number; bx: number; bz: number; hw: number }> = [];
+    for (const r of tile.renderRoads) {
+      if (r.roadClass > MAX_VEHICULAR_ROAD_CLASS || r.tunnel || r.bridge) continue;
+      const n = Math.floor(r.ptsDm.length / 2);
+      for (let k = 0; k < n - 1; k++) {
+        const ax = r.ptsDm[k * 2] * 0.1;
+        const az = r.ptsDm[k * 2 + 1] * 0.1;
+        const bx = r.ptsDm[(k + 1) * 2] * 0.1;
+        const bz = r.ptsDm[(k + 1) * 2 + 1] * 0.1;
+        vehRoadArea += Math.hypot(bx - ax, bz - az) * r.widthM;
+        vehSegs.push({ ax, az, bx, bz, hw: r.widthM * 0.5 });
+      }
+    }
+    const jAreaPct = (100 * jArea) / vehRoadArea;
+
+    // Verify zero roadClass 5 ribbon triangles sit inside any junction polygon or on top of a vehicular ribbon
+    let pedInJunc = 0;
+    let pedOnVeh = 0;
+    if (bundle.roads && bundle.roads.colors) {
+      const p = bundle.roads.positions;
+      const n = bundle.roads.normals;
+      const c = bundle.roads.colors;
+      const triCount = Math.floor(p.length / 9);
+      for (let t = 0; t < triCount; t++) {
+        const o = t * 9;
+        if (n[o + 1] < 0.5 && n[o + 4] < 0.5 && n[o + 7] < 0.5) continue;
+        if (c[o] < 1.10) continue; // Only roadClass 5 (tint 1.18)
+        const mx = (p[o] + p[o + 3] + p[o + 6]) / 3;
+        const mz = (p[o + 2] + p[o + 5] + p[o + 8]) / 3;
+        for (const j of bundle.junctions ?? []) {
+          if (mx >= j.minX && mx <= j.maxX && mz >= j.minZ && mz <= j.maxZ) {
+            if (pointToPolygonSignedDistXZ(mx, mz, j.polyX, j.polyZ) < -0.02) {
+              pedInJunc++;
+              break;
+            }
+          }
+        }
+        for (const sg of vehSegs) {
+          const thresh = Math.max(0, sg.hw - 0.05);
+          if (pointToSegmentDistSq(mx, mz, sg.ax, sg.az, sg.bx, sg.bz) < thresh * thresh) {
+            pedOnVeh++;
+            break;
+          }
+        }
+      }
+    }
+
+    assert.equal(pedLegs, 0, `${label} (${id}): expected 0 pedestrian legs, got ${pedLegs}`);
+    assert.ok(maxLegs <= 6, `${label} (${id}): max legs ${maxLegs} exceeds 6`);
+    assert.ok(hullPct < 5, `${label} (${id}): convex hull fallback ${hullPct.toFixed(1)}% >= 5%`);
+    assert.ok(medTrim >= 3 && medTrim <= 10, `${label} (${id}): median trim ${medTrim.toFixed(2)} m outside [3, 10] m`);
+    assert.ok(jAreaPct < 15, `${label} (${id}): junction area ${jAreaPct.toFixed(1)}% >= 15% of vehicular road area`);
+    assert.ok(maxClusterDiam <= JUNCTION_MAX_CLUSTER_DIST_M + 1e-3, `${label} (${id}): cluster diameter ${maxClusterDiam.toFixed(2)} m > 12 m`);
+    assert.equal(pedInJunc, 0, `${label} (${id}): ${pedInJunc} pedestrian triangles inside junction polygons`);
+    assert.equal(pedOnVeh, 0, `${label} (${id}): ${pedOnVeh} pedestrian triangles overlapping vehicular ribbons`);
   }
 });

@@ -8,12 +8,17 @@ import type {
   TilePropPoint,
 } from './types';
 
-// Single unified roadway elevation offset for all road classes and junctions (meters)
+// Single unified roadway elevation offset for vehicular road classes (0..4) and junctions (meters)
 export const ROAD_UNIFIED_Y_OFFSET_M = 0.15;
+// Pedestrian paths (roadClass 5) sit 4 cm below vehicular asphalt to avoid z-fighting
+export const PEDESTRIAN_Y_OFFSET_M = ROAD_UNIFIED_Y_OFFSET_M - 0.04;
+// Only road classes 0..4 (vehicular) participate in road junctions
+export const MAX_VEHICULAR_ROAD_CLASS = 4;
 
 export const JUNCTION_VERTEX_MATCH_RADIUS_M = 0.35;
 export const JUNCTION_TURN_ANGLE_DEG = 35;
 export const JUNCTION_CLUSTER_FACTOR = 0.6;
+export const JUNCTION_MAX_CLUSTER_DIST_M = 12.0;
 export const JUNCTION_MIN_TRIM_PAD_M = 1.0;
 export const JUNCTION_MAX_TRIM_M = 30.0;
 export const JUNCTION_MAX_EDGE_TRIM_FRAC = 0.45;
@@ -32,19 +37,20 @@ const COLLINEAR_RAD = (JUNCTION_COLLINEAR_DEG * Math.PI) / 180;
 const GRAPH_SPATIAL_CELL_M = 128;
 
 export function defaultRoadWidthForClass(roadClass: number): number {
-  if (roadClass <= 0) return 12.0;
-  if (roadClass === 1) return 10.0;
-  if (roadClass === 2) return 8.0;
-  if (roadClass === 3) return 7.0;
-  if (roadClass === 4) return 6.0;
-  return 4.5;
+  if (roadClass <= 0) return 11.0;
+  if (roadClass === 1) return 9.0;
+  if (roadClass === 2) return 7.5;
+  if (roadClass === 3) return 6.0;
+  if (roadClass === 4) return 4.0;
+  return 3.5;
 }
 
 export function cornerRadiusForClass(roadClass: number): number {
-  if (roadClass <= 0) return 10.0; // troncal
-  if (roadClass === 1) return 8.0; // principal
-  if (roadClass === 2) return 6.0; // secundaria
-  return 4.0; // residencial / local
+  if (roadClass <= 0) return 3.5; // troncal
+  if (roadClass === 1) return 3.0; // principal
+  if (roadClass === 2) return 2.5; // secundaria
+  if (roadClass === 3) return 2.0; // residencial
+  return 1.5; // local / service
 }
 
 export interface GlobalGraphTopology {
@@ -81,11 +87,13 @@ export function getGlobalGraphTopology(graph: DecodedGraphBin): GlobalGraphTopol
   const n = graph.nodeCount;
   const degCounts = new Int32Array(n);
 
-  // Pass 1: count upper bound on undirected incidence (both directions of every directed edge)
+  // Pass 1: count upper bound on undirected VEHICULAR incidence (roadClass 0..4 only;
+  // pedestrian edges roadClass 5 stay in graph.bin for pedestrians/routing but never form road junctions).
   for (let u = 0; u < n; u++) {
     const s = graph.offsets[u];
     const e = graph.offsets[u + 1];
     for (let k = s; k < e; k++) {
+      if (graph.roadClass[k] > MAX_VEHICULAR_ROAD_CLASS) continue;
       const v = graph.neighbors[k];
       if (v === u || v < 0 || v >= n) continue;
       degCounts[u]++;
@@ -109,9 +117,10 @@ export function getGlobalGraphTopology(graph: DecodedGraphBin): GlobalGraphTopol
     const s = graph.offsets[u];
     const e = graph.offsets[u + 1];
     for (let k = s; k < e; k++) {
+      const cls = graph.roadClass[k];
+      if (cls > MAX_VEHICULAR_ROAD_CLASS) continue;
       const v = graph.neighbors[k];
       if (v === u || v < 0 || v >= n) continue;
-      const cls = graph.roadClass[k];
       const pu = cursor[u]++;
       rawNbr[pu] = v;
       rawCls[pu] = cls;
@@ -229,8 +238,10 @@ export function getGlobalGraphTopology(graph: DecodedGraphBin): GlobalGraphTopol
   const gridRows = Math.max(1, Math.floor((maxZ - originZ) * invCell) + 1);
   const cellCount = gridCols * gridRows;
 
+  // Only index nodes with at least one vehicular edge so pedestrian-only nodes never match
   const cellCounts = new Int32Array(cellCount);
   for (let u = 0; u < n; u++) {
+    if (uOffsets[u + 1] <= uOffsets[u]) continue;
     const cx = Math.max(0, Math.min(gridCols - 1, Math.floor((gx[u] - originX) * invCell)));
     const cz = Math.max(0, Math.min(gridRows - 1, Math.floor((gz[u] - originZ) * invCell)));
     cellCounts[cz * gridCols + cx]++;
@@ -245,6 +256,7 @@ export function getGlobalGraphTopology(graph: DecodedGraphBin): GlobalGraphTopol
   const cellNodes = new Int32Array(cc);
   const cWrite = new Int32Array(cellStarts.subarray(0, cellCount));
   for (let u = 0; u < n; u++) {
+    if (uOffsets[u + 1] <= uOffsets[u]) continue;
     const cx = Math.max(0, Math.min(gridCols - 1, Math.floor((gx[u] - originX) * invCell)));
     const cz = Math.max(0, Math.min(gridRows - 1, Math.floor((gz[u] - originZ) * invCell)));
     cellNodes[cWrite[cz * gridCols + cx]++] = u;
@@ -301,7 +313,7 @@ export function splitSyntheticSameLayerCrossings(
 
   for (let i = 0; i < nRoads; i++) {
     const a = roads[i];
-    if (a.bridge || a.tunnel) continue;
+    if (a.bridge || a.tunnel || a.roadClass > MAX_VEHICULAR_ROAD_CLASS) continue;
     const la = a.layer ?? 0;
     const ap = a.ptsDm;
     const an = Math.floor(ap.length / 2);
@@ -309,7 +321,7 @@ export function splitSyntheticSameLayerCrossings(
 
     for (let j = i + 1; j < nRoads; j++) {
       const b = roads[j];
-      if (b.bridge || b.tunnel || (b.layer ?? 0) !== la) continue;
+      if (b.bridge || b.tunnel || b.roadClass > MAX_VEHICULAR_ROAD_CLASS || (b.layer ?? 0) !== la) continue;
       const bp = b.ptsDm;
       const bn = Math.floor(bp.length / 2);
       if (bn < 2) continue;
@@ -450,7 +462,7 @@ export function buildSyntheticGraphFromRoads(
 
   for (let i = 0; i < roads.length; i++) {
     const r = roads[i];
-    if (r.tunnel || r.bridge) continue; // Only at-grade roads participate in ground junction graph
+    if (r.tunnel || r.bridge || r.roadClass > MAX_VEHICULAR_ROAD_CLASS) continue; // Only at-grade vehicular roads participate in ground junction graph
     const pts = r.ptsDm;
     const n = Math.floor(pts.length / 2);
     if (n < 2) continue;
@@ -1096,16 +1108,21 @@ function buildJunctionPolygon(
     }
   };
 
-  for (let attempt = 0; attempt < 6; attempt++) {
+  for (let attempt = 0; attempt < 7; attempt++) {
+    if (attempt === 5) {
+      for (let i = 0; i < k; i++) {
+        radii[i] = 0;
+      }
+    }
     assemble();
     if (!isPolygonSelfIntersecting(polyX, polyZ) && polyX.length >= 3) {
       break;
     }
-    if (attempt < 5) {
+    if (attempt < 4) {
       for (let i = 0; i < k; i++) {
         radii[i] *= 0.5;
       }
-    } else {
+    } else if (attempt === 6) {
       // Last resort: convex hull of trimmed leg endpoints
       const hx: number[] = [];
       const hz: number[] = [];
@@ -1165,7 +1182,10 @@ function buildJunctionPolygon(
 function computeLegTrimDist(legs: ReadonlyArray<JunctionLeg>, idx: number): number {
   const k = legs.length;
   const leg = legs[idx];
-  const minT = leg.widthM * 0.5 + JUNCTION_MIN_TRIM_PAD_M;
+  // Minimum clearance is based on a small geometric pad (not the leg's own half-width),
+  // so a narrow 4 m side street crossing a 14 m avenue trims the avenue by ~2 m + radius
+  // instead of creating an oversized 16 x 14 m junction box.
+  const minT = Math.max(1.5, Math.min(JUNCTION_MIN_TRIM_PAD_M + leg.widthM * 0.15, 2.5));
   const maxT = Math.min(JUNCTION_MAX_TRIM_M, leg.edgeLenM * JUNCTION_MAX_EDGE_TRIM_FRAC);
   if (maxT <= minT) {
     return Math.max(0.5, maxT);
@@ -1198,19 +1218,26 @@ function computeLegTrimDist(legs: ReadonlyArray<JunctionLeg>, idx: number): numb
 
     const denom = leg.dirX * nbr.dirZ - leg.dirZ * nbr.dirX;
     let s = minT;
-    if (Math.abs(denom) > 1e-4) {
+    if (Math.abs(denom) > 0.08) {
       const dx = nbrBaseX - myBaseX;
       const dz = nbrBaseZ - myBaseZ;
       const hitS = (dx * nbr.dirZ - dz * nbr.dirX) / denom;
-      if (Number.isFinite(hitS) && hitS > 0) {
+      const hitU = (dx * leg.dirZ - dz * leg.dirX) / denom;
+      if (Number.isFinite(hitS) && Number.isFinite(hitU) && hitS > 0 && hitU > -minT) {
         s = hitS;
       }
-    } else {
-      const sinG = Math.max(0.15, Math.sin(gap));
+    } else if (leg.fromNode === nbr.fromNode) {
+      const sinG = Math.max(0.25, Math.sin(gap));
       s = (nbr.widthM * 0.5 + leg.widthM * 0.5 * Math.cos(gap)) / sinG;
     }
 
-    const r = Math.min(leg.cornerRadiusM, nbr.cornerRadiusM);
+    // Clamp `s` on very acute forks so a single 10°-25° merge doesn't swallow 20 m of roadway
+    // while giving normal 30°-90° intersections full non-overlapping clearance.
+    const maxS = Math.min(13.5, 0.75 * (leg.widthM + nbr.widthM));
+    if (s > maxS) s = maxS;
+
+    // Compact urban curb fillet radius proportional to the narrower road
+    const r = Math.min(leg.cornerRadiusM, nbr.cornerRadiusM, leg.widthM * 0.25, nbr.widthM * 0.25, 1.2);
     const tCand = s + r;
     if (tCand > requiredT) requiredT = tCand;
   };
@@ -1223,6 +1250,40 @@ function computeLegTrimDist(legs: ReadonlyArray<JunctionLeg>, idx: number): numb
   }
 
   return Math.max(minT, Math.min(maxT, requiredT));
+}
+
+/**
+ * Walks forward from `u -> v` through non-candidate deg-2 vehicular nodes (OSM intermediate
+ * curvature vertices) so `leg.edgeLenM` reflects the true distance to the next real junction
+ * instead of truncating at a 3 m curve vertex.
+ */
+function walkVehicularEdgeLengthM(
+  topo: GlobalGraphTopology,
+  startNode: number,
+  firstNeighbor: number,
+  firstLenM: number,
+  maxDistM = 60.0,
+  maxHops = 12
+): number {
+  const gx = topo.graph.x;
+  const gz = topo.graph.z;
+  let total = firstLenM;
+  let prev = startNode;
+  let cur = firstNeighbor;
+  for (let hop = 0; hop < maxHops && total < maxDistM; hop++) {
+    if (topo.isCandidate[cur]) break;
+    const s = topo.uOffsets[cur];
+    const e = topo.uOffsets[cur + 1];
+    if (e - s !== 2) break;
+    const next = topo.uNeighbors[s] === prev ? topo.uNeighbors[s + 1] : topo.uNeighbors[s];
+    if (next === prev || next === startNode) break;
+    const segLen = Math.hypot(gx[next] - gx[cur], gz[next] - gz[cur]);
+    if (segLen < 0.05) break;
+    total += segLen;
+    prev = cur;
+    cur = next;
+  }
+  return Math.min(total, maxDistM);
 }
 
 export interface TileJunctionNetwork {
@@ -1276,10 +1337,10 @@ export function computeTileJunctionNetwork(
   const nodeMaxWidth = new Map<number, number>();
   const nodeGradeSeen = new Map<number, Set<number>>();
 
-  // Match RenderRoad vertices (within 0.35 m) to graph nodes to extract real widthM & grade isolation
+  // Match VEHICULAR RenderRoad vertices (roadClass 0..4, within 0.35 m) to graph nodes to extract real widthM & grade isolation
   for (let i = 0; i < renderRoads.length; i++) {
     const r = renderRoads[i];
-    if (r.tunnel) continue;
+    if (r.tunnel || r.roadClass > MAX_VEHICULAR_ROAD_CLASS) continue;
     const pts = r.ptsDm;
     const n = Math.floor(pts.length / 2);
     if (n < 2) continue;
@@ -1313,6 +1374,8 @@ export function computeTileJunctionNetwork(
   }
 
   // Gather candidate nodes in padded window (exclude bridge-only / non-zero-layer-only nodes)
+  const gx = globalGraph.x;
+  const gz = globalGraph.z;
   const candidates: number[] = [];
   const candWidth: number[] = [];
   for (let i = 0; i < nodeIds.length; i++) {
@@ -1327,15 +1390,20 @@ export function computeTileJunctionNetwork(
     for (let k = s; k < e; k++) {
       if (topo.uRoadClass[k] < minCls) minCls = topo.uRoadClass[k];
     }
-    const w = nodeMaxWidth.get(nid) ?? defaultRoadWidthForClass(minCls);
+    const w =
+      Math.abs(Math.abs(gx[nid] - tileCenterX) - halfTile) <= 20 ||
+      Math.abs(Math.abs(gz[nid] - tileCenterZ) - halfTile) <= 20
+        ? defaultRoadWidthForClass(minCls)
+        : (nodeMaxWidth.get(nid) ?? defaultRoadWidthForClass(minCls));
     candidates.push(nid);
     candWidth.push(w);
   }
 
-  // Union-find clustering for nodes closer than 0.6 * (w1 + w2) (e.g., dual carriageways)
+  // Union-find clustering using ONLY vehicular widths, capped at JUNCTION_MAX_CLUSTER_DIST_M (12 m),
+  // and blocking transitive chaining that would merge two distinct real intersections > 12 m apart.
   const uf = new UnionFind(candidates.length);
-  const gx = globalGraph.x;
-  const gz = globalGraph.z;
+  const clusterMembers: number[][] = Array.from({ length: candidates.length }, (_, i) => [i]);
+  const maxDistSq = JUNCTION_MAX_CLUSTER_DIST_M * JUNCTION_MAX_CLUSTER_DIST_M;
 
   // Spatial bucket over candidates for O(n) clustering
   const cCell = 24;
@@ -1369,12 +1437,42 @@ export function computeTileJunctionNetwork(
           if (j <= i) continue;
           const nj = candidates[j];
           const wj = candWidth[j];
-          const thresh = JUNCTION_CLUSTER_FACTOR * (wi + wj);
+          const thresh = Math.min(JUNCTION_CLUSTER_FACTOR * (wi + wj), JUNCTION_MAX_CLUSTER_DIST_M);
           const dx = xi - gx[nj];
           const dz = zi - gz[nj];
-          if (dx * dx + dz * dz < thresh * thresh) {
-            uf.union(i, j);
+          if (dx * dx + dz * dz >= thresh * thresh) continue;
+
+          const ri = uf.find(i);
+          const rj = uf.find(j);
+          if (ri === rj) continue;
+
+          // Prevent transitive chaining across a short block (> 12 m diameter)
+          const mi = clusterMembers[ri];
+          const mj = clusterMembers[rj];
+          let tooFar = false;
+          for (let a = 0; a < mi.length && !tooFar; a++) {
+            const na = candidates[mi[a]];
+            const ax = gx[na];
+            const az = gz[na];
+            for (let b2 = 0; b2 < mj.length; b2++) {
+              const nb = candidates[mj[b2]];
+              const px = ax - gx[nb];
+              const pz = az - gz[nb];
+              if (px * px + pz * pz > maxDistSq) {
+                tooFar = true;
+                break;
+              }
+            }
           }
+          if (tooFar) continue;
+
+          uf.union(ri, rj);
+          const newRoot = uf.find(ri);
+          const other = newRoot === ri ? rj : ri;
+          const dst = clusterMembers[newRoot];
+          const src = clusterMembers[other];
+          for (let s = 0; s < src.length; s++) dst.push(src[s]);
+          src.length = 0;
         }
       }
     }
@@ -1435,8 +1533,9 @@ export function computeTileJunctionNetwork(
       Math.abs(Math.abs(centerX) - halfTile) <= 20 ||
       Math.abs(Math.abs(centerZ) - halfTile) <= 20;
 
-    // Collect external legs leaving the cluster
+    // Collect external legs leaving the cluster, deduplicating multiple cluster nodes targeting the same external node
     const legs: JunctionLeg[] = [];
+    const legByToNode = new Map<number, number>();
     let minRoadClass = 99;
 
     for (let i = 0; i < nodeList.length; i++) {
@@ -1455,13 +1554,39 @@ export function computeTileJunctionNetwork(
         const widthM = isNearTileBorder
           ? defaultRoadWidthForClass(cls)
           : (edgeWidthMap.get(edgeKey(u, v)) ?? defaultRoadWidthForClass(cls));
+        const existingIdx = legByToNode.get(v);
+        if (existingIdx !== undefined) {
+          const prev = legs[existingIdx];
+          if (cls < prev.roadClass || (cls === prev.roadClass && len < Math.hypot(gx[v] - (prev.originX + tileCenterX), gz[v] - (prev.originZ + tileCenterZ)))) {
+            const dirX = dx / len;
+            const dirZ = dz / len;
+            const refX = gx[v] - worldCenterX;
+            const refZ = gz[v] - worldCenterZ;
+            legs[existingIdx] = {
+              ...prev,
+              fromNode: u,
+              dirX,
+              dirZ,
+              angle: Math.atan2(refZ, refX),
+              widthM: Math.max(prev.widthM, widthM),
+              roadClass: cls,
+              edgeLenM: walkVehicularEdgeLengthM(topo, u, v, len),
+              cornerRadiusM: cornerRadiusForClass(cls),
+              originX: gx[u] - tileCenterX,
+              originZ: gz[u] - tileCenterZ,
+            };
+          }
+          continue;
+        }
         const dirX = dx / len;
         const dirZ = dz / len;
         // Angle around cluster center using outgoing direction (stable for dual carriageways too)
         const refX = gx[v] - worldCenterX;
         const refZ = gz[v] - worldCenterZ;
         const angle = Math.atan2(refZ, refX);
+        const effEdgeLenM = walkVehicularEdgeLengthM(topo, u, v, len);
 
+        legByToNode.set(v, legs.length);
         legs.push({
           fromNode: u,
           toNode: v,
@@ -1470,7 +1595,7 @@ export function computeTileJunctionNetwork(
           angle,
           widthM,
           roadClass: cls,
-          edgeLenM: len,
+          edgeLenM: effEdgeLenM,
           cornerRadiusM: cornerRadiusForClass(cls),
           trimDistM: 0,
           originX: gx[u] - tileCenterX,
@@ -1671,7 +1796,7 @@ export function splitAndTrimRoadsAtJunctions(
 
   for (let i = 0; i < roads.length; i++) {
     const r = roads[i];
-    if (r.tunnel || r.bridge || r.layer !== 0) {
+    if (r.tunnel || r.bridge || r.layer !== 0 || r.roadClass > MAX_VEHICULAR_ROAD_CLASS) {
       out.push({
         road: r,
         startJunction: null,
