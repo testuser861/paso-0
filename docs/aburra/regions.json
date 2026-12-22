@@ -204,9 +204,16 @@
         "Comuna 7 - Robledo"
       ],
       "dentroDe": "Medellín",
-      "horneada": null,
+      "horneada": {
+        "fecha": "2026-12-22",
+        "tiles": 81,
+        "adminLevel": 8
+      },
       "integrada": null,
-      "teletransporte": null,
+      "teletransporte": {
+        "lat": 6.278084704194482,
+        "lng": -75.594291582892
+      },
       "notas": "Comunas 5 a 7."
     },
     {
