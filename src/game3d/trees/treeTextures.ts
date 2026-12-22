@@ -706,13 +706,559 @@ export function buildCoveragePreservedMipmaps(
   return levels;
 }
 
+export function yieldTreeTaskFrame(): Promise<void> {
+  return new Promise((resolve) => {
+    if (typeof requestAnimationFrame === 'function') {
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (!settled) {
+          settled = true;
+          resolve();
+        }
+      }, 32);
+      requestAnimationFrame(() => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          resolve();
+        }
+      });
+    } else {
+      setTimeout(resolve, 0);
+    }
+  });
+}
+
+function nowTreeMs(): number {
+  return typeof performance !== 'undefined' && typeof performance.now === 'function'
+    ? performance.now()
+    : Date.now();
+}
+
+function dilateRgbaSingleCell(
+  data: Uint8Array,
+  atlasW: number,
+  ox: number,
+  oy: number,
+  cellW: number,
+  cellH: number,
+  radiusPx: number,
+  alphaThreshold: number,
+  isNormal: boolean,
+  distArr: Int16Array,
+  queueA: Int32Array,
+  queueB: Int32Array
+): void {
+  const offsetsX = [-1, 0, 1, -1, 1, -1, 0, 1];
+  const offsetsY = [-1, -1, -1, 0, 0, 1, 1, 1];
+  distArr.fill(-1);
+  let curLen = 0;
+
+  for (let ly = 0; ly < cellH; ly++) {
+    const rowBase = (oy + ly) * atlasW + ox;
+    const lRowBase = ly * cellW;
+    for (let lx = 0; lx < cellW; lx++) {
+      if (data[(rowBase + lx) * 4 + 3] >= alphaThreshold) {
+        distArr[lRowBase + lx] = 0;
+      }
+    }
+  }
+
+  for (let ly = 0; ly < cellH; ly++) {
+    const lRowBase = ly * cellW;
+    for (let lx = 0; lx < cellW; lx++) {
+      const li = lRowBase + lx;
+      if (distArr[li] === 0) continue;
+      let hasOpaqueNeighbor = false;
+      for (let k = 0; k < 8; k++) {
+        const nx = lx + offsetsX[k];
+        const ny = ly + offsetsY[k];
+        if (nx >= 0 && nx < cellW && ny >= 0 && ny < cellH && distArr[ny * cellW + nx] === 0) {
+          hasOpaqueNeighbor = true;
+          break;
+        }
+      }
+      if (hasOpaqueNeighbor) {
+        distArr[li] = 1;
+        queueA[curLen++] = li;
+      }
+    }
+  }
+
+  let curQ = queueA;
+  let nextQ = queueB;
+  for (let step = 1; step <= radiusPx && curLen > 0; step++) {
+    for (let i = 0; i < curLen; i++) {
+      const li = curQ[i];
+      const ly = Math.floor(li / cellW);
+      const lx = li - ly * cellW;
+      let sumR = 0;
+      let sumG = 0;
+      let sumB = 0;
+      let cnt = 0;
+      for (let k = 0; k < 8; k++) {
+        const nx = lx + offsetsX[k];
+        const ny = ly + offsetsY[k];
+        if (nx >= 0 && nx < cellW && ny >= 0 && ny < cellH) {
+          const nd = distArr[ny * cellW + nx];
+          if (nd >= 0 && nd < step) {
+            const np = ((oy + ny) * atlasW + (ox + nx)) * 4;
+            if (isNormal) {
+              sumR += data[np] - 127.5;
+              sumG += data[np + 1] - 127.5;
+              sumB += data[np + 2] - 127.5;
+            } else {
+              sumR += data[np];
+              sumG += data[np + 1];
+              sumB += data[np + 2];
+            }
+            cnt++;
+          }
+        }
+      }
+      if (cnt > 0) {
+        const dp = ((oy + ly) * atlasW + (ox + lx)) * 4;
+        if (isNormal) {
+          const len = Math.hypot(sumR, sumG, sumB);
+          if (len > 1e-4) {
+            data[dp] = Math.max(0, Math.min(255, Math.round((sumR / len) * 127.5 + 127.5)));
+            data[dp + 1] = Math.max(0, Math.min(255, Math.round((sumG / len) * 127.5 + 127.5)));
+            data[dp + 2] = Math.max(0, Math.min(255, Math.round((sumB / len) * 127.5 + 127.5)));
+          } else {
+            data[dp] = 128;
+            data[dp + 1] = 255;
+            data[dp + 2] = 128;
+          }
+        } else {
+          data[dp] = Math.round(sumR / cnt);
+          data[dp + 1] = Math.round(sumG / cnt);
+          data[dp + 2] = Math.round(sumB / cnt);
+        }
+      }
+    }
+
+    if (step === radiusPx) break;
+    let nextLen = 0;
+    for (let i = 0; i < curLen; i++) {
+      const li = curQ[i];
+      const ly = Math.floor(li / cellW);
+      const lx = li - ly * cellW;
+      for (let k = 0; k < 8; k++) {
+        const nx = lx + offsetsX[k];
+        const ny = ly + offsetsY[k];
+        if (nx >= 0 && nx < cellW && ny >= 0 && ny < cellH) {
+          const ni = ny * cellW + nx;
+          if (distArr[ni] === -1) {
+            distArr[ni] = step + 1;
+            nextQ[nextLen++] = ni;
+          }
+        }
+      }
+    }
+    const tmp = curQ;
+    curQ = nextQ;
+    nextQ = tmp;
+    curLen = nextLen;
+  }
+}
+
+/**
+ * Chunked async variant of `dilateRgbaColorRegion` that yields cell-by-cell whenever a slice
+ * exceeds `sliceBudgetMs` (default 12 ms) so the main thread stays well under 50 ms.
+ */
+export async function dilateRgbaColorRegionAsync(
+  data: Uint8Array,
+  atlasW: number,
+  yStart: number,
+  regionH: number,
+  cellW: number,
+  cellH: number,
+  radiusPx = 8,
+  alphaThreshold = 128,
+  isNormal = false,
+  yieldFn: () => Promise<void> = yieldTreeTaskFrame,
+  sliceBudgetMs = 6
+): Promise<void> {
+  const cols = Math.max(1, Math.floor(atlasW / cellW));
+  const rows = Math.max(1, Math.floor(regionH / cellH));
+  const cellPixels = cellW * cellH;
+  const distArr = new Int16Array(cellPixels);
+  const queueA = new Int32Array(cellPixels);
+  const queueB = new Int32Array(cellPixels);
+  let sliceStart = nowTreeMs();
+  for (let r = 0; r < rows; r++) {
+    const oy = yStart + r * cellH;
+    for (let c = 0; c < cols; c++) {
+      const ox = c * cellW;
+      dilateRgbaSingleCell(
+        data,
+        atlasW,
+        ox,
+        oy,
+        cellW,
+        cellH,
+        radiusPx,
+        alphaThreshold,
+        isNormal,
+        distArr,
+        queueA,
+        queueB
+      );
+      if ((r + 1 < rows || c + 1 < cols) && nowTreeMs() - sliceStart >= sliceBudgetMs) {
+        await yieldFn();
+        sliceStart = nowTreeMs();
+      }
+    }
+  }
+}
+
+/**
+ * Chunked async variant of `buildCoveragePreservedMipmaps` that yields between rows and cells
+ * so generating mipmaps for large atlases never stalls a frame past 50 ms.
+ */
+export async function buildCoveragePreservedMipmapsAsync(
+  mip0: Uint8Array,
+  baseW: number,
+  baseH: number,
+  options: CoverageMipmapOptions,
+  yieldFn: () => Promise<void> = yieldTreeTaskFrame,
+  sliceBudgetMs = 6
+): Promise<MipLevelData[]> {
+  const alphaThreshold = options.alphaThreshold ?? 128;
+  const colorH0 = options.colorH;
+  const hasNormal = (options.normalH ?? 0) > 0 && colorH0 < baseH;
+  const colorCols = Math.max(1, options.colorCols);
+  const colorRows = Math.max(1, options.colorRows);
+  const baseCellW = Math.max(1, Math.floor(baseW / colorCols));
+  const baseCellH = Math.max(1, Math.floor(colorH0 / colorRows));
+
+  let sliceStart = nowTreeMs();
+  const cellCoverages = new Float32Array(colorCols * colorRows);
+  for (let r = 0; r < colorRows; r++) {
+    for (let c = 0; c < colorCols; c++) {
+      cellCoverages[r * colorCols + c] = computeRegionAlphaCoverage(
+        mip0,
+        baseW,
+        c * baseCellW,
+        r * baseCellH,
+        baseCellW,
+        baseCellH,
+        alphaThreshold
+      );
+    }
+    if (nowTreeMs() - sliceStart >= sliceBudgetMs) {
+      await yieldFn();
+      sliceStart = nowTreeMs();
+    }
+  }
+  const globalCoverage = computeRegionAlphaCoverage(mip0, baseW, 0, 0, baseW, colorH0, alphaThreshold);
+
+  const levels: MipLevelData[] = [{ data: new Uint8Array(mip0), width: baseW, height: baseH }];
+  let prevW = baseW;
+  let prevH = baseH;
+  let prevColorH = colorH0;
+  let prevData = levels[0].data;
+  if (nowTreeMs() - sliceStart >= sliceBudgetMs) {
+    await yieldFn();
+    sliceStart = nowTreeMs();
+  }
+
+  while (prevW > 1 || prevH > 1) {
+    if (nowTreeMs() - sliceStart >= sliceBudgetMs) {
+      await yieldFn();
+      sliceStart = nowTreeMs();
+    }
+    const nextW = Math.max(1, prevW >> 1);
+    const nextH = Math.max(1, prevH >> 1);
+    const nextColorH = hasNormal ? Math.max(1, Math.min(nextH - 1, prevColorH >> 1)) : nextH;
+    const nextNormalH = hasNormal ? nextH - nextColorH : 0;
+    const nextData = new Uint8Array(nextW * nextH * 4);
+
+    for (let y = 0; y < nextColorH; y++) {
+      const sy0 = Math.min(prevColorH - 1, y * 2);
+      const sy1 = Math.min(prevColorH - 1, y * 2 + 1);
+      for (let x = 0; x < nextW; x++) {
+        const sx0 = Math.min(prevW - 1, x * 2);
+        const sx1 = Math.min(prevW - 1, x * 2 + 1);
+        const s0 = (sy0 * prevW + sx0) * 4;
+        const s1 = (sy0 * prevW + sx1) * 4;
+        const s2 = (sy1 * prevW + sx0) * 4;
+        const s3 = (sy1 * prevW + sx1) * 4;
+
+        let sumR = 0;
+        let sumG = 0;
+        let sumB = 0;
+        let sumA = 0;
+        let rawR = 0;
+        let rawG = 0;
+        let rawB = 0;
+        for (let k = 0; k < 4; k++) {
+          const sp = k === 0 ? s0 : k === 1 ? s1 : k === 2 ? s2 : s3;
+          const a = prevData[sp + 3];
+          rawR += prevData[sp];
+          rawG += prevData[sp + 1];
+          rawB += prevData[sp + 2];
+          if (a > 0) {
+            sumR += prevData[sp] * a;
+            sumG += prevData[sp + 1] * a;
+            sumB += prevData[sp + 2] * a;
+            sumA += a;
+          }
+        }
+        const dp = (y * nextW + x) * 4;
+        if (sumA > 0) {
+          nextData[dp] = Math.round(sumR / sumA);
+          nextData[dp + 1] = Math.round(sumG / sumA);
+          nextData[dp + 2] = Math.round(sumB / sumA);
+        } else {
+          nextData[dp] = Math.round(rawR * 0.25);
+          nextData[dp + 1] = Math.round(rawG * 0.25);
+          nextData[dp + 2] = Math.round(rawB * 0.25);
+        }
+        nextData[dp + 3] = Math.round((prevData[s0 + 3] + prevData[s1 + 3] + prevData[s2 + 3] + prevData[s3 + 3]) * 0.25);
+      }
+      if ((y & 31) === 31 && nowTreeMs() - sliceStart >= sliceBudgetMs) {
+        await yieldFn();
+        sliceStart = nowTreeMs();
+      }
+    }
+
+    const mipCellW = Math.floor(nextW / colorCols);
+    const mipCellH = Math.floor(nextColorH / colorRows);
+    if (mipCellW >= 4 && mipCellH >= 4 && mipCellW * colorCols === nextW && mipCellH * colorRows === nextColorH) {
+      for (let r = 0; r < colorRows; r++) {
+        for (let c = 0; c < colorCols; c++) {
+          preserveRegionAlphaCoverage(
+            nextData,
+            nextW,
+            c * mipCellW,
+            r * mipCellH,
+            mipCellW,
+            mipCellH,
+            cellCoverages[r * colorCols + c],
+            alphaThreshold
+          );
+        }
+        if (nowTreeMs() - sliceStart >= sliceBudgetMs) {
+          await yieldFn();
+          sliceStart = nowTreeMs();
+        }
+      }
+    } else if (nextW >= 4 && nextColorH >= 4) {
+      preserveRegionAlphaCoverage(nextData, nextW, 0, 0, nextW, nextColorH, globalCoverage, alphaThreshold);
+    }
+
+    if (hasNormal && nextNormalH > 0) {
+      const prevNormalH = prevH - prevColorH;
+      for (let ny = 0; ny < nextNormalH; ny++) {
+        const sy0 = prevColorH + Math.min(prevNormalH - 1, ny * 2);
+        const sy1 = prevColorH + Math.min(prevNormalH - 1, ny * 2 + 1);
+        for (let x = 0; x < nextW; x++) {
+          const sx0 = Math.min(prevW - 1, x * 2);
+          const sx1 = Math.min(prevW - 1, x * 2 + 1);
+          const s0 = (sy0 * prevW + sx0) * 4;
+          const s1 = (sy0 * prevW + sx1) * 4;
+          const s2 = (sy1 * prevW + sx0) * 4;
+          const s3 = (sy1 * prevW + sx1) * 4;
+          let sumNx = 0;
+          let sumNy = 0;
+          let sumNz = 0;
+          let validCnt = 0;
+          let allNx = 0;
+          let allNy = 0;
+          let allNz = 0;
+          for (let k = 0; k < 4; k++) {
+            const sp = k === 0 ? s0 : k === 1 ? s1 : k === 2 ? s2 : s3;
+            const vx = prevData[sp] - 127.5;
+            const vy = prevData[sp + 1] - 127.5;
+            const vz = prevData[sp + 2] - 127.5;
+            allNx += vx;
+            allNy += vy;
+            allNz += vz;
+            if (prevData[sp + 3] >= alphaThreshold) {
+              sumNx += vx;
+              sumNy += vy;
+              sumNz += vz;
+              validCnt++;
+            }
+          }
+          const dp = ((nextColorH + ny) * nextW + x) * 4;
+          const bx = validCnt > 0 ? sumNx : allNx;
+          const by = validCnt > 0 ? sumNy : allNy;
+          const bz = validCnt > 0 ? sumNz : allNz;
+          const len = Math.hypot(bx, by, bz);
+          if (len > 1e-4) {
+            nextData[dp] = Math.max(0, Math.min(255, Math.round((bx / len) * 127.5 + 127.5)));
+            nextData[dp + 1] = Math.max(0, Math.min(255, Math.round((by / len) * 127.5 + 127.5)));
+            nextData[dp + 2] = Math.max(0, Math.min(255, Math.round((bz / len) * 127.5 + 127.5)));
+          } else {
+            nextData[dp] = 128;
+            nextData[dp + 1] = 255;
+            nextData[dp + 2] = 128;
+          }
+          nextData[dp + 3] = validCnt > 0 ? 255 : 0;
+        }
+        if ((ny & 31) === 31 && nowTreeMs() - sliceStart >= sliceBudgetMs) {
+          await yieldFn();
+          sliceStart = nowTreeMs();
+        }
+      }
+    }
+
+    levels.push({ data: nextData, width: nextW, height: nextH });
+    prevW = nextW;
+    prevH = nextH;
+    prevColorH = nextColorH;
+    prevData = nextData;
+  }
+
+  return levels;
+}
+
+type AnyCanvas2DContext = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
+
+function paintAllFoliageSlots(ctx: AnyCanvas2DContext): void {
+  ctx.clearRect(0, 0, FOLIAGE_ATLAS_SIZE, FOLIAGE_ATLAS_SIZE);
+  const painters: ReadonlyArray<(c: CanvasRenderingContext2D, ox: number, oy: number, w: number, h: number) => void> = [
+    paintSlot0BroadLeaves,
+    paintSlot1CompoundLeaves,
+    paintSlot2NarrowLeaves,
+    paintSlot3PalmFrond,
+    paintSlot4YellowFlowers,
+    paintSlot5PinkFlowers,
+    paintSlot6FineTuft,
+    paintSlot7SolidWhite,
+  ];
+  for (let slot = 0; slot < painters.length; slot++) {
+    const col = slot % FOLIAGE_ATLAS_COLS;
+    const row = Math.floor(slot / FOLIAGE_ATLAS_COLS);
+    const ox = col * FOLIAGE_CELL_W;
+    const oy = row * FOLIAGE_CELL_H;
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(ox + 2, oy + 2, FOLIAGE_CELL_W - 4, FOLIAGE_CELL_H - 4);
+    ctx.clip();
+    painters[slot](ctx as CanvasRenderingContext2D, ox, oy, FOLIAGE_CELL_W, FOLIAGE_CELL_H);
+    ctx.restore();
+  }
+}
+
+function flipRgbaRowsVertical(src: Uint8ClampedArray | Uint8Array): Uint8Array {
+  const flipped = new Uint8Array(src.length);
+  const rowBytes = FOLIAGE_ATLAS_SIZE * 4;
+  for (let y = 0; y < FOLIAGE_ATLAS_SIZE; y++) {
+    const dstY = FOLIAGE_ATLAS_SIZE - 1 - y;
+    flipped.set(src.subarray(y * rowBytes, (y + 1) * rowBytes), dstY * rowBytes);
+  }
+  return flipped;
+}
+
+/** Paints, dilates, and builds coverage-preserved mipmaps using OffscreenCanvas (safe inside Web Workers). */
+export function buildFoliageAtlasMipmapsSync(ctx: AnyCanvas2DContext): MipLevelData[] {
+  paintAllFoliageSlots(ctx);
+  const img = ctx.getImageData(0, 0, FOLIAGE_ATLAS_SIZE, FOLIAGE_ATLAS_SIZE);
+  const flipped = flipRgbaRowsVertical(img.data);
+  dilateRgbaColorRegion(
+    flipped,
+    FOLIAGE_ATLAS_SIZE,
+    0,
+    FOLIAGE_ATLAS_SIZE,
+    FOLIAGE_CELL_W,
+    FOLIAGE_CELL_H,
+    8,
+    128,
+    false
+  );
+  return buildCoveragePreservedMipmaps(flipped, FOLIAGE_ATLAS_SIZE, FOLIAGE_ATLAS_SIZE, {
+    colorH: FOLIAGE_ATLAS_SIZE,
+    colorCols: FOLIAGE_ATLAS_COLS,
+    colorRows: FOLIAGE_ATLAS_ROWS,
+    alphaThreshold: 128,
+  });
+}
+
+/** Async main-thread foliage atlas mipmap builder that yields between dilation and mip levels. */
+export async function createFoliageAtlasMipmapsAsync(
+  yieldFn: () => Promise<void> = yieldTreeTaskFrame
+): Promise<MipLevelData[]> {
+  if (typeof document === 'undefined' && typeof OffscreenCanvas !== 'function') {
+    return [{ data: new Uint8Array([255, 255, 255, 255]), width: 1, height: 1 }];
+  }
+  let ctx: AnyCanvas2DContext | null = null;
+  if (typeof document !== 'undefined') {
+    const canvas = document.createElement('canvas');
+    canvas.width = FOLIAGE_ATLAS_SIZE;
+    canvas.height = FOLIAGE_ATLAS_SIZE;
+    ctx = canvas.getContext('2d');
+  } else {
+    const canvas = new OffscreenCanvas(FOLIAGE_ATLAS_SIZE, FOLIAGE_ATLAS_SIZE);
+    ctx = canvas.getContext('2d');
+  }
+  if (!ctx) {
+    return [{ data: new Uint8Array([255, 255, 255, 255]), width: 1, height: 1 }];
+  }
+
+  paintAllFoliageSlots(ctx);
+  await yieldFn();
+  const img = ctx.getImageData(0, 0, FOLIAGE_ATLAS_SIZE, FOLIAGE_ATLAS_SIZE);
+  const flipped = flipRgbaRowsVertical(img.data);
+  await yieldFn();
+
+  await dilateRgbaColorRegionAsync(
+    flipped,
+    FOLIAGE_ATLAS_SIZE,
+    0,
+    FOLIAGE_ATLAS_SIZE,
+    FOLIAGE_CELL_W,
+    FOLIAGE_CELL_H,
+    8,
+    128,
+    false,
+    yieldFn
+  );
+  return buildCoveragePreservedMipmapsAsync(
+    flipped,
+    FOLIAGE_ATLAS_SIZE,
+    FOLIAGE_ATLAS_SIZE,
+    {
+      colorH: FOLIAGE_ATLAS_SIZE,
+      colorCols: FOLIAGE_ATLAS_COLS,
+      colorRows: FOLIAGE_ATLAS_ROWS,
+      alphaThreshold: 128,
+    },
+    yieldFn
+  );
+}
+
+/** Constructs a ready GPU DataTexture from precomputed foliage mipmap levels. */
+export function buildFoliageAtlasFromMipmaps(
+  mipmaps: ReadonlyArray<MipLevelData>,
+  maxAnisotropy = 4
+): THREE.Texture {
+  const m0 = mipmaps[0];
+  const texture = new THREE.DataTexture(m0.data, m0.width, m0.height, THREE.RGBAFormat);
+  if (mipmaps.length > 1) {
+    texture.mipmaps = mipmaps as unknown as THREE.DataTexture['mipmaps'];
+    texture.generateMipmaps = false;
+    texture.minFilter = THREE.LinearMipmapLinearFilter;
+  } else {
+    texture.generateMipmaps = false;
+    texture.minFilter = THREE.LinearFilter;
+  }
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.flipY = false;
+  texture.unpackAlignment = 1;
+  texture.magFilter = THREE.LinearFilter;
+  texture.wrapS = THREE.ClampToEdgeWrapping;
+  texture.wrapT = THREE.ClampToEdgeWrapping;
+  texture.anisotropy = Math.max(1, Math.min(8, maxAnisotropy));
+  texture.needsUpdate = true;
+  return texture;
+}
+
 /**
  * Generates the single shared 1024x1024 foliage & flower atlas with dilated RGB edges and
  * coverage-preserved mipmaps so canopies never thin out with distance.
- * Slots 0..3: 4 leaf cluster types (broad, compound, narrow, palm frond)
- * Slots 4..5: 2 flowering cluster types (yellow & pink guayacán)
- * Slot 6: fine shrub/guadua leaf tuft
- * Slot 7: solid opaque white cell so wood/bark shares the exact same draw call safely with alphaTest 0.5.
  */
 export function createFoliageAtlasTexture(maxAnisotropy = 4): THREE.Texture {
   if (typeof document === 'undefined') {
@@ -727,71 +1273,6 @@ export function createFoliageAtlasTexture(maxAnisotropy = 4): THREE.Texture {
   canvas.width = FOLIAGE_ATLAS_SIZE;
   canvas.height = FOLIAGE_ATLAS_SIZE;
   const ctx = canvas.getContext('2d')!;
-  ctx.clearRect(0, 0, FOLIAGE_ATLAS_SIZE, FOLIAGE_ATLAS_SIZE);
-
-  const painters: ReadonlyArray<(c: CanvasRenderingContext2D, ox: number, oy: number, w: number, h: number) => void> = [
-    paintSlot0BroadLeaves,
-    paintSlot1CompoundLeaves,
-    paintSlot2NarrowLeaves,
-    paintSlot3PalmFrond,
-    paintSlot4YellowFlowers,
-    paintSlot5PinkFlowers,
-    paintSlot6FineTuft,
-    paintSlot7SolidWhite,
-  ];
-
-  for (let slot = 0; slot < painters.length; slot++) {
-    const col = slot % FOLIAGE_ATLAS_COLS;
-    const row = Math.floor(slot / FOLIAGE_ATLAS_COLS);
-    const ox = col * FOLIAGE_CELL_W;
-    const oy = row * FOLIAGE_CELL_H;
-    ctx.save();
-    ctx.beginPath();
-    ctx.rect(ox + 2, oy + 2, FOLIAGE_CELL_W - 4, FOLIAGE_CELL_H - 4);
-    ctx.clip();
-    painters[slot](ctx, ox, oy, FOLIAGE_CELL_W, FOLIAGE_CELL_H);
-    ctx.restore();
-  }
-
-  const img = ctx.getImageData(0, 0, FOLIAGE_ATLAS_SIZE, FOLIAGE_ATLAS_SIZE);
-  const src = img.data;
-  const flipped = new Uint8Array(src.length);
-  const rowBytes = FOLIAGE_ATLAS_SIZE * 4;
-  for (let y = 0; y < FOLIAGE_ATLAS_SIZE; y++) {
-    const dstY = FOLIAGE_ATLAS_SIZE - 1 - y;
-    flipped.set(src.subarray(y * rowBytes, (y + 1) * rowBytes), dstY * rowBytes);
-  }
-
-  dilateRgbaColorRegion(
-    flipped,
-    FOLIAGE_ATLAS_SIZE,
-    0,
-    FOLIAGE_ATLAS_SIZE,
-    FOLIAGE_CELL_W,
-    FOLIAGE_CELL_H,
-    8,
-    128,
-    false
-  );
-
-  const mipmaps = buildCoveragePreservedMipmaps(flipped, FOLIAGE_ATLAS_SIZE, FOLIAGE_ATLAS_SIZE, {
-    colorH: FOLIAGE_ATLAS_SIZE,
-    colorCols: FOLIAGE_ATLAS_COLS,
-    colorRows: FOLIAGE_ATLAS_ROWS,
-    alphaThreshold: 128,
-  });
-
-  const texture = new THREE.DataTexture(mipmaps[0].data, FOLIAGE_ATLAS_SIZE, FOLIAGE_ATLAS_SIZE, THREE.RGBAFormat);
-  texture.mipmaps = mipmaps as unknown as THREE.DataTexture['mipmaps'];
-  texture.colorSpace = THREE.SRGBColorSpace;
-  texture.flipY = false;
-  texture.unpackAlignment = 1;
-  texture.generateMipmaps = false;
-  texture.minFilter = THREE.LinearMipmapLinearFilter;
-  texture.magFilter = THREE.LinearFilter;
-  texture.wrapS = THREE.ClampToEdgeWrapping;
-  texture.wrapT = THREE.ClampToEdgeWrapping;
-  texture.anisotropy = Math.max(1, Math.min(8, maxAnisotropy));
-  texture.needsUpdate = true;
-  return texture;
+  const mipmaps = buildFoliageAtlasMipmapsSync(ctx);
+  return buildFoliageAtlasFromMipmaps(mipmaps, maxAnisotropy);
 }

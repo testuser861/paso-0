@@ -35,7 +35,6 @@ import {
 import { buildTileRoadSegments, buildTileStaticColliders, type TileRoadGraphChunk } from '../world/streaming/tilePhysicsAdapter';
 import type { TileStreamer } from '../world/streaming/TileStreamer';
 import type { AburraLatLng, SupertileRing, TileRing } from '../world/streaming/types';
-import { ABURRA_LEAF_COLORS } from './aburraPropModels';
 import type { AburraMaterialBundle } from './aburraWorldMaterials';
 import type { TileTreeInput, TreeNurseryModelInfo, TreeSystem, TreeSystemStats } from './trees/TreeSystem';
 
@@ -70,7 +69,6 @@ interface TileRig {
   centerZ: number;
   trees: TileTreeInput[];
   isParkMask: Uint8Array | null;
-  legacyTreeMeshes: THREE.InstancedMesh[];
   shadowCasters: THREE.Object3D[];
   shadowsActive: boolean;
   junctionDebug?: JunctionDebugData;
@@ -625,7 +623,6 @@ export class AburraStreamingWorld {
 
     const geometries: THREE.BufferGeometry[] = [];
     const instancedMeshes: THREE.InstancedMesh[] = [];
-    const legacyTreeMeshes: THREE.InstancedMesh[] = [];
     const shadowCasters: THREE.Object3D[] = [];
     let tileTrees: TileTreeInput[] = [];
     let tileIsParkMask: Uint8Array | null = null;
@@ -666,49 +663,8 @@ export class AburraStreamingWorld {
         tileIsParkMask = computeIsParkMask(tileTrees, tile.green);
       }
 
-      if (this.treeSystem) {
-        if (tileTrees.length > 0) {
-          this.treeSystem.registerTile(key, tile.centerX, tile.centerZ, tileTrees, tileIsParkMask);
-        }
-      } else if (props.trees.length > 0 && this.materials.treeTrunk && this.materials.treeCrown) {
-        const count = props.trees.length;
-        const trunksInst = new THREE.InstancedMesh(pGeos.trunkGeo, this.materials.treeTrunk, count);
-        const crownGeo = ring === 'near' ? pGeos.crownHiGeo : pGeos.crownLoGeo;
-        const crownsInst = new THREE.InstancedMesh(crownGeo, this.materials.treeCrown, count);
-        trunksInst.name = 'trees-trunks';
-        crownsInst.name = 'trees-crowns';
-        for (let i = 0; i < count; i++) {
-          const t = props.trees[i];
-          const hScale = t.isPalm ? t.scale * 1.35 : t.scale;
-          _propDummy.position.set(t.x, t.y + 1.9 * hScale, t.z);
-          _propDummy.rotation.set(0, t.rotY, 0);
-          _propDummy.scale.set(t.scale * (t.isPalm ? 0.78 : 1), hScale, t.scale * (t.isPalm ? 0.78 : 1));
-          _propDummy.updateMatrix();
-          trunksInst.setMatrixAt(i, _propDummy.matrix);
-
-          _propDummy.position.set(t.x, t.y + 4.15 * hScale, t.z);
-          _propDummy.scale.set(
-            t.scale * (t.isPalm ? 1.1 : 1.0),
-            t.scale * (t.isPalm ? 0.78 : 0.95),
-            t.scale * (t.isPalm ? 1.1 : 1.0)
-          );
-          _propDummy.updateMatrix();
-          crownsInst.setMatrixAt(i, _propDummy.matrix);
-          crownsInst.setColorAt(i, ABURRA_LEAF_COLORS[t.colorIdx % ABURRA_LEAF_COLORS.length]);
-        }
-        trunksInst.instanceMatrix.needsUpdate = true;
-        crownsInst.instanceMatrix.needsUpdate = true;
-        if (crownsInst.instanceColor) crownsInst.instanceColor.needsUpdate = true;
-        trunksInst.computeBoundingSphere();
-        crownsInst.computeBoundingSphere();
-        trunksInst.castShadow = this.lastShadowsEnabled;
-        trunksInst.receiveShadow = true;
-        crownsInst.castShadow = this.lastShadowsEnabled;
-        crownsInst.receiveShadow = true;
-        group.add(trunksInst, crownsInst);
-        instancedMeshes.push(trunksInst, crownsInst);
-        legacyTreeMeshes.push(trunksInst, crownsInst);
-        shadowCasters.push(trunksInst, crownsInst);
+      if (this.treeSystem && tileTrees.length > 0) {
+        this.treeSystem.registerTile(key, tile.centerX, tile.centerZ, tileTrees, tileIsParkMask);
       }
 
       if (props.streetLamps.length > 0 && this.materials.iron && this.materials.lampBulb) {
@@ -948,7 +904,6 @@ export class AburraStreamingWorld {
       centerZ: tile.centerZ,
       trees: tileTrees,
       isParkMask: tileIsParkMask,
-      legacyTreeMeshes,
       shadowCasters,
       shadowsActive: this.lastShadowsEnabled,
       junctionDebug,
@@ -996,7 +951,6 @@ export class AburraStreamingWorld {
     rig.textures.length = 0;
 
     this.detachJunctionDebug(rig);
-    rig.legacyTreeMeshes.length = 0;
     rig.shadowCasters.length = 0;
     rig.trees.length = 0;
     rig.isParkMask = null;
@@ -1241,8 +1195,7 @@ export class AburraStreamingWorld {
   }
 
   /**
-   * Attaches the global procedural TreeSystem after idle generation finishes,
-   * removing legacy trunk+sphere meshes and registering all mounted tiles' trees.
+   * Attaches the global procedural TreeSystem and registers all already-mounted tiles' stored trees.
    */
   attachTreeSystem(treeSystem: TreeSystem, owns = true): void {
     if (this.disposed) {
@@ -1259,16 +1212,6 @@ export class AburraStreamingWorld {
     this.rootGroup.add(treeSystem.root);
 
     this.tileRigs.forEach((rig) => {
-      for (let i = 0; i < rig.legacyTreeMeshes.length; i++) {
-        const legacy = rig.legacyTreeMeshes[i];
-        rig.group.remove(legacy);
-        legacy.dispose();
-        const idx = rig.instancedMeshes.indexOf(legacy);
-        if (idx >= 0) rig.instancedMeshes.splice(idx, 1);
-        const sIdx = rig.shadowCasters.indexOf(legacy);
-        if (sIdx >= 0) rig.shadowCasters.splice(sIdx, 1);
-      }
-      rig.legacyTreeMeshes.length = 0;
       if (rig.trees.length > 0) {
         treeSystem.registerTile(rig.key, rig.centerX, rig.centerZ, rig.trees, rig.isParkMask);
       }

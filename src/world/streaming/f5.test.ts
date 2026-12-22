@@ -1050,19 +1050,19 @@ test('F5 plazas use plaza material (not grass), 2 m sidewalks on roadClass 1-3, 
     assert.equal(plazaMesh.material, bundle.plazas);
     assert.notEqual(plazaMesh.material, bundle.green);
     assert.ok(nearGrp.children.find((c) => c.name === 'sidewalks'));
-    const nearCrown = nearGrp.children.find((c) => c.name === 'trees-crowns') as THREE.InstancedMesh;
-    assert.ok(nearCrown && nearCrown.geometry === bundle.props!.crownHiGeo);
+    assert.equal(nearGrp.children.find((c) => c.name === 'trees-trunks'), undefined, 'Valle must never build legacy tree trunks');
+    assert.equal(nearGrp.children.find((c) => c.name === 'trees-crowns'), undefined, 'Valle must never build legacy tree crowns');
     assert.ok(nearGrp.children.find((c) => c.name === 'street-lamps'));
     assert.ok(nearGrp.children.find((c) => c.name === 'traffic-signals'));
     const nearOut: ReturnType<typeof buildTileStaticColliders> = [];
     colliderIndex.queryNear(fx.southCenter.x, fx.southCenter.z, 500, nearOut);
     assert.ok(nearOut.some((c) => c.kind === 'circle'), 'Near ring must have circle colliders for poles');
 
-    // Downgrade to mid -> uses crownLoGeo and removes circle colliders
+    // Downgrade to mid -> still zero legacy tree meshes and removes circle colliders
     assert.equal(world.mountTile(fx.southKey, 'mid'), true);
     const midGrp = world.rootGroup.children.find((c) => c.name === `aburra-tile-${fx.southKey}-mid`)!;
-    const midCrown = midGrp.children.find((c) => c.name === 'trees-crowns') as THREE.InstancedMesh;
-    assert.ok(midCrown && midCrown.geometry === bundle.props!.crownLoGeo);
+    assert.equal(midGrp.children.find((c) => c.name === 'trees-trunks'), undefined, 'Mid ring must never build legacy tree trunks');
+    assert.equal(midGrp.children.find((c) => c.name === 'trees-crowns'), undefined, 'Mid ring must never build legacy tree crowns');
     assert.ok(midGrp.children.find((c) => c.name === 'street-lamps'));
     assert.ok(midGrp.children.find((c) => c.name === 'traffic-signals'));
     assert.equal(colliderIndex.size, 0, 'Mid ring must NOT keep pole colliders');

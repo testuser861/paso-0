@@ -101,6 +101,7 @@ interface DeveloperMenuModalProps {
   onToggleShowNursery?: () => void;
   showTreeLodColors?: boolean;
   onToggleShowTreeLodColors?: () => void;
+  onClearTreeCache?: () => void;
   vibrationEnabled?: boolean;
   onToggleVibration?: () => void;
   isRecording?: boolean;
@@ -186,6 +187,7 @@ export const DeveloperMenuModal: React.FC<DeveloperMenuModalProps> = ({
   onToggleShowNursery,
   showTreeLodColors = false,
   onToggleShowTreeLodColors,
+  onClearTreeCache,
   vibrationEnabled = true,
   onToggleVibration,
   isRecording = false,
@@ -931,6 +933,17 @@ export const DeveloperMenuModal: React.FC<DeveloperMenuModalProps> = ({
                 }`}
               >
                 {showTreeLodColors ? 'Colores LOD árboles: ON' : 'Colores LOD árboles: OFF'}
+              </button>
+            )}
+
+            {isValleMap && onClearTreeCache && (
+              <button
+                type="button"
+                data-testid="dev-clear-tree-cache"
+                onClick={onClearTreeCache}
+                className="w-full px-2 py-1.5 rounded border border-amber-400/45 bg-amber-500/12 hover:bg-amber-500/22 text-[11px] font-bold text-amber-100 transition-colors cursor-pointer"
+              >
+                Borrar caché de árboles
               </button>
             )}
 

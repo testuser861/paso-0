@@ -2,13 +2,29 @@ import * as THREE from 'three';
 import {
   buildTreeBufferGeometry,
   generateAllTreeModels,
+  generateTreeModel,
   type GeneratedTreeModel,
 } from './treeGenerator';
 import {
   bakeTreeImpostorAtlas,
+  bakeTreeImpostorAtlasAsync,
+  computeImpostorAtlasLayout,
+  computeImpostorTileSizePx,
   createFallbackImpostorAtlas,
+  createImpostorAtlasFromMipmaps,
   type BakedTreeImpostorAtlas,
+  type ImpostorAtlasLayout,
+  type ImpostorModelMetric,
 } from './treeImpostorBaker';
+import {
+  TREE_CATALOG_VERSION,
+  TREE_GENERATOR_VERSION,
+  computeTreeCacheKey,
+  loadCachedTreeAssets,
+  saveCachedTreeAssets,
+  type CachedTreeAssets,
+  type TreeCacheStore,
+} from './treeCache';
 import {
   computeTreeLodSeed,
   createTreeMaterialSet,
@@ -32,7 +48,14 @@ import {
   computeTreeInstanceParams,
   selectTreeModelForInstance,
 } from './treeSpecies';
-import { createFoliageAtlasTexture } from './treeTextures';
+import {
+  buildFoliageAtlasFromMipmaps,
+  createFoliageAtlasMipmapsAsync,
+  createFoliageAtlasTexture,
+  yieldTreeTaskFrame,
+  type MipLevelData,
+} from './treeTextures';
+import type { TreeWorkerRequest, TreeWorkerResponse } from './treeWorker';
 
 export interface TileTreeInput {
   x: number;
@@ -464,23 +487,32 @@ export class TreeSystem {
     maxAnisotropy?: number;
     enableAlphaToCoverage?: boolean;
     pregeneratedModels?: GeneratedTreeModel[];
+    pregeneratedFoliageAtlas?: THREE.Texture;
+    pregeneratedImpostorAtlas?: BakedTreeImpostorAtlas;
+    pregeneratedGeos?: { lod0: THREE.BufferGeometry[]; lod1: THREE.BufferGeometry[] };
+    skipPoolBuild?: boolean;
+    catalogBuildMs?: number;
   } = {}) {
     this.root.name = 'aburra-tree-system';
 
     const tCat0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
     this.models = options.pregeneratedModels ?? generateAllTreeModels();
-    this.catalogBuildMs = options.pregeneratedModels
-      ? 0
-      : (typeof performance !== 'undefined' ? performance.now() : Date.now()) - tCat0;
+    this.catalogBuildMs =
+      options.catalogBuildMs ??
+      (options.pregeneratedModels
+        ? 0
+        : (typeof performance !== 'undefined' ? performance.now() : Date.now()) - tCat0);
 
     const aniso = options.maxAnisotropy ?? 4;
-    this.foliageAtlas = createFoliageAtlasTexture(aniso);
+    this.foliageAtlas = options.pregeneratedFoliageAtlas ?? createFoliageAtlasTexture(aniso);
     const useA2C =
       options.enableAlphaToCoverage ??
       Boolean(options.renderer?.capabilities?.isWebGL2 && options.renderer?.getContextAttributes()?.antialias);
     this.materials = createTreeMaterialSet(this.foliageAtlas, useA2C);
 
-    if (options.renderer) {
+    if (options.pregeneratedImpostorAtlas) {
+      this.impostorAtlas = options.pregeneratedImpostorAtlas;
+    } else if (options.renderer) {
       this.impostorAtlas = bakeTreeImpostorAtlas(options.renderer, this.models, this.foliageAtlas);
     } else {
       this.impostorAtlas = createFallbackImpostorAtlas(this.models);
@@ -495,50 +527,64 @@ export class TreeSystem {
 
     this.impostorBaseGeo = createImpostorQuadGeometry();
 
-    // 24 LOD0 + 24 LOD1 + 24 LOD1 shadow-only InstancedMeshes
-    for (let m = 0; m < TREE_MODEL_COUNT; m++) {
-      const g0 = buildTreeBufferGeometry(this.models[m].lod0);
-      const g1 = buildTreeBufferGeometry(this.models[m].lod1);
-      matchLod1LuminanceToLod0(this.models[m].lod0, this.models[m].lod1, g1);
-      this.lod0Geos.push(g0);
-      this.lod1Geos.push(g1);
-      this.modelHeights[m] = Math.max(1.0, this.models[m].lod0.bboxMax[1] - this.models[m].lod0.bboxMin[1]);
-
-      const m0 = this.createStandardPoolMesh(
-        g0,
-        this.materials.lod0Material,
-        INITIAL_LOD0_CAP,
-        true,
-        true,
-        `tree-lod0-${m}`
-      );
-      const m1 = this.createStandardPoolMesh(
-        g1,
-        this.materials.lod1Material,
-        INITIAL_LOD1_CAP,
-        false,
-        true,
-        `tree-lod1-${m}`
-      );
-      const ms = this.createShadowOnlyPoolMesh(g1, INITIAL_LOD1_SHADOW_CAP, `tree-lod1-shadow-${m}`);
-
-      this.lod0Meshes.push(m0.mesh);
-      this.lod1Meshes.push(m1.mesh);
-      this.lod1ShadowMeshes.push(ms.mesh);
-      this.lod0SeedAttrs.push(m0.seedAttr);
-      this.lod1SeedAttrs.push(m1.seedAttr);
-      this.lod1ShadowSeedAttrs.push(ms.seedAttr);
-      this.lod0PoolState.push({ capacity: INITIAL_LOD0_CAP, count: 0 });
-      this.lod1PoolState.push({ capacity: INITIAL_LOD1_CAP, count: 0 });
-      this.lod1ShadowPoolState.push({ capacity: INITIAL_LOD1_SHADOW_CAP, count: 0 });
-      this.root.add(m0.mesh);
-      this.root.add(m1.mesh);
-      this.root.add(ms.mesh);
+    if (!options.skipPoolBuild) {
+      // 24 LOD0 + 24 LOD1 + 24 LOD1 shadow-only InstancedMeshes
+      for (let m = 0; m < TREE_MODEL_COUNT; m++) {
+        const g0 = options.pregeneratedGeos
+          ? options.pregeneratedGeos.lod0[m]
+          : buildTreeBufferGeometry(this.models[m].lod0);
+        const g1 = options.pregeneratedGeos
+          ? options.pregeneratedGeos.lod1[m]
+          : (() => {
+              const built = buildTreeBufferGeometry(this.models[m].lod1);
+              matchLod1LuminanceToLod0(this.models[m].lod0, this.models[m].lod1, built);
+              return built;
+            })();
+        this.initModelPoolSlot(m, g0, g1);
+      }
     }
 
     // 1 shared static LOD2 impostor InstancedMesh -> 49 main-pass draw calls max (<= 70)
     this.lod2Mesh = this.createImpostorPoolMesh(INITIAL_LOD2_CAP);
     this.root.add(this.lod2Mesh);
+  }
+
+  /** Registers one model's prebuilt LOD0/LOD1 geometries and instantiates its pooled meshes. */
+  initModelPoolSlot(m: number, g0: THREE.BufferGeometry, g1: THREE.BufferGeometry): void {
+    this.lod0Geos[m] = g0;
+    this.lod1Geos[m] = g1;
+    this.modelHeights[m] = Math.max(1.0, this.models[m].lod0.bboxMax[1] - this.models[m].lod0.bboxMin[1]);
+
+    const m0 = this.createStandardPoolMesh(
+      g0,
+      this.materials.lod0Material,
+      INITIAL_LOD0_CAP,
+      true,
+      true,
+      `tree-lod0-${m}`
+    );
+    const m1 = this.createStandardPoolMesh(
+      g1,
+      this.materials.lod1Material,
+      INITIAL_LOD1_CAP,
+      false,
+      true,
+      `tree-lod1-${m}`
+    );
+    const ms = this.createShadowOnlyPoolMesh(g1, INITIAL_LOD1_SHADOW_CAP, `tree-lod1-shadow-${m}`);
+
+    this.lod0Meshes[m] = m0.mesh;
+    this.lod1Meshes[m] = m1.mesh;
+    this.lod1ShadowMeshes[m] = ms.mesh;
+    this.lod0SeedAttrs[m] = m0.seedAttr;
+    this.lod1SeedAttrs[m] = m1.seedAttr;
+    this.lod1ShadowSeedAttrs[m] = ms.seedAttr;
+    this.lod0PoolState[m] = { capacity: INITIAL_LOD0_CAP, count: 0 };
+    this.lod1PoolState[m] = { capacity: INITIAL_LOD1_CAP, count: 0 };
+    this.lod1ShadowPoolState[m] = { capacity: INITIAL_LOD1_SHADOW_CAP, count: 0 };
+    this.root.add(m0.mesh);
+    this.root.add(m1.mesh);
+    this.root.add(ms.mesh);
   }
 
   private createStandardPoolMesh(
@@ -1913,6 +1959,27 @@ export class TreeSystem {
     };
   }
 
+  /** Exposes generated models and texture mipmaps for cache parity tests. */
+  getDebugAssets(): {
+    models: GeneratedTreeModel[];
+    foliageMipmaps: ReadonlyArray<MipLevelData>;
+    impostorMipmaps: ReadonlyArray<MipLevelData>;
+    impostorMetrics: ReadonlyArray<ImpostorModelMetric>;
+    impostorLayout: ImpostorAtlasLayout;
+  } {
+    const fTex = this.foliageAtlas as THREE.DataTexture;
+    const iTex = this.impostorAtlas.colorTexture as THREE.DataTexture;
+    const fMips = (fTex.mipmaps as unknown as MipLevelData[] | undefined) ?? [];
+    const iMips = (iTex.mipmaps as unknown as MipLevelData[] | undefined) ?? [];
+    return {
+      models: this.models,
+      foliageMipmaps: fMips,
+      impostorMipmaps: iMips,
+      impostorMetrics: this.impostorAtlas.metrics,
+      impostorLayout: this.impostorAtlas.layout,
+    };
+  }
+
   dispose(): void {
     this.tiles.clear();
     this.tileGrid.clear();
@@ -1921,21 +1988,28 @@ export class TreeSystem {
     this.lod2HighWater = 0;
     this.totalRegisteredTrees = 0;
     for (const m of this.lod0Meshes) {
+      if (!m) continue;
       m.geometry.dispose();
       m.dispose();
     }
     for (const m of this.lod1Meshes) {
+      if (!m) continue;
       m.geometry.dispose();
       m.dispose();
     }
     for (const m of this.lod1ShadowMeshes) {
+      if (!m) continue;
       m.geometry.dispose();
       m.dispose();
     }
     this.lod2Mesh.dispose();
     this.lod2Mesh.geometry.dispose();
-    for (const g of this.lod0Geos) g.dispose();
-    for (const g of this.lod1Geos) g.dispose();
+    for (const g of this.lod0Geos) {
+      if (g) g.dispose();
+    }
+    for (const g of this.lod1Geos) {
+      if (g) g.dispose();
+    }
     this.impostorBaseGeo.dispose();
     if (this.nurseryGroup) {
       this.nurseryGroup.traverse((obj) => {
@@ -1953,5 +2027,300 @@ export class TreeSystem {
     this.impostorAtlas.dispose();
     this.foliageAtlas.dispose();
     this.root.clear();
+  }
+}
+
+export interface CreateTreeSystemAsyncOptions {
+  renderer?: THREE.WebGLRenderer | null;
+  maxAnisotropy?: number;
+  enableAlphaToCoverage?: boolean;
+  onStep?: (progress: number, label: string) => void;
+  /** Optional yield override for deterministic timing tests. */
+  yieldFn?: () => Promise<void>;
+  /** Optional cache store override (defaults to IndexedDB; pass null to disable). */
+  cacheStore?: TreeCacheStore | null;
+  /** Allow Worker + OffscreenCanvas offloading when supported (default true). */
+  useWorker?: boolean;
+  /** Skip render-to-texture bake and use 1x2 fallback atlas (testing/headless). */
+  skipImpostorBake?: boolean;
+  /** Override impostor tile cell size for testing. */
+  forcedTileSizePx?: number;
+  /** Optional test hook invoked only when models are freshly generated (not on cache hit). */
+  onModelsGenerated?: () => void;
+}
+
+interface TreeWorkerClient {
+  request<T extends TreeWorkerResponse['type']>(
+    payload:
+      | { type: 'generateModels' }
+      | { type: 'buildFoliageAtlas' }
+      | { type: 'postProcessImpostor'; combinedData: Uint8Array; layout: ImpostorAtlasLayout },
+    transfer?: Transferable[]
+  ): Promise<Extract<TreeWorkerResponse, { type: T }>>;
+  terminate(): void;
+}
+
+function tryCreateTreeWorker(): TreeWorkerClient | null {
+  if (typeof Worker !== 'function' || typeof OffscreenCanvas !== 'function') {
+    return null;
+  }
+  let worker: Worker;
+  try {
+    worker = new Worker(new URL('./treeWorker.ts', import.meta.url), { type: 'module' });
+  } catch {
+    return null;
+  }
+  let nextId = 1;
+  const pending = new Map<
+    number,
+    { resolve: (msg: TreeWorkerResponse) => void; reject: (err: Error) => void }
+  >();
+  let terminated = false;
+
+  const failAll = (err: Error) => {
+    pending.forEach((p) => p.reject(err));
+    pending.clear();
+  };
+
+  worker.onmessage = (ev: MessageEvent<TreeWorkerResponse>) => {
+    const msg = ev.data;
+    const entry = pending.get(msg.id);
+    if (!entry) return;
+    pending.delete(msg.id);
+    if (!msg.ok) {
+      entry.reject(new Error(msg.error));
+    } else {
+      entry.resolve(msg);
+    }
+  };
+  worker.onerror = (ev) => {
+    failAll(new Error(ev.message || 'Tree worker error'));
+  };
+
+  return {
+    request(payload, transfer) {
+      if (terminated) {
+        return Promise.reject(new Error('Tree worker already terminated'));
+      }
+      const id = nextId++;
+      return new Promise((resolve, reject) => {
+        pending.set(id, {
+          resolve: resolve as (msg: TreeWorkerResponse) => void,
+          reject,
+        });
+        try {
+          worker.postMessage({ ...payload, id } as TreeWorkerRequest, transfer ?? []);
+        } catch (err) {
+          pending.delete(id);
+          reject(err instanceof Error ? err : new Error(String(err)));
+        }
+      });
+    },
+    terminate() {
+      if (terminated) return;
+      terminated = true;
+      failAll(new Error('Tree worker terminated'));
+      try {
+        worker.terminate();
+      } catch {
+        // Ignore terminate errors
+      }
+    },
+  };
+}
+
+/**
+ * Builds `TreeSystem` asynchronously without blocking the main thread (> ~50 ms per slice):
+ * 1) Checks persistent IndexedDB cache (`cacheKey = catalogVersion + speciesHash + tileSize + generatorVersion`).
+ *    On hit, restores models, foliage mipmaps, and impostor mipmaps byte-for-byte with zero bake.
+ * 2) On miss, offloads model generation, foliage atlas painting/mipmaps, and impostor dilation/mipmaps
+ *    to `treeWorker.ts` when `Worker` + `OffscreenCanvas` are available; otherwise chunks everything
+ *    across frames on the main thread. Render-to-texture impostor baking runs in batches of 4 models.
+ */
+export async function createTreeSystemAsync(
+  options: CreateTreeSystemAsyncOptions = {}
+): Promise<TreeSystem> {
+  const yieldFn = options.yieldFn ?? yieldTreeTaskFrame;
+  const aniso = options.maxAnisotropy ?? 4;
+  const tileSizePx =
+    options.forcedTileSizePx ??
+    (options.renderer ? computeImpostorTileSizePx(options.renderer.capabilities?.maxTextureSize ?? 2048) : 128);
+  const layout = computeImpostorAtlasLayout(tileSizePx);
+  const cacheKey = computeTreeCacheKey(tileSizePx);
+  const tCat0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
+
+  options.onStep?.(0.05, 'Generando árboles…');
+  const cached = await loadCachedTreeAssets(cacheKey, options.cacheStore);
+  if (cached) {
+    const foliageAtlas = buildFoliageAtlasFromMipmaps(cached.foliageMipmaps, aniso);
+    const impostorAtlas = createImpostorAtlasFromMipmaps(
+      cached.impostorMipmaps,
+      cached.impostorMetrics,
+      layout,
+      0
+    );
+    const ts = new TreeSystem({
+      renderer: options.renderer ?? null,
+      maxAnisotropy: aniso,
+      enableAlphaToCoverage: options.enableAlphaToCoverage,
+      pregeneratedModels: cached.models,
+      pregeneratedFoliageAtlas: foliageAtlas,
+      pregeneratedImpostorAtlas: impostorAtlas,
+      skipPoolBuild: true,
+      catalogBuildMs: (typeof performance !== 'undefined' ? performance.now() : Date.now()) - tCat0,
+    });
+    for (let m = 0; m < TREE_MODEL_COUNT; m++) {
+      const g0 = buildTreeBufferGeometry(cached.models[m].lod0);
+      const g1 = buildTreeBufferGeometry(cached.models[m].lod1);
+      matchLod1LuminanceToLod0(cached.models[m].lod0, cached.models[m].lod1, g1);
+      ts.initModelPoolSlot(m, g0, g1);
+      if ((m + 1) % 4 === 0 && m + 1 < TREE_MODEL_COUNT) {
+        await yieldFn();
+      }
+    }
+    options.onStep?.(1, 'Generando árboles…');
+    return ts;
+  }
+
+  let worker = options.useWorker !== false ? tryCreateTreeWorker() : null;
+  try {
+    let models: GeneratedTreeModel[] | null = null;
+    if (worker) {
+      try {
+        const res = await worker.request<'generateModels'>({ type: 'generateModels' });
+        models = res.models;
+      } catch {
+        worker.terminate();
+        worker = null;
+      }
+    }
+
+    if (!models) {
+      models = [];
+      let sliceT0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      for (let s = 0; s < TREE_SPECIES_LIST.length; s++) {
+        for (let v = 0; v < TREE_VARIANTS_PER_SPECIES; v++) {
+          const mIdx = s * TREE_VARIANTS_PER_SPECIES + v;
+          if (mIdx < TREE_MODEL_COUNT) {
+            models.push(generateTreeModel(mIdx));
+            const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+            if (v + 1 < TREE_VARIANTS_PER_SPECIES && now - sliceT0 >= 14) {
+              await yieldFn();
+              sliceT0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
+            }
+          }
+        }
+        options.onStep?.(0.05 + 0.2 * ((s + 1) / TREE_SPECIES_LIST.length), 'Generando árboles…');
+        await yieldFn();
+        sliceT0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      }
+    } else {
+      options.onStep?.(0.25, 'Generando árboles…');
+      await yieldFn();
+    }
+    options.onModelsGenerated?.();
+    const catalogBuildMs = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - tCat0;
+
+    let foliageMipmaps: MipLevelData[] | null = null;
+    if (worker) {
+      try {
+        const res = await worker.request<'buildFoliageAtlas'>({ type: 'buildFoliageAtlas' });
+        foliageMipmaps = res.mipmaps;
+      } catch {
+        worker.terminate();
+        worker = null;
+      }
+    }
+    if (!foliageMipmaps) {
+      foliageMipmaps = await createFoliageAtlasMipmapsAsync(yieldFn);
+    }
+    const foliageAtlas = buildFoliageAtlasFromMipmaps(foliageMipmaps, aniso);
+    options.onStep?.(0.35, 'Generando árboles…');
+    await yieldFn();
+
+    // Build geometry buffers in batches of 4 models before baking so bake reuses LOD0 geos directly
+    const lod0Geos: THREE.BufferGeometry[] = new Array(TREE_MODEL_COUNT);
+    const lod1Geos: THREE.BufferGeometry[] = new Array(TREE_MODEL_COUNT);
+    for (let m = 0; m < TREE_MODEL_COUNT; m++) {
+      lod0Geos[m] = buildTreeBufferGeometry(models[m].lod0);
+      const g1 = buildTreeBufferGeometry(models[m].lod1);
+      matchLod1LuminanceToLod0(models[m].lod0, models[m].lod1, g1);
+      lod1Geos[m] = g1;
+      if ((m + 1) % 4 === 0 && m + 1 < TREE_MODEL_COUNT) {
+        options.onStep?.(0.35 + 0.1 * ((m + 1) / TREE_MODEL_COUNT), 'Generando árboles…');
+        await yieldFn();
+      }
+    }
+
+    options.onStep?.(0.45, 'Horneando vegetación lejana…');
+    let impostorAtlas: BakedTreeImpostorAtlas;
+    let impostorMipmapsForCache: MipLevelData[] | null = null;
+
+    if (options.renderer && !options.skipImpostorBake) {
+      try {
+        const postProcessFn = worker
+          ? async (combinedData: Uint8Array, bakeLayout: ImpostorAtlasLayout) => {
+              const res = await worker!.request<'postProcessImpostor'>(
+                { type: 'postProcessImpostor', combinedData, layout: bakeLayout },
+                [combinedData.buffer as ArrayBuffer]
+              );
+              return res.mipmaps;
+            }
+          : undefined;
+        const baked = await bakeTreeImpostorAtlasAsync(options.renderer, models, foliageAtlas, {
+          batchSize: 4,
+          yieldFn,
+          lod0Geometries: lod0Geos,
+          postProcessFn,
+          onProgress: (frac) => {
+            options.onStep?.(0.45 + frac * 0.45, 'Horneando vegetación lejana…');
+          },
+        });
+        impostorAtlas = baked.atlas;
+        impostorMipmapsForCache = baked.mipmaps;
+      } catch (err) {
+        console.warn('[TreeSystem] Error horneando impostores; usando atlas de respaldo:', err);
+        impostorAtlas = createFallbackImpostorAtlas(models);
+      }
+    } else {
+      impostorAtlas = createFallbackImpostorAtlas(models);
+    }
+
+    const ts = new TreeSystem({
+      renderer: options.renderer ?? null,
+      maxAnisotropy: aniso,
+      enableAlphaToCoverage: options.enableAlphaToCoverage,
+      pregeneratedModels: models,
+      pregeneratedFoliageAtlas: foliageAtlas,
+      pregeneratedImpostorAtlas: impostorAtlas,
+      skipPoolBuild: true,
+      catalogBuildMs,
+    });
+
+    for (let m = 0; m < TREE_MODEL_COUNT; m++) {
+      ts.initModelPoolSlot(m, lod0Geos[m], lod1Geos[m]);
+      if ((m + 1) % 4 === 0 && m + 1 < TREE_MODEL_COUNT) {
+        await yieldFn();
+      }
+    }
+
+    if (impostorMipmapsForCache) {
+      const record: CachedTreeAssets = {
+        key: cacheKey,
+        catalogVersion: TREE_CATALOG_VERSION,
+        generatorVersion: TREE_GENERATOR_VERSION,
+        impostorTileSizePx: impostorAtlas.tileSizePx,
+        models,
+        foliageMipmaps,
+        impostorMipmaps: impostorMipmapsForCache,
+        impostorMetrics: impostorAtlas.metrics,
+      };
+      void saveCachedTreeAssets(record, options.cacheStore);
+    }
+
+    options.onStep?.(1, 'Horneando vegetación lejana…');
+    return ts;
+  } finally {
+    worker?.terminate();
   }
 }

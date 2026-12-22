@@ -1307,7 +1307,8 @@ export class GameEngine {
         compressionCaps,
         initSettings.preset,
         callbacks.onProgress,
-        renderer
+        renderer,
+        camera
       );
       this.valleAdapter = valleAdapter;
       worldProps = valleAdapter;

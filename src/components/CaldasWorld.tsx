@@ -1605,6 +1605,14 @@ export const CaldasWorld: React.FC<CaldasWorldProps> = ({
     });
   }, []);
 
+  const handleDevClearTreeCache = useCallback(() => {
+    const adapter = engineRef.current?.getValleAdapter();
+    if (!adapter) return;
+    void adapter.clearTreeCache().then((ok) => {
+      showToast(ok ? 'Caché de árboles borrada' : 'No se pudo borrar la caché de árboles');
+    });
+  }, [showToast]);
+
   const handleDevTeleportRandomRamp = useCallback(() => {
     const ramps = getActiveOutskirtsRamps();
     if (ramps.length === 0) return;
@@ -2576,6 +2584,17 @@ export const CaldasWorld: React.FC<CaldasWorldProps> = ({
       onLoadProgressRef.current?.(0.95, 'Iniciando partida…');
       startGame(false);
       engine.start();
+      if (selectedMapId === 'aburra') {
+        const adapter = engine.getValleAdapter();
+        if (adapter) {
+          void adapter.whenReady().then(() => {
+            if (cancelled) return;
+            onLoadProgressRef.current?.(1, 'Listo');
+            onEngineReadyRef.current?.();
+          });
+          return;
+        }
+      }
       onLoadProgressRef.current?.(1, 'Listo');
       onEngineReadyRef.current?.();
     } catch (err) {
@@ -3164,6 +3183,7 @@ export const CaldasWorld: React.FC<CaldasWorldProps> = ({
               onToggleShowNursery={handleDevToggleShowNursery}
               showTreeLodColors={showTreeLodColors}
               onToggleShowTreeLodColors={handleDevToggleTreeLodColors}
+              onClearTreeCache={handleDevClearTreeCache}
               vibrationEnabled={gamepadControls.vibration}
               onToggleVibration={handleDevToggleVibration}
               isRecording={isRecording}

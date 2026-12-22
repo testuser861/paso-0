@@ -1,7 +1,14 @@
 import * as THREE from 'three';
 import { buildTreeBufferGeometry, type GeneratedTreeModel } from './treeGenerator';
 import { TREE_MODEL_COUNT } from './treeSpecies';
-import { buildCoveragePreservedMipmaps, dilateRgbaColorRegion } from './treeTextures';
+import {
+  buildCoveragePreservedMipmaps,
+  buildCoveragePreservedMipmapsAsync,
+  dilateRgbaColorRegion,
+  dilateRgbaColorRegionAsync,
+  yieldTreeTaskFrame,
+  type MipLevelData,
+} from './treeTextures';
 
 export const IMPOSTOR_HORIZ_VIEWS = 8;
 export const IMPOSTOR_TOP_VIEW_INDEX = 8;
@@ -415,6 +422,22 @@ export function bakeTreeImpostorAtlas(
     alphaThreshold: 128,
   });
 
+  const atlas = createImpostorAtlasFromMipmaps(
+    mipmaps,
+    metrics,
+    layout,
+    (typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0
+  );
+  return atlas;
+}
+
+/** Builds a ready GPU combined impostor atlas texture from precomputed mipmaps (used by both async bake and cache restore). */
+export function createImpostorAtlasFromMipmaps(
+  mipmaps: ReadonlyArray<MipLevelData>,
+  metrics: ImpostorModelMetric[],
+  layout: ImpostorAtlasLayout,
+  bakeMs = 0
+): BakedTreeImpostorAtlas {
   const combinedTexture = new THREE.DataTexture(
     mipmaps[0].data,
     layout.atlasW,
@@ -432,7 +455,6 @@ export function bakeTreeImpostorAtlas(
   combinedTexture.wrapT = THREE.ClampToEdgeWrapping;
   combinedTexture.needsUpdate = true;
 
-  const bakeMs = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0;
   return {
     colorTexture: combinedTexture,
     normalTexture: combinedTexture,
@@ -442,13 +464,388 @@ export function bakeTreeImpostorAtlas(
     rows: layout.colorRows,
     viewsPerModel: IMPOSTOR_VIEWS_PER_MODEL,
     horizViews: IMPOSTOR_HORIZ_VIEWS,
-    tileSizePx,
+    tileSizePx: layout.tileSizePx,
     combinedAtlas: true,
     vramBytes: layout.vramBytes,
     bakeMs,
     dispose() {
       combinedTexture.dispose();
     },
+  };
+}
+
+export interface BakeTreeImpostorAsyncOptions {
+  batchSize?: number;
+  yieldFn?: () => Promise<void>;
+  onProgress?: (fraction: number) => void;
+  /** Optional Web Worker hook for off-main-thread dilation + mipmap generation. */
+  postProcessFn?: (combinedData: Uint8Array, layout: ImpostorAtlasLayout) => Promise<MipLevelData[]>;
+  /** Optional prebuilt LOD0 geometries (avoids rebuilding them during bake). */
+  lod0Geometries?: ReadonlyArray<THREE.BufferGeometry>;
+}
+
+/**
+ * Chunked async impostor baker: renders color & normal passes in groups of 4 models,
+ * yielding between batches so no single main-thread slice exceeds ~50 ms.
+ * Dilation & mipmaps run in the provided `postProcessFn` (Web Worker) or chunked async on the main thread.
+ */
+export async function bakeTreeImpostorAtlasAsync(
+  renderer: THREE.WebGLRenderer,
+  models: ReadonlyArray<GeneratedTreeModel>,
+  foliageAtlas: THREE.Texture,
+  options: BakeTreeImpostorAsyncOptions = {}
+): Promise<{ atlas: BakedTreeImpostorAtlas; mipmaps: MipLevelData[] }> {
+  const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
+  const yieldFn = options.yieldFn ?? yieldTreeTaskFrame;
+  const batchSize = Math.max(1, options.batchSize ?? 4);
+  const maxTexSize = renderer.capabilities?.maxTextureSize ?? 2048;
+  const tileSizePx = computeImpostorTileSizePx(maxTexSize);
+  const layout = computeImpostorAtlasLayout(tileSizePx);
+  const metrics = computeModelImpostorMetrics(models);
+  const modelCount = Math.min(models.length, TREE_MODEL_COUNT);
+
+  const colorRT = new THREE.WebGLRenderTarget(layout.atlasW, layout.colorH, {
+    minFilter: THREE.LinearFilter,
+    magFilter: THREE.LinearFilter,
+    format: THREE.RGBAFormat,
+    type: THREE.UnsignedByteType,
+    depthBuffer: true,
+    stencilBuffer: false,
+  });
+  colorRT.texture.colorSpace = THREE.NoColorSpace;
+
+  const normalRT = new THREE.WebGLRenderTarget(layout.atlasW, layout.normalH, {
+    minFilter: THREE.LinearFilter,
+    magFilter: THREE.LinearFilter,
+    format: THREE.RGBAFormat,
+    type: THREE.UnsignedByteType,
+    depthBuffer: true,
+    stencilBuffer: false,
+  });
+  normalRT.texture.colorSpace = THREE.NoColorSpace;
+
+  const albedoMat = new THREE.ShaderMaterial({
+    uniforms: { uMap: { value: foliageAtlas } },
+    side: THREE.DoubleSide,
+    vertexShader: /* glsl */ `
+      attribute float aIsLeaf;
+      varying vec2 vUv;
+      varying vec3 vColor;
+      varying float vIsLeaf;
+      void main() {
+        vUv = uv;
+        vColor = color;
+        vIsLeaf = aIsLeaf;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform sampler2D uMap;
+      varying vec2 vUv;
+      varying vec3 vColor;
+      varying float vIsLeaf;
+      void main() {
+        vec4 tex = texture2D(uMap, vUv);
+        if (vIsLeaf > 0.5 && tex.a < 0.48) discard;
+        vec3 col = vIsLeaf > 0.5 ? tex.rgb * vColor : vColor;
+        gl_FragColor = vec4(col, 1.0);
+      }
+    `,
+    vertexColors: true,
+  });
+
+  const normalMat = new THREE.ShaderMaterial({
+    uniforms: { uMap: { value: foliageAtlas } },
+    side: THREE.DoubleSide,
+    vertexShader: /* glsl */ `
+      attribute float aIsLeaf;
+      varying vec2 vUv;
+      varying vec3 vNormalLocal;
+      varying float vIsLeaf;
+      void main() {
+        vUv = uv;
+        vNormalLocal = normalize(normal);
+        vIsLeaf = aIsLeaf;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform sampler2D uMap;
+      varying vec2 vUv;
+      varying vec3 vNormalLocal;
+      varying float vIsLeaf;
+      void main() {
+        if (vIsLeaf > 0.5) {
+          vec4 tex = texture2D(uMap, vUv);
+          if (tex.a < 0.48) discard;
+        }
+        gl_FragColor = vec4(normalize(vNormalLocal) * 0.5 + 0.5, 1.0);
+      }
+    `,
+  });
+
+  const bakeScene = new THREE.Scene();
+  const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, 200);
+  const mesh = new THREE.Mesh(new THREE.BufferGeometry(), albedoMat);
+  mesh.frustumCulled = false;
+  bakeScene.add(mesh);
+
+  const ownGeos = !options.lod0Geometries;
+  const builtGeos: THREE.BufferGeometry[] = [];
+  if (options.lod0Geometries) {
+    for (let mIdx = 0; mIdx < modelCount; mIdx++) {
+      builtGeos.push(options.lod0Geometries[mIdx]);
+    }
+  } else {
+    for (let mIdx = 0; mIdx < modelCount; mIdx++) {
+      builtGeos.push(buildTreeBufferGeometry(models[mIdx].lod0));
+      if ((mIdx + 1) % batchSize === 0 && mIdx + 1 < modelCount) {
+        await yieldFn();
+      }
+    }
+  }
+
+  const withRendererState = (fn: () => void): void => {
+    const prevTarget = renderer.getRenderTarget();
+    const prevAutoClear = renderer.autoClear;
+    const prevClearColor = renderer.getClearColor(new THREE.Color());
+    const prevClearAlpha = renderer.getClearAlpha();
+    const prevViewport = renderer.getViewport(new THREE.Vector4());
+    const prevScissor = renderer.getScissor(new THREE.Vector4());
+    const prevScissorTest = renderer.getScissorTest();
+    const prevToneMapping = renderer.toneMapping;
+    try {
+      renderer.autoClear = false;
+      renderer.toneMapping = THREE.NoToneMapping;
+      fn();
+    } finally {
+      renderer.setRenderTarget(prevTarget);
+      renderer.autoClear = prevAutoClear;
+      renderer.setClearColor(prevClearColor, prevClearAlpha);
+      renderer.setViewport(prevViewport);
+      renderer.setScissor(prevScissor);
+      renderer.setScissorTest(prevScissorTest);
+      renderer.toneMapping = prevToneMapping;
+    }
+  };
+
+  const renderRange = (
+    rt: THREE.WebGLRenderTarget,
+    mat: THREE.ShaderMaterial,
+    cols: number,
+    rows: number,
+    cellPx: number,
+    startIdx: number,
+    endIdx: number,
+    clearFirst: boolean,
+    clearR: number,
+    clearG: number,
+    clearB: number
+  ): void => {
+    renderer.setRenderTarget(rt);
+    if (clearFirst) {
+      renderer.setScissorTest(false);
+      renderer.setClearColor(new THREE.Color(clearR, clearG, clearB), 0.0);
+      renderer.clear(true, true, false);
+    }
+    renderer.setScissorTest(true);
+    mesh.material = mat;
+
+    for (let mIdx = startIdx; mIdx < endIdx; mIdx++) {
+      mesh.geometry = builtGeos[mIdx];
+      const metric = metrics[mIdx];
+      const halfW = metric.width * 0.5;
+      const halfH = metric.height * 0.5;
+      const midY = metric.minY + halfH;
+      const camDist = Math.max(24, metric.width * 2.2);
+
+      camera.near = 0.5;
+      camera.far = Math.max(80, metric.width * 4 + metric.height * 2 + camDist);
+
+      camera.left = -halfW;
+      camera.right = halfW;
+      camera.top = halfH;
+      camera.bottom = -halfH;
+      camera.up.set(0, 1, 0);
+      camera.updateProjectionMatrix();
+
+      for (let v = 0; v < IMPOSTOR_HORIZ_VIEWS; v++) {
+        const slotIdx = mIdx * IMPOSTOR_VIEWS_PER_MODEL + v;
+        const col = slotIdx % cols;
+        const rowFromTop = Math.floor(slotIdx / cols);
+        const vpX = col * cellPx;
+        const vpY = (rows - 1 - rowFromTop) * cellPx;
+
+        const az = (v / IMPOSTOR_HORIZ_VIEWS) * Math.PI * 2;
+        camera.position.set(Math.sin(az) * camDist, midY, Math.cos(az) * camDist);
+        camera.lookAt(0, midY, 0);
+
+        renderer.setViewport(vpX, vpY, cellPx, cellPx);
+        renderer.setScissor(vpX, vpY, cellPx, cellPx);
+        renderer.clearDepth();
+        renderer.render(bakeScene, camera);
+      }
+
+      const topSlotIdx = mIdx * IMPOSTOR_VIEWS_PER_MODEL + IMPOSTOR_TOP_VIEW_INDEX;
+      const tCol = topSlotIdx % cols;
+      const tRowFromTop = Math.floor(topSlotIdx / cols);
+      const tvpX = tCol * cellPx;
+      const tvpY = (rows - 1 - tRowFromTop) * cellPx;
+
+      camera.left = -halfW;
+      camera.right = halfW;
+      camera.top = halfW;
+      camera.bottom = -halfW;
+      camera.up.set(0, 0, -1);
+      camera.updateProjectionMatrix();
+      camera.position.set(0, midY + camDist, 0);
+      camera.lookAt(0, midY, 0);
+
+      renderer.setViewport(tvpX, tvpY, cellPx, cellPx);
+      renderer.setScissor(tvpX, tvpY, cellPx, cellPx);
+      renderer.clearDepth();
+      renderer.render(bakeScene, camera);
+    }
+    camera.up.set(0, 1, 0);
+  };
+
+  let combinedData: Uint8Array;
+  const totalBatches = Math.ceil(modelCount / batchSize) * 2;
+  let completedBatches = 0;
+
+  try {
+    for (let start = 0; start < modelCount; start += batchSize) {
+      const end = Math.min(modelCount, start + batchSize);
+      const clearFirst = start === 0;
+      withRendererState(() => {
+        renderRange(
+          colorRT,
+          albedoMat,
+          layout.colorCols,
+          layout.colorRows,
+          layout.tileSizePx,
+          start,
+          end,
+          clearFirst,
+          0.2,
+          0.35,
+          0.18
+        );
+      });
+      completedBatches++;
+      options.onProgress?.(0.65 * (completedBatches / Math.max(1, totalBatches)));
+      await yieldFn();
+    }
+
+    for (let start = 0; start < modelCount; start += batchSize) {
+      const end = Math.min(modelCount, start + batchSize);
+      const clearFirst = start === 0;
+      withRendererState(() => {
+        renderRange(
+          normalRT,
+          normalMat,
+          layout.normalCols,
+          layout.normalRows,
+          layout.normalTileSizePx,
+          start,
+          end,
+          clearFirst,
+          0.5,
+          0.85,
+          0.5
+        );
+      });
+      completedBatches++;
+      options.onProgress?.(0.65 * (completedBatches / Math.max(1, totalBatches)));
+      await yieldFn();
+    }
+
+    const colorBytes = layout.atlasW * layout.colorH * 4;
+    const normalBytes = layout.atlasW * layout.normalH * 4;
+    combinedData = new Uint8Array(colorBytes + normalBytes);
+
+    withRendererState(() => {
+      renderer.readRenderTargetPixels(
+        colorRT,
+        0,
+        0,
+        layout.atlasW,
+        layout.colorH,
+        combinedData.subarray(0, colorBytes)
+      );
+    });
+    await yieldFn();
+
+    withRendererState(() => {
+      renderer.readRenderTargetPixels(
+        normalRT,
+        0,
+        0,
+        layout.atlasW,
+        layout.normalH,
+        combinedData.subarray(colorBytes, colorBytes + normalBytes)
+      );
+    });
+    options.onProgress?.(0.75);
+    await yieldFn();
+  } finally {
+    colorRT.dispose();
+    normalRT.dispose();
+    if (ownGeos) {
+      for (const g of builtGeos) g.dispose();
+    }
+    albedoMat.dispose();
+    normalMat.dispose();
+  }
+
+  let mipmaps: MipLevelData[];
+  if (options.postProcessFn) {
+    mipmaps = await options.postProcessFn(combinedData, layout);
+  } else {
+    await dilateRgbaColorRegionAsync(
+      combinedData,
+      layout.atlasW,
+      0,
+      layout.colorH,
+      layout.tileSizePx,
+      layout.tileSizePx,
+      8,
+      128,
+      false,
+      yieldFn
+    );
+    await dilateRgbaColorRegionAsync(
+      combinedData,
+      layout.atlasW,
+      layout.colorH,
+      layout.normalH,
+      layout.normalTileSizePx,
+      layout.normalTileSizePx,
+      6,
+      128,
+      true,
+      yieldFn
+    );
+    mipmaps = await buildCoveragePreservedMipmapsAsync(
+      combinedData,
+      layout.atlasW,
+      layout.atlasH,
+      {
+        colorH: layout.colorH,
+        colorCols: layout.colorCols,
+        colorRows: layout.colorRows,
+        normalH: layout.normalH,
+        alphaThreshold: 128,
+      },
+      yieldFn
+    );
+  }
+  options.onProgress?.(1);
+
+  const bakeMs = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0;
+  return {
+    atlas: createImpostorAtlasFromMipmaps(mipmaps, metrics, layout, bakeMs),
+    mipmaps,
   };
 }
 
