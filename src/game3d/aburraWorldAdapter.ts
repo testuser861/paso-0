@@ -18,6 +18,7 @@ import {
 } from './AburraStreamingWorld';
 import type { TextureCompressionCaps } from './textureCompression';
 import type { BuildingGlobalLightingInput, WorldProps3D } from './worldProps3d';
+import { TreeSystem, type TreeNurseryModelInfo, type TreeSystemStats } from './trees/TreeSystem';
 
 export interface ValleStreamingTelemetrySnapshot {
   nearTiles: number;
@@ -32,6 +33,7 @@ export interface ValleStreamingTelemetrySnapshot {
   queuedBuilds: number;
   inFlightRequests: number;
   jsHeapMb: number | null;
+  treeStats: TreeSystemStats | null;
 }
 
 export interface ValleTeleportResult {
@@ -61,6 +63,9 @@ export interface ValleWorldProps3D extends WorldProps3D {
   teleportFocus: (lat: number, lng: number) => Promise<ValleTeleportResult>;
   setShowJunctions: (show: boolean) => void;
   getShowJunctions: () => boolean;
+  setShowNursery: (show: boolean) => void;
+  getShowNursery: () => boolean;
+  getTreeNurseryInfo: () => TreeNurseryModelInfo[];
 }
 
 const METERS_PER_DEG_LAT = 110574;
@@ -75,7 +80,8 @@ export function createValleWorldProps3D(
   maxAnisotropy: number,
   compressionCaps: TextureCompressionCaps = { s3tc: false, s3tcSrgb: false },
   preset: GraphicsPreset = 'medium',
-  onProgress?: (progress: number, label: string) => void
+  onProgress?: (progress: number, label: string) => void,
+  renderer?: THREE.WebGLRenderer
 ): ValleWorldProps3D {
   const materials: AburraMaterialBundle = createAburraWorldMaterials(maxAnisotropy, compressionCaps);
   const streamer = new TileStreamer({
@@ -127,7 +133,84 @@ export function createValleWorldProps3D(
     setActiveMap(mapDef);
   };
 
+  let lastTimeSec = 0;
+  let lastNightAmount = 0;
+  let lastRainAmount = 0;
+  let pendingNurseryShow = false;
+  let idleTreeHandle: number | null = null;
+  let idleTreeUsedRic = false;
+  const _treeSunColor = new THREE.Color(0xfff1d6);
+  const _treeHemiSky = new THREE.Color(0x9bc7f0);
+  const _treeHemiGround = new THREE.Color(0x4a5038);
+  const _treeFogColor = new THREE.Color(0xbfd4e8);
   let disposed = false;
+
+  const syncTreeEnv = () => {
+    const ts = world.getTreeSystem();
+    if (!ts) return;
+    const windStrength = 0.42 + lastRainAmount * 0.55;
+    let fogNear = 520;
+    let fogFar = 2450;
+    if (scene.fog instanceof THREE.Fog) {
+      _treeFogColor.copy(scene.fog.color);
+      fogNear = scene.fog.near;
+      fogFar = scene.fog.far;
+    } else if (scene.fog instanceof THREE.FogExp2) {
+      _treeFogColor.copy(scene.fog.color);
+      fogNear = 180;
+      fogFar = Math.max(400, 1.8 / Math.max(0.0001, scene.fog.density));
+    } else {
+      _treeFogColor.copy(_horizon);
+    }
+    _treeSunColor.copy(_sunCol);
+    _treeHemiSky.copy(_skyTop).lerp(_horizon, 0.45);
+    _treeHemiGround.copy(_bounce);
+    ts.updateEnvironment({
+      timeSec: lastTimeSec,
+      windStrength,
+      sunDir: _sunDir,
+      sunColor: _treeSunColor,
+      hemiSkyColor: _treeHemiSky,
+      hemiGroundColor: _treeHemiGround,
+      fogColor: _treeFogColor,
+      fogNear,
+      fogFar,
+      nightBlend: lastNightAmount,
+      cameraPos: _camWorldPos,
+    });
+  };
+
+  const scheduleTreeSystemBuild = () => {
+    if (disposed || world.getTreeSystem()) return;
+    const runBuild = () => {
+      idleTreeHandle = null;
+      if (disposed || world.getTreeSystem()) return;
+      try {
+        const ts = new TreeSystem({
+          renderer: renderer ?? null,
+          maxAnisotropy,
+        });
+        world.attachTreeSystem(ts, true);
+        syncTreeEnv();
+        ts.update(_camWorldPos, performance.now(), true);
+        if (pendingNurseryShow) {
+          const ny = world.heightAt(lastFocusX, lastFocusZ) ?? 0;
+          world.setShowNursery(true, { x: lastFocusX, y: ny, z: lastFocusZ });
+        }
+      } catch (err) {
+        console.warn('[Valle] Error inicializando árboles procedurales:', err);
+      }
+    };
+    const w = typeof window !== 'undefined' ? (window as unknown as { requestIdleCallback?: (cb: () => void, opts?: { timeout?: number }) => number }) : null;
+    if (w && typeof w.requestIdleCallback === 'function') {
+      idleTreeUsedRic = true;
+      idleTreeHandle = w.requestIdleCallback(runBuild, { timeout: 600 });
+    } else if (typeof window !== 'undefined') {
+      idleTreeUsedRic = false;
+      idleTreeHandle = window.setTimeout(runBuild, 120);
+    }
+  };
+
   // Start async bootstrap immediately (manifest, base terrain index, graph.bin.gz, initial spawn ring)
   updateSpawnAndActivate();
   void (async () => {
@@ -158,6 +241,8 @@ export function createValleWorldProps3D(
       lastWorldStats = world.getStats();
       updateSpawnAndActivate();
       onProgress?.(0.88, 'Montando relieve y vías del Valle…');
+      // Build procedural tree catalog & impostor atlas during idle time after map appears
+      scheduleTreeSystemBuild();
     } catch (err) {
       if (!disposed) {
         console.error('[Valle] Error cargando datos de streaming:', err);
@@ -178,7 +263,11 @@ export function createValleWorldProps3D(
       _playerXZ?: { x: number; z: number },
       rainAmount = 0
     ) {
+      lastTimeSec = timeSec;
+      lastNightAmount = nightAmount;
+      lastRainAmount = rainAmount;
       materials.updateEnvironment?.(timeSec, nightAmount, rainAmount);
+      syncTreeEnv();
       if (beaconTarget) {
         const origin = streamer.getManifest()?.origin ?? ABURRA_VALLEY_ORIGIN;
         const mPerDegLng = 111320 * Math.cos((origin.lat * Math.PI) / 180);
@@ -241,6 +330,7 @@ export function createValleWorldProps3D(
       streamer.update(focusX, focusZ, vx, vz, movingFast);
       world.syncFromStreamer();
       world.flushBuildQueue(DEFAULT_MAX_TILES_PER_FRAME, DEFAULT_BUILD_BUDGET_MS);
+      world.updateTrees(_camWorldPos, nowMs);
       lastWorldStats = world.getStats();
       lastStreamingMs = performance.now() - t0;
 
@@ -311,6 +401,7 @@ export function createValleWorldProps3D(
         queuedBuilds: lastWorldStats.queuedBuilds,
         inFlightRequests: sStats.inFlightCount,
         jsHeapMb,
+        treeStats: world.getTreeStats(),
       };
     },
     getLoadedNearAndMidTiles(): ReadonlyArray<TileData> {
@@ -421,8 +512,32 @@ export function createValleWorldProps3D(
     getShowJunctions() {
       return world.getShowJunctions();
     },
+    setShowNursery(show: boolean) {
+      pendingNurseryShow = show;
+      if (show) {
+        const ny = world.heightAt(lastFocusX, lastFocusZ) ?? 0;
+        world.setShowNursery(true, { x: lastFocusX, y: ny, z: lastFocusZ });
+      } else {
+        world.setShowNursery(false);
+      }
+    },
+    getShowNursery() {
+      return world.getShowNursery() || pendingNurseryShow;
+    },
+    getTreeNurseryInfo() {
+      return world.getTreeNurseryInfo();
+    },
     dispose() {
       disposed = true;
+      if (idleTreeHandle !== null && typeof window !== 'undefined') {
+        const w = window as unknown as { cancelIdleCallback?: (id: number) => void };
+        if (idleTreeUsedRic && typeof w.cancelIdleCallback === 'function') {
+          w.cancelIdleCallback(idleTreeHandle);
+        } else {
+          window.clearTimeout(idleTreeHandle);
+        }
+        idleTreeHandle = null;
+      }
       scene.remove(beaconMesh);
       beaconGeom.dispose();
       beaconMat.dispose();

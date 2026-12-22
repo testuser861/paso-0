@@ -909,8 +909,69 @@ function edgeKey(a: number, b: number): string {
   return a < b ? `${a}_${b}` : `${b}_${a}`;
 }
 
+function isCurveTurningMonotonic(ptsX: ReadonlyArray<number>, ptsZ: ReadonlyArray<number>): boolean {
+  const n = ptsX.length;
+  if (n < 3) return true;
+  let sign = 0;
+  for (let i = 1; i < n - 1; i++) {
+    const ax = ptsX[i] - ptsX[i - 1];
+    const az = ptsZ[i] - ptsZ[i - 1];
+    const bx = ptsX[i + 1] - ptsX[i];
+    const bz = ptsZ[i + 1] - ptsZ[i];
+    const la = Math.hypot(ax, az);
+    const lb = Math.hypot(bx, bz);
+    if (la < 1e-5 || lb < 1e-5) continue;
+    const cross = ax * bz - az * bx;
+    const eps = 1e-4 * la * lb;
+    if (Math.abs(cross) <= eps) continue;
+    const s = cross > 0 ? 1 : -1;
+    if (sign === 0) sign = s;
+    else if (s !== sign) return false;
+  }
+  return true;
+}
+
+function buildStraightCornerCurve(
+  legA: JunctionLeg,
+  legB: JunctionLeg,
+  legIndexA: number,
+  legIndexB: number,
+  polyCenterX: number,
+  polyCenterZ: number
+): JunctionCornerCurve {
+  const ax = legA.rightX;
+  const az = legA.rightZ;
+  const bx = legB.leftX;
+  const bz = legB.leftZ;
+  // Walking clockwise from legA.right to legB.left, outward normal is (+dz, -dx)
+  const dx = bx - ax;
+  const dz = bz - az;
+  const nl = Math.hypot(dx, dz) || 1;
+  let onx = dz / nl;
+  let onz = -dx / nl;
+  const mx = 0.5 * (ax + bx) - polyCenterX;
+  const mz = 0.5 * (az + bz) - polyCenterZ;
+  const legNx = 0.5 * (-legA.dirZ + legB.dirZ);
+  const legNz = 0.5 * (legA.dirX - legB.dirX);
+  if (onx * legNx + onz * legNz < 0 && onx * mx + onz * mz < 0) {
+    onx = -onx;
+    onz = -onz;
+  }
+  return {
+    legIndexA,
+    legIndexB,
+    ptsX: [ax, bx],
+    ptsZ: [az, bz],
+    outNX: [-legA.dirZ, legB.dirZ],
+    outNZ: [legA.dirX, -legB.dirX],
+    isStraight: true,
+    effectiveRadiusM: 0,
+  };
+}
+
 /**
  * Computes the corner curve between leg A's right edge endpoint and leg B's left edge endpoint.
+ * Guarantees turning monotonicity (no sign flips / zigzags) and exact endpoint normals.
  */
 function buildCornerCurve(
   legA: JunctionLeg,
@@ -936,33 +997,15 @@ function buildCornerCurve(
   const chord = Math.hypot(bx - ax, bz - az);
   // Nearly collinear (< 20° deviation from 180°): join with straight line
   if (Math.abs(angularGap - Math.PI) < COLLINEAR_RAD || chord < 0.25 || targetRadiusM < 0.25) {
-    const nx = -(bz - az);
-    const nz = bx - ax;
-    const nl = Math.hypot(nx, nz) || 1;
-    let onx = nx / nl;
-    let onz = nz / nl;
-    // Ensure normal points outward from junction center
-    const mx = 0.5 * (ax + bx) - polyCenterX;
-    const mz = 0.5 * (az + bz) - polyCenterZ;
-    if (onx * mx + onz * mz < 0) {
-      onx = -onx;
-      onz = -onz;
-    }
-    return {
-      legIndexA,
-      legIndexB,
-      ptsX: [ax, bx],
-      ptsZ: [az, bz],
-      outNX: [onx, onx],
-      outNZ: [onz, onz],
-      isStraight: true,
-      effectiveRadiusM: 0,
-    };
+    return buildStraightCornerCurve(legA, legB, legIndexA, legIndexB, polyCenterX, polyCenterZ);
   }
 
   // Compute intersection of inward tangent rays from A and B for convex corners (< PI)
   let hA = Math.min(targetRadiusM * 0.5523, chord * 0.35);
   let hB = hA;
+  let rayIntX = 0;
+  let rayIntZ = 0;
+  let hasRayInt = false;
 
   if (angularGap < Math.PI - COLLINEAR_RAD) {
     const denom = tAx * tBz - tAz * tBx;
@@ -972,6 +1015,9 @@ function buildCornerCurve(
       const u = (abx * tBz - abz * tBx) / denom;
       const v = (abx * tAz - abz * tAx) / denom;
       if (u > 0.05 && v > 0.05) {
+        hasRayInt = true;
+        rayIntX = ax + tAx * u;
+        rayIntZ = az + tAz * u;
         const cap = Math.min(targetRadiusM * 1.4, Math.max(0.5, chord * 0.8));
         hA = Math.min(u * 0.65, cap);
         hB = Math.min(v * 0.65, cap);
@@ -984,57 +1030,85 @@ function buildCornerCurve(
     hB = rClamp;
   }
 
-  const c1x = ax + tAx * hA;
-  const c1z = az + tAz * hA;
-  const c2x = bx + tBx * hB;
-  const c2z = bz + tBz * hB;
+  const sampleCubic = (scale: number): { ptsX: number[]; ptsZ: number[] } => {
+    const c1x = ax + tAx * (hA * scale);
+    const c1z = az + tAz * (hA * scale);
+    const c2x = bx + tBx * (hB * scale);
+    const c2z = bz + tBz * (hB * scale);
+    const approxLen =
+      Math.hypot(c1x - ax, c1z - az) +
+      Math.hypot(c2x - c1x, c2z - c1z) +
+      Math.hypot(bx - c2x, bz - c2z);
+    const segs = Math.max(2, Math.min(16, Math.ceil(approxLen / JUNCTION_CURVE_SAMPLE_STEP_M)));
+    const sx: number[] = [];
+    const sz: number[] = [];
+    for (let s = 0; s <= segs; s++) {
+      const t = s / segs;
+      const mt = 1 - t;
+      sx.push(mt * mt * mt * ax + 3 * mt * mt * t * c1x + 3 * mt * t * t * c2x + t * t * t * bx);
+      sz.push(mt * mt * mt * az + 3 * mt * mt * t * c1z + 3 * mt * t * t * c2z + t * t * t * bz);
+    }
+    return { ptsX: sx, ptsZ: sz };
+  };
 
-  const approxLen =
-    Math.hypot(c1x - ax, c1z - az) +
-    Math.hypot(c2x - c1x, c2z - c1z) +
-    Math.hypot(bx - c2x, bz - c2z);
-  const segs = Math.max(2, Math.min(16, Math.ceil(approxLen / JUNCTION_CURVE_SAMPLE_STEP_M)));
-
-  const ptsX: number[] = [];
-  const ptsZ: number[] = [];
-  for (let s = 0; s <= segs; s++) {
-    const t = s / segs;
-    const mt = 1 - t;
-    const x = mt * mt * mt * ax + 3 * mt * mt * t * c1x + 3 * mt * t * t * c2x + t * t * t * bx;
-    const z = mt * mt * mt * az + 3 * mt * mt * t * c1z + 3 * mt * t * t * c2z + t * t * t * bz;
-    ptsX.push(x);
-    ptsZ.push(z);
+  let chosenPts: { ptsX: number[]; ptsZ: number[] } | null = null;
+  let effectiveScale = 1;
+  for (const scale of [1.0, 0.7, 0.45, 0.25]) {
+    const cand = sampleCubic(scale);
+    if (isCurveTurningMonotonic(cand.ptsX, cand.ptsZ)) {
+      chosenPts = cand;
+      effectiveScale = scale;
+      break;
+    }
   }
+
+  // Guaranteed-monotonic fallback for convex corners: quadratic Bezier at ray intersection
+  if (!chosenPts && hasRayInt) {
+    const approxLen = Math.hypot(rayIntX - ax, rayIntZ - az) + Math.hypot(bx - rayIntX, bz - rayIntZ);
+    const segs = Math.max(2, Math.min(16, Math.ceil(approxLen / JUNCTION_CURVE_SAMPLE_STEP_M)));
+    const sx: number[] = [];
+    const sz: number[] = [];
+    for (let s = 0; s <= segs; s++) {
+      const t = s / segs;
+      const mt = 1 - t;
+      sx.push(mt * mt * ax + 2 * mt * t * rayIntX + t * t * bx);
+      sz.push(mt * mt * az + 2 * mt * t * rayIntZ + t * t * bz);
+    }
+    if (isCurveTurningMonotonic(sx, sz)) {
+      chosenPts = { ptsX: sx, ptsZ: sz };
+      effectiveScale = 0.85;
+    }
+  }
+
+  if (!chosenPts) {
+    return buildStraightCornerCurve(legA, legB, legIndexA, legIndexB, polyCenterX, polyCenterZ);
+  }
+
+  const { ptsX, ptsZ } = chosenPts;
 
   // Exact tangent-matched outward normals:
   // At leg A right edge, outward normal matches leg A right vector (-dirZ, dirX)
   // At leg B left edge, outward normal matches leg B left vector (dirZ, -dirX)
   const outNX: number[] = new Array(ptsX.length);
   const outNZ: number[] = new Array(ptsX.length);
-  for (let s = 0; s < ptsX.length; s++) {
-    if (s === 0) {
-      outNX[s] = -legA.dirZ;
-      outNZ[s] = legA.dirX;
-    } else if (s === ptsX.length - 1) {
-      outNX[s] = legB.dirZ;
-      outNZ[s] = -legB.dirX;
-    } else {
-      const dx = ptsX[s + 1] - ptsX[s - 1];
-      const dz = ptsZ[s + 1] - ptsZ[s - 1];
-      const len = Math.hypot(dx, dz) || 1;
-      // Walking clockwise around polygon from A -> B, left of tangent = outward? Check:
-      // East leg right (tE, +w/2) -> South leg left (+w/2, tS): tangent is (-, +) -> (+dz, -dx) = (+, +) OUTWARD!
-      let nx = dz / len;
-      let nz = -dx / len;
-      const mx = ptsX[s] - polyCenterX;
-      const mz = ptsZ[s] - polyCenterZ;
-      if (nx * mx + nz * mz < 0) {
-        nx = -nx;
-        nz = -nz;
-      }
-      outNX[s] = nx;
-      outNZ[s] = nz;
+  outNX[0] = -legA.dirZ;
+  outNZ[0] = legA.dirX;
+  outNX[ptsX.length - 1] = legB.dirZ;
+  outNZ[ptsX.length - 1] = -legB.dirX;
+  for (let s = 1; s < ptsX.length - 1; s++) {
+    const dx = ptsX[s + 1] - ptsX[s - 1];
+    const dz = ptsZ[s + 1] - ptsZ[s - 1];
+    const len = Math.hypot(dx, dz) || 1;
+    // Walking clockwise around polygon from A -> B, (+dz, -dx) always points outward.
+    let nx = dz / len;
+    let nz = -dx / len;
+    const prevDot = nx * outNX[s - 1] + nz * outNZ[s - 1];
+    if (prevDot < -0.5) {
+      nx = -nx;
+      nz = -nz;
     }
+    outNX[s] = nx;
+    outNZ[s] = nz;
   }
 
   return {
@@ -1045,7 +1119,7 @@ function buildCornerCurve(
     outNX,
     outNZ,
     isStraight: false,
-    effectiveRadiusM: targetRadiusM,
+    effectiveRadiusM: targetRadiusM * effectiveScale,
   };
 }
 
@@ -1992,6 +2066,8 @@ interface MinimalRoadProfile {
   lOffZ: Float32Array;
   rOffX: Float32Array;
   rOffZ: Float32Array;
+  perpX?: Float32Array;
+  perpZ?: Float32Array;
   dists: Float32Array;
   halfW: number;
   road: RenderRoad;
@@ -2013,33 +2089,41 @@ export function applyJunctionTransitionsToProfiles(
     const bind = bindings[i];
     if (!bind || prof.count < 2) continue;
 
-    const { count, xs, zs, ys, leftYs, rightYs, lOffX, lOffZ, rOffX, rOffZ, dists } = prof;
+    const { count, xs, zs, ys, leftYs, rightYs, lOffX, lOffZ, rOffX, rOffZ, perpX, perpZ, dists } = prof;
     const totalLen = dists[count - 1];
     const hasStart = bind.startJunction !== null && bind.startLeg !== null;
     const hasEnd = bind.endJunction !== null && bind.endLeg !== null;
     if (!hasStart && !hasEnd) continue;
 
-    // 1. Lock exact XZ coordinates at junction-facing endpoints (zero gaps!)
+    // 1. Lock exact XZ coordinates at junction-facing endpoints (zero gaps, matching aburraGeometry perp = (-dirZ, dirX)!)
     if (hasStart) {
       const leg = bind.startLeg!;
       xs[0] = leg.cutX;
       zs[0] = leg.cutZ;
-      lOffX[0] = leg.leftX - leg.cutX;
-      lOffZ[0] = leg.leftZ - leg.cutZ;
-      rOffX[0] = leg.rightX - leg.cutX;
-      rOffZ[0] = leg.rightZ - leg.cutZ;
+      // Profile leaves junction along +leg.dir, so profile's +perp = (-leg.dirZ, leg.dirX) = leg.right side.
+      lOffX[0] = leg.rightX - leg.cutX;
+      lOffZ[0] = leg.rightZ - leg.cutZ;
+      rOffX[0] = leg.leftX - leg.cutX;
+      rOffZ[0] = leg.leftZ - leg.cutZ;
+      if (perpX && perpZ) {
+        perpX[0] = -leg.dirZ;
+        perpZ[0] = leg.dirX;
+      }
     }
     if (hasEnd) {
       const last = count - 1;
       const leg = bind.endLeg!;
       xs[last] = leg.cutX;
       zs[last] = leg.cutZ;
-      // Note: walking FROM start TO end means walking INTO the junction, which is opposite of leg.dir!
-      // So road's left edge at end matches leg's RIGHT edge, and road's right edge matches leg's LEFT edge.
-      lOffX[last] = leg.rightX - leg.cutX;
-      lOffZ[last] = leg.rightZ - leg.cutZ;
-      rOffX[last] = leg.leftX - leg.cutX;
-      rOffZ[last] = leg.leftZ - leg.cutZ;
+      // Profile enters junction along -leg.dir, so profile's +perp = (leg.dirZ, -leg.dirX) = leg.left side.
+      lOffX[last] = leg.leftX - leg.cutX;
+      lOffZ[last] = leg.leftZ - leg.cutZ;
+      rOffX[last] = leg.rightX - leg.cutX;
+      rOffZ[last] = leg.rightZ - leg.cutZ;
+      if (perpX && perpZ) {
+        perpX[last] = leg.dirZ;
+        perpZ[last] = -leg.dirX;
+      }
     }
 
     // 2. Smoothstep elevation & banking transitions (max slope <= 8%)
@@ -2150,10 +2234,23 @@ export function buildJunctionDebugData(junctions: ReadonlyArray<ComputedJunction
   return { polygonLines, cutPointMarkers };
 }
 
+export interface TerrainGradingState {
+  /** 0 = untouched, 1 = pedestrian, 2 = vehicular/junction shoulder, 3 = vehicular/junction core */
+  bestTier: Uint8Array;
+  /** Signed distance (m) from the winning surface's asphalt edge (smaller wins within the same tier). */
+  bestDist: Float32Array;
+}
+
+export const GRADING_MAX_SLOPE = 1 / 1.5; // 1:1.5 max cut-and-fill embankment slope (~0.6667)
+export const GRADING_CORE_PAD_M = 0.5;
+const GRADING_MAX_SHOULDER_M = 20.0;
+
 /**
- * Computes deterministic terrain height grading under every junction polygon:
- * 2 cm below junction surface with a 4 m smoothstep transition outside the polygon.
- * Safe for tile borders when called with the same global junctions on adjacent tiles.
+ * Computes deterministic two-way (cut AND fill) terrain height grading under every junction polygon:
+ * - Inside core (polygon + sidewalkWidth (if any leg class 1..3) + 0.5 m): EXACTLY `surfaceY - sinkM`.
+ * - Outside core (shoulder): smoothstep transition back to `baseHeightsY` with slope <= 1:1.5 (both cut & fill).
+ * - Precedence: nearest surface wins (in-core always beats shoulder; smaller signed distance wins inside tier).
+ * - Tile borders (cx===0, cx===srcN-1, rz===0, rz===srcN-1) remain strictly untouched for zero seams.
  */
 export function gradeTerrainUnderJunctions(
   baseHeightsY: Float32Array,
@@ -2161,26 +2258,44 @@ export function gradeTerrainUnderJunctions(
   srcN: number,
   tileSizeM: number,
   spacingM: number,
-  junctions: ReadonlyArray<ComputedJunction>
+  junctions: ReadonlyArray<ComputedJunction>,
+  state?: TerrainGradingState,
+  sidewalkWidthM = 2.0
 ): void {
   if (junctions.length === 0) return;
   const halfTile = tileSizeM * 0.5;
   const invSpacing = 1 / spacingM;
-  const blendM = JUNCTION_TERRAIN_BLEND_M;
+  const baseBlendM = JUNCTION_TERRAIN_BLEND_M;
   const sinkM = JUNCTION_TERRAIN_SINK_M;
+  const maxIdx = srcN - 2;
+  if (maxIdx < 1) return;
+
+  const bestTier = state?.bestTier ?? new Uint8Array(baseHeightsY.length);
+  const bestDist = state?.bestDist ?? new Float32Array(baseHeightsY.length).fill(Infinity);
 
   for (let ji = 0; ji < junctions.length; ji++) {
     const j = junctions[ji];
     const targetY = j.surfaceY - sinkM;
-    const minX = j.minX - blendM;
-    const maxX = j.maxX + blendM;
-    const minZ = j.minZ - blendM;
-    const maxZ = j.maxZ + blendM;
+    let hasSidewalkLeg = false;
+    for (let li = 0; li < j.legs.length; li++) {
+      const cls = j.legs[li].roadClass;
+      if (cls >= 1 && cls <= 3) {
+        hasSidewalkLeg = true;
+        break;
+      }
+    }
+    const corePad = (hasSidewalkLeg ? sidewalkWidthM : 0) + GRADING_CORE_PAD_M;
+    const searchPad = corePad + GRADING_MAX_SHOULDER_M;
 
-    const c0 = Math.max(0, Math.min(srcN - 1, Math.floor((minX + halfTile) * invSpacing)));
-    const c1 = Math.max(0, Math.min(srcN - 1, Math.ceil((maxX + halfTile) * invSpacing)));
-    const r0 = Math.max(0, Math.min(srcN - 1, Math.floor((minZ + halfTile) * invSpacing)));
-    const r1 = Math.max(0, Math.min(srcN - 1, Math.ceil((maxZ + halfTile) * invSpacing)));
+    const minX = j.minX - searchPad;
+    const maxX = j.maxX + searchPad;
+    const minZ = j.minZ - searchPad;
+    const maxZ = j.maxZ + searchPad;
+
+    const c0 = Math.max(1, Math.min(maxIdx, Math.floor((minX + halfTile) * invSpacing)));
+    const c1 = Math.max(1, Math.min(maxIdx, Math.ceil((maxX + halfTile) * invSpacing)));
+    const r0 = Math.max(1, Math.min(maxIdx, Math.floor((minZ + halfTile) * invSpacing)));
+    const r1 = Math.max(1, Math.min(maxIdx, Math.ceil((maxZ + halfTile) * invSpacing)));
 
     for (let rz = r0; rz <= r1; rz++) {
       const gz = -halfTile + rz * spacingM;
@@ -2188,14 +2303,36 @@ export function gradeTerrainUnderJunctions(
       for (let cx = c0; cx <= c1; cx++) {
         const gx = -halfTile + cx * spacingM;
         const sd = pointToPolygonSignedDistXZ(gx, gz, j.polyX, j.polyZ);
-        if (sd >= blendM) continue;
         const idx = rowOff + cx;
-        if (sd <= 0) {
-          if (targetY < gradedHeightsY[idx]) gradedHeightsY[idx] = targetY;
+        if (sd <= corePad) {
+          const tier = 3;
+          if (tier > bestTier[idx] || (tier === bestTier[idx] && sd < bestDist[idx])) {
+            bestTier[idx] = tier;
+            bestDist[idx] = sd;
+            gradedHeightsY[idx] = targetY;
+          }
         } else {
-          const w = smoothstep01(sd / blendM);
-          const blended = targetY + (baseHeightsY[idx] - targetY) * w;
-          if (blended < gradedHeightsY[idx]) gradedHeightsY[idx] = blended;
+          const excess = sd - corePad;
+          if (excess >= GRADING_MAX_SHOULDER_M) continue;
+          const origY = baseHeightsY[idx];
+          const dh = origY - targetY;
+          // smoothstep max derivative = 1.5 -> effBlend >= 2.25 * |dh| guarantees slope <= 1:1.5
+          const effBlend = Math.min(GRADING_MAX_SHOULDER_M, Math.max(baseBlendM, Math.abs(dh) * 2.25));
+          if (excess >= effBlend) continue;
+          const tier = 2;
+          if (tier > bestTier[idx] || (tier === bestTier[idx] && sd < bestDist[idx])) {
+            const w = smoothstep01(excess / effBlend);
+            let finalY = targetY + dh * w;
+            const maxDelta = excess * GRADING_MAX_SLOPE;
+            if (dh > 0) {
+              if (finalY > targetY + maxDelta) finalY = targetY + maxDelta;
+            } else if (dh < 0) {
+              if (finalY < targetY - maxDelta) finalY = targetY - maxDelta;
+            }
+            bestTier[idx] = tier;
+            bestDist[idx] = sd;
+            gradedHeightsY[idx] = finalY;
+          }
         }
       }
     }

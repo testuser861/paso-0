@@ -254,26 +254,36 @@ test('Near & mid bundles conform parks beneath roads, build mitered sidewalks, a
     `sloped park must conform to hill instead of flat avgY (span=${(maxGreenY - minGreenY).toFixed(2)} m)`
   );
 
-  // Park vertices directly under the road corridor must stay BELOW the road surface
-  const prof = buildConformedRoadProfile(road, grid, tileSize, false)!;
+  // Park vertices directly under the road corridor must stay BELOW the actual emitted road surface
+  const rPos = near.roads.positions;
+  const rNrm = near.roads.normals;
+  const sampleActualRoadY = (qx: number, qz: number): number | null => {
+    for (let t = 0; t < rPos.length; t += 9) {
+      if ((rNrm[t + 1] + rNrm[t + 4] + rNrm[t + 7]) / 3 < 0.7) continue;
+      const ax = rPos[t], ay = rPos[t + 1], az = rPos[t + 2];
+      const bx = rPos[t + 3], by = rPos[t + 4], bz = rPos[t + 5];
+      const cx = rPos[t + 6], cy = rPos[t + 7], cz = rPos[t + 8];
+      const denom = (bz - cz) * (ax - cx) + (cx - bx) * (az - cz);
+      if (Math.abs(denom) < 1e-6) continue;
+      const u = ((bz - cz) * (qx - cx) + (cx - bx) * (qz - cz)) / denom;
+      const v = ((cz - az) * (qx - cx) + (ax - cx) * (qz - cz)) / denom;
+      const w = 1 - u - v;
+      if (u >= -1e-4 && v >= -1e-4 && w >= -1e-4) {
+        return u * ay + v * by + w * cy;
+      }
+    }
+    return null;
+  };
   for (let i = 0; i < near.green.positions.length; i += 3) {
     const gx = near.green.positions[i];
     const gy = near.green.positions[i + 1];
     const gz = near.green.positions[i + 2];
     if (gx >= -80 && gx <= -10 && Math.abs(gz) < 2.5) {
-      let bestK = 0;
-      let bestD = Infinity;
-      for (let k = 0; k < prof.count; k++) {
-        const d = Math.hypot(prof.xs[k] - gx, prof.zs[k] - gz);
-        if (d < bestD) {
-          bestD = d;
-          bestK = k;
-        }
-      }
-      const roadLow = Math.min(prof.leftYs[bestK], prof.rightYs[bestK]);
+      const roadAtPt = sampleActualRoadY(gx, gz);
+      assert.ok(roadAtPt !== null, `expected road deck triangle under (${gx.toFixed(1)}, ${gz.toFixed(1)})`);
       assert.ok(
-        gy < roadLow,
-        `park vertex poked above road at (${gx.toFixed(1)}, ${gz.toFixed(1)}): green=${gy.toFixed(3)} road=${roadLow.toFixed(3)}`
+        gy < roadAtPt + 0.002,
+        `park vertex poked above road at (${gx.toFixed(1)}, ${gz.toFixed(1)}): green=${gy.toFixed(3)} road=${roadAtPt.toFixed(3)}`
       );
     }
   }
@@ -297,6 +307,7 @@ test('Near & mid bundles conform parks beneath roads, build mitered sidewalks, a
   // Mid-ring bundle builds cleanly with higher clearance lift than near-ring
   const mid = buildTileMidGeometryBundle(tile, grid, tileSize, spacing);
   assert.ok(mid.roads !== null && mid.roads.positions.length > 0);
+  const prof = buildConformedRoadProfile(road, grid, tileSize, false)!;
   const midProf = buildConformedRoadProfile(road, grid, tileSize, true)!;
   assert.ok(midProf.yOff > prof.yOff, 'mid-ring roads should carry extra clearance lift over coarse terrain');
 });

@@ -1,0 +1,387 @@
+export type TreeSpeciesId =
+  | 'guayacan_amarillo'
+  | 'guayacan_rosado'
+  | 'saman'
+  | 'mango'
+  | 'urapan'
+  | 'palma'
+  | 'guadua'
+  | 'arbusto';
+
+export type CrownShape = 'round' | 'umbrella' | 'conical' | 'columnar';
+
+export type FoliageAtlasSlot =
+  | 0 // Broad tropical leaf cluster (guayacán/mango)
+  | 1 // Wide compound leaf cluster (samán/ceiba)
+  | 2 // Narrow elongated leaf cluster (urapán/eucalipto)
+  | 3 // Palm frond leaflet fan
+  | 4 // Yellow guayacán flower cluster
+  | 5 // Pink guayacán flower cluster
+  | 6 // Fine shrub/bamboo leaf tuft
+  | 7; // Solid opaque neutral white (used for wood/bark in shared material)
+
+export const SOLID_WOOD_ATLAS_SLOT: FoliageAtlasSlot = 7;
+
+export interface TreeSpeciesParams {
+  id: TreeSpeciesId;
+  displayName: string;
+  /** Deterministic base seed for variant 0 (variants add prime offsets). */
+  baseSeed: number;
+  /** Generator mode. */
+  kind: 'recursive' | 'palm' | 'guadua' | 'shrub';
+  /** Base trunk height in meters (before variant jitter). */
+  trunkHeightM: number;
+  /** Base trunk radius at ground level (meters). */
+  trunkRadiusM: number;
+  /** Total recursive branching levels (3 or 4 for recursive trees). */
+  levels: number;
+  /** Child branches spawned per node. */
+  branchesPerLevel: number;
+  /** Outward branching angle in radians. */
+  branchAngleRad: number;
+  /** Branch curvature amount (0..1). */
+  curvature: number;
+  /** Gravity / droop factor (0..1). */
+  gravity: number;
+  /** Radius shrink factor per recursion level. */
+  radiusDecay: number;
+  /** Length shrink factor per recursion level. */
+  lengthDecay: number;
+  /** Crown silhouette shape. */
+  crownShape: CrownShape;
+  /** Target leaf card count at LOD0. */
+  leafDensity: number;
+  /** Leaf card width/length in meters at LOD0. */
+  leafCardSizeM: number;
+  /** Minimum expected bounding box height (m) for validation. */
+  minHeightM: number;
+  /** Maximum expected bounding box height (m) for validation. */
+  maxHeightM: number;
+  /** Trunk/bark RGB colors (0..1 linear-ish sRGB base). */
+  barkColor: readonly [number, number, number];
+  /** Primary foliage tint RGB colors (0..1). */
+  leafColor: readonly [number, number, number];
+  /** Optional accent/flower tint RGB colors (0..1). */
+  flowerColor?: readonly [number, number, number];
+  /** Foliage atlas slot (0..6) for leaf cards. */
+  leafSlot: FoliageAtlasSlot;
+  /** Optional secondary atlas slot (flowers for guayacanes). */
+  flowerSlot?: FoliageAtlasSlot;
+  /** Ratio of flower cards vs leaf cards (0..1). */
+  flowerRatio?: number;
+  /** Triangle budget for LOD0. */
+  lod0MaxTris: number;
+  /** Triangle budget for LOD1. */
+  lod1MaxTris: number;
+}
+
+export const TREE_VARIANTS_PER_SPECIES = 3;
+export const TREE_LOD0_DIST_M = 60;
+export const TREE_LOD1_DIST_M = 180;
+export const TREE_SHADOW_DIST_M = 80;
+export const TREE_MAX_PROP_DIST_M = 2500;
+export const TREE_CLASSIFY_INTERVAL_MS = 200;
+export const TREE_CLASSIFY_MOVE_M = 5;
+
+export const TREE_SPECIES_LIST: ReadonlyArray<TreeSpeciesParams> = [
+  {
+    id: 'guayacan_amarillo',
+    displayName: 'Guayacán Amarillo',
+    baseSeed: 1013,
+    kind: 'recursive',
+    trunkHeightM: 3.9,
+    trunkRadiusM: 0.28,
+    levels: 4,
+    branchesPerLevel: 3,
+    branchAngleRad: 0.62,
+    curvature: 0.26,
+    gravity: 0.14,
+    radiusDecay: 0.62,
+    lengthDecay: 0.72,
+    crownShape: 'round',
+    leafDensity: 130,
+    leafCardSizeM: 1.55,
+    minHeightM: 6.5,
+    maxHeightM: 14.5,
+    barkColor: [0.34, 0.26, 0.19],
+    leafColor: [0.34, 0.56, 0.26],
+    flowerColor: [0.98, 0.80, 0.12],
+    leafSlot: 0,
+    flowerSlot: 4,
+    flowerRatio: 0.72,
+    lod0MaxTris: 3000,
+    lod1MaxTris: 500,
+  },
+  {
+    id: 'guayacan_rosado',
+    displayName: 'Guayacán Rosado',
+    baseSeed: 2027,
+    kind: 'recursive',
+    trunkHeightM: 3.7,
+    trunkRadiusM: 0.27,
+    levels: 4,
+    branchesPerLevel: 3,
+    branchAngleRad: 0.65,
+    curvature: 0.28,
+    gravity: 0.16,
+    radiusDecay: 0.61,
+    lengthDecay: 0.71,
+    crownShape: 'round',
+    leafDensity: 135,
+    leafCardSizeM: 1.55,
+    minHeightM: 6.0,
+    maxHeightM: 14.0,
+    barkColor: [0.36, 0.28, 0.22],
+    leafColor: [0.30, 0.52, 0.25],
+    flowerColor: [0.93, 0.45, 0.66],
+    leafSlot: 0,
+    flowerSlot: 5,
+    flowerRatio: 0.76,
+    lod0MaxTris: 3000,
+    lod1MaxTris: 500,
+  },
+  {
+    id: 'saman',
+    displayName: 'Samán / Ceiba',
+    baseSeed: 3037,
+    kind: 'recursive',
+    trunkHeightM: 4.5,
+    trunkRadiusM: 0.52,
+    levels: 4,
+    branchesPerLevel: 3,
+    branchAngleRad: 0.88,
+    curvature: 0.24,
+    gravity: 0.12,
+    radiusDecay: 0.62,
+    lengthDecay: 0.76,
+    crownShape: 'umbrella',
+    leafDensity: 165,
+    leafCardSizeM: 2.25,
+    minHeightM: 8.5,
+    maxHeightM: 18.0,
+    barkColor: [0.32, 0.27, 0.22],
+    leafColor: [0.22, 0.46, 0.20],
+    leafSlot: 1,
+    lod0MaxTris: 3000,
+    lod1MaxTris: 500,
+  },
+  {
+    id: 'mango',
+    displayName: 'Mango',
+    baseSeed: 4049,
+    kind: 'recursive',
+    trunkHeightM: 3.1,
+    trunkRadiusM: 0.36,
+    levels: 4,
+    branchesPerLevel: 3,
+    branchAngleRad: 0.72,
+    curvature: 0.22,
+    gravity: 0.18,
+    radiusDecay: 0.63,
+    lengthDecay: 0.70,
+    crownShape: 'round',
+    leafDensity: 170,
+    leafCardSizeM: 1.65,
+    minHeightM: 5.5,
+    maxHeightM: 12.5,
+    barkColor: [0.30, 0.23, 0.17],
+    leafColor: [0.18, 0.42, 0.17],
+    leafSlot: 0,
+    lod0MaxTris: 3000,
+    lod1MaxTris: 500,
+  },
+  {
+    id: 'urapan',
+    displayName: 'Urapán / Eucalipto',
+    baseSeed: 5059,
+    kind: 'recursive',
+    trunkHeightM: 6.2,
+    trunkRadiusM: 0.32,
+    levels: 3,
+    branchesPerLevel: 3,
+    branchAngleRad: 0.42,
+    curvature: 0.30,
+    gravity: 0.22,
+    radiusDecay: 0.58,
+    lengthDecay: 0.68,
+    crownShape: 'columnar',
+    leafDensity: 145,
+    leafCardSizeM: 1.75,
+    minHeightM: 10.5,
+    maxHeightM: 22.0,
+    barkColor: [0.46, 0.40, 0.34],
+    leafColor: [0.28, 0.48, 0.30],
+    leafSlot: 2,
+    lod0MaxTris: 3000,
+    lod1MaxTris: 500,
+  },
+  {
+    id: 'palma',
+    displayName: 'Palma',
+    baseSeed: 6067,
+    kind: 'palm',
+    trunkHeightM: 9.8,
+    trunkRadiusM: 0.24,
+    levels: 1,
+    branchesPerLevel: 14,
+    branchAngleRad: 1.05,
+    curvature: 0.35,
+    gravity: 0.42,
+    radiusDecay: 0.72,
+    lengthDecay: 1.0,
+    crownShape: 'umbrella',
+    leafDensity: 14,
+    leafCardSizeM: 4.1,
+    minHeightM: 8.5,
+    maxHeightM: 15.5,
+    barkColor: [0.42, 0.36, 0.29],
+    leafColor: [0.24, 0.50, 0.20],
+    leafSlot: 3,
+    lod0MaxTris: 2000,
+    lod1MaxTris: 500,
+  },
+  {
+    id: 'guadua',
+    displayName: 'Guadua',
+    baseSeed: 7079,
+    kind: 'guadua',
+    trunkHeightM: 8.8,
+    trunkRadiusM: 0.095,
+    levels: 2,
+    branchesPerLevel: 5,
+    branchAngleRad: 0.48,
+    curvature: 0.36,
+    gravity: 0.28,
+    radiusDecay: 0.70,
+    lengthDecay: 0.60,
+    crownShape: 'conical',
+    leafDensity: 90,
+    leafCardSizeM: 1.55,
+    minHeightM: 6.5,
+    maxHeightM: 14.5,
+    barkColor: [0.44, 0.55, 0.28],
+    leafColor: [0.34, 0.58, 0.24],
+    leafSlot: 6,
+    lod0MaxTris: 2000,
+    lod1MaxTris: 500,
+  },
+  {
+    id: 'arbusto',
+    displayName: 'Arbusto',
+    baseSeed: 8089,
+    kind: 'shrub',
+    trunkHeightM: 0.38,
+    trunkRadiusM: 0.08,
+    levels: 3,
+    branchesPerLevel: 3,
+    branchAngleRad: 0.82,
+    curvature: 0.28,
+    gravity: 0.14,
+    radiusDecay: 0.64,
+    lengthDecay: 0.74,
+    crownShape: 'round',
+    leafDensity: 75,
+    leafCardSizeM: 0.82,
+    minHeightM: 1.0,
+    maxHeightM: 3.4,
+    barkColor: [0.32, 0.24, 0.17],
+    leafColor: [0.22, 0.46, 0.19],
+    leafSlot: 6,
+    lod0MaxTris: 3000,
+    lod1MaxTris: 500,
+  },
+];
+
+export const TREE_MODEL_COUNT = TREE_SPECIES_LIST.length * TREE_VARIANTS_PER_SPECIES;
+
+const STREET_SPECIES_INDICES: ReadonlyArray<number> = [0, 1, 3, 4]; // guayacán amarillo, rosado, mango, urapán
+const PARK_SPECIES_INDICES: ReadonlyArray<number> = [0, 1, 2, 3, 4, 5, 6, 7];
+const PALM_SPECIES_INDEX = 5;
+
+export function getTreeModelIndex(speciesIndex: number, variantIndex: number): number {
+  return speciesIndex * TREE_VARIANTS_PER_SPECIES + (variantIndex % TREE_VARIANTS_PER_SPECIES);
+}
+
+export function getTreeModelMeta(modelIndex: number): {
+  species: TreeSpeciesParams;
+  speciesIndex: number;
+  variantIndex: number;
+  seed: number;
+} {
+  const speciesIndex = Math.floor(modelIndex / TREE_VARIANTS_PER_SPECIES) % TREE_SPECIES_LIST.length;
+  const variantIndex = modelIndex % TREE_VARIANTS_PER_SPECIES;
+  const species = TREE_SPECIES_LIST[speciesIndex];
+  const seed = (species.baseSeed + variantIndex * 7919) >>> 0;
+  return { species, speciesIndex, variantIndex, seed };
+}
+
+/** Fast deterministic hash returning [0, 1). */
+export function hashTreeCoord(x: number, z: number, salt: number): number {
+  let h = (Math.imul(Math.round(x * 10), 374761393) ^ Math.imul(Math.round(z * 10), 668265263) ^ Math.imul(salt | 0, 2147483647)) >>> 0;
+  h = Math.imul(h ^ (h >>> 13), 1274126177) >>> 0;
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+}
+
+/** Deterministic mapping from existing TileTreeInstance attributes to one of 24 catalog models. */
+export function selectTreeModelForInstance(
+  isPalm: boolean,
+  x: number,
+  z: number,
+  isPark: boolean
+): number {
+  const hVar = hashTreeCoord(x, z, 11);
+  const variant = Math.floor(hVar * TREE_VARIANTS_PER_SPECIES) % TREE_VARIANTS_PER_SPECIES;
+  if (isPalm) {
+    return getTreeModelIndex(PALM_SPECIES_INDEX, variant);
+  }
+  const hSp = hashTreeCoord(x, z, 23);
+  const pool = isPark ? PARK_SPECIES_INDICES : STREET_SPECIES_INDICES;
+  const speciesIdx = pool[Math.floor(hSp * pool.length) % pool.length];
+  return getTreeModelIndex(speciesIdx, variant);
+}
+
+/** Computes clamped scale (0.8..1.25), tilt (<= 4 deg), and leaf tint color from existing instance hash. */
+export function computeTreeInstanceParams(
+  x: number,
+  z: number,
+  rawScale: number,
+  rawRotY: number,
+  colorIdx: number
+): {
+  scale: number;
+  rotY: number;
+  tiltX: number;
+  tiltZ: number;
+  tintR: number;
+  tintG: number;
+  tintB: number;
+} {
+  const maxTiltRad = (4 * Math.PI) / 180;
+  const hTiltX = hashTreeCoord(x, z, 37) * 2 - 1;
+  const hTiltZ = hashTreeCoord(x, z, 53) * 2 - 1;
+  const hTint = hashTreeCoord(x, z, 71 + (colorIdx | 0));
+  const scale = Math.max(0.8, Math.min(1.25, rawScale));
+  // Subtle natural leaf color variation around neutral white so species/flower colors stay authentic
+  const warm = (hTint - 0.5) * 0.16;
+  const bright = 0.90 + hTint * 0.22;
+  return {
+    scale,
+    rotY: rawRotY,
+    tiltX: hTiltX * maxTiltRad,
+    tiltZ: hTiltZ * maxTiltRad,
+    tintR: Math.max(0.76, Math.min(1.16, bright + warm * 0.55)),
+    tintG: Math.max(0.76, Math.min(1.16, bright + warm * 0.15)),
+    tintB: Math.max(0.76, Math.min(1.16, bright - warm * 0.45)),
+  };
+}
+
+/** Seeded Mulberry32 PRNG for byte-for-byte deterministic tree generation. */
+export function createSeededRng(seed: number): () => number {
+  let state = seed >>> 0;
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}

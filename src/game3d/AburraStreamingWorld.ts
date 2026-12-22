@@ -36,6 +36,7 @@ import type { TileStreamer } from '../world/streaming/TileStreamer';
 import type { AburraLatLng, SupertileRing, TileRing } from '../world/streaming/types';
 import { ABURRA_LEAF_COLORS } from './aburraPropModels';
 import type { AburraMaterialBundle } from './aburraWorldMaterials';
+import type { TileTreeInput, TreeNurseryModelInfo, TreeSystem, TreeSystemStats } from './trees/TreeSystem';
 
 export const DEFAULT_MAX_TILES_PER_FRAME = 1;
 export const DEFAULT_BUILD_BUDGET_MS = 2.0;
@@ -64,6 +65,11 @@ interface TileRig {
   hasSurfaceIndex: boolean;
   gradedHeightsY: Float32Array;
   roadChunk: TileRoadGraphChunk | null;
+  centerX: number;
+  centerZ: number;
+  trees: TileTreeInput[];
+  isParkMask: Uint8Array | null;
+  legacyTreeMeshes: THREE.InstancedMesh[];
   junctionDebug?: JunctionDebugData;
   debugGroup?: THREE.Group;
   debugGeometries?: THREE.BufferGeometry[];
@@ -143,6 +149,62 @@ function nowDefault(): number {
   return typeof performance !== 'undefined' && typeof performance.now === 'function'
     ? performance.now()
     : Date.now();
+}
+
+function pointInPolyDm(xDm: number, zDm: number, ptsDm: ReadonlyArray<number>): boolean {
+  let inside = false;
+  const n = ptsDm.length >> 1;
+  if (n < 3) return false;
+  for (let i = 0, j = n - 1; i < n; j = i++) {
+    const xi = ptsDm[i * 2];
+    const zi = ptsDm[i * 2 + 1];
+    const xj = ptsDm[j * 2];
+    const zj = ptsDm[j * 2 + 1];
+    const intersects = zi > zDm !== zj > zDm && xDm < ((xj - xi) * (zDm - zi)) / (zj - zi + 1e-9) + xi;
+    if (intersects) inside = !inside;
+  }
+  return inside;
+}
+
+function computeIsParkMask(
+  trees: ReadonlyArray<TileTreeInput>,
+  greenAreas: ReadonlyArray<{ ptsDm: number[] }>
+): Uint8Array | null {
+  if (trees.length === 0 || greenAreas.length === 0) return null;
+  const bboxes: Array<{ minX: number; maxX: number; minZ: number; maxZ: number; pts: number[] }> = [];
+  for (let g = 0; g < greenAreas.length; g++) {
+    const pts = greenAreas[g].ptsDm;
+    if (pts.length < 6) continue;
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minZ = Infinity;
+    let maxZ = -Infinity;
+    for (let k = 0; k < pts.length; k += 2) {
+      const px = pts[k];
+      const pz = pts[k + 1];
+      if (px < minX) minX = px;
+      if (px > maxX) maxX = px;
+      if (pz < minZ) minZ = pz;
+      if (pz > maxZ) maxZ = pz;
+    }
+    bboxes.push({ minX, maxX, minZ, maxZ, pts });
+  }
+  if (bboxes.length === 0) return null;
+
+  const mask = new Uint8Array(trees.length);
+  for (let i = 0; i < trees.length; i++) {
+    const xDm = trees[i].x * 10;
+    const zDm = trees[i].z * 10;
+    for (let b = 0; b < bboxes.length; b++) {
+      const box = bboxes[b];
+      if (xDm < box.minX || xDm > box.maxX || zDm < box.minZ || zDm > box.maxZ) continue;
+      if (pointInPolyDm(xDm, zDm, box.pts)) {
+        mask[i] = 1;
+        break;
+      }
+    }
+  }
+  return mask;
 }
 
 const _propDummy = new THREE.Object3D();
@@ -258,6 +320,8 @@ export class AburraStreamingWorld {
   private buildsThisFlush = 0;
   private disposed = false;
   private showJunctions = false;
+  private treeSystem: TreeSystem | null = null;
+  private ownsTreeSystem = false;
   private readonly debugPolyMat = new THREE.LineBasicMaterial({
     color: 0x22d3ee,
     depthTest: true,
@@ -557,6 +621,9 @@ export class AburraStreamingWorld {
 
     const geometries: THREE.BufferGeometry[] = [];
     const instancedMeshes: THREE.InstancedMesh[] = [];
+    const legacyTreeMeshes: THREE.InstancedMesh[] = [];
+    let tileTrees: TileTreeInput[] = [];
+    let tileIsParkMask: Uint8Array | null = null;
     const spriteMaterials: THREE.SpriteMaterial[] = [];
     const textures: THREE.Texture[] = [];
     const addMesh = (
@@ -582,7 +649,16 @@ export class AburraStreamingWorld {
       const pGeos = this.materials.props;
       if (!pGeos) return;
 
-      if (props.trees.length > 0 && this.materials.treeTrunk && this.materials.treeCrown) {
+      if (props.trees.length > 0) {
+        tileTrees = props.trees.slice();
+        tileIsParkMask = computeIsParkMask(tileTrees, tile.green);
+      }
+
+      if (this.treeSystem) {
+        if (tileTrees.length > 0) {
+          this.treeSystem.registerTile(key, tile.centerX, tile.centerZ, tileTrees, tileIsParkMask);
+        }
+      } else if (props.trees.length > 0 && this.materials.treeTrunk && this.materials.treeCrown) {
         const count = props.trees.length;
         const trunksInst = new THREE.InstancedMesh(pGeos.trunkGeo, this.materials.treeTrunk, count);
         const crownGeo = ring === 'near' ? pGeos.crownHiGeo : pGeos.crownLoGeo;
@@ -615,6 +691,7 @@ export class AburraStreamingWorld {
         crownsInst.computeBoundingSphere();
         group.add(trunksInst, crownsInst);
         instancedMeshes.push(trunksInst, crownsInst);
+        legacyTreeMeshes.push(trunksInst, crownsInst);
       }
 
       if (props.streetLamps.length > 0 && this.materials.iron && this.materials.lampBulb) {
@@ -830,6 +907,11 @@ export class AburraStreamingWorld {
       hasSurfaceIndex,
       gradedHeightsY,
       roadChunk,
+      centerX: tile.centerX,
+      centerZ: tile.centerZ,
+      trees: tileTrees,
+      isParkMask: tileIsParkMask,
+      legacyTreeMeshes,
       junctionDebug,
     };
     if (this.showJunctions && junctionDebug) {
@@ -875,6 +957,12 @@ export class AburraStreamingWorld {
     rig.textures.length = 0;
 
     this.detachJunctionDebug(rig);
+    rig.legacyTreeMeshes.length = 0;
+    rig.trees.length = 0;
+    rig.isParkMask = null;
+    if (this.treeSystem) {
+      this.treeSystem.unregisterTile(key);
+    }
 
     if (rig.hasColliders) {
       this.colliderIndex.removeTile(key);
@@ -1110,6 +1198,65 @@ export class AburraStreamingWorld {
     return this.showJunctions;
   }
 
+  /**
+   * Attaches the global procedural TreeSystem after idle generation finishes,
+   * removing legacy trunk+sphere meshes and registering all mounted tiles' trees.
+   */
+  attachTreeSystem(treeSystem: TreeSystem, owns = true): void {
+    if (this.disposed) {
+      if (owns) treeSystem.dispose();
+      return;
+    }
+    if (this.treeSystem === treeSystem) return;
+    if (this.treeSystem) {
+      this.rootGroup.remove(this.treeSystem.root);
+      if (this.ownsTreeSystem) this.treeSystem.dispose();
+    }
+    this.treeSystem = treeSystem;
+    this.ownsTreeSystem = owns;
+    this.rootGroup.add(treeSystem.root);
+
+    this.tileRigs.forEach((rig) => {
+      for (let i = 0; i < rig.legacyTreeMeshes.length; i++) {
+        const legacy = rig.legacyTreeMeshes[i];
+        rig.group.remove(legacy);
+        legacy.dispose();
+        const idx = rig.instancedMeshes.indexOf(legacy);
+        if (idx >= 0) rig.instancedMeshes.splice(idx, 1);
+      }
+      rig.legacyTreeMeshes.length = 0;
+      if (rig.trees.length > 0) {
+        treeSystem.registerTile(rig.key, rig.centerX, rig.centerZ, rig.trees, rig.isParkMask);
+      }
+    });
+  }
+
+  getTreeSystem(): TreeSystem | null {
+    return this.treeSystem;
+  }
+
+  updateTrees(cameraPos: { x: number; y: number; z: number }, nowMs: number): void {
+    if (this.treeSystem) {
+      this.treeSystem.update(cameraPos, nowMs);
+    }
+  }
+
+  setShowNursery(show: boolean, anchorPos?: { x: number; y: number; z: number }): void {
+    this.treeSystem?.setShowNursery(show, anchorPos);
+  }
+
+  getShowNursery(): boolean {
+    return this.treeSystem?.getShowNursery() ?? false;
+  }
+
+  getTreeStats(): TreeSystemStats | null {
+    return this.treeSystem ? this.treeSystem.getStats() : null;
+  }
+
+  getTreeNurseryInfo(): TreeNurseryModelInfo[] {
+    return this.treeSystem ? this.treeSystem.getNurseryInfo() : [];
+  }
+
   heightAt(x: number, z: number): number | null {
     return this.streamer.heightAt(x, z);
   }
@@ -1195,6 +1342,14 @@ export class AburraStreamingWorld {
 
     this.debugPolyMat.dispose();
     this.debugCutMat.dispose();
+    if (this.treeSystem) {
+      this.rootGroup.remove(this.treeSystem.root);
+      if (this.ownsTreeSystem) {
+        this.treeSystem.dispose();
+      }
+      this.treeSystem = null;
+      this.ownsTreeSystem = false;
+    }
     this.scene.remove(this.rootGroup);
     if (this.ownsMaterials) {
       this.materials.dispose();

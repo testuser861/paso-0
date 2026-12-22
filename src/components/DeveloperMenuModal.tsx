@@ -97,6 +97,8 @@ interface DeveloperMenuModalProps {
   onToggleStreamingOverlay?: () => void;
   showJunctions?: boolean;
   onToggleShowJunctions?: () => void;
+  showNursery?: boolean;
+  onToggleShowNursery?: () => void;
   vibrationEnabled?: boolean;
   onToggleVibration?: () => void;
   isRecording?: boolean;
@@ -178,6 +180,8 @@ export const DeveloperMenuModal: React.FC<DeveloperMenuModalProps> = ({
   onToggleStreamingOverlay,
   showJunctions = false,
   onToggleShowJunctions,
+  showNursery = false,
+  onToggleShowNursery,
   vibrationEnabled = true,
   onToggleVibration,
   isRecording = false,
@@ -893,6 +897,21 @@ export const DeveloperMenuModal: React.FC<DeveloperMenuModalProps> = ({
                 }`}
               >
                 {showJunctions ? 'Ver cruces: ON' : 'Ver cruces: OFF'}
+              </button>
+            )}
+
+            {isValleMap && onToggleShowNursery && (
+              <button
+                type="button"
+                data-testid="dev-toggle-show-nursery"
+                onClick={onToggleShowNursery}
+                className={`w-full px-2 py-1.5 rounded border text-[11px] font-bold transition-colors cursor-pointer ${
+                  showNursery
+                    ? 'border-lime-400/70 bg-lime-500/20 text-lime-200'
+                    : 'border-white/15 bg-white/5 hover:bg-white/12 text-[#f4f1ea]/85'
+                }`}
+              >
+                {showNursery ? 'Vivero: ON' : 'Vivero: OFF'}
               </button>
             )}
 

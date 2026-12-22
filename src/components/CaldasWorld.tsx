@@ -549,6 +549,7 @@ export const CaldasWorld: React.FC<CaldasWorldProps> = ({
   const [customWaypointUi, setCustomWaypointUi] = useState<CustomWaypoint | null>(null);
   const [streamingOverlayOpen, setStreamingOverlayOpen] = useState(false);
   const [showJunctions, setShowJunctions] = useState(false);
+  const [showNursery, setShowNursery] = useState(false);
   const [streamingTelemetry, setStreamingTelemetry] =
     useState<ValleStreamingTelemetrySnapshot | null>(null);
   const regionTeleportsUi = getAburraRegionTeleports();
@@ -1583,6 +1584,14 @@ export const CaldasWorld: React.FC<CaldasWorldProps> = ({
     setShowJunctions((prev) => {
       const next = !prev;
       engineRef.current?.getValleAdapter()?.setShowJunctions(next);
+      return next;
+    });
+  }, []);
+
+  const handleDevToggleShowNursery = useCallback(() => {
+    setShowNursery((prev) => {
+      const next = !prev;
+      engineRef.current?.getValleAdapter()?.setShowNursery(next);
       return next;
     });
   }, []);
@@ -3142,6 +3151,8 @@ export const CaldasWorld: React.FC<CaldasWorldProps> = ({
               onToggleStreamingOverlay={() => setStreamingOverlayOpen((prev) => !prev)}
               showJunctions={showJunctions}
               onToggleShowJunctions={handleDevToggleShowJunctions}
+              showNursery={showNursery}
+              onToggleShowNursery={handleDevToggleShowNursery}
               vibrationEnabled={gamepadControls.vibration}
               onToggleVibration={handleDevToggleVibration}
               isRecording={isRecording}
@@ -3202,9 +3213,47 @@ export const CaldasWorld: React.FC<CaldasWorldProps> = ({
                   ? `${streamingTelemetry.jsHeapMb.toFixed(0)} MB`
                   : 'N/D'}
               </span>
+              {streamingTelemetry?.treeStats && (
+                <>
+                  <span className="text-[#f4f1ea]/65">Árboles (L0/L1/L2)</span>
+                  <span className="text-right font-semibold">
+                    {`${streamingTelemetry.treeStats.lod0Count}/${streamingTelemetry.treeStats.lod1Count}/${streamingTelemetry.treeStats.lod2Count}`}
+                  </span>
+                  <span className="text-[#f4f1ea]/65">Árboles DC / CPU</span>
+                  <span className="text-right font-semibold">
+                    {`${streamingTelemetry.treeStats.drawCalls}/${streamingTelemetry.treeStats.maxDrawCalls} · ${streamingTelemetry.treeStats.lastClassifyMs.toFixed(2)} ms`}
+                  </span>
+                </>
+              )}
             </div>
           </div>
         )}
+
+        {showNursery && selectedMapId === 'aburra' && (() => {
+          const info = engineRef.current?.getValleAdapter()?.getTreeNurseryInfo() ?? [];
+          if (info.length === 0) return null;
+          return (
+            <div
+              data-testid="nursery-panel"
+              className="fixed bottom-3 left-3 z-[55] rounded border border-lime-400/50 px-3 py-2 text-[10px] font-mono-num text-[#f4f1ea] shadow-xl pointer-events-none select-none max-h-[260px] overflow-hidden"
+              style={{ backgroundColor: 'rgba(8, 14, 10, 0.90)' }}
+            >
+              <div className="font-bold uppercase tracking-wider text-lime-300 border-b border-white/10 pb-1 mb-1">
+                Vivero · Triángulos (LOD0 / LOD1 / LOD2)
+              </div>
+              <div className="grid grid-cols-4 gap-x-3 gap-y-0.5 leading-tight">
+                {info.filter((m) => m.variantIndex === 0).map((m) => (
+                  <React.Fragment key={m.modelIndex}>
+                    <span className="text-[#f4f1ea]/85 truncate col-span-2">{m.displayName}</span>
+                    <span className="text-right col-span-2 text-lime-200">
+                      {`${m.lod0Tris} / ${m.lod1Tris} / ${m.lod2Tris}`}
+                    </span>
+                  </React.Fragment>
+                ))}
+              </div>
+            </div>
+          );
+        })()}
       </>
     </div>
   );

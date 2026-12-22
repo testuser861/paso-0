@@ -1306,7 +1306,8 @@ export class GameEngine {
         Math.min(maxAnisotropyRef.current, initSettings.anisotropy),
         compressionCaps,
         initSettings.preset,
-        callbacks.onProgress
+        callbacks.onProgress,
+        renderer
       );
       this.valleAdapter = valleAdapter;
       worldProps = valleAdapter;

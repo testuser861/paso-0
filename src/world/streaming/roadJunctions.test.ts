@@ -6,6 +6,12 @@ import path from 'node:path';
 import {
   buildTileNearGeometryBundle,
   buildTileMidGeometryBundle,
+  buildConformedRoadProfile,
+  gradeTerrainHeightsUnderRoads,
+  ROAD_TERRAIN_CLEARANCE_M,
+  SIDEWALK_CURB_HEIGHT_M,
+  SIDEWALK_SKIRT_DROP_M,
+  SIDEWALK_WIDTH_M,
   type RawNonIndexedGeometryData,
   type NeighborHeightGrids,
 } from './aburraGeometry';
@@ -17,6 +23,7 @@ import {
 } from './types';
 import { TileStreamer } from './TileStreamer';
 import {
+  GRADING_MAX_SLOPE,
   JUNCTION_MAX_CLUSTER_DIST_M,
   JUNCTION_MAX_SLOPE,
   JUNCTION_TERRAIN_SINK_M,
@@ -990,4 +997,351 @@ test('Real baked Valle acceptance criteria: 9_63 (Caldas Parque Principal) & 21_
     assert.equal(pedInJunc, 0, `${label} (${id}): ${pedInJunc} pedestrian triangles inside junction polygons`);
     assert.equal(pedOnVeh, 0, `${label} (${id}): ${pedOnVeh} pedestrian triangles overlapping vehicular ribbons`);
   }
+});
+
+test('Two-way terrain grading cuts AND fills to exact core clearance, caps shoulder slope at 1:1.5, and picks nearest surface', () => {
+  const N = 126;
+  const tileSize = 500;
+  const spacing = tileSize / (N - 1);
+  // Valley / ridge profile: left side x < 0 is LOW (needs fill), right side x > 0 is HIGH (needs cut)
+  const grid = makeHeightGrid(N, tileSize, (lx) => (lx < 0 ? 138 : 142));
+  const road = makeRoad([[-80, 0], [80, 0]], { osmId: 1, roadClass: 2, widthM: 8 });
+  const prof = buildConformedRoadProfile(road, grid, tileSize, false)!;
+  // Pin road flat at y = 140 so left half needs +2 m fill and right half needs -2 m cut
+  for (let k = 0; k < prof.count; k++) {
+    prof.ys[k] = 140;
+    prof.leftYs[k] = 140;
+    prof.rightYs[k] = 140;
+  }
+  const graded = gradeTerrainHeightsUnderRoads(grid.heightsY, N, tileSize, spacing, [prof], false, []);
+  const targetY = 140 - ROAD_TERRAIN_CLEARANCE_M;
+  const half = tileSize * 0.5;
+  const coreHalfW = prof.halfW + SIDEWALK_WIDTH_M + 0.5;
+
+  // Check exact cut AND fill inside core, and locked border vertices
+  let sawFill = false;
+  let sawCut = false;
+  for (let rz = 0; rz < N; rz++) {
+    const gz = -half + rz * spacing;
+    for (let cx = 0; cx < N; cx++) {
+      const gx = -half + cx * spacing;
+      const idx = rz * N + cx;
+      if (cx === 0 || cx === N - 1 || rz === 0 || rz === N - 1) {
+        assert.equal(graded[idx], grid.heightsY[idx], 'tile border must stay strictly untouched');
+        continue;
+      }
+      if (Math.abs(gx) <= 60 && Math.abs(gz) <= coreHalfW) {
+        assert.ok(
+          Math.abs(graded[idx] - targetY) < 1e-4,
+          `core vertex (${gx.toFixed(1)}, ${gz.toFixed(1)}) expected ${targetY.toFixed(3)}, got ${graded[idx].toFixed(3)}`
+        );
+        if (graded[idx] > grid.heightsY[idx] + 0.5) sawFill = true;
+        if (graded[idx] < grid.heightsY[idx] - 0.5) sawCut = true;
+      }
+    }
+  }
+  assert.ok(sawFill, 'two-way grading must fill low terrain up to targetY');
+  assert.ok(sawCut, 'two-way grading must cut high terrain down to targetY');
+
+  // Check shoulder max slope <= 1:1.5 (with tiny tolerance for discrete grid sampling)
+  for (let rz = 1; rz < N - 1; rz++) {
+    const gz = -half + rz * spacing;
+    if (Math.abs(gz) <= coreHalfW) continue;
+    const excess = Math.abs(gz) - coreHalfW;
+    for (const gx of [-40, 40]) {
+      const cx = Math.round((gx + half) / spacing);
+      const idx = rz * N + cx;
+      const slope = Math.abs(graded[idx] - targetY) / excess;
+      assert.ok(
+        slope <= GRADING_MAX_SLOPE + 0.02,
+        `shoulder slope ${slope.toFixed(3)} at x=${gx}, z=${gz.toFixed(1)} exceeds 1:1.5 (${GRADING_MAX_SLOPE.toFixed(3)})`
+      );
+    }
+  }
+
+  // Nearest-surface precedence: two parallel roads 16 m apart, one at y=140 and one at y=142
+  const flatGrid = makeHeightGrid(N, tileSize, () => 139);
+  const lowRoad = makeRoad([[-60, -8], [60, -8]], { osmId: 10, roadClass: 2, widthM: 6 });
+  const highRoad = makeRoad([[-60, 8], [60, 8]], { osmId: 11, roadClass: 2, widthM: 6 });
+  const pLow = buildConformedRoadProfile(lowRoad, flatGrid, tileSize, false)!;
+  const pHigh = buildConformedRoadProfile(highRoad, flatGrid, tileSize, false)!;
+  for (let k = 0; k < pLow.count; k++) {
+    pLow.ys[k] = 140; pLow.leftYs[k] = 140; pLow.rightYs[k] = 140;
+  }
+  for (let k = 0; k < pHigh.count; k++) {
+    pHigh.ys[k] = 142; pHigh.leftYs[k] = 142; pHigh.rightYs[k] = 142;
+  }
+  const gradedPair = gradeTerrainHeightsUnderRoads(flatGrid.heightsY, N, tileSize, spacing, [pLow, pHigh], false, []);
+  const cx0 = Math.round((0 + half) / spacing);
+  const rzHigh = Math.round((8 + half) / spacing);
+  assert.ok(
+    Math.abs(gradedPair[rzHigh * N + cx0] - (142 - ROAD_TERRAIN_CLEARANCE_M)) < 1e-4,
+    'vertex directly on higher road must follow nearest surface (not lowest)'
+  );
+  const rzLow = Math.round((-8 + half) / spacing);
+  assert.ok(
+    Math.abs(gradedPair[rzLow * N + cx0] - (140 - ROAD_TERRAIN_CLEARANCE_M)) < 1e-4,
+    'vertex directly on lower road must follow nearest surface'
+  );
+});
+
+test('Short segment (< 2 * SIDEWALK_WIDTH_M) omits straight sidewalk and links corners cleanly without crossing', () => {
+  assert.equal(SIDEWALK_SKIRT_DROP_M, SIDEWALK_CURB_HEIGHT_M + 0.05);
+  const N = 126;
+  const tileSize = 500;
+  const spacing = tileSize / (N - 1);
+  const grid = makeHeightGrid(N, tileSize, () => 140);
+  // Two 4-way junctions separated by 13 m center-to-center (trimmed run < 2 * SIDEWALK_WIDTH_M = 4 m)
+  const roads = [
+    makeRoad([[-90, 0], [-6.5, 0], [6.5, 0], [90, 0]], { osmId: 1, roadClass: 2, widthM: 8 }),
+    makeRoad([[-6.5, -70], [-6.5, 0], [-6.5, 70]], { osmId: 2, roadClass: 2, widthM: 8 }),
+    makeRoad([[6.5, -70], [6.5, 0], [6.5, 70]], { osmId: 3, roadClass: 2, widthM: 8 }),
+  ];
+  const graph = buildSyntheticGraphFromRoads(roads, 0, 0);
+  const tile = makeTile(roads);
+  const bundle = buildTileNearGeometryBundle(tile, grid, tileSize, spacing, undefined, graph);
+  assert.ok(bundle.sidewalks && bundle.sidewalks.positions.length > 0);
+  const swPos = bundle.sidewalks.positions;
+  const swNrm = bundle.sidewalks.normals;
+  for (let t = 0; t < swPos.length; t += 9) {
+    const ny = (swNrm[t + 1] + swNrm[t + 4] + swNrm[t + 7]) / 3;
+    if (ny < 0.7) continue;
+    const ax = swPos[t + 3] - swPos[t];
+    const az = swPos[t + 5] - swPos[t + 2];
+    const bx = swPos[t + 6] - swPos[t];
+    const bz = swPos[t + 8] - swPos[t + 2];
+    const crossY = az * bx - ax * bz;
+    assert.ok(crossY > 0, `flipped/crossed sidewalk top triangle detected (crossY=${crossY})`);
+  }
+});
+
+test('Real baked Valle terrain & sidewalks: 9_63 (Caldas) & 21_28 (Medellin Centro) and neighbor border continuity', async () => {
+  const aburraDir = path.resolve(process.cwd(), 'public/maps/aburra');
+  try {
+    await fs.access(path.join(aburraDir, 'manifest.json'));
+  } catch {
+    return;
+  }
+
+  const fetchBytes = async (url: string): Promise<Uint8Array> => {
+    const rel = url.replace(/^\/maps\/aburra\//, '');
+    const buf = await fs.readFile(path.join(aburraDir, rel));
+    return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+  };
+
+  const streamer = new TileStreamer({
+    baseUrl: '/maps/aburra',
+    preset: 'medium',
+    disableWorker: true,
+    fetchBytes,
+  });
+  await streamer.init();
+  const manifest = streamer.getManifest()!;
+  const graph = streamer.getGraph()!;
+  const tileSizeM = manifest.tileSize;
+
+  const sampleBilinear = (h: Float32Array, N: number, lx: number, lz: number): number => {
+    const u = Math.max(0, Math.min(N - 1, ((lx + tileSizeM * 0.5) / tileSizeM) * (N - 1)));
+    const v = Math.max(0, Math.min(N - 1, ((lz + tileSizeM * 0.5) / tileSizeM) * (N - 1)));
+    const x0 = Math.min(N - 2, Math.floor(u));
+    const z0 = Math.min(N - 2, Math.floor(v));
+    const fx = u - x0;
+    const fz = v - z0;
+    const a = h[z0 * N + x0];
+    const b = h[z0 * N + x0 + 1];
+    const c = h[(z0 + 1) * N + x0];
+    const d = h[(z0 + 1) * N + x0 + 1];
+    return (a * (1 - fx) + b * fx) * (1 - fz) + (c * (1 - fx) + d * fx) * fz;
+  };
+
+  const isMonotonic = (xs: ReadonlyArray<number>, zs: ReadonlyArray<number>): boolean => {
+    let sign = 0;
+    for (let i = 0; i < xs.length - 2; i++) {
+      const ax = xs[i + 1] - xs[i];
+      const az = zs[i + 1] - zs[i];
+      const bx = xs[i + 2] - xs[i + 1];
+      const bz = zs[i + 2] - zs[i + 1];
+      const cross = ax * bz - az * bx;
+      if (Math.abs(cross) < 1e-6) continue;
+      const s = cross > 0 ? 1 : -1;
+      if (sign === 0) sign = s;
+      else if (s !== sign) return false;
+    }
+    return true;
+  };
+
+  const ptInTriXZ = (px: number, pz: number, tr: ReadonlyArray<number>): boolean => {
+    const [x0, z0, x1, z1, x2, z2] = tr;
+    const d1 = (px - x1) * (z0 - z1) - (x0 - x1) * (pz - z1);
+    const d2 = (px - x2) * (z1 - z2) - (x1 - x2) * (pz - z2);
+    const d3 = (px - x0) * (z2 - z0) - (x2 - x0) * (pz - z0);
+    return !((d1 < -1e-4 || d2 < -1e-4 || d3 < -1e-4) && (d1 > 1e-4 || d2 > 1e-4 || d3 > 1e-4));
+  };
+
+  const pct = (sorted: ReadonlyArray<number>, p: number): number =>
+    sorted[Math.min(sorted.length - 1, Math.floor(p * sorted.length))];
+
+  const swP90Max: Record<string, number> = {
+    // 4 m DEM grid averages banked cross-slope / terraced hillside streets; median stays at ~0.17 m (0.14 + 0.03)
+    '9_63': 0.22,
+    '21_28': 0.28,
+  };
+
+  let graded9_63: Float32Array | null = null;
+  let N9_63 = 0;
+
+  for (const { id, label } of [
+    { id: '9_63', label: 'Caldas Parque Principal' },
+    { id: '21_28', label: 'Medellin Centro (max vehicular junctions)' },
+  ]) {
+    const [tx, tz] = id.split('_').map(Number);
+    const cx = manifest.gridOriginXZ.minX + (tx + 0.5) * tileSizeM;
+    const cz = manifest.gridOriginXZ.minZ + (tz + 0.5) * tileSizeM;
+    streamer.update(cx, cz, 0, 0, false);
+    await streamer.waitForIdle();
+
+    const tile = streamer.getTile(id)!;
+    const grid = streamer.getHeightGrid(id)!;
+    const spacing = tileSizeM / (grid.samplesPerSide - 1);
+    const bundle = buildTileNearGeometryBundle(tile, grid, tileSizeM, spacing, undefined, graph);
+    const gh = bundle.gradedHeightsY!;
+    const N = grid.samplesPerSide;
+    if (id === '9_63') {
+      graded9_63 = gh;
+      N9_63 = N;
+    }
+
+    // Road deck height over gradedHeightsY (exclude pedestrian ways)
+    const rPos = bundle.roads!.positions;
+    const rNrm = bundle.roads!.normals;
+    const rCol = bundle.roads!.colors!;
+    const roadDiffs: number[] = [];
+    const vehTris: Array<number[]> = [];
+    for (let t = 0; t < rPos.length; t += 9) {
+      if ((rNrm[t + 1] + rNrm[t + 4] + rNrm[t + 7]) / 3 < 0.7) continue;
+      if (rCol[t] > 1.10) continue;
+      const mx = (rPos[t] + rPos[t + 3] + rPos[t + 6]) / 3;
+      const my = (rPos[t + 1] + rPos[t + 4] + rPos[t + 7]) / 3;
+      const mz = (rPos[t + 2] + rPos[t + 5] + rPos[t + 8]) / 3;
+      roadDiffs.push(my - sampleBilinear(gh, N, mx, mz));
+      vehTris.push([rPos[t], rPos[t + 2], rPos[t + 3], rPos[t + 5], rPos[t + 6], rPos[t + 8]]);
+    }
+    roadDiffs.sort((a, b) => a - b);
+    assert.ok(pct(roadDiffs, 0.5) <= 0.05, `${label} (${id}): road median ${pct(roadDiffs, 0.5).toFixed(3)} > 0.05 m`);
+    assert.ok(pct(roadDiffs, 0.9) <= 0.10, `${label} (${id}): road p90 ${pct(roadDiffs, 0.9).toFixed(3)} > 0.10 m`);
+
+    // Sidewalk deck height, orientation, and overlap checks
+    const swPos = bundle.sidewalks!.positions;
+    const swNrm = bundle.sidewalks!.normals;
+    const swDiffs: number[] = [];
+    const swCenters: Array<[number, number]> = [];
+    let flippedSwTris = 0;
+    let swInJunc = 0;
+    let swOnRoad = 0;
+    for (let t = 0; t < swPos.length; t += 9) {
+      if ((swNrm[t + 1] + swNrm[t + 4] + swNrm[t + 7]) / 3 < 0.7) continue;
+      const ax = swPos[t + 3] - swPos[t];
+      const az = swPos[t + 5] - swPos[t + 2];
+      const bx = swPos[t + 6] - swPos[t];
+      const bz = swPos[t + 8] - swPos[t + 2];
+      if (az * bx - ax * bz <= 0) flippedSwTris++;
+      const mx = (swPos[t] + swPos[t + 3] + swPos[t + 6]) / 3;
+      const my = (swPos[t + 1] + swPos[t + 4] + swPos[t + 7]) / 3;
+      const mz = (swPos[t + 2] + swPos[t + 5] + swPos[t + 8]) / 3;
+      swDiffs.push(my - sampleBilinear(gh, N, mx, mz));
+      swCenters.push([mx, mz]);
+
+      for (const j of bundle.junctions ?? []) {
+        if (mx >= j.minX && mx <= j.maxX && mz >= j.minZ && mz <= j.maxZ) {
+          if (pointToPolygonSignedDistXZ(mx, mz, j.polyX, j.polyZ) < -0.02) {
+            swInJunc++;
+            break;
+          }
+        }
+      }
+      for (const tr of vehTris) {
+        const minX = Math.min(tr[0], tr[2], tr[4]);
+        const maxX = Math.max(tr[0], tr[2], tr[4]);
+        const minZ = Math.min(tr[1], tr[3], tr[5]);
+        const maxZ = Math.max(tr[1], tr[3], tr[5]);
+        if (mx >= minX && mx <= maxX && mz >= minZ && mz <= maxZ && ptInTriXZ(mx, mz, tr)) {
+          swOnRoad++;
+          break;
+        }
+      }
+    }
+    swDiffs.sort((a, b) => a - b);
+    assert.ok(
+      pct(swDiffs, 0.5) <= SIDEWALK_CURB_HEIGHT_M + 0.05,
+      `${label} (${id}): sidewalk median ${pct(swDiffs, 0.5).toFixed(3)} > ${(SIDEWALK_CURB_HEIGHT_M + 0.05).toFixed(2)} m`
+    );
+    assert.ok(
+      pct(swDiffs, 0.9) <= swP90Max[id],
+      `${label} (${id}): sidewalk p90 ${pct(swDiffs, 0.9).toFixed(3)} > ${swP90Max[id].toFixed(2)} m`
+    );
+    assert.equal(flippedSwTris, 0, `${label} (${id}): ${flippedSwTris} flipped/crossed sidewalk triangles`);
+    assert.equal(swInJunc, 0, `${label} (${id}): ${swInJunc} sidewalk triangles inside junction polygons`);
+    assert.equal(swOnRoad, 0, `${label} (${id}): ${swOnRoad} sidewalk triangles overlapping vehicular roadways`);
+
+    // Corner curves must be monotonic and corners < 160 deg must have continuous sidewalk unless blocked by another road/junction
+    const owned = (bundle.junctions ?? []).filter((j) => j.ownedByTile);
+    const deg160 = (160 * Math.PI) / 180;
+    let nonMono = 0;
+    let missingUnobstructed = 0;
+    for (const j of owned) {
+      for (const c of j.corners) {
+        if (!isMonotonic(c.ptsX, c.ptsZ)) nonMono++;
+        const legA = j.legs[c.legIndexA];
+        const legB = j.legs[c.legIndexB];
+        if (!legA || !legB) continue;
+        let gap = legB.angle - legA.angle;
+        while (gap <= 0) gap += Math.PI * 2;
+        while (gap > Math.PI * 2) gap -= Math.PI * 2;
+        if (gap >= deg160) continue;
+        const mid = Math.floor(c.ptsX.length / 2);
+        const px = c.ptsX[mid] + c.outNX[mid] * 0.5;
+        const pz = c.ptsZ[mid] + c.outNZ[mid] * 0.5;
+        const hasSw = swCenters.some(([mx, mz]) => Math.hypot(mx - px, mz - pz) < SIDEWALK_WIDTH_M + 0.8);
+        if (!hasSw) {
+          const qx = c.ptsX[mid] + c.outNX[mid] * 0.3;
+          const qz = c.ptsZ[mid] + c.outNZ[mid] * 0.3;
+          const inJ = (bundle.junctions ?? []).some(
+            (jj) =>
+              qx >= jj.minX &&
+              qx <= jj.maxX &&
+              qz >= jj.minZ &&
+              qz <= jj.maxZ &&
+              pointToPolygonSignedDistXZ(qx, qz, jj.polyX, jj.polyZ) < -0.02
+          );
+          const onR = vehTris.some((tr) => ptInTriXZ(qx, qz, tr));
+          if (!inJ && !onR) missingUnobstructed++;
+        }
+      }
+    }
+    assert.equal(nonMono, 0, `${label} (${id}): ${nonMono} non-monotonic corner curves`);
+    assert.equal(missingUnobstructed, 0, `${label} (${id}): ${missingUnobstructed} unobstructed corners (< 160 deg) missing sidewalk`);
+  }
+
+  // Neighboring tiles 9_63 (east edge) and 10_63 (west edge) must match exactly on graded terrain border
+  const cxEast = manifest.gridOriginXZ.minX + (10 + 0.5) * tileSizeM;
+  const czEast = manifest.gridOriginXZ.minZ + (63 + 0.5) * tileSizeM;
+  streamer.update(cxEast, czEast, 0, 0, false);
+  await streamer.waitForIdle();
+  const tileEast = streamer.getTile('10_63')!;
+  const gridEast = streamer.getHeightGrid('10_63')!;
+  const bundleEast = buildTileNearGeometryBundle(
+    tileEast,
+    gridEast,
+    tileSizeM,
+    tileSizeM / (gridEast.samplesPerSide - 1),
+    undefined,
+    graph
+  );
+  const gradedEast = bundleEast.gradedHeightsY!;
+  let maxBorderDiff = 0;
+  for (let rz = 0; rz < N9_63; rz++) {
+    const d = Math.abs(graded9_63![rz * N9_63 + (N9_63 - 1)] - gradedEast[rz * N9_63 + 0]);
+    if (d > maxBorderDiff) maxBorderDiff = d;
+  }
+  assert.equal(maxBorderDiff, 0, `shared graded border 9_63 east vs 10_63 west differs by ${maxBorderDiff} m`);
 });
