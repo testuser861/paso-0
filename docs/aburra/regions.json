@@ -209,12 +209,14 @@
         "tiles": 81,
         "adminLevel": 8
       },
-      "integrada": null,
+      "integrada": {
+        "fecha": "2026-12-22"
+      },
       "teletransporte": {
         "lat": 6.278084704194482,
         "lng": -75.594291582892
       },
-      "notas": "Comunas 5 a 7."
+      "notas": "Comunas 5 a 7: 81 tiles (1424.4–2025.6 m), 11083 edificios (pico 1551 en 21_18), 7996 tramos viales, 291 cuerpos de agua, 1212 zonas verdes, 10 plazas (Plazoleta y Plaza Los Mangos en 20_23), 4734 árboles, 51 postes street_lamp (pico 26 en 22_26), 128 semáforos, 969 cruces, 239 puentes (4 layer=2 incl. Calle 94 en 24_20), 15 túneles (Calle 67 en 23_25), 0 bus_station, 17 tramos ferroviarios (10 gondola de Metrocable Línea P, Línea K y Línea J; 7 subway de Metro Línea A; 3 sin nombre en 23_24/23_25/24_22), 3 estaciones (Acevedo en 26_17 y Caribe en 24_22 con rail en su tile; Tricentenario en 25_19 sin rail en su tile/vecinos en OSM horneado) y 0 diferencias en bordes/esquinas (149 aristas, 145 esquinas)."
     },
     {
       "id": "medellin-nororiente",
