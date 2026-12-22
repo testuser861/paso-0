@@ -1276,6 +1276,73 @@
         "26_17",
         "26_18"
       ]
+    },
+    {
+      "id": "medellin-nororiente",
+      "nombre": "Medellín: Nororiente",
+      "tiles": [
+        "24_23",
+        "24_24",
+        "25_20",
+        "25_21",
+        "25_22",
+        "25_23",
+        "25_24",
+        "25_25",
+        "26_19",
+        "26_20",
+        "26_21",
+        "26_22",
+        "26_23",
+        "26_24",
+        "26_25",
+        "27_16",
+        "27_17",
+        "27_18",
+        "27_19",
+        "27_20",
+        "27_21",
+        "27_22",
+        "27_23",
+        "27_24",
+        "27_25",
+        "28_16",
+        "28_17",
+        "28_18",
+        "28_19",
+        "28_20",
+        "28_21",
+        "28_22",
+        "28_23",
+        "28_24",
+        "28_25",
+        "29_16",
+        "29_17",
+        "29_18",
+        "29_19",
+        "29_20",
+        "29_21",
+        "29_22",
+        "29_23",
+        "29_24",
+        "29_25",
+        "30_17",
+        "30_18",
+        "30_19",
+        "30_20",
+        "30_21",
+        "30_22",
+        "30_23",
+        "30_24",
+        "30_25",
+        "31_18",
+        "31_19",
+        "31_20",
+        "31_21",
+        "31_22",
+        "31_23",
+        "31_24"
+      ]
     }
   ],
   "municipalities": [
@@ -1344,7 +1411,8 @@
     "El Picacho",
     "Comuna 6 - Doce de Octubre",
     "Comuna 5 - Castilla",
-    "Comuna 2 - Santa Cruz"
+    "Comuna 2 - Santa Cruz",
+    "Comuna 1 - Popular"
   ],
   "tiles": {
     "1_58": {
@@ -10970,6 +11038,494 @@
       "roads": 232,
       "minY": 1461.5,
       "maxY": 1531.6
+    },
+    "27_16": {
+      "region": "medellin-nororiente",
+      "bytes": 58087,
+      "buildings": 655,
+      "roads": 100,
+      "minY": 1417.8,
+      "maxY": 1505.8
+    },
+    "28_16": {
+      "region": "medellin-nororiente",
+      "bytes": 65576,
+      "buildings": 943,
+      "roads": 83,
+      "minY": 1463.6,
+      "maxY": 1586.3
+    },
+    "29_16": {
+      "region": "medellin-nororiente",
+      "bytes": 50841,
+      "buildings": 560,
+      "roads": 44,
+      "minY": 1540,
+      "maxY": 1674.1
+    },
+    "27_17": {
+      "region": "medellin-nororiente",
+      "bytes": 51647,
+      "buildings": 623,
+      "roads": 65,
+      "minY": 1422.1,
+      "maxY": 1525.2
+    },
+    "28_17": {
+      "region": "medellin-nororiente",
+      "bytes": 61383,
+      "buildings": 1018,
+      "roads": 46,
+      "minY": 1494.8,
+      "maxY": 1629.3
+    },
+    "29_17": {
+      "region": "medellin-nororiente",
+      "bytes": 76091,
+      "buildings": 1120,
+      "roads": 81,
+      "minY": 1585.2,
+      "maxY": 1792.5
+    },
+    "30_17": {
+      "region": "medellin-nororiente",
+      "bytes": 81602,
+      "buildings": 1233,
+      "roads": 77,
+      "minY": 1674.1,
+      "maxY": 1844.6
+    },
+    "27_18": {
+      "region": "medellin-nororiente",
+      "bytes": 63411,
+      "buildings": 916,
+      "roads": 95,
+      "minY": 1446.6,
+      "maxY": 1572.2
+    },
+    "28_18": {
+      "region": "medellin-nororiente",
+      "bytes": 68884,
+      "buildings": 1072,
+      "roads": 83,
+      "minY": 1524.5,
+      "maxY": 1678.2
+    },
+    "29_18": {
+      "region": "medellin-nororiente",
+      "bytes": 88144,
+      "buildings": 1320,
+      "roads": 94,
+      "minY": 1629.3,
+      "maxY": 1803.2
+    },
+    "30_18": {
+      "region": "medellin-nororiente",
+      "bytes": 72823,
+      "buildings": 1089,
+      "roads": 64,
+      "minY": 1774.6,
+      "maxY": 1945
+    },
+    "31_18": {
+      "region": "medellin-nororiente",
+      "bytes": 79878,
+      "buildings": 838,
+      "roads": 87,
+      "minY": 1841.9,
+      "maxY": 2073.4
+    },
+    "26_19": {
+      "region": "medellin-nororiente",
+      "bytes": 63285,
+      "buildings": 958,
+      "roads": 72,
+      "minY": 1436.3,
+      "maxY": 1513.2
+    },
+    "27_19": {
+      "region": "medellin-nororiente",
+      "bytes": 62430,
+      "buildings": 1094,
+      "roads": 50,
+      "minY": 1475.5,
+      "maxY": 1583.7
+    },
+    "28_19": {
+      "region": "medellin-nororiente",
+      "bytes": 64542,
+      "buildings": 922,
+      "roads": 77,
+      "minY": 1566.9,
+      "maxY": 1688.2
+    },
+    "29_19": {
+      "region": "medellin-nororiente",
+      "bytes": 73544,
+      "buildings": 1069,
+      "roads": 84,
+      "minY": 1655,
+      "maxY": 1796.1
+    },
+    "30_19": {
+      "region": "medellin-nororiente",
+      "bytes": 86072,
+      "buildings": 1116,
+      "roads": 116,
+      "minY": 1769,
+      "maxY": 1972.5
+    },
+    "31_19": {
+      "region": "medellin-nororiente",
+      "bytes": 103020,
+      "buildings": 1333,
+      "roads": 117,
+      "minY": 1928.9,
+      "maxY": 2164.7
+    },
+    "25_20": {
+      "region": "medellin-nororiente",
+      "bytes": 51390,
+      "buildings": 54,
+      "roads": 152,
+      "minY": 1430.1,
+      "maxY": 1501.8
+    },
+    "26_20": {
+      "region": "medellin-nororiente",
+      "bytes": 27823,
+      "buildings": 111,
+      "roads": 30,
+      "minY": 1466.5,
+      "maxY": 1539.8
+    },
+    "27_20": {
+      "region": "medellin-nororiente",
+      "bytes": 40904,
+      "buildings": 301,
+      "roads": 67,
+      "minY": 1492.6,
+      "maxY": 1592.7
+    },
+    "28_20": {
+      "region": "medellin-nororiente",
+      "bytes": 64789,
+      "buildings": 954,
+      "roads": 79,
+      "minY": 1568,
+      "maxY": 1691.3
+    },
+    "29_20": {
+      "region": "medellin-nororiente",
+      "bytes": 67100,
+      "buildings": 1039,
+      "roads": 63,
+      "minY": 1657.4,
+      "maxY": 1798.3
+    },
+    "30_20": {
+      "region": "medellin-nororiente",
+      "bytes": 103972,
+      "buildings": 1651,
+      "roads": 83,
+      "minY": 1773.8,
+      "maxY": 1973.4
+    },
+    "31_20": {
+      "region": "medellin-nororiente",
+      "bytes": 99292,
+      "buildings": 1339,
+      "roads": 111,
+      "minY": 1942.8,
+      "maxY": 2174
+    },
+    "25_21": {
+      "region": "medellin-nororiente",
+      "bytes": 39379,
+      "buildings": 220,
+      "roads": 67,
+      "minY": 1431,
+      "maxY": 1524
+    },
+    "26_21": {
+      "region": "medellin-nororiente",
+      "bytes": 46982,
+      "buildings": 792,
+      "roads": 68,
+      "minY": 1495.9,
+      "maxY": 1545.5
+    },
+    "27_21": {
+      "region": "medellin-nororiente",
+      "bytes": 58240,
+      "buildings": 1007,
+      "roads": 110,
+      "minY": 1526.9,
+      "maxY": 1598.1
+    },
+    "28_21": {
+      "region": "medellin-nororiente",
+      "bytes": 74997,
+      "buildings": 1385,
+      "roads": 91,
+      "minY": 1584.8,
+      "maxY": 1706
+    },
+    "29_21": {
+      "region": "medellin-nororiente",
+      "bytes": 50291,
+      "buildings": 408,
+      "roads": 87,
+      "minY": 1669,
+      "maxY": 1805.6
+    },
+    "30_21": {
+      "region": "medellin-nororiente",
+      "bytes": 99602,
+      "buildings": 1049,
+      "roads": 155,
+      "minY": 1771.3,
+      "maxY": 2071.7
+    },
+    "31_21": {
+      "region": "medellin-nororiente",
+      "bytes": 115743,
+      "buildings": 1091,
+      "roads": 209,
+      "minY": 1970.3,
+      "maxY": 2256.9
+    },
+    "25_22": {
+      "region": "medellin-nororiente",
+      "bytes": 54176,
+      "buildings": 446,
+      "roads": 126,
+      "minY": 1442.1,
+      "maxY": 1510.2
+    },
+    "26_22": {
+      "region": "medellin-nororiente",
+      "bytes": 62147,
+      "buildings": 1103,
+      "roads": 61,
+      "minY": 1470.1,
+      "maxY": 1537.7
+    },
+    "27_22": {
+      "region": "medellin-nororiente",
+      "bytes": 72432,
+      "buildings": 1324,
+      "roads": 91,
+      "minY": 1522.4,
+      "maxY": 1596.2
+    },
+    "28_22": {
+      "region": "medellin-nororiente",
+      "bytes": 72163,
+      "buildings": 1439,
+      "roads": 74,
+      "minY": 1586.5,
+      "maxY": 1705.6
+    },
+    "29_22": {
+      "region": "medellin-nororiente",
+      "bytes": 57108,
+      "buildings": 680,
+      "roads": 77,
+      "minY": 1675.3,
+      "maxY": 1815.6
+    },
+    "30_22": {
+      "region": "medellin-nororiente",
+      "bytes": 100585,
+      "buildings": 1031,
+      "roads": 129,
+      "minY": 1779.3,
+      "maxY": 2087.7
+    },
+    "31_22": {
+      "region": "medellin-nororiente",
+      "bytes": 122143,
+      "buildings": 1451,
+      "roads": 182,
+      "minY": 1999.4,
+      "maxY": 2185.3
+    },
+    "24_23": {
+      "region": "medellin-nororiente",
+      "bytes": 34338,
+      "buildings": 13,
+      "roads": 86,
+      "minY": 1433.6,
+      "maxY": 1468.1
+    },
+    "25_23": {
+      "region": "medellin-nororiente",
+      "bytes": 47266,
+      "buildings": 275,
+      "roads": 144,
+      "minY": 1445.1,
+      "maxY": 1474.2
+    },
+    "26_23": {
+      "region": "medellin-nororiente",
+      "bytes": 63136,
+      "buildings": 1117,
+      "roads": 69,
+      "minY": 1462.7,
+      "maxY": 1534.6
+    },
+    "27_23": {
+      "region": "medellin-nororiente",
+      "bytes": 64611,
+      "buildings": 1278,
+      "roads": 64,
+      "minY": 1512.6,
+      "maxY": 1595.9
+    },
+    "28_23": {
+      "region": "medellin-nororiente",
+      "bytes": 49132,
+      "buildings": 784,
+      "roads": 54,
+      "minY": 1585.1,
+      "maxY": 1685.5
+    },
+    "29_23": {
+      "region": "medellin-nororiente",
+      "bytes": 42026,
+      "buildings": 264,
+      "roads": 73,
+      "minY": 1668.1,
+      "maxY": 1787.8
+    },
+    "30_23": {
+      "region": "medellin-nororiente",
+      "bytes": 68752,
+      "buildings": 810,
+      "roads": 63,
+      "minY": 1770.3,
+      "maxY": 2000.7
+    },
+    "31_23": {
+      "region": "medellin-nororiente",
+      "bytes": 85891,
+      "buildings": 1024,
+      "roads": 90,
+      "minY": 1963.1,
+      "maxY": 2169.8
+    },
+    "24_24": {
+      "region": "medellin-nororiente",
+      "bytes": 54308,
+      "buildings": 32,
+      "roads": 282,
+      "minY": 1436.1,
+      "maxY": 1470.1
+    },
+    "25_24": {
+      "region": "medellin-nororiente",
+      "bytes": 57737,
+      "buildings": 171,
+      "roads": 239,
+      "minY": 1444.7,
+      "maxY": 1487.8
+    },
+    "26_24": {
+      "region": "medellin-nororiente",
+      "bytes": 59426,
+      "buildings": 897,
+      "roads": 104,
+      "minY": 1458.6,
+      "maxY": 1520.2
+    },
+    "27_24": {
+      "region": "medellin-nororiente",
+      "bytes": 62686,
+      "buildings": 915,
+      "roads": 108,
+      "minY": 1512.1,
+      "maxY": 1587.4
+    },
+    "28_24": {
+      "region": "medellin-nororiente",
+      "bytes": 46418,
+      "buildings": 477,
+      "roads": 51,
+      "minY": 1579.6,
+      "maxY": 1680
+    },
+    "29_24": {
+      "region": "medellin-nororiente",
+      "bytes": 33615,
+      "buildings": 83,
+      "roads": 73,
+      "minY": 1662.7,
+      "maxY": 1779.7
+    },
+    "30_24": {
+      "region": "medellin-nororiente",
+      "bytes": 74331,
+      "buildings": 690,
+      "roads": 119,
+      "minY": 1750.9,
+      "maxY": 1996.2
+    },
+    "31_24": {
+      "region": "medellin-nororiente",
+      "bytes": 100600,
+      "buildings": 1363,
+      "roads": 134,
+      "minY": 1879.8,
+      "maxY": 2120.6
+    },
+    "25_25": {
+      "region": "medellin-nororiente",
+      "bytes": 60142,
+      "buildings": 207,
+      "roads": 223,
+      "minY": 1462.9,
+      "maxY": 1495.2
+    },
+    "26_25": {
+      "region": "medellin-nororiente",
+      "bytes": 39550,
+      "buildings": 243,
+      "roads": 78,
+      "minY": 1485.1,
+      "maxY": 1547.7
+    },
+    "27_25": {
+      "region": "medellin-nororiente",
+      "bytes": 45325,
+      "buildings": 233,
+      "roads": 118,
+      "minY": 1516.9,
+      "maxY": 1598.2
+    },
+    "28_25": {
+      "region": "medellin-nororiente",
+      "bytes": 38278,
+      "buildings": 181,
+      "roads": 65,
+      "minY": 1580.3,
+      "maxY": 1676.1
+    },
+    "29_25": {
+      "region": "medellin-nororiente",
+      "bytes": 39139,
+      "buildings": 209,
+      "roads": 86,
+      "minY": 1662.1,
+      "maxY": 1766.9
+    },
+    "30_25": {
+      "region": "medellin-nororiente",
+      "bytes": 75990,
+      "buildings": 650,
+      "roads": 144,
+      "minY": 1751.8,
+      "maxY": 1949.7
     }
   },
   "attribution": [
