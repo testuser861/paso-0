@@ -27,8 +27,10 @@ export const JUNCTION_COLLINEAR_DEG = 20;
 export const JUNCTION_TRANSITION_MIN_M = 10.0;
 export const JUNCTION_TRANSITION_MAX_M = 30.0;
 export const JUNCTION_MAX_SLOPE = 0.08; // 8% max longitudinal slope in transition
+export const JUNCTION_MAX_PLANE_SLOPE = 0.12; // 12% max fitted plane slope for sloped junctions
 export const JUNCTION_TERRAIN_SINK_M = 0.02; // 2 cm under junction polygon
 export const JUNCTION_TERRAIN_BLEND_M = 4.0; // 4 m smooth blend outside polygon
+export const MAX_TERRAIN_GRADE_DELTA_M = 2.5; // Max vertical terrain cut/fill before emitting retaining walls
 export const JUNCTION_SIGNAL_RADIUS_M = 25.0;
 export const JUNCTION_CROSSING_RADIUS_M = 15.0;
 
@@ -598,8 +600,12 @@ export interface ComputedJunction {
   polyZ: number[];
   /** For each polygon edge `i -> (i+1)%N`, true if it is a leg mouth edge (no skirt!) */
   polyEdgeIsLeg: boolean[];
-  /** Single flat junction surface Y in game meters (includes unified Y offset) */
+  /** Fitted junction plane Y at (centerX, centerZ) in game meters (includes unified Y offset) */
   surfaceY: number;
+  /** Fitted junction plane slope dY/dX (clamped so hypot(planeSlopeX, planeSlopeZ) <= 0.12) */
+  planeSlopeX: number;
+  /** Fitted junction plane slope dY/dZ (clamped so hypot(planeSlopeX, planeSlopeZ) <= 0.12) */
+  planeSlopeZ: number;
   /** Axis-aligned bounding box in tile-local XZ */
   minX: number;
   maxX: number;
@@ -609,6 +615,119 @@ export interface ComputedJunction {
   usedConvexHull: boolean;
   /** Triangulated polygon indices into (polyX, polyZ) — triples */
   triIndices: number[];
+}
+
+/** Evaluates a junction's fitted sloped surface plane height at tile-local (lx, lz). */
+export function evalJunctionSurfaceY(
+  j: Pick<ComputedJunction, 'centerX' | 'centerZ' | 'surfaceY' | 'planeSlopeX' | 'planeSlopeZ'>,
+  lx: number,
+  lz: number
+): number {
+  return j.surfaceY + j.planeSlopeX * (lx - j.centerX) + j.planeSlopeZ * (lz - j.centerZ);
+}
+
+/**
+ * Fits a width-weighted least-squares plane `y = a + bx*(x-cx) + bz*(z-cz)` to leg cut-point heights,
+ * clamping the gradient magnitude to `maxSlope` (default 12%). Falls back gracefully for collinear/2-leg cases.
+ */
+function fitJunctionPlane(
+  cx: number,
+  cz: number,
+  ptsX: ReadonlyArray<number>,
+  ptsZ: ReadonlyArray<number>,
+  ptsY: ReadonlyArray<number>,
+  weights: ReadonlyArray<number>,
+  maxSlope = JUNCTION_MAX_PLANE_SLOPE
+): { a: number; bx: number; bz: number } {
+  const n = ptsX.length;
+  if (n === 0) return { a: 0, bx: 0, bz: 0 };
+
+  let sW = 0;
+  let sX = 0;
+  let sZ = 0;
+  let sY = 0;
+  let sXX = 0;
+  let sXZ = 0;
+  let sZZ = 0;
+  let sXY = 0;
+  let sZY = 0;
+
+  for (let i = 0; i < n; i++) {
+    const w = Math.max(0.1, weights[i]);
+    const dx = ptsX[i] - cx;
+    const dz = ptsZ[i] - cz;
+    const y = ptsY[i];
+    sW += w;
+    sX += w * dx;
+    sZ += w * dz;
+    sY += w * y;
+    sXX += w * dx * dx;
+    sXZ += w * dx * dz;
+    sZZ += w * dz * dz;
+    sXY += w * dx * y;
+    sZY += w * dz * y;
+  }
+
+  const meanY = sW > 0 ? sY / sW : 0;
+  if (n === 1 || sW <= 1e-6) return { a: meanY, bx: 0, bz: 0 };
+
+  // Centered covariance matrix for numerical stability
+  const meanX = sX / sW;
+  const meanZ = sZ / sW;
+  const cXX = sXX - sW * meanX * meanX;
+  const cXZ = sXZ - sW * meanX * meanZ;
+  const cZZ = sZZ - sW * meanZ * meanZ;
+  const cXY = sXY - sW * meanX * meanY;
+  const cZY = sZY - sW * meanZ * meanY;
+
+  let bx = 0;
+  let bz = 0;
+  const det = cXX * cZZ - cXZ * cXZ;
+  if (det > 1e-2) {
+    bx = (cZZ * cXY - cXZ * cZY) / det;
+    bz = (cXX * cZY - cXZ * cXY) / det;
+  } else {
+    // Rank-deficient (e.g. 2 legs or collinear legs): fit slope along principal direction only
+    const trace = cXX + cZZ;
+    if (trace > 1e-2) {
+      // Eigenvector of 2x2 symmetric matrix for largest eigenvalue
+      const diff = cXX - cZZ;
+      const rad = Math.hypot(diff, 2 * cXZ);
+      const lambda = 0.5 * (trace + rad);
+      let vx = cXZ;
+      let vz = lambda - cXX;
+      if (Math.hypot(vx, vz) < 1e-6) {
+        vx = lambda - cZZ;
+        vz = cXZ;
+      }
+      const vLen = Math.hypot(vx, vz) || 1;
+      vx /= vLen;
+      vz /= vLen;
+      const num = vx * cXY + vz * cZY;
+      const den = vx * (cXX * vx + cXZ * vz) + vz * (cXZ * vx + cZZ * vz);
+      if (den > 1e-2) {
+        const slopeAlong = num / den;
+        bx = slopeAlong * vx;
+        bz = slopeAlong * vz;
+      }
+    }
+  }
+
+  if (!Number.isFinite(bx) || !Number.isFinite(bz)) {
+    bx = 0;
+    bz = 0;
+  }
+
+  const grad = Math.hypot(bx, bz);
+  if (grad > maxSlope && grad > 1e-9) {
+    const scale = maxSlope / grad;
+    bx *= scale;
+    bz *= scale;
+  }
+
+  // Recompute intercept so clamped plane stays vertically centered on weighted leg cut heights
+  const a = meanY - bx * meanX - bz * meanZ;
+  return { a: Number.isFinite(a) ? a : meanY, bx, bz };
 }
 
 export interface JunctionDebugData {
@@ -1760,16 +1879,26 @@ export function computeTileJunctionNetwork(
       if (polyZ[i] > maxZ) maxZ = polyZ[i];
     }
 
-    // Single flat surface height: width-weighted average terrain height at leg cut points,
-    // clamped to [terrainMinUnderPoly - 0.5, terrainMaxUnderPoly + 0.5], then + unified Y offset.
-    let wSum = 0;
-    let hWSum = 0;
+    // Sloped least-squares junction plane fit to leg cut-point heights (max slope <= 12%).
+    const legPtsX: number[] = new Array(legs.length);
+    const legPtsZ: number[] = new Array(legs.length);
+    const legPtsY: number[] = new Array(legs.length);
+    const legWeights: number[] = new Array(legs.length);
     for (let i = 0; i < legs.length; i++) {
-      const h = sampleH(legs[i].cutX, legs[i].cutZ);
-      hWSum += h * legs[i].widthM;
-      wSum += legs[i].widthM;
+      legPtsX[i] = legs[i].cutX;
+      legPtsZ[i] = legs[i].cutZ;
+      legPtsY[i] = sampleH(legs[i].cutX, legs[i].cutZ);
+      legWeights[i] = legs[i].widthM;
     }
-    const avgLegTerrain = wSum > 0 ? hWSum / wSum : sampleH(centerX, centerZ);
+    const fitted = fitJunctionPlane(
+      centerX,
+      centerZ,
+      legPtsX,
+      legPtsZ,
+      legPtsY,
+      legWeights,
+      JUNCTION_MAX_PLANE_SLOPE
+    );
 
     let polyMinH = sampleH(centerX, centerZ);
     let polyMaxH = polyMinH;
@@ -1778,8 +1907,10 @@ export function computeTileJunctionNetwork(
       if (hp < polyMinH) polyMinH = hp;
       if (hp > polyMaxH) polyMaxH = hp;
     }
-    const clampedTerrainY = Math.max(polyMinH - 0.5, Math.min(polyMaxH + 0.5, avgLegTerrain));
+    const clampedTerrainY = Math.max(polyMinH - 0.5, Math.min(polyMaxH + 0.5, fitted.a));
     const surfaceY = clampedTerrainY + yOffsetM;
+    const planeSlopeX = fitted.bx;
+    const planeSlopeZ = fitted.bz;
 
     const ownedByTile =
       centerX >= -halfTile && centerX < halfTile && centerZ >= -halfTile && centerZ < halfTile;
@@ -1799,6 +1930,8 @@ export function computeTileJunctionNetwork(
       polyZ,
       polyEdgeIsLeg,
       surfaceY,
+      planeSlopeX,
+      planeSlopeZ,
       minX,
       maxX,
       minZ,
@@ -2130,8 +2263,13 @@ export function applyJunctionTransitionsToProfiles(
     const halfCap = hasStart && hasEnd ? totalLen * 0.5 : totalLen;
 
     if (hasStart) {
-      const targetY = bind.startJunction!.surfaceY;
-      const dy = targetY - ys[0];
+      const sj = bind.startJunction!;
+      const targetCenterY = evalJunctionSurfaceY(sj, xs[0], zs[0]);
+      const targetLeftY = evalJunctionSurfaceY(sj, xs[0] + lOffX[0], zs[0] + lOffZ[0]);
+      const targetRightY = evalJunctionSurfaceY(sj, xs[0] + rOffX[0], zs[0] + rOffZ[0]);
+      const dy = targetCenterY - ys[0];
+      const dLeft = targetLeftY - leftYs[0];
+      const dRight = targetRightY - rightYs[0];
       // smoothstep peak derivative is 1.5 -> L >= 1.5 * |dy| / 0.08 guarantees slope <= 8%
       const minL = Math.max(JUNCTION_TRANSITION_MIN_M, 2.0 * prof.road.widthM);
       const slopeL = (1.5 * Math.abs(dy)) / JUNCTION_MAX_SLOPE;
@@ -2140,22 +2278,32 @@ export function applyJunctionTransitionsToProfiles(
         const d = dists[k];
         if (d > L) break;
         const w = L > 1e-4 ? smoothstep01(1 - d / L) : 1;
-        const curBank = 0.5 * (leftYs[k] - rightYs[k]);
-        const nextY = ys[k] + dy * w;
-        const nextBank = curBank * (1 - w);
-        ys[k] = nextY;
-        leftYs[k] = nextY + nextBank;
-        rightYs[k] = nextY - nextBank;
+        ys[k] = ys[k] + dy * w;
+        leftYs[k] = leftYs[k] + dLeft * w;
+        rightYs[k] = rightYs[k] + dRight * w;
       }
-      ys[0] = targetY;
-      leftYs[0] = targetY;
-      rightYs[0] = targetY;
+      ys[0] = targetCenterY;
+      leftYs[0] = targetLeftY;
+      rightYs[0] = targetRightY;
+      if (count > 2) {
+        if (Math.hypot(xs[1] + lOffX[1] - (xs[0] + lOffX[0]), zs[1] + lOffZ[1] - (zs[0] + lOffZ[0])) < 0.05) {
+          leftYs[1] = targetLeftY;
+        }
+        if (Math.hypot(xs[1] + rOffX[1] - (xs[0] + rOffX[0]), zs[1] + rOffZ[1] - (zs[0] + rOffZ[0])) < 0.05) {
+          rightYs[1] = targetRightY;
+        }
+      }
     }
 
     if (hasEnd) {
       const last = count - 1;
-      const targetY = bind.endJunction!.surfaceY;
-      const dy = targetY - ys[last];
+      const ej = bind.endJunction!;
+      const targetCenterY = evalJunctionSurfaceY(ej, xs[last], zs[last]);
+      const targetLeftY = evalJunctionSurfaceY(ej, xs[last] + lOffX[last], zs[last] + lOffZ[last]);
+      const targetRightY = evalJunctionSurfaceY(ej, xs[last] + rOffX[last], zs[last] + rOffZ[last]);
+      const dy = targetCenterY - ys[last];
+      const dLeft = targetLeftY - leftYs[last];
+      const dRight = targetRightY - rightYs[last];
       const minL = Math.max(JUNCTION_TRANSITION_MIN_M, 2.0 * prof.road.widthM);
       const slopeL = (1.5 * Math.abs(dy)) / JUNCTION_MAX_SLOPE;
       const L = Math.min(halfCap, Math.max(minL, Math.min(JUNCTION_TRANSITION_MAX_M, slopeL)));
@@ -2163,16 +2311,32 @@ export function applyJunctionTransitionsToProfiles(
         const d = totalLen - dists[k];
         if (d > L) break;
         const w = L > 1e-4 ? smoothstep01(1 - d / L) : 1;
-        const curBank = 0.5 * (leftYs[k] - rightYs[k]);
-        const nextY = ys[k] + dy * w;
-        const nextBank = curBank * (1 - w);
-        ys[k] = nextY;
-        leftYs[k] = nextY + nextBank;
-        rightYs[k] = nextY - nextBank;
+        ys[k] = ys[k] + dy * w;
+        leftYs[k] = leftYs[k] + dLeft * w;
+        rightYs[k] = rightYs[k] + dRight * w;
       }
-      ys[last] = targetY;
-      leftYs[last] = targetY;
-      rightYs[last] = targetY;
+      ys[last] = targetCenterY;
+      leftYs[last] = targetLeftY;
+      rightYs[last] = targetRightY;
+      if (count > 2) {
+        const prev = last - 1;
+        if (
+          Math.hypot(
+            xs[prev] + lOffX[prev] - (xs[last] + lOffX[last]),
+            zs[prev] + lOffZ[prev] - (zs[last] + lOffZ[last])
+          ) < 0.05
+        ) {
+          leftYs[prev] = targetLeftY;
+        }
+        if (
+          Math.hypot(
+            xs[prev] + rOffX[prev] - (xs[last] + rOffX[last]),
+            zs[prev] + rOffZ[prev] - (zs[last] + rOffZ[last])
+          ) < 0.05
+        ) {
+          rightYs[prev] = targetRightY;
+        }
+      }
     }
 
     recomputeNormals(prof);
@@ -2201,32 +2365,36 @@ export function buildJunctionDebugData(junctions: ReadonlyArray<ComputedJunction
   for (let i = 0; i < junctions.length; i++) {
     const j = junctions[i];
     if (!j.ownedByTile) continue;
-    const y = j.surfaceY + lift;
     const n = j.polyX.length;
     for (let k = 0; k < n; k++) {
       const k1 = (k + 1) % n;
-      polygonLines[pi++] = j.polyX[k];
-      polygonLines[pi++] = y;
-      polygonLines[pi++] = j.polyZ[k];
-      polygonLines[pi++] = j.polyX[k1];
-      polygonLines[pi++] = y;
-      polygonLines[pi++] = j.polyZ[k1];
+      const ax = j.polyX[k];
+      const az = j.polyZ[k];
+      const bx = j.polyX[k1];
+      const bz = j.polyZ[k1];
+      polygonLines[pi++] = ax;
+      polygonLines[pi++] = evalJunctionSurfaceY(j, ax, az) + lift;
+      polygonLines[pi++] = az;
+      polygonLines[pi++] = bx;
+      polygonLines[pi++] = evalJunctionSurfaceY(j, bx, bz) + lift;
+      polygonLines[pi++] = bz;
     }
     for (let l = 0; l < j.legs.length; l++) {
       const leg = j.legs[l];
       const r = 0.8;
+      const y = evalJunctionSurfaceY(j, leg.cutX, leg.cutZ) + lift + 0.08;
       cutPointMarkers[mi++] = leg.cutX - r;
-      cutPointMarkers[mi++] = y + 0.08;
+      cutPointMarkers[mi++] = y;
       cutPointMarkers[mi++] = leg.cutZ - r;
       cutPointMarkers[mi++] = leg.cutX + r;
-      cutPointMarkers[mi++] = y + 0.08;
+      cutPointMarkers[mi++] = y;
       cutPointMarkers[mi++] = leg.cutZ + r;
 
       cutPointMarkers[mi++] = leg.cutX - r;
-      cutPointMarkers[mi++] = y + 0.08;
+      cutPointMarkers[mi++] = y;
       cutPointMarkers[mi++] = leg.cutZ + r;
       cutPointMarkers[mi++] = leg.cutX + r;
-      cutPointMarkers[mi++] = y + 0.08;
+      cutPointMarkers[mi++] = y;
       cutPointMarkers[mi++] = leg.cutZ - r;
     }
   }
@@ -2275,7 +2443,6 @@ export function gradeTerrainUnderJunctions(
 
   for (let ji = 0; ji < junctions.length; ji++) {
     const j = junctions[ji];
-    const targetY = j.surfaceY - sinkM;
     let hasSidewalkLeg = false;
     for (let li = 0; li < j.legs.length; li++) {
       const cls = j.legs[li].roadClass;
@@ -2303,6 +2470,7 @@ export function gradeTerrainUnderJunctions(
       for (let cx = c0; cx <= c1; cx++) {
         const gx = -halfTile + cx * spacingM;
         const sd = pointToPolygonSignedDistXZ(gx, gz, j.polyX, j.polyZ);
+        const targetY = evalJunctionSurfaceY(j, gx, gz) - sinkM;
         const idx = rowOff + cx;
         if (sd <= corePad) {
           const tier = 3;

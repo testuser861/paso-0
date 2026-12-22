@@ -1,7 +1,7 @@
 import type { RoadNode, RoadSegment, StaticCollider } from '../../game/types';
 import { STREET_LAMP_LENS_HEIGHT_M } from '../../game/streetLamps';
 import { POLE_COLLISION_RADIUS, POLE_HEIGHT_M } from '../../game/trafficSignalPoles';
-import { dmToGameY } from './aburraGeometry';
+import { dmToGameY, type RetainingWallSegment } from './aburraGeometry';
 import type { AburraLatLng, TileData } from './types';
 
 const METERS_PER_DEG_LAT = 110574;
@@ -10,7 +10,10 @@ const METERS_PER_DEG_LAT = 110574;
  * Builds static 'poly' colliders in world XZ for all buildings and 'circle' colliders
  * for street lamps and traffic signals inside a near-ring tile.
  */
-export function buildTileStaticColliders(tile: TileData): StaticCollider[] {
+export function buildTileStaticColliders(
+  tile: TileData,
+  retainingWallSegments?: ReadonlyArray<RetainingWallSegment>
+): StaticCollider[] {
   const out: StaticCollider[] = [];
   const cx = tile.centerX;
   const cz = tile.centerZ;
@@ -86,6 +89,40 @@ export function buildTileStaticColliders(tile: TileData): StaticCollider[] {
         z: cz + sg.zDm * 0.1,
         radius: POLE_COLLISION_RADIUS,
         height: POLE_HEIGHT_M,
+      });
+    }
+  }
+
+  if (retainingWallSegments && retainingWallSegments.length > 0) {
+    const halfThick = 0.22;
+    for (let i = 0; i < retainingWallSegments.length; i++) {
+      const w = retainingWallSegments[i];
+      const dx = w.bx - w.ax;
+      const dz = w.bz - w.az;
+      const len = Math.hypot(dx, dz);
+      if (len < 0.2) continue;
+      const wallH = Math.max(0.5, w.yTop - w.yBot);
+      const nx = (-dz / len) * halfThick;
+      const nz = (dx / len) * halfThick;
+      const ax = cx + w.ax;
+      const az = cz + w.az;
+      const bx = cx + w.bx;
+      const bz = cz + w.bz;
+      const centerX = 0.5 * (ax + bx);
+      const centerZ = 0.5 * (az + bz);
+      out.push({
+        kind: 'poly',
+        id: `aburra-rwall-${tile.id}-${i}`,
+        x: centerX,
+        z: centerZ,
+        radius: 0.5 * len + halfThick + 0.25,
+        pts: [
+          [ax + nx, az + nz],
+          [bx + nx, bz + nz],
+          [bx - nx, bz - nz],
+          [ax - nx, az - nz],
+        ],
+        height: wallH,
       });
     }
   }

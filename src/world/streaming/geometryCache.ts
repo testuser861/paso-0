@@ -2,6 +2,7 @@ import type {
   MetroStationPlacement,
   RawIndexedGeometryData,
   RawNonIndexedGeometryData,
+  RetainingWallSegment,
   TileMidGeometryBundle,
   TileNearGeometryBundle,
   TilePropPlacements,
@@ -13,7 +14,7 @@ import { TileRoadSurfaceIndex } from './roadSurfaceIndex';
  * Increment whenever `aburraGeometry.ts`, `roadJunctions.ts`, or prop placement
  * changes in a way that alters generated tile geometry or props.
  */
-export const GEOMETRY_GENERATOR_VERSION = 1;
+export const GEOMETRY_GENERATOR_VERSION = 2;
 
 export const GEOMETRY_CACHE_DB_NAME = 'aburra-geometry-cache';
 export const GEOMETRY_CACHE_STORE_NAME = 'bundles';
@@ -56,6 +57,8 @@ export interface SerializableTileNearBundle {
   sidewalks: RawNonIndexedGeometryData | null;
   bridges: RawNonIndexedGeometryData | null;
   tunnelPortals: RawNonIndexedGeometryData | null;
+  retainingWalls: RawNonIndexedGeometryData | null;
+  retainingWallSegments: RetainingWallSegment[];
   water: RawNonIndexedGeometryData | null;
   green: RawNonIndexedGeometryData | null;
   plazas: RawNonIndexedGeometryData | null;
@@ -80,6 +83,7 @@ export interface SerializableTileMidBundle {
   roadMarkings: RawNonIndexedGeometryData | null;
   sidewalks: RawNonIndexedGeometryData | null;
   bridges: RawNonIndexedGeometryData | null;
+  retainingWalls: RawNonIndexedGeometryData | null;
   water: RawNonIndexedGeometryData | null;
   green: RawNonIndexedGeometryData | null;
   plazas: RawNonIndexedGeometryData | null;
@@ -215,6 +219,8 @@ export function toSerializableNearBundle(bundle: TileNearGeometryBundle): Serial
     sidewalks: bundle.sidewalks,
     bridges: bundle.bridges,
     tunnelPortals: bundle.tunnelPortals,
+    retainingWalls: bundle.retainingWalls ?? null,
+    retainingWallSegments: bundle.retainingWallSegments ?? [],
     water: bundle.water,
     green: bundle.green,
     plazas: bundle.plazas,
@@ -241,6 +247,7 @@ export function toSerializableMidBundle(bundle: TileMidGeometryBundle): Serializ
     roadMarkings: bundle.roadMarkings ?? null,
     sidewalks: bundle.sidewalks,
     bridges: bundle.bridges,
+    retainingWalls: bundle.retainingWalls ?? null,
     water: bundle.water,
     green: bundle.green,
     plazas: bundle.plazas,
@@ -288,6 +295,7 @@ export function estimateSerializedBundleBytes(bundle: SerializableTileBundle): n
   total += addNonIndexedBytes(bundle.roadMarkings, seen);
   total += addNonIndexedBytes(bundle.sidewalks, seen);
   total += addNonIndexedBytes(bundle.bridges, seen);
+  total += addNonIndexedBytes(bundle.retainingWalls, seen);
   total += addNonIndexedBytes(bundle.water, seen);
   total += addNonIndexedBytes(bundle.green, seen);
   total += addNonIndexedBytes(bundle.plazas, seen);
@@ -397,6 +405,7 @@ export function collectBundleTransferables(bundle: SerializableTileBundle): Arra
   collectNonIndexedTransferables(bundle.roadMarkings, seen, out);
   collectNonIndexedTransferables(bundle.sidewalks, seen, out);
   collectNonIndexedTransferables(bundle.bridges, seen, out);
+  collectNonIndexedTransferables(bundle.retainingWalls, seen, out);
   collectNonIndexedTransferables(bundle.water, seen, out);
   collectNonIndexedTransferables(bundle.green, seen, out);
   collectNonIndexedTransferables(bundle.plazas, seen, out);
@@ -484,6 +493,8 @@ export function cloneSerializableBundle(bundle: SerializableTileBundle): Seriali
       sidewalks: cloneRawNonIndexed(bundle.sidewalks),
       bridges: cloneRawNonIndexed(bundle.bridges),
       tunnelPortals: cloneRawNonIndexed(bundle.tunnelPortals),
+      retainingWalls: cloneRawNonIndexed(bundle.retainingWalls),
+      retainingWallSegments: bundle.retainingWallSegments.map((seg) => ({ ...seg })),
       water: cloneRawNonIndexed(bundle.water),
       green: cloneRawNonIndexed(bundle.green),
       plazas: cloneRawNonIndexed(bundle.plazas),
@@ -526,6 +537,7 @@ export function cloneSerializableBundle(bundle: SerializableTileBundle): Seriali
     roadMarkings: cloneRawNonIndexed(bundle.roadMarkings),
     sidewalks: cloneRawNonIndexed(bundle.sidewalks),
     bridges: cloneRawNonIndexed(bundle.bridges),
+    retainingWalls: cloneRawNonIndexed(bundle.retainingWalls),
     water: cloneRawNonIndexed(bundle.water),
     green: cloneRawNonIndexed(bundle.green),
     plazas: cloneRawNonIndexed(bundle.plazas),
@@ -577,6 +589,7 @@ interface EnvelopeHeader {
     sameGraded: boolean;
   };
   hasJunctionDebug?: boolean;
+  retainingWallSegments?: RetainingWallSegment[];
   layers: Record<string, {
     indexed?: boolean;
     positions: number;
@@ -797,6 +810,7 @@ export async function encodeGeometryBundleForCache(
   addLayer('roadMarkings', bundle.roadMarkings);
   addLayer('sidewalks', bundle.sidewalks);
   addLayer('bridges', bundle.bridges);
+  addLayer('retainingWalls', bundle.retainingWalls);
   addLayer('water', bundle.water);
   addLayer('green', bundle.green);
   addLayer('plazas', bundle.plazas);
@@ -819,6 +833,7 @@ export async function encodeGeometryBundleForCache(
     addLayer('roofs', bundle.roofs);
     addLayer('windows', bundle.windows);
     header.metroStations = bundle.metroStations;
+    header.retainingWallSegments = bundle.retainingWallSegments;
 
     const si = bundle.surfaceIndex;
     const sameGraded =
@@ -968,6 +983,8 @@ export async function decodeGeometryBundleFromCache(
       sidewalks: readNonIndexed('sidewalks'),
       bridges: readNonIndexed('bridges'),
       tunnelPortals: readNonIndexed('tunnelPortals'),
+      retainingWalls: readNonIndexed('retainingWalls'),
+      retainingWallSegments: header.retainingWallSegments ?? [],
       water: readNonIndexed('water'),
       green: readNonIndexed('green'),
       plazas: readNonIndexed('plazas'),
@@ -1023,6 +1040,7 @@ export async function decodeGeometryBundleFromCache(
     roadMarkings: readNonIndexed('roadMarkings'),
     sidewalks: readNonIndexed('sidewalks'),
     bridges: readNonIndexed('bridges'),
+    retainingWalls: readNonIndexed('retainingWalls'),
     water: readNonIndexed('water'),
     green: readNonIndexed('green'),
     plazas: readNonIndexed('plazas'),
