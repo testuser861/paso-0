@@ -223,6 +223,7 @@ export class TreeSystem {
   // Nursery ("Vivero") inspection row group
   private nurseryGroup: THREE.Group | null = null;
   private readonly nurseryMats: THREE.Material[] = [];
+  private shadowsEnabled = true;
 
   // Reusable scratch buffers for zero-GC classification
   private readonly lod0Desired = new Int32Array(TREE_MODEL_COUNT);
@@ -365,7 +366,16 @@ export class TreeSystem {
     const oldMesh = lod === 0 ? this.lod0Meshes[modelIdx] : this.lod1Meshes[modelIdx];
     const geo = lod === 0 ? this.lod0Geos[modelIdx] : this.lod1Geos[modelIdx];
     const mat = lod === 0 ? this.materials.lod0Material : this.materials.lod1Material;
-    const newMesh = this.createStandardPoolMesh(geo, mat, newCap, lod === 0, oldMesh.name);
+    const newMesh = this.createStandardPoolMesh(
+      geo,
+      mat,
+      newCap,
+      lod === 0 && this.shadowsEnabled,
+      oldMesh.name
+    );
+    if (lod === 0) {
+      newMesh.customDepthMaterial = this.materials.depthMaterial;
+    }
     this.root.remove(oldMesh);
     oldMesh.dispose();
     this.root.add(newMesh);
@@ -680,6 +690,18 @@ export class TreeSystem {
     cameraPos: THREE.Vector3;
   }): void {
     this.materials.updateEnvironment(params);
+  }
+
+  setShadowsEnabled(enabled: boolean): void {
+    if (this.shadowsEnabled === enabled) return;
+    this.shadowsEnabled = enabled;
+    for (let m = 0; m < TREE_MODEL_COUNT; m++) {
+      this.lod0Meshes[m].castShadow = enabled;
+    }
+  }
+
+  getShadowsEnabled(): boolean {
+    return this.shadowsEnabled;
   }
 
   getNurseryInfo(): TreeNurseryModelInfo[] {

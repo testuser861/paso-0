@@ -661,28 +661,33 @@ function buildUpperArmGeos(side: -1 | 1, isPolice: boolean): {
   cuff.rotateX(Math.PI * 0.5);
   placed(cuff, 0, sleeveBottom + 0.004, -side * 0.031);
 
-  // Exposed upper elbow bicep connecting sleeve smoothly down into the elbow joint ball at y = -0.24
+  // Exposed upper arm connecting sleeve smoothly down to the elbow pivot at y = -0.24,
+  // with a strictly recessed inner plug tucked inside the forearm (zero visible sphere or band).
   const skinTop = sleeveBottom + 0.02;
-  const skinLen = skinTop - (-0.24);
-  const skinCyl = new THREE.CylinderGeometry(0.051, 0.047, skinLen, 10);
-  placed(skinCyl, 0, (skinTop - 0.24) * 0.5, -side * 0.026, -side * 0.04, 0, 0);
-
-  // Rounded elbow end cap centered right at pivot y = -0.24
-  const elbowCap = new THREE.SphereGeometry(0.047, 10, 8);
-  placed(elbowCap, 0, -0.24, -side * 0.022);
+  const skinPts = [
+    new THREE.Vector2(0.001, skinTop),
+    new THREE.Vector2(0.051, skinTop),
+    new THREE.Vector2(0.046, -0.239),
+    new THREE.Vector2(0.039, -0.241),
+    new THREE.Vector2(0.037, -0.256),
+    new THREE.Vector2(0.030, -0.270),
+    new THREE.Vector2(0.017, -0.279),
+    new THREE.Vector2(0.001, -0.282),
+  ];
+  const skinLathe = new THREE.LatheGeometry(skinPts, 10);
+  placed(skinLathe, 0, 0, -side * 0.022);
 
   return {
     sleeve: mergeNormalized([shoulderCap, sleeve, cuff]),
-    skin: mergeNormalized([skinCyl, elbowCap]),
+    skin: mergeNormalized([skinLathe]),
   };
 }
 
 function buildForearmHandGeo(side: -1 | 1): THREE.BufferGeometry {
-  // Elbow joint sphere matching upper arm cap exactly -> ZERO gap when bending!
-  const elbowBall = placed(new THREE.SphereGeometry(0.047, 10, 8), 0, 0, -side * 0.022);
-
-  // Tapered athletic forearm down to slender wrist
+  // Tapered athletic forearm down to slender wrist (tucked slightly past pivot with no protruding joint sphere)
   const forearmPts = [
+    new THREE.Vector2(0.001, 0.014),
+    new THREE.Vector2(0.043, 0.011),
     new THREE.Vector2(0.046, 0.0),
     new THREE.Vector2(0.047, -0.045),
     new THREE.Vector2(0.041, -0.105),
@@ -701,7 +706,7 @@ function buildForearmHandGeo(side: -1 | 1): THREE.BufferGeometry {
   const thumb = new THREE.CapsuleGeometry(0.012, 0.032, 4, 6);
   placed(thumb, 0.033, -0.244, -side * 0.036, side * 0.22, 0, -0.42);
 
-  return mergeNormalized([elbowBall, forearm, palm, fingers, thumb]);
+  return mergeNormalized([forearm, palm, fingers, thumb]);
 }
 
 function buildThighGeo(): THREE.BufferGeometry {
@@ -709,20 +714,24 @@ function buildThighGeo(): THREE.BufferGeometry {
   const hipBall = new THREE.SphereGeometry(0.094, 12, 10);
   placed(hipBall, 0, 0.0, 0, 0, 0, 0, 'XYZ', 1.04, 1.02, 0.96);
 
-  // Straight athletic quad/hamstring down to knee pivot (y = -0.28)
+  // Straight athletic quad/hamstring down to knee pivot (y = -0.28),
+  // with a strictly recessed inner plug tucked inside the shin (zero visible knee sphere).
   const pts = [
     new THREE.Vector2(0.001, 0.01),
     new THREE.Vector2(0.089, 0.0),
     new THREE.Vector2(0.086, -0.07),
     new THREE.Vector2(0.080, -0.16),
     new THREE.Vector2(0.071, -0.255),
-    new THREE.Vector2(0.068, -0.28),
-    new THREE.Vector2(0.001, -0.285),
+    new THREE.Vector2(0.067, -0.279),
+    new THREE.Vector2(0.059, -0.281),
+    new THREE.Vector2(0.056, -0.302),
+    new THREE.Vector2(0.045, -0.320),
+    new THREE.Vector2(0.026, -0.332),
+    new THREE.Vector2(0.001, -0.336),
   ];
   const thigh = placed(new THREE.LatheGeometry(pts, 12), 0, 0, 0, 0, 0, 0, 'XYZ', 1.05, 1, 0.96);
-  const kneeCap = placed(new THREE.SphereGeometry(0.068, 10, 8), 0, -0.28, 0, 0, 0, 0, 'XYZ', 1.05, 1.0, 0.96);
 
-  return mergeNormalized([hipBall, thigh, kneeCap]);
+  return mergeNormalized([hipBall, thigh]);
 }
 
 function buildShinLegGeos(): {
@@ -731,12 +740,11 @@ function buildShinLegGeos(): {
   shoeUpper: THREE.BufferGeometry;
   shoeSole: THREE.BufferGeometry;
 } {
-  // Knee ball centered at (0, 0, 0) matching thigh kneeCap exactly -> ZERO gap when knee bends!
-  const kneeBall = placed(new THREE.SphereGeometry(0.068, 10, 8), 0, 0, 0, 0, 0, 0, 'XYZ', 1.05, 1.0, 0.96);
-
-  // Clean straight-tracking lower leg with subtle natural calf curve behind (-X)
+  // Clean straight-tracking lower leg with subtle natural calf curve behind (-X) and tucked top cap (no protruding knee sphere)
   const shinPts = [
-    new THREE.Vector2(0.067, 0.0),
+    new THREE.Vector2(0.001, 0.016),
+    new THREE.Vector2(0.062, 0.013),
+    new THREE.Vector2(0.066, 0.0),
     new THREE.Vector2(0.068, -0.055),
     new THREE.Vector2(0.067, -0.105),
     new THREE.Vector2(0.061, -0.175),
@@ -775,7 +783,7 @@ function buildShinLegGeos(): {
   placed(sole, 0.028, -0.326, 0);
 
   return {
-    pants: mergeNormalized([kneeBall, shin, hemCuff]),
+    pants: mergeNormalized([shin, hemCuff]),
     sock,
     shoeUpper: mergeNormalized([heel, toe, tongue]),
     shoeSole: sole,

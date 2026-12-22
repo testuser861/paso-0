@@ -101,10 +101,10 @@ test('torso shoulder yoke and pelvis overlap arm and leg sockets seamlessly', ()
   assert.ok(pelvisBox.max.y >= torsoBox.min.y, 'pelvis must overlap bottom of shirt hem');
   assert.ok(pelvisBox.min.y <= CHAR_HIP_Y - 0.06, 'pelvis must enclose hip ball socket');
 
-  // Thigh overlaps knee cap cleanly & sole sits flush at world y = 0
+  // Thigh recessed inner plug extends into shin & sole sits flush at world y = 0
   assert.ok(thighBox.max.y >= 0.05, 'thigh hip ball must rise above hip pivot');
-  assert.ok(thighBox.min.y <= -CHAR_THIGH_LEN - 0.05, 'thigh must reach knee ball center');
-  assert.ok(shinBox.max.y >= 0.05, 'shin knee ball must overlap thigh bottom');
+  assert.ok(thighBox.min.y <= -CHAR_THIGH_LEN - 0.05, 'thigh recessed plug must extend past knee pivot');
+  assert.ok(shinBox.max.y > 0.005 && shinBox.max.y <= 0.025, 'shin top must tuck cleanly past knee pivot without protruding sphere');
 
   const standingSoleBottomY = CHAR_HIP_Y - CHAR_THIGH_LEN + soleBox.min.y;
   assert.ok(
@@ -113,7 +113,7 @@ test('torso shoulder yoke and pelvis overlap arm and leg sockets seamlessly', ()
   );
 });
 
-test('arm elbow caps overlap continuously, mirror symmetrically, and hands center near weapon mount', () => {
+test('arm elbow plugs overlap continuously without protruding spheres, mirror symmetrically, and hands center near weapon mount', () => {
   const a = getCharacterSharedAssets();
   const upperSkinLBox = bboxOf(a.upperArmSkinLGeo);
   const upperSkinRBox = bboxOf(a.upperArmSkinRGeo);
@@ -122,12 +122,12 @@ test('arm elbow caps overlap continuously, mirror symmetrically, and hands cente
   const forearmLBox = bboxOf(a.forearmHandLGeo);
   const forearmRBox = bboxOf(a.forearmHandRGeo);
 
-  assert.ok(upperSkinLBox.min.y <= -CHAR_UPPER_ARM_LEN - 0.04, 'civilian left upper arm covers elbow ball');
-  assert.ok(upperSkinRBox.min.y <= -CHAR_UPPER_ARM_LEN - 0.04, 'civilian right upper arm covers elbow ball');
-  assert.ok(upperPolSkinLBox.min.y <= -CHAR_UPPER_ARM_LEN - 0.04, 'police left upper arm covers elbow ball');
-  assert.ok(upperPolSkinRBox.min.y <= -CHAR_UPPER_ARM_LEN - 0.04, 'police right upper arm covers elbow ball');
-  assert.ok(forearmLBox.max.y >= 0.04, 'left forearm covers elbow ball');
-  assert.ok(forearmRBox.max.y >= 0.04, 'right forearm covers elbow ball');
+  assert.ok(upperSkinLBox.min.y <= -CHAR_UPPER_ARM_LEN - 0.04, 'civilian left upper arm plug extends past elbow pivot');
+  assert.ok(upperSkinRBox.min.y <= -CHAR_UPPER_ARM_LEN - 0.04, 'civilian right upper arm plug extends past elbow pivot');
+  assert.ok(upperPolSkinLBox.min.y <= -CHAR_UPPER_ARM_LEN - 0.04, 'police left upper arm plug extends past elbow pivot');
+  assert.ok(upperPolSkinRBox.min.y <= -CHAR_UPPER_ARM_LEN - 0.04, 'police right upper arm plug extends past elbow pivot');
+  assert.ok(forearmLBox.max.y > 0.005 && forearmLBox.max.y <= 0.025, 'left forearm top tucks cleanly without protruding sphere');
+  assert.ok(forearmRBox.max.y > 0.005 && forearmRBox.max.y <= 0.025, 'right forearm top tucks cleanly without protruding sphere');
   assert.ok(
     forearmRBox.min.y <= -CHAR_LOWER_ARM_LEN - 0.04,
     'right hand extends cleanly past wrist pivot for weapon grips'

@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import type { CaldasPlace, LatLng } from '../game/types';
 import { setActiveMap } from '../game/activeMap';
 import { CALDAS_MAP } from '../game/geo';
-import type { GraphicsPreset } from '../game/graphicsSettings';
+import type { EffectiveRenderBudgets, GraphicsPreset } from '../game/graphicsSettings';
 import { ABURRA_CALDAS_SPAWN, ABURRA_REGIONS, ABURRA_VALLEY_ORIGIN } from '../world/aburraConfig';
 import { createValleMapDefinition } from '../world/valleMap';
 import { snapToNearestGraphRoad } from '../world/streaming/aburraGraph';
@@ -17,6 +17,7 @@ import {
   type AburraStreamingWorldStats,
 } from './AburraStreamingWorld';
 import type { TextureCompressionCaps } from './textureCompression';
+import type { BuildingShadowContext } from '../game/buildingShadowCull';
 import type { BuildingGlobalLightingInput, WorldProps3D } from './worldProps3d';
 import { TreeSystem, type TreeNurseryModelInfo, type TreeSystemStats } from './trees/TreeSystem';
 
@@ -284,7 +285,13 @@ export function createValleWorldProps3D(
     syncTrafficSignalPoles() {
       // Traffic signal poles are currently Caldas clásico-specific
     },
-    updateWorldStreaming(cameraOrPos: THREE.Camera | THREE.Vector3) {
+    updateWorldStreaming(
+      cameraOrPos: THREE.Camera | THREE.Vector3,
+      budgets?: EffectiveRenderBudgets,
+      shadowsEnabled = true,
+      dynamicLodScale = 1,
+      shadowCtx?: BuildingShadowContext
+    ) {
       const t0 = performance.now();
       if (cameraOrPos instanceof THREE.Vector3) {
         _camWorldPos.copy(cameraOrPos);
@@ -330,6 +337,14 @@ export function createValleWorldProps3D(
       streamer.update(focusX, focusZ, vx, vz, movingFast);
       world.syncFromStreamer();
       world.flushBuildQueue(DEFAULT_MAX_TILES_PER_FRAME, DEFAULT_BUILD_BUDGET_MS);
+      const frustumM = budgets?.shadowFrustumM ?? 60;
+      const castDistM = (budgets?.shadowCastChunkDistM ?? frustumM + 55) * Math.max(0.5, dynamicLodScale);
+      const sFocusX = shadowCtx?.focusX ?? focusX;
+      const sFocusZ = shadowCtx?.focusZ ?? focusZ;
+      const sSunX = shadowCtx?.sunDirX ?? _sunDir.x;
+      const sSunZ = shadowCtx?.sunDirZ ?? _sunDir.z;
+      const activeShadows = shadowsEnabled && (budgets ? budgets.shadowMapSize > 0 : true);
+      world.updateShadows(sFocusX, sFocusZ, sSunX, sSunZ, frustumM, castDistM, activeShadows);
       world.updateTrees(_camWorldPos, nowMs);
       lastWorldStats = world.getStats();
       lastStreamingMs = performance.now() - t0;

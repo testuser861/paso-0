@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { setDynamicSurfaceProvider, setDynamicSurfaceRoadSegments } from '../game/geo';
 import { setDynamicDrivableSegments } from '../game/populationStreaming';
 import { StaticColliderIndex } from '../game/staticColliderIndex';
+import { shouldBuildingChunkCastShadow } from '../game/buildingShadowCull';
 import type { RoadNode, RoadSegment } from '../game/types';
 import {
   BASE_CELLS_PER_SIDE,
@@ -70,6 +71,8 @@ interface TileRig {
   trees: TileTreeInput[];
   isParkMask: Uint8Array | null;
   legacyTreeMeshes: THREE.InstancedMesh[];
+  shadowCasters: THREE.Object3D[];
+  shadowsActive: boolean;
   junctionDebug?: JunctionDebugData;
   debugGroup?: THREE.Group;
   debugGeometries?: THREE.BufferGeometry[];
@@ -322,6 +325,7 @@ export class AburraStreamingWorld {
   private showJunctions = false;
   private treeSystem: TreeSystem | null = null;
   private ownsTreeSystem = false;
+  private lastShadowsEnabled = true;
   private readonly debugPolyMat = new THREE.LineBasicMaterial({
     color: 0x22d3ee,
     depthTest: true,
@@ -622,6 +626,7 @@ export class AburraStreamingWorld {
     const geometries: THREE.BufferGeometry[] = [];
     const instancedMeshes: THREE.InstancedMesh[] = [];
     const legacyTreeMeshes: THREE.InstancedMesh[] = [];
+    const shadowCasters: THREE.Object3D[] = [];
     let tileTrees: TileTreeInput[] = [];
     let tileIsParkMask: Uint8Array | null = null;
     const spriteMaterials: THREE.SpriteMaterial[] = [];
@@ -631,7 +636,9 @@ export class AburraStreamingWorld {
       mat: THREE.Material,
       name: string,
       withLodWinAttr = false,
-      renderOrder = 0
+      renderOrder = 0,
+      castShadow = false,
+      receiveShadow = true
     ): void => {
       if (!geomData) return;
       const geom = this.trackGeometry(createNonIndexedBufferGeometry(geomData));
@@ -640,9 +647,14 @@ export class AburraStreamingWorld {
       const mesh = new THREE.Mesh(geom, mat);
       mesh.name = name;
       mesh.renderOrder = renderOrder;
+      mesh.castShadow = castShadow && this.lastShadowsEnabled;
+      mesh.receiveShadow = receiveShadow;
       mesh.matrixAutoUpdate = false;
       mesh.updateMatrix();
       group.add(mesh);
+      if (castShadow) {
+        shadowCasters.push(mesh);
+      }
     };
 
     const mountTileProps = (props: TilePropPlacements): void => {
@@ -689,9 +701,14 @@ export class AburraStreamingWorld {
         if (crownsInst.instanceColor) crownsInst.instanceColor.needsUpdate = true;
         trunksInst.computeBoundingSphere();
         crownsInst.computeBoundingSphere();
+        trunksInst.castShadow = this.lastShadowsEnabled;
+        trunksInst.receiveShadow = true;
+        crownsInst.castShadow = this.lastShadowsEnabled;
+        crownsInst.receiveShadow = true;
         group.add(trunksInst, crownsInst);
         instancedMeshes.push(trunksInst, crownsInst);
         legacyTreeMeshes.push(trunksInst, crownsInst);
+        shadowCasters.push(trunksInst, crownsInst);
       }
 
       if (props.streetLamps.length > 0 && this.materials.iron && this.materials.lampBulb) {
@@ -713,8 +730,11 @@ export class AburraStreamingWorld {
         bulbsInst.instanceMatrix.needsUpdate = true;
         lampsInst.computeBoundingSphere();
         bulbsInst.computeBoundingSphere();
+        lampsInst.castShadow = this.lastShadowsEnabled;
+        lampsInst.receiveShadow = true;
         group.add(lampsInst, bulbsInst);
         instancedMeshes.push(lampsInst, bulbsInst);
+        shadowCasters.push(lampsInst);
       }
 
       if (
@@ -763,8 +783,13 @@ export class AburraStreamingWorld {
         postsInst.computeBoundingSphere();
         trimsInst.computeBoundingSphere();
         lensesInst.computeBoundingSphere();
+        postsInst.castShadow = this.lastShadowsEnabled;
+        postsInst.receiveShadow = true;
+        trimsInst.castShadow = this.lastShadowsEnabled;
+        trimsInst.receiveShadow = true;
         group.add(postsInst, trimsInst, lensesInst);
         instancedMeshes.push(postsInst, trimsInst, lensesInst);
+        shadowCasters.push(postsInst, trimsInst);
       }
     };
 
@@ -797,38 +822,44 @@ export class AburraStreamingWorld {
       terrainMesh = new THREE.Mesh(terrainGeom, this.materials.terrain);
       terrainMesh.name = 'terrain';
       terrainMesh.renderOrder = -1;
+      terrainMesh.receiveShadow = true;
+      terrainMesh.castShadow = false;
       terrainMesh.matrixAutoUpdate = false;
       terrainMesh.updateMatrix();
       group.add(terrainMesh);
 
-      addMesh(bundle.green, this.materials.green, 'green', false, 0);
-      addMesh(bundle.plazas, plazaMat, 'plazas', false, 1);
-      addMesh(bundle.roads, this.materials.roads, 'roads', false, 2);
+      addMesh(bundle.green, this.materials.green, 'green', false, 0, false, true);
+      addMesh(bundle.plazas, plazaMat, 'plazas', false, 1, false, true);
+      addMesh(bundle.roads, this.materials.roads, 'roads', false, 2, false, true);
       addMesh(
         bundle.intersections ?? null,
         this.materials.intersections ?? this.materials.bridges,
         'intersections',
         false,
-        2
+        2,
+        false,
+        true
       );
       addMesh(
         bundle.roadMarkings ?? null,
         this.materials.roadMarkings ?? this.materials.tunnelPortals,
         'road-markings',
         false,
-        3
+        3,
+        false,
+        true
       );
-      addMesh(bundle.sidewalks, sidewalkMat, 'sidewalks', false, 3);
-      addMesh(bundle.bridges, this.materials.bridges, 'bridges', false, 3);
-      addMesh(bundle.tunnelPortals, this.materials.tunnelPortals, 'tunnel-portals', false, 4);
-      addMesh(bundle.water, this.materials.water, 'water', false, 1);
-      addMesh(bundle.rail, this.materials.rail, 'rail', false, 2);
-      addMesh(bundle.metroStationPlatforms, this.materials.rail, 'metro-stations', false, 3);
+      addMesh(bundle.sidewalks, sidewalkMat, 'sidewalks', false, 3, false, true);
+      addMesh(bundle.bridges, this.materials.bridges, 'bridges', false, 3, true, true);
+      addMesh(bundle.tunnelPortals, this.materials.tunnelPortals, 'tunnel-portals', false, 4, true, true);
+      addMesh(bundle.water, this.materials.water, 'water', false, 1, false, false);
+      addMesh(bundle.rail, this.materials.rail, 'rail', false, 2, true, true);
+      addMesh(bundle.metroStationPlatforms, this.materials.rail, 'metro-stations', false, 3, true, true);
       mountMetroStationLabels(bundle.metroStations, group, spriteMaterials, textures);
-      addMesh(bundle.walls, this.materials.walls, 'buildings-walls');
-      addMesh(bundle.trim, this.materials.trim, 'buildings-trim');
-      addMesh(bundle.roofs, this.materials.roofs, 'buildings-roofs');
-      addMesh(bundle.windows, this.materials.windows, 'buildings-windows');
+      addMesh(bundle.walls, this.materials.walls, 'buildings-walls', false, 0, true, true);
+      addMesh(bundle.trim, this.materials.trim, 'buildings-trim', false, 0, false, true);
+      addMesh(bundle.roofs, this.materials.roofs, 'buildings-roofs', false, 0, true, true);
+      addMesh(bundle.windows, this.materials.windows, 'buildings-windows', false, 0, false, false);
       mountTileProps(bundle.props);
     } else {
       const bundle = buildTileMidGeometryBundle(
@@ -845,32 +876,38 @@ export class AburraStreamingWorld {
       terrainMesh = new THREE.Mesh(terrainGeom, this.materials.terrain);
       terrainMesh.name = 'terrain';
       terrainMesh.renderOrder = -1;
+      terrainMesh.receiveShadow = true;
+      terrainMesh.castShadow = false;
       terrainMesh.matrixAutoUpdate = false;
       terrainMesh.updateMatrix();
       group.add(terrainMesh);
 
-      addMesh(bundle.green, this.materials.green, 'green', false, 0);
-      addMesh(bundle.plazas, plazaMat, 'plazas', false, 1);
-      addMesh(bundle.roads, this.materials.roads, 'roads', false, 2);
+      addMesh(bundle.green, this.materials.green, 'green', false, 0, false, true);
+      addMesh(bundle.plazas, plazaMat, 'plazas', false, 1, false, true);
+      addMesh(bundle.roads, this.materials.roads, 'roads', false, 2, false, true);
       addMesh(
         bundle.intersections ?? null,
         this.materials.intersections ?? this.materials.bridges,
         'intersections',
         false,
-        2
+        2,
+        false,
+        true
       );
       addMesh(
         bundle.roadMarkings ?? null,
         this.materials.roadMarkings ?? this.materials.tunnelPortals,
         'road-markings',
         false,
-        3
+        3,
+        false,
+        true
       );
-      addMesh(bundle.sidewalks, sidewalkMat, 'sidewalks', false, 3);
-      addMesh(bundle.bridges, this.materials.bridges, 'bridges', false, 3);
-      addMesh(bundle.water, this.materials.water, 'water', false, 1);
-      addMesh(bundle.rail, this.materials.rail, 'rail', false, 2);
-      addMesh(bundle.buildingsSimple, this.materials.buildingsSimple, 'buildings-simple', true);
+      addMesh(bundle.sidewalks, sidewalkMat, 'sidewalks', false, 3, false, true);
+      addMesh(bundle.bridges, this.materials.bridges, 'bridges', false, 3, true, true);
+      addMesh(bundle.water, this.materials.water, 'water', false, 1, false, false);
+      addMesh(bundle.rail, this.materials.rail, 'rail', false, 2, true, true);
+      addMesh(bundle.buildingsSimple, this.materials.buildingsSimple, 'buildings-simple', true, 0, true, true);
       mountTileProps(bundle.props);
     }
 
@@ -912,6 +949,8 @@ export class AburraStreamingWorld {
       trees: tileTrees,
       isParkMask: tileIsParkMask,
       legacyTreeMeshes,
+      shadowCasters,
+      shadowsActive: this.lastShadowsEnabled,
       junctionDebug,
     };
     if (this.showJunctions && junctionDebug) {
@@ -958,6 +997,7 @@ export class AburraStreamingWorld {
 
     this.detachJunctionDebug(rig);
     rig.legacyTreeMeshes.length = 0;
+    rig.shadowCasters.length = 0;
     rig.trees.length = 0;
     rig.isParkMask = null;
     if (this.treeSystem) {
@@ -1031,6 +1071,8 @@ export class AburraStreamingWorld {
 
     const mesh = new THREE.Mesh(geometry, this.materials.baseTerrain);
     mesh.name = `aburra-base-mesh-${key}`;
+    mesh.receiveShadow = true;
+    mesh.castShadow = false;
     mesh.matrixAutoUpdate = false;
     mesh.updateMatrix();
 
@@ -1223,10 +1265,56 @@ export class AburraStreamingWorld {
         legacy.dispose();
         const idx = rig.instancedMeshes.indexOf(legacy);
         if (idx >= 0) rig.instancedMeshes.splice(idx, 1);
+        const sIdx = rig.shadowCasters.indexOf(legacy);
+        if (sIdx >= 0) rig.shadowCasters.splice(sIdx, 1);
       }
       rig.legacyTreeMeshes.length = 0;
       if (rig.trees.length > 0) {
         treeSystem.registerTile(rig.key, rig.centerX, rig.centerZ, rig.trees, rig.isParkMask);
+      }
+    });
+    treeSystem.setShadowsEnabled(this.lastShadowsEnabled);
+  }
+
+  /**
+   * Applies the exact same sunward frustum culling as Caldas clásico (shouldBuildingChunkCastShadow)
+   * across loaded streaming tiles so only nearby/sunward buildings, bridges, stations, lamps,
+   * signals, and trees cast into the global BasicShadowMap.
+   */
+  updateShadows(
+    focusX: number,
+    focusZ: number,
+    sunDirX: number,
+    sunDirZ: number,
+    shadowFrustumM: number,
+    shadowCastDistM: number,
+    shadowsEnabled: boolean
+  ): void {
+    this.lastShadowsEnabled = shadowsEnabled;
+    if (this.treeSystem) {
+      this.treeSystem.setShadowsEnabled(shadowsEnabled);
+    }
+    const tileSize = this.streamer.getManifest()?.tileSize ?? 500;
+    const tileRadius = tileSize * Math.SQRT1_2;
+
+    this.tileRigs.forEach((rig) => {
+      const castSh = shouldBuildingChunkCastShadow(
+        rig.centerX,
+        rig.centerZ,
+        tileRadius,
+        focusX,
+        focusZ,
+        sunDirX,
+        sunDirZ,
+        shadowFrustumM,
+        shadowCastDistM,
+        shadowsEnabled
+      );
+      if (rig.shadowsActive === castSh) return;
+      rig.shadowsActive = castSh;
+      const casters = rig.shadowCasters;
+      for (let i = 0; i < casters.length; i++) {
+        casters[i].castShadow = castSh;
       }
     });
   }

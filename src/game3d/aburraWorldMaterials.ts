@@ -510,6 +510,15 @@ export function createAburraWorldMaterials(
     )
   );
 
+  // Match Caldas clásico (worldProps3d.ts): prevent single-sided winding or thin overhangs/roofs from leaking sunlight
+  walls.shadowSide = THREE.DoubleSide;
+  trim.shadowSide = THREE.DoubleSide;
+  roofs.shadowSide = THREE.DoubleSide;
+  buildingsSimple.shadowSide = THREE.DoubleSide;
+  bridges.shadowSide = THREE.DoubleSide;
+  tunnelPortals.shadowSide = THREE.DoubleSide;
+  rail.shadowSide = THREE.DoubleSide;
+
   return {
     terrain,
     baseTerrain,
