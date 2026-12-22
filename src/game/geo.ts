@@ -154,18 +154,69 @@ export function elevationMetersAtXZ(x: number, z: number): number {
   return baseAltitudeM + groundHeightAtXZ(x, z);
 }
 
+export interface DynamicSurfaceSample {
+  y: number;
+  nx: number;
+  ny: number;
+  nz: number;
+  /** 0 = asphalt, 1 = sidewalk, 2 = bridge, 3 = graded terrain */
+  kind: number;
+  roadClass: number;
+  isBridge: boolean;
+}
+
+export interface DynamicSurfaceProvider {
+  sampleSurfaceInPlace(
+    x: number,
+    z: number,
+    refY: number | undefined,
+    out: DynamicSurfaceSample
+  ): boolean;
+}
+
+let dynamicSurfaceProvider: DynamicSurfaceProvider | null = null;
+const _dynSurfScratch: DynamicSurfaceSample = {
+  y: 0,
+  nx: 0,
+  ny: 1,
+  nz: 0,
+  kind: 3,
+  roadClass: 99,
+  isBridge: false,
+};
+
+/**
+ * Registers the exact 3D road/bridge/sidewalk/terrain surface provider (used by Valle de Aburrá streaming).
+ * Pass null to restore Caldas clásico analytic surface sampling with zero overhead.
+ */
+export function setDynamicSurfaceProvider(provider: DynamicSurfaceProvider | null): void {
+  dynamicSurfaceProvider = provider;
+}
+
 export function getTerrainSlopeXZInPlace(
   x: number,
   z: number,
   heading: number,
-  out: { pitch: number; roll: number }
+  out: { pitch: number; roll: number },
+  refY?: number
 ): void {
-  const eps = 1.8;
   const fx = Math.cos(heading);
   const fz = Math.sin(heading);
   const rx = -fz;
   const rz = fx;
 
+  if (dynamicSurfaceProvider && getRampRiseAtXZ(x, z) <= 0) {
+    if (dynamicSurfaceProvider.sampleSurfaceInPlace(x, z, refY, _dynSurfScratch)) {
+      const nx = _dynSurfScratch.nx;
+      const ny = _dynSurfScratch.ny;
+      const nz = _dynSurfScratch.nz;
+      out.pitch = Math.atan2(-(nx * fx + nz * fz), ny);
+      out.roll = Math.atan2(nx * rx + nz * rz, ny);
+      return;
+    }
+  }
+
+  const eps = 1.8;
   const fx1 = x + fx * eps;
   const fz1 = z + fz * eps;
   const bx1 = x - fx * eps;
@@ -1218,7 +1269,17 @@ for (let i = 0; i < GREEN_AREA_POLYS.length; i++) {
  * Classifies the physical ground/road surface under world coordinates (x, z)
  * using O(1) single-cell spatial hash lookups (zero allocations).
  */
-export function getSurfaceAtXZ(x: number, z: number): DrivingSurface {
+export function getSurfaceAtXZ(x: number, z: number, refY?: number): DrivingSurface {
+  if (dynamicSurfaceProvider) {
+    if (dynamicSurfaceProvider.sampleSurfaceInPlace(x, z, refY, _dynSurfScratch)) {
+      if (_dynSurfScratch.kind === 0 || _dynSurfScratch.kind === 2) {
+        if (_dynSurfScratch.roadClass <= 1) return 'asphalt_smooth';
+        if (_dynSurfScratch.roadClass <= 3) return 'asphalt_urban';
+        return 'asphalt_rough';
+      }
+      if (_dynSurfScratch.kind === 1) return 'cobblestone';
+    }
+  }
   const activeGrid = dynamicSurfaceRoadGrid ?? surfaceRoadGrid;
   const cx = Math.floor(x / SURFACE_CELL_SIZE);
   const cz = Math.floor(z / SURFACE_CELL_SIZE);
@@ -1404,7 +1465,14 @@ export function getWaterStateAtXZInPlace(x: number, z: number, out: WaterSample)
   const bedY = baseY - _channelProbe.bedDepth;
   const rawDepth = waterSurfaceY > bedY ? waterSurfaceY - bedY : 0;
   probeRoadOrSidewalkInPlace(x, z);
-  const onBridge = _roadProbe.bestRoadClass <= 4 || _roadProbe.onSidewalk;
+  let onBridge = _roadProbe.bestRoadClass <= 4 || _roadProbe.onSidewalk;
+  if (!onBridge && dynamicSurfaceProvider) {
+    if (dynamicSurfaceProvider.sampleSurfaceInPlace(x, z, undefined, _dynSurfScratch)) {
+      if (_dynSurfScratch.isBridge || _dynSurfScratch.kind === 0 || _dynSurfScratch.kind === 2) {
+        onBridge = true;
+      }
+    }
+  }
 
   out.inChannel = true;
   out.inWater = !onBridge && rawDepth > 0.04;
@@ -1423,11 +1491,21 @@ export function getWaterStateAtXZ(x: number, z: number): WaterSample {
 /**
  * Exact drivable/walkable surface elevation at world (x, z), matching the rendered 3D
  * road asphalt (+0.106..+0.114m), raised cobblestone sidewalks & plazas (+0.17m),
- * parks/pitches (+0.085m), and carved Río Medellín riverbed beneath non-bridge spans.
+ * parks/pitches (+0.085m), carved Río Medellín riverbed beneath non-bridge spans,
+ * and (when streaming Valle de Aburrá) exact conformed road/bridge/sidewalk/graded terrain triangles.
  */
-export function surfaceHeightAtXZ(x: number, z: number): number {
-  const baseY = groundHeightAtXZ(x, z);
+export function surfaceHeightAtXZ(x: number, z: number, refY?: number): number {
   const rampRise = getRampRiseAtXZ(x, z);
+  if (dynamicSurfaceProvider) {
+    if (dynamicSurfaceProvider.sampleSurfaceInPlace(x, z, refY, _dynSurfScratch)) {
+      if (rampRise > 0) {
+        const rampY = groundHeightAtXZ(x, z) + rampRise;
+        return rampY > _dynSurfScratch.y ? rampY : _dynSurfScratch.y;
+      }
+      return _dynSurfScratch.y;
+    }
+  }
+  const baseY = groundHeightAtXZ(x, z);
   const rampY = rampRise > 0 ? baseY + rampRise : -Infinity;
   probeRoadOrSidewalkInPlace(x, z);
 

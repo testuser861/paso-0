@@ -403,8 +403,9 @@ export function computeIndependentWheelAndChassisPoseInPlace(
   pitchImpulse: number,
   rollAngle: number,
   suspOffset: number,
-  surfaceHeightFn: (x: number, z: number) => number,
-  out: IndependentVehiclePose
+  surfaceHeightFn: (x: number, z: number, refY?: number) => number,
+  out: IndependentVehiclePose,
+  refY?: number
 ): IndependentVehiclePose {
   const spec = getVehicleChassisSpec(kind);
   const cosH = Math.cos(heading);
@@ -431,7 +432,7 @@ export function computeIndependentWheelAndChassisPoseInPlace(
     const w = spec.wheels[i];
     const wx = vx + cosH * w.x + rightX * w.z;
     const wz = vz + sinH * w.x + rightZ * w.z;
-    const gy = surfaceHeightFn(wx, wz);
+    const gy = surfaceHeightFn(wx, wz, refY);
 
     groundSum += gy;
     if (gy > maxWheelGround) maxWheelGround = gy;
@@ -462,7 +463,7 @@ export function computeIndependentWheelAndChassisPoseInPlace(
     slot.steerYaw = w.steers ? -steerAngle : 0;
   }
 
-  const baseY = wCount > 0 ? groundSum / wCount : surfaceHeightFn(vx, vz);
+  const baseY = wCount > 0 ? groundSum / wCount : surfaceHeightFn(vx, vz, refY);
   for (let i = 0; i < wCount; i++) {
     const slot = out.wheels[i];
     slot.localY = slot.groundY - baseY + spec.wheels[i].radius;

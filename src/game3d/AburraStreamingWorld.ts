@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { setDynamicSurfaceRoadSegments } from '../game/geo';
+import { setDynamicSurfaceProvider, setDynamicSurfaceRoadSegments } from '../game/geo';
 import { setDynamicDrivableSegments } from '../game/populationStreaming';
 import { StaticColliderIndex } from '../game/staticColliderIndex';
 import type { RoadNode, RoadSegment } from '../game/types';
@@ -11,7 +11,7 @@ import {
   buildLodSupertileGeometryData,
   buildTileMidGeometryBundle,
   buildTileNearGeometryBundle,
-  buildTileTerrainGeometryData,
+  buildTileTerrainGeometryDataCore,
   compactBaseSupertileIndices,
   createIndexedBufferGeometry,
   createNonIndexedBufferGeometry,
@@ -21,6 +21,7 @@ import {
   type RawNonIndexedGeometryData,
   type TilePropPlacements,
 } from '../world/streaming/aburraGeometry';
+import { AburraRoadSurfaceManager } from '../world/streaming/roadSurfaceIndex';
 import { routeOnAburraGraph, type AburraRoutePoint } from '../world/streaming/aburraRouting';
 import {
   clampToPlayableArea,
@@ -59,6 +60,8 @@ interface TileRig {
   neighborMask: number;
   hasUrban: boolean;
   hasColliders: boolean;
+  hasSurfaceIndex: boolean;
+  gradedHeightsY: Float32Array;
   roadChunk: TileRoadGraphChunk | null;
 }
 
@@ -223,6 +226,7 @@ function mountMetroStationLabels(
 export class AburraStreamingWorld {
   readonly rootGroup: THREE.Group;
   readonly colliderIndex: StaticColliderIndex;
+  readonly roadSurfaceManager = new AburraRoadSurfaceManager();
   private readonly scene: THREE.Scene;
   private readonly streamer: TileStreamer;
   private readonly materials: AburraMaterialBundle;
@@ -263,6 +267,10 @@ export class AburraStreamingWorld {
     this.rootGroup = new THREE.Group();
     this.rootGroup.name = 'aburra-streaming-world';
     this.scene.add(this.rootGroup);
+
+    if (this.syncPopulationSegments) {
+      setDynamicSurfaceProvider(this.roadSurfaceManager);
+    }
   }
 
   private trackGeometry(geom: THREE.BufferGeometry): THREE.BufferGeometry {
@@ -395,12 +403,18 @@ export class AburraStreamingWorld {
       const existing = this.tileRigs.get(key);
       if (existing && existing.ring === ring) return;
 
-      // Immediately remove colliders if downgrading from near -> mid
-      if (existing && existing.ring === 'near' && ring === 'mid' && existing.hasColliders) {
-        this.colliderIndex.removeTile(key);
-        existing.hasColliders = false;
-        existing.roadChunk = null;
-        this.populationDirty = true;
+      // Immediately remove colliders & exact surface index if downgrading from near -> mid
+      if (existing && existing.ring === 'near' && ring === 'mid') {
+        if (existing.hasColliders) {
+          this.colliderIndex.removeTile(key);
+          existing.hasColliders = false;
+          existing.roadChunk = null;
+          this.populationDirty = true;
+        }
+        if (existing.hasSurfaceIndex) {
+          this.roadSurfaceManager.removeTile(key);
+          existing.hasSurfaceIndex = false;
+        }
       }
 
       if (this.streamer.getTile(key) && this.streamer.getHeightGrid(key)) {
@@ -430,13 +444,11 @@ export class AburraStreamingWorld {
       this.unloadLodSupertile(lodToUnload[i]);
     }
 
-    // 4. Queue ready base & lod supertiles
+    // 4. Queue ready base supertiles (far lodVolumes are suppressed because they are
+    //    unmasked, oversized, collision-free block boxes that overlap streets and buildings).
     this.desiredSupertileRings.forEach((_, key) => {
       if (!this.baseRigs.has(key) && this.streamer.getBaseGrid(key)) {
         this.enqueueJob({ kind: 'base', key, priority: 2 });
-      }
-      if (!this.lodRigs.has(key) && this.streamer.getLodSupertile(key)) {
-        this.enqueueJob({ kind: 'lod', key, priority: 3 });
       }
     });
 
@@ -668,6 +680,9 @@ export class AburraStreamingWorld {
     const plazaMat = this.materials.plazas ?? this.materials.green;
     const sidewalkMat = this.materials.sidewalks ?? this.materials.tunnelPortals;
 
+    let gradedHeightsY: Float32Array = grid.heightsY;
+    let hasSurfaceIndex = false;
+
     if (ring === 'near') {
       const bundle = buildTileNearGeometryBundle(
         tile,
@@ -676,6 +691,9 @@ export class AburraStreamingWorld {
         manifest.heightSpacing,
         neighbors
       );
+      gradedHeightsY = bundle.gradedHeightsY;
+      this.roadSurfaceManager.insertTile(bundle.surfaceIndex);
+      hasSurfaceIndex = true;
       terrainGeom = this.trackGeometry(createIndexedBufferGeometry(bundle.terrain));
       geometries.push(terrainGeom);
       terrainMesh = new THREE.Mesh(terrainGeom, this.materials.terrain);
@@ -688,6 +706,13 @@ export class AburraStreamingWorld {
       addMesh(bundle.green, this.materials.green, 'green', false, 0);
       addMesh(bundle.plazas, plazaMat, 'plazas', false, 1);
       addMesh(bundle.roads, this.materials.roads, 'roads', false, 2);
+      addMesh(
+        bundle.intersections ?? null,
+        this.materials.intersections ?? this.materials.bridges,
+        'intersections',
+        false,
+        2
+      );
       addMesh(bundle.sidewalks, sidewalkMat, 'sidewalks', false, 3);
       addMesh(bundle.bridges, this.materials.bridges, 'bridges', false, 3);
       addMesh(bundle.tunnelPortals, this.materials.tunnelPortals, 'tunnel-portals', false, 4);
@@ -708,6 +733,7 @@ export class AburraStreamingWorld {
         manifest.heightSpacing,
         neighbors
       );
+      gradedHeightsY = bundle.gradedHeightsY;
       terrainGeom = this.trackGeometry(createIndexedBufferGeometry(bundle.terrain));
       geometries.push(terrainGeom);
       terrainMesh = new THREE.Mesh(terrainGeom, this.materials.terrain);
@@ -720,6 +746,13 @@ export class AburraStreamingWorld {
       addMesh(bundle.green, this.materials.green, 'green', false, 0);
       addMesh(bundle.plazas, plazaMat, 'plazas', false, 1);
       addMesh(bundle.roads, this.materials.roads, 'roads', false, 2);
+      addMesh(
+        bundle.intersections ?? null,
+        this.materials.intersections ?? this.materials.bridges,
+        'intersections',
+        false,
+        2
+      );
       addMesh(bundle.sidewalks, sidewalkMat, 'sidewalks', false, 3);
       addMesh(bundle.bridges, this.materials.bridges, 'bridges', false, 3);
       addMesh(bundle.water, this.materials.water, 'water', false, 1);
@@ -758,6 +791,8 @@ export class AburraStreamingWorld {
       neighborMask,
       hasUrban,
       hasColliders,
+      hasSurfaceIndex,
+      gradedHeightsY,
       roadChunk,
     });
 
@@ -804,6 +839,11 @@ export class AburraStreamingWorld {
       this.populationDirty = true;
     }
 
+    if (rig.hasSurfaceIndex) {
+      this.roadSurfaceManager.removeTile(key);
+      rig.hasSurfaceIndex = false;
+    }
+
     this.refreshBaseCutoutForTile(rig.ix, rig.iz);
     return true;
   }
@@ -817,15 +857,14 @@ export class AburraStreamingWorld {
     const { grids: neighbors, mask } = this.computeNeighborGrids(rig.ix, rig.iz);
     if (mask === rig.neighborMask) return false;
 
-    const tileData = this.streamer.getTile(key);
-    const nextData = buildTileTerrainGeometryData(
+    const nextData = buildTileTerrainGeometryDataCore(
       grid,
+      rig.gradedHeightsY,
       manifest.tileSize,
       manifest.heightSpacing,
       neighbors,
       rig.hasUrban,
-      rig.terrainSampleStep,
-      tileData?.renderRoads
+      rig.terrainSampleStep
     );
     const nextGeom = this.trackGeometry(createIndexedBufferGeometry(nextData));
     const oldGeom = rig.terrainGeom;
@@ -899,34 +938,12 @@ export class AburraStreamingWorld {
   }
 
   mountLodSupertile(key: string): boolean {
-    const lod = this.streamer.getLodSupertile(key);
-    if (!lod) return false;
-
     if (this.lodRigs.has(key)) {
       this.unloadLodSupertile(key);
     }
-
-    const raw = buildLodSupertileGeometryData(lod);
-    if (!raw) return false;
-
-    const geometry = this.trackGeometry(createNonIndexedBufferGeometry(raw));
-    addZeroLodWinAttribute(geometry);
-
-    const mesh = new THREE.Mesh(geometry, this.materials.lodVolumes);
-    mesh.name = `aburra-lod-mesh-${key}`;
-    mesh.matrixAutoUpdate = false;
-    mesh.updateMatrix();
-
-    const group = new THREE.Group();
-    group.name = `aburra-lod-${key}`;
-    group.position.set(lod.centerX, 0, lod.centerZ);
-    group.matrixAutoUpdate = false;
-    group.updateMatrix();
-    group.add(mesh);
-    this.rootGroup.add(group);
-
-    this.lodRigs.set(key, { key, sx: lod.sx, sz: lod.sz, group, mesh, geometry });
-    return true;
+    // Intentionally disabled: far LOD volumes have no per-tile cutout mask and generate
+    // giant collision-free peach/cream boxes across active streets, hillsides, and buildings.
+    return false;
   }
 
   unloadLodSupertile(key: string): boolean {
@@ -1064,9 +1081,12 @@ export class AburraStreamingWorld {
     this.nearRoadNodesCache.length = 0;
     this.nearNodeGameYCache.clear();
 
+    this.roadSurfaceManager.clear();
+
     if (this.syncPopulationSegments) {
       setDynamicDrivableSegments(null);
       setDynamicSurfaceRoadSegments(null);
+      setDynamicSurfaceProvider(null);
     }
 
     this.scene.remove(this.rootGroup);

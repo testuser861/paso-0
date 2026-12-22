@@ -483,7 +483,8 @@ export function syncEntitiesToScene(
         v.rollAngle ?? 0,
         v.suspOffset ?? 0,
         surfaceHeightAtXZ,
-        _vehPoseScratch
+        _vehPoseScratch,
+        v.bodyY
       );
       vehBaseY = pose.baseY;
       const rootWorldY =

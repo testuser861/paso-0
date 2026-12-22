@@ -20,6 +20,7 @@ export interface AburraMaterialBundle {
   terrain: THREE.Material;
   baseTerrain: THREE.Material;
   roads: THREE.Material;
+  intersections?: THREE.Material;
   bridges: THREE.Material;
   tunnelPortals: THREE.Material;
   water: THREE.Material;
@@ -122,6 +123,34 @@ export function createAburraWorldMaterials(
         polygonOffset: true,
         polygonOffsetFactor: -4,
         polygonOffsetUnits: -4,
+      }),
+      {
+        cavityAo: 0.20,
+        vertexAoIndirectBoost: 0.25,
+        asphaltWetFresnel: true,
+        wetnessUniform: rainWetnessUniform,
+        nightBlendUniform,
+      }
+    )
+  );
+
+  // Plain asphalt (no lane markings) for watertight intersection hubs, corner fillets & T/X aprons.
+  // Shares exact shader program cache key with roads/bridges (zero extra shader compilations).
+  const intersections = track(
+    enhanceWorldStandardMaterial(
+      new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        vertexColors: true,
+        map: textures.asphaltPlainMap,
+        bumpMap: textures.asphaltBump,
+        bumpScale: 0.20,
+        roughnessMap: textures.asphaltRoughness,
+        roughness: 0.94,
+        metalness: 0.02,
+        envMapIntensity: 0.20,
+        polygonOffset: true,
+        polygonOffsetFactor: -6,
+        polygonOffsetUnits: -6,
       }),
       {
         cavityAo: 0.20,
@@ -464,6 +493,7 @@ export function createAburraWorldMaterials(
     terrain,
     baseTerrain,
     roads,
+    intersections,
     bridges,
     tunnelPortals,
     water,
@@ -501,6 +531,7 @@ export function createAburraWorldMaterials(
           const dryRoadEnv = 0.20 * (1 - nightAmount * 0.55);
           const roadEnv = dryRoadEnv + rainAmount * (1.35 - dryRoadEnv);
           roads.envMapIntensity = roadEnv;
+          intersections.envMapIntensity = roadEnv;
           bridges.envMapIntensity = roadEnv;
 
           const dryWalkEnv = 0.16 * (1 - nightAmount * 0.55);
@@ -511,7 +542,9 @@ export function createAburraWorldMaterials(
         if (rainChanged) {
           lastRainBucket = rainBucket;
           rainWetnessUniform.value = rainAmount;
-          roads.roughness = Math.max(0.14, 0.94 - rainAmount * 0.78);
+          const roadRough = Math.max(0.14, 0.94 - rainAmount * 0.78);
+          roads.roughness = roadRough;
+          intersections.roughness = roadRough;
           bridges.roughness = Math.max(0.14, 0.88 - rainAmount * 0.72);
           sidewalks.roughness = Math.max(0.28, 0.94 - rainAmount * 0.62);
           plazas.roughness = Math.max(0.28, 0.93 - rainAmount * 0.60);

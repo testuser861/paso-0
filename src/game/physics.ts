@@ -1386,7 +1386,7 @@ export function stepVehiclePhysics(
   v.steerAngle += (targetSteer - v.steerAngle) * Math.min(1, dt * steerLerpRate);
 
   // Longitudinal engine torque, aero drag, slope gravity, and brake-before-reverse
-  getTerrainSlopeXZInPlace(curX, curZ, v.heading, _slopeScratch);
+  getTerrainSlopeXZInPlace(curX, curZ, v.heading, _slopeScratch, v.bodyY);
   const rawSlopeAccel = -Math.sin(_slopeScratch.pitch) * 6.5;
   const slopeAccel =
     onRampDeck && effThrottle > 0 && rawSlopeAccel < 0 ? rawSlopeAccel * 0.22 : rawSlopeAccel;

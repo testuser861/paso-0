@@ -5773,7 +5773,7 @@ export class GameEngine {
         const focusLat = activeVeh ? activeVeh.lat : player.lat;
         const focusLng = activeVeh ? activeVeh.lng : player.lng;
         const pxz = latLngToMetersXZ(focusLat, focusLng);
-        const pgy = surfaceHeightAtXZ(pxz.x, pxz.z);
+        const pgy = surfaceHeightAtXZ(pxz.x, pxz.z, activeVeh?.bodyY);
         const noclipActiveNow = noclipRef.current;
         const targetWorldY = noclipActiveNow
           ? activeVeh
@@ -5786,7 +5786,7 @@ export class GameEngine {
 
         let terrainSlopePitch = 0;
         if (activeVeh && !noclipActiveNow) {
-          getTerrainSlopeXZInPlace(pxz.x, pxz.z, activeVeh.heading, _slopeScratch);
+          getTerrainSlopeXZInPlace(pxz.x, pxz.z, activeVeh.heading, _slopeScratch, activeVeh.bodyY);
           terrainSlopePitch = _slopeScratch.pitch;
         }
 

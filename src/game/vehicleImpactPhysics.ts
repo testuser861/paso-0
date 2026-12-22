@@ -1086,7 +1086,7 @@ export function stepWheelDrivenVehiclePhysics(
   vx: number,
   vz: number,
   dt: number,
-  surfaceHeightFn: (x: number, z: number) => number = surfaceHeightAtXZ
+  surfaceHeightFn: (x: number, z: number, refY?: number) => number = surfaceHeightAtXZ
 ): void {
   const spec = getVehicleChassisSpec(v.kind);
   const hull = getVehicleHullBounds(v.kind);
@@ -1095,6 +1095,7 @@ export function stepWheelDrivenVehiclePhysics(
   const sinH = Math.sin(v.heading);
   const rightX = -sinH;
   const rightZ = cosH;
+  const refY = v.bodyY !== undefined && Number.isFinite(v.bodyY) ? v.bodyY : undefined;
 
   let groundSum = 0;
   let frontGroundSum = 0;
@@ -1112,7 +1113,7 @@ export function stepWheelDrivenVehiclePhysics(
     const w = spec.wheels[i];
     const wx = vx + cosH * w.x + rightX * w.z;
     const wz = vz + sinH * w.x + rightZ * w.z;
-    const gy = surfaceHeightFn(wx, wz);
+    const gy = surfaceHeightFn(wx, wz, refY);
     _wheelGroundScratch[i] = gy;
     groundSum += gy;
     axleXSum += w.x;
@@ -1133,7 +1134,7 @@ export function stepWheelDrivenVehiclePhysics(
     }
   }
 
-  const wheelMeanY = wCount > 0 ? groundSum / wCount : surfaceHeightFn(vx, vz);
+  const wheelMeanY = wCount > 0 ? groundSum / wCount : surfaceHeightFn(vx, vz, refY);
   const midAxleX = wCount > 0 ? axleXSum / wCount : 0;
   const halfWheelbase = Math.max(0.65, (spec.wheels[0].x - spec.wheels[wCount - 1].x) * 0.5);
   const halfTrack = Math.max(0.45, Math.abs(spec.wheels[0].z));
@@ -1270,7 +1271,7 @@ export function stepWheelDrivenVehiclePhysics(
     const rollInvInertia = 1 / ((cHalfW * cHalfW + cgY * cgY) * 0.58);
     const yawInvInertia = 1 / ((cHalfL * cHalfL + cHalfW * cHalfW) * 0.44);
 
-    const surface = getSurfaceAtXZ(vx, vz);
+    const surface = getSurfaceAtXZ(vx, vz, refY);
     const surfMuScale =
       surface === 'grass' ? 0.82 : surface === 'offroad' ? 0.90 : surface === 'cobblestone' ? 0.92 : 1.0;
     const waterScale = v.inWater ? 0.36 : 1.0;
@@ -1374,7 +1375,7 @@ export function stepWheelDrivenVehiclePhysics(
 
             const wx = vx + cosHCur * rx + rightXCur * rz;
             const wz = vz + sinHCur * rx + rightZCur * rz;
-            const gy = surfaceHeightFn(wx, wz);
+            const gy = surfaceHeightFn(wx, wz, refY);
             const cy = cgWorldY + ry;
             const pen = gy - cy;
 
@@ -1814,8 +1815,8 @@ export function stepWheelDrivenVehiclePhysics(
           let groundClimbVy = 0;
           if (Math.abs(v.speed) > 3.5) {
             const ds = 0.45;
-            const gyF = surfaceHeightFn(wx + cosH * ds, wz + sinH * ds);
-            const gyB = surfaceHeightFn(wx - cosH * ds, wz - sinH * ds);
+            const gyF = surfaceHeightFn(wx + cosH * ds, wz + sinH * ds, refY);
+            const gyB = surfaceHeightFn(wx - cosH * ds, wz - sinH * ds, refY);
             const slopeF = (gyF - gy) / ds;
             const slopeB = (gy - gyB) / ds;
             if ((slopeF > 0.04 && slopeB > 0.025) || (slopeF < -0.04 && slopeB < -0.025)) {
@@ -2242,7 +2243,8 @@ export function stepVehicleVerticalAndFallPhysics(
 ): void {
   const vx = lngToX(v.lng);
   const vz = latToZ(v.lat);
-  const surfY = surfaceHeightAtXZ(vx, vz);
+  const refY = v.bodyY !== undefined && Number.isFinite(v.bodyY) ? v.bodyY : undefined;
+  const surfY = surfaceHeightAtXZ(vx, vz, refY);
   if (
     v.verticalY !== undefined &&
     v.bodyY !== undefined &&
@@ -2570,7 +2572,7 @@ export function stepPassiveVehiclePhysics(
 
   // Slope gravity pulls coasting/knocked vehicles naturally downhill
   if (!airborne) {
-    getTerrainSlopeXZInPlace(curX, curZ, v.heading, _slopeScratch);
+    getTerrainSlopeXZInPlace(curX, curZ, v.heading, _slopeScratch, v.bodyY);
     const slopeLong = -Math.sin(_slopeScratch.pitch) * 8.2;
     const slopeLat = -Math.sin(_slopeScratch.roll) * 5.2;
     worldVx += (fwdX * slopeLong + rightX * slopeLat) * dt;
@@ -2593,7 +2595,7 @@ export function stepPassiveVehiclePhysics(
       v.speed *= Math.exp(-slideDrag * dt);
       v.lateralSpeed *= Math.exp(-slideDrag * dt);
     } else if (v.coastingDriverless && !v.handbraking) {
-      const surface = getSurfaceAtXZ(curX, curZ);
+      const surface = getSurfaceAtXZ(curX, curZ, v.bodyY);
       const aeroDecel = 0.00046 * v.speed * Math.abs(v.speed);
       v.speed -= aeroDecel * dt;
       const baseCoastDrag =

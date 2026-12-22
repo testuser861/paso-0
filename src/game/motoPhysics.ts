@@ -251,7 +251,7 @@ export function stepMotoPhysics(
   const speedNorm = Math.min(1, absSpeed / Math.max(12, v.maxSpeed));
 
   // Longitudinal dynamics: slightly sharper launch, aero tuck boost, responsive brakes, slow foot-paddle reverse
-  getTerrainSlopeXZInPlace(curX, curZ, v.heading, _motoSlopeScratch);
+  getTerrainSlopeXZInPlace(curX, curZ, v.heading, _motoSlopeScratch, v.bodyY);
   const rawSlopeAccel = -Math.sin(_motoSlopeScratch.pitch) * 6.5;
   const slopeAccel =
     onRampDeck && clampedThrottle > 0 && rawSlopeAccel < 0 ? rawSlopeAccel * 0.22 : rawSlopeAccel;

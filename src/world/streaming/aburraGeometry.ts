@@ -8,6 +8,17 @@ import {
   type ArchLayerBuffer,
 } from '../../game3d/buildingArchitecture';
 import { sampleHeightGridBilinear } from './aburraReaders';
+import {
+  buildTileRoadSurfaceIndex,
+  sampleTerrainTriangleY,
+  type SidewalkEmitMask,
+  type TileRoadSurfaceIndex,
+} from './roadSurfaceIndex';
+import {
+  buildRoadIntersections,
+  stitchAllIntersectionHeights,
+  type IntersectionExclusionZone,
+} from './roadIntersections';
 import type {
   DecodedHeightGrid,
   LodSupertileData,
@@ -127,6 +138,7 @@ export interface MetroStationPlacement {
 export interface TileNearGeometryBundle {
   terrain: RawIndexedGeometryData;
   roads: RawNonIndexedGeometryData | null;
+  intersections?: RawNonIndexedGeometryData | null;
   sidewalks: RawNonIndexedGeometryData | null;
   bridges: RawNonIndexedGeometryData | null;
   tunnelPortals: RawNonIndexedGeometryData | null;
@@ -141,11 +153,16 @@ export interface TileNearGeometryBundle {
   roofs: RawNonIndexedGeometryData | null;
   windows: RawNonIndexedGeometryData | null;
   props: TilePropPlacements;
+  /** Road-graded terrain heightfield cached for zero-recompute border normal refreshes. */
+  gradedHeightsY: Float32Array;
+  /** Exact CSR spatial surface index matching rendered road/bridge/sidewalk/terrain triangles. */
+  surfaceIndex: TileRoadSurfaceIndex;
 }
 
 export interface TileMidGeometryBundle {
   terrain: RawIndexedGeometryData;
   roads: RawNonIndexedGeometryData | null;
+  intersections?: RawNonIndexedGeometryData | null;
   sidewalks: RawNonIndexedGeometryData | null;
   bridges: RawNonIndexedGeometryData | null;
   water: RawNonIndexedGeometryData | null;
@@ -154,6 +171,7 @@ export interface TileMidGeometryBundle {
   rail: RawNonIndexedGeometryData | null;
   buildingsSimple: RawNonIndexedGeometryData | null;
   props: TilePropPlacements;
+  gradedHeightsY: Float32Array;
 }
 
 // Style palette matching Caldas clásico (src/game/geo.ts style codes)
@@ -277,8 +295,29 @@ function pushBox(
   pushTri(buf, x1, y0, z1, x1, y1, z0, x1, y0, z0, 1, 0, 0, 0, 0, 1, 1, 1, 0, r * (sideShade * 0.94), g * (sideShade * 0.94), b * (sideShade * 0.94));
 }
 
-function sampleLocalTileHeightY(grid: DecodedHeightGrid, tileSizeM: number, lx: number, lz: number): number {
+function sampleLocalTileHeightY(
+  grid: DecodedHeightGrid,
+  tileSizeM: number,
+  lx: number,
+  lz: number,
+  neighbors?: NeighborHeightGrids
+): number {
   const half = tileSizeM * 0.5;
+  if (neighbors) {
+    const srcN = grid.samplesPerSide;
+    if (lx < -half && lz >= -half && lz <= half && neighbors.west?.samplesPerSide === srcN) {
+      return sampleLocalTileHeightY(neighbors.west, tileSizeM, lx + tileSizeM, lz);
+    }
+    if (lx > half && lz >= -half && lz <= half && neighbors.east?.samplesPerSide === srcN) {
+      return sampleLocalTileHeightY(neighbors.east, tileSizeM, lx - tileSizeM, lz);
+    }
+    if (lz < -half && lx >= -half && lx <= half && neighbors.north?.samplesPerSide === srcN) {
+      return sampleLocalTileHeightY(neighbors.north, tileSizeM, lx, lz + tileSizeM);
+    }
+    if (lz > half && lx >= -half && lx <= half && neighbors.south?.samplesPerSide === srcN) {
+      return sampleLocalTileHeightY(neighbors.south, tileSizeM, lx, lz - tileSizeM);
+    }
+  }
   const spacing = tileSizeM / (grid.samplesPerSide - 1);
   return sampleHeightGridBilinear(
     grid.heightsY,
@@ -340,7 +379,7 @@ function buildTerrainSampleIndices(srcN: number, sampleStep: number): Int32Array
  * Internal terrain geometry builder operating on an already-graded heightfield
  * while preserving exact ungraded border heights and border normals for seamless tile stitching.
  */
-function buildTileTerrainGeometryDataCore(
+export function buildTileTerrainGeometryDataCore(
   rawGrid: DecodedHeightGrid,
   gradedHeightsY: Float32Array,
   tileSizeM: number,
@@ -566,8 +605,9 @@ export function buildTileTerrainGeometryData(
   let gradedHeightsY = grid.heightsY;
   if (roads && roads.length > 0) {
     const isMidRing = sampleStep > TERRAIN_NEAR_SAMPLE_STEP;
-    const profiles = buildAllConformedRoadProfiles(roads, grid, tileSizeM, isMidRing);
+    const profiles = buildAllConformedRoadProfiles(roads, grid, tileSizeM, isMidRing, neighbors);
     if (profiles.length > 0) {
+      weldRoadJunctions(profiles);
       gradedHeightsY = gradeTerrainHeightsUnderRoads(
         grid.heightsY,
         grid.samplesPerSide,
@@ -750,7 +790,8 @@ export function buildConformedRoadProfile(
   road: RenderRoad,
   grid: DecodedHeightGrid,
   tileSizeM: number,
-  isMidRing = false
+  isMidRing = false,
+  neighbors?: NeighborHeightGrids
 ): ConformedRoadProfile | null {
   const pts = road.ptsDm;
   const rawCount = Math.floor(pts.length / 2);
@@ -949,9 +990,9 @@ export function buildConformedRoadProfile(
       continue;
     }
 
-    const hC = sampleLocalTileHeightY(grid, tileSizeM, cx, cz);
-    const hL = sampleLocalTileHeightY(grid, tileSizeM, cx + lOffX[i], cz + lOffZ[i]);
-    const hR = sampleLocalTileHeightY(grid, tileSizeM, cx + rOffX[i], cz + rOffZ[i]);
+    const hC = sampleLocalTileHeightY(grid, tileSizeM, cx, cz, neighbors);
+    const hL = sampleLocalTileHeightY(grid, tileSizeM, cx + lOffX[i], cz + lOffZ[i], neighbors);
+    const hR = sampleLocalTileHeightY(grid, tileSizeM, cx + rOffX[i], cz + rOffZ[i], neighbors);
     rawCenterY[i] = hC + yOff;
 
     const isEndpoint = i === 0 || i === count - 1;
@@ -961,9 +1002,19 @@ export function buildConformedRoadProfile(
       ys[i] = hC + yOff;
       bankDelta[i] = 0;
     } else if (isEndpoint && nearBorder) {
-      // Lock tile-boundary vertices cleanly with zero cross-twist so neighboring tiles match seamlessly
-      ys[i] = Math.max(hC, hL, hR) * 0.15 + hC * 0.85 + yOff;
-      bankDelta[i] = 0;
+      // Lock tile-boundary vertices deterministically from shared border samples with clamped banking
+      const rawSlope = (hL - hR) / Math.max(2.0, halfW * 2);
+      const clampedSlope = clamp(rawSlope, -ROAD_MAX_CROSS_SLOPE, ROAD_MAX_CROSS_SLOPE);
+      const bDelta = clampedSlope * halfW;
+      let targetY = lerp(hC, 0.5 * (hL + hR), 0.35) + yOff;
+      const edgeDeficit = Math.max(
+        hL + 0.08 - (targetY + bDelta),
+        hR + 0.08 - (targetY - bDelta),
+        hC + 0.08 - targetY
+      );
+      if (edgeDeficit > 0) targetY += edgeDeficit;
+      ys[i] = targetY;
+      bankDelta[i] = bDelta;
     } else {
       const avgEdge = 0.5 * (hL + hR);
       const rawSlope = (hL - hR) / Math.max(2.0, halfW * 2);
@@ -1071,20 +1122,281 @@ export function buildConformedRoadProfile(
   };
 }
 
-function buildAllConformedRoadProfiles(
+function recomputeProfileNormals(prof: ConformedRoadProfile): void {
+  const { count, xs, ys, zs, lOffX, lOffZ, rOffX, rOffZ, leftYs, rightYs, nxs, nys, nzs } = prof;
+  for (let i = 0; i < count; i++) {
+    const i0 = i > 0 ? i - 1 : i;
+    const i1 = i < count - 1 ? i + 1 : i;
+    const fx = xs[i1] - xs[i0];
+    const fy = ys[i1] - ys[i0];
+    const fz = zs[i1] - zs[i0];
+    const rx = rOffX[i] - lOffX[i];
+    const ry = rightYs[i] - leftYs[i];
+    const rz = rOffZ[i] - lOffZ[i];
+    let nx = fy * rz - fz * ry;
+    let ny = fz * rx - fx * rz;
+    let nz = fx * ry - fy * rx;
+    if (ny < 0) {
+      nx = -nx;
+      ny = -ny;
+      nz = -nz;
+    }
+    const len = Math.hypot(nx, ny, nz);
+    if (len > 1e-5) {
+      nxs[i] = nx / len;
+      nys[i] = ny / len;
+      nzs[i] = nz / len;
+    } else {
+      nxs[i] = 0;
+      nys[i] = 1;
+      nzs[i] = 0;
+    }
+  }
+}
+
+export function buildAllConformedRoadProfiles(
   roads: ReadonlyArray<RenderRoad>,
   grid: DecodedHeightGrid,
   tileSizeM: number,
-  isMidRing: boolean
+  isMidRing: boolean,
+  neighbors?: NeighborHeightGrids
 ): ConformedRoadProfile[] {
   const out: ConformedRoadProfile[] = [];
   for (let i = 0; i < roads.length; i++) {
     const r = roads[i];
     if (r.tunnel) continue;
-    const prof = buildConformedRoadProfile(r, grid, tileSizeM, isMidRing);
+    const prof = buildConformedRoadProfile(r, grid, tileSizeM, isMidRing, neighbors);
     if (prof) out.push(prof);
   }
   return out;
+}
+
+const JUNCTION_WELD_BLEND_M = 10.0;
+const JUNCTION_MAX_STEP_M = 1.5;
+const JUNCTION_MAX_LIFT_M = 1.25;
+
+/**
+ * Welds matching non-bridge road endpoints (quantized to 0.25 m cells) to a shared canonical height
+ * so intersections sit flush with zero vertical step. Never lowers endpoints below the max incident height
+ * (avoiding new terrain poke-through) and gently levels banking into the junction center.
+ */
+export function weldRoadJunctions(
+  profiles: ReadonlyArray<ConformedRoadProfile>,
+  flattenBank = true
+): number {
+  if (profiles.length < 2) return 0;
+
+  interface EndpointRef {
+    prof: ConformedRoadProfile;
+    isEnd: boolean;
+  }
+  const buckets = new Map<number, EndpointRef[]>();
+
+  const keyFor = (x: number, z: number): number => {
+    const qx = Math.round(x * 4) + 8192;
+    const qz = Math.round(z * 4) + 8192;
+    return qx * 16384 + qz;
+  };
+
+  for (let i = 0; i < profiles.length; i++) {
+    const prof = profiles[i];
+    if (prof.isBridge || prof.count < 2) continue;
+
+    const kStart = keyFor(prof.xs[0], prof.zs[0]);
+    let b0 = buckets.get(kStart);
+    if (!b0) {
+      b0 = [];
+      buckets.set(kStart, b0);
+    }
+    b0.push({ prof, isEnd: false });
+
+    const last = prof.count - 1;
+    const kEnd = keyFor(prof.xs[last], prof.zs[last]);
+    let b1 = buckets.get(kEnd);
+    if (!b1) {
+      b1 = [];
+      buckets.set(kEnd, b1);
+    }
+    b1.push({ prof, isEnd: true });
+  }
+
+  let weldedCount = 0;
+  const touched = new Set<ConformedRoadProfile>();
+
+  buckets.forEach((refs) => {
+    if (refs.length < 2) return;
+    let minY = Infinity;
+    let maxY = -Infinity;
+    for (let i = 0; i < refs.length; i++) {
+      const { prof, isEnd } = refs[i];
+      const idx = isEnd ? prof.count - 1 : 0;
+      const y = prof.ys[idx];
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+    }
+    const span = maxY - minY;
+    if (span < 0.002 || span > JUNCTION_MAX_STEP_M) return;
+
+    const targetY = maxY;
+    weldedCount++;
+
+    for (let i = 0; i < refs.length; i++) {
+      const { prof, isEnd } = refs[i];
+      const count = prof.count;
+      const last = count - 1;
+      const totalLen = prof.dists[last];
+      const blendLen = Math.min(JUNCTION_WELD_BLEND_M, Math.max(0.5, totalLen * 0.42));
+      const endIdx = isEnd ? last : 0;
+      const endY = prof.ys[endIdx];
+      const lift = clamp(targetY - endY, 0, JUNCTION_MAX_LIFT_M);
+      if (lift <= 0.001 && !flattenBank) continue;
+
+      const endDist = isEnd ? totalLen : 0;
+      for (let k = 0; k < count; k++) {
+        const d = isEnd ? endDist - prof.dists[k] : prof.dists[k];
+        if (d > blendLen) {
+          if (isEnd) continue;
+          break;
+        }
+        const w = smoothstep01(1 - d / blendLen);
+        const curBank = 0.5 * (prof.leftYs[k] - prof.rightYs[k]);
+        const nextY = prof.ys[k] + lift * w;
+        const nextBank = flattenBank ? curBank * (1 - w) : curBank;
+        prof.ys[k] = nextY;
+        prof.leftYs[k] = nextY + nextBank;
+        prof.rightYs[k] = nextY - nextBank;
+      }
+      touched.add(prof);
+    }
+  });
+
+  touched.forEach((prof) => {
+    recomputeProfileNormals(prof);
+  });
+
+  return weldedCount;
+}
+
+const POST_LIFT_MARGIN_M = 0.08;
+const POST_LIFT_RAMP_M = 12.0;
+
+/**
+ * Post-grading exact anti-clipping verification pass against the exact rendered terrain triangles
+ * (`u+v<=1` / `u+v>1` diagonal with locked ungraded borders).
+ * Raises any clipped road station (and smoothsteps neighbors over 12 m) WITHOUT altering `bankDelta`,
+ * guaranteeing 0.00 m poke-through while strictly preserving `ROAD_MAX_CROSS_SLOPE`.
+ */
+export function enforceZeroClippingPostLift(
+  profiles: ReadonlyArray<ConformedRoadProfile>,
+  rawHeightsY: Float32Array,
+  gradedHeightsY: Float32Array,
+  srcN: number,
+  tileSizeM: number,
+  spacingM: number
+): number {
+  let totalLiftedStations = 0;
+
+  for (let p = 0; p < profiles.length; p++) {
+    const prof = profiles[p];
+    if (prof.isBridge || prof.count < 2) continue;
+
+    const { count, xs, zs, ys, lOffX, lOffZ, rOffX, rOffZ, leftYs, rightYs, dists } = prof;
+    const rawLift = new Float32Array(count);
+    let maxDef = 0;
+
+    // Sample 5 lateral points at every station
+    for (let i = 0; i < count; i++) {
+      const cx = xs[i];
+      const cz = zs[i];
+      const lx = cx + lOffX[i];
+      const lz = cz + lOffZ[i];
+      const rx = cx + rOffX[i];
+      const rz = cz + rOffZ[i];
+      const cy = ys[i];
+      const ly = leftYs[i];
+      const ry = rightYs[i];
+
+      const hL = sampleTerrainTriangleY(rawHeightsY, gradedHeightsY, srcN, tileSizeM, spacingM, lx, lz);
+      const hLC = sampleTerrainTriangleY(rawHeightsY, gradedHeightsY, srcN, tileSizeM, spacingM, 0.5 * (lx + cx), 0.5 * (lz + cz));
+      const hC = sampleTerrainTriangleY(rawHeightsY, gradedHeightsY, srcN, tileSizeM, spacingM, cx, cz);
+      const hCR = sampleTerrainTriangleY(rawHeightsY, gradedHeightsY, srcN, tileSizeM, spacingM, 0.5 * (cx + rx), 0.5 * (cz + rz));
+      const hR = sampleTerrainTriangleY(rawHeightsY, gradedHeightsY, srcN, tileSizeM, spacingM, rx, rz);
+
+      const d0 = hL - ly;
+      const d1 = hLC - 0.5 * (ly + cy);
+      const d2 = hC - cy;
+      const d3 = hCR - 0.5 * (cy + ry);
+      const d4 = hR - ry;
+      const deficit = Math.max(d0, d1, d2, d3, d4);
+      if (deficit > -0.02) {
+        const needed = deficit + POST_LIFT_MARGIN_M;
+        if (needed > rawLift[i]) rawLift[i] = needed;
+        if (needed > maxDef) maxDef = needed;
+      }
+    }
+
+    // Also sample segment midpoints (t=0.5) so diagonal terrain ridges between stations cannot poke through
+    for (let i = 0; i < count - 1; i++) {
+      const cx = 0.5 * (xs[i] + xs[i + 1]);
+      const cz = 0.5 * (zs[i] + zs[i + 1]);
+      const lx = 0.5 * (xs[i] + lOffX[i] + xs[i + 1] + lOffX[i + 1]);
+      const lz = 0.5 * (zs[i] + lOffZ[i] + zs[i + 1] + lOffZ[i + 1]);
+      const rx = 0.5 * (xs[i] + rOffX[i] + xs[i + 1] + rOffX[i + 1]);
+      const rz = 0.5 * (zs[i] + rOffZ[i] + zs[i + 1] + rOffZ[i + 1]);
+      const cy = 0.5 * (ys[i] + ys[i + 1]);
+      const ly = 0.5 * (leftYs[i] + leftYs[i + 1]);
+      const ry = 0.5 * (rightYs[i] + rightYs[i + 1]);
+
+      const hL = sampleTerrainTriangleY(rawHeightsY, gradedHeightsY, srcN, tileSizeM, spacingM, lx, lz);
+      const hC = sampleTerrainTriangleY(rawHeightsY, gradedHeightsY, srcN, tileSizeM, spacingM, cx, cz);
+      const hR = sampleTerrainTriangleY(rawHeightsY, gradedHeightsY, srcN, tileSizeM, spacingM, rx, rz);
+      const deficit = Math.max(hL - ly, hC - cy, hR - ry);
+      if (deficit > -0.02) {
+        const needed = deficit + POST_LIFT_MARGIN_M;
+        if (needed > rawLift[i]) rawLift[i] = needed;
+        if (needed > rawLift[i + 1]) rawLift[i + 1] = needed;
+        if (needed > maxDef) maxDef = needed;
+      }
+    }
+
+    if (maxDef <= 0.001) continue;
+
+    // Max-envelope smoothstep ramp so every lifted point satisfies env[i] >= rawLift[i] with smooth driving grades
+    const env = new Float32Array(count);
+    for (let i = 0; i < count; i++) {
+      const li = rawLift[i];
+      if (li <= 0) continue;
+      if (li > env[i]) env[i] = li;
+      const di = dists[i];
+      for (let j = i - 1; j >= 0; j--) {
+        const d = di - dists[j];
+        if (d >= POST_LIFT_RAMP_M) break;
+        const w = smoothstep01(1 - d / POST_LIFT_RAMP_M);
+        const val = li * w;
+        if (val > env[j]) env[j] = val;
+      }
+      for (let j = i + 1; j < count; j++) {
+        const d = dists[j] - di;
+        if (d >= POST_LIFT_RAMP_M) break;
+        const w = smoothstep01(1 - d / POST_LIFT_RAMP_M);
+        const val = li * w;
+        if (val > env[j]) env[j] = val;
+      }
+    }
+
+    // Apply pure vertical lift so `bankDelta = 0.5*(leftY - rightY)` is preserved strictly
+    for (let i = 0; i < count; i++) {
+      const lift = env[i];
+      if (lift <= 0.0005) continue;
+      ys[i] += lift;
+      leftYs[i] += lift;
+      rightYs[i] += lift;
+      totalLiftedStations++;
+    }
+    recomputeProfileNormals(prof);
+  }
+
+  return totalLiftedStations;
 }
 
 /**
@@ -1113,16 +1425,20 @@ export function gradeTerrainHeightsUnderRoads(
   const halfTile = tileSizeM * 0.5;
   const invSpacing = 1 / spacingM;
   const clearance = isMidRing ? ROAD_TERRAIN_CLEARANCE_M + 0.14 : ROAD_TERRAIN_CLEARANCE_M;
-  const extraCore = isMidRing ? 4.2 : 0.45;
-  const blendW = isMidRing ? ROAD_SHOULDER_BLEND_M + 6.0 : ROAD_SHOULDER_BLEND_M;
+  // Cover the first adjacent grid vertex ring outside the road edge so diagonal cliff triangles cannot slice upward
+  const extraCore = isMidRing ? 4.2 : Math.min(2.2, spacingM * 0.52);
+  const blendW = isMidRing ? ROAD_SHOULDER_BLEND_M + 6.0 : ROAD_SHOULDER_BLEND_M + 1.4;
+  const maxCutSlope = isMidRing ? 0.72 : 0.55;
   const maxIdx = srcN - 2;
 
   for (let p = 0; p < profiles.length; p++) {
     const prof = profiles[p];
     if (prof.isBridge) continue;
     const coreHalfW = prof.halfW + extraCore;
+    const coreHalfWSq = coreHalfW * coreHalfW;
     const influenceR = coreHalfW + blendW;
     const influenceRSq = influenceR * influenceR;
+    const invBlendW = 1 / blendW;
 
     for (let k = 0; k < prof.count - 1; k++) {
       const ax = prof.xs[k];
@@ -1133,14 +1449,15 @@ export function gradeTerrainHeightsUnderRoads(
       const vz = bz - az;
       const lenSq = vx * vx + vz * vz;
       if (lenSq < 1e-5) continue;
+      const invLenSq = 1 / lenSq;
 
       const ayLow = Math.min(prof.leftYs[k], prof.rightYs[k]) - clearance;
       const byLow = Math.min(prof.leftYs[k + 1], prof.rightYs[k + 1]) - clearance;
 
-      const minX = Math.min(ax, bx) - influenceR;
-      const maxX = Math.max(ax, bx) + influenceR;
-      const minZ = Math.min(az, bz) - influenceR;
-      const maxZ = Math.max(az, bz) + influenceR;
+      const minX = (ax < bx ? ax : bx) - influenceR;
+      const maxX = (ax > bx ? ax : bx) + influenceR;
+      const minZ = (az < bz ? az : bz) - influenceR;
+      const maxZ = (az > bz ? az : bz) + influenceR;
 
       const c0 = Math.max(1, Math.floor((minX + halfTile) * invSpacing));
       const c1 = Math.min(maxIdx, Math.ceil((maxX + halfTile) * invSpacing));
@@ -1152,21 +1469,26 @@ export function gradeTerrainHeightsUnderRoads(
         const rowOff = rz * srcN;
         for (let cx = c0; cx <= c1; cx++) {
           const gx = -halfTile + cx * spacingM;
-          const t = clamp01(((gx - ax) * vx + (gz - az) * vz) / lenSq);
+          let t = ((gx - ax) * vx + (gz - az) * vz) * invLenSq;
+          if (t < 0) t = 0;
+          else if (t > 1) t = 1;
           const dx = gx - (ax + vx * t);
           const dz = gz - (az + vz * t);
           const dSq = dx * dx + dz * dz;
           if (dSq >= influenceRSq) continue;
 
           const idx = rowOff + cx;
-          const targetY = lerp(ayLow, byLow, t);
-          const dist = Math.sqrt(dSq);
-          if (dist <= coreHalfW) {
+          const targetY = ayLow + (byLow - ayLow) * t;
+          if (dSq <= coreHalfWSq) {
             if (targetY < graded[idx]) graded[idx] = targetY;
           } else {
-            const blend = smoothstep01((dist - coreHalfW) / blendW);
-            const blendedY = lerp(targetY, srcHeightsY[idx], blend);
-            if (blendedY < graded[idx]) graded[idx] = blendedY;
+            const dist = Math.sqrt(dSq);
+            const excess = dist - coreHalfW;
+            const blend = smoothstep01(excess * invBlendW);
+            const smoothY = targetY + (srcHeightsY[idx] - targetY) * blend;
+            const cutSlopeY = targetY + excess * maxCutSlope;
+            const finalY = cutSlopeY < smoothY ? cutSlopeY : smoothY;
+            if (finalY < graded[idx]) graded[idx] = finalY;
           }
         }
       }
@@ -1548,11 +1870,164 @@ function buildPlazasGeometryData(
   return finalizeLayerBuf(buf);
 }
 
+interface RoadSegMaskEntry {
+  osmId: number;
+  ax: number;
+  az: number;
+  vx: number;
+  vz: number;
+  invLenSq: number;
+  threshSq: number;
+}
+
+/**
+ * Computes per-station left/right sidewalk skip masks where a sidewalk quad would cut across
+ * another non-bridge road's asphalt deck at an intersection. Shared identically between the
+ * rendered sidewalk mesh and the physics `TileRoadSurfaceIndex`.
+ */
+export function computeSidewalkSkipMasks(
+  profiles: ReadonlyArray<ConformedRoadProfile>,
+  tileSizeM: number,
+  exclusionZones?: ReadonlyArray<IntersectionExclusionZone>
+): Array<SidewalkEmitMask | null> {
+  const masks: Array<SidewalkEmitMask | null> = new Array(profiles.length).fill(null);
+  if (profiles.length < 2 && (!exclusionZones || exclusionZones.length === 0)) return masks;
+
+  const cellSize = 16;
+  const invCell = 1 / cellSize;
+  const half = tileSizeM * 0.5;
+  const gridDim = Math.max(1, Math.ceil(tileSizeM / cellSize));
+  const buckets: Array<RoadSegMaskEntry[] | null> = new Array(gridDim * gridDim).fill(null);
+
+  for (let i = 0; i < profiles.length; i++) {
+    const prof = profiles[i];
+    if (prof.isBridge || prof.road.tunnel || prof.road.roadClass > 4 || prof.count < 2) continue;
+    const osmId = prof.road.osmId;
+    const pad = prof.halfW + 0.15;
+    const threshSq = pad * pad;
+    const { xs, zs } = prof;
+    for (let k = 0; k < prof.count - 1; k++) {
+      const ax = xs[k];
+      const az = zs[k];
+      const bx = xs[k + 1];
+      const bz = zs[k + 1];
+      const vx = bx - ax;
+      const vz = bz - az;
+      const lenSq = vx * vx + vz * vz;
+      if (lenSq < 1e-4) continue;
+      const entry: RoadSegMaskEntry = { osmId, ax, az, vx, vz, invLenSq: 1 / lenSq, threshSq };
+      const c0 = Math.max(0, Math.min(gridDim - 1, Math.floor(((ax < bx ? ax : bx) - pad + half) * invCell)));
+      const c1 = Math.max(0, Math.min(gridDim - 1, Math.floor(((ax > bx ? ax : bx) + pad + half) * invCell)));
+      const r0 = Math.max(0, Math.min(gridDim - 1, Math.floor(((az < bz ? az : bz) - pad + half) * invCell)));
+      const r1 = Math.max(0, Math.min(gridDim - 1, Math.floor(((az > bz ? az : bz) + pad + half) * invCell)));
+      for (let r = r0; r <= r1; r++) {
+        const rowOff = r * gridDim;
+        for (let c = c0; c <= c1; c++) {
+          const ci = rowOff + c;
+          let b = buckets[ci];
+          if (!b) {
+            b = [];
+            buckets[ci] = b;
+          }
+          b.push(entry);
+        }
+      }
+    }
+  }
+
+  const hitsExclusionZone = (x: number, z: number): boolean => {
+    if (!exclusionZones || exclusionZones.length === 0) return false;
+    for (let i = 0; i < exclusionZones.length; i++) {
+      const ez = exclusionZones[i];
+      const dx = x - ez.x;
+      const dz = z - ez.z;
+      if (dx * dx + dz * dz < ez.rSq) return true;
+    }
+    return false;
+  };
+
+  const hitsOtherRoad = (x: number, z: number, selfOsmId: number): boolean => {
+    if (hitsExclusionZone(x, z)) return true;
+    const c = Math.max(0, Math.min(gridDim - 1, Math.floor((x + half) * invCell)));
+    const r = Math.max(0, Math.min(gridDim - 1, Math.floor((z + half) * invCell)));
+    const b = buckets[r * gridDim + c];
+    if (!b) return false;
+    for (let i = 0; i < b.length; i++) {
+      const seg = b[i];
+      if (seg.osmId === selfOsmId) continue;
+      const wx = x - seg.ax;
+      const wz = z - seg.az;
+      let t = (wx * seg.vx + wz * seg.vz) * seg.invLenSq;
+      if (t < 0) t = 0;
+      else if (t > 1) t = 1;
+      const dx = wx - t * seg.vx;
+      const dz = wz - t * seg.vz;
+      if (dx * dx + dz * dz < seg.threshSq) return true;
+    }
+    return false;
+  };
+
+  for (let i = 0; i < profiles.length; i++) {
+    const prof = profiles[i];
+    const r = prof.road;
+    if (prof.isBridge || r.tunnel || r.roadClass < 1 || r.roadClass > 3 || prof.count < 2) continue;
+    const segs = prof.count - 1;
+    const leftSkip = new Uint8Array(segs);
+    const rightSkip = new Uint8Array(segs);
+    const { xs, zs, lOffX, lOffZ, rOffX, rOffZ, perpX, perpZ } = prof;
+    const selfOsmId = r.osmId;
+
+    for (let k = 0; k < segs; k++) {
+      // Left sidewalk center probe (inner, mid, outer)
+      {
+        const ix0 = xs[k] + lOffX[k];
+        const iz0 = zs[k] + lOffZ[k];
+        const ix1 = xs[k + 1] + lOffX[k + 1];
+        const iz1 = zs[k + 1] + lOffZ[k + 1];
+        const px = 0.5 * (perpX[k] + perpX[k + 1]);
+        const pz = 0.5 * (perpZ[k] + perpZ[k + 1]);
+        const mx = 0.5 * (ix0 + ix1);
+        const mz = 0.5 * (iz0 + iz1);
+        if (
+          hitsOtherRoad(mx + px * 0.25, mz + pz * 0.25, selfOsmId) ||
+          hitsOtherRoad(mx + px * (SIDEWALK_WIDTH_M * 0.5), mz + pz * (SIDEWALK_WIDTH_M * 0.5), selfOsmId) ||
+          hitsOtherRoad(mx + px * (SIDEWALK_WIDTH_M - 0.2), mz + pz * (SIDEWALK_WIDTH_M - 0.2), selfOsmId)
+        ) {
+          leftSkip[k] = 1;
+        }
+      }
+      // Right sidewalk center probe (inner, mid, outer)
+      {
+        const ix0 = xs[k] + rOffX[k];
+        const iz0 = zs[k] + rOffZ[k];
+        const ix1 = xs[k + 1] + rOffX[k + 1];
+        const iz1 = zs[k + 1] + rOffZ[k + 1];
+        const px = -0.5 * (perpX[k] + perpX[k + 1]);
+        const pz = -0.5 * (perpZ[k] + perpZ[k + 1]);
+        const mx = 0.5 * (ix0 + ix1);
+        const mz = 0.5 * (iz0 + iz1);
+        if (
+          hitsOtherRoad(mx + px * 0.25, mz + pz * 0.25, selfOsmId) ||
+          hitsOtherRoad(mx + px * (SIDEWALK_WIDTH_M * 0.5), mz + pz * (SIDEWALK_WIDTH_M * 0.5), selfOsmId) ||
+          hitsOtherRoad(mx + px * (SIDEWALK_WIDTH_M - 0.2), mz + pz * (SIDEWALK_WIDTH_M - 0.2), selfOsmId)
+        ) {
+          rightSkip[k] = 1;
+        }
+      }
+    }
+
+    masks[i] = { leftSkip, rightSkip };
+  }
+
+  return masks;
+}
+
 function buildSidewalksGeometryData(
   roads: ReadonlyArray<RenderRoad>,
   grid: DecodedHeightGrid,
   tileSizeM: number,
-  precomputedProfiles?: ReadonlyArray<ConformedRoadProfile>
+  precomputedProfiles?: ReadonlyArray<ConformedRoadProfile>,
+  skipMasks?: ReadonlyArray<SidewalkEmitMask | null>
 ): RawNonIndexedGeometryData | null {
   const buf = makeLayerBuf();
   const profiles = precomputedProfiles ?? buildAllConformedRoadProfiles(roads, grid, tileSizeM, false);
@@ -1562,6 +2037,7 @@ function buildSidewalksGeometryData(
     const r = prof.road;
     if (prof.isBridge || r.tunnel || r.roadClass < 1 || r.roadClass > 3) continue;
 
+    const mask = skipMasks?.[i] ?? null;
     const { count, xs, zs, lOffX, lOffZ, rOffX, rOffZ, perpX, perpZ, leftYs, rightYs, dists, nxs, nys, nzs } = prof;
 
     for (let k = 0; k < count - 1; k++) {
@@ -1575,7 +2051,7 @@ function buildSidewalksGeometryData(
       const n1z = nzs[k + 1];
 
       // Left sidewalk (+perp) mated seamlessly to mitered road left edge
-      {
+      if (!mask || !mask.leftSkip[k]) {
         const ix0 = xs[k] + lOffX[k];
         const iz0 = zs[k] + lOffZ[k];
         const ix1 = xs[k + 1] + lOffX[k + 1];
@@ -1603,7 +2079,7 @@ function buildSidewalksGeometryData(
       }
 
       // Right sidewalk (-perp) mated seamlessly to mitered road right edge
-      {
+      if (!mask || !mask.rightSkip[k]) {
         const ix0 = xs[k] + rOffX[k];
         const iz0 = zs[k] + rOffZ[k];
         const ix1 = xs[k + 1] + rOffX[k + 1];
@@ -2327,7 +2803,8 @@ export function buildTileNearGeometryBundle(
   neighbors?: NeighborHeightGrids
 ): TileNearGeometryBundle {
   const hasUrban = tile.buildings.length > 0 || tile.renderRoads.length > 0;
-  const roadProfiles = buildAllConformedRoadProfiles(tile.renderRoads, grid, tileSizeM, false);
+  const roadProfiles = buildAllConformedRoadProfiles(tile.renderRoads, grid, tileSizeM, false, neighbors);
+  stitchAllIntersectionHeights(roadProfiles, tileSizeM, true);
   const gradedHeightsY = gradeTerrainHeightsUnderRoads(
     grid.heightsY,
     grid.samplesPerSide,
@@ -2335,6 +2812,30 @@ export function buildTileNearGeometryBundle(
     heightSpacingM,
     roadProfiles,
     false
+  );
+  const lifted = enforceZeroClippingPostLift(
+    roadProfiles,
+    grid.heightsY,
+    gradedHeightsY,
+    grid.samplesPerSide,
+    tileSizeM,
+    heightSpacingM
+  );
+  if (lifted > 0) {
+    stitchAllIntersectionHeights(roadProfiles, tileSizeM, true);
+  }
+  const intersectionResult = buildRoadIntersections(
+    roadProfiles,
+    grid.heightsY,
+    gradedHeightsY,
+    grid.samplesPerSide,
+    tileSizeM,
+    heightSpacingM
+  );
+  const sidewalkSkipMasks = computeSidewalkSkipMasks(
+    roadProfiles,
+    tileSizeM,
+    intersectionResult.exclusionZones
   );
   const gradedGrid: DecodedHeightGrid =
     gradedHeightsY === grid.heightsY ? grid : { ...grid, heightsY: gradedHeightsY };
@@ -2354,7 +2855,26 @@ export function buildTileNearGeometryBundle(
     tileSizeM,
     roadProfiles
   );
-  const sidewalks = buildSidewalksGeometryData(tile.renderRoads, grid, tileSizeM, roadProfiles);
+  const sidewalks = buildSidewalksGeometryData(
+    tile.renderRoads,
+    grid,
+    tileSizeM,
+    roadProfiles,
+    sidewalkSkipMasks
+  );
+  const surfaceIndex = buildTileRoadSurfaceIndex(
+    tile,
+    grid,
+    gradedHeightsY,
+    tileSizeM,
+    heightSpacingM,
+    roadProfiles,
+    sidewalkSkipMasks,
+    undefined,
+    intersectionResult.collisionTris,
+    intersectionResult.collisionMeta,
+    intersectionResult.triCount
+  );
   const water = buildWaterGeometryData(tile.water, grid, tileSizeM);
   const green = buildGreenGeometryData(tile.green, gradedGrid, tileSizeM, 16.0);
   const plazas = buildPlazasGeometryData(tile.plazas ?? [], tile.green, gradedGrid, tileSizeM, 16.0);
@@ -2371,6 +2891,7 @@ export function buildTileNearGeometryBundle(
   return {
     terrain,
     roads,
+    intersections: intersectionResult.geometry,
     sidewalks,
     bridges,
     tunnelPortals,
@@ -2385,6 +2906,8 @@ export function buildTileNearGeometryBundle(
     roofs,
     windows,
     props,
+    gradedHeightsY,
+    surfaceIndex,
   };
 }
 
@@ -2399,7 +2922,8 @@ export function buildTileMidGeometryBundle(
   neighbors?: NeighborHeightGrids
 ): TileMidGeometryBundle {
   const hasUrban = tile.buildings.length > 0 || tile.renderRoads.length > 0;
-  const roadProfiles = buildAllConformedRoadProfiles(tile.renderRoads, grid, tileSizeM, true);
+  const roadProfiles = buildAllConformedRoadProfiles(tile.renderRoads, grid, tileSizeM, true, neighbors);
+  stitchAllIntersectionHeights(roadProfiles, tileSizeM, true);
   const gradedHeightsY = gradeTerrainHeightsUnderRoads(
     grid.heightsY,
     grid.samplesPerSide,
@@ -2407,6 +2931,30 @@ export function buildTileMidGeometryBundle(
     heightSpacingM,
     roadProfiles,
     true
+  );
+  const lifted = enforceZeroClippingPostLift(
+    roadProfiles,
+    grid.heightsY,
+    gradedHeightsY,
+    grid.samplesPerSide,
+    tileSizeM,
+    heightSpacingM
+  );
+  if (lifted > 0) {
+    stitchAllIntersectionHeights(roadProfiles, tileSizeM, true);
+  }
+  const intersectionResult = buildRoadIntersections(
+    roadProfiles,
+    grid.heightsY,
+    gradedHeightsY,
+    grid.samplesPerSide,
+    tileSizeM,
+    heightSpacingM
+  );
+  const sidewalkSkipMasks = computeSidewalkSkipMasks(
+    roadProfiles,
+    tileSizeM,
+    intersectionResult.exclusionZones
   );
   const gradedGrid: DecodedHeightGrid =
     gradedHeightsY === grid.heightsY ? grid : { ...grid, heightsY: gradedHeightsY };
@@ -2426,7 +2974,13 @@ export function buildTileMidGeometryBundle(
     tileSizeM,
     roadProfiles
   );
-  const sidewalks = buildSidewalksGeometryData(tile.renderRoads, grid, tileSizeM, roadProfiles);
+  const sidewalks = buildSidewalksGeometryData(
+    tile.renderRoads,
+    grid,
+    tileSizeM,
+    roadProfiles,
+    sidewalkSkipMasks
+  );
   const water = buildWaterGeometryData(tile.water, grid, tileSizeM);
   const green = buildGreenGeometryData(tile.green, gradedGrid, tileSizeM, 28.0);
   const plazas = buildPlazasGeometryData(tile.plazas ?? [], tile.green, gradedGrid, tileSizeM, 28.0);
@@ -2434,7 +2988,20 @@ export function buildTileMidGeometryBundle(
   const buildingsSimple = buildBuildingsMidSimpleData(tile.buildings);
   const props = buildTilePropPlacements(tile, gradedGrid, tileSizeM);
 
-  return { terrain, roads, sidewalks, bridges, water, green, plazas, rail, buildingsSimple, props };
+  return {
+    terrain,
+    roads,
+    intersections: intersectionResult.geometry,
+    sidewalks,
+    bridges,
+    water,
+    green,
+    plazas,
+    rail,
+    buildingsSimple,
+    props,
+    gradedHeightsY,
+  };
 }
 
 /**
