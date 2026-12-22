@@ -1,8 +1,23 @@
-import { findNearestGraphNode, findShortestGraphPath, type GraphAStarScratch } from './aburraGraph';
+import {
+  createGraphAStarScratch,
+  findNearestGraphNode,
+  findShortestGraphPath,
+  type GraphAStarScratch,
+} from './aburraGraph';
 import { graphYToGameY } from './aburraGeometry';
 import type { AburraLatLng, DecodedGraphBin } from './types';
 
 const METERS_PER_DEG_LAT = 110574;
+const defaultScratchByGraph = new WeakMap<DecodedGraphBin, GraphAStarScratch>();
+
+function getDefaultGraphScratch(graph: DecodedGraphBin): GraphAStarScratch {
+  let ws = defaultScratchByGraph.get(graph);
+  if (!ws) {
+    ws = createGraphAStarScratch(graph.nodeCount);
+    defaultScratchByGraph.set(graph, ws);
+  }
+  return ws;
+}
 
 export interface AburraRoutePoint {
   lat: number;
@@ -50,7 +65,12 @@ export function routeOnAburraGraph(
   const goalNode = findNearestGraphNode(graph, goalX, goalZ);
   if (startNode < 0 || goalNode < 0) return [];
 
-  const pathIndices = findShortestGraphPath(graph, startNode, goalNode, scratch);
+  const pathIndices = findShortestGraphPath(
+    graph,
+    startNode,
+    goalNode,
+    scratch ?? getDefaultGraphScratch(graph)
+  );
   if (!pathIndices || pathIndices.length === 0) return [];
 
   const out: AburraRoutePoint[] = new Array(pathIndices.length);

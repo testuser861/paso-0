@@ -164,12 +164,14 @@
         "tiles": 104,
         "adminLevel": 8
       },
-      "integrada": null,
+      "integrada": {
+        "fecha": "2026-12-21"
+      },
       "teletransporte": {
         "lat": 6.2504293584496455,
         "lng": -75.59159918319651
       },
-      "notas": "Comunas 10 a 13."
+      "notas": "Comunas 10 a 13: 104 tiles, 13346 edificios (pico 1227 en 15_25), 11455 tramos viales, 229 cuerpos de agua, 265 puentes (12 layer=2 incl. Avenida San Juan, 9 layer=3 peatonales en 21_27/25_27, 1 layer=0), 15 túneles (Avenida Oriental, Autopista Sur, Avenida Regional, Tunel Metro Santa Lucia), 3645 árboles, 131 postes street_lamp (pico 34 en 21_26), 489 semáforos, 3137 cruces, 21 plazas (Plaza Botero, Parque Berrío, Parque de las luces, Plaza de la libertad, Plazoleta de la Alpujarra, Plaza de San Antonio), 1 bus_station (MDE Airport Bus en 24_28), 31 tramos ferroviarios incl. primera aparición de Metrocable Línea J (4 gondola) y Tranvía de Ayacucho (12 tram) + 15 subway (Metro Línea B, 9 sin nombre), 11 estaciones de Metro (San Javier y San Antonio con rail en su tile; 9 sin rail en su propio tile en OSM horneado) y 0 diferencias en bordes/esquinas (190 aristas, 186 esquinas). Presupuesto MAX_TILE_TRIM_VERTS=24000 en aburraGeometry.ts (22_27: 204k->24k verts, 307->154 ms) y optimización A* sin asignaciones (centro->caldas: 67.1->44.4 ms)."
     },
     {
       "id": "medellin-oriente",
@@ -179,16 +181,9 @@
         "Comuna 9 - Buenos Aires"
       ],
       "dentroDe": "Medellín",
-      "horneada": {
-        "fecha": "2026-12-22",
-        "tiles": 58,
-        "adminLevel": 8
-      },
+      "horneada": null,
       "integrada": null,
-      "teletransporte": {
-        "lat": 6.230121649784433,
-        "lng": -75.55214547624821
-      },
+      "teletransporte": null,
       "notas": "Comunas 8 y 9."
     },
     {

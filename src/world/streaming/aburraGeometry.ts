@@ -1386,6 +1386,9 @@ function buildingToLocalRing(b: TileBuilding): Array<[number, number]> {
   return ring;
 }
 
+export const MAX_TILE_TRIM_VERTS = 24_000;
+const MAX_TILE_TRIM_FLOATS = MAX_TILE_TRIM_VERTS * 3;
+
 function buildBuildingsNearData(buildings: ReadonlyArray<TileBuilding>): {
   walls: RawNonIndexedGeometryData | null;
   trim: RawNonIndexedGeometryData | null;
@@ -1396,6 +1399,31 @@ function buildBuildingsNearData(buildings: ReadonlyArray<TileBuilding>): {
   const trimBuf = makeLayerBuf();
   const roofBuf = makeLayerBuf();
   const winBuf = makeLayerBuf();
+
+  // Prioritize landmark styles (church, industrial, hospital) and taller buildings
+  // when allocating the per-tile architectural trim vertex budget.
+  const trimAllowed = new Uint8Array(buildings.length);
+  if (buildings.length <= 40) {
+    trimAllowed.fill(1);
+  } else {
+    const candidates: number[] = [];
+    for (let i = 0; i < buildings.length; i++) {
+      const b = buildings[i];
+      if (b.floors >= 4 || b.styleCode >= 3) {
+        candidates.push(i);
+      }
+    }
+    candidates.sort((ia, ib) => {
+      const a = buildings[ia];
+      const b = buildings[ib];
+      const pa = (a.styleCode >= 3 ? 100 : 0) + a.floors;
+      const pb = (b.styleCode >= 3 ? 100 : 0) + b.floors;
+      return pb - pa || ia - ib;
+    });
+    for (let i = 0; i < candidates.length; i++) {
+      trimAllowed[candidates[i]] = 1;
+    }
+  }
 
   for (let i = 0; i < buildings.length; i++) {
     const b = buildings[i];
@@ -1438,6 +1466,11 @@ function buildBuildingsNearData(buildings: ReadonlyArray<TileBuilding>): {
       contour.push(new THREE.Vector2(poly[k][0], poly[k][1]));
     }
 
+    const canEmitTrim =
+      arch.isHighDetail &&
+      trimAllowed[i] === 1 &&
+      trimBuf.pos.length < MAX_TILE_TRIM_FLOATS;
+
     // Extruded walls (buried 5 m extra into mountain slope) + buildingArchitecture trim/windows
     for (let e = 0; e < poly.length; e++) {
       const p0 = poly[e];
@@ -1473,10 +1506,7 @@ function buildBuildingsNearData(buildings: ReadonlyArray<TileBuilding>): {
         }
       );
 
-      if (
-        arch.isHighDetail &&
-        (buildings.length <= 40 || b.floors >= 4 || b.styleCode >= 3)
-      ) {
+      if (canEmitTrim && trimBuf.pos.length < MAX_TILE_TRIM_FLOATS) {
         const zocTopY = Math.min(topY - 0.5, baseGameY + 1.55);
         emitEdgeArchitecturalDetails(
           trimBuf,
@@ -1535,7 +1565,11 @@ function buildBuildingsNearData(buildings: ReadonlyArray<TileBuilding>): {
       }
     }
 
-    if (arch.hasRooftopDetails && !arch.isPitched) {
+    if (
+      arch.hasRooftopDetails &&
+      !arch.isPitched &&
+      trimBuf.pos.length < MAX_TILE_TRIM_FLOATS
+    ) {
       const cx = (minX + maxX) * 0.5;
       const cz = (minZ + maxZ) * 0.5;
       const spanW = maxX - minX;

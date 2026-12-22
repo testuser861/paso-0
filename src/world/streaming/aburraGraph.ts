@@ -121,35 +121,6 @@ function heapDecreaseKey(
   }
 }
 
-function heapPop(
-  heapNodes: Int32Array,
-  heapF: Float32Array,
-  heapPos: Int32Array,
-  size: number
-): { node: number; size: number } {
-  const root = heapNodes[0];
-  heapPos[root] = -1;
-  const newSize = size - 1;
-  if (newSize > 0) {
-    const lastNode = heapNodes[newSize];
-    heapNodes[0] = lastNode;
-    heapF[0] = heapF[newSize];
-    heapPos[lastNode] = 0;
-    let i = 0;
-    while (true) {
-      const l = (i << 1) + 1;
-      const r = l + 1;
-      let smallest = i;
-      if (l < newSize && heapF[l] < heapF[smallest]) smallest = l;
-      if (r < newSize && heapF[r] < heapF[smallest]) smallest = r;
-      if (smallest === i) break;
-      heapSwap(heapNodes, heapF, heapPos, i, smallest);
-      i = smallest;
-    }
-  }
-  return { node: root, size: newSize };
-}
-
 /**
  * Finds the closest graph node index to world (x, z) using typed arrays only.
  * Returns -1 when the graph is empty or no node is within maxDistM.
@@ -229,14 +200,45 @@ export function findShortestGraphPath(
   parent[startNode] = -1;
   heapPos[startNode] = -1;
 
-  const h0 = Math.hypot(goalX - gx[startNode], goalZ - gz[startNode]) * hScale;
+  const dx0 = goalX - gx[startNode];
+  const dz0 = goalZ - gz[startNode];
+  const h0 = Math.sqrt(dx0 * dx0 + dz0 * dz0) * hScale;
   let heapSize = heapPush(heapNodes, heapF, heapPos, 0, startNode, h0);
   let expansions = 0;
 
   while (heapSize > 0) {
-    const popped = heapPop(heapNodes, heapF, heapPos, heapSize);
-    heapSize = popped.size;
-    const u = popped.node;
+    // Inline binary heap pop (zero per-iteration object allocation)
+    const u = heapNodes[0];
+    heapPos[u] = -1;
+    heapSize--;
+    if (heapSize > 0) {
+      const lastNode = heapNodes[heapSize];
+      const lastF = heapF[heapSize];
+      heapNodes[0] = lastNode;
+      heapF[0] = lastF;
+      heapPos[lastNode] = 0;
+      let i = 0;
+      while (true) {
+        const l = (i << 1) + 1;
+        if (l >= heapSize) break;
+        const r = l + 1;
+        let smallest = l;
+        let smallestF = heapF[l];
+        if (r < heapSize && heapF[r] < smallestF) {
+          smallest = r;
+          smallestF = heapF[r];
+        }
+        if (smallestF >= lastF) break;
+        const sn = heapNodes[smallest];
+        heapNodes[i] = sn;
+        heapF[i] = smallestF;
+        heapPos[sn] = i;
+        heapNodes[smallest] = lastNode;
+        heapF[smallest] = lastF;
+        heapPos[lastNode] = smallest;
+        i = smallest;
+      }
+    }
 
     if (u === goalNode) {
       const path: number[] = [];
@@ -266,9 +268,14 @@ export function findShortestGraphPath(
       const v = neighbors[e];
       if (closedStamp[v] === stamp) continue;
 
-      const stepDist = Math.hypot(gx[v] - ux, gz[v] - uz);
+      const vx = gx[v];
+      const vz = gz[v];
+      const sdx = vx - ux;
+      const sdz = vz - uz;
+      const stepDist = Math.sqrt(sdx * sdx + sdz * sdz);
+      const rc = roadClass[e];
       const factor = useWeights
-        ? ROAD_CLASS_COST_FACTOR[Math.min(5, roadClass[e])]
+        ? ROAD_CLASS_COST_FACTOR[rc < 5 ? rc : 5]
         : 1.0;
       const tentativeG = ug + stepDist * factor;
 
@@ -277,12 +284,16 @@ export function findShortestGraphPath(
         gScore[v] = tentativeG;
         parent[v] = u;
         heapPos[v] = -1;
-        const h = Math.hypot(goalX - gx[v], goalZ - gz[v]) * hScale;
+        const hdx = goalX - vx;
+        const hdz = goalZ - vz;
+        const h = Math.sqrt(hdx * hdx + hdz * hdz) * hScale;
         heapSize = heapPush(heapNodes, heapF, heapPos, heapSize, v, tentativeG + h);
       } else if (tentativeG < gScore[v]) {
         gScore[v] = tentativeG;
         parent[v] = u;
-        const h = Math.hypot(goalX - gx[v], goalZ - gz[v]) * hScale;
+        const hdx = goalX - vx;
+        const hdz = goalZ - vz;
+        const h = Math.sqrt(hdx * hdx + hdz * hdz) * hScale;
         if (heapPos[v] >= 0) {
           heapDecreaseKey(heapNodes, heapF, heapPos, v, tentativeG + h);
         } else {
