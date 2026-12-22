@@ -1449,7 +1449,15 @@ export class AburraStreamingWorld {
       addMesh(bundle.sidewalks, sidewalkMat, 'sidewalks', false, 3, false, true);
       addMesh(bundle.bridges, this.materials.bridges, 'bridges', false, 3, true, true);
       addMesh(bundle.tunnelPortals, this.materials.tunnelPortals, 'tunnel-portals', false, 4, true, true);
-      addMesh(bundle.retainingWalls ?? null, this.materials.tunnelPortals, 'retaining-walls', false, 4, true, true);
+      addMesh(
+        bundle.retainingWalls ?? null,
+        this.materials.retainingWalls ?? this.materials.tunnelPortals,
+        'retaining-walls',
+        false,
+        4,
+        true,
+        true
+      );
       addMesh(bundle.water, this.materials.water, 'water', false, 1, false, false);
       addMesh(bundle.rail, this.materials.rail, 'rail', false, 2, true, true);
       addMesh(bundle.metroStationPlatforms, this.materials.rail, 'metro-stations', false, 3, true, true);
@@ -1483,7 +1491,15 @@ export class AburraStreamingWorld {
       );
       addMesh(bundle.sidewalks, sidewalkMat, 'sidewalks', false, 3, false, true);
       addMesh(bundle.bridges, this.materials.bridges, 'bridges', false, 3, true, true);
-      addMesh(bundle.retainingWalls ?? null, this.materials.tunnelPortals, 'retaining-walls', false, 4, true, true);
+      addMesh(
+        bundle.retainingWalls ?? null,
+        this.materials.retainingWalls ?? this.materials.tunnelPortals,
+        'retaining-walls',
+        false,
+        4,
+        true,
+        true
+      );
       addMesh(bundle.water, this.materials.water, 'water', false, 1, false, false);
       addMesh(bundle.rail, this.materials.rail, 'rail', false, 2, true, true);
       addMesh(bundle.buildingsSimple, this.materials.buildingsSimple, 'buildings-simple', true, 0, true, true);

@@ -24,6 +24,7 @@ export interface AburraMaterialBundle {
   roadMarkings?: THREE.Material;
   bridges: THREE.Material;
   tunnelPortals: THREE.Material;
+  retainingWalls?: THREE.Material;
   water: THREE.Material;
   green: THREE.Material;
   plazas?: THREE.Material;
@@ -218,6 +219,96 @@ export function createAburraWorldMaterials(
         bumpScale: 0.08,
         roughnessMap: textures.trimRoughness,
         roughness: 0.86,
+        metalness: 0.02,
+      }),
+      { cavityAo: 0.34, vertexAoIndirectBoost: 0.42, nightBlendUniform }
+    )
+  );
+
+  // Concrete panel texture for retaining walls (u = distance / 2m, v = height / 2m)
+  const retainingWallMap = (() => {
+    const c = document.createElement('canvas');
+    c.width = 256;
+    c.height = 256;
+    const ctx = c.getContext('2d')!;
+    // Base weathered concrete
+    ctx.fillStyle = '#aba69e';
+    ctx.fillRect(0, 0, 256, 256);
+
+    const rng = makeRng(7331);
+    // Subtle aggregate & formwork variation
+    for (let i = 0; i < 420; i++) {
+      const x = rng() * 256;
+      const y = rng() * 256;
+      const w = 4 + rng() * 22;
+      const h = 4 + rng() * 16;
+      const shade = rng() > 0.5 ? 'rgba(255,252,245,0.06)' : 'rgba(55,52,48,0.08)';
+      ctx.fillStyle = shade;
+      ctx.fillRect(x, y, w, h);
+    }
+
+    // Horizontal formwork lift lines (every 1m = 128px)
+    ctx.fillStyle = 'rgba(42, 39, 36, 0.36)';
+    ctx.fillRect(0, 0, 256, 3);
+    ctx.fillRect(0, 127, 256, 3);
+    ctx.fillStyle = 'rgba(240, 236, 228, 0.18)';
+    ctx.fillRect(0, 3, 256, 2);
+    ctx.fillRect(0, 130, 256, 2);
+
+    // Vertical panel expansion joints (2m panel width = 256px)
+    ctx.fillStyle = 'rgba(38, 35, 32, 0.45)';
+    ctx.fillRect(0, 0, 3, 256);
+    ctx.fillRect(253, 0, 3, 256);
+    ctx.fillStyle = 'rgba(240, 236, 228, 0.16)';
+    ctx.fillRect(3, 0, 2, 256);
+
+    // Tie-rod holes (2x2 per 2m x 2m panel)
+    const tiePts: ReadonlyArray<[number, number]> = [
+      [56, 64], [200, 64], [56, 192], [200, 192],
+    ];
+    for (const [tx, ty] of tiePts) {
+      ctx.fillStyle = 'rgba(40, 37, 34, 0.55)';
+      ctx.beginPath();
+      ctx.arc(tx, ty, 3.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = 'rgba(235, 230, 222, 0.22)';
+      ctx.beginPath();
+      ctx.arc(tx + 1, ty + 1, 2.0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Light rain streaking under joints
+    for (let i = 0; i < 18; i++) {
+      const sx = rng() * 256;
+      const sh = 40 + rng() * 140;
+      const grad = ctx.createLinearGradient(0, 0, 0, sh);
+      grad.addColorStop(0, 'rgba(58, 55, 50, 0.14)');
+      grad.addColorStop(1, 'rgba(58, 55, 50, 0)');
+      ctx.fillStyle = grad;
+      ctx.fillRect(sx, 0, 3 + rng() * 6, sh);
+    }
+
+    return compressCanvasToTexture(c, {
+      isColor: true,
+      anisotropy: Math.min(4, maxAnisotropy),
+      wrapS: THREE.RepeatWrapping,
+      wrapT: THREE.RepeatWrapping,
+      caps: compressionCaps,
+      flipY: true,
+    });
+  })();
+  track(retainingWallMap);
+
+  const retainingWalls = track(
+    enhanceWorldStandardMaterial(
+      new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        vertexColors: true,
+        map: retainingWallMap,
+        bumpMap: textures.trimBump,
+        bumpScale: 0.10,
+        roughnessMap: textures.trimRoughness,
+        roughness: 0.88,
         metalness: 0.02,
       }),
       { cavityAo: 0.34, vertexAoIndirectBoost: 0.42, nightBlendUniform }
@@ -517,6 +608,7 @@ export function createAburraWorldMaterials(
   buildingsSimple.shadowSide = THREE.DoubleSide;
   bridges.shadowSide = THREE.DoubleSide;
   tunnelPortals.shadowSide = THREE.DoubleSide;
+  retainingWalls.shadowSide = THREE.DoubleSide;
   rail.shadowSide = THREE.DoubleSide;
 
   return {
@@ -527,6 +619,7 @@ export function createAburraWorldMaterials(
     roadMarkings,
     bridges,
     tunnelPortals,
+    retainingWalls,
     water,
     green,
     plazas,

@@ -159,6 +159,29 @@ export interface RetainingWallSegment {
   yBot: number;
   yTop: number;
   kind: 'cut' | 'fill';
+  /** Index into `retainingWallPolylines` (if available) */
+  polylineIndex?: number;
+  /** True for the 3 m / 30° tapered wing-wall end segment */
+  isWingWall?: boolean;
+}
+
+export interface RetainingWallPolyline {
+  kind: 'cut' | 'fill';
+  closed: boolean;
+  /** Ordered main polyline vertices (excluding wing-wall end tapers) */
+  xs: Float32Array;
+  zs: Float32Array;
+  /** Smooth outward unit normals (pointing away from road/junction) */
+  nxs: Float32Array;
+  nzs: Float32Array;
+  /** Smoothed top edge Y (before coping cap height) */
+  yTops: Float32Array;
+  /** Foot edge Y (extends 1.0 m below ground/road) */
+  yBots: Float32Array;
+  /** Total arc length in meters */
+  lengthM: number;
+  /** Contributing vehicular road osmIds */
+  sourceRoadOsmIds: number[];
 }
 
 export interface TileNearGeometryBundle {
@@ -171,6 +194,7 @@ export interface TileNearGeometryBundle {
   tunnelPortals: RawNonIndexedGeometryData | null;
   retainingWalls?: RawNonIndexedGeometryData | null;
   retainingWallSegments?: RetainingWallSegment[];
+  retainingWallPolylines?: RetainingWallPolyline[];
   water: RawNonIndexedGeometryData | null;
   green: RawNonIndexedGeometryData | null;
   plazas: RawNonIndexedGeometryData | null;
@@ -1307,7 +1331,7 @@ export function weldRoadJunctions(
   return weldedCount;
 }
 
-const POST_LIFT_MARGIN_M = 0.02;
+const POST_LIFT_MARGIN_M = 0.04;
 const POST_LIFT_RAMP_M = 6.0;
 
 /**
@@ -1339,7 +1363,8 @@ export function enforceZeroClippingPostLift(
     let maxDef = 0;
 
     const isPed = prof.road.roadClass > MAX_VEHICULAR_ROAD_CLASS;
-    const liftTrigger = isPed ? 0.02 : 0;
+    const liftMargin = isPed ? 0.06 : POST_LIFT_MARGIN_M;
+    const liftTrigger = 0;
 
     // Sample 5 lateral points at every station
     for (let i = 0; i < count; i++) {
@@ -1372,27 +1397,35 @@ export function enforceZeroClippingPostLift(
       }
     }
 
-    // Also sample segment midpoints (t=0.5) so diagonal terrain ridges between stations cannot poke through
+    // Also sample along each segment every <= 2 m so diagonal terrain ridges between stations cannot poke through
     for (let i = 0; i < count - 1; i++) {
-      const cx = 0.5 * (xs[i] + xs[i + 1]);
-      const cz = 0.5 * (zs[i] + zs[i + 1]);
-      const lx = 0.5 * (xs[i] + lOffX[i] + xs[i + 1] + lOffX[i + 1]);
-      const lz = 0.5 * (zs[i] + lOffZ[i] + zs[i + 1] + lOffZ[i + 1]);
-      const rx = 0.5 * (xs[i] + rOffX[i] + xs[i + 1] + rOffX[i + 1]);
-      const rz = 0.5 * (zs[i] + rOffZ[i] + zs[i + 1] + rOffZ[i + 1]);
-      const cy = 0.5 * (ys[i] + ys[i + 1]);
-      const ly = 0.5 * (leftYs[i] + leftYs[i + 1]);
-      const ry = 0.5 * (rightYs[i] + rightYs[i + 1]);
+      const segLen = Math.hypot(xs[i + 1] - xs[i], zs[i + 1] - zs[i]);
+      const steps = Math.max(2, Math.ceil(segLen / 2.0));
+      for (let s = 1; s < steps; s++) {
+        const t = s / steps;
+        const omt = 1 - t;
+        const cx = xs[i] * omt + xs[i + 1] * t;
+        const cz = zs[i] * omt + zs[i + 1] * t;
+        const lx = (xs[i] + lOffX[i]) * omt + (xs[i + 1] + lOffX[i + 1]) * t;
+        const lz = (zs[i] + lOffZ[i]) * omt + (zs[i + 1] + lOffZ[i + 1]) * t;
+        const rx = (xs[i] + rOffX[i]) * omt + (xs[i + 1] + rOffX[i + 1]) * t;
+        const rz = (zs[i] + rOffZ[i]) * omt + (zs[i + 1] + rOffZ[i + 1]) * t;
+        const cy = ys[i] * omt + ys[i + 1] * t;
+        const ly = leftYs[i] * omt + leftYs[i + 1] * t;
+        const ry = rightYs[i] * omt + rightYs[i + 1] * t;
 
-      const hL = sampleTerrainTriangleY(rawHeightsY, gradedHeightsY, srcN, tileSizeM, spacingM, lx, lz);
-      const hC = sampleTerrainTriangleY(rawHeightsY, gradedHeightsY, srcN, tileSizeM, spacingM, cx, cz);
-      const hR = sampleTerrainTriangleY(rawHeightsY, gradedHeightsY, srcN, tileSizeM, spacingM, rx, rz);
-      const deficit = Math.max(hL - ly, hC - cy, hR - ry);
-      if (deficit > liftTrigger) {
-        const needed = deficit + POST_LIFT_MARGIN_M;
-        if (needed > rawLift[i]) rawLift[i] = needed;
-        if (needed > rawLift[i + 1]) rawLift[i + 1] = needed;
-        if (needed > maxDef) maxDef = needed;
+        const hL = sampleTerrainTriangleY(rawHeightsY, gradedHeightsY, srcN, tileSizeM, spacingM, lx, lz);
+        const hLC = sampleTerrainTriangleY(rawHeightsY, gradedHeightsY, srcN, tileSizeM, spacingM, 0.5 * (lx + cx), 0.5 * (lz + cz));
+        const hC = sampleTerrainTriangleY(rawHeightsY, gradedHeightsY, srcN, tileSizeM, spacingM, cx, cz);
+        const hCR = sampleTerrainTriangleY(rawHeightsY, gradedHeightsY, srcN, tileSizeM, spacingM, 0.5 * (cx + rx), 0.5 * (cz + rz));
+        const hR = sampleTerrainTriangleY(rawHeightsY, gradedHeightsY, srcN, tileSizeM, spacingM, rx, rz);
+        const deficit = Math.max(hL - ly, hLC - 0.5 * (ly + cy), hC - cy, hCR - 0.5 * (cy + ry), hR - ry);
+        if (deficit > liftTrigger) {
+          const needed = deficit + liftMargin;
+          if (needed > rawLift[i]) rawLift[i] = needed;
+          if (needed > rawLift[i + 1]) rawLift[i + 1] = needed;
+          if (needed > maxDef) maxDef = needed;
+        }
       }
     }
 
@@ -1438,19 +1471,834 @@ export function enforceZeroClippingPostLift(
   return totalLiftedStations;
 }
 
+export const RETAINING_WALL_START_M = 2.5;
+export const RETAINING_WALL_END_M = 1.5;
+export const RETAINING_WALL_MIN_LENGTH_M = 8.0;
+export const RETAINING_WALL_GAP_BRIDGE_M = 8.0;
+export const RETAINING_WALL_SMOOTH_WINDOW_M = 6.0;
+export const RETAINING_WALL_FOOT_BURY_M = 1.0;
+export const RETAINING_WALL_COPING_H_M = 0.30;
+export const RETAINING_WALL_COPING_HALF_W_M = 0.18;
+export const RETAINING_WALL_WING_LEN_M = 3.0;
+export const RETAINING_WALL_WING_ANGLE_RAD = (30 * Math.PI) / 180;
+export const RETAINING_WALL_WING_TIP_H_M = 0.30;
+export const RETAINING_WALL_MAX_SLOPE_PER_M = 0.25;
+export const MAX_PED_GRADE_DELTA_M = 1.0;
+export const WATER_PROTECT_BUFFER_M = 15.0;
+const WATER_SURFACE_OFFSET_M = 0.22;
+const WATER_CLEARANCE_M = 0.30;
+
+export interface WaterProtectionData {
+  /** Per-vertex minimum allowed terrain Y (-Infinity outside 15 m buffer of water polygons). */
+  floorY: Float32Array;
+  /** Per-vertex mask: 1 if strictly inside a water polygon (keeps exact raw terrain Y). */
+  insideMask: Uint8Array;
+}
+
+/**
+ * Builds water protection constraints from water polygons (`w.isPolygon === true`).
+ * Never lowers terrain below `waterSurfaceY + 0.30 m` (clamped at raw height when water surface
+ * conforms to raw terrain at `+0.22 m`) inside water polygons or within 15 m of them.
+ */
+export function buildWaterProtectionData(
+  water: ReadonlyArray<TileWater> | undefined,
+  rawGrid: DecodedHeightGrid,
+  tileSizeM: number,
+  spacingM: number
+): WaterProtectionData | null {
+  if (!water || water.length === 0) return null;
+  const polys: Array<{ px: number[]; pz: number[]; minX: number; maxX: number; minZ: number; maxZ: number }> = [];
+  for (let i = 0; i < water.length; i++) {
+    const w = water[i];
+    if (!w.isPolygon || w.ptsDm.length < 6) continue;
+    const n = Math.floor(w.ptsDm.length / 2);
+    const px: number[] = new Array(n);
+    const pz: number[] = new Array(n);
+    let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+    for (let k = 0; k < n; k++) {
+      const x = w.ptsDm[k * 2] * 0.1;
+      const z = w.ptsDm[k * 2 + 1] * 0.1;
+      px[k] = x;
+      pz[k] = z;
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+      if (z < minZ) minZ = z;
+      if (z > maxZ) maxZ = z;
+    }
+    polys.push({ px, pz, minX, maxX, minZ, maxZ });
+  }
+  if (polys.length === 0) return null;
+
+  const srcN = rawGrid.samplesPerSide;
+  const totalVerts = srcN * srcN;
+  const floorY = new Float32Array(totalVerts);
+  floorY.fill(-Infinity);
+  const insideMask = new Uint8Array(totalVerts);
+  const halfTile = tileSizeM * 0.5;
+  const invSpacing = 1 / spacingM;
+
+  for (let pi = 0; pi < polys.length; pi++) {
+    const poly = polys[pi];
+    const c0 = Math.max(0, Math.floor((poly.minX - WATER_PROTECT_BUFFER_M + halfTile) * invSpacing));
+    const c1 = Math.min(srcN - 1, Math.ceil((poly.maxX + WATER_PROTECT_BUFFER_M + halfTile) * invSpacing));
+    const r0 = Math.max(0, Math.floor((poly.minZ - WATER_PROTECT_BUFFER_M + halfTile) * invSpacing));
+    const r1 = Math.min(srcN - 1, Math.ceil((poly.maxZ + WATER_PROTECT_BUFFER_M + halfTile) * invSpacing));
+    for (let rz = r0; rz <= r1; rz++) {
+      const gz = -halfTile + rz * spacingM;
+      const rowOff = rz * srcN;
+      for (let cx = c0; cx <= c1; cx++) {
+        const gx = -halfTile + cx * spacingM;
+        const sd = pointToPolygonSignedDistXZ(gx, gz, poly.px, poly.pz);
+        if (sd <= WATER_PROTECT_BUFFER_M) {
+          const idx = rowOff + cx;
+          const rawY = rawGrid.heightsY[idx];
+          const minAllowed = Math.min(rawY, rawY + WATER_SURFACE_OFFSET_M + WATER_CLEARANCE_M);
+          if (minAllowed > floorY[idx]) floorY[idx] = minAllowed;
+          if (sd <= 0.05) insideMask[idx] = 1;
+        }
+      }
+    }
+  }
+  return { floorY, insideMask };
+}
+
+/**
+ * When a junction sits over a water-protected riverbank (15 m buffer around water polygons),
+ * terrain grading is forbidden from lowering the bank below `rawY`. Lift `j.surfaceY` (preserving
+ * the fitted plane slope) so the junction deck and its corner sidewalks clear the protected bank.
+ */
+function liftJunctionsOverWaterProtectedTerrain(
+  junctions: ReadonlyArray<ComputedJunction>,
+  rawGrid: DecodedHeightGrid,
+  tileSizeM: number,
+  spacingM: number,
+  waterProtection: WaterProtectionData | null
+): void {
+  if (!waterProtection || junctions.length === 0) return;
+  const srcN = rawGrid.samplesPerSide;
+  const halfTile = tileSizeM * 0.5;
+  const invSpacing = 1 / spacingM;
+  const { floorY } = waterProtection;
+  const rawY = rawGrid.heightsY;
+
+  const isCellProtected = (px: number, pz: number): boolean => {
+    const fc = (px + halfTile) * invSpacing;
+    const fr = (pz + halfTile) * invSpacing;
+    const c0 = Math.max(0, Math.min(srcN - 2, Math.floor(fc)));
+    const r0 = Math.max(0, Math.min(srcN - 2, Math.floor(fr)));
+    return (
+      Number.isFinite(floorY[r0 * srcN + c0]) ||
+      Number.isFinite(floorY[r0 * srcN + c0 + 1]) ||
+      Number.isFinite(floorY[(r0 + 1) * srcN + c0]) ||
+      Number.isFinite(floorY[(r0 + 1) * srcN + c0 + 1])
+    );
+  };
+
+  for (let ji = 0; ji < junctions.length; ji++) {
+    const j = junctions[ji];
+    let maxLift = 0;
+    const checkPt = (px: number, pz: number, extraOffsetY = 0) => {
+      if (Math.abs(px) > halfTile - spacingM || Math.abs(pz) > halfTile - spacingM) return;
+      if (!isCellProtected(px, pz)) return;
+      const ty = sampleTerrainTriangleY(rawY, rawY, srcN, tileSizeM, spacingM, px, pz);
+      const jy = evalJunctionSurfaceY(j, px, pz) + extraOffsetY;
+      const deficit = ty + POST_LIFT_MARGIN_M - jy;
+      if (deficit > maxLift) maxLift = deficit;
+    };
+
+    // Sample triangulated junction surface on ~1 m lattice plus vertices/centroid
+    const pX = j.polyX;
+    const pZ = j.polyZ;
+    const tris = j.triIndices;
+    for (let t = 0; t + 2 < tris.length; t += 3) {
+      const i0 = tris[t], i1 = tris[t + 1], i2 = tris[t + 2];
+      const ax = pX[i0], az = pZ[i0];
+      const bx = pX[i1], bz = pZ[i1];
+      const cx = pX[i2], cz = pZ[i2];
+      checkPt(ax, az);
+      checkPt(bx, bz);
+      checkPt(cx, cz);
+      checkPt((ax + bx + cx) / 3, (az + bz + cz) / 3);
+      const det = (bz - cz) * (ax - cx) + (cx - bx) * (az - cz);
+      if (Math.abs(det) < 1e-5) continue;
+      const sx0 = Math.floor(Math.min(ax, bx, cx)) + 0.5;
+      const sx1 = Math.max(ax, bx, cx);
+      const sz0 = Math.floor(Math.min(az, bz, cz)) + 0.5;
+      const sz1 = Math.max(az, bz, cz);
+      for (let pz = sz0; pz <= sz1; pz += 1.0) {
+        for (let px = sx0; px <= sx1; px += 1.0) {
+          const u = ((bz - cz) * (px - cx) + (cx - bx) * (pz - cz)) / det;
+          const v = ((cz - az) * (px - cx) + (ax - cx) * (pz - cz)) / det;
+          if (u >= 0 && v >= 0 && u + v <= 1) checkPt(px, pz);
+        }
+      }
+    }
+
+    // Also include corner sidewalks (outer 2 m strip at curb height +0.16 m)
+    const hasSidewalk = j.legs.some((l) => l.roadClass >= 1 && l.roadClass <= 3);
+    if (hasSidewalk) {
+      for (let ci = 0; ci < j.corners.length; ci++) {
+        const c = j.corners[ci];
+        for (let k = 0; k < c.ptsX.length; k++) {
+          checkPt(c.ptsX[k] + c.outNX[k] * SIDEWALK_WIDTH_M, c.ptsZ[k] + c.outNZ[k] * SIDEWALK_WIDTH_M, 0.14);
+        }
+      }
+    }
+
+    if (maxLift > 0.001) {
+      j.surfaceY += maxLift;
+    }
+  }
+}
+
+function segmentsIntersect2D(
+  ax: number, az: number, bx: number, bz: number,
+  cx: number, cz: number, dx: number, dz: number
+): boolean {
+  const maxABx = ax > bx ? ax : bx;
+  const minABx = ax < bx ? ax : bx;
+  const maxCDx = cx > dx ? cx : dx;
+  const minCDx = cx < dx ? cx : dx;
+  if (maxABx < minCDx || maxCDx < minABx) return false;
+  const maxABz = az > bz ? az : bz;
+  const minABz = az < bz ? az : bz;
+  const maxCDz = cz > dz ? cz : dz;
+  const minCDz = cz < dz ? cz : dz;
+  if (maxABz < minCDz || maxCDz < minABz) return false;
+
+  const rX = bx - ax;
+  const rZ = bz - az;
+  const sX = dx - cx;
+  const sZ = dz - cz;
+  const denom = rX * sZ - rZ * sX;
+  if (Math.abs(denom) < 1e-8) {
+    // Collinear/near-parallel fallback: check endpoint distance
+    return false;
+  }
+  const qpx = cx - ax;
+  const qpz = cz - az;
+  const t = (qpx * sZ - qpz * sX) / denom;
+  const u = (qpx * rZ - qpz * rX) / denom;
+  return t >= -1e-4 && t <= 1 + 1e-4 && u >= -1e-4 && u <= 1 + 1e-4;
+}
+
+interface RawWallChainPt {
+  x: number;
+  z: number;
+  nx: number;
+  nz: number;
+  surfaceY: number;
+  rawY: number;
+  diff: number;
+  forceWaterCut: boolean;
+  roadOsmId: number;
+}
+
+interface BoundaryChainPiece {
+  startKey: string | null;
+  endKey: string | null;
+  pts: RawWallChainPt[];
+}
+
+function subdivideBoundarySegment(
+  out: RawWallChainPt[],
+  a: RawWallChainPt,
+  b: RawWallChainPt,
+  rawGrid: DecodedHeightGrid,
+  tileSizeM: number,
+  waterProtection: WaterProtectionData | null,
+  maxStepM = 2.0
+): void {
+  const len = Math.hypot(b.x - a.x, b.z - a.z);
+  const steps = Math.max(1, Math.ceil(len / maxStepM));
+  for (let s = 1; s <= steps; s++) {
+    const t = s / steps;
+    if (s === steps) {
+      out.push(b);
+      continue;
+    }
+    const x = a.x + (b.x - a.x) * t;
+    const z = a.z + (b.z - a.z) * t;
+    let nx = a.nx + (b.nx - a.nx) * t;
+    let nz = a.nz + (b.nz - a.nz) * t;
+    const nl = Math.hypot(nx, nz) || 1;
+    nx /= nl;
+    nz /= nl;
+    const surfaceY = a.surfaceY + (b.surfaceY - a.surfaceY) * t;
+    const rawY = sampleLocalTileHeightY(rawGrid, tileSizeM, x, z);
+    const diff = surfaceY - rawY;
+    const forceWaterCut =
+      waterProtection != null &&
+      diff < -0.5 &&
+      isNearWaterProtection(waterProtection, rawGrid.samplesPerSide, tileSizeM, x, z);
+    out.push({ x, z, nx, nz, surfaceY, rawY, diff, forceWaterCut, roadOsmId: a.roadOsmId });
+  }
+}
+
+function isNearWaterProtection(
+  wp: WaterProtectionData,
+  srcN: number,
+  tileSizeM: number,
+  x: number,
+  z: number
+): boolean {
+  const half = tileSizeM * 0.5;
+  const spacing = tileSizeM / Math.max(1, srcN - 1);
+  const c = Math.max(0, Math.min(srcN - 1, Math.round((x + half) / spacing)));
+  const r = Math.max(0, Math.min(srcN - 1, Math.round((z + half) / spacing)));
+  return wp.floorY[r * srcN + c] > -Infinity;
+}
+
+function makeChainPt(
+  x: number,
+  z: number,
+  nx: number,
+  nz: number,
+  surfaceY: number,
+  rawGrid: DecodedHeightGrid,
+  tileSizeM: number,
+  waterProtection: WaterProtectionData | null,
+  roadOsmId: number
+): RawWallChainPt {
+  const nl = Math.hypot(nx, nz) || 1;
+  const unx = nx / nl;
+  const unz = nz / nl;
+  const rawY = sampleLocalTileHeightY(rawGrid, tileSizeM, x, z);
+  const diff = surfaceY - rawY;
+  const forceWaterCut =
+    waterProtection != null &&
+    diff < -0.5 &&
+    isNearWaterProtection(waterProtection, rawGrid.samplesPerSide, tileSizeM, x, z);
+  return { x, z, nx: unx, nz: unz, surfaceY, rawY, diff, forceWaterCut, roadOsmId };
+}
+
+function smoothPolylineTopHeights(
+  xs: Float32Array,
+  zs: Float32Array,
+  rawTop: Float32Array,
+  minTop: Float32Array | null,
+  windowRadiusM: number,
+  maxSlopePerM: number
+): Float32Array {
+  const n = xs.length;
+  if (n < 2) return new Float32Array(rawTop);
+  const dists = new Float32Array(n);
+  for (let i = 1; i < n; i++) {
+    dists[i] = dists[i - 1] + Math.hypot(xs[i] - xs[i - 1], zs[i] - zs[i - 1]);
+  }
+  const tmp = new Float32Array(n);
+  const cur = new Float32Array(rawTop);
+  // 2 passes of arc-length weighted box moving average (window = 6 m => radius = 3 m)
+  for (let pass = 0; pass < 2; pass++) {
+    for (let i = 0; i < n; i++) {
+      const di = dists[i];
+      let wSum = 0;
+      let ySum = 0;
+      for (let j = i; j >= 0; j--) {
+        const d = di - dists[j];
+        if (d > windowRadiusM) break;
+        const w = Math.max(0.1, 1 - d / (windowRadiusM + 0.001));
+        wSum += w;
+        ySum += w * cur[j];
+      }
+      for (let j = i + 1; j < n; j++) {
+        const d = dists[j] - di;
+        if (d > windowRadiusM) break;
+        const w = Math.max(0.1, 1 - d / (windowRadiusM + 0.001));
+        wSum += w;
+        ySum += w * cur[j];
+      }
+      tmp[i] = wSum > 0 ? ySum / wSum : cur[i];
+    }
+    cur.set(tmp);
+  }
+  if (minTop) {
+    for (let i = 0; i < n; i++) {
+      if (cur[i] < minTop[i]) cur[i] = minTop[i];
+    }
+  }
+  // Strict forward/backward slope clamp so height change per 1 m is guaranteed < 0.30 m
+  for (let i = 1; i < n; i++) {
+    const maxStep = Math.max(0.01, (dists[i] - dists[i - 1]) * maxSlopePerM);
+    if (cur[i] > cur[i - 1] + maxStep) cur[i] = cur[i - 1] + maxStep;
+    else if (cur[i] < cur[i - 1] - maxStep) cur[i] = cur[i - 1] - maxStep;
+  }
+  for (let i = n - 2; i >= 0; i--) {
+    const maxStep = Math.max(0.01, (dists[i + 1] - dists[i]) * maxSlopePerM);
+    if (cur[i] > cur[i + 1] + maxStep) cur[i] = cur[i + 1] + maxStep;
+    else if (cur[i] < cur[i + 1] - maxStep) cur[i] = cur[i + 1] - maxStep;
+  }
+  return cur;
+}
+
+/**
+ * Extracts continuous retaining wall polylines ONLY along outer edges of vehicular roads
+ * (`roadClass 0..4`, never `roadClass 5`) and junction corner curves (never `polyEdgeIsLeg`).
+ * Chains connected street sides and junction corners, applies 2.5 m / 1.5 m hysteresis,
+ * bridges short < 8 m same-kind gaps on the same chain, discards runs < 8 m, smooths top heights
+ * with a 6 m arc-length moving average (< 0.30 m / m slope), and computes smooth normals.
+ */
+export function extractRetainingWallPolylines(
+  profiles: ReadonlyArray<ConformedRoadProfile>,
+  junctions: ReadonlyArray<ComputedJunction>,
+  bindings: ReadonlyArray<ProfileEndpointBinding> | undefined,
+  rawGrid: DecodedHeightGrid,
+  tileSizeM: number,
+  waterProtection: WaterProtectionData | null = null
+): RetainingWallPolyline[] {
+  const pieces: BoundaryChainPiece[] = [];
+  const halfTile = tileSizeM * 0.5;
+
+  // 1) Vehicular road outer edges (classes 0..4 ONLY; never pedestrian class 5)
+  for (let p = 0; p < profiles.length; p++) {
+    const prof = profiles[p];
+    if (
+      prof.isBridge ||
+      prof.road.tunnel ||
+      prof.road.roadClass > MAX_VEHICULAR_ROAD_CLASS ||
+      prof.count < 2
+    ) {
+      continue;
+    }
+    const bind = bindings?.[p];
+    const hasSidewalk = prof.road.roadClass >= 1 && prof.road.roadClass <= 3;
+    const outPad = hasSidewalk ? SIDEWALK_WIDTH_M : 0;
+    const curbLift = hasSidewalk ? SIDEWALK_CURB_HEIGHT_M : 0;
+
+    for (let side = 0; side < 2; side++) {
+      const sign = side === 0 ? 1 : -1;
+      const startLegIdx =
+        bind?.startJunction && bind?.startLeg
+          ? bind.startJunction.legs.indexOf(bind.startLeg)
+          : -1;
+      const endLegIdx =
+        bind?.endJunction && bind?.endLeg
+          ? bind.endJunction.legs.indexOf(bind.endLeg)
+          : -1;
+      const startKey =
+        bind?.startJunction && startLegIdx >= 0
+          ? `${bind.startJunction.id}:${startLegIdx}:${side === 0 ? 'R' : 'L'}`
+          : null;
+      const endKey =
+        bind?.endJunction && endLegIdx >= 0
+          ? `${bind.endJunction.id}:${endLegIdx}:${side === 0 ? 'L' : 'R'}`
+          : null;
+
+      const pts: RawWallChainPt[] = [];
+      let prevPt: RawWallChainPt | null = null;
+      for (let k = 0; k < prof.count; k++) {
+        const px = prof.perpX[k] * sign;
+        const pz = prof.perpZ[k] * sign;
+        const offX = side === 0 ? prof.lOffX[k] : prof.rOffX[k];
+        const offZ = side === 0 ? prof.lOffZ[k] : prof.rOffZ[k];
+        const x = prof.xs[k] + offX + px * outPad;
+        const z = prof.zs[k] + offZ + pz * outPad;
+        const sY = (side === 0 ? prof.leftYs[k] : prof.rightYs[k]) + curbLift;
+        const curPt = makeChainPt(x, z, px, pz, sY, rawGrid, tileSizeM, waterProtection, prof.road.osmId);
+        if (!prevPt) {
+          pts.push(curPt);
+        } else {
+          subdivideBoundarySegment(pts, prevPt, curPt, rawGrid, tileSizeM, waterProtection, 2.0);
+        }
+        prevPt = curPt;
+      }
+      if (pts.length >= 2) {
+        pieces.push({ startKey, endKey, pts });
+      }
+    }
+  }
+
+  // 2) Junction corner curves (NEVER leg mouths `polyEdgeIsLeg`)
+  for (let ji = 0; ji < junctions.length; ji++) {
+    const j = junctions[ji];
+    if (!j.ownedByTile || j.usedConvexHull) continue;
+    for (let ci = 0; ci < j.corners.length; ci++) {
+      const c = j.corners[ci];
+      const pCount = c.ptsX.length;
+      if (pCount < 2) continue;
+      const legA = j.legs[c.legIndexA];
+      const legB = j.legs[c.legIndexB];
+      const clsA = legA?.roadClass ?? 99;
+      const clsB = legB?.roadClass ?? 99;
+      const hasSidewalk = (clsA >= 1 && clsA <= 3) || (clsB >= 1 && clsB <= 3);
+      const outPad = hasSidewalk ? SIDEWALK_WIDTH_M : 0;
+      const curbLift = hasSidewalk ? SIDEWALK_CURB_HEIGHT_M : 0;
+
+      // Avoid inverted parallel offsets on tight convex corners
+      let usePad = outPad;
+      if (usePad > 0) {
+        for (let s = 0; s < pCount - 1; s++) {
+          const ix0 = c.ptsX[s], iz0 = c.ptsZ[s];
+          const ix1 = c.ptsX[s + 1], iz1 = c.ptsZ[s + 1];
+          const ox0 = ix0 + c.outNX[s] * usePad;
+          const oz0 = iz0 + c.outNZ[s] * usePad;
+          const ox1 = ix1 + c.outNX[s + 1] * usePad;
+          const oz1 = iz1 + c.outNZ[s + 1] * usePad;
+          if (!isValidSidewalkQuadXZ(ix0, iz0, ox0, oz0, ox1, oz1, ix1, iz1)) {
+            usePad = 0;
+            break;
+          }
+        }
+      }
+
+      const startKey = usePad === outPad ? `${j.id}:${c.legIndexA}:R` : null;
+      const endKey = usePad === outPad ? `${j.id}:${c.legIndexB}:L` : null;
+      const pts: RawWallChainPt[] = [];
+      let prevPt: RawWallChainPt | null = null;
+      for (let s = 0; s < pCount; s++) {
+        const nx = c.outNX[s];
+        const nz = c.outNZ[s];
+        const x = c.ptsX[s] + nx * usePad;
+        const z = c.ptsZ[s] + nz * usePad;
+        const sY = evalJunctionSurfaceY(j, x, z) + curbLift;
+        const curPt = makeChainPt(x, z, nx, nz, sY, rawGrid, tileSizeM, waterProtection, -1);
+        if (!prevPt) {
+          pts.push(curPt);
+        } else {
+          subdivideBoundarySegment(pts, prevPt, curPt, rawGrid, tileSizeM, waterProtection, 2.0);
+        }
+        prevPt = curPt;
+      }
+      if (pts.length >= 2) {
+        pieces.push({ startKey, endKey, pts });
+      }
+    }
+  }
+
+  if (pieces.length === 0) return [];
+
+  // Chain connected pieces (undirected endpoint matching on junction leg corners)
+  const adjacency = new Map<string, number[]>();
+  const addAdj = (k: string | null, pi: number) => {
+    if (!k) return;
+    let list = adjacency.get(k);
+    if (!list) {
+      list = [];
+      adjacency.set(k, list);
+    }
+    list.push(pi);
+  };
+  for (let i = 0; i < pieces.length; i++) {
+    addAdj(pieces[i].startKey, i);
+    addAdj(pieces[i].endKey, i);
+  }
+
+  const used = new Uint8Array(pieces.length);
+  const chains: Array<{ pts: RawWallChainPt[]; closed: boolean }> = [];
+
+  const appendPiece = (dst: RawWallChainPt[], src: RawWallChainPt[], reverse: boolean) => {
+    if (!reverse) {
+      for (let k = dst.length > 0 ? 1 : 0; k < src.length; k++) dst.push(src[k]);
+    } else {
+      const startIdx = dst.length > 0 ? src.length - 2 : src.length - 1;
+      for (let k = startIdx; k >= 0; k--) dst.push(src[k]);
+    }
+  };
+
+  const traceFrom = (startPieceIdx: number, startReverse: boolean) => {
+    const chainPts: RawWallChainPt[] = [];
+    let curIdx = startPieceIdx;
+    let rev = startReverse;
+    const firstKey = rev ? pieces[curIdx].endKey : pieces[curIdx].startKey;
+    let closed = false;
+    while (curIdx !== -1 && !used[curIdx]) {
+      used[curIdx] = 1;
+      appendPiece(chainPts, pieces[curIdx].pts, rev);
+      const exitKey = rev ? pieces[curIdx].startKey : pieces[curIdx].endKey;
+      if (!exitKey) break;
+      if (firstKey && exitKey === firstKey && chainPts.length > 3) {
+        closed = true;
+        break;
+      }
+      const nextList = adjacency.get(exitKey);
+      let nextIdx = -1;
+      let nextRev = false;
+      if (nextList) {
+        const lastPt = chainPts[chainPts.length - 1];
+        for (let ni = 0; ni < nextList.length; ni++) {
+          const cand = nextList[ni];
+          if (used[cand]) continue;
+          const candRev = pieces[cand].endKey === exitKey;
+          const candEntry = candRev
+            ? pieces[cand].pts[pieces[cand].pts.length - 1]
+            : pieces[cand].pts[0];
+          const gap = Math.hypot(lastPt.x - candEntry.x, lastPt.z - candEntry.z);
+          if (gap > 0.6) continue;
+          nextIdx = cand;
+          nextRev = candRev;
+          break;
+        }
+      }
+      curIdx = nextIdx;
+      rev = nextRev;
+    }
+    if (chainPts.length >= 2) {
+      chains.push({ pts: chainPts, closed });
+    }
+  };
+
+  // First pass: start from open endpoints (degree 1 or null key)
+  for (let i = 0; i < pieces.length; i++) {
+    if (used[i]) continue;
+    const p = pieces[i];
+    const degStart = p.startKey ? (adjacency.get(p.startKey)?.length ?? 0) : 0;
+    const degEnd = p.endKey ? (adjacency.get(p.endKey)?.length ?? 0) : 0;
+    if (degStart <= 1) {
+      traceFrom(i, false);
+    } else if (degEnd <= 1) {
+      traceFrom(i, true);
+    }
+  }
+  // Second pass: closed loops
+  for (let i = 0; i < pieces.length; i++) {
+    if (!used[i]) traceFrom(i, false);
+  }
+
+  const out: RetainingWallPolyline[] = [];
+
+  for (let ci = 0; ci < chains.length; ci++) {
+    const chain = chains[ci];
+    const pts = chain.pts;
+    const n = pts.length;
+    if (n < 2) continue;
+    const arc = new Float32Array(n);
+    for (let i = 1; i < n; i++) {
+      arc[i] = arc[i - 1] + Math.hypot(pts[i].x - pts[i - 1].x, pts[i].z - pts[i - 1].z);
+    }
+
+    // Hysteresis extraction along the chain
+    interface WallRun { start: number; end: number; kind: 'cut' | 'fill' }
+    const runs: WallRun[] = [];
+    let activeKind: 'cut' | 'fill' | null = null;
+    let runStart = -1;
+
+    for (let i = 0; i < n; i++) {
+      const pt = pts[i];
+      // Stay slightly inside tile bounds so locked border edges aren't altered by border walls
+      const onOuterMargin =
+        Math.abs(pt.x) > halfTile - 0.5 || Math.abs(pt.z) > halfTile - 0.5;
+      const wantCutStart = !onOuterMargin && (pt.diff < -RETAINING_WALL_START_M || pt.forceWaterCut);
+      const wantFillStart = !onOuterMargin && pt.diff > RETAINING_WALL_START_M;
+      const stayCut = !onOuterMargin && (pt.diff < -RETAINING_WALL_END_M || pt.forceWaterCut);
+      const stayFill = !onOuterMargin && pt.diff > RETAINING_WALL_END_M;
+
+      if (activeKind === null) {
+        if (wantCutStart) {
+          activeKind = 'cut';
+          runStart = i;
+        } else if (wantFillStart) {
+          activeKind = 'fill';
+          runStart = i;
+        }
+      } else if (activeKind === 'cut') {
+        if (wantFillStart) {
+          runs.push({ start: runStart, end: i, kind: 'cut' });
+          activeKind = 'fill';
+          runStart = i;
+        } else if (!stayCut) {
+          runs.push({ start: runStart, end: i, kind: 'cut' });
+          activeKind = null;
+          runStart = -1;
+        }
+      } else {
+        if (wantCutStart) {
+          runs.push({ start: runStart, end: i, kind: 'fill' });
+          activeKind = 'cut';
+          runStart = i;
+        } else if (!stayFill) {
+          runs.push({ start: runStart, end: i, kind: 'fill' });
+          activeKind = null;
+          runStart = -1;
+        }
+      }
+    }
+    if (activeKind !== null && runStart >= 0) {
+      runs.push({ start: runStart, end: n - 1, kind: activeKind });
+    }
+    if (runs.length === 0) continue;
+
+    // Bridge short gaps (< 8 m) between same-kind wall runs on the same continuous chain
+    const merged: WallRun[] = [runs[0]];
+    for (let ri = 1; ri < runs.length; ri++) {
+      const prev = merged[merged.length - 1];
+      const cur = runs[ri];
+      const gapLen = arc[cur.start] - arc[prev.end];
+      if (prev.kind === cur.kind && gapLen < RETAINING_WALL_GAP_BRIDGE_M) {
+        prev.end = cur.end;
+      } else {
+        merged.push(cur);
+      }
+    }
+
+    // Wrap-around merge for closed loops
+    let fullClosedLoop = false;
+    if (chain.closed && merged.length >= 2) {
+      const first = merged[0];
+      const last = merged[merged.length - 1];
+      const wrapGap = arc[first.start] + (arc[n - 1] - arc[last.end]);
+      if (first.kind === last.kind && wrapGap < RETAINING_WALL_GAP_BRIDGE_M) {
+        if (merged.length === 2 && last.start <= first.end) {
+          fullClosedLoop = true;
+        } else {
+          // Rotate chain points so merged run is contiguous
+          const rotPts: RawWallChainPt[] = [];
+          for (let i = last.start; i < n; i++) rotPts.push(pts[i]);
+          for (let i = 0; i <= first.end; i++) rotPts.push(pts[i]);
+          merged.pop();
+          merged[0] = { start: 0, end: rotPts.length - 1, kind: first.kind };
+          // Handle rotated run inline
+          const built = finalizeWallPolyline(
+            rotPts,
+            first.kind,
+            false,
+            rawGrid,
+            tileSizeM
+          );
+          if (built) out.push(built);
+          merged.shift();
+        }
+      }
+    } else if (chain.closed && merged.length === 1 && merged[0].start === 0 && merged[0].end === n - 1) {
+      fullClosedLoop = true;
+    }
+
+    for (let ri = 0; ri < merged.length; ri++) {
+      const r = merged[ri];
+      const subLen = arc[r.end] - arc[r.start];
+      if (subLen < RETAINING_WALL_MIN_LENGTH_M) continue;
+      const subPts = pts.slice(r.start, r.end + 1);
+      const isClosed = fullClosedLoop && merged.length === 1;
+      const built = finalizeWallPolyline(subPts, r.kind, isClosed, rawGrid, tileSizeM);
+      if (built) out.push(built);
+    }
+  }
+
+  return out;
+}
+
+function finalizeWallPolyline(
+  rawPts: ReadonlyArray<RawWallChainPt>,
+  kind: 'cut' | 'fill',
+  closed: boolean,
+  rawGrid: DecodedHeightGrid,
+  tileSizeM: number
+): RetainingWallPolyline | null {
+  // Deduplicate points closer than 0.05 m
+  const pts: RawWallChainPt[] = [];
+  for (let i = 0; i < rawPts.length; i++) {
+    const p = rawPts[i];
+    if (pts.length > 0) {
+      const prev = pts[pts.length - 1];
+      if (Math.hypot(p.x - prev.x, p.z - prev.z) < 0.05) continue;
+    }
+    pts.push(p);
+  }
+  const n = pts.length;
+  if (n < 2) return null;
+
+  const xs = new Float32Array(n);
+  const zs = new Float32Array(n);
+  const rawTop = new Float32Array(n);
+  const minTop = kind === 'cut' ? new Float32Array(n) : null;
+  const yBots = new Float32Array(n);
+  const osmSet = new Set<number>();
+
+  let totalLen = 0;
+  for (let i = 0; i < n; i++) {
+    const p = pts[i];
+    xs[i] = p.x;
+    zs[i] = p.z;
+    if (i > 0) totalLen += Math.hypot(p.x - pts[i - 1].x, p.z - pts[i - 1].z);
+    if (p.roadOsmId >= 0) osmSet.add(p.roadOsmId);
+
+    const rawOut1 = sampleLocalTileHeightY(rawGrid, tileSizeM, p.x + p.nx * 1.5, p.z + p.nz * 1.5);
+    const rawOut3 = sampleLocalTileHeightY(rawGrid, tileSizeM, p.x + p.nx * 3.5, p.z + p.nz * 3.5);
+    if (kind === 'cut') {
+      const behind = Math.max(p.rawY, rawOut1, rawOut3);
+      rawTop[i] = Math.max(p.surfaceY + 0.35, behind + 0.25);
+      minTop![i] = p.surfaceY + 0.25;
+      yBots[i] = Math.min(p.surfaceY, p.rawY) - RETAINING_WALL_FOOT_BURY_M;
+    } else {
+      rawTop[i] = p.surfaceY;
+      const foot = Math.min(p.rawY, rawOut1, rawOut3);
+      yBots[i] = foot - RETAINING_WALL_FOOT_BURY_M;
+    }
+  }
+  if (totalLen < RETAINING_WALL_MIN_LENGTH_M) return null;
+
+  const yTops = smoothPolylineTopHeights(
+    xs,
+    zs,
+    rawTop,
+    minTop,
+    RETAINING_WALL_SMOOTH_WINDOW_M * 0.5,
+    RETAINING_WALL_MAX_SLOPE_PER_M
+  );
+  // Guarantee yBot is strictly below yTop - 0.3
+  for (let i = 0; i < n; i++) {
+    if (yBots[i] > yTops[i] - 0.3) yBots[i] = yTops[i] - 0.3;
+  }
+
+  // Smooth outward unit normals along the polyline (averaging adjacent segment normals)
+  const segNx = new Float32Array(n - 1);
+  const segNz = new Float32Array(n - 1);
+  for (let i = 0; i < n - 1; i++) {
+    const dx = xs[i + 1] - xs[i];
+    const dz = zs[i + 1] - zs[i];
+    const len = Math.hypot(dx, dz) || 1;
+    let nx = dz / len;
+    let nz = -dx / len;
+    const refNx = 0.5 * (pts[i].nx + pts[i + 1].nx);
+    const refNz = 0.5 * (pts[i].nz + pts[i + 1].nz);
+    if (nx * refNx + nz * refNz < 0) {
+      nx = -nx;
+      nz = -nz;
+    }
+    segNx[i] = nx;
+    segNz[i] = nz;
+  }
+  const nxs = new Float32Array(n);
+  const nzs = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    let sx = 0;
+    let sz = 0;
+    if (i > 0) {
+      sx += segNx[i - 1];
+      sz += segNz[i - 1];
+    }
+    if (i < n - 1) {
+      sx += segNx[i];
+      sz += segNz[i];
+    }
+    const nl = Math.hypot(sx, sz) || 1;
+    nxs[i] = sx / nl;
+    nzs[i] = sz / nl;
+  }
+
+  return {
+    kind,
+    closed,
+    xs,
+    zs,
+    nxs,
+    nzs,
+    yTops,
+    yBots,
+    lengthM: totalLen,
+    sourceRoadOsmIds: Array.from(osmSet),
+  };
+}
+
 /**
  * Grades interior terrain grid vertices underneath every non-bridge conformed road profile
- * AND junction polygon using two unified rules (no winner-take-all snapping):
- * - (a) Inside any surface footprint (roadbed + sidewalk + junction), dilated by
- *       `spacingM * Math.SQRT2` (5.66 m at 4 m spacing): terrain = MIN(surfaceY - clearance)
- *       across ALL covering surfaces.
- * - (b) Outside footprints: continuous distance-weighted blend toward the original terrain
- *       across ALL nearby surfaces (only those within `MAX_TERRAIN_GRADE_DELTA_M`), clamped
- *       to +/- 2.5 m vertical change and max added slope 1:1.5 between neighboring vertices.
- * - Retaining-wall cap: fill > 2.5 m leaves terrain at raw height (foot of fill wall);
- *   cut > 2.5 m lowers only vertices of terrain triangles actually touching the footprint
- *   (so zero terrain ever pokes through asphalt) while leaving behind-wall terrain at raw height.
- * - Border vertices (cx===0, cx===srcN-1, rz===0, rz===srcN-1) remain strictly locked to raw terrain.
+ * AND junction polygon, stitched directly to retaining wall polylines and water protection:
+ * - Pedestrian paths (roadClass 5): gentle ±1.0 m max grading, NEVER hard cuts or walls.
+ * - Retaining walls define grading:
+ *   - Cut wall: 1-cell (4 m) strip behind wall stitched EXACTLY to wall top Y, blending out at 1:1.5.
+ *   - Fill wall: outside foot exposed at terrain/foot height (never pulled up to road).
+ * - Water protection: inside water polygons exact raw Y; within 15 m never lowered below water floor.
+ * - Slope relaxation: NO edge NOT crossing a wall line may gain a new jump > 4 m (delta >= 2 m).
+ * - Border vertices remain strictly locked to raw terrain.
  */
 export function gradeTerrainHeightsUnderRoads(
   srcHeightsY: Float32Array,
@@ -1459,7 +2307,9 @@ export function gradeTerrainHeightsUnderRoads(
   spacingM: number,
   profiles: ReadonlyArray<ConformedRoadProfile>,
   isMidRing = false,
-  junctions?: ReadonlyArray<ComputedJunction>
+  junctions?: ReadonlyArray<ComputedJunction>,
+  wallPolylines?: ReadonlyArray<RetainingWallPolyline>,
+  waterProtection?: WaterProtectionData | null
 ): Float32Array {
   let hasGroundRoad = false;
   for (let i = 0; i < profiles.length; i++) {
@@ -1469,12 +2319,120 @@ export function gradeTerrainHeightsUnderRoads(
     }
   }
   const hasJunctions = Boolean(junctions && junctions.length > 0);
-  if (!hasGroundRoad && !hasJunctions) return srcHeightsY;
+  const hasWalls = Boolean(wallPolylines && wallPolylines.length > 0);
+  if (!hasGroundRoad && !hasJunctions && !hasWalls) return srcHeightsY;
 
   const totalVerts = srcHeightsY.length;
   const graded = new Float32Array(srcHeightsY);
 
-  // Rule (a): footprint coverage & minimum target Y across ALL surfaces
+  // Build wall-crossing edge mask & wall stitch masks
+  const horizCrossWall = new Uint8Array(srcN * Math.max(0, srcN - 1));
+  const vertCrossWall = new Uint8Array(Math.max(0, srcN - 1) * srcN);
+  const pinnedByCutWall = new Uint8Array(totalVerts);
+  const cutWallMaxY = new Float32Array(totalVerts);
+  cutWallMaxY.fill(Infinity);
+  const pinnedByFillFoot = new Uint8Array(totalVerts);
+
+  const halfTile = tileSizeM * 0.5;
+  const invSpacing = 1 / spacingM;
+  const maxIdx = srcN - 2;
+  if (maxIdx < 1) return srcHeightsY;
+
+  if (hasWalls) {
+    const stitchStripM = spacingM + 0.05; // 1-cell strip (4 m) behind cut wall
+    for (let wi = 0; wi < wallPolylines!.length; wi++) {
+      const wp = wallPolylines![wi];
+      const count = wp.xs.length;
+      for (let k = 0; k < count - 1; k++) {
+        const ax = wp.xs[k];
+        const az = wp.zs[k];
+        const bx = wp.xs[k + 1];
+        const bz = wp.zs[k + 1];
+        const vx = bx - ax;
+        const vz = bz - az;
+        const lenSq = vx * vx + vz * vz;
+        if (lenSq < 1e-5) continue;
+        const invLenSq = 1 / lenSq;
+
+        // Mark all grid edges intersecting this wall segment
+        const minX = (ax < bx ? ax : bx) - spacingM;
+        const maxX = (ax > bx ? ax : bx) + spacingM;
+        const minZ = (az < bz ? az : bz) - spacingM;
+        const maxZ = (az > bz ? az : bz) + spacingM;
+        const c0 = Math.max(0, Math.floor((minX + halfTile) * invSpacing));
+        const c1 = Math.min(srcN - 1, Math.ceil((maxX + halfTile) * invSpacing));
+        const r0 = Math.max(0, Math.floor((minZ + halfTile) * invSpacing));
+        const r1 = Math.min(srcN - 1, Math.ceil((maxZ + halfTile) * invSpacing));
+
+        for (let r = r0; r <= r1; r++) {
+          const gz = -halfTile + r * spacingM;
+          for (let c = c0; c < c1; c++) {
+            const gx0 = -halfTile + c * spacingM;
+            const gx1 = gx0 + spacingM;
+            if (segmentsIntersect2D(gx0, gz, gx1, gz, ax, az, bx, bz)) {
+              horizCrossWall[r * (srcN - 1) + c] = 1;
+            }
+          }
+        }
+        for (let r = r0; r < r1; r++) {
+          const gz0 = -halfTile + r * spacingM;
+          const gz1 = gz0 + spacingM;
+          for (let c = c0; c <= c1; c++) {
+            const gx = -halfTile + c * spacingM;
+            if (segmentsIntersect2D(gx, gz0, gx, gz1, ax, az, bx, bz)) {
+              vertCrossWall[r * srcN + c] = 1;
+            }
+          }
+        }
+
+        // Stitch terrain 1-cell strip behind cut wall or outside fill wall
+        const sc0 = Math.max(1, Math.floor(((ax < bx ? ax : bx) - stitchStripM + halfTile) * invSpacing));
+        const sc1 = Math.min(maxIdx, Math.ceil(((ax > bx ? ax : bx) + stitchStripM + halfTile) * invSpacing));
+        const sr0 = Math.max(1, Math.floor(((az < bz ? az : bz) - stitchStripM + halfTile) * invSpacing));
+        const sr1 = Math.min(maxIdx, Math.ceil(((az > bz ? az : bz) + stitchStripM + halfTile) * invSpacing));
+
+        const nx0 = wp.nxs[k];
+        const nz0 = wp.nzs[k];
+        const nx1 = wp.nxs[k + 1];
+        const nz1 = wp.nzs[k + 1];
+        const yt0 = wp.yTops[k];
+        const yt1 = wp.yTops[k + 1];
+
+        for (let rz = sr0; rz <= sr1; rz++) {
+          const gz = -halfTile + rz * spacingM;
+          const rowOff = rz * srcN;
+          for (let cx = sc0; cx <= sc1; cx++) {
+            const gx = -halfTile + cx * spacingM;
+            const rawT = ((gx - ax) * vx + (gz - az) * vz) * invLenSq;
+            if (rawT < -0.15 || rawT > 1.15) continue;
+            const t = clamp01(rawT);
+            const px = ax + vx * t;
+            const pz = az + vz * t;
+            const nx = nx0 + (nx1 - nx0) * t;
+            const nz = nz0 + (nz1 - nz0) * t;
+            const nLen = Math.hypot(nx, nz) || 1;
+            const dx = gx - px;
+            const dz = gz - pz;
+            const signedOut = (dx * nx + dz * nz) / nLen;
+            if (signedOut <= 0.02 || signedOut > stitchStripM) continue;
+            const distSq = dx * dx + dz * dz;
+            if (distSq > stitchStripM * stitchStripM) continue;
+
+            const idx = rowOff + cx;
+            if (wp.kind === 'cut') {
+              const wallTopY = yt0 + (yt1 - yt0) * t;
+              pinnedByCutWall[idx] = 1;
+              if (wallTopY < cutWallMaxY[idx]) cutWallMaxY[idx] = wallTopY;
+            } else {
+              pinnedByFillFoot[idx] = 1;
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // Rule (a): footprint coverage & minimum target Y across ALL vehicular surfaces
   const inTight = new Uint8Array(totalVerts);
   const minTightY = new Float32Array(totalVerts);
   minTightY.fill(Infinity);
@@ -1486,22 +2444,17 @@ export function gradeTerrainHeightsUnderRoads(
   const blendW = new Float32Array(totalVerts);
   const blendWY = new Float32Array(totalVerts);
   const maxFalloff = new Float32Array(totalVerts);
+  const pedDeltaAcc = new Float32Array(totalVerts);
+  const pedDeltaW = new Float32Array(totalVerts);
 
-  const halfTile = tileSizeM * 0.5;
-  const invSpacing = 1 / spacingM;
-  // Normal clearance under flat/dilated surfaces (3 cm + 5 cm buffer) and slightly deeper under tight triangle corners
-  // so curved sloped ribbons never clip diagonal terrain ridges
   const clearance = isMidRing ? ROAD_TERRAIN_CLEARANCE_M + 0.14 : ROAD_TERRAIN_CLEARANCE_M + 0.05;
   const tightClearance = isMidRing ? ROAD_TERRAIN_CLEARANCE_M + 0.22 : ROAD_TERRAIN_CLEARANCE_M + 0.12;
-  const dilationM = spacingM * Math.SQRT2; // 5.66 m at 4 m spacing
-  const maxGradeDelta = MAX_TERRAIN_GRADE_DELTA_M; // 2.5 m
+  const dilationM = spacingM * Math.SQRT2;
+  const maxGradeDelta = MAX_TERRAIN_GRADE_DELTA_M;
   const baseBlendW = isMidRing ? ROAD_SHOULDER_BLEND_M + 6.0 : ROAD_SHOULDER_BLEND_M + 2.0;
   const maxShoulderM = 12.0;
-  const maxIdx = srcN - 2;
-  if (maxIdx < 1) return srcHeightsY;
 
   const accumulateShoulder = (idx: number, excess: number, targetY: number, dhAbs: number) => {
-    // Only blend terrain smoothly toward surfaces within +/- 2.5 m (bigger diffs use retaining walls)
     if (dhAbs > maxGradeDelta) return;
     const effBlend = Math.min(maxShoulderM, Math.max(baseBlendW, dhAbs * 2.25));
     if (excess >= effBlend) return;
@@ -1512,7 +2465,6 @@ export function gradeTerrainHeightsUnderRoads(
     if (f > maxFalloff[idx]) maxFalloff[idx] = f;
   };
 
-  // Exact point-to-segment squared distance helper for tight triangle overlap test
   const segDistSq2D = (
     px: number, pz: number,
     ax: number, az: number, bx: number, bz: number,
@@ -1526,24 +2478,20 @@ export function gradeTerrainHeightsUnderRoads(
     return dx * dx + dz * dz;
   };
 
-  // Checks if segment AB (expanded by pad) intersects triangle (x0,z0)-(x1,z1)-(x2,z2)
   const triTouchesCapsule = (
     x0: number, z0: number, x1: number, z1: number, x2: number, z2: number,
     ax: number, az: number, bx: number, bz: number,
     vx: number, vz: number, invLenSq: number, padSq: number
   ): boolean => {
-    // 1) Any triangle vertex inside capsule
     if (segDistSq2D(x0, z0, ax, az, bx, bz, vx, vz, invLenSq) <= padSq) return true;
     if (segDistSq2D(x1, z1, ax, az, bx, bz, vx, vz, invLenSq) <= padSq) return true;
     if (segDistSq2D(x2, z2, ax, az, bx, bz, vx, vz, invLenSq) <= padSq) return true;
-    // 2) Triangle centroid or edge midpoints inside capsule (fast conservative check)
     const cx = (x0 + x1 + x2) / 3;
     const cz = (z0 + z1 + z2) / 3;
     if (segDistSq2D(cx, cz, ax, az, bx, bz, vx, vz, invLenSq) <= padSq) return true;
     if (segDistSq2D(0.5 * (x0 + x1), 0.5 * (z0 + z1), ax, az, bx, bz, vx, vz, invLenSq) <= padSq) return true;
     if (segDistSq2D(0.5 * (x1 + x2), 0.5 * (z1 + z2), ax, az, bx, bz, vx, vz, invLenSq) <= padSq) return true;
     if (segDistSq2D(0.5 * (x2 + x0), 0.5 * (z2 + z0), ax, az, bx, bz, vx, vz, invLenSq) <= padSq) return true;
-    // 3) Capsule centerline endpoint inside triangle
     const s = (az - z2) * (x1 - x2) - (ax - x2) * (z1 - z2);
     const t = (az - z0) * (x2 - x0) - (ax - x0) * (z2 - z0);
     const u = (az - z1) * (x0 - x1) - (ax - x1) * (z0 - z1);
@@ -1554,13 +2502,14 @@ export function gradeTerrainHeightsUnderRoads(
   for (let p = 0; p < profiles.length; p++) {
     const prof = profiles[p];
     if (prof.isBridge) continue;
+    const isPed = prof.road.roadClass > MAX_VEHICULAR_ROAD_CLASS;
     const sidewalkPad =
       prof.road.roadClass >= 1 && prof.road.roadClass <= 3 ? SIDEWALK_WIDTH_M : 0;
     const fpHalfW = prof.halfW + sidewalkPad + (isMidRing ? 1.0 : 0.0);
     const tightPad = fpHalfW + 0.1;
     const tightPadSq = tightPad * tightPad;
     const dilatedHalfW = fpHalfW + dilationM;
-    const influenceR = dilatedHalfW + maxShoulderM;
+    const influenceR = isPed ? fpHalfW + 4.0 : dilatedHalfW + maxShoulderM;
     const influenceRSq = influenceR * influenceR;
     const invHalfW = 1 / Math.max(0.5, prof.halfW);
 
@@ -1608,11 +2557,8 @@ export function gradeTerrainHeightsUnderRoads(
         const lY = ly0 + (ly1 - ly0) * t;
         const rY = ry0 + (ry1 - ry0) * t;
         const clampedEdgeY = rY + (lY - rY) * fLat;
-        // Extrapolate the cross-slope plane strictly downward outside the road edge (capped at 1.2x half-width overhang)
-        // so planar terrain triangles crossing a banked edge stay below the asphalt by convexity.
         const extFLat = rawFLat < -0.6 ? -0.6 : rawFLat > 1.6 ? 1.6 : rawFLat;
         const planeLatY = rY + (lY - rY) * extFLat;
-        // Also extrapolate strictly downward longitudinally past segment endpoints on convex crests.
         const segSlope = ((ly1 + ry1) - (ly0 + ry0)) * 0.5;
         const extT = rawT - t;
         const longDrop = segSlope * extT;
@@ -1637,8 +2583,6 @@ export function gradeTerrainHeightsUnderRoads(
 
           const idx = rowOff + cx;
           const dist = Math.sqrt(dSq);
-
-          // Laterally interpolate deck height between rightYs (-perp) and leftYs (+perp)
           const ipx = p0x + (p1x - p0x) * t;
           const ipz = p0z + (p1z - p0z) * t;
           const ipLen = Math.hypot(ipx, ipz) || 1;
@@ -1647,6 +2591,16 @@ export function gradeTerrainHeightsUnderRoads(
           const lY = ly0 + (ly1 - ly0) * t;
           const rY = ry0 + (ry1 - ry0) * t;
           const targetY = rY + (lY - rY) * fLat - clearance;
+
+          if (isPed) {
+            // Pedestrian paths follow terrain with at most ±1.0 m grading
+            const dRaw = clamp(targetY - srcHeightsY[idx], -MAX_PED_GRADE_DELTA_M, MAX_PED_GRADE_DELTA_M);
+            const f = dist <= fpHalfW ? 1.0 : smoothstep01(1 - (dist - fpHalfW) / 4.0);
+            const w = f * (1 / (Math.max(0, dist - fpHalfW) + 1.0));
+            pedDeltaAcc[idx] += w * dRaw * f;
+            pedDeltaW[idx] += w;
+            continue;
+          }
 
           if (dist <= dilatedHalfW) {
             inDilated[idx] = 1;
@@ -1658,8 +2612,9 @@ export function gradeTerrainHeightsUnderRoads(
         }
       }
 
-      // Exact terrain-triangle overlap pass: mark ONLY interior vertices of triangles
-      // matching buildTileTerrainGeometryDataCore's diagonal (a,d,b) & (b,d,e) that touch the footprint.
+      if (isPed) continue;
+
+      // Exact terrain-triangle overlap pass for vehicular roads ONLY
       const tMinX = (ax < bx ? ax : bx) - tightPad;
       const tMaxX = (ax > bx ? ax : bx) + tightPad;
       const tMinZ = (az < bz ? az : bz) - tightPad;
@@ -1687,13 +2642,11 @@ export function gradeTerrainHeightsUnderRoads(
         for (let cCell = tc0; cCell <= tc1; cCell++) {
           const xA = -halfTile + cCell * spacingM;
           const xB = xA + spacingM;
-          // Tri 1: (c,r) -> (c,r+1) -> (c+1,r)
           if (triTouchesCapsule(xA, zA, xA, zB, xB, zA, ax, az, bx, bz, vx, vz, invLenSq, tightPadSq)) {
             markTightVert(rCell, cCell);
             markTightVert(rCell + 1, cCell);
             markTightVert(rCell, cCell + 1);
           }
-          // Tri 2: (c+1,r) -> (c,r+1) -> (c+1,r+1)
           if (triTouchesCapsule(xB, zA, xA, zB, xB, zB, ax, az, bx, bz, vx, vz, invLenSq, tightPadSq)) {
             markTightVert(rCell, cCell + 1);
             markTightVert(rCell + 1, cCell);
@@ -1704,7 +2657,7 @@ export function gradeTerrainHeightsUnderRoads(
     }
   }
 
-  // Junction polygons (sloped least-squares planes) with cached signed-distance grid
+  // Junction polygons (sloped least-squares planes)
   if (junctions && junctions.length > 0) {
     const sdMaxDist = SIDEWALK_WIDTH_M + dilationM + maxShoulderM;
     for (let ji = 0; ji < junctions.length; ji++) {
@@ -1753,7 +2706,6 @@ export function gradeTerrainHeightsUnderRoads(
         }
       }
 
-      // Fast cached triangle-overlap pass for junction polygon
       const jc0 = Math.max(c0, Math.floor((j.minX - tightPad + halfTile) * invSpacing));
       const jc1 = Math.min(c1 - 1, Math.floor((j.maxX + tightPad + halfTile) * invSpacing));
       const jr0 = Math.max(r0, Math.floor((j.minZ - tightPad + halfTile) * invSpacing));
@@ -1796,9 +2748,10 @@ export function gradeTerrainHeightsUnderRoads(
     }
   }
 
-  // Combine rules (a) and (b) per interior vertex
-  const delta = new Float32Array(totalVerts);
-  const isHardCut = new Uint8Array(totalVerts);
+  // Combine rules per interior vertex
+  const roadPinned = new Uint8Array(totalVerts);
+  const waterFloor = waterProtection?.floorY ?? null;
+  const waterInside = waterProtection?.insideMask ?? null;
 
   for (let rz = 1; rz <= maxIdx; rz++) {
     const rowOff = rz * srcN;
@@ -1806,64 +2759,236 @@ export function gradeTerrainHeightsUnderRoads(
       const idx = rowOff + cx;
       const rawY = srcHeightsY[idx];
 
-      if (inTight[idx]) {
+      if (waterInside && waterInside[idx]) {
+        graded[idx] = rawY;
+        continue;
+      }
+
+      if (pinnedByCutWall[idx]) {
+        // Cut wall dictates terrain height behind wall (never above wall top!)
+        let targetY = cutWallMaxY[idx];
+        if (inTight[idx] && minTightY[idx] < targetY) {
+          // If vertex is also directly under a lower road, keep below road (still <= wall top)
+          targetY = minTightY[idx];
+          roadPinned[idx] = 1;
+        }
+        graded[idx] = targetY;
+      } else if (inTight[idx]) {
         const reqY = minTightY[idx];
         if (reqY >= rawY) {
-          // Fill: raise up to +2.5 m, else leave at raw terrain (foot of fill retaining wall)
+          // Fill: raise up to +2.5 m (excess handled by fill wall)
           if (reqY - rawY <= maxGradeDelta) {
             graded[idx] = reqY;
-            delta[idx] = reqY - rawY;
           }
         } else {
-          // Cut: strictly <= reqY so zero terrain triangles ever poke through road/sidewalk/junction
+          // Cut: lower strictly to reqY so zero terrain triangles ever poke through road
           graded[idx] = reqY;
-          delta[idx] = reqY - rawY;
-          if (rawY - reqY > maxGradeDelta) isHardCut[idx] = 1;
+          roadPinned[idx] = 1;
         }
+      } else if (pinnedByFillFoot[idx]) {
+        // Keep terrain at the foot of a fill retaining wall at/below raw height
+        graded[idx] = rawY;
       } else if (inDilated[idx]) {
         const tY = minDilatedY[idx];
         const diff = tY - rawY;
         if (Math.abs(diff) <= maxGradeDelta) {
           graded[idx] = tY;
-          delta[idx] = diff;
         }
-        // Else leave at raw terrain behind cut retaining wall / below fill retaining wall
       } else if (blendW[idx] > 1e-6) {
         const avgTargetY = blendWY[idx] / blendW[idx];
         const rawDelta = avgTargetY - rawY;
         const clamped = Math.max(-maxGradeDelta, Math.min(maxGradeDelta, rawDelta)) * maxFalloff[idx];
         graded[idx] = rawY + clamped;
-        delta[idx] = clamped;
+      } else if (pedDeltaW[idx] > 1e-6) {
+        const pedD = clamp(pedDeltaAcc[idx] / pedDeltaW[idx], -MAX_PED_GRADE_DELTA_M, MAX_PED_GRADE_DELTA_M);
+        graded[idx] = rawY + pedD;
+      }
+
+      if (waterFloor && waterFloor[idx] > -Infinity && graded[idx] < waterFloor[idx]) {
+        graded[idx] = waterFloor[idx];
+      }
+      if (pinnedByCutWall[idx] && graded[idx] > cutWallMaxY[idx]) {
+        graded[idx] = cutWallMaxY[idx];
       }
     }
   }
 
-  // Enforce max grading slope 1:1.5 across adjacent interior vertices (outside hard-cut walls)
-  const maxStepDelta = spacingM * GRADING_MAX_SLOPE; // ~2.667 m at 4 m spacing
-  for (let pass = 0; pass < 3; pass++) {
-    for (let rz = 1; rz <= maxIdx; rz++) {
-      const rowOff = rz * srcN;
-      for (let cx = 1; cx <= maxIdx; cx++) {
-        const idx = rowOff + cx;
-        if (isHardCut[idx] || inTight[idx]) continue;
-        let di = delta[idx];
-        const n0 = idx - 1;
-        const n1 = idx + 1;
-        const n2 = idx - srcN;
-        const n3 = idx + srcN;
-        for (const ni of [n0, n1, n2, n3]) {
-          if (isHardCut[ni]) continue;
-          const dn = delta[ni];
-          if (di > dn + maxStepDelta) di = dn + maxStepDelta;
-          else if (di < dn - maxStepDelta) di = dn - maxStepDelta;
+  // Iterative relaxation:
+  // 1) NO edge NOT crossing a wall line may have jg > 4.0 && jg - jr >= 2.0 (enforces <= max(4.0, jr + 1.90)).
+  // 2) Outside cut-wall tops and road footprints, relax grading delta slope toward 1:1.5.
+  const maxStepDelta = spacingM * GRADING_MAX_SLOPE; // 2.667 m at 4 m
+  const edgeCrossesWall = (rA: number, cA: number, rB: number, cB: number): boolean => {
+    if (!hasWalls) return false;
+    if (rA === rB) {
+      const cMin = cA < cB ? cA : cB;
+      return horizCrossWall[rA * (srcN - 1) + cMin] === 1;
+    }
+    const rMin = rA < rB ? rA : rB;
+    return vertCrossWall[rMin * srcN + cA] === 1;
+  };
+  const borderRampLocked = new Uint8Array(totalVerts);
+  const isMovableDown = (idx: number, r: number, c: number): boolean => {
+    if (r <= 0 || r >= srcN - 1 || c <= 0 || c >= srcN - 1) return false;
+    if (borderRampLocked[idx]) return false;
+    if (waterInside && waterInside[idx]) return false;
+    if (waterFloor && waterFloor[idx] > -Infinity && graded[idx] <= waterFloor[idx] + 1e-4) return false;
+    return true;
+  };
+  const isMovableUp = (idx: number, r: number, c: number): boolean => {
+    if (r <= 0 || r >= srcN - 1 || c <= 0 || c >= srcN - 1) return false;
+    if (waterInside && waterInside[idx]) return false;
+    if (roadPinned[idx]) return false;
+    if (pinnedByCutWall[idx] && graded[idx] >= cutWallMaxY[idx] - 1e-4) return false;
+    return true;
+  };
+
+  const relaxEdge = (
+    i: number, rI: number, cI: number,
+    j: number, rJ: number, cJ: number,
+    hardJumpOnly: boolean
+  ): number => {
+    if (edgeCrossesWall(rI, cI, rJ, cJ)) return 0;
+    const gI = graded[i];
+    const gJ = graded[j];
+    const rawDiff = Math.abs(srcHeightsY[i] - srcHeightsY[j]);
+    const grDiff = Math.abs(gI - gJ);
+    let maxChange = 0;
+
+    // Hard rule: never create a new > 4 m jump outside wall-crossing edges
+    if (grDiff > 4.0 && grDiff - rawDiff >= 1.90) {
+      const limit = Math.max(3.98, rawDiff + 1.85);
+      const excess = grDiff - limit;
+      if (excess > 0) {
+        const hi = gI > gJ ? i : j;
+        const rHi = gI > gJ ? rI : rJ;
+        const cHi = gI > gJ ? cI : cJ;
+        const lo = gI > gJ ? j : i;
+        const rLo = gI > gJ ? rJ : rI;
+        const cLo = gI > gJ ? cJ : cI;
+        const canDown = isMovableDown(hi, rHi, cHi);
+        const canUp = isMovableUp(lo, rLo, cLo);
+        // Prefer lowering hi whenever hi is movable and either lo is pinned,
+        // lo is already below raw terrain (avoiding 2-cycle oscillation against cuts),
+        // or hi was pushed above raw terrain.
+        if (canDown && (!canUp || graded[lo] < srcHeightsY[lo] - 1e-4 || graded[hi] > srcHeightsY[hi] + 1e-4)) {
+          let nextHi = graded[hi] - excess;
+          if (waterFloor && waterFloor[hi] > -Infinity && nextHi < waterFloor[hi]) {
+            nextHi = waterFloor[hi];
+          }
+          maxChange = Math.max(maxChange, Math.abs(graded[hi] - nextHi));
+          graded[hi] = nextHi;
+        } else if (canUp) {
+          let nextLo = graded[lo] + excess;
+          if (pinnedByCutWall[lo] && nextLo > cutWallMaxY[lo]) nextLo = cutWallMaxY[lo];
+          if (!canDown) borderRampLocked[lo] = 1;
+          maxChange = Math.max(maxChange, Math.abs(nextLo - graded[lo]));
+          graded[lo] = nextLo;
+        } else if (rLo > 0 && rLo < srcN - 1 && cLo > 0 && cLo < srcN - 1 && !(waterInside && waterInside[lo])) {
+          // Last resort: hi is immovable (locked border / water) and lo was road-pinned;
+          // raise lo and lock it against being pushed back down so the ramp propagates inward.
+          let nextLo = graded[lo] + excess;
+          if (pinnedByCutWall[lo] && nextLo > cutWallMaxY[lo]) nextLo = cutWallMaxY[lo];
+          borderRampLocked[lo] = 1;
+          maxChange = Math.max(maxChange, Math.abs(nextLo - graded[lo]));
+          graded[lo] = nextLo;
         }
-        // Clamp strictly within [-2.5, +2.5]
-        if (di > maxGradeDelta) di = maxGradeDelta;
-        else if (di < -maxGradeDelta) di = -maxGradeDelta;
-        if (di !== delta[idx]) {
-          delta[idx] = di;
-          graded[idx] = srcHeightsY[idx] + di;
+      }
+      return maxChange;
+    }
+
+    if (hardJumpOnly) return 0;
+
+    // Soft 1:1.5 delta slope smoothing outside cut-wall tops and road footprints
+    const dI = gI - srcHeightsY[i];
+    const dJ = gJ - srcHeightsY[j];
+    const dd = Math.abs(dI - dJ);
+    if (dd > maxStepDelta) {
+      const ex = dd - maxStepDelta;
+      if (dI > dJ) {
+        if (isMovableDown(i, rI, cI) && !pinnedByCutWall[i]) {
+          let next = graded[i] - ex * 0.5;
+          if (waterFloor && waterFloor[i] > -Infinity && next < waterFloor[i]) next = waterFloor[i];
+          if (Math.abs(graded[i] - next) > maxChange) maxChange = Math.abs(graded[i] - next);
+          graded[i] = next;
+        } else if (isMovableUp(j, rJ, cJ) && !inTight[j] && !pinnedByFillFoot[j]) {
+          let next = graded[j] + ex * 0.5;
+          if (pinnedByCutWall[j] && next > cutWallMaxY[j]) next = cutWallMaxY[j];
+          if (Math.abs(next - graded[j]) > maxChange) maxChange = Math.abs(next - graded[j]);
+          graded[j] = next;
         }
+      } else {
+        if (isMovableDown(j, rJ, cJ) && !pinnedByCutWall[j]) {
+          let next = graded[j] - ex * 0.5;
+          if (waterFloor && waterFloor[j] > -Infinity && next < waterFloor[j]) next = waterFloor[j];
+          if (Math.abs(graded[j] - next) > maxChange) maxChange = Math.abs(graded[j] - next);
+          graded[j] = next;
+        } else if (isMovableUp(i, rI, cI) && !inTight[i] && !pinnedByFillFoot[i]) {
+          let next = graded[i] + ex * 0.5;
+          if (pinnedByCutWall[i] && next > cutWallMaxY[i]) next = cutWallMaxY[i];
+          if (Math.abs(next - graded[i]) > maxChange) maxChange = Math.abs(next - graded[i]);
+          graded[i] = next;
+        }
+      }
+    }
+    return maxChange;
+  };
+
+  // First 3 passes smooth 1:1.5 deltas; then hard-jump relaxation converges to 0 new >4m jumps
+  for (let pass = 0; pass < 40; pass++) {
+    const hardOnly = pass >= 3;
+    let maxChg = 0;
+    const rev = (pass & 1) === 1;
+    if (!rev) {
+      for (let r = 0; r < srcN; r++) {
+        for (let c = 0; c < srcN; c++) {
+          const i = r * srcN + c;
+          if (c + 1 < srcN) {
+            const ch = relaxEdge(i, r, c, i + 1, r, c + 1, hardOnly);
+            if (ch > maxChg) maxChg = ch;
+          }
+          if (r + 1 < srcN) {
+            const ch = relaxEdge(i, r, c, i + srcN, r + 1, c, hardOnly);
+            if (ch > maxChg) maxChg = ch;
+          }
+        }
+      }
+    } else {
+      for (let r = srcN - 1; r >= 0; r--) {
+        for (let c = srcN - 1; c >= 0; c--) {
+          const i = r * srcN + c;
+          if (c > 0) {
+            const ch = relaxEdge(i, r, c, i - 1, r, c - 1, hardOnly);
+            if (ch > maxChg) maxChg = ch;
+          }
+          if (r > 0) {
+            const ch = relaxEdge(i, r, c, i - srcN, r - 1, c, hardOnly);
+            if (ch > maxChg) maxChg = ch;
+          }
+        }
+      }
+    }
+    if (hardOnly && maxChg < 0.005) break;
+  }
+
+  // Final strict safety clamps: borders, water polygons, and cut-wall tops
+  for (let i = 0; i < srcN; i++) {
+    graded[i] = srcHeightsY[i];
+    graded[(srcN - 1) * srcN + i] = srcHeightsY[(srcN - 1) * srcN + i];
+    graded[i * srcN] = srcHeightsY[i * srcN];
+    graded[i * srcN + (srcN - 1)] = srcHeightsY[i * srcN + (srcN - 1)];
+  }
+  if (waterInside || waterFloor) {
+    for (let i = 0; i < totalVerts; i++) {
+      if (waterInside && waterInside[i]) graded[i] = srcHeightsY[i];
+      else if (waterFloor && waterFloor[i] > -Infinity && graded[i] < waterFloor[i]) {
+        graded[i] = waterFloor[i];
+      }
+    }
+  }
+  if (hasWalls) {
+    for (let i = 0; i < totalVerts; i++) {
+      if (pinnedByCutWall[i] && graded[i] > cutWallMaxY[i]) {
+        graded[i] = cutWallMaxY[i];
       }
     }
   }
@@ -1871,259 +2996,212 @@ export function gradeTerrainHeightsUnderRoads(
   return graded;
 }
 
-const RETAINING_WALL_COPING_H_M = 0.22;
-const RETAINING_WALL_COPING_HALF_W_M = 0.18;
-
-function appendRetainingWallQuad(
+function pushWallTri(
   buf: ArchLayerBuffer,
-  ax: number,
-  az: number,
-  bx: number,
-  bz: number,
-  yBotA: number,
-  yTopA: number,
-  yBotB: number,
-  yTopB: number,
-  nx: number,
-  nz: number
+  ax: number, ay: number, az: number, anx: number, anz: number, au: number, av: number, ar: number, ag: number, ab: number,
+  bx: number, by: number, bz: number, bnx: number, bnz: number, bu: number, bv: number, br: number, bg: number, bb: number,
+  cx: number, cy: number, cz: number, cnx: number, cnz: number, cu: number, cv: number, cr: number, cg: number, cb: number
+): void {
+  buf.pos.push(ax, ay, az, bx, by, bz, cx, cy, cz);
+  buf.norm.push(anx, 0, anz, bnx, 0, bnz, cnx, 0, cnz);
+  buf.uv.push(au, av, bu, bv, cu, cv);
+  buf.col.push(ar, ag, ab, br, bg, bb, cr, cg, cb);
+}
+
+function appendContinuousWallSegment(
+  buf: ArchLayerBuffer,
+  ax: number, az: number, yBotA: number, yTopA: number, nxA: number, nzA: number, uA: number,
+  bx: number, bz: number, yBotB: number, yTopB: number, nxB: number, nzB: number, uB: number
 ): void {
   const len = Math.hypot(bx - ax, bz - az);
-  if (len < 0.05) return;
-  const u1 = len / 3.0;
-  // Base-to-top subtle concrete AO gradient
-  const rTop = 0.68, gTop = 0.66, bTop = 0.62;
-  const rBot = 0.48, gBot = 0.46, bBot = 0.43;
+  if (len < 0.04) return;
+  const vTopA = Math.max(0.05, (yTopA - yBotA) * 0.5);
+  const vTopB = Math.max(0.05, (yTopB - yBotB) * 0.5);
+  const rTop = 0.96, gTop = 0.94, bTop = 0.90;
+  const rBot = 0.68, gBot = 0.66, bBot = 0.62;
 
-  // Front face
-  pushTri(buf, ax, yBotA, az, bx, yBotB, bz, bx, yTopB, bz, nx, 0, nz, 0, 0, u1, 0, u1, 1, rBot, gBot, bBot);
-  pushTri(buf, ax, yBotA, az, bx, yTopB, bz, ax, yTopA, az, nx, 0, nz, 0, 0, u1, 1, 0, 1, rTop, gTop, bTop);
-  // Back face (visible from opposite side of cut/fill wall)
-  pushTri(buf, ax, yBotA, az, bx, yTopB, bz, bx, yBotB, bz, -nx, 0, -nz, 0, 0, u1, 1, u1, 0, rBot, gBot, bBot);
-  pushTri(buf, ax, yBotA, az, ax, yTopA, az, bx, yTopB, bz, -nx, 0, -nz, 0, 0, 0, 1, u1, 1, rTop, gTop, bTop);
+  // Front face (smooth vertex normals along polyline)
+  pushWallTri(
+    buf,
+    ax, yBotA, az, nxA, nzA, uA, 0, rBot, gBot, bBot,
+    bx, yBotB, bz, nxB, nzB, uB, 0, rBot, gBot, bBot,
+    bx, yTopB, bz, nxB, nzB, uB, vTopB, rTop, gTop, bTop
+  );
+  pushWallTri(
+    buf,
+    ax, yBotA, az, nxA, nzA, uA, 0, rBot, gBot, bBot,
+    bx, yTopB, bz, nxB, nzB, uB, vTopB, rTop, gTop, bTop,
+    ax, yTopA, az, nxA, nzA, uA, vTopA, rTop, gTop, bTop
+  );
+  // Back face
+  pushWallTri(
+    buf,
+    ax, yBotA, az, -nxA, -nzA, uA, 0, rBot, gBot, bBot,
+    bx, yTopB, bz, -nxB, -nzB, uB, vTopB, rTop, gTop, bTop,
+    bx, yBotB, bz, -nxB, -nzB, uB, 0, rBot, gBot, bBot
+  );
+  pushWallTri(
+    buf,
+    ax, yBotA, az, -nxA, -nzA, uA, 0, rBot, gBot, bBot,
+    ax, yTopA, az, -nxA, -nzA, uA, vTopA, rTop, gTop, bTop,
+    bx, yTopB, bz, -nxB, -nzB, uB, vTopB, rTop, gTop, bTop
+  );
 
-  // Top coping cap overhang
+  // Continuous 0.30 m coping cap overhang
   const cTopA = yTopA + RETAINING_WALL_COPING_H_M;
   const cTopB = yTopB + RETAINING_WALL_COPING_H_M;
-  const fx = nx * RETAINING_WALL_COPING_HALF_W_M;
-  const fz = nz * RETAINING_WALL_COPING_HALF_W_M;
-  const a0x = ax + fx, a0z = az + fz;
-  const a1x = ax - fx, a1z = az - fz;
-  const b0x = bx + fx, b0z = bz + fz;
-  const b1x = bx - fx, b1z = bz - fz;
-  const cr = 0.78, cg = 0.76, cb = 0.72;
+  const fxA = nxA * RETAINING_WALL_COPING_HALF_W_M;
+  const fzA = nzA * RETAINING_WALL_COPING_HALF_W_M;
+  const fxB = nxB * RETAINING_WALL_COPING_HALF_W_M;
+  const fzB = nzB * RETAINING_WALL_COPING_HALF_W_M;
+  const a0x = ax + fxA, a0z = az + fzA;
+  const a1x = ax - fxA, a1z = az - fzA;
+  const b0x = bx + fxB, b0z = bz + fzB;
+  const b1x = bx - fxB, b1z = bz - fzB;
+  const cr = 0.86, cg = 0.84, cb = 0.80;
   // Cap top
-  pushTri(buf, a0x, cTopA, a0z, b0x, cTopB, b0z, b1x, cTopB, b1z, 0, 1, 0, 0, 0, u1, 0, u1, 0.2, cr, cg, cb);
-  pushTri(buf, a0x, cTopA, a0z, b1x, cTopB, b1z, a1x, cTopA, a1z, 0, 1, 0, 0, 0, u1, 0.2, 0, 0.2, cr, cg, cb);
+  pushTri(buf, a0x, cTopA, a0z, b0x, cTopB, b0z, b1x, cTopB, b1z, 0, 1, 0, uA, 0, uB, 0, uB, 0.2, cr, cg, cb);
+  pushTri(buf, a0x, cTopA, a0z, b1x, cTopB, b1z, a1x, cTopA, a1z, 0, 1, 0, uA, 0, uB, 0.2, uA, 0.2, cr, cg, cb);
   // Cap sides
-  pushTri(buf, a0x, yTopA, a0z, b0x, yTopB, b0z, b0x, cTopB, b0z, nx, 0, nz, 0, 0, u1, 0, u1, 0.1, cr, cg, cb);
-  pushTri(buf, a0x, yTopA, a0z, b0x, cTopB, b0z, a0x, cTopA, a0z, nx, 0, nz, 0, 0, u1, 0.1, 0, 0.1, cr, cg, cb);
-  pushTri(buf, b1x, yTopB, b1z, a1x, yTopA, a1z, a1x, cTopA, a1z, -nx, 0, -nz, 0, 0, u1, 0, u1, 0.1, cr, cg, cb);
-  pushTri(buf, b1x, yTopB, b1z, a1x, cTopA, a1z, b1x, cTopB, b1z, -nx, 0, -nz, 0, 0, u1, 0.1, 0, 0.1, cr, cg, cb);
+  pushWallTri(
+    buf,
+    a0x, yTopA, a0z, nxA, nzA, uA, 0, cr, cg, cb,
+    b0x, yTopB, b0z, nxB, nzB, uB, 0, cr, cg, cb,
+    b0x, cTopB, b0z, nxB, nzB, uB, 0.15, cr, cg, cb
+  );
+  pushWallTri(
+    buf,
+    a0x, yTopA, a0z, nxA, nzA, uA, 0, cr, cg, cb,
+    b0x, cTopB, b0z, nxB, nzB, uB, 0.15, cr, cg, cb,
+    a0x, cTopA, a0z, nxA, nzA, uA, 0.15, cr, cg, cb
+  );
+  pushWallTri(
+    buf,
+    b1x, yTopB, b1z, -nxB, -nzB, uB, 0, cr, cg, cb,
+    a1x, yTopA, a1z, -nxA, -nzA, uA, 0, cr, cg, cb,
+    a1x, cTopA, a1z, -nxA, -nzA, uA, 0.15, cr, cg, cb
+  );
+  pushWallTri(
+    buf,
+    b1x, yTopB, b1z, -nxB, -nzB, uB, 0, cr, cg, cb,
+    a1x, cTopA, a1z, -nxA, -nzA, uA, 0.15, cr, cg, cb,
+    b1x, cTopB, b1z, -nxB, -nzB, uB, 0.15, cr, cg, cb
+  );
 }
 
 /**
- * Generates concrete vertical retaining walls with top coping caps and collision segments:
- * 1) Along road/sidewalk outer boundaries and non-leg junction polygon edges where |surfaceY - rawY| > 2.5 m.
- * 2) Along any steep graded terrain grid edge (jump > 4 m and jump delta >= 1.5 m) caused by a deep cut
- *    around a dilated footprint so zero uncovered green cliffs appear anywhere.
+ * Builds the single merged retaining-wall mesh for a tile from continuous wall polylines:
+ * - UV: u = arc distance / 2 m, v = height / 2 m
+ * - Smooth vertex normals along the polyline
+ * - Continuous 0.30 m coping cap
+ * - Foot buried 1.0 m below ground/road
+ * - Open ends tapered down to 0.30 m above terrain over 3.0 m, turning 30° into the hillside (wing wall)
  */
-function buildRetainingWallsData(
-  profiles: ReadonlyArray<ConformedRoadProfile>,
-  junctions: ReadonlyArray<ComputedJunction>,
-  rawGrid: DecodedHeightGrid,
+function buildRetainingWallsMeshFromPolylines(
+  polylines: ReadonlyArray<RetainingWallPolyline>,
   gradedGrid: DecodedHeightGrid,
-  tileSizeM: number,
-  spacingM: number
+  tileSizeM: number
 ): { geometry: RawNonIndexedGeometryData | null; segments: RetainingWallSegment[] } {
+  if (polylines.length === 0) return { geometry: null, segments: [] };
   const buf = makeLayerBuf();
   const segments: RetainingWallSegment[] = [];
-  const threshold = MAX_TERRAIN_GRADE_DELTA_M;
-  const halfTile = tileSizeM * 0.5;
-  const N = rawGrid.samplesPerSide;
-  const raw = rawGrid.heightsY;
-  const gr = gradedGrid.heightsY;
+  const cos30 = Math.cos(RETAINING_WALL_WING_ANGLE_RAD);
+  const sin30 = Math.sin(RETAINING_WALL_WING_ANGLE_RAD);
 
-  const isEdgeCovered = (mx: number, mz: number, maxDist: number): boolean => {
-    const maxDSq = maxDist * maxDist;
-    for (let i = 0; i < segments.length; i++) {
-      const s = segments[i];
-      const vx = s.bx - s.ax;
-      const vz = s.bz - s.az;
-      const lSq = vx * vx + vz * vz;
-      let t = lSq > 1e-5 ? ((mx - s.ax) * vx + (mz - s.az) * vz) / lSq : 0;
-      if (t < 0) t = 0;
-      else if (t > 1) t = 1;
-      const dx = mx - (s.ax + vx * t);
-      const dz = mz - (s.az + vz * t);
-      if (dx * dx + dz * dz <= maxDSq) return true;
-    }
-    return false;
-  };
+  for (let pi = 0; pi < polylines.length; pi++) {
+    const wp = polylines[pi];
+    const n = wp.xs.length;
+    if (n < 2) continue;
 
-  // 1) Road/sidewalk outer boundaries where |edgeY - rawY| > 2.5 m
-  for (let p = 0; p < profiles.length; p++) {
-    const prof = profiles[p];
-    if (prof.isBridge || prof.count < 2) continue;
-    const hasSidewalk = prof.road.roadClass >= 1 && prof.road.roadClass <= 3;
-    const outPad = hasSidewalk ? SIDEWALK_WIDTH_M : 0;
-    const curbLift = hasSidewalk ? SIDEWALK_CURB_HEIGHT_M : 0;
-
-    for (let side = 0; side < 2; side++) {
-      const sign = side === 0 ? 1 : -1;
-      for (let k = 0; k < prof.count - 1; k++) {
-        const px0 = prof.perpX[k] * sign;
-        const pz0 = prof.perpZ[k] * sign;
-        const px1 = prof.perpX[k + 1] * sign;
-        const pz1 = prof.perpZ[k + 1] * sign;
-
-        const offX0 = side === 0 ? prof.lOffX[k] : prof.rOffX[k];
-        const offZ0 = side === 0 ? prof.lOffZ[k] : prof.rOffZ[k];
-        const offX1 = side === 0 ? prof.lOffX[k + 1] : prof.rOffX[k + 1];
-        const offZ1 = side === 0 ? prof.lOffZ[k + 1] : prof.rOffZ[k + 1];
-
-        const ax = prof.xs[k] + offX0 + px0 * outPad;
-        const az = prof.zs[k] + offZ0 + pz0 * outPad;
-        const bx = prof.xs[k + 1] + offX1 + px1 * outPad;
-        const bz = prof.zs[k + 1] + offZ1 + pz1 * outPad;
-
-        const sY0 = (side === 0 ? prof.leftYs[k] : prof.rightYs[k]) + curbLift;
-        const sY1 = (side === 0 ? prof.leftYs[k + 1] : prof.rightYs[k + 1]) + curbLift;
-        const rawA = sampleLocalTileHeightY(rawGrid, tileSizeM, ax, az);
-        const rawB = sampleLocalTileHeightY(rawGrid, tileSizeM, bx, bz);
-        const diffA = sY0 - rawA;
-        const diffB = sY1 - rawB;
-
-        if (Math.abs(diffA) <= threshold && Math.abs(diffB) <= threshold) continue;
-
-        const grA = sampleLocalTileHeightY(gradedGrid, tileSizeM, ax, az);
-        const grB = sampleLocalTileHeightY(gradedGrid, tileSizeM, bx, bz);
-        const nx = 0.5 * (px0 + px1);
-        const nz = 0.5 * (pz0 + pz1);
-        const nLen = Math.hypot(nx, nz) || 1;
-        const unx = nx / nLen;
-        const unz = nz / nLen;
-
-        const isFill = 0.5 * (diffA + diffB) > 0;
-        const yBotA = isFill ? Math.min(rawA, grA) - 0.5 : sY0 - 0.25;
-        const yTopA = isFill ? sY0 : Math.max(rawA, grA) + 0.35;
-        const yBotB = isFill ? Math.min(rawB, grB) - 0.5 : sY1 - 0.25;
-        const yTopB = isFill ? sY1 : Math.max(rawB, grB) + 0.35;
-
-        appendRetainingWallQuad(buf, ax, az, bx, bz, yBotA, yTopA, yBotB, yTopB, unx, unz);
-        segments.push({
-          ax,
-          az,
-          bx,
-          bz,
-          yBot: Math.min(yBotA, yBotB),
-          yTop: Math.max(yTopA, yTopB),
-          kind: isFill ? 'fill' : 'cut',
-        });
-      }
-    }
-  }
-
-  // 2) Junction non-leg polygon edges where |jY - rawY| > 2.5 m
-  for (let ji = 0; ji < junctions.length; ji++) {
-    const j = junctions[ji];
-    if (!j.ownedByTile) continue;
-    const pCount = j.polyX.length;
-    for (let e = 0; e < pCount; e++) {
-      if (j.polyEdgeIsLeg[e]) continue;
-      const e1 = (e + 1) % pCount;
-      const ax = j.polyX[e];
-      const az = j.polyZ[e];
-      const bx = j.polyX[e1];
-      const bz = j.polyZ[e1];
-      const yA = evalJunctionSurfaceY(j, ax, az);
-      const yB = evalJunctionSurfaceY(j, bx, bz);
-      const rawA = sampleLocalTileHeightY(rawGrid, tileSizeM, ax, az);
-      const rawB = sampleLocalTileHeightY(rawGrid, tileSizeM, bx, bz);
-      const diffA = yA - rawA;
-      const diffB = yB - rawB;
-      if (Math.abs(diffA) <= threshold && Math.abs(diffB) <= threshold) continue;
-
-      const grA = sampleLocalTileHeightY(gradedGrid, tileSizeM, ax, az);
-      const grB = sampleLocalTileHeightY(gradedGrid, tileSizeM, bx, bz);
-      const dx = bx - ax;
-      const dz = bz - az;
-      const len = Math.hypot(dx, dz) || 1;
-      let nx = dz / len;
-      let nz = -dx / len;
-      const mx = 0.5 * (ax + bx) - j.centerX;
-      const mz = 0.5 * (az + bz) - j.centerZ;
-      if (nx * mx + nz * mz < 0) {
-        nx = -nx;
-        nz = -nz;
-      }
-      const isFill = 0.5 * (diffA + diffB) > 0;
-      const yBotA = isFill ? Math.min(rawA, grA) - 0.5 : yA - 0.25;
-      const yTopA = isFill ? yA : Math.max(rawA, grA) + 0.35;
-      const yBotB = isFill ? Math.min(rawB, grB) - 0.5 : yB - 0.25;
-      const yTopB = isFill ? yB : Math.max(rawB, grB) + 0.35;
-      appendRetainingWallQuad(buf, ax, az, bx, bz, yBotA, yTopA, yBotB, yTopB, nx, nz);
+    // Emit optional start wing wall (open end tapering down to 0.3 m over 3 m, turning 30° outward)
+    if (!wp.closed) {
+      const x0 = wp.xs[0], z0 = wp.zs[0];
+      const x1 = wp.xs[1], z1 = wp.zs[1];
+      const dx = x0 - x1, dz = z0 - z1;
+      const dLen = Math.hypot(dx, dz) || 1;
+      const tx = dx / dLen, tz = dz / dLen;
+      const nx0 = wp.nxs[0], nz0 = wp.nzs[0];
+      const wDirX = tx * cos30 + nx0 * sin30;
+      const wDirZ = tz * cos30 + nz0 * sin30;
+      const wLen = Math.hypot(wDirX, wDirZ) || 1;
+      const tipX = x0 + (wDirX / wLen) * RETAINING_WALL_WING_LEN_M;
+      const tipZ = z0 + (wDirZ / wLen) * RETAINING_WALL_WING_LEN_M;
+      const tipGround = sampleLocalTileHeightY(gradedGrid, tileSizeM, tipX, tipZ);
+      const tipTop = tipGround + RETAINING_WALL_WING_TIP_H_M;
+      const tipBot = Math.min(tipGround, wp.yBots[0]) - RETAINING_WALL_FOOT_BURY_M;
+      appendContinuousWallSegment(
+        buf,
+        tipX, tipZ, tipBot, tipTop, nx0, nz0, -RETAINING_WALL_WING_LEN_M * 0.5,
+        x0, z0, wp.yBots[0], wp.yTops[0], nx0, nz0, 0
+      );
       segments.push({
-        ax,
-        az,
-        bx,
-        bz,
-        yBot: Math.min(yBotA, yBotB),
-        yTop: Math.max(yTopA, yTopB),
-        kind: isFill ? 'fill' : 'cut',
+        ax: tipX, az: tipZ, bx: x0, bz: z0,
+        yBot: Math.min(tipBot, wp.yBots[0]),
+        yTop: Math.max(tipTop, wp.yTops[0]),
+        kind: wp.kind,
+        polylineIndex: pi,
+        isWingWall: true,
       });
     }
-  }
 
-  // 3) Cover any remaining steep graded terrain grid edge (jump > 4 m and jump delta >= 1.5 m)
-  const coverDist = spacingM * 1.5;
-  const halfWallLen = spacingM * 0.6;
-  for (let r = 0; r < N; r++) {
-    for (let c = 0; c < N; c++) {
-      const i = r * N + c;
-      const x0 = -halfTile + c * spacingM;
-      const z0 = -halfTile + r * spacingM;
-      // Right neighbor
-      if (c + 1 < N) {
-        const j = i + 1;
-        const jr = Math.abs(raw[i] - raw[j]);
-        const jg = Math.abs(gr[i] - gr[j]);
-        if (jg > 4.0 && jg - jr >= 1.5) {
-          const mx = x0 + spacingM * 0.5;
-          const mz = z0;
-          if (!isEdgeCovered(mx, mz, coverDist)) {
-            const ax = mx;
-            const az = mz - halfWallLen;
-            const bx = mx;
-            const bz = mz + halfWallLen;
-            const yBot = Math.min(gr[i], gr[j]) - 0.5;
-            const yTop = Math.max(gr[i], gr[j]) + 0.35;
-            const nx = gr[i] > gr[j] ? 1 : -1;
-            appendRetainingWallQuad(buf, ax, az, bx, bz, yBot, yTop, yBot, yTop, nx, 0);
-            segments.push({ ax, az, bx, bz, yBot, yTop, kind: 'cut' });
-          }
-        }
-      }
-      // Down neighbor
-      if (r + 1 < N) {
-        const j = i + N;
-        const jr = Math.abs(raw[i] - raw[j]);
-        const jg = Math.abs(gr[i] - gr[j]);
-        if (jg > 4.0 && jg - jr >= 1.5) {
-          const mx = x0;
-          const mz = z0 + spacingM * 0.5;
-          if (!isEdgeCovered(mx, mz, coverDist)) {
-            const ax = mx - halfWallLen;
-            const az = mz;
-            const bx = mx + halfWallLen;
-            const bz = mz;
-            const yBot = Math.min(gr[i], gr[j]) - 0.5;
-            const yTop = Math.max(gr[i], gr[j]) + 0.35;
-            const nz = gr[i] > gr[j] ? 1 : -1;
-            appendRetainingWallQuad(buf, ax, az, bx, bz, yBot, yTop, yBot, yTop, 0, nz);
-            segments.push({ ax, az, bx, bz, yBot, yTop, kind: 'cut' });
-          }
-        }
-      }
+    // Main continuous wall polyline
+    let arcDist = 0;
+    for (let i = 0; i < n - 1; i++) {
+      const ax = wp.xs[i], az = wp.zs[i];
+      const bx = wp.xs[i + 1], bz = wp.zs[i + 1];
+      const segLen = Math.hypot(bx - ax, bz - az);
+      const uA = arcDist * 0.5;
+      arcDist += segLen;
+      const uB = arcDist * 0.5;
+      const yBotA = wp.yBots[i];
+      const yBotB = wp.yBots[i + 1];
+      const yTopA = wp.yTops[i];
+      const yTopB = wp.yTops[i + 1];
+      appendContinuousWallSegment(
+        buf,
+        ax, az, yBotA, yTopA, wp.nxs[i], wp.nzs[i], uA,
+        bx, bz, yBotB, yTopB, wp.nxs[i + 1], wp.nzs[i + 1], uB
+      );
+      segments.push({
+        ax, az, bx, bz,
+        yBot: Math.min(yBotA, yBotB),
+        yTop: Math.max(yTopA, yTopB),
+        kind: wp.kind,
+        polylineIndex: pi,
+      });
+    }
+
+    // Emit optional end wing wall
+    if (!wp.closed) {
+      const last = n - 1;
+      const x0 = wp.xs[last], z0 = wp.zs[last];
+      const x1 = wp.xs[last - 1], z1 = wp.zs[last - 1];
+      const dx = x0 - x1, dz = z0 - z1;
+      const dLen = Math.hypot(dx, dz) || 1;
+      const tx = dx / dLen, tz = dz / dLen;
+      const nxL = wp.nxs[last], nzL = wp.nzs[last];
+      const wDirX = tx * cos30 + nxL * sin30;
+      const wDirZ = tz * cos30 + nzL * sin30;
+      const wLen = Math.hypot(wDirX, wDirZ) || 1;
+      const tipX = x0 + (wDirX / wLen) * RETAINING_WALL_WING_LEN_M;
+      const tipZ = z0 + (wDirZ / wLen) * RETAINING_WALL_WING_LEN_M;
+      const tipGround = sampleLocalTileHeightY(gradedGrid, tileSizeM, tipX, tipZ);
+      const tipTop = tipGround + RETAINING_WALL_WING_TIP_H_M;
+      const tipBot = Math.min(tipGround, wp.yBots[last]) - RETAINING_WALL_FOOT_BURY_M;
+      const uEnd = arcDist * 0.5;
+      appendContinuousWallSegment(
+        buf,
+        x0, z0, wp.yBots[last], wp.yTops[last], nxL, nzL, uEnd,
+        tipX, tipZ, tipBot, tipTop, nxL, nzL, uEnd + RETAINING_WALL_WING_LEN_M * 0.5
+      );
+      segments.push({
+        ax: x0, az: z0, bx: tipX, bz: tipZ,
+        yBot: Math.min(tipBot, wp.yBots[last]),
+        yTop: Math.max(tipTop, wp.yTops[last]),
+        kind: wp.kind,
+        polylineIndex: pi,
+        isWingWall: true,
+      });
     }
   }
 
@@ -2695,7 +3773,8 @@ function appendPolygonFlat(
 function buildWaterGeometryData(
   water: ReadonlyArray<TileWater>,
   grid: DecodedHeightGrid,
-  tileSizeM: number
+  tileSizeM: number,
+  gradedGrid?: DecodedHeightGrid
 ): RawNonIndexedGeometryData | null {
   const buf = makeLayerBuf();
   for (let i = 0; i < water.length; i++) {
@@ -2719,8 +3798,17 @@ function buildWaterGeometryData(
         if (len < 0.05) continue;
         const px = (-dz / len) * halfW;
         const pz = (dx / len) * halfW;
-        const y0 = sampleLocalTileHeightY(grid, tileSizeM, x0, z0) + 0.18;
-        const y1 = sampleLocalTileHeightY(grid, tileSizeM, x1, z1) + 0.18;
+        const r0 = sampleLocalTileHeightY(grid, tileSizeM, x0, z0);
+        const r1 = sampleLocalTileHeightY(grid, tileSizeM, x1, z1);
+        let y0 = r0 + 0.18;
+        let y1 = r1 + 0.18;
+        if (gradedGrid) {
+          const g0 = sampleLocalTileHeightY(gradedGrid, tileSizeM, x0, z0);
+          const g1 = sampleLocalTileHeightY(gradedGrid, tileSizeM, x1, z1);
+          // Keep culverted non-polygon stream lines beneath road cuts instead of flooding across roads
+          if (g0 < r0 - 0.05) y0 = g0 - 0.15;
+          if (g1 < r1 - 0.05) y1 = g1 - 0.15;
+        }
         const v0 = vDist / 18;
         vDist += len;
         const v1 = vDist / 18;
@@ -4369,10 +5457,31 @@ export function buildTileNearGeometryBundle(
       endLeg: run.endLeg,
     });
   }
+  const waterProtection = buildWaterProtectionData(
+    tile.water,
+    grid,
+    tileSizeM,
+    heightSpacingM
+  );
+  liftJunctionsOverWaterProtectedTerrain(
+    junctionNetwork.junctions,
+    grid,
+    tileSizeM,
+    heightSpacingM,
+    waterProtection
+  );
   applyJunctionTransitionsToProfiles(
     roadProfiles,
     bindings,
     (p) => recomputeProfileNormals(p as ConformedRoadProfile)
+  );
+  let wallPolylines = extractRetainingWallPolylines(
+    roadProfiles,
+    junctionNetwork.junctions,
+    bindings,
+    grid,
+    tileSizeM,
+    waterProtection
   );
   let gradedHeightsY = gradeTerrainHeightsUnderRoads(
     grid.heightsY,
@@ -4381,7 +5490,9 @@ export function buildTileNearGeometryBundle(
     heightSpacingM,
     roadProfiles,
     false,
-    junctionNetwork.junctions
+    junctionNetwork.junctions,
+    wallPolylines,
+    waterProtection
   );
   const lifted = enforceZeroClippingPostLift(
     roadProfiles,
@@ -4398,6 +5509,14 @@ export function buildTileNearGeometryBundle(
       bindings,
       (p) => recomputeProfileNormals(p as ConformedRoadProfile)
     );
+    wallPolylines = extractRetainingWallPolylines(
+      roadProfiles,
+      junctionNetwork.junctions,
+      bindings,
+      grid,
+      tileSizeM,
+      waterProtection
+    );
     gradedHeightsY = gradeTerrainHeightsUnderRoads(
       grid.heightsY,
       grid.samplesPerSide,
@@ -4405,8 +5524,26 @@ export function buildTileNearGeometryBundle(
       heightSpacingM,
       roadProfiles,
       false,
-      junctionNetwork.junctions
+      junctionNetwork.junctions,
+      wallPolylines,
+      waterProtection
     );
+    const lifted2 = enforceZeroClippingPostLift(
+      roadProfiles,
+      grid.heightsY,
+      gradedHeightsY,
+      grid.samplesPerSide,
+      tileSizeM,
+      heightSpacingM,
+      bindings
+    );
+    if (lifted2 > 0) {
+      applyJunctionTransitionsToProfiles(
+        roadProfiles,
+        bindings,
+        (p) => recomputeProfileNormals(p as ConformedRoadProfile)
+      );
+    }
   }
   const junctionBuilt = buildJunctionGeometryAndMarkings(
     junctionNetwork.junctions,
@@ -4462,15 +5599,12 @@ export function buildTileNearGeometryBundle(
     junctionBuilt.collisionMeta,
     junctionBuilt.triCount
   );
-  const retainingWallBuilt = buildRetainingWallsData(
-    roadProfiles,
-    junctionNetwork.junctions,
-    grid,
+  const retainingWallBuilt = buildRetainingWallsMeshFromPolylines(
+    wallPolylines,
     gradedGrid,
-    tileSizeM,
-    heightSpacingM
+    tileSizeM
   );
-  const water = buildWaterGeometryData(tile.water, grid, tileSizeM);
+  const water = buildWaterGeometryData(tile.water, grid, tileSizeM, gradedGrid);
   const green = buildGreenGeometryData(tile.green, gradedGrid, tileSizeM, 16.0);
   const plazas = buildPlazasGeometryData(tile.plazas ?? [], tile.green, gradedGrid, tileSizeM, 16.0);
   const rail = buildRailGeometryData(tile.rail, grid, tileSizeM);
@@ -4494,6 +5628,7 @@ export function buildTileNearGeometryBundle(
     tunnelPortals,
     retainingWalls: retainingWallBuilt.geometry,
     retainingWallSegments: retainingWallBuilt.segments,
+    retainingWallPolylines: wallPolylines,
     water,
     green,
     plazas,
@@ -4560,10 +5695,31 @@ export function buildTileMidGeometryBundle(
       endLeg: run.endLeg,
     });
   }
+  const waterProtection = buildWaterProtectionData(
+    tile.water,
+    grid,
+    tileSizeM,
+    heightSpacingM
+  );
+  liftJunctionsOverWaterProtectedTerrain(
+    junctionNetwork.junctions,
+    grid,
+    tileSizeM,
+    heightSpacingM,
+    waterProtection
+  );
   applyJunctionTransitionsToProfiles(
     roadProfiles,
     bindings,
     (p) => recomputeProfileNormals(p as ConformedRoadProfile)
+  );
+  let wallPolylines = extractRetainingWallPolylines(
+    roadProfiles,
+    junctionNetwork.junctions,
+    bindings,
+    grid,
+    tileSizeM,
+    waterProtection
   );
   let gradedHeightsY = gradeTerrainHeightsUnderRoads(
     grid.heightsY,
@@ -4572,7 +5728,9 @@ export function buildTileMidGeometryBundle(
     heightSpacingM,
     roadProfiles,
     true,
-    junctionNetwork.junctions
+    junctionNetwork.junctions,
+    wallPolylines,
+    waterProtection
   );
   const lifted = enforceZeroClippingPostLift(
     roadProfiles,
@@ -4589,6 +5747,14 @@ export function buildTileMidGeometryBundle(
       bindings,
       (p) => recomputeProfileNormals(p as ConformedRoadProfile)
     );
+    wallPolylines = extractRetainingWallPolylines(
+      roadProfiles,
+      junctionNetwork.junctions,
+      bindings,
+      grid,
+      tileSizeM,
+      waterProtection
+    );
     gradedHeightsY = gradeTerrainHeightsUnderRoads(
       grid.heightsY,
       grid.samplesPerSide,
@@ -4596,8 +5762,26 @@ export function buildTileMidGeometryBundle(
       heightSpacingM,
       roadProfiles,
       true,
-      junctionNetwork.junctions
+      junctionNetwork.junctions,
+      wallPolylines,
+      waterProtection
     );
+    const lifted2 = enforceZeroClippingPostLift(
+      roadProfiles,
+      grid.heightsY,
+      gradedHeightsY,
+      grid.samplesPerSide,
+      tileSizeM,
+      heightSpacingM,
+      bindings
+    );
+    if (lifted2 > 0) {
+      applyJunctionTransitionsToProfiles(
+        roadProfiles,
+        bindings,
+        (p) => recomputeProfileNormals(p as ConformedRoadProfile)
+      );
+    }
   }
   const gradedGrid: DecodedHeightGrid =
     gradedHeightsY === grid.heightsY ? grid : { ...grid, heightsY: gradedHeightsY };
@@ -4640,15 +5824,12 @@ export function buildTileMidGeometryBundle(
     junctionNetwork.junctions,
     bindings
   );
-  const retainingWallBuilt = buildRetainingWallsData(
-    roadProfiles,
-    junctionNetwork.junctions,
-    grid,
+  const retainingWallBuilt = buildRetainingWallsMeshFromPolylines(
+    wallPolylines,
     gradedGrid,
-    tileSizeM,
-    heightSpacingM
+    tileSizeM
   );
-  const water = buildWaterGeometryData(tile.water, grid, tileSizeM);
+  const water = buildWaterGeometryData(tile.water, grid, tileSizeM, gradedGrid);
   const green = buildGreenGeometryData(tile.green, gradedGrid, tileSizeM, 28.0);
   const plazas = buildPlazasGeometryData(tile.plazas ?? [], tile.green, gradedGrid, tileSizeM, 28.0);
   const rail = buildRailGeometryData(tile.rail, grid, tileSizeM);
