@@ -386,6 +386,14 @@ import {
   type DevTeleportSpot,
 } from '../game/devTools';
 import {
+  compositeAndDownloadDebugScreenshot,
+  formatCardinalBearing,
+  worldXZToTileInfo,
+  type DebugScreenshotData,
+  type DebugScreenshotHitInfo,
+  type DebugScreenshotResult,
+} from '../game/devScreenshot';
+import {
   clampWheelVectorRadial,
   createRadioHoldState,
   getStationWheelAngleRad,
@@ -840,6 +848,11 @@ export class GameEngine {
   private lastSafeValleZ: number | null = null;
   private lastValleZoneWarning: string | null = null;
   private lastValleLoadingZone = false;
+  private pendingDebugScreenshot: {
+    mapId: string;
+    resolve: (res: DebugScreenshotResult) => void;
+    timer: number;
+  } | null = null;
   private readonly headlightMainBeam!: THREE.SpotLight;
   private readonly headlightMainTarget!: THREE.Object3D;
   private readonly headlightRightBeam!: THREE.SpotLight;
@@ -2088,6 +2101,187 @@ export class GameEngine {
     return this.valleAdapter;
   }
 
+  public requestDebugScreenshot(mapId = 'caldas'): Promise<DebugScreenshotResult> {
+    if (this.pendingDebugScreenshot) {
+      window.clearTimeout(this.pendingDebugScreenshot.timer);
+      this.pendingDebugScreenshot.resolve({
+        saved: false,
+        filename: null,
+        summary: 'Captura reemplazada',
+        data: null,
+      });
+      this.pendingDebugScreenshot = null;
+    }
+    return new Promise<DebugScreenshotResult>((resolve) => {
+      const timer = window.setTimeout(() => {
+        if (this.pendingDebugScreenshot?.resolve === resolve) {
+          this.pendingDebugScreenshot = null;
+          resolve({
+            saved: false,
+            filename: null,
+            summary: 'Tiempo agotado esperando cuadro 3D',
+            data: null,
+          });
+        }
+      }, 2000);
+      this.pendingDebugScreenshot = { mapId, resolve, timer };
+    });
+  }
+
+  private capturePendingDebugScreenshot(canvas: HTMLCanvasElement): void {
+    const req = this.pendingDebugScreenshot;
+    if (!req) return;
+    this.pendingDebugScreenshot = null;
+    window.clearTimeout(req.timer);
+
+    const player = this.cb.playerRef.current;
+    const px = lngToX(player.lng);
+    const pz = latToZ(player.lat);
+    const activeVeh = player.vehicleId
+      ? this.cb.vehiclesRef.current.find((v) => v.id === player.vehicleId) ?? null
+      : null;
+    const py = activeVeh
+      ? (activeVeh.bodyY ?? surfaceHeightAtXZ(px, pz))
+      : surfaceHeightAtXZ(px, pz) + (player.verticalY ?? 0);
+    const baseAltitudeM = getActiveMap()?.baseAltitudeM ?? 1753;
+    const manifest = this.valleAdapter?.streamer.getManifest() ?? null;
+    const gridOriginXZ = manifest?.gridOriginXZ ?? null;
+    const tileSize = manifest?.tileSize ?? null;
+
+    const camPos = this.camera.position;
+    const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion).normalize();
+    const bearing = formatCardinalBearing(fwd.x, fwd.z);
+    const pitchDeg = (Math.asin(Math.max(-1, Math.min(1, fwd.y))) * 180) / Math.PI;
+
+    const skipRoots = new Set<THREE.Object3D>([this.playerRig.root]);
+    if (activeVeh) {
+      const vRig = this.vehicleRigs.get(activeVeh.id);
+      if (vRig?.root) skipRoots.add(vRig.root);
+    }
+    const isSkipped = (obj: THREE.Object3D): boolean => {
+      let cur: THREE.Object3D | null = obj;
+      while (cur) {
+        if (!cur.visible) return true;
+        if (skipRoots.has(cur)) return true;
+        const nm = cur.name;
+        if (
+          nm.startsWith('junction-debug') ||
+          nm === 'sky-dome' ||
+          nm === 'particles' ||
+          nm === 'rain'
+        ) {
+          return true;
+        }
+        cur = cur.parent;
+      }
+      return false;
+    };
+
+    const raycaster = new THREE.Raycaster();
+    raycaster.setFromCamera(new THREE.Vector2(0, 0), this.camera);
+    raycaster.far = 2500;
+    const rayRoot = this.valleAdapter ? this.valleAdapter.world.rootGroup : this.scene;
+    const rawHits = raycaster.intersectObject(rayRoot, true);
+
+    let hitInfo: DebugScreenshotHitInfo | null = null;
+    for (let i = 0; i < rawHits.length; i++) {
+      const h = rawHits[i];
+      if (h.distance < 0.25) continue;
+      if (!(h.object as THREE.Mesh).isMesh) continue;
+      if (isSkipped(h.object)) continue;
+
+      const hp = h.point;
+      const hLL = metersXZToLatLng(hp.x, hp.z);
+      const hNorm = h.face?.normal
+        ? h.face.normal.clone().transformDirection(h.object.matrixWorld).normalize()
+        : new THREE.Vector3(0, 1, 0);
+      const horizN = Math.hypot(hNorm.x, hNorm.z);
+      const slopePct = Math.abs(hNorm.y) > 1e-4 ? (horizN / Math.abs(hNorm.y)) * 100 : 999.9;
+      let parentName = '';
+      let pCur: THREE.Object3D | null = h.object.parent;
+      while (pCur) {
+        if (pCur.name && pCur.name !== 'aburra-streaming-world') {
+          parentName = pCur.name;
+          break;
+        }
+        pCur = pCur.parent;
+      }
+
+      hitInfo = {
+        x: hp.x,
+        y: hp.y,
+        z: hp.z,
+        altM: baseAltitudeM + hp.y,
+        lat: hLL.lat,
+        lng: hLL.lng,
+        sector: this.valleAdapter
+          ? this.valleAdapter.world.sectorNameAt(hp.x, hp.z)
+          : getSectorName(hLL.lat, hLL.lng),
+        tile: worldXZToTileInfo(hp.x, hp.z, gridOriginXZ, tileSize),
+        distanceFromCamM: h.distance,
+        distanceFromPlayerM: Math.hypot(hp.x - px, hp.y - py, hp.z - pz),
+        meshName: h.object.name || h.object.type,
+        parentName,
+        nx: hNorm.x,
+        ny: hNorm.y,
+        nz: hNorm.z,
+        slopePct: Math.min(999.9, slopePct),
+      };
+      break;
+    }
+
+    const playerSector = this.valleAdapter
+      ? this.valleAdapter.world.sectorNameAt(px, pz)
+      : getSectorName(player.lat, player.lng);
+
+    const data: DebugScreenshotData = {
+      timestampIso: new Date().toISOString(),
+      mapId: req.mapId,
+      cameraPreset: this.cb.cameraPresetRef.current,
+      headingDeg: bearing.deg,
+      cardinal: bearing.cardinal,
+      pitchDeg,
+      inVehicle: Boolean(activeVeh),
+      vehicleName: activeVeh?.name ?? null,
+      player: {
+        x: px,
+        y: py,
+        z: pz,
+        altM: baseAltitudeM + py,
+        lat: player.lat,
+        lng: player.lng,
+        sector: playerSector,
+        tile: worldXZToTileInfo(px, pz, gridOriginXZ, tileSize),
+      },
+      camPos: { x: camPos.x, y: camPos.y, z: camPos.z },
+      camDir: { x: fwd.x, y: fwd.y, z: fwd.z },
+      target: hitInfo,
+    };
+
+    void compositeAndDownloadDebugScreenshot(canvas, data)
+      .then(({ saved, filename }) => {
+        const aimTxt = hitInfo
+          ? `→ (${hitInfo.x.toFixed(0)}, ${hitInfo.z.toFixed(0)}) ${hitInfo.meshName}`
+          : '→ cielo';
+        req.resolve({
+          saved,
+          filename,
+          summary: saved
+            ? `Guardado: ${filename} ${aimTxt}`
+            : 'No se pudo generar la imagen',
+          data,
+        });
+      })
+      .catch(() => {
+        req.resolve({
+          saved: false,
+          filename: null,
+          summary: 'Error al guardar screenshot',
+          data,
+        });
+      });
+  }
+
   public notifyPlayerTeleported(lat: number, lng: number, worldY?: number | null): void {
     const xz = latLngToMetersXZ(lat, lng);
     this.lastSafeValleX = xz.x;
@@ -2521,7 +2715,7 @@ export class GameEngine {
         f.phase === 'paused' ||
         f.phase === 'gameover';
 
-      // Poll simultaneous 1.0s hold of LB/L1/L + RB/R1/R + B/○/A(Switch) + Y/△/X(Switch)
+      // Poll simultaneous 0.5s hold of LB/L1/L + RB/R1/R + B/○/A(Switch) + Y/△/X(Switch)
       const devComboEligible =
         f.gp.connected &&
         !settingsModalOpenRef.current &&
@@ -6633,6 +6827,9 @@ export class GameEngine {
       this.lastAtmosphere
     );
     this.cb.onFrameRendered?.(this.renderer.domElement);
+    if (this.pendingDebugScreenshot) {
+      this.capturePendingDebugScreenshot(this.renderer.domElement);
+    }
   }
 
   private publishHud(dt: number): void {

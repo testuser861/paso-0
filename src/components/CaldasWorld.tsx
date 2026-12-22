@@ -1867,6 +1867,26 @@ export const CaldasWorld: React.FC<CaldasWorldProps> = ({
     showToast('Grabando en 720p…', 1.8);
   }, [showToast]);
 
+  const handleDevTakeScreenshot = useCallback(() => {
+    const engine = engineRef.current;
+    if (!engine) {
+      showToast('Motor 3D no disponible', 2.0);
+      return;
+    }
+    void engine.requestDebugScreenshot(selectedMapId).then((res) => {
+      if (res.saved) {
+        const p = res.data?.player;
+        const aim = res.data?.target;
+        const msg = aim
+          ? `Screenshot: (${p?.x.toFixed(0)},${p?.z.toFixed(0)}) → (${aim.x.toFixed(0)},${aim.z.toFixed(0)})`
+          : `Screenshot guardado: ${res.filename ?? 'PNG'}`;
+        showToast(msg, 3.0);
+      } else {
+        showToast(res.summary || 'No se pudo guardar screenshot', 2.4);
+      }
+    });
+  }, [selectedMapId, showToast]);
+
   useEffect(() => {
     if (!isRecording) return;
     const timer = window.setInterval(() => {
@@ -3135,7 +3155,7 @@ export const CaldasWorld: React.FC<CaldasWorldProps> = ({
           </ModalErrorBoundary>
         )}
 
-        {/* Compact non-intrusive gamepad hold indicator for 1.0s LB+RB+B+Y combo */}
+        {/* Compact non-intrusive gamepad hold indicator for 0.5s LB+RB+B+Y combo */}
         <div
           ref={devComboBoxRef}
           data-testid="dev-combo-indicator"
@@ -3202,6 +3222,7 @@ export const CaldasWorld: React.FC<CaldasWorldProps> = ({
               isRecording={isRecording}
               recordingElapsedSec={recordingElapsedSec}
               onToggleRecording={handleDevToggleRecording}
+              onTakeScreenshot={handleDevTakeScreenshot}
             />
           )}
         </Suspense>

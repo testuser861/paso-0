@@ -36,13 +36,13 @@ test('developer menu lists all 10 game vehicles and key ñ/Ñ detection works', 
   assert.equal(isDevMenuToggleKey('Escape'), false);
 });
 
-test('gamepad combo requires LB+RB+B+Y (and PS/Switch equivalents) held for 1.0s, triggers once, and resets on release', () => {
+test('gamepad combo requires LB+RB+B+Y (and PS/Switch equivalents) held for 0.5s, triggers once, and resets on release', () => {
   const combo = createDevMenuComboState();
   const allHeld = { lb: true, rb: true, missionOrBack: true, boardVehicle: true };
   const missingY = { lb: true, rb: true, missionOrBack: true, boardVehicle: false };
   const noneHeld = { lb: false, rb: false, missionOrBack: false, boardVehicle: false };
 
-  assert.equal(DEV_MENU_COMBO_HOLD_SEC, 1.0);
+  assert.equal(DEV_MENU_COMBO_HOLD_SEC, 0.5);
   assert.equal(isDevMenuComboHeld(allHeld), true);
   assert.equal(isDevMenuComboHeld(missingY), false);
 
@@ -58,7 +58,7 @@ test('gamepad combo requires LB+RB+B+Y (and PS/Switch equivalents) held for 1.0s
   assert.equal(rStart.progress01, 0);
 
   // Partial hold resets cleanly if any button is released early
-  const r1 = stepDevMenuCombo(combo, allHeld, 0.55);
+  const r1 = stepDevMenuCombo(combo, allHeld, 0.275);
   assert.equal(r1.triggered, false);
   assert.equal(r1.holding, true);
   assert.ok(r1.progress01 > 0.5 && r1.progress01 < 0.6);
@@ -68,10 +68,10 @@ test('gamepad combo requires LB+RB+B+Y (and PS/Switch equivalents) held for 1.0s
   assert.equal(rAbort.holding, false);
   assert.equal(rAbort.progress01, 0);
 
-  // Full 1.0s hold triggers exactly once (first frame arms, next frames accumulate)
+  // Full 0.5s hold triggers exactly once (first frame arms, next frames accumulate)
   assert.equal(stepDevMenuCombo(combo, allHeld, 0.016).progress01, 0);
-  assert.equal(stepDevMenuCombo(combo, allHeld, 0.6).triggered, false);
-  const rFire = stepDevMenuCombo(combo, allHeld, 0.4);
+  assert.equal(stepDevMenuCombo(combo, allHeld, 0.3).triggered, false);
+  const rFire = stepDevMenuCombo(combo, allHeld, 0.2);
   assert.equal(rFire.triggered, true);
   assert.equal(rFire.progress01, 1);
   assert.equal(rFire.holding, false);
@@ -84,7 +84,7 @@ test('gamepad combo requires LB+RB+B+Y (and PS/Switch equivalents) held for 1.0s
   // Releasing re-arms the combo for the next toggle
   stepDevMenuCombo(combo, noneHeld, 0.05);
   assert.equal(stepDevMenuCombo(combo, allHeld, 0.016).triggered, false);
-  const rAgain = stepDevMenuCombo(combo, allHeld, 1.0);
+  const rAgain = stepDevMenuCombo(combo, allHeld, 0.5);
   assert.equal(rAgain.triggered, true);
 });
 

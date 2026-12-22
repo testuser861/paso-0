@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  Camera,
   Car,
   CloudRain,
   Compass,
@@ -108,6 +109,7 @@ interface DeveloperMenuModalProps {
   isRecording?: boolean;
   recordingElapsedSec?: number;
   onToggleRecording?: () => void;
+  onTakeScreenshot?: () => void;
 }
 
 const WEATHER_TRANSITION_MODES: ReadonlyArray<{
@@ -195,6 +197,7 @@ export const DeveloperMenuModal: React.FC<DeveloperMenuModalProps> = ({
   isRecording = false,
   recordingElapsedSec = 0,
   onToggleRecording,
+  onTakeScreenshot,
 }) => {
   const [activeTab, setActiveTab] = useState<DevMenuTabId>('player');
   const [selectedVehicle, setSelectedVehicle] = useState<VehicleKind>('wolverine');
@@ -275,15 +278,30 @@ export const DeveloperMenuModal: React.FC<DeveloperMenuModalProps> = ({
           </div>
         </div>
 
-        <button
-          type="button"
-          data-gp-skip="true"
-          onClick={onClose}
-          className="p-1 rounded border border-white/15 bg-white/5 hover:bg-white/12 text-[#f4f1ea]/80 hover:text-white transition-colors cursor-pointer shrink-0"
-          aria-label="Cerrar menú developer"
-        >
-          <X className="w-3.5 h-3.5" />
-        </button>
+        <div className="flex items-center gap-1 shrink-0">
+          {onTakeScreenshot && (
+            <button
+              type="button"
+              data-gp-skip="true"
+              data-testid="dev-screenshot-header"
+              onClick={onTakeScreenshot}
+              className="p-1 rounded border border-amber-400/45 bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 hover:text-amber-100 transition-colors cursor-pointer"
+              aria-label="Tomar screenshot con coordenadas"
+              title="Tomar screenshot con coordenadas"
+            >
+              <Camera className="w-3.5 h-3.5" />
+            </button>
+          )}
+          <button
+            type="button"
+            data-gp-skip="true"
+            onClick={onClose}
+            className="p-1 rounded border border-white/15 bg-white/5 hover:bg-white/12 text-[#f4f1ea]/80 hover:text-white transition-colors cursor-pointer"
+            aria-label="Cerrar menú developer"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
       </div>
 
       {/* Category Tabs (LB / RB) */}
@@ -460,6 +478,18 @@ export const DeveloperMenuModal: React.FC<DeveloperMenuModalProps> = ({
                     <span>Grabar juego (720p)</span>
                   </>
                 )}
+              </button>
+            )}
+
+            {onTakeScreenshot && (
+              <button
+                type="button"
+                data-testid="dev-take-screenshot"
+                onClick={onTakeScreenshot}
+                className="w-full flex items-center justify-center gap-1.5 px-2 py-1.5 rounded border border-amber-400/50 bg-amber-500/15 hover:bg-amber-500/25 text-[11px] font-bold text-amber-100 transition-colors cursor-pointer"
+              >
+                <Camera className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                <span>Screenshot con coords</span>
               </button>
             )}
           </>

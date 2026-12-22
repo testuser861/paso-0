@@ -61,7 +61,7 @@ export function isDevMenuToggleKey(key: string): boolean {
   return key === 'ñ' || key === 'Ñ';
 }
 
-export const DEV_MENU_COMBO_HOLD_SEC = 1.0;
+export const DEV_MENU_COMBO_HOLD_SEC = 0.5;
 
 export interface DevMenuComboButtons {
   lb: boolean; // LB / L1 / L
@@ -113,7 +113,7 @@ export function isDevMenuComboHeld(buttons: DevMenuComboButtons): boolean {
 }
 
 /**
- * Advances the 1.0-second simultaneous hold detector (LB + RB + B + Y and
+ * Advances the 0.5-second simultaneous hold detector (LB + RB + B + Y and
  * controller equivalents) that toggles the compact developer cheat menu.
  * Fires exactly once per hold and resets cleanly when any button is released.
  */
