@@ -249,9 +249,16 @@
         "San Cristóbal"
       ],
       "dentroDe": "Medellín",
-      "horneada": null,
+      "horneada": {
+        "fecha": "2026-12-22",
+        "tiles": 461,
+        "adminLevel": 7
+      },
       "integrada": null,
-      "teletransporte": null,
+      "teletransporte": {
+        "lat": 6.291145490790243,
+        "lng": -75.64085724746646
+      },
       "notas": "Solo la parte dentro del rectángulo global. Mayormente montaña."
     },
     {

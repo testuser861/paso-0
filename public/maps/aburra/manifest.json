@@ -1343,6 +1343,473 @@
         "31_23",
         "31_24"
       ]
+    },
+    {
+      "id": "medellin-corregimientos",
+      "nombre": "Medellín: Corregimientos",
+      "tiles": [
+        "0_21",
+        "0_22",
+        "0_23",
+        "0_24",
+        "0_25",
+        "0_26",
+        "0_27",
+        "0_28",
+        "0_29",
+        "0_30",
+        "0_31",
+        "0_32",
+        "0_33",
+        "0_34",
+        "0_35",
+        "0_36",
+        "0_37",
+        "0_38",
+        "0_39",
+        "0_40",
+        "0_41",
+        "0_42",
+        "0_43",
+        "0_44",
+        "0_45",
+        "0_46",
+        "10_14",
+        "10_15",
+        "10_16",
+        "10_17",
+        "10_18",
+        "10_19",
+        "10_20",
+        "10_21",
+        "10_22",
+        "10_23",
+        "10_24",
+        "10_25",
+        "10_26",
+        "10_27",
+        "10_30",
+        "10_31",
+        "10_32",
+        "10_33",
+        "10_34",
+        "10_35",
+        "10_36",
+        "10_37",
+        "10_38",
+        "10_39",
+        "10_40",
+        "10_41",
+        "10_42",
+        "11_14",
+        "11_15",
+        "11_16",
+        "11_17",
+        "11_18",
+        "11_19",
+        "11_20",
+        "11_21",
+        "11_22",
+        "11_23",
+        "11_24",
+        "11_25",
+        "11_30",
+        "11_31",
+        "11_32",
+        "11_33",
+        "11_34",
+        "11_35",
+        "11_36",
+        "11_37",
+        "11_38",
+        "11_39",
+        "11_40",
+        "11_41",
+        "12_14",
+        "12_15",
+        "12_16",
+        "12_17",
+        "12_18",
+        "12_19",
+        "12_20",
+        "12_22",
+        "12_23",
+        "12_24",
+        "12_25",
+        "12_30",
+        "12_31",
+        "12_32",
+        "12_33",
+        "12_34",
+        "12_35",
+        "12_36",
+        "12_37",
+        "12_38",
+        "12_39",
+        "12_40",
+        "13_15",
+        "13_16",
+        "13_17",
+        "13_18",
+        "13_19",
+        "13_20",
+        "13_21",
+        "13_25",
+        "13_32",
+        "13_33",
+        "13_34",
+        "13_35",
+        "13_36",
+        "13_37",
+        "13_38",
+        "13_39",
+        "13_40",
+        "14_15",
+        "14_16",
+        "14_17",
+        "14_18",
+        "14_19",
+        "14_20",
+        "14_21",
+        "14_34",
+        "14_36",
+        "14_37",
+        "14_38",
+        "14_39",
+        "15_15",
+        "15_16",
+        "15_17",
+        "15_18",
+        "15_19",
+        "15_20",
+        "15_21",
+        "15_36",
+        "15_38",
+        "15_39",
+        "16_15",
+        "16_16",
+        "16_17",
+        "16_18",
+        "16_19",
+        "16_20",
+        "16_39",
+        "17_16",
+        "17_17",
+        "17_18",
+        "17_19",
+        "18_16",
+        "18_17",
+        "18_18",
+        "19_16",
+        "19_17",
+        "19_18",
+        "1_20",
+        "1_21",
+        "1_22",
+        "1_23",
+        "1_24",
+        "1_25",
+        "1_26",
+        "1_27",
+        "1_28",
+        "1_29",
+        "1_30",
+        "1_31",
+        "1_32",
+        "1_33",
+        "1_34",
+        "1_35",
+        "1_36",
+        "1_37",
+        "1_38",
+        "1_39",
+        "1_40",
+        "1_41",
+        "1_42",
+        "1_43",
+        "1_44",
+        "1_45",
+        "1_46",
+        "20_16",
+        "20_17",
+        "2_13",
+        "2_14",
+        "2_15",
+        "2_16",
+        "2_17",
+        "2_18",
+        "2_19",
+        "2_20",
+        "2_21",
+        "2_22",
+        "2_23",
+        "2_24",
+        "2_25",
+        "2_26",
+        "2_27",
+        "2_28",
+        "2_29",
+        "2_30",
+        "2_31",
+        "2_32",
+        "2_33",
+        "2_34",
+        "2_35",
+        "2_36",
+        "2_37",
+        "2_38",
+        "2_39",
+        "2_40",
+        "2_41",
+        "2_42",
+        "2_43",
+        "2_44",
+        "2_45",
+        "2_46",
+        "2_47",
+        "3_13",
+        "3_14",
+        "3_15",
+        "3_16",
+        "3_17",
+        "3_18",
+        "3_19",
+        "3_20",
+        "3_21",
+        "3_22",
+        "3_23",
+        "3_24",
+        "3_25",
+        "3_26",
+        "3_27",
+        "3_28",
+        "3_29",
+        "3_30",
+        "3_31",
+        "3_32",
+        "3_33",
+        "3_34",
+        "3_35",
+        "3_36",
+        "3_37",
+        "3_38",
+        "3_39",
+        "3_40",
+        "3_41",
+        "3_42",
+        "3_43",
+        "3_44",
+        "3_45",
+        "3_46",
+        "4_12",
+        "4_13",
+        "4_14",
+        "4_15",
+        "4_16",
+        "4_17",
+        "4_18",
+        "4_19",
+        "4_20",
+        "4_21",
+        "4_22",
+        "4_23",
+        "4_24",
+        "4_25",
+        "4_26",
+        "4_27",
+        "4_28",
+        "4_29",
+        "4_30",
+        "4_31",
+        "4_32",
+        "4_33",
+        "4_34",
+        "4_35",
+        "4_36",
+        "4_37",
+        "4_38",
+        "4_39",
+        "4_40",
+        "4_41",
+        "4_42",
+        "4_43",
+        "4_44",
+        "4_45",
+        "4_46",
+        "5_11",
+        "5_12",
+        "5_13",
+        "5_14",
+        "5_15",
+        "5_16",
+        "5_17",
+        "5_18",
+        "5_19",
+        "5_20",
+        "5_21",
+        "5_22",
+        "5_23",
+        "5_24",
+        "5_25",
+        "5_26",
+        "5_27",
+        "5_28",
+        "5_29",
+        "5_30",
+        "5_31",
+        "5_32",
+        "5_33",
+        "5_34",
+        "5_35",
+        "5_36",
+        "5_37",
+        "5_38",
+        "5_39",
+        "5_40",
+        "5_41",
+        "5_42",
+        "5_43",
+        "5_44",
+        "5_45",
+        "5_46",
+        "6_11",
+        "6_12",
+        "6_13",
+        "6_14",
+        "6_15",
+        "6_16",
+        "6_17",
+        "6_18",
+        "6_19",
+        "6_20",
+        "6_21",
+        "6_22",
+        "6_23",
+        "6_24",
+        "6_25",
+        "6_26",
+        "6_27",
+        "6_28",
+        "6_29",
+        "6_30",
+        "6_31",
+        "6_32",
+        "6_33",
+        "6_34",
+        "6_35",
+        "6_36",
+        "6_37",
+        "6_38",
+        "6_39",
+        "6_40",
+        "6_41",
+        "6_42",
+        "6_43",
+        "6_44",
+        "6_45",
+        "6_46",
+        "7_11",
+        "7_12",
+        "7_13",
+        "7_14",
+        "7_15",
+        "7_16",
+        "7_17",
+        "7_18",
+        "7_19",
+        "7_20",
+        "7_21",
+        "7_22",
+        "7_23",
+        "7_24",
+        "7_25",
+        "7_26",
+        "7_27",
+        "7_28",
+        "7_29",
+        "7_30",
+        "7_31",
+        "7_32",
+        "7_33",
+        "7_34",
+        "7_35",
+        "7_36",
+        "7_37",
+        "7_38",
+        "7_39",
+        "7_40",
+        "7_41",
+        "7_42",
+        "7_43",
+        "7_44",
+        "7_45",
+        "7_46",
+        "8_13",
+        "8_14",
+        "8_15",
+        "8_16",
+        "8_17",
+        "8_18",
+        "8_19",
+        "8_20",
+        "8_21",
+        "8_22",
+        "8_23",
+        "8_24",
+        "8_25",
+        "8_26",
+        "8_27",
+        "8_28",
+        "8_29",
+        "8_30",
+        "8_31",
+        "8_32",
+        "8_33",
+        "8_34",
+        "8_35",
+        "8_36",
+        "8_37",
+        "8_38",
+        "8_39",
+        "8_40",
+        "8_41",
+        "8_42",
+        "8_43",
+        "8_44",
+        "8_45",
+        "9_13",
+        "9_14",
+        "9_15",
+        "9_16",
+        "9_17",
+        "9_18",
+        "9_19",
+        "9_20",
+        "9_21",
+        "9_22",
+        "9_23",
+        "9_24",
+        "9_25",
+        "9_26",
+        "9_27",
+        "9_28",
+        "9_30",
+        "9_31",
+        "9_32",
+        "9_33",
+        "9_34",
+        "9_35",
+        "9_36",
+        "9_37",
+        "9_38",
+        "9_39",
+        "9_40",
+        "9_41",
+        "9_42",
+        "9_43",
+        "9_44",
+        "9_45"
+      ]
     }
   ],
   "municipalities": [
@@ -1412,7 +1879,8 @@
     "Comuna 6 - Doce de Octubre",
     "Comuna 5 - Castilla",
     "Comuna 2 - Santa Cruz",
-    "Comuna 1 - Popular"
+    "Comuna 1 - Popular",
+    "El Carmelo"
   ],
   "tiles": {
     "1_58": {
@@ -11526,6 +11994,3694 @@
       "roads": 144,
       "minY": 1751.8,
       "maxY": 1949.7
+    },
+    "5_11": {
+      "region": "medellin-corregimientos",
+      "bytes": 24700,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2592.9,
+      "maxY": 2981.4
+    },
+    "6_11": {
+      "region": "medellin-corregimientos",
+      "bytes": 25345,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2711.7,
+      "maxY": 3127.8
+    },
+    "7_11": {
+      "region": "medellin-corregimientos",
+      "bytes": 24790,
+      "buildings": 2,
+      "roads": 1,
+      "minY": 2826.5,
+      "maxY": 3135.9
+    },
+    "4_12": {
+      "region": "medellin-corregimientos",
+      "bytes": 28045,
+      "buildings": 29,
+      "roads": 4,
+      "minY": 2376.8,
+      "maxY": 2592.9
+    },
+    "5_12": {
+      "region": "medellin-corregimientos",
+      "bytes": 26463,
+      "buildings": 0,
+      "roads": 3,
+      "minY": 2390.9,
+      "maxY": 2711.7
+    },
+    "6_12": {
+      "region": "medellin-corregimientos",
+      "bytes": 24086,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2539.9,
+      "maxY": 2870.8
+    },
+    "7_12": {
+      "region": "medellin-corregimientos",
+      "bytes": 24245,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2603.5,
+      "maxY": 2934.6
+    },
+    "2_13": {
+      "region": "medellin-corregimientos",
+      "bytes": 25068,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 2477,
+      "maxY": 2771.9
+    },
+    "3_13": {
+      "region": "medellin-corregimientos",
+      "bytes": 23637,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2345.9,
+      "maxY": 2627.4
+    },
+    "4_13": {
+      "region": "medellin-corregimientos",
+      "bytes": 24530,
+      "buildings": 24,
+      "roads": 9,
+      "minY": 2293.6,
+      "maxY": 2478.5
+    },
+    "5_13": {
+      "region": "medellin-corregimientos",
+      "bytes": 25065,
+      "buildings": 3,
+      "roads": 5,
+      "minY": 2291.9,
+      "maxY": 2539.9
+    },
+    "6_13": {
+      "region": "medellin-corregimientos",
+      "bytes": 26264,
+      "buildings": 3,
+      "roads": 8,
+      "minY": 2341.9,
+      "maxY": 2603.5
+    },
+    "7_13": {
+      "region": "medellin-corregimientos",
+      "bytes": 21373,
+      "buildings": 2,
+      "roads": 0,
+      "minY": 2475.8,
+      "maxY": 2718.6
+    },
+    "8_13": {
+      "region": "medellin-corregimientos",
+      "bytes": 23347,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2538,
+      "maxY": 2823.8
+    },
+    "9_13": {
+      "region": "medellin-corregimientos",
+      "bytes": 23028,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2603.7,
+      "maxY": 2821.7
+    },
+    "2_14": {
+      "region": "medellin-corregimientos",
+      "bytes": 24802,
+      "buildings": 0,
+      "roads": 3,
+      "minY": 2516.3,
+      "maxY": 2660.2
+    },
+    "3_14": {
+      "region": "medellin-corregimientos",
+      "bytes": 24401,
+      "buildings": 2,
+      "roads": 0,
+      "minY": 2293.1,
+      "maxY": 2568
+    },
+    "4_14": {
+      "region": "medellin-corregimientos",
+      "bytes": 25387,
+      "buildings": 31,
+      "roads": 6,
+      "minY": 2210.6,
+      "maxY": 2371.1
+    },
+    "5_14": {
+      "region": "medellin-corregimientos",
+      "bytes": 25219,
+      "buildings": 27,
+      "roads": 10,
+      "minY": 2207.2,
+      "maxY": 2361.6
+    },
+    "6_14": {
+      "region": "medellin-corregimientos",
+      "bytes": 30764,
+      "buildings": 40,
+      "roads": 17,
+      "minY": 2284.9,
+      "maxY": 2475.8
+    },
+    "7_14": {
+      "region": "medellin-corregimientos",
+      "bytes": 25388,
+      "buildings": 44,
+      "roads": 8,
+      "minY": 2365.1,
+      "maxY": 2538
+    },
+    "8_14": {
+      "region": "medellin-corregimientos",
+      "bytes": 22012,
+      "buildings": 4,
+      "roads": 2,
+      "minY": 2417.2,
+      "maxY": 2614
+    },
+    "9_14": {
+      "region": "medellin-corregimientos",
+      "bytes": 22167,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2476.9,
+      "maxY": 2721.5
+    },
+    "10_14": {
+      "region": "medellin-corregimientos",
+      "bytes": 22644,
+      "buildings": 4,
+      "roads": 3,
+      "minY": 2552.3,
+      "maxY": 2761.1
+    },
+    "11_14": {
+      "region": "medellin-corregimientos",
+      "bytes": 23709,
+      "buildings": 3,
+      "roads": 4,
+      "minY": 2667,
+      "maxY": 2810
+    },
+    "12_14": {
+      "region": "medellin-corregimientos",
+      "bytes": 20991,
+      "buildings": 0,
+      "roads": 3,
+      "minY": 2696.6,
+      "maxY": 2810
+    },
+    "2_15": {
+      "region": "medellin-corregimientos",
+      "bytes": 25345,
+      "buildings": 6,
+      "roads": 5,
+      "minY": 2447,
+      "maxY": 2659.8
+    },
+    "3_15": {
+      "region": "medellin-corregimientos",
+      "bytes": 26779,
+      "buildings": 3,
+      "roads": 4,
+      "minY": 2276.9,
+      "maxY": 2576.2
+    },
+    "4_15": {
+      "region": "medellin-corregimientos",
+      "bytes": 25238,
+      "buildings": 10,
+      "roads": 4,
+      "minY": 2172.1,
+      "maxY": 2318.5
+    },
+    "5_15": {
+      "region": "medellin-corregimientos",
+      "bytes": 29333,
+      "buildings": 50,
+      "roads": 15,
+      "minY": 2142.2,
+      "maxY": 2287.9
+    },
+    "6_15": {
+      "region": "medellin-corregimientos",
+      "bytes": 25966,
+      "buildings": 12,
+      "roads": 10,
+      "minY": 2208.5,
+      "maxY": 2365.1
+    },
+    "7_15": {
+      "region": "medellin-corregimientos",
+      "bytes": 29220,
+      "buildings": 44,
+      "roads": 11,
+      "minY": 2250.5,
+      "maxY": 2421.7
+    },
+    "8_15": {
+      "region": "medellin-corregimientos",
+      "bytes": 25278,
+      "buildings": 34,
+      "roads": 9,
+      "minY": 2299.9,
+      "maxY": 2476.9
+    },
+    "9_15": {
+      "region": "medellin-corregimientos",
+      "bytes": 24912,
+      "buildings": 31,
+      "roads": 9,
+      "minY": 2404.4,
+      "maxY": 2552.3
+    },
+    "10_15": {
+      "region": "medellin-corregimientos",
+      "bytes": 27303,
+      "buildings": 9,
+      "roads": 6,
+      "minY": 2517.3,
+      "maxY": 2675.2
+    },
+    "11_15": {
+      "region": "medellin-corregimientos",
+      "bytes": 24107,
+      "buildings": 2,
+      "roads": 3,
+      "minY": 2568.3,
+      "maxY": 2766
+    },
+    "12_15": {
+      "region": "medellin-corregimientos",
+      "bytes": 26720,
+      "buildings": 24,
+      "roads": 12,
+      "minY": 2564.4,
+      "maxY": 2778.8
+    },
+    "13_15": {
+      "region": "medellin-corregimientos",
+      "bytes": 26397,
+      "buildings": 47,
+      "roads": 8,
+      "minY": 2564.8,
+      "maxY": 2765.4
+    },
+    "14_15": {
+      "region": "medellin-corregimientos",
+      "bytes": 25554,
+      "buildings": 14,
+      "roads": 3,
+      "minY": 2540.2,
+      "maxY": 2739.3
+    },
+    "15_15": {
+      "region": "medellin-corregimientos",
+      "bytes": 30341,
+      "buildings": 45,
+      "roads": 17,
+      "minY": 2496.9,
+      "maxY": 2665.4
+    },
+    "16_15": {
+      "region": "medellin-corregimientos",
+      "bytes": 33521,
+      "buildings": 40,
+      "roads": 15,
+      "minY": 2388.8,
+      "maxY": 2567.9
+    },
+    "2_16": {
+      "region": "medellin-corregimientos",
+      "bytes": 25757,
+      "buildings": 3,
+      "roads": 4,
+      "minY": 2263,
+      "maxY": 2531.2
+    },
+    "3_16": {
+      "region": "medellin-corregimientos",
+      "bytes": 27586,
+      "buildings": 9,
+      "roads": 6,
+      "minY": 2202.7,
+      "maxY": 2447
+    },
+    "4_16": {
+      "region": "medellin-corregimientos",
+      "bytes": 31178,
+      "buildings": 48,
+      "roads": 14,
+      "minY": 2156.6,
+      "maxY": 2314.8
+    },
+    "5_16": {
+      "region": "medellin-corregimientos",
+      "bytes": 29673,
+      "buildings": 43,
+      "roads": 7,
+      "minY": 2081.4,
+      "maxY": 2209.2
+    },
+    "6_16": {
+      "region": "medellin-corregimientos",
+      "bytes": 23263,
+      "buildings": 11,
+      "roads": 9,
+      "minY": 2129.9,
+      "maxY": 2252
+    },
+    "7_16": {
+      "region": "medellin-corregimientos",
+      "bytes": 31933,
+      "buildings": 84,
+      "roads": 19,
+      "minY": 2159.5,
+      "maxY": 2301.2
+    },
+    "8_16": {
+      "region": "medellin-corregimientos",
+      "bytes": 37034,
+      "buildings": 110,
+      "roads": 33,
+      "minY": 2228.8,
+      "maxY": 2410.4
+    },
+    "9_16": {
+      "region": "medellin-corregimientos",
+      "bytes": 35581,
+      "buildings": 94,
+      "roads": 30,
+      "minY": 2326,
+      "maxY": 2517.3
+    },
+    "10_16": {
+      "region": "medellin-corregimientos",
+      "bytes": 26422,
+      "buildings": 33,
+      "roads": 7,
+      "minY": 2423.2,
+      "maxY": 2573.9
+    },
+    "11_16": {
+      "region": "medellin-corregimientos",
+      "bytes": 23626,
+      "buildings": 26,
+      "roads": 10,
+      "minY": 2450.6,
+      "maxY": 2614.7
+    },
+    "12_16": {
+      "region": "medellin-corregimientos",
+      "bytes": 33848,
+      "buildings": 92,
+      "roads": 25,
+      "minY": 2442.4,
+      "maxY": 2626.9
+    },
+    "13_16": {
+      "region": "medellin-corregimientos",
+      "bytes": 29712,
+      "buildings": 60,
+      "roads": 18,
+      "minY": 2430.6,
+      "maxY": 2582.9
+    },
+    "14_16": {
+      "region": "medellin-corregimientos",
+      "bytes": 28311,
+      "buildings": 54,
+      "roads": 14,
+      "minY": 2370.3,
+      "maxY": 2575
+    },
+    "15_16": {
+      "region": "medellin-corregimientos",
+      "bytes": 22279,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2329.5,
+      "maxY": 2547.5
+    },
+    "16_16": {
+      "region": "medellin-corregimientos",
+      "bytes": 23758,
+      "buildings": 10,
+      "roads": 1,
+      "minY": 2299.5,
+      "maxY": 2496.9
+    },
+    "17_16": {
+      "region": "medellin-corregimientos",
+      "bytes": 23903,
+      "buildings": 15,
+      "roads": 3,
+      "minY": 2217.2,
+      "maxY": 2388.8
+    },
+    "18_16": {
+      "region": "medellin-corregimientos",
+      "bytes": 28869,
+      "buildings": 50,
+      "roads": 14,
+      "minY": 2136,
+      "maxY": 2270.9
+    },
+    "19_16": {
+      "region": "medellin-corregimientos",
+      "bytes": 34751,
+      "buildings": 53,
+      "roads": 21,
+      "minY": 1986.1,
+      "maxY": 2173.3
+    },
+    "20_16": {
+      "region": "medellin-corregimientos",
+      "bytes": 42134,
+      "buildings": 150,
+      "roads": 40,
+      "minY": 1875,
+      "maxY": 2081
+    },
+    "2_17": {
+      "region": "medellin-corregimientos",
+      "bytes": 27229,
+      "buildings": 7,
+      "roads": 4,
+      "minY": 2241.3,
+      "maxY": 2549.3
+    },
+    "3_17": {
+      "region": "medellin-corregimientos",
+      "bytes": 28457,
+      "buildings": 18,
+      "roads": 10,
+      "minY": 2150.3,
+      "maxY": 2404.3
+    },
+    "4_17": {
+      "region": "medellin-corregimientos",
+      "bytes": 25534,
+      "buildings": 33,
+      "roads": 11,
+      "minY": 2076.6,
+      "maxY": 2234.7
+    },
+    "5_17": {
+      "region": "medellin-corregimientos",
+      "bytes": 29808,
+      "buildings": 59,
+      "roads": 15,
+      "minY": 2039.8,
+      "maxY": 2158.1
+    },
+    "6_17": {
+      "region": "medellin-corregimientos",
+      "bytes": 25034,
+      "buildings": 42,
+      "roads": 12,
+      "minY": 2034.3,
+      "maxY": 2161.8
+    },
+    "7_17": {
+      "region": "medellin-corregimientos",
+      "bytes": 44923,
+      "buildings": 206,
+      "roads": 49,
+      "minY": 2088.2,
+      "maxY": 2229.5
+    },
+    "8_17": {
+      "region": "medellin-corregimientos",
+      "bytes": 48836,
+      "buildings": 160,
+      "roads": 48,
+      "minY": 2139.9,
+      "maxY": 2326.6
+    },
+    "9_17": {
+      "region": "medellin-corregimientos",
+      "bytes": 43888,
+      "buildings": 129,
+      "roads": 41,
+      "minY": 2232.9,
+      "maxY": 2427.3
+    },
+    "10_17": {
+      "region": "medellin-corregimientos",
+      "bytes": 33968,
+      "buildings": 85,
+      "roads": 21,
+      "minY": 2310,
+      "maxY": 2456.2
+    },
+    "11_17": {
+      "region": "medellin-corregimientos",
+      "bytes": 20711,
+      "buildings": 10,
+      "roads": 4,
+      "minY": 2320.9,
+      "maxY": 2472.9
+    },
+    "12_17": {
+      "region": "medellin-corregimientos",
+      "bytes": 23185,
+      "buildings": 21,
+      "roads": 5,
+      "minY": 2305.5,
+      "maxY": 2464.5
+    },
+    "13_17": {
+      "region": "medellin-corregimientos",
+      "bytes": 30885,
+      "buildings": 109,
+      "roads": 17,
+      "minY": 2298.3,
+      "maxY": 2448.4
+    },
+    "14_17": {
+      "region": "medellin-corregimientos",
+      "bytes": 27739,
+      "buildings": 32,
+      "roads": 15,
+      "minY": 2221.2,
+      "maxY": 2435
+    },
+    "15_17": {
+      "region": "medellin-corregimientos",
+      "bytes": 23312,
+      "buildings": 4,
+      "roads": 1,
+      "minY": 2144.6,
+      "maxY": 2374.5
+    },
+    "16_17": {
+      "region": "medellin-corregimientos",
+      "bytes": 27167,
+      "buildings": 7,
+      "roads": 6,
+      "minY": 2138.5,
+      "maxY": 2331.5
+    },
+    "17_17": {
+      "region": "medellin-corregimientos",
+      "bytes": 30392,
+      "buildings": 15,
+      "roads": 7,
+      "minY": 2084.2,
+      "maxY": 2300.1
+    },
+    "18_17": {
+      "region": "medellin-corregimientos",
+      "bytes": 33630,
+      "buildings": 78,
+      "roads": 20,
+      "minY": 2023.3,
+      "maxY": 2217.2
+    },
+    "19_17": {
+      "region": "medellin-corregimientos",
+      "bytes": 27814,
+      "buildings": 33,
+      "roads": 11,
+      "minY": 1923.9,
+      "maxY": 2137.9
+    },
+    "20_17": {
+      "region": "medellin-corregimientos",
+      "bytes": 78479,
+      "buildings": 1048,
+      "roads": 90,
+      "minY": 1810.7,
+      "maxY": 2028.9
+    },
+    "2_18": {
+      "region": "medellin-corregimientos",
+      "bytes": 26504,
+      "buildings": 4,
+      "roads": 2,
+      "minY": 2326.9,
+      "maxY": 2608.3
+    },
+    "3_18": {
+      "region": "medellin-corregimientos",
+      "bytes": 31589,
+      "buildings": 67,
+      "roads": 16,
+      "minY": 2184.9,
+      "maxY": 2416.2
+    },
+    "4_18": {
+      "region": "medellin-corregimientos",
+      "bytes": 33730,
+      "buildings": 119,
+      "roads": 21,
+      "minY": 2081.2,
+      "maxY": 2290.7
+    },
+    "5_18": {
+      "region": "medellin-corregimientos",
+      "bytes": 34400,
+      "buildings": 88,
+      "roads": 32,
+      "minY": 2010,
+      "maxY": 2151.3
+    },
+    "6_18": {
+      "region": "medellin-corregimientos",
+      "bytes": 40014,
+      "buildings": 322,
+      "roads": 21,
+      "minY": 1982,
+      "maxY": 2100.2
+    },
+    "7_18": {
+      "region": "medellin-corregimientos",
+      "bytes": 40224,
+      "buildings": 175,
+      "roads": 27,
+      "minY": 1991.2,
+      "maxY": 2139.9
+    },
+    "8_18": {
+      "region": "medellin-corregimientos",
+      "bytes": 33706,
+      "buildings": 51,
+      "roads": 24,
+      "minY": 2067.7,
+      "maxY": 2232.9
+    },
+    "9_18": {
+      "region": "medellin-corregimientos",
+      "bytes": 34434,
+      "buildings": 51,
+      "roads": 25,
+      "minY": 2185.7,
+      "maxY": 2328.4
+    },
+    "10_18": {
+      "region": "medellin-corregimientos",
+      "bytes": 34661,
+      "buildings": 91,
+      "roads": 23,
+      "minY": 2206.6,
+      "maxY": 2337.7
+    },
+    "11_18": {
+      "region": "medellin-corregimientos",
+      "bytes": 28280,
+      "buildings": 31,
+      "roads": 15,
+      "minY": 2196.5,
+      "maxY": 2343.4
+    },
+    "12_18": {
+      "region": "medellin-corregimientos",
+      "bytes": 24991,
+      "buildings": 5,
+      "roads": 13,
+      "minY": 2184,
+      "maxY": 2342.3
+    },
+    "13_18": {
+      "region": "medellin-corregimientos",
+      "bytes": 26818,
+      "buildings": 19,
+      "roads": 9,
+      "minY": 2188.9,
+      "maxY": 2345.4
+    },
+    "14_18": {
+      "region": "medellin-corregimientos",
+      "bytes": 31074,
+      "buildings": 48,
+      "roads": 15,
+      "minY": 2077.3,
+      "maxY": 2298.3
+    },
+    "15_18": {
+      "region": "medellin-corregimientos",
+      "bytes": 36626,
+      "buildings": 68,
+      "roads": 27,
+      "minY": 2013.1,
+      "maxY": 2225.6
+    },
+    "16_18": {
+      "region": "medellin-corregimientos",
+      "bytes": 30016,
+      "buildings": 22,
+      "roads": 14,
+      "minY": 1998,
+      "maxY": 2169.8
+    },
+    "17_18": {
+      "region": "medellin-corregimientos",
+      "bytes": 27143,
+      "buildings": 5,
+      "roads": 7,
+      "minY": 1939.7,
+      "maxY": 2160.3
+    },
+    "18_18": {
+      "region": "medellin-corregimientos",
+      "bytes": 33571,
+      "buildings": 67,
+      "roads": 30,
+      "minY": 1878.8,
+      "maxY": 2084.5
+    },
+    "19_18": {
+      "region": "medellin-corregimientos",
+      "bytes": 33186,
+      "buildings": 61,
+      "roads": 30,
+      "minY": 1810.6,
+      "maxY": 2023.3
+    },
+    "2_19": {
+      "region": "medellin-corregimientos",
+      "bytes": 24392,
+      "buildings": 5,
+      "roads": 1,
+      "minY": 2326.4,
+      "maxY": 2621.9
+    },
+    "3_19": {
+      "region": "medellin-corregimientos",
+      "bytes": 26140,
+      "buildings": 26,
+      "roads": 6,
+      "minY": 2181.7,
+      "maxY": 2424.5
+    },
+    "4_19": {
+      "region": "medellin-corregimientos",
+      "bytes": 36316,
+      "buildings": 142,
+      "roads": 32,
+      "minY": 2088.9,
+      "maxY": 2246
+    },
+    "5_19": {
+      "region": "medellin-corregimientos",
+      "bytes": 32832,
+      "buildings": 125,
+      "roads": 21,
+      "minY": 1994.6,
+      "maxY": 2136.6
+    },
+    "6_19": {
+      "region": "medellin-corregimientos",
+      "bytes": 40315,
+      "buildings": 217,
+      "roads": 45,
+      "minY": 1936.8,
+      "maxY": 2041.8
+    },
+    "7_19": {
+      "region": "medellin-corregimientos",
+      "bytes": 36319,
+      "buildings": 125,
+      "roads": 23,
+      "minY": 1937.7,
+      "maxY": 2084.8
+    },
+    "8_19": {
+      "region": "medellin-corregimientos",
+      "bytes": 43843,
+      "buildings": 288,
+      "roads": 47,
+      "minY": 2057.4,
+      "maxY": 2210.7
+    },
+    "9_19": {
+      "region": "medellin-corregimientos",
+      "bytes": 27413,
+      "buildings": 24,
+      "roads": 10,
+      "minY": 2098.9,
+      "maxY": 2226.4
+    },
+    "10_19": {
+      "region": "medellin-corregimientos",
+      "bytes": 28833,
+      "buildings": 42,
+      "roads": 14,
+      "minY": 2089.2,
+      "maxY": 2227
+    },
+    "11_19": {
+      "region": "medellin-corregimientos",
+      "bytes": 29646,
+      "buildings": 97,
+      "roads": 17,
+      "minY": 2076.3,
+      "maxY": 2211.9
+    },
+    "12_19": {
+      "region": "medellin-corregimientos",
+      "bytes": 25631,
+      "buildings": 18,
+      "roads": 7,
+      "minY": 2060.9,
+      "maxY": 2215
+    },
+    "13_19": {
+      "region": "medellin-corregimientos",
+      "bytes": 27310,
+      "buildings": 51,
+      "roads": 15,
+      "minY": 2048.5,
+      "maxY": 2201
+    },
+    "14_19": {
+      "region": "medellin-corregimientos",
+      "bytes": 37761,
+      "buildings": 93,
+      "roads": 29,
+      "minY": 1984.6,
+      "maxY": 2191.6
+    },
+    "15_19": {
+      "region": "medellin-corregimientos",
+      "bytes": 52974,
+      "buildings": 309,
+      "roads": 62,
+      "minY": 1907.2,
+      "maxY": 2077.3
+    },
+    "16_19": {
+      "region": "medellin-corregimientos",
+      "bytes": 33744,
+      "buildings": 48,
+      "roads": 35,
+      "minY": 1855,
+      "maxY": 2022.4
+    },
+    "17_19": {
+      "region": "medellin-corregimientos",
+      "bytes": 22894,
+      "buildings": 13,
+      "roads": 3,
+      "minY": 1852.6,
+      "maxY": 2014.2
+    },
+    "1_20": {
+      "region": "medellin-corregimientos",
+      "bytes": 26882,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 2593.6,
+      "maxY": 2850.5
+    },
+    "2_20": {
+      "region": "medellin-corregimientos",
+      "bytes": 24497,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 2417.6,
+      "maxY": 2652.4
+    },
+    "3_20": {
+      "region": "medellin-corregimientos",
+      "bytes": 26965,
+      "buildings": 27,
+      "roads": 5,
+      "minY": 2235,
+      "maxY": 2453.3
+    },
+    "4_20": {
+      "region": "medellin-corregimientos",
+      "bytes": 30754,
+      "buildings": 32,
+      "roads": 14,
+      "minY": 2100.1,
+      "maxY": 2327
+    },
+    "5_20": {
+      "region": "medellin-corregimientos",
+      "bytes": 35318,
+      "buildings": 107,
+      "roads": 23,
+      "minY": 1983,
+      "maxY": 2196.9
+    },
+    "6_20": {
+      "region": "medellin-corregimientos",
+      "bytes": 39755,
+      "buildings": 141,
+      "roads": 39,
+      "minY": 1897.8,
+      "maxY": 2036.4
+    },
+    "7_20": {
+      "region": "medellin-corregimientos",
+      "bytes": 46161,
+      "buildings": 379,
+      "roads": 41,
+      "minY": 1905.1,
+      "maxY": 2059.2
+    },
+    "8_20": {
+      "region": "medellin-corregimientos",
+      "bytes": 42029,
+      "buildings": 295,
+      "roads": 36,
+      "minY": 1939.4,
+      "maxY": 2104.1
+    },
+    "9_20": {
+      "region": "medellin-corregimientos",
+      "bytes": 24434,
+      "buildings": 18,
+      "roads": 7,
+      "minY": 1982.1,
+      "maxY": 2144.5
+    },
+    "10_20": {
+      "region": "medellin-corregimientos",
+      "bytes": 33716,
+      "buildings": 154,
+      "roads": 14,
+      "minY": 1949.4,
+      "maxY": 2102.9
+    },
+    "11_20": {
+      "region": "medellin-corregimientos",
+      "bytes": 35377,
+      "buildings": 266,
+      "roads": 22,
+      "minY": 1953.9,
+      "maxY": 2093
+    },
+    "12_20": {
+      "region": "medellin-corregimientos",
+      "bytes": 25959,
+      "buildings": 21,
+      "roads": 8,
+      "minY": 1953.4,
+      "maxY": 2079.7
+    },
+    "13_20": {
+      "region": "medellin-corregimientos",
+      "bytes": 23821,
+      "buildings": 4,
+      "roads": 5,
+      "minY": 1950.4,
+      "maxY": 2076.1
+    },
+    "14_20": {
+      "region": "medellin-corregimientos",
+      "bytes": 42727,
+      "buildings": 141,
+      "roads": 47,
+      "minY": 1891.2,
+      "maxY": 2052.8
+    },
+    "15_20": {
+      "region": "medellin-corregimientos",
+      "bytes": 58401,
+      "buildings": 151,
+      "roads": 100,
+      "minY": 1836.1,
+      "maxY": 1984.8
+    },
+    "16_20": {
+      "region": "medellin-corregimientos",
+      "bytes": 36317,
+      "buildings": 98,
+      "roads": 35,
+      "minY": 1772.5,
+      "maxY": 1910.7
+    },
+    "0_21": {
+      "region": "medellin-corregimientos",
+      "bytes": 25305,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 2663.4,
+      "maxY": 2921.5
+    },
+    "1_21": {
+      "region": "medellin-corregimientos",
+      "bytes": 23073,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2515.1,
+      "maxY": 2810.1
+    },
+    "2_21": {
+      "region": "medellin-corregimientos",
+      "bytes": 21989,
+      "buildings": 2,
+      "roads": 0,
+      "minY": 2442.7,
+      "maxY": 2626.1
+    },
+    "3_21": {
+      "region": "medellin-corregimientos",
+      "bytes": 33234,
+      "buildings": 39,
+      "roads": 22,
+      "minY": 2221.1,
+      "maxY": 2495.2
+    },
+    "4_21": {
+      "region": "medellin-corregimientos",
+      "bytes": 29149,
+      "buildings": 35,
+      "roads": 13,
+      "minY": 2116.2,
+      "maxY": 2254.8
+    },
+    "5_21": {
+      "region": "medellin-corregimientos",
+      "bytes": 43400,
+      "buildings": 143,
+      "roads": 47,
+      "minY": 2013,
+      "maxY": 2184.9
+    },
+    "6_21": {
+      "region": "medellin-corregimientos",
+      "bytes": 40423,
+      "buildings": 148,
+      "roads": 28,
+      "minY": 1893.3,
+      "maxY": 2061.8
+    },
+    "7_21": {
+      "region": "medellin-corregimientos",
+      "bytes": 45561,
+      "buildings": 309,
+      "roads": 44,
+      "minY": 1853.4,
+      "maxY": 1963.1
+    },
+    "8_21": {
+      "region": "medellin-corregimientos",
+      "bytes": 66528,
+      "buildings": 820,
+      "roads": 72,
+      "minY": 1853.7,
+      "maxY": 1983
+    },
+    "9_21": {
+      "region": "medellin-corregimientos",
+      "bytes": 33840,
+      "buildings": 98,
+      "roads": 26,
+      "minY": 1872.9,
+      "maxY": 2003.5
+    },
+    "10_21": {
+      "region": "medellin-corregimientos",
+      "bytes": 37827,
+      "buildings": 170,
+      "roads": 26,
+      "minY": 1856.6,
+      "maxY": 1987
+    },
+    "11_21": {
+      "region": "medellin-corregimientos",
+      "bytes": 25520,
+      "buildings": 20,
+      "roads": 10,
+      "minY": 1834.4,
+      "maxY": 1976.3
+    },
+    "13_21": {
+      "region": "medellin-corregimientos",
+      "bytes": 36229,
+      "buildings": 76,
+      "roads": 45,
+      "minY": 1840.5,
+      "maxY": 1967.9
+    },
+    "14_21": {
+      "region": "medellin-corregimientos",
+      "bytes": 59818,
+      "buildings": 44,
+      "roads": 111,
+      "minY": 1799.2,
+      "maxY": 1965.6
+    },
+    "15_21": {
+      "region": "medellin-corregimientos",
+      "bytes": 55898,
+      "buildings": 88,
+      "roads": 117,
+      "minY": 1727.4,
+      "maxY": 1892.1
+    },
+    "0_22": {
+      "region": "medellin-corregimientos",
+      "bytes": 23573,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2625.8,
+      "maxY": 2880.5
+    },
+    "1_22": {
+      "region": "medellin-corregimientos",
+      "bytes": 27056,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 2443.6,
+      "maxY": 2670
+    },
+    "2_22": {
+      "region": "medellin-corregimientos",
+      "bytes": 23458,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2299.7,
+      "maxY": 2515.1
+    },
+    "3_22": {
+      "region": "medellin-corregimientos",
+      "bytes": 26989,
+      "buildings": 6,
+      "roads": 5,
+      "minY": 2149.6,
+      "maxY": 2471.5
+    },
+    "4_22": {
+      "region": "medellin-corregimientos",
+      "bytes": 34296,
+      "buildings": 34,
+      "roads": 22,
+      "minY": 2090.7,
+      "maxY": 2236
+    },
+    "5_22": {
+      "region": "medellin-corregimientos",
+      "bytes": 36059,
+      "buildings": 44,
+      "roads": 23,
+      "minY": 2000.8,
+      "maxY": 2146.2
+    },
+    "6_22": {
+      "region": "medellin-corregimientos",
+      "bytes": 32655,
+      "buildings": 84,
+      "roads": 16,
+      "minY": 1939.4,
+      "maxY": 2056.7
+    },
+    "7_22": {
+      "region": "medellin-corregimientos",
+      "bytes": 38976,
+      "buildings": 73,
+      "roads": 18,
+      "minY": 1854,
+      "maxY": 2010.7
+    },
+    "8_22": {
+      "region": "medellin-corregimientos",
+      "bytes": 53559,
+      "buildings": 584,
+      "roads": 69,
+      "minY": 1817.4,
+      "maxY": 1894.6
+    },
+    "9_22": {
+      "region": "medellin-corregimientos",
+      "bytes": 54969,
+      "buildings": 726,
+      "roads": 81,
+      "minY": 1804.1,
+      "maxY": 1895.5
+    },
+    "10_22": {
+      "region": "medellin-corregimientos",
+      "bytes": 59073,
+      "buildings": 655,
+      "roads": 66,
+      "minY": 1771.1,
+      "maxY": 1894.2
+    },
+    "11_22": {
+      "region": "medellin-corregimientos",
+      "bytes": 40263,
+      "buildings": 299,
+      "roads": 31,
+      "minY": 1740.2,
+      "maxY": 1872.5
+    },
+    "12_22": {
+      "region": "medellin-corregimientos",
+      "bytes": 47314,
+      "buildings": 350,
+      "roads": 53,
+      "minY": 1737.3,
+      "maxY": 1864.8
+    },
+    "0_23": {
+      "region": "medellin-corregimientos",
+      "bytes": 23428,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2579.4,
+      "maxY": 2828
+    },
+    "1_23": {
+      "region": "medellin-corregimientos",
+      "bytes": 23909,
+      "buildings": 0,
+      "roads": 2,
+      "minY": 2406.8,
+      "maxY": 2653.5
+    },
+    "2_23": {
+      "region": "medellin-corregimientos",
+      "bytes": 28098,
+      "buildings": 0,
+      "roads": 3,
+      "minY": 2311.6,
+      "maxY": 2492.2
+    },
+    "3_23": {
+      "region": "medellin-corregimientos",
+      "bytes": 31056,
+      "buildings": 33,
+      "roads": 9,
+      "minY": 2144.4,
+      "maxY": 2409.6
+    },
+    "4_23": {
+      "region": "medellin-corregimientos",
+      "bytes": 32700,
+      "buildings": 40,
+      "roads": 17,
+      "minY": 2058.9,
+      "maxY": 2239.9
+    },
+    "5_23": {
+      "region": "medellin-corregimientos",
+      "bytes": 31217,
+      "buildings": 80,
+      "roads": 18,
+      "minY": 1985.6,
+      "maxY": 2126.9
+    },
+    "6_23": {
+      "region": "medellin-corregimientos",
+      "bytes": 44197,
+      "buildings": 232,
+      "roads": 43,
+      "minY": 1932.3,
+      "maxY": 2051.2
+    },
+    "7_23": {
+      "region": "medellin-corregimientos",
+      "bytes": 33473,
+      "buildings": 141,
+      "roads": 18,
+      "minY": 1865.7,
+      "maxY": 2030.7
+    },
+    "8_23": {
+      "region": "medellin-corregimientos",
+      "bytes": 33975,
+      "buildings": 145,
+      "roads": 23,
+      "minY": 1854.1,
+      "maxY": 1993.7
+    },
+    "9_23": {
+      "region": "medellin-corregimientos",
+      "bytes": 53868,
+      "buildings": 344,
+      "roads": 48,
+      "minY": 1814.3,
+      "maxY": 1973.3
+    },
+    "10_23": {
+      "region": "medellin-corregimientos",
+      "bytes": 55166,
+      "buildings": 175,
+      "roads": 64,
+      "minY": 1775.1,
+      "maxY": 1902.5
+    },
+    "11_23": {
+      "region": "medellin-corregimientos",
+      "bytes": 90448,
+      "buildings": 687,
+      "roads": 157,
+      "minY": 1736.5,
+      "maxY": 1876.9
+    },
+    "12_23": {
+      "region": "medellin-corregimientos",
+      "bytes": 32745,
+      "buildings": 30,
+      "roads": 28,
+      "minY": 1701.7,
+      "maxY": 1919.1
+    },
+    "0_24": {
+      "region": "medellin-corregimientos",
+      "bytes": 23117,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2592.8,
+      "maxY": 2817.6
+    },
+    "1_24": {
+      "region": "medellin-corregimientos",
+      "bytes": 25415,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2394.8,
+      "maxY": 2781.3
+    },
+    "2_24": {
+      "region": "medellin-corregimientos",
+      "bytes": 25084,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 2299.2,
+      "maxY": 2569.4
+    },
+    "3_24": {
+      "region": "medellin-corregimientos",
+      "bytes": 26557,
+      "buildings": 17,
+      "roads": 8,
+      "minY": 2172.9,
+      "maxY": 2417.9
+    },
+    "4_24": {
+      "region": "medellin-corregimientos",
+      "bytes": 34481,
+      "buildings": 82,
+      "roads": 20,
+      "minY": 2070.3,
+      "maxY": 2231.2
+    },
+    "5_24": {
+      "region": "medellin-corregimientos",
+      "bytes": 40458,
+      "buildings": 150,
+      "roads": 25,
+      "minY": 2013.9,
+      "maxY": 2163
+    },
+    "6_24": {
+      "region": "medellin-corregimientos",
+      "bytes": 37790,
+      "buildings": 30,
+      "roads": 28,
+      "minY": 1995.1,
+      "maxY": 2201.5
+    },
+    "7_24": {
+      "region": "medellin-corregimientos",
+      "bytes": 32499,
+      "buildings": 4,
+      "roads": 15,
+      "minY": 1973.1,
+      "maxY": 2191.5
+    },
+    "8_24": {
+      "region": "medellin-corregimientos",
+      "bytes": 32120,
+      "buildings": 40,
+      "roads": 11,
+      "minY": 1941,
+      "maxY": 2115.2
+    },
+    "9_24": {
+      "region": "medellin-corregimientos",
+      "bytes": 49148,
+      "buildings": 201,
+      "roads": 40,
+      "minY": 1828.8,
+      "maxY": 2019.3
+    },
+    "10_24": {
+      "region": "medellin-corregimientos",
+      "bytes": 59998,
+      "buildings": 175,
+      "roads": 54,
+      "minY": 1735.1,
+      "maxY": 1907.3
+    },
+    "11_24": {
+      "region": "medellin-corregimientos",
+      "bytes": 83135,
+      "buildings": 579,
+      "roads": 97,
+      "minY": 1732.6,
+      "maxY": 1883.9
+    },
+    "12_24": {
+      "region": "medellin-corregimientos",
+      "bytes": 37080,
+      "buildings": 48,
+      "roads": 21,
+      "minY": 1701.9,
+      "maxY": 1919
+    },
+    "0_25": {
+      "region": "medellin-corregimientos",
+      "bytes": 24829,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2389.2,
+      "maxY": 2745.4
+    },
+    "1_25": {
+      "region": "medellin-corregimientos",
+      "bytes": 24632,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2507.3,
+      "maxY": 2776.8
+    },
+    "2_25": {
+      "region": "medellin-corregimientos",
+      "bytes": 22292,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2369.2,
+      "maxY": 2565.5
+    },
+    "3_25": {
+      "region": "medellin-corregimientos",
+      "bytes": 26994,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 2173.1,
+      "maxY": 2425.1
+    },
+    "4_25": {
+      "region": "medellin-corregimientos",
+      "bytes": 25548,
+      "buildings": 15,
+      "roads": 5,
+      "minY": 2132.9,
+      "maxY": 2355.8
+    },
+    "5_25": {
+      "region": "medellin-corregimientos",
+      "bytes": 25363,
+      "buildings": 7,
+      "roads": 2,
+      "minY": 2111.1,
+      "maxY": 2355.7
+    },
+    "6_25": {
+      "region": "medellin-corregimientos",
+      "bytes": 24347,
+      "buildings": 0,
+      "roads": 2,
+      "minY": 2137.4,
+      "maxY": 2339.2
+    },
+    "7_25": {
+      "region": "medellin-corregimientos",
+      "bytes": 29331,
+      "buildings": 1,
+      "roads": 13,
+      "minY": 2089,
+      "maxY": 2308.9
+    },
+    "8_25": {
+      "region": "medellin-corregimientos",
+      "bytes": 34156,
+      "buildings": 17,
+      "roads": 8,
+      "minY": 1919.8,
+      "maxY": 2156.1
+    },
+    "9_25": {
+      "region": "medellin-corregimientos",
+      "bytes": 23044,
+      "buildings": 2,
+      "roads": 0,
+      "minY": 1824.7,
+      "maxY": 2015.6
+    },
+    "10_25": {
+      "region": "medellin-corregimientos",
+      "bytes": 23861,
+      "buildings": 10,
+      "roads": 2,
+      "minY": 1701.6,
+      "maxY": 1863.7
+    },
+    "11_25": {
+      "region": "medellin-corregimientos",
+      "bytes": 38586,
+      "buildings": 130,
+      "roads": 33,
+      "minY": 1672.5,
+      "maxY": 1784.1
+    },
+    "12_25": {
+      "region": "medellin-corregimientos",
+      "bytes": 35391,
+      "buildings": 102,
+      "roads": 19,
+      "minY": 1591.8,
+      "maxY": 1764.1
+    },
+    "13_25": {
+      "region": "medellin-corregimientos",
+      "bytes": 30815,
+      "buildings": 49,
+      "roads": 14,
+      "minY": 1562.5,
+      "maxY": 1767.6
+    },
+    "0_26": {
+      "region": "medellin-corregimientos",
+      "bytes": 24661,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2306.6,
+      "maxY": 2628.8
+    },
+    "1_26": {
+      "region": "medellin-corregimientos",
+      "bytes": 23763,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2415.3,
+      "maxY": 2704.6
+    },
+    "2_26": {
+      "region": "medellin-corregimientos",
+      "bytes": 23801,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2372.6,
+      "maxY": 2640.8
+    },
+    "3_26": {
+      "region": "medellin-corregimientos",
+      "bytes": 24418,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 2283.9,
+      "maxY": 2517.6
+    },
+    "4_26": {
+      "region": "medellin-corregimientos",
+      "bytes": 23052,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2252.7,
+      "maxY": 2465
+    },
+    "5_26": {
+      "region": "medellin-corregimientos",
+      "bytes": 23189,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2193.8,
+      "maxY": 2395.2
+    },
+    "6_26": {
+      "region": "medellin-corregimientos",
+      "bytes": 25344,
+      "buildings": 0,
+      "roads": 6,
+      "minY": 2171.4,
+      "maxY": 2353.3
+    },
+    "7_26": {
+      "region": "medellin-corregimientos",
+      "bytes": 27450,
+      "buildings": 1,
+      "roads": 5,
+      "minY": 1995.5,
+      "maxY": 2308.2
+    },
+    "8_26": {
+      "region": "medellin-corregimientos",
+      "bytes": 23454,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 1851.6,
+      "maxY": 2125.9
+    },
+    "9_26": {
+      "region": "medellin-corregimientos",
+      "bytes": 23923,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 1746.9,
+      "maxY": 2015.9
+    },
+    "10_26": {
+      "region": "medellin-corregimientos",
+      "bytes": 24549,
+      "buildings": 50,
+      "roads": 8,
+      "minY": 1662.7,
+      "maxY": 1839.5
+    },
+    "0_27": {
+      "region": "medellin-corregimientos",
+      "bytes": 22640,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2272.5,
+      "maxY": 2425.9
+    },
+    "1_27": {
+      "region": "medellin-corregimientos",
+      "bytes": 23606,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2369.2,
+      "maxY": 2603.8
+    },
+    "2_27": {
+      "region": "medellin-corregimientos",
+      "bytes": 23765,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 2500.6,
+      "maxY": 2640.1
+    },
+    "3_27": {
+      "region": "medellin-corregimientos",
+      "bytes": 26525,
+      "buildings": 0,
+      "roads": 2,
+      "minY": 2399.8,
+      "maxY": 2651.4
+    },
+    "4_27": {
+      "region": "medellin-corregimientos",
+      "bytes": 25309,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 2188.8,
+      "maxY": 2475.8
+    },
+    "5_27": {
+      "region": "medellin-corregimientos",
+      "bytes": 27668,
+      "buildings": 0,
+      "roads": 5,
+      "minY": 2092.1,
+      "maxY": 2325.2
+    },
+    "6_27": {
+      "region": "medellin-corregimientos",
+      "bytes": 25177,
+      "buildings": 0,
+      "roads": 4,
+      "minY": 2004.8,
+      "maxY": 2204.5
+    },
+    "7_27": {
+      "region": "medellin-corregimientos",
+      "bytes": 25084,
+      "buildings": 0,
+      "roads": 3,
+      "minY": 1953.5,
+      "maxY": 2203.3
+    },
+    "8_27": {
+      "region": "medellin-corregimientos",
+      "bytes": 23413,
+      "buildings": 0,
+      "roads": 2,
+      "minY": 1813.1,
+      "maxY": 2035.2
+    },
+    "9_27": {
+      "region": "medellin-corregimientos",
+      "bytes": 23575,
+      "buildings": 0,
+      "roads": 4,
+      "minY": 1734.7,
+      "maxY": 1943.6
+    },
+    "10_27": {
+      "region": "medellin-corregimientos",
+      "bytes": 32774,
+      "buildings": 67,
+      "roads": 17,
+      "minY": 1661.1,
+      "maxY": 1891.5
+    },
+    "0_28": {
+      "region": "medellin-corregimientos",
+      "bytes": 22756,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2225,
+      "maxY": 2398.1
+    },
+    "1_28": {
+      "region": "medellin-corregimientos",
+      "bytes": 23433,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2290.9,
+      "maxY": 2566
+    },
+    "2_28": {
+      "region": "medellin-corregimientos",
+      "bytes": 22805,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 2416.6,
+      "maxY": 2633.2
+    },
+    "3_28": {
+      "region": "medellin-corregimientos",
+      "bytes": 26411,
+      "buildings": 0,
+      "roads": 2,
+      "minY": 2362.4,
+      "maxY": 2662.5
+    },
+    "4_28": {
+      "region": "medellin-corregimientos",
+      "bytes": 24663,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2228.3,
+      "maxY": 2519.9
+    },
+    "5_28": {
+      "region": "medellin-corregimientos",
+      "bytes": 24723,
+      "buildings": 0,
+      "roads": 2,
+      "minY": 2109,
+      "maxY": 2338.2
+    },
+    "6_28": {
+      "region": "medellin-corregimientos",
+      "bytes": 25623,
+      "buildings": 5,
+      "roads": 4,
+      "minY": 2003.3,
+      "maxY": 2184.1
+    },
+    "7_28": {
+      "region": "medellin-corregimientos",
+      "bytes": 29169,
+      "buildings": 13,
+      "roads": 17,
+      "minY": 1921,
+      "maxY": 2049.2
+    },
+    "8_28": {
+      "region": "medellin-corregimientos",
+      "bytes": 29788,
+      "buildings": 91,
+      "roads": 11,
+      "minY": 1847.7,
+      "maxY": 2008.2
+    },
+    "9_28": {
+      "region": "medellin-corregimientos",
+      "bytes": 37949,
+      "buildings": 167,
+      "roads": 26,
+      "minY": 1783.5,
+      "maxY": 1923.5
+    },
+    "0_29": {
+      "region": "medellin-corregimientos",
+      "bytes": 22703,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2186.1,
+      "maxY": 2342.2
+    },
+    "1_29": {
+      "region": "medellin-corregimientos",
+      "bytes": 21545,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2260.1,
+      "maxY": 2444.8
+    },
+    "2_29": {
+      "region": "medellin-corregimientos",
+      "bytes": 20528,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 2376.7,
+      "maxY": 2520.1
+    },
+    "3_29": {
+      "region": "medellin-corregimientos",
+      "bytes": 25344,
+      "buildings": 0,
+      "roads": 2,
+      "minY": 2357.8,
+      "maxY": 2586.8
+    },
+    "4_29": {
+      "region": "medellin-corregimientos",
+      "bytes": 25662,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 2174.9,
+      "maxY": 2451.3
+    },
+    "5_29": {
+      "region": "medellin-corregimientos",
+      "bytes": 23894,
+      "buildings": 0,
+      "roads": 2,
+      "minY": 2073.1,
+      "maxY": 2259
+    },
+    "6_29": {
+      "region": "medellin-corregimientos",
+      "bytes": 24500,
+      "buildings": 2,
+      "roads": 5,
+      "minY": 1992,
+      "maxY": 2197.5
+    },
+    "7_29": {
+      "region": "medellin-corregimientos",
+      "bytes": 22115,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 1974,
+      "maxY": 2128.8
+    },
+    "8_29": {
+      "region": "medellin-corregimientos",
+      "bytes": 23936,
+      "buildings": 12,
+      "roads": 4,
+      "minY": 1892.3,
+      "maxY": 2070.8
+    },
+    "0_30": {
+      "region": "medellin-corregimientos",
+      "bytes": 22414,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2110.9,
+      "maxY": 2330.3
+    },
+    "1_30": {
+      "region": "medellin-corregimientos",
+      "bytes": 22939,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 2271.1,
+      "maxY": 2442.8
+    },
+    "2_30": {
+      "region": "medellin-corregimientos",
+      "bytes": 23553,
+      "buildings": 0,
+      "roads": 3,
+      "minY": 2315.1,
+      "maxY": 2520.3
+    },
+    "3_30": {
+      "region": "medellin-corregimientos",
+      "bytes": 25071,
+      "buildings": 0,
+      "roads": 3,
+      "minY": 2324.9,
+      "maxY": 2558.4
+    },
+    "4_30": {
+      "region": "medellin-corregimientos",
+      "bytes": 25525,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 2242.2,
+      "maxY": 2552.7
+    },
+    "5_30": {
+      "region": "medellin-corregimientos",
+      "bytes": 23516,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2179.6,
+      "maxY": 2458.6
+    },
+    "6_30": {
+      "region": "medellin-corregimientos",
+      "bytes": 24072,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 2124.4,
+      "maxY": 2403.2
+    },
+    "7_30": {
+      "region": "medellin-corregimientos",
+      "bytes": 25352,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 2035.3,
+      "maxY": 2329.1
+    },
+    "8_30": {
+      "region": "medellin-corregimientos",
+      "bytes": 23482,
+      "buildings": 3,
+      "roads": 1,
+      "minY": 1980.7,
+      "maxY": 2214.6
+    },
+    "9_30": {
+      "region": "medellin-corregimientos",
+      "bytes": 25262,
+      "buildings": 23,
+      "roads": 5,
+      "minY": 1832,
+      "maxY": 2086.2
+    },
+    "10_30": {
+      "region": "medellin-corregimientos",
+      "bytes": 34312,
+      "buildings": 42,
+      "roads": 8,
+      "minY": 1807.7,
+      "maxY": 2005.7
+    },
+    "11_30": {
+      "region": "medellin-corregimientos",
+      "bytes": 26990,
+      "buildings": 53,
+      "roads": 7,
+      "minY": 1727.5,
+      "maxY": 1871.1
+    },
+    "12_30": {
+      "region": "medellin-corregimientos",
+      "bytes": 34197,
+      "buildings": 89,
+      "roads": 22,
+      "minY": 1652.4,
+      "maxY": 1843.3
+    },
+    "0_31": {
+      "region": "medellin-corregimientos",
+      "bytes": 24010,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 2075.7,
+      "maxY": 2321.5
+    },
+    "1_31": {
+      "region": "medellin-corregimientos",
+      "bytes": 23674,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 2266.1,
+      "maxY": 2446.4
+    },
+    "2_31": {
+      "region": "medellin-corregimientos",
+      "bytes": 24519,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 2202.7,
+      "maxY": 2439.6
+    },
+    "3_31": {
+      "region": "medellin-corregimientos",
+      "bytes": 25344,
+      "buildings": 1,
+      "roads": 3,
+      "minY": 2231.5,
+      "maxY": 2453.2
+    },
+    "4_31": {
+      "region": "medellin-corregimientos",
+      "bytes": 25492,
+      "buildings": 0,
+      "roads": 3,
+      "minY": 2295.4,
+      "maxY": 2536.2
+    },
+    "5_31": {
+      "region": "medellin-corregimientos",
+      "bytes": 25303,
+      "buildings": 2,
+      "roads": 3,
+      "minY": 2167.5,
+      "maxY": 2489.1
+    },
+    "6_31": {
+      "region": "medellin-corregimientos",
+      "bytes": 28505,
+      "buildings": 38,
+      "roads": 12,
+      "minY": 2103.7,
+      "maxY": 2407.3
+    },
+    "7_31": {
+      "region": "medellin-corregimientos",
+      "bytes": 24149,
+      "buildings": 2,
+      "roads": 2,
+      "minY": 2000.9,
+      "maxY": 2314
+    },
+    "8_31": {
+      "region": "medellin-corregimientos",
+      "bytes": 27306,
+      "buildings": 31,
+      "roads": 11,
+      "minY": 1882.8,
+      "maxY": 2106.2
+    },
+    "9_31": {
+      "region": "medellin-corregimientos",
+      "bytes": 24972,
+      "buildings": 14,
+      "roads": 5,
+      "minY": 1852,
+      "maxY": 2055.8
+    },
+    "10_31": {
+      "region": "medellin-corregimientos",
+      "bytes": 27548,
+      "buildings": 28,
+      "roads": 10,
+      "minY": 1760,
+      "maxY": 2012.1
+    },
+    "11_31": {
+      "region": "medellin-corregimientos",
+      "bytes": 29089,
+      "buildings": 34,
+      "roads": 14,
+      "minY": 1676.1,
+      "maxY": 1867.8
+    },
+    "12_31": {
+      "region": "medellin-corregimientos",
+      "bytes": 33873,
+      "buildings": 152,
+      "roads": 29,
+      "minY": 1627.3,
+      "maxY": 1814.1
+    },
+    "0_32": {
+      "region": "medellin-corregimientos",
+      "bytes": 24763,
+      "buildings": 0,
+      "roads": 2,
+      "minY": 2023.2,
+      "maxY": 2314.5
+    },
+    "1_32": {
+      "region": "medellin-corregimientos",
+      "bytes": 26293,
+      "buildings": 0,
+      "roads": 3,
+      "minY": 2151.6,
+      "maxY": 2387.7
+    },
+    "2_32": {
+      "region": "medellin-corregimientos",
+      "bytes": 24388,
+      "buildings": 0,
+      "roads": 4,
+      "minY": 2142.7,
+      "maxY": 2283.6
+    },
+    "3_32": {
+      "region": "medellin-corregimientos",
+      "bytes": 26277,
+      "buildings": 0,
+      "roads": 2,
+      "minY": 2208.8,
+      "maxY": 2403.3
+    },
+    "4_32": {
+      "region": "medellin-corregimientos",
+      "bytes": 24564,
+      "buildings": 0,
+      "roads": 2,
+      "minY": 2307.2,
+      "maxY": 2520.3
+    },
+    "5_32": {
+      "region": "medellin-corregimientos",
+      "bytes": 25655,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2091.4,
+      "maxY": 2451.4
+    },
+    "6_32": {
+      "region": "medellin-corregimientos",
+      "bytes": 24976,
+      "buildings": 4,
+      "roads": 4,
+      "minY": 1980.8,
+      "maxY": 2187.1
+    },
+    "7_32": {
+      "region": "medellin-corregimientos",
+      "bytes": 26726,
+      "buildings": 33,
+      "roads": 8,
+      "minY": 1913.9,
+      "maxY": 2104.2
+    },
+    "8_32": {
+      "region": "medellin-corregimientos",
+      "bytes": 45052,
+      "buildings": 159,
+      "roads": 43,
+      "minY": 1839.1,
+      "maxY": 2000.9
+    },
+    "9_32": {
+      "region": "medellin-corregimientos",
+      "bytes": 33636,
+      "buildings": 147,
+      "roads": 16,
+      "minY": 1776.4,
+      "maxY": 1907.6
+    },
+    "10_32": {
+      "region": "medellin-corregimientos",
+      "bytes": 64936,
+      "buildings": 813,
+      "roads": 66,
+      "minY": 1727.7,
+      "maxY": 1859
+    },
+    "11_32": {
+      "region": "medellin-corregimientos",
+      "bytes": 53335,
+      "buildings": 447,
+      "roads": 63,
+      "minY": 1673.9,
+      "maxY": 1816.7
+    },
+    "12_32": {
+      "region": "medellin-corregimientos",
+      "bytes": 36999,
+      "buildings": 209,
+      "roads": 36,
+      "minY": 1654.8,
+      "maxY": 1809.7
+    },
+    "13_32": {
+      "region": "medellin-corregimientos",
+      "bytes": 26865,
+      "buildings": 16,
+      "roads": 13,
+      "minY": 1595,
+      "maxY": 1750.3
+    },
+    "0_33": {
+      "region": "medellin-corregimientos",
+      "bytes": 23159,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2013,
+      "maxY": 2237.3
+    },
+    "1_33": {
+      "region": "medellin-corregimientos",
+      "bytes": 24576,
+      "buildings": 0,
+      "roads": 3,
+      "minY": 2078.3,
+      "maxY": 2250.3
+    },
+    "2_33": {
+      "region": "medellin-corregimientos",
+      "bytes": 27171,
+      "buildings": 0,
+      "roads": 3,
+      "minY": 2110.6,
+      "maxY": 2261.9
+    },
+    "3_33": {
+      "region": "medellin-corregimientos",
+      "bytes": 22748,
+      "buildings": 6,
+      "roads": 1,
+      "minY": 2148.5,
+      "maxY": 2322.8
+    },
+    "4_33": {
+      "region": "medellin-corregimientos",
+      "bytes": 26313,
+      "buildings": 0,
+      "roads": 5,
+      "minY": 2151.6,
+      "maxY": 2432.3
+    },
+    "5_33": {
+      "region": "medellin-corregimientos",
+      "bytes": 27564,
+      "buildings": 0,
+      "roads": 4,
+      "minY": 2110.2,
+      "maxY": 2427.1
+    },
+    "6_33": {
+      "region": "medellin-corregimientos",
+      "bytes": 25054,
+      "buildings": 1,
+      "roads": 2,
+      "minY": 1968.2,
+      "maxY": 2206.1
+    },
+    "7_33": {
+      "region": "medellin-corregimientos",
+      "bytes": 26588,
+      "buildings": 2,
+      "roads": 4,
+      "minY": 1921.6,
+      "maxY": 2195.5
+    },
+    "8_33": {
+      "region": "medellin-corregimientos",
+      "bytes": 27296,
+      "buildings": 4,
+      "roads": 7,
+      "minY": 1848.2,
+      "maxY": 2111.7
+    },
+    "9_33": {
+      "region": "medellin-corregimientos",
+      "bytes": 24425,
+      "buildings": 16,
+      "roads": 1,
+      "minY": 1803.5,
+      "maxY": 1984.5
+    },
+    "10_33": {
+      "region": "medellin-corregimientos",
+      "bytes": 23799,
+      "buildings": 4,
+      "roads": 4,
+      "minY": 1790.3,
+      "maxY": 1919.1
+    },
+    "11_33": {
+      "region": "medellin-corregimientos",
+      "bytes": 29936,
+      "buildings": 24,
+      "roads": 25,
+      "minY": 1725.9,
+      "maxY": 1872.4
+    },
+    "12_33": {
+      "region": "medellin-corregimientos",
+      "bytes": 26128,
+      "buildings": 0,
+      "roads": 9,
+      "minY": 1745.3,
+      "maxY": 1896
+    },
+    "13_33": {
+      "region": "medellin-corregimientos",
+      "bytes": 24442,
+      "buildings": 0,
+      "roads": 2,
+      "minY": 1643.8,
+      "maxY": 1848.8
+    },
+    "0_34": {
+      "region": "medellin-corregimientos",
+      "bytes": 22358,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 1978.7,
+      "maxY": 2114.2
+    },
+    "1_34": {
+      "region": "medellin-corregimientos",
+      "bytes": 24649,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 2028.7,
+      "maxY": 2219
+    },
+    "2_34": {
+      "region": "medellin-corregimientos",
+      "bytes": 23081,
+      "buildings": 3,
+      "roads": 1,
+      "minY": 2016,
+      "maxY": 2212.7
+    },
+    "3_34": {
+      "region": "medellin-corregimientos",
+      "bytes": 28337,
+      "buildings": 19,
+      "roads": 2,
+      "minY": 2061.3,
+      "maxY": 2170.9
+    },
+    "4_34": {
+      "region": "medellin-corregimientos",
+      "bytes": 23500,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 2122.6,
+      "maxY": 2285.9
+    },
+    "5_34": {
+      "region": "medellin-corregimientos",
+      "bytes": 23598,
+      "buildings": 0,
+      "roads": 2,
+      "minY": 2193.9,
+      "maxY": 2399.4
+    },
+    "6_34": {
+      "region": "medellin-corregimientos",
+      "bytes": 27114,
+      "buildings": 13,
+      "roads": 2,
+      "minY": 2022.9,
+      "maxY": 2354.3
+    },
+    "7_34": {
+      "region": "medellin-corregimientos",
+      "bytes": 29898,
+      "buildings": 41,
+      "roads": 15,
+      "minY": 1903.7,
+      "maxY": 2196.2
+    },
+    "8_34": {
+      "region": "medellin-corregimientos",
+      "bytes": 28041,
+      "buildings": 24,
+      "roads": 13,
+      "minY": 1824.9,
+      "maxY": 2081
+    },
+    "9_34": {
+      "region": "medellin-corregimientos",
+      "bytes": 28132,
+      "buildings": 71,
+      "roads": 11,
+      "minY": 1747.1,
+      "maxY": 1978
+    },
+    "10_34": {
+      "region": "medellin-corregimientos",
+      "bytes": 45712,
+      "buildings": 419,
+      "roads": 42,
+      "minY": 1693.1,
+      "maxY": 1847.3
+    },
+    "11_34": {
+      "region": "medellin-corregimientos",
+      "bytes": 48549,
+      "buildings": 305,
+      "roads": 62,
+      "minY": 1652.9,
+      "maxY": 1816.5
+    },
+    "12_34": {
+      "region": "medellin-corregimientos",
+      "bytes": 41315,
+      "buildings": 244,
+      "roads": 49,
+      "minY": 1619.3,
+      "maxY": 1813.6
+    },
+    "13_34": {
+      "region": "medellin-corregimientos",
+      "bytes": 32088,
+      "buildings": 137,
+      "roads": 21,
+      "minY": 1599.3,
+      "maxY": 1758
+    },
+    "14_34": {
+      "region": "medellin-corregimientos",
+      "bytes": 37734,
+      "buildings": 234,
+      "roads": 26,
+      "minY": 1574.9,
+      "maxY": 1738.1
+    },
+    "0_35": {
+      "region": "medellin-corregimientos",
+      "bytes": 22672,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 1952.5,
+      "maxY": 2081.1
+    },
+    "1_35": {
+      "region": "medellin-corregimientos",
+      "bytes": 22655,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 1951.5,
+      "maxY": 2075.4
+    },
+    "2_35": {
+      "region": "medellin-corregimientos",
+      "bytes": 29877,
+      "buildings": 31,
+      "roads": 5,
+      "minY": 1949.6,
+      "maxY": 2082.5
+    },
+    "3_35": {
+      "region": "medellin-corregimientos",
+      "bytes": 32443,
+      "buildings": 34,
+      "roads": 8,
+      "minY": 2017.4,
+      "maxY": 2158.3
+    },
+    "4_35": {
+      "region": "medellin-corregimientos",
+      "bytes": 22027,
+      "buildings": 5,
+      "roads": 0,
+      "minY": 2069.2,
+      "maxY": 2243.9
+    },
+    "5_35": {
+      "region": "medellin-corregimientos",
+      "bytes": 23416,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2167.3,
+      "maxY": 2401.1
+    },
+    "6_35": {
+      "region": "medellin-corregimientos",
+      "bytes": 25855,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 1993.8,
+      "maxY": 2364.4
+    },
+    "7_35": {
+      "region": "medellin-corregimientos",
+      "bytes": 32652,
+      "buildings": 62,
+      "roads": 20,
+      "minY": 1892.7,
+      "maxY": 2083.2
+    },
+    "8_35": {
+      "region": "medellin-corregimientos",
+      "bytes": 33061,
+      "buildings": 61,
+      "roads": 26,
+      "minY": 1815.8,
+      "maxY": 1952.3
+    },
+    "9_35": {
+      "region": "medellin-corregimientos",
+      "bytes": 45417,
+      "buildings": 321,
+      "roads": 45,
+      "minY": 1751,
+      "maxY": 1876.4
+    },
+    "10_35": {
+      "region": "medellin-corregimientos",
+      "bytes": 35355,
+      "buildings": 172,
+      "roads": 30,
+      "minY": 1710.2,
+      "maxY": 1915.3
+    },
+    "11_35": {
+      "region": "medellin-corregimientos",
+      "bytes": 23492,
+      "buildings": 3,
+      "roads": 1,
+      "minY": 1662.1,
+      "maxY": 1862.5
+    },
+    "12_35": {
+      "region": "medellin-corregimientos",
+      "bytes": 32088,
+      "buildings": 144,
+      "roads": 17,
+      "minY": 1642.6,
+      "maxY": 1825.4
+    },
+    "13_35": {
+      "region": "medellin-corregimientos",
+      "bytes": 28139,
+      "buildings": 69,
+      "roads": 12,
+      "minY": 1599.2,
+      "maxY": 1793.1
+    },
+    "0_36": {
+      "region": "medellin-corregimientos",
+      "bytes": 24253,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 1933.2,
+      "maxY": 2132
+    },
+    "1_36": {
+      "region": "medellin-corregimientos",
+      "bytes": 26012,
+      "buildings": 13,
+      "roads": 6,
+      "minY": 1902.3,
+      "maxY": 2004
+    },
+    "2_36": {
+      "region": "medellin-corregimientos",
+      "bytes": 30467,
+      "buildings": 49,
+      "roads": 9,
+      "minY": 1895.8,
+      "maxY": 2046.9
+    },
+    "3_36": {
+      "region": "medellin-corregimientos",
+      "bytes": 26560,
+      "buildings": 42,
+      "roads": 4,
+      "minY": 1978.3,
+      "maxY": 2069.8
+    },
+    "4_36": {
+      "region": "medellin-corregimientos",
+      "bytes": 23488,
+      "buildings": 11,
+      "roads": 1,
+      "minY": 2045.4,
+      "maxY": 2188.5
+    },
+    "5_36": {
+      "region": "medellin-corregimientos",
+      "bytes": 24570,
+      "buildings": 3,
+      "roads": 5,
+      "minY": 2136.2,
+      "maxY": 2340.4
+    },
+    "6_36": {
+      "region": "medellin-corregimientos",
+      "bytes": 26221,
+      "buildings": 1,
+      "roads": 1,
+      "minY": 2035.6,
+      "maxY": 2340.4
+    },
+    "7_36": {
+      "region": "medellin-corregimientos",
+      "bytes": 28614,
+      "buildings": 20,
+      "roads": 14,
+      "minY": 1910.5,
+      "maxY": 2124.7
+    },
+    "8_36": {
+      "region": "medellin-corregimientos",
+      "bytes": 29149,
+      "buildings": 20,
+      "roads": 12,
+      "minY": 1860.7,
+      "maxY": 2085
+    },
+    "9_36": {
+      "region": "medellin-corregimientos",
+      "bytes": 25785,
+      "buildings": 34,
+      "roads": 3,
+      "minY": 1847.3,
+      "maxY": 2049.2
+    },
+    "10_36": {
+      "region": "medellin-corregimientos",
+      "bytes": 23752,
+      "buildings": 13,
+      "roads": 2,
+      "minY": 1836.9,
+      "maxY": 2022.6
+    },
+    "11_36": {
+      "region": "medellin-corregimientos",
+      "bytes": 21123,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 1762.5,
+      "maxY": 1909.2
+    },
+    "12_36": {
+      "region": "medellin-corregimientos",
+      "bytes": 23452,
+      "buildings": 4,
+      "roads": 2,
+      "minY": 1766.9,
+      "maxY": 1941.3
+    },
+    "13_36": {
+      "region": "medellin-corregimientos",
+      "bytes": 26739,
+      "buildings": 19,
+      "roads": 4,
+      "minY": 1692.9,
+      "maxY": 1934
+    },
+    "14_36": {
+      "region": "medellin-corregimientos",
+      "bytes": 33126,
+      "buildings": 1,
+      "roads": 9,
+      "minY": 1684.6,
+      "maxY": 1932.2
+    },
+    "15_36": {
+      "region": "medellin-corregimientos",
+      "bytes": 33449,
+      "buildings": 0,
+      "roads": 24,
+      "minY": 1554.8,
+      "maxY": 1758
+    },
+    "0_37": {
+      "region": "medellin-corregimientos",
+      "bytes": 21504,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 1961.2,
+      "maxY": 2087.1
+    },
+    "1_37": {
+      "region": "medellin-corregimientos",
+      "bytes": 23598,
+      "buildings": 23,
+      "roads": 5,
+      "minY": 1903.3,
+      "maxY": 2047.9
+    },
+    "2_37": {
+      "region": "medellin-corregimientos",
+      "bytes": 32213,
+      "buildings": 100,
+      "roads": 14,
+      "minY": 1879.9,
+      "maxY": 2010.3
+    },
+    "3_37": {
+      "region": "medellin-corregimientos",
+      "bytes": 24507,
+      "buildings": 3,
+      "roads": 1,
+      "minY": 1909.1,
+      "maxY": 2084.8
+    },
+    "4_37": {
+      "region": "medellin-corregimientos",
+      "bytes": 23606,
+      "buildings": 2,
+      "roads": 1,
+      "minY": 2016.1,
+      "maxY": 2243.4
+    },
+    "5_37": {
+      "region": "medellin-corregimientos",
+      "bytes": 24890,
+      "buildings": 0,
+      "roads": 2,
+      "minY": 2140.7,
+      "maxY": 2363
+    },
+    "6_37": {
+      "region": "medellin-corregimientos",
+      "bytes": 24442,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 2113.1,
+      "maxY": 2405.6
+    },
+    "7_37": {
+      "region": "medellin-corregimientos",
+      "bytes": 24219,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 2060.1,
+      "maxY": 2371.6
+    },
+    "8_37": {
+      "region": "medellin-corregimientos",
+      "bytes": 23761,
+      "buildings": 1,
+      "roads": 0,
+      "minY": 2025.3,
+      "maxY": 2321.4
+    },
+    "9_37": {
+      "region": "medellin-corregimientos",
+      "bytes": 24271,
+      "buildings": 10,
+      "roads": 1,
+      "minY": 1961.4,
+      "maxY": 2175.6
+    },
+    "10_37": {
+      "region": "medellin-corregimientos",
+      "bytes": 28676,
+      "buildings": 6,
+      "roads": 9,
+      "minY": 1907.9,
+      "maxY": 2168.5
+    },
+    "11_37": {
+      "region": "medellin-corregimientos",
+      "bytes": 25210,
+      "buildings": 13,
+      "roads": 11,
+      "minY": 1853.5,
+      "maxY": 2081.8
+    },
+    "12_37": {
+      "region": "medellin-corregimientos",
+      "bytes": 25174,
+      "buildings": 17,
+      "roads": 7,
+      "minY": 1843.4,
+      "maxY": 1997.4
+    },
+    "13_37": {
+      "region": "medellin-corregimientos",
+      "bytes": 26556,
+      "buildings": 24,
+      "roads": 7,
+      "minY": 1830.9,
+      "maxY": 1948.2
+    },
+    "14_37": {
+      "region": "medellin-corregimientos",
+      "bytes": 27432,
+      "buildings": 2,
+      "roads": 11,
+      "minY": 1690.4,
+      "maxY": 1931.7
+    },
+    "0_38": {
+      "region": "medellin-corregimientos",
+      "bytes": 23268,
+      "buildings": 15,
+      "roads": 5,
+      "minY": 2045.6,
+      "maxY": 2152.9
+    },
+    "1_38": {
+      "region": "medellin-corregimientos",
+      "bytes": 32560,
+      "buildings": 20,
+      "roads": 11,
+      "minY": 1944.6,
+      "maxY": 2078.1
+    },
+    "2_38": {
+      "region": "medellin-corregimientos",
+      "bytes": 30840,
+      "buildings": 54,
+      "roads": 15,
+      "minY": 1860.9,
+      "maxY": 1997.4
+    },
+    "3_38": {
+      "region": "medellin-corregimientos",
+      "bytes": 35608,
+      "buildings": 39,
+      "roads": 7,
+      "minY": 1849.9,
+      "maxY": 2024.5
+    },
+    "4_38": {
+      "region": "medellin-corregimientos",
+      "bytes": 24492,
+      "buildings": 0,
+      "roads": 2,
+      "minY": 1948.7,
+      "maxY": 2159.9
+    },
+    "5_38": {
+      "region": "medellin-corregimientos",
+      "bytes": 24643,
+      "buildings": 2,
+      "roads": 0,
+      "minY": 2039.5,
+      "maxY": 2369.9
+    },
+    "6_38": {
+      "region": "medellin-corregimientos",
+      "bytes": 24651,
+      "buildings": 0,
+      "roads": 2,
+      "minY": 2047.1,
+      "maxY": 2406.9
+    },
+    "7_38": {
+      "region": "medellin-corregimientos",
+      "bytes": 23834,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 2014.6,
+      "maxY": 2365.5
+    },
+    "8_38": {
+      "region": "medellin-corregimientos",
+      "bytes": 23807,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 2007.6,
+      "maxY": 2322.6
+    },
+    "9_38": {
+      "region": "medellin-corregimientos",
+      "bytes": 22763,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 2069.4,
+      "maxY": 2225.2
+    },
+    "10_38": {
+      "region": "medellin-corregimientos",
+      "bytes": 30864,
+      "buildings": 26,
+      "roads": 15,
+      "minY": 1970,
+      "maxY": 2176
+    },
+    "11_38": {
+      "region": "medellin-corregimientos",
+      "bytes": 44369,
+      "buildings": 116,
+      "roads": 49,
+      "minY": 1874.4,
+      "maxY": 2053.8
+    },
+    "12_38": {
+      "region": "medellin-corregimientos",
+      "bytes": 41306,
+      "buildings": 116,
+      "roads": 47,
+      "minY": 1810.7,
+      "maxY": 1975.8
+    },
+    "13_38": {
+      "region": "medellin-corregimientos",
+      "bytes": 39805,
+      "buildings": 159,
+      "roads": 37,
+      "minY": 1737.6,
+      "maxY": 1900.8
+    },
+    "14_38": {
+      "region": "medellin-corregimientos",
+      "bytes": 61191,
+      "buildings": 518,
+      "roads": 83,
+      "minY": 1675.1,
+      "maxY": 1830.9
+    },
+    "15_38": {
+      "region": "medellin-corregimientos",
+      "bytes": 50787,
+      "buildings": 340,
+      "roads": 59,
+      "minY": 1625.6,
+      "maxY": 1749.1
+    },
+    "0_39": {
+      "region": "medellin-corregimientos",
+      "bytes": 23164,
+      "buildings": 1,
+      "roads": 1,
+      "minY": 1974.6,
+      "maxY": 2136.4
+    },
+    "1_39": {
+      "region": "medellin-corregimientos",
+      "bytes": 22492,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 1921.8,
+      "maxY": 2111
+    },
+    "2_39": {
+      "region": "medellin-corregimientos",
+      "bytes": 28765,
+      "buildings": 25,
+      "roads": 6,
+      "minY": 1872.8,
+      "maxY": 2008
+    },
+    "3_39": {
+      "region": "medellin-corregimientos",
+      "bytes": 28024,
+      "buildings": 19,
+      "roads": 7,
+      "minY": 1836.5,
+      "maxY": 1956.5
+    },
+    "4_39": {
+      "region": "medellin-corregimientos",
+      "bytes": 24935,
+      "buildings": 3,
+      "roads": 2,
+      "minY": 1846.4,
+      "maxY": 2087.9
+    },
+    "5_39": {
+      "region": "medellin-corregimientos",
+      "bytes": 23296,
+      "buildings": 1,
+      "roads": 0,
+      "minY": 1936.6,
+      "maxY": 2135.6
+    },
+    "6_39": {
+      "region": "medellin-corregimientos",
+      "bytes": 23950,
+      "buildings": 12,
+      "roads": 1,
+      "minY": 1897.6,
+      "maxY": 2118.8
+    },
+    "7_39": {
+      "region": "medellin-corregimientos",
+      "bytes": 22713,
+      "buildings": 1,
+      "roads": 1,
+      "minY": 1896.1,
+      "maxY": 2049.8
+    },
+    "8_39": {
+      "region": "medellin-corregimientos",
+      "bytes": 27739,
+      "buildings": 21,
+      "roads": 9,
+      "minY": 1893.3,
+      "maxY": 2086.6
+    },
+    "9_39": {
+      "region": "medellin-corregimientos",
+      "bytes": 24754,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 1908.3,
+      "maxY": 2184.2
+    },
+    "10_39": {
+      "region": "medellin-corregimientos",
+      "bytes": 35676,
+      "buildings": 46,
+      "roads": 29,
+      "minY": 2030.1,
+      "maxY": 2205.1
+    },
+    "11_39": {
+      "region": "medellin-corregimientos",
+      "bytes": 46391,
+      "buildings": 96,
+      "roads": 28,
+      "minY": 1960.5,
+      "maxY": 2184.4
+    },
+    "12_39": {
+      "region": "medellin-corregimientos",
+      "bytes": 39737,
+      "buildings": 90,
+      "roads": 48,
+      "minY": 1867.6,
+      "maxY": 2075.8
+    },
+    "13_39": {
+      "region": "medellin-corregimientos",
+      "bytes": 29810,
+      "buildings": 33,
+      "roads": 17,
+      "minY": 1794,
+      "maxY": 1956.9
+    },
+    "14_39": {
+      "region": "medellin-corregimientos",
+      "bytes": 28119,
+      "buildings": 24,
+      "roads": 9,
+      "minY": 1739.7,
+      "maxY": 1953.3
+    },
+    "15_39": {
+      "region": "medellin-corregimientos",
+      "bytes": 26083,
+      "buildings": 14,
+      "roads": 6,
+      "minY": 1669.4,
+      "maxY": 1900.6
+    },
+    "16_39": {
+      "region": "medellin-corregimientos",
+      "bytes": 29275,
+      "buildings": 50,
+      "roads": 19,
+      "minY": 1601.5,
+      "maxY": 1794
+    },
+    "0_40": {
+      "region": "medellin-corregimientos",
+      "bytes": 27017,
+      "buildings": 38,
+      "roads": 8,
+      "minY": 2034.4,
+      "maxY": 2186.1
+    },
+    "1_40": {
+      "region": "medellin-corregimientos",
+      "bytes": 33016,
+      "buildings": 78,
+      "roads": 13,
+      "minY": 1973.8,
+      "maxY": 2126.3
+    },
+    "2_40": {
+      "region": "medellin-corregimientos",
+      "bytes": 28254,
+      "buildings": 69,
+      "roads": 11,
+      "minY": 1890.5,
+      "maxY": 2032.8
+    },
+    "3_40": {
+      "region": "medellin-corregimientos",
+      "bytes": 30372,
+      "buildings": 91,
+      "roads": 10,
+      "minY": 1827.5,
+      "maxY": 1991.3
+    },
+    "4_40": {
+      "region": "medellin-corregimientos",
+      "bytes": 29683,
+      "buildings": 41,
+      "roads": 8,
+      "minY": 1811.5,
+      "maxY": 2071.7
+    },
+    "5_40": {
+      "region": "medellin-corregimientos",
+      "bytes": 24463,
+      "buildings": 11,
+      "roads": 4,
+      "minY": 1841.9,
+      "maxY": 2073.1
+    },
+    "6_40": {
+      "region": "medellin-corregimientos",
+      "bytes": 24607,
+      "buildings": 20,
+      "roads": 7,
+      "minY": 1801.7,
+      "maxY": 1936.6
+    },
+    "7_40": {
+      "region": "medellin-corregimientos",
+      "bytes": 22756,
+      "buildings": 11,
+      "roads": 3,
+      "minY": 1802.7,
+      "maxY": 1917.5
+    },
+    "8_40": {
+      "region": "medellin-corregimientos",
+      "bytes": 31442,
+      "buildings": 100,
+      "roads": 16,
+      "minY": 1805,
+      "maxY": 1929.4
+    },
+    "9_40": {
+      "region": "medellin-corregimientos",
+      "bytes": 22617,
+      "buildings": 9,
+      "roads": 1,
+      "minY": 1823.5,
+      "maxY": 2031
+    },
+    "10_40": {
+      "region": "medellin-corregimientos",
+      "bytes": 23698,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 1899.8,
+      "maxY": 2179.7
+    },
+    "11_40": {
+      "region": "medellin-corregimientos",
+      "bytes": 28216,
+      "buildings": 12,
+      "roads": 9,
+      "minY": 1995.1,
+      "maxY": 2192.8
+    },
+    "12_40": {
+      "region": "medellin-corregimientos",
+      "bytes": 22477,
+      "buildings": 0,
+      "roads": 2,
+      "minY": 1912.4,
+      "maxY": 2073.9
+    },
+    "13_40": {
+      "region": "medellin-corregimientos",
+      "bytes": 24181,
+      "buildings": 4,
+      "roads": 5,
+      "minY": 1892.7,
+      "maxY": 2012
+    },
+    "0_41": {
+      "region": "medellin-corregimientos",
+      "bytes": 30784,
+      "buildings": 38,
+      "roads": 7,
+      "minY": 2055.1,
+      "maxY": 2345.2
+    },
+    "1_41": {
+      "region": "medellin-corregimientos",
+      "bytes": 29710,
+      "buildings": 61,
+      "roads": 10,
+      "minY": 1973.8,
+      "maxY": 2154
+    },
+    "2_41": {
+      "region": "medellin-corregimientos",
+      "bytes": 31501,
+      "buildings": 50,
+      "roads": 9,
+      "minY": 1918.4,
+      "maxY": 2120.4
+    },
+    "3_41": {
+      "region": "medellin-corregimientos",
+      "bytes": 28274,
+      "buildings": 72,
+      "roads": 10,
+      "minY": 1842.3,
+      "maxY": 2009
+    },
+    "4_41": {
+      "region": "medellin-corregimientos",
+      "bytes": 33655,
+      "buildings": 78,
+      "roads": 14,
+      "minY": 1784.5,
+      "maxY": 1930.9
+    },
+    "5_41": {
+      "region": "medellin-corregimientos",
+      "bytes": 24739,
+      "buildings": 34,
+      "roads": 8,
+      "minY": 1745.9,
+      "maxY": 1904.9
+    },
+    "6_41": {
+      "region": "medellin-corregimientos",
+      "bytes": 28259,
+      "buildings": 117,
+      "roads": 16,
+      "minY": 1731.8,
+      "maxY": 1853.1
+    },
+    "7_41": {
+      "region": "medellin-corregimientos",
+      "bytes": 21860,
+      "buildings": 13,
+      "roads": 5,
+      "minY": 1722,
+      "maxY": 1830.7
+    },
+    "8_41": {
+      "region": "medellin-corregimientos",
+      "bytes": 28106,
+      "buildings": 73,
+      "roads": 15,
+      "minY": 1728.7,
+      "maxY": 1831.8
+    },
+    "9_41": {
+      "region": "medellin-corregimientos",
+      "bytes": 28769,
+      "buildings": 48,
+      "roads": 9,
+      "minY": 1769,
+      "maxY": 1929.1
+    },
+    "10_41": {
+      "region": "medellin-corregimientos",
+      "bytes": 22945,
+      "buildings": 5,
+      "roads": 1,
+      "minY": 1868.2,
+      "maxY": 2112.5
+    },
+    "11_41": {
+      "region": "medellin-corregimientos",
+      "bytes": 24753,
+      "buildings": 0,
+      "roads": 3,
+      "minY": 1991.4,
+      "maxY": 2194.4
+    },
+    "0_42": {
+      "region": "medellin-corregimientos",
+      "bytes": 24836,
+      "buildings": 8,
+      "roads": 0,
+      "minY": 2089.1,
+      "maxY": 2353.5
+    },
+    "1_42": {
+      "region": "medellin-corregimientos",
+      "bytes": 25068,
+      "buildings": 34,
+      "roads": 4,
+      "minY": 2092.2,
+      "maxY": 2276.7
+    },
+    "2_42": {
+      "region": "medellin-corregimientos",
+      "bytes": 27145,
+      "buildings": 47,
+      "roads": 8,
+      "minY": 1997.6,
+      "maxY": 2162.5
+    },
+    "3_42": {
+      "region": "medellin-corregimientos",
+      "bytes": 37456,
+      "buildings": 126,
+      "roads": 16,
+      "minY": 1930.9,
+      "maxY": 2091.6
+    },
+    "4_42": {
+      "region": "medellin-corregimientos",
+      "bytes": 43881,
+      "buildings": 361,
+      "roads": 50,
+      "minY": 1847,
+      "maxY": 2023.3
+    },
+    "5_42": {
+      "region": "medellin-corregimientos",
+      "bytes": 43352,
+      "buildings": 171,
+      "roads": 67,
+      "minY": 1754.4,
+      "maxY": 1940.7
+    },
+    "6_42": {
+      "region": "medellin-corregimientos",
+      "bytes": 42008,
+      "buildings": 246,
+      "roads": 51,
+      "minY": 1726.1,
+      "maxY": 1872.1
+    },
+    "7_42": {
+      "region": "medellin-corregimientos",
+      "bytes": 34913,
+      "buildings": 258,
+      "roads": 28,
+      "minY": 1695.1,
+      "maxY": 1800.1
+    },
+    "8_42": {
+      "region": "medellin-corregimientos",
+      "bytes": 36520,
+      "buildings": 206,
+      "roads": 59,
+      "minY": 1679,
+      "maxY": 1774.8
+    },
+    "9_42": {
+      "region": "medellin-corregimientos",
+      "bytes": 35173,
+      "buildings": 31,
+      "roads": 16,
+      "minY": 1679.9,
+      "maxY": 1870.4
+    },
+    "10_42": {
+      "region": "medellin-corregimientos",
+      "bytes": 29108,
+      "buildings": 7,
+      "roads": 11,
+      "minY": 1805,
+      "maxY": 1996.2
+    },
+    "0_43": {
+      "region": "medellin-corregimientos",
+      "bytes": 24650,
+      "buildings": 0,
+      "roads": 0,
+      "minY": 2222.1,
+      "maxY": 2514.3
+    },
+    "1_43": {
+      "region": "medellin-corregimientos",
+      "bytes": 32948,
+      "buildings": 62,
+      "roads": 8,
+      "minY": 2160.7,
+      "maxY": 2455
+    },
+    "2_43": {
+      "region": "medellin-corregimientos",
+      "bytes": 33224,
+      "buildings": 164,
+      "roads": 21,
+      "minY": 2090.9,
+      "maxY": 2211.6
+    },
+    "3_43": {
+      "region": "medellin-corregimientos",
+      "bytes": 36828,
+      "buildings": 152,
+      "roads": 20,
+      "minY": 1988,
+      "maxY": 2115.9
+    },
+    "4_43": {
+      "region": "medellin-corregimientos",
+      "bytes": 54265,
+      "buildings": 503,
+      "roads": 79,
+      "minY": 1905.7,
+      "maxY": 2034
+    },
+    "5_43": {
+      "region": "medellin-corregimientos",
+      "bytes": 39002,
+      "buildings": 69,
+      "roads": 84,
+      "minY": 1831.8,
+      "maxY": 1941.4
+    },
+    "6_43": {
+      "region": "medellin-corregimientos",
+      "bytes": 30424,
+      "buildings": 15,
+      "roads": 56,
+      "minY": 1783.4,
+      "maxY": 1888.3
+    },
+    "7_43": {
+      "region": "medellin-corregimientos",
+      "bytes": 28726,
+      "buildings": 2,
+      "roads": 68,
+      "minY": 1734.7,
+      "maxY": 1803.9
+    },
+    "8_43": {
+      "region": "medellin-corregimientos",
+      "bytes": 43145,
+      "buildings": 125,
+      "roads": 119,
+      "minY": 1674.6,
+      "maxY": 1754.7
+    },
+    "9_43": {
+      "region": "medellin-corregimientos",
+      "bytes": 24379,
+      "buildings": 21,
+      "roads": 7,
+      "minY": 1656,
+      "maxY": 1819
+    },
+    "0_44": {
+      "region": "medellin-corregimientos",
+      "bytes": 24522,
+      "buildings": 1,
+      "roads": 0,
+      "minY": 2356.1,
+      "maxY": 2667.7
+    },
+    "1_44": {
+      "region": "medellin-corregimientos",
+      "bytes": 25558,
+      "buildings": 3,
+      "roads": 3,
+      "minY": 2157.3,
+      "maxY": 2455.8
+    },
+    "2_44": {
+      "region": "medellin-corregimientos",
+      "bytes": 31623,
+      "buildings": 59,
+      "roads": 11,
+      "minY": 2054,
+      "maxY": 2200.1
+    },
+    "3_44": {
+      "region": "medellin-corregimientos",
+      "bytes": 28266,
+      "buildings": 53,
+      "roads": 14,
+      "minY": 1973.4,
+      "maxY": 2116.6
+    },
+    "4_44": {
+      "region": "medellin-corregimientos",
+      "bytes": 38408,
+      "buildings": 189,
+      "roads": 40,
+      "minY": 1911,
+      "maxY": 2022.2
+    },
+    "5_44": {
+      "region": "medellin-corregimientos",
+      "bytes": 30297,
+      "buildings": 85,
+      "roads": 25,
+      "minY": 1847.9,
+      "maxY": 1943.8
+    },
+    "6_44": {
+      "region": "medellin-corregimientos",
+      "bytes": 30554,
+      "buildings": 26,
+      "roads": 37,
+      "minY": 1772.5,
+      "maxY": 1867.1
+    },
+    "7_44": {
+      "region": "medellin-corregimientos",
+      "bytes": 25029,
+      "buildings": 9,
+      "roads": 22,
+      "minY": 1728.1,
+      "maxY": 1801.2
+    },
+    "8_44": {
+      "region": "medellin-corregimientos",
+      "bytes": 26834,
+      "buildings": 5,
+      "roads": 39,
+      "minY": 1671.5,
+      "maxY": 1761.4
+    },
+    "9_44": {
+      "region": "medellin-corregimientos",
+      "bytes": 32171,
+      "buildings": 52,
+      "roads": 59,
+      "minY": 1629.3,
+      "maxY": 1736.5
+    },
+    "0_45": {
+      "region": "medellin-corregimientos",
+      "bytes": 28613,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 2334.8,
+      "maxY": 2649
+    },
+    "1_45": {
+      "region": "medellin-corregimientos",
+      "bytes": 27062,
+      "buildings": 3,
+      "roads": 2,
+      "minY": 2171.9,
+      "maxY": 2455.3
+    },
+    "2_45": {
+      "region": "medellin-corregimientos",
+      "bytes": 29496,
+      "buildings": 44,
+      "roads": 8,
+      "minY": 2109,
+      "maxY": 2371.2
+    },
+    "3_45": {
+      "region": "medellin-corregimientos",
+      "bytes": 32773,
+      "buildings": 94,
+      "roads": 27,
+      "minY": 2020.3,
+      "maxY": 2132.9
+    },
+    "4_45": {
+      "region": "medellin-corregimientos",
+      "bytes": 28928,
+      "buildings": 110,
+      "roads": 18,
+      "minY": 1941,
+      "maxY": 2033.8
+    },
+    "5_45": {
+      "region": "medellin-corregimientos",
+      "bytes": 36068,
+      "buildings": 159,
+      "roads": 29,
+      "minY": 1866.2,
+      "maxY": 1975
+    },
+    "6_45": {
+      "region": "medellin-corregimientos",
+      "bytes": 30093,
+      "buildings": 74,
+      "roads": 42,
+      "minY": 1796.7,
+      "maxY": 1885.7
+    },
+    "7_45": {
+      "region": "medellin-corregimientos",
+      "bytes": 27277,
+      "buildings": 25,
+      "roads": 42,
+      "minY": 1734.5,
+      "maxY": 1818.6
+    },
+    "8_45": {
+      "region": "medellin-corregimientos",
+      "bytes": 25108,
+      "buildings": 6,
+      "roads": 35,
+      "minY": 1679.1,
+      "maxY": 1749.9
+    },
+    "9_45": {
+      "region": "medellin-corregimientos",
+      "bytes": 32494,
+      "buildings": 12,
+      "roads": 80,
+      "minY": 1624.2,
+      "maxY": 1713.3
+    },
+    "0_46": {
+      "region": "medellin-corregimientos",
+      "bytes": 24794,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 2367.6,
+      "maxY": 2637.8
+    },
+    "1_46": {
+      "region": "medellin-corregimientos",
+      "bytes": 25886,
+      "buildings": 0,
+      "roads": 1,
+      "minY": 2359.7,
+      "maxY": 2622.8
+    },
+    "2_46": {
+      "region": "medellin-corregimientos",
+      "bytes": 26405,
+      "buildings": 2,
+      "roads": 4,
+      "minY": 2115.5,
+      "maxY": 2397.1
+    },
+    "3_46": {
+      "region": "medellin-corregimientos",
+      "bytes": 29367,
+      "buildings": 29,
+      "roads": 18,
+      "minY": 2022.2,
+      "maxY": 2200
+    },
+    "4_46": {
+      "region": "medellin-corregimientos",
+      "bytes": 24714,
+      "buildings": 10,
+      "roads": 7,
+      "minY": 1936.3,
+      "maxY": 2054.7
+    },
+    "5_46": {
+      "region": "medellin-corregimientos",
+      "bytes": 25648,
+      "buildings": 15,
+      "roads": 14,
+      "minY": 1858.6,
+      "maxY": 1982.7
+    },
+    "6_46": {
+      "region": "medellin-corregimientos",
+      "bytes": 26696,
+      "buildings": 4,
+      "roads": 23,
+      "minY": 1795.7,
+      "maxY": 1902.4
+    },
+    "7_46": {
+      "region": "medellin-corregimientos",
+      "bytes": 22807,
+      "buildings": 1,
+      "roads": 14,
+      "minY": 1737.7,
+      "maxY": 1823.8
+    },
+    "2_47": {
+      "region": "medellin-corregimientos",
+      "bytes": 24836,
+      "buildings": 1,
+      "roads": 1,
+      "minY": 2180.7,
+      "maxY": 2451.8
     }
   },
   "attribution": [
