@@ -17,6 +17,7 @@ import {
   DEFAULT_MAX_TILES_PER_FRAME,
   DEFAULT_UPLOAD_BUDGET_MS,
   type AburraStreamingWorldStats,
+  type StuckTileEvent,
 } from './AburraStreamingWorld';
 import { StartupProgressAggregator } from './startupProgress';
 import type { TextureCompressionCaps } from './textureCompression';
@@ -52,6 +53,9 @@ export interface ValleStartupMetrics {
   workerCount: number;
   usingWorkers: boolean;
   maxZoneEntryFrameMs: number;
+  avgCachedBundleMb: number;
+  cachedBundleCount: number;
+  stuckTileEvents: StuckTileEvent[];
 }
 
 export interface ValleStreamingTelemetrySnapshot {
@@ -252,6 +256,9 @@ export function createValleWorldProps3D(
     workerCount: 0,
     usingWorkers: false,
     maxZoneEntryFrameMs: 0,
+    avgCachedBundleMb: 0,
+    cachedBundleCount: 0,
+    stuckTileEvents: [],
   };
 
   // Pre-allocated scratch vectors for zero-GC lighting & camera-stillness updates
@@ -604,6 +611,8 @@ export function createValleWorldProps3D(
           ? streamer.getSpawnRequiredKeys(spawnX, spawnZ, spawnMidWaitRadiusM)
           : { nearKeys: streamer.getActiveNearKeys().slice(), midKeys: [] };
       const requiredAllKeys = [...required.nearKeys, ...required.midKeys];
+      // Restrict geometry cache strictly to zones within 1.5 km of spawn requested by whenReady
+      world.setSpawnCacheKeys(requiredAllKeys);
 
       // Wait ONLY for near tiles + mid tiles within 1.5 km (NEVER far LOD/base or outer mid!)
       if (typeof (streamer as { waitForTiles?: unknown }).waitForTiles === 'function') {
@@ -717,12 +726,16 @@ export function createValleWorldProps3D(
     startupMetrics.geometryCacheMisses = perf.geometryCacheMisses;
     startupMetrics.workerCount = perf.workerCount;
     startupMetrics.usingWorkers = perf.usingWorkers;
+    startupMetrics.avgCachedBundleMb = perf.avgCachedBundleBytes / (1024 * 1024);
+    startupMetrics.cachedBundleCount = perf.cachedBundleCount;
+    startupMetrics.stuckTileEvents = perf.stuckTileEvents;
   };
 
   const whenReadyPromise = new Promise<void>((resolve) => {
     const finish = () => {
       if (readySettled) return;
       readySettled = true;
+      world.markStartupComplete();
       if (stallWatchTimer !== null) {
         clearInterval(stallWatchTimer);
         stallWatchTimer = null;
@@ -953,7 +966,10 @@ export function createValleWorldProps3D(
         inFlightRequests: sStats.inFlightCount,
         jsHeapMb,
         treeStats: world.getTreeStats(),
-        startupMetrics: { ...startupMetrics },
+        startupMetrics: {
+          ...startupMetrics,
+          stuckTileEvents: startupMetrics.stuckTileEvents.slice(),
+        },
       };
     },
     getLoadedNearAndMidTiles(): ReadonlyArray<TileData> {
@@ -1109,7 +1125,10 @@ export function createValleWorldProps3D(
     },
     getStartupMetrics() {
       syncWorldCountersIntoStartupMetrics();
-      return { ...startupMetrics };
+      return {
+        ...startupMetrics,
+        stuckTileEvents: startupMetrics.stuckTileEvents.slice(),
+      };
     },
     dispose() {
       disposed = true;

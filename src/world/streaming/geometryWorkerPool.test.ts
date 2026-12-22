@@ -19,14 +19,22 @@ import {
   parseAburraManifest,
 } from './aburraReaders';
 import {
+  GEOMETRY_CACHE_META_STORE_NAME,
+  GEOMETRY_CACHE_STORE_NAME,
   GEOMETRY_GENERATOR_VERSION,
   cloneSerializableBundle,
   collectBundleTransferables,
   computeGeometryCacheKey,
+  decodeGeometryBundleFromCache,
+  encodeGeometryBundleForCache,
   estimateSerializedBundleBytes,
+  evictGeometryCacheOverBudget,
   fastBytesHashHex,
+  isEncodedGeometryBundle,
   toSerializableMidBundle,
   toSerializableNearBundle,
+  type CachedGeometryMetaRecord,
+  type CachedGeometryPayload,
   type GeometryCacheStore,
   type SerializableTileBundle,
 } from './geometryCache';
@@ -40,7 +48,7 @@ import type { AburraMaterialBundle } from '../../game3d/aburraWorldMaterials';
 import { StartupProgressAggregator } from '../../game3d/startupProgress';
 import { TreeSystem } from '../../game3d/trees/TreeSystem';
 import { ABURRA_CALDAS_SPAWN, ABURRA_VALLEY_ORIGIN } from '../aburraConfig';
-import type { TileStreamer } from './TileStreamer';
+import { TileStreamer } from './TileStreamer';
 
 const MAP_DIR = path.resolve(process.cwd(), 'public/maps/aburra');
 
@@ -182,13 +190,23 @@ function makeHeadlessMaterials(): AburraMaterialBundle {
   } as unknown as AburraMaterialBundle;
 }
 
+function cloneCachedPayload(payload: CachedGeometryPayload): CachedGeometryPayload {
+  if (isEncodedGeometryBundle(payload)) {
+    return {
+      ...payload,
+      payload: payload.payload.slice(0),
+    };
+  }
+  return cloneSerializableBundle(payload);
+}
+
 function createMemoryGeometryCache(maxBytes = 150 * 1024 * 1024): {
   store: GeometryCacheStore;
-  entries: Map<string, { bundle: SerializableTileBundle; byteLength: number; lastUsedMs: number }>;
+  entries: Map<string, { bundle: CachedGeometryPayload; byteLength: number; lastUsedMs: number }>;
   stats: { hits: number; misses: number; sets: number; clears: number };
 } {
   let seq = 1;
-  const entries = new Map<string, { bundle: SerializableTileBundle; byteLength: number; lastUsedMs: number }>();
+  const entries = new Map<string, { bundle: CachedGeometryPayload; byteLength: number; lastUsedMs: number }>();
   const stats = { hits: 0, misses: 0, sets: 0, clears: 0 };
 
   const store: GeometryCacheStore = {
@@ -200,14 +218,18 @@ function createMemoryGeometryCache(maxBytes = 150 * 1024 * 1024): {
       }
       stats.hits++;
       found.lastUsedMs = seq++;
-      return cloneSerializableBundle(found.bundle);
+      return cloneCachedPayload(found.bundle);
     },
     async set(key, bundle, byteLength) {
-      const bl = byteLength ?? estimateSerializedBundleBytes(bundle);
+      const bl =
+        byteLength ??
+        (isEncodedGeometryBundle(bundle)
+          ? bundle.encodedBytes
+          : estimateSerializedBundleBytes(bundle));
       if (bl > maxBytes) return false;
       stats.sets++;
       entries.set(key, {
-        bundle: cloneSerializableBundle(bundle),
+        bundle: cloneCachedPayload(bundle),
         byteLength: bl,
         lastUsedMs: seq++,
       });
@@ -555,11 +577,16 @@ test('geometry cache hits with identical key, invalidates on version or pack has
   assert.notEqual(keyV1A, keyV1B, 'Pack hash change must change cache key');
 
   let workerCalls = 0;
+  let workerDelayMs = 20;
   const pool = new GeometryWorkerPool({
     disableWorkers: true,
-    customBuildHandler: (req, graph) => {
+    customBuildHandler: async (req, graph) => {
       workerCalls++;
-      return handleGeometryBuildRequest(req, graph).response;
+      const res = handleGeometryBuildRequest(req, graph).response;
+      if (workerDelayMs > 0) {
+        await new Promise((r) => setTimeout(r, workerDelayMs));
+      }
+      return res;
     },
   });
 
@@ -592,40 +619,48 @@ test('geometry cache hits with identical key, invalidates on version or pack has
     dispose: () => {},
   } as unknown as TileStreamer;
 
-  // Run 1: cache miss -> calls worker and saves
+  // Run 1: cache miss -> calls worker, enqueues deferred write, then flushDeferredCacheWrites persists it
   const w1 = new AburraStreamingWorld({
     scene: new THREE.Scene(),
     streamer,
     materials: makeHeadlessMaterials(),
     geometryPool: pool,
     geometryCache: mem.store,
+    cacheWriteMinIntervalMs: 0,
+    cacheWriteFallbackDelayMs: 5000,
   });
   w1.syncFromStreamer();
-  await new Promise((r) => setTimeout(r, 25));
+  await new Promise((r) => setTimeout(r, 45));
   w1.flushBuildQueue(1, 16);
   assert.equal(workerCalls, 1);
+  assert.equal(mem.stats.sets, 0, 'Cache writes must be deferred, never blocking build');
+  const flushed = await w1.flushDeferredCacheWrites();
+  assert.equal(flushed, 1);
   assert.equal(mem.stats.sets, 1);
   assert.equal(w1.getPerfCounters().geometryCacheMisses, 1);
   assert.equal(w1.getPerfCounters().geometryCacheHits, 0);
   w1.dispose();
 
-  // Run 2: same pack hash & version -> cache hit, worker NOT called!
+  // Run 2: same pack hash & version -> cache wins the parallel race (< 40 ms) and cancels worker!
+  workerCalls = 0;
   const w2 = new AburraStreamingWorld({
     scene: new THREE.Scene(),
     streamer,
     materials: makeHeadlessMaterials(),
     geometryPool: pool,
     geometryCache: mem.store,
+    cacheGetTimeoutMs: 40,
   });
   w2.syncFromStreamer();
-  await new Promise((r) => setTimeout(r, 25));
+  await new Promise((r) => setTimeout(r, 45));
   w2.flushBuildQueue(1, 16);
-  assert.equal(workerCalls, 1, 'Cache hit must bypass worker');
-  assert.equal(w2.getPerfCounters().geometryCacheHits, 1);
+  assert.equal(w2.getPerfCounters().geometryCacheHits, 1, 'Cache hit must win parallel race');
   assert.equal(w2.hasMountedTile('0_0', 'near'), true);
   w2.dispose();
 
-  // Run 3: pack hash changed -> cache invalidates and rebuilds via worker!
+  // Run 3: pack hash changed -> cache misses and worker result is mounted!
+  workerCalls = 0;
+  workerDelayMs = 5;
   activePackHash = hashB;
   const w3 = new AburraStreamingWorld({
     scene: new THREE.Scene(),
@@ -633,11 +668,14 @@ test('geometry cache hits with identical key, invalidates on version or pack has
     materials: makeHeadlessMaterials(),
     geometryPool: pool,
     geometryCache: mem.store,
+    cacheGetTimeoutMs: 40,
   });
   w3.syncFromStreamer();
-  await new Promise((r) => setTimeout(r, 25));
+  await new Promise((r) => setTimeout(r, 45));
   w3.flushBuildQueue(1, 16);
-  assert.equal(workerCalls, 2, 'Changed pack hash must invalidate cache and call worker');
+  assert.equal(workerCalls, 1, 'Changed pack hash must invalidate cache and rebuild via worker');
+  assert.equal(w3.getPerfCounters().geometryCacheHits, 0);
+  assert.equal(w3.getPerfCounters().geometryCacheMisses, 1);
   w3.dispose();
 
   // LRU eviction check with tiny byte limit
@@ -767,4 +805,343 @@ test('replacing a fallback TreeSystem with the real one re-registers all mounted
 
   adapter.dispose();
   streamer.dispose();
+});
+
+test('real TileStreamer Caldas->Sabaneta walk and teleport mount all near tiles in < 3s even with 2s slow cache', async () => {
+  const fsFetchBytes = async (url: string): Promise<Uint8Array> => {
+    const rel = url.replace(/^\/maps\/aburra\/?/, '');
+    const full = path.join(MAP_DIR, rel);
+    const buf = fs.readFileSync(full);
+    return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength).slice();
+  };
+
+  const streamer = new TileStreamer({
+    baseUrl: '/maps/aburra',
+    preset: 'low',
+    disableWorker: true,
+    fetchBytes: fsFetchBytes,
+  });
+
+  // Slow cache store: every get/set takes 2000 ms (simulating congested IndexedDB readwrite queue)
+  const slowCacheGets: string[] = [];
+  const slowCacheSets: string[] = [];
+  const pendingTimers: ReturnType<typeof setTimeout>[] = [];
+  const sleepSlow = (ms: number) =>
+    new Promise<void>((resolve) => {
+      const t = setTimeout(resolve, ms);
+      if (typeof (t as { unref?: () => void }).unref === 'function') {
+        (t as { unref: () => void }).unref();
+      }
+      pendingTimers.push(t);
+    });
+  const slowCache: GeometryCacheStore = {
+    async get(key) {
+      slowCacheGets.push(key);
+      await sleepSlow(2000);
+      return null;
+    },
+    async set(key) {
+      slowCacheSets.push(key);
+      await sleepSlow(2000);
+      return true;
+    },
+    async clear() {
+      return true;
+    },
+  };
+
+  // Fake worker respecting message order, structuredClone of real tile/grid/neighbors, and 8ms async build delay
+  const lightTileCache = new Map<string, TileData>();
+  const fakePool = new GeometryWorkerPool({
+    disableWorkers: true,
+    customBuildHandler: async (req) => {
+      const clonedTile = structuredClone(req.tile);
+      const clonedGrid = structuredClone(req.grid);
+      const clonedNeighbors = structuredClone(req.neighbors);
+      await new Promise((r) => setTimeout(r, 8));
+      const liteKey = `${clonedTile.ix}_${clonedTile.iz}`;
+      let lite = lightTileCache.get(liteKey);
+      if (!lite) {
+        lite = makeSimpleTile(clonedTile.ix, clonedTile.iz, clonedTile.centerX, clonedTile.centerZ);
+        lightTileCache.set(liteKey, lite);
+      }
+      const { response } = handleGeometryBuildRequest(
+        {
+          ...req,
+          tile: lite,
+          grid: makeFlatGrid(clonedGrid.samplesPerSide),
+          neighbors: clonedNeighbors ? {} : {},
+        },
+        null
+      );
+      return structuredClone(response);
+    },
+  });
+
+  const adapter = createValleWorldProps3D(
+    new THREE.Scene(),
+    1,
+    { s3tc: false, s3tcSrgb: false },
+    'low',
+    undefined,
+    undefined,
+    undefined,
+    {
+      streamer,
+      geometryPool: fakePool,
+      geometryCacheStore: slowCache,
+      materials: makeHeadlessMaterials(),
+      yieldFrame: async () => new Promise((r) => setTimeout(r, 2)),
+      createTreeSystem: async () => new TreeSystem({ renderer: null, maxAnisotropy: 1 }),
+    }
+  );
+
+  try {
+    // Startup completes cleanly without being stuck on the 2s slow cache
+    await adapter.whenReady();
+    const manifest = streamer.getManifest()!;
+    const origin = manifest.origin;
+    const mPerDegLng = 111320 * Math.cos((origin.lat * Math.PI) / 180);
+    const toXZ = (lat: number, lng: number) => ({
+      x: (lng - origin.lng) * mPerDegLng,
+      z: -(lat - origin.lat) * 110574,
+    });
+    const caldas = toXZ(6.09185, -75.63567);
+    const sabaneta = toXZ(6.1515, -75.6155);
+    const spawnReq = streamer.getSpawnRequiredKeys(caldas.x, caldas.z, 1500);
+    const spawnKeys = new Set([...spawnReq.nearKeys, ...spawnReq.midKeys]);
+    const getsAfterStartup = slowCacheGets.length;
+    const setsAfterStartup = slowCacheSets.length;
+
+    const countNearMounted = () => {
+      const near = streamer.getActiveNearKeys();
+      let mounted = 0;
+      for (let i = 0; i < near.length; i++) {
+        if (adapter.world.hasMountedTile(near[i], 'near')) mounted++;
+      }
+      return { mounted, total: near.length };
+    };
+
+    // 1) Walk from Caldas to Sabaneta in 6 steps, advancing streaming frames
+    const steps = 6;
+    let arrivalStart = performance.now();
+    for (let s = 1; s <= steps; s++) {
+      const t = s / steps;
+      const x = caldas.x + (sabaneta.x - caldas.x) * t;
+      const z = caldas.z + (sabaneta.z - caldas.z) * t;
+      if (s === steps) arrivalStart = performance.now();
+      streamer.update(x, z, 0, 12, true);
+      await streamer.waitForIdle();
+      adapter.world.syncFromStreamer();
+      adapter.world.flushBuildQueue(4, 32);
+    }
+    // Wait until all destination near tiles are mounted
+    for (let i = 0; i < 150; i++) {
+      adapter.world.syncFromStreamer();
+      adapter.world.flushBuildQueue(4, 32);
+      const c = countNearMounted();
+      if (c.total > 0 && c.mounted === c.total) break;
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    const walkElapsedMs = performance.now() - arrivalStart;
+    const afterWalk = countNearMounted();
+    assert.ok(afterWalk.total > 0, 'Sabaneta must have active near tiles after walk');
+    assert.equal(afterWalk.mounted, afterWalk.total, 'All near tiles at Sabaneta must mount after walk');
+    assert.ok(
+      walkElapsedMs < 3000,
+      `Walk arrival near tiles took ${walkElapsedMs.toFixed(0)} ms (must be < 3000 ms)`
+    );
+
+    // 2) No cache get() or set() for ANY zone outside the spawn radius after whenReady!
+    for (let i = getsAfterStartup; i < slowCacheGets.length; i++) {
+      const tileKey = slowCacheGets[i].split(':')[1];
+      assert.ok(
+        spawnKeys.has(tileKey),
+        `Unexpected cache get() outside spawn radius after whenReady: ${slowCacheGets[i]}`
+      );
+    }
+    for (let i = setsAfterStartup; i < slowCacheSets.length; i++) {
+      const tileKey = slowCacheSets[i].split(':')[1];
+      assert.ok(
+        spawnKeys.has(tileKey),
+        `Unexpected cache set() outside spawn radius after whenReady: ${slowCacheSets[i]}`
+      );
+    }
+
+    // 3) Teleport back to Caldas then straight to Sabaneta — mounts all near tiles in < 3000 ms!
+    await adapter.teleportFocus(6.09185, -75.63567);
+    const tpStart = performance.now();
+    const tpRes = await adapter.teleportFocus(6.1515, -75.6155);
+    assert.equal(tpRes.ok, true, 'Teleport to Sabaneta must succeed');
+    for (let i = 0; i < 150; i++) {
+      adapter.world.syncFromStreamer();
+      adapter.world.flushBuildQueue(4, 32);
+      const c = countNearMounted();
+      if (c.total > 0 && c.mounted === c.total) break;
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    const tpElapsedMs = performance.now() - tpStart;
+    const afterTp = countNearMounted();
+    assert.equal(afterTp.mounted, afterTp.total, 'All near tiles at Sabaneta must mount after teleport');
+    assert.ok(
+      tpElapsedMs < 3000,
+      `Teleport near tiles took ${tpElapsedMs.toFixed(0)} ms (must be < 3000 ms)`
+    );
+  } finally {
+    for (const t of pendingTimers) clearTimeout(t);
+    adapter.dispose();
+    fakePool.dispose();
+  }
+});
+
+test('evictGeometryCacheOverBudget NEVER reads or opens a cursor on the bundles store', async () => {
+  const metas: CachedGeometryMetaRecord[] = [
+    { key: 'a', generatorVersion: 1, byteLength: 60, lastUsedMs: 10 },
+    { key: 'b', generatorVersion: 1, byteLength: 60, lastUsedMs: 20 },
+    { key: 'c', generatorVersion: 1, byteLength: 60, lastUsedMs: 30 },
+  ];
+  const deletedBundles: string[] = [];
+  const deletedMetas: string[] = [];
+  let bundlesReads = 0;
+  let bundlesCursors = 0;
+
+  const fakeDb = {
+    transaction(storeNames: string | string[]) {
+      const names = Array.isArray(storeNames) ? storeNames : [storeNames];
+      const tx: {
+        oncomplete: (() => void) | null;
+        onerror: (() => void) | null;
+        onabort: (() => void) | null;
+        objectStore: (name: string) => unknown;
+      } = {
+        oncomplete: null,
+        onerror: null,
+        onabort: null,
+        objectStore(name: string) {
+          if (name === GEOMETRY_CACHE_STORE_NAME) {
+            return {
+              get() {
+                bundlesReads++;
+                throw new Error('evictOverBudget must never read bundles store');
+              },
+              openCursor() {
+                bundlesCursors++;
+                throw new Error('evictOverBudget must never openCursor on bundles store');
+              },
+              delete(k: string) {
+                deletedBundles.push(k);
+              },
+            };
+          }
+          if (name === GEOMETRY_CACHE_META_STORE_NAME) {
+            return {
+              getAll() {
+                const req: { result?: CachedGeometryMetaRecord[]; onsuccess?: () => void; onerror?: () => void } = {};
+                queueMicrotask(() => {
+                  req.result = metas;
+                  req.onsuccess?.();
+                });
+                return req;
+              },
+              delete(k: string) {
+                deletedMetas.push(k);
+              },
+            };
+          }
+          throw new Error(`Unexpected store: ${name}`);
+        },
+      };
+      if (names.includes(GEOMETRY_CACHE_STORE_NAME)) {
+        queueMicrotask(() => tx.oncomplete?.());
+      }
+      return tx;
+    },
+  } as unknown as IDBDatabase;
+
+  const evicted = await evictGeometryCacheOverBudget(fakeDb, 120);
+  assert.deepEqual(evicted, ['a'], 'Oldest entry "a" must be evicted to drop 180 -> 120');
+  assert.equal(bundlesReads, 0, 'evictOverBudget must never read bundles store');
+  assert.equal(bundlesCursors, 0, 'evictOverBudget must never open cursor on bundles store');
+  assert.deepEqual(deletedBundles, ['a']);
+  assert.deepEqual(deletedMetas, ['a']);
+});
+
+test('quantized + gzip cached bundles stay < 3 MB with identical positions, normal err < 0.01, color err < 1/255', async () => {
+  const manifest = parseAburraManifest(fs.readFileSync(path.join(MAP_DIR, 'manifest.json'), 'utf8'));
+  const graphBytes = zlib.gunzipSync(fs.readFileSync(path.join(MAP_DIR, 'graph.bin.gz')));
+  const graph = decodeGraphBin(new Uint8Array(graphBytes));
+
+  for (const key of ['9_63', '32_17', '21_13']) {
+    const { tile, grid, neighbors } = loadRealTileAndGrid(manifest, key);
+    const original = toSerializableNearBundle(
+      buildTileNearGeometryBundle(
+        tile,
+        grid,
+        manifest.tileSize,
+        manifest.heightSpacing,
+        neighbors,
+        graph
+      )
+    );
+
+    const encoded = await encodeGeometryBundleForCache(original);
+    assert.equal(encoded.format, 'abgc-v2');
+    const encodedMb = encoded.encodedBytes / (1024 * 1024);
+    assert.ok(
+      encodedMb < 3.0,
+      `Near tile ${key} encoded cache size must be < 3 MB, got ${encodedMb.toFixed(2)} MB`
+    );
+
+    const decoded = await decodeGeometryBundleFromCache(encoded);
+    assert.equal(decoded.ring, 'near');
+
+    const layers: Array<keyof typeof original> = [
+      'terrain',
+      'roads',
+      'intersections',
+      'roadMarkings',
+      'sidewalks',
+      'bridges',
+      'tunnelPortals',
+      'water',
+      'green',
+      'plazas',
+      'rail',
+      'metroStationPlatforms',
+      'walls',
+      'trim',
+      'roofs',
+      'windows',
+    ];
+
+    let maxNormErr = 0;
+    let maxColErr = 0;
+    for (const layer of layers) {
+      const a = original[layer] as RawIndexedGeometryData | RawNonIndexedGeometryData | null;
+      const b = decoded[layer] as RawIndexedGeometryData | RawNonIndexedGeometryData | null;
+      if (!a && !b) continue;
+      assert.ok(a && b, `Layer ${String(layer)} presence mismatch on ${key}`);
+      // Positions must be byte-for-byte IDENTICAL
+      assert.deepEqual(a.positions, b.positions, `Positions must be identical on ${key}.${String(layer)}`);
+      // Normals error < 0.01
+      for (let i = 0; i < a.normals.length; i++) {
+        const err = Math.abs(a.normals[i] - b.normals[i]);
+        if (err > maxNormErr) maxNormErr = err;
+      }
+      // Colors error < 1/255
+      for (let i = 0; i < a.colors.length; i++) {
+        const err = Math.abs(a.colors[i] - b.colors[i]);
+        if (err > maxColErr) maxColErr = err;
+      }
+    }
+
+    assert.ok(
+      maxNormErr < 0.01,
+      `Tile ${key} max normal error ${maxNormErr.toFixed(5)} must be < 0.01`
+    );
+    assert.ok(
+      maxColErr < 1 / 255,
+      `Tile ${key} max color error ${maxColErr.toFixed(5)} must be < ${(1 / 255).toFixed(5)}`
+    );
+  }
 });

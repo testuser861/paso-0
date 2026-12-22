@@ -1,5 +1,14 @@
 import type { NeighborHeightGrids } from './aburraGeometry';
-import type { SerializableTileBundle } from './geometryCache';
+import {
+  cloneSerializableBundle,
+  collectBundleTransferables,
+  decodeGeometryBundleFromCache,
+  encodeGeometryBundleForCache,
+  isEncodedGeometryBundle,
+  type CachedGeometryPayload,
+  type EncodedGeometryBundle,
+  type SerializableTileBundle,
+} from './geometryCache';
 import {
   handleGeometryBuildRequest,
   type GeometryWorkerRequest,
@@ -163,6 +172,12 @@ interface QueuedTask {
   cancelled: boolean;
 }
 
+interface PendingCodecTask {
+  kind: 'encode' | 'decode';
+  resolve: (val: unknown) => void;
+  reject: (err: Error) => void;
+}
+
 function createGeometryWorkerSafe(): Worker | null {
   if (typeof Worker !== 'function') return null;
   try {
@@ -175,12 +190,14 @@ function createGeometryWorkerSafe(): Worker | null {
 /**
  * Priority pool of N = clamp(hardwareConcurrency - 1, 1, 4) geometry workers.
  * Each worker receives `graph.bin` once; tile builds return zero-copy transferable ArrayBuffers.
+ * Also performs cache quantization + gzip compression/decompression off the main thread.
  */
 export class GeometryWorkerPool {
   private readonly targetWorkerCount: number;
   private readonly slots: WorkerSlot[] = [];
   private readonly queue: QueuedTask[] = [];
   private readonly inFlight = new Map<number, QueuedTask>();
+  private readonly pendingCodec = new Map<number, PendingCodecTask>();
   private readonly customBuildHandler?: GeometryWorkerPoolOptions['customBuildHandler'];
 
   private graph: DecodedGraphBin | null = null;
@@ -190,6 +207,7 @@ export class GeometryWorkerPool {
   private totalWorkerBuildMs = 0;
   private disposed = false;
   private inlineBusy = false;
+  private codecRrIndex = 0;
 
   constructor(options: GeometryWorkerPoolOptions = {}) {
     this.targetWorkerCount = Math.max(
@@ -280,6 +298,73 @@ export class GeometryWorkerPool {
     return { requestId, promise };
   }
 
+  /**
+   * Quantizes + gzip-compresses a bundle for IndexedDB storage off the main thread when workers exist.
+   * Clones before transferring so caller-owned uploaded BufferGeometries are never detached.
+   */
+  encodeCache(bundle: SerializableTileBundle): Promise<EncodedGeometryBundle> {
+    if (this.disposed) return Promise.reject(new Error('GeometryWorkerPool disposed'));
+    if (this.slots.length === 0) {
+      return encodeGeometryBundleForCache(bundle);
+    }
+    const requestId = this.nextRequestId++;
+    const slot = this.slots[this.codecRrIndex++ % this.slots.length];
+    const cloned = cloneSerializableBundle(bundle);
+    const transfer = collectBundleTransferables(cloned);
+    return new Promise<EncodedGeometryBundle>((resolve, reject) => {
+      this.pendingCodec.set(requestId, {
+        kind: 'encode',
+        resolve: resolve as (v: unknown) => void,
+        reject,
+      });
+      try {
+        slot.worker.postMessage(
+          { type: 'encodeCache', requestId, bundle: cloned } satisfies GeometryWorkerRequest,
+          transfer
+        );
+      } catch (err) {
+        this.pendingCodec.delete(requestId);
+        reject(err instanceof Error ? err : new Error(String(err)));
+      }
+    });
+  }
+
+  /**
+   * Decompresses + dequantizes a cached bundle off the main thread when workers exist.
+   */
+  decodeCache(payload: CachedGeometryPayload): Promise<SerializableTileBundle> {
+    if (this.disposed) return Promise.reject(new Error('GeometryWorkerPool disposed'));
+    if (!isEncodedGeometryBundle(payload)) {
+      return Promise.resolve(payload);
+    }
+    if (this.slots.length === 0) {
+      return decodeGeometryBundleFromCache(payload);
+    }
+    const requestId = this.nextRequestId++;
+    const slot = this.slots[this.codecRrIndex++ % this.slots.length];
+    const copyBuf = payload.payload.slice(0);
+    const transferPayload: EncodedGeometryBundle = {
+      ...payload,
+      payload: copyBuf,
+    };
+    return new Promise<SerializableTileBundle>((resolve, reject) => {
+      this.pendingCodec.set(requestId, {
+        kind: 'decode',
+        resolve: resolve as (v: unknown) => void,
+        reject,
+      });
+      try {
+        slot.worker.postMessage(
+          { type: 'decodeCache', requestId, payload: transferPayload } satisfies GeometryWorkerRequest,
+          [copyBuf]
+        );
+      } catch (err) {
+        this.pendingCodec.delete(requestId);
+        reject(err instanceof Error ? err : new Error(String(err)));
+      }
+    });
+  }
+
   cancel(requestId: number): void {
     for (let i = 0; i < this.queue.length; i++) {
       if (this.queue[i].requestId === requestId) {
@@ -306,6 +391,22 @@ export class GeometryWorkerPool {
 
   private handleWorkerMessage(slot: WorkerSlot, msg: GeometryWorkerResponse | null): void {
     if (!msg || msg.type === 'graphReady') return;
+
+    if (
+      msg.type === 'encodeCacheOk' ||
+      msg.type === 'encodeCacheError' ||
+      msg.type === 'decodeCacheOk' ||
+      msg.type === 'decodeCacheError'
+    ) {
+      const codec = this.pendingCodec.get(msg.requestId);
+      if (!codec) return;
+      this.pendingCodec.delete(msg.requestId);
+      if (msg.type === 'encodeCacheOk') codec.resolve(msg.encoded);
+      else if (msg.type === 'decodeCacheOk') codec.resolve(msg.bundle);
+      else codec.reject(new Error(msg.message));
+      return;
+    }
+
     const reqId = msg.requestId;
     slot.busy = false;
     slot.activeRequestId = null;
@@ -487,5 +588,9 @@ export class GeometryWorkerPool {
       t.reject(new Error('Disposed'));
     });
     this.inFlight.clear();
+    this.pendingCodec.forEach((c) => {
+      c.reject(new Error('Disposed'));
+    });
+    this.pendingCodec.clear();
   }
 }

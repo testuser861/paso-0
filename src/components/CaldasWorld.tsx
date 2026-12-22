@@ -3302,10 +3302,31 @@ export const CaldasWorld: React.FC<CaldasWorldProps> = ({
                   <span className="text-right font-semibold">
                     {`${streamingTelemetry.startupMetrics.treeCacheHit ? 'Sí' : 'No'} · ${streamingTelemetry.startupMetrics.geometryCacheHits}/${streamingTelemetry.startupMetrics.geometryCacheMisses}`}
                   </span>
+                  <span className="text-[#f4f1ea]/65">Tamaño medio caché</span>
+                  <span className="text-right font-semibold">
+                    {streamingTelemetry.startupMetrics.cachedBundleCount > 0
+                      ? `${streamingTelemetry.startupMetrics.avgCachedBundleMb.toFixed(2)} MB (${streamingTelemetry.startupMetrics.cachedBundleCount})`
+                      : '—'}
+                  </span>
                   <span className="text-[#f4f1ea]/65">Máx frame zona nueva</span>
                   <span className="text-right font-semibold">
                     {`${streamingTelemetry.startupMetrics.maxZoneEntryFrameMs.toFixed(1)} ms`}
                   </span>
+                  {streamingTelemetry.startupMetrics.stuckTileEvents.length > 0 && (
+                    <>
+                      <span className="col-span-2 mt-1 border-t border-amber-400/30 pt-1 text-[9px] font-bold uppercase tracking-wider text-amber-300">
+                        Zonas lentas (&gt;3 s)
+                      </span>
+                      {streamingTelemetry.startupMetrics.stuckTileEvents.slice(-3).map((ev) => (
+                        <React.Fragment key={ev.key}>
+                          <span className="text-amber-200/80">{`${ev.key} (${ev.stage})`}</span>
+                          <span className="text-right font-semibold text-amber-200">
+                            {`${ev.ms} ms`}
+                          </span>
+                        </React.Fragment>
+                      ))}
+                    </>
+                  )}
                 </>
               )}
             </div>

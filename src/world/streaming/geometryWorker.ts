@@ -5,9 +5,13 @@ import {
 } from './aburraGeometry';
 import {
   collectBundleTransferables,
+  decodeGeometryBundleFromCache,
+  encodeGeometryBundleForCache,
   estimateSerializedBundleBytes,
   toSerializableMidBundle,
   toSerializableNearBundle,
+  type CachedGeometryPayload,
+  type EncodedGeometryBundle,
   type SerializableTileBundle,
 } from './geometryCache';
 import { decodeGraphBytes } from './aburraReaders';
@@ -34,6 +38,16 @@ export type GeometryWorkerRequest =
       heightSpacing: number;
     }
   | {
+      type: 'encodeCache';
+      requestId: number;
+      bundle: SerializableTileBundle;
+    }
+  | {
+      type: 'decodeCache';
+      requestId: number;
+      payload: CachedGeometryPayload;
+    }
+  | {
       type: 'cancel';
       requestId: number;
     };
@@ -56,6 +70,26 @@ export type GeometryWorkerResponse =
       type: 'buildError';
       requestId: number;
       tileKey: string;
+      message: string;
+    }
+  | {
+      type: 'encodeCacheOk';
+      requestId: number;
+      encoded: EncodedGeometryBundle;
+    }
+  | {
+      type: 'encodeCacheError';
+      requestId: number;
+      message: string;
+    }
+  | {
+      type: 'decodeCacheOk';
+      requestId: number;
+      bundle: SerializableTileBundle;
+    }
+  | {
+      type: 'decodeCacheError';
+      requestId: number;
       message: string;
     };
 
@@ -181,6 +215,49 @@ if (isDedicatedWorkerContext()) {
 
       if (msg.type === 'cancel') {
         cancelledIds.add(msg.requestId);
+        return;
+      }
+
+      if (msg.type === 'encodeCache') {
+        if (cancelledIds.delete(msg.requestId)) return;
+        void (async () => {
+          try {
+            const encoded = await encodeGeometryBundleForCache(msg.bundle);
+            if (cancelledIds.delete(msg.requestId)) return;
+            post(
+              { type: 'encodeCacheOk', requestId: msg.requestId, encoded },
+              [encoded.payload]
+            );
+          } catch (err) {
+            post({
+              type: 'encodeCacheError',
+              requestId: msg.requestId,
+              message: err instanceof Error ? err.message : String(err),
+            });
+          }
+        })();
+        return;
+      }
+
+      if (msg.type === 'decodeCache') {
+        if (cancelledIds.delete(msg.requestId)) return;
+        void (async () => {
+          try {
+            const bundle = await decodeGeometryBundleFromCache(msg.payload);
+            if (cancelledIds.delete(msg.requestId)) return;
+            const transfer = collectBundleTransferables(bundle);
+            post(
+              { type: 'decodeCacheOk', requestId: msg.requestId, bundle },
+              transfer
+            );
+          } catch (err) {
+            post({
+              type: 'decodeCacheError',
+              requestId: msg.requestId,
+              message: err instanceof Error ? err.message : String(err),
+            });
+          }
+        })();
         return;
       }
 

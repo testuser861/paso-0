@@ -17,8 +17,10 @@ export const GEOMETRY_GENERATOR_VERSION = 1;
 
 export const GEOMETRY_CACHE_DB_NAME = 'aburra-geometry-cache';
 export const GEOMETRY_CACHE_STORE_NAME = 'bundles';
-export const GEOMETRY_CACHE_DB_VERSION = 1;
+export const GEOMETRY_CACHE_META_STORE_NAME = 'meta';
+export const GEOMETRY_CACHE_DB_VERSION = 2;
 export const GEOMETRY_CACHE_MAX_BYTES = 150 * 1024 * 1024; // 150 MB LRU cap
+export const GEOMETRY_CACHE_EVICT_MIN_INTERVAL_MS = 30_000; // At most once every 30 s
 
 export interface SerializableSurfaceIndex {
   key: string;
@@ -89,18 +91,49 @@ export interface SerializableTileMidBundle {
 
 export type SerializableTileBundle = SerializableTileNearBundle | SerializableTileMidBundle;
 
+/**
+ * Compact quantized + optionally gzip-compressed representation persisted in IndexedDB.
+ * Normals are quantized to Int8 (x127, max err ~0.0039 < 0.01).
+ * Colors are quantized to Uint8 (with per-layer scale when HDR > 1.0, max err < 1/255).
+ * Positions, UVs, indices, surfaceIndex, and heights stay exact.
+ */
+export interface EncodedGeometryBundle {
+  format: 'abgc-v2';
+  ring: 'near' | 'mid';
+  compressed: boolean;
+  payload: ArrayBuffer;
+  rawBytes: number;
+  encodedBytes: number;
+}
+
+export type CachedGeometryPayload = SerializableTileBundle | EncodedGeometryBundle;
+
 export interface CachedGeometryRecord {
+  key: string;
+  generatorVersion: number;
+  bundle: CachedGeometryPayload;
+}
+
+export interface CachedGeometryMetaRecord {
   key: string;
   generatorVersion: number;
   byteLength: number;
   lastUsedMs: number;
-  bundle: SerializableTileBundle;
 }
 
 export interface GeometryCacheStore {
-  get(key: string): Promise<SerializableTileBundle | null>;
-  set(key: string, bundle: SerializableTileBundle, byteLength?: number): Promise<boolean>;
+  get(key: string): Promise<CachedGeometryPayload | null>;
+  set(key: string, bundle: CachedGeometryPayload, byteLength?: number): Promise<boolean>;
   clear(): Promise<boolean>;
+}
+
+export function isEncodedGeometryBundle(val: unknown): val is EncodedGeometryBundle {
+  return (
+    typeof val === 'object' &&
+    val !== null &&
+    (val as EncodedGeometryBundle).format === 'abgc-v2' &&
+    (val as EncodedGeometryBundle).payload instanceof ArrayBuffer
+  );
 }
 
 /**
@@ -438,7 +471,8 @@ export function cloneSerializableBundle(bundle: SerializableTileBundle): Seriali
 
   if (bundle.ring === 'near') {
     const si = bundle.surfaceIndex;
-    const sameGraded = si.gradedHeightsY.buffer === bundle.gradedHeightsY.buffer &&
+    const sameGraded =
+      si.gradedHeightsY.buffer === bundle.gradedHeightsY.buffer &&
       si.gradedHeightsY.byteOffset === bundle.gradedHeightsY.byteOffset &&
       si.gradedHeightsY.length === bundle.gradedHeightsY.length;
     return {
@@ -502,6 +536,503 @@ export function cloneSerializableBundle(bundle: SerializableTileBundle): Seriali
   };
 }
 
+// ---------------------------------------------------------------------------
+// Quantization + CompressionStream('gzip') envelope for compact cache storage
+// ---------------------------------------------------------------------------
+
+type ChunkEncoding =
+  | 'f32'
+  | 'i32'
+  | 'u32'
+  | 'u16'
+  | 'u8'
+  | 'n-i8'
+  | 'c-u8';
+
+interface EnvelopeChunkDesc {
+  enc: ChunkEncoding;
+  off: number;
+  byteLen: number;
+  len: number;
+  scale?: number;
+}
+
+interface EnvelopeHeader {
+  ring: 'near' | 'mid';
+  props: TilePropPlacements;
+  metroStations?: MetroStationPlacement[];
+  surfaceMeta?: {
+    key: string;
+    ix: number;
+    iz: number;
+    centerX: number;
+    centerZ: number;
+    tileSizeM: number;
+    cellSizeM: number;
+    gridDim: number;
+    srcN: number;
+    spacingM: number;
+    quadCount: number;
+    extraTriCount: number;
+    sameGraded: boolean;
+  };
+  hasJunctionDebug?: boolean;
+  layers: Record<string, {
+    indexed?: boolean;
+    positions: number;
+    normals: number;
+    uvs: number;
+    colors: number;
+    indices?: number;
+    matParams?: number;
+  }>;
+  arrays: Record<string, number>;
+  chunks: EnvelopeChunkDesc[];
+}
+
+function quantizeNormalsToInt8(src: Float32Array): Int8Array {
+  const out = new Int8Array(src.length);
+  for (let i = 0; i < src.length; i++) {
+    const v = src[i];
+    const clamped = v < -1 ? -1 : v > 1 ? 1 : v;
+    out[i] = Math.round(clamped * 127);
+  }
+  return out;
+}
+
+function dequantizeNormalsFromInt8(src: Int8Array): Float32Array {
+  const out = new Float32Array(src.length);
+  const inv = 1 / 127;
+  for (let i = 0; i < src.length; i++) {
+    out[i] = src[i] * inv;
+  }
+  return out;
+}
+
+function quantizeColorsToUint8(src: Float32Array): { data: Uint8Array; scale: number; rawFallback?: boolean } {
+  let cMin = Infinity;
+  let cMax = -Infinity;
+  for (let i = 0; i < src.length; i++) {
+    const v = src[i];
+    if (v < cMin) cMin = v;
+    if (v > cMax) cMax = v;
+  }
+  if (!Number.isFinite(cMin) || !Number.isFinite(cMax)) {
+    return { data: new Uint8Array(src.length), scale: 1 };
+  }
+  // If any color is negative or extreme HDR (> 2.0), fall back to exact f32 to stay < 1/255 error.
+  if (cMin < 0 || cMax > 2.0) {
+    return { data: new Uint8Array(0), scale: 1, rawFallback: true };
+  }
+  // Real Aburrá vertex colors can reach ~1.18 (brightened sunlit tints); scale keeps err <= 0.5*1.18/255 < 1/255.
+  const scale = cMax > 1.0 ? cMax : 1.0;
+  const invScale = 255 / scale;
+  const out = new Uint8Array(src.length);
+  for (let i = 0; i < src.length; i++) {
+    const q = Math.round(src[i] * invScale);
+    out[i] = q < 0 ? 0 : q > 255 ? 255 : q;
+  }
+  return { data: out, scale };
+}
+
+function dequantizeColorsFromUint8(src: Uint8Array, scale: number): Float32Array {
+  const out = new Float32Array(src.length);
+  const factor = scale / 255;
+  for (let i = 0; i < src.length; i++) {
+    out[i] = src[i] * factor;
+  }
+  return out;
+}
+
+function align4(n: number): number {
+  return (n + 3) & ~3;
+}
+
+async function gzipCompressBytes(input: Uint8Array): Promise<ArrayBuffer | null> {
+  if (typeof CompressionStream !== 'function') return null;
+  try {
+    const cs = new CompressionStream('gzip');
+    const writer = cs.writable.getWriter();
+    const copy = new Uint8Array(input.byteLength);
+    copy.set(input);
+    const writePromise = writer.write(copy).then(() => writer.close());
+    const reader = cs.readable.getReader();
+    const parts: Uint8Array[] = [];
+    let total = 0;
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (value && value.byteLength > 0) {
+        parts.push(value);
+        total += value.byteLength;
+      }
+    }
+    await writePromise;
+    const merged = new Uint8Array(total);
+    let offset = 0;
+    for (let i = 0; i < parts.length; i++) {
+      merged.set(parts[i], offset);
+      offset += parts[i].byteLength;
+    }
+    return merged.buffer;
+  } catch {
+    return null;
+  }
+}
+
+async function gzipDecompressBytes(input: ArrayBuffer): Promise<Uint8Array> {
+  if (typeof DecompressionStream !== 'function') {
+    throw new Error('DecompressionStream unavailable');
+  }
+  const ds = new DecompressionStream('gzip');
+  const writer = ds.writable.getWriter();
+  const writePromise = writer.write(new Uint8Array(input)).then(() => writer.close());
+  const reader = ds.readable.getReader();
+  const parts: Uint8Array[] = [];
+  let total = 0;
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    if (value && value.byteLength > 0) {
+      parts.push(value);
+      total += value.byteLength;
+    }
+  }
+  await writePromise;
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (let i = 0; i < parts.length; i++) {
+    merged.set(parts[i], offset);
+    offset += parts[i].byteLength;
+  }
+  return merged;
+}
+
+/**
+ * Quantizes normals (Int8 x127) and colors (Uint8 normalized, with scale for HDR > 1.0),
+ * packs all bundle layers into one contiguous binary envelope, and compresses it with
+ * `CompressionStream('gzip')` when available. Positions, UVs, indices, heights, and
+ * surfaceIndex remain exact.
+ */
+export async function encodeGeometryBundleForCache(
+  bundle: SerializableTileBundle
+): Promise<EncodedGeometryBundle> {
+  const rawBytes = estimateSerializedBundleBytes(bundle);
+  const chunks: EnvelopeChunkDesc[] = [];
+  const rawParts: Uint8Array[] = [];
+  let cursor = 0;
+
+  const pushBytes = (
+    bytes: Uint8Array,
+    enc: ChunkEncoding,
+    len: number,
+    scale?: number
+  ): number => {
+    const idx = chunks.length;
+    const off = cursor;
+    const desc: EnvelopeChunkDesc = { enc, off, byteLen: bytes.byteLength, len };
+    if (scale !== undefined) desc.scale = scale;
+    chunks.push(desc);
+    rawParts.push(bytes);
+    cursor = align4(cursor + bytes.byteLength);
+    return idx;
+  };
+
+  const pushView = (
+    view: Float32Array | Int32Array | Uint32Array | Uint16Array | Uint8Array | Int8Array,
+    enc: ChunkEncoding,
+    scale?: number
+  ): number => {
+    const bytes = new Uint8Array(view.buffer, view.byteOffset, view.byteLength);
+    return pushBytes(bytes, enc, view.length, scale);
+  };
+
+  const pushLayer = (
+    data: RawIndexedGeometryData | RawNonIndexedGeometryData | null | undefined,
+    indexed: boolean
+  ) => {
+    if (!data) return null;
+    const positions = pushView(data.positions, 'f32');
+    const qNorm = quantizeNormalsToInt8(data.normals);
+    const normals = pushView(qNorm, 'n-i8');
+    const uvs = pushView(data.uvs, 'f32');
+    const qCol = quantizeColorsToUint8(data.colors);
+    const colors = qCol.rawFallback
+      ? pushView(data.colors, 'f32')
+      : pushView(qCol.data, 'c-u8', qCol.scale);
+    const desc: EnvelopeHeader['layers'][string] = {
+      indexed,
+      positions,
+      normals,
+      uvs,
+      colors,
+    };
+    if (indexed && 'indices' in data && data.indices) {
+      desc.indices = pushView(
+        data.indices,
+        data.indices instanceof Uint32Array ? 'u32' : 'u16'
+      );
+    }
+    if (!indexed && 'matParams' in data && data.matParams) {
+      desc.matParams = pushView(data.matParams, 'f32');
+    }
+    return desc;
+  };
+
+  const layers: EnvelopeHeader['layers'] = {};
+  const arrays: Record<string, number> = {};
+
+  const addLayer = (
+    name: string,
+    data: RawIndexedGeometryData | RawNonIndexedGeometryData | null | undefined,
+    indexed = false
+  ) => {
+    const desc = pushLayer(data, indexed);
+    if (desc) layers[name] = desc;
+  };
+
+  addLayer('terrain', bundle.terrain, true);
+  addLayer('roads', bundle.roads);
+  addLayer('intersections', bundle.intersections);
+  addLayer('roadMarkings', bundle.roadMarkings);
+  addLayer('sidewalks', bundle.sidewalks);
+  addLayer('bridges', bundle.bridges);
+  addLayer('water', bundle.water);
+  addLayer('green', bundle.green);
+  addLayer('plazas', bundle.plazas);
+  addLayer('rail', bundle.rail);
+  arrays.gradedHeightsY = pushView(bundle.gradedHeightsY, 'f32');
+
+  const header: EnvelopeHeader = {
+    ring: bundle.ring,
+    props: bundle.props,
+    layers,
+    arrays,
+    chunks,
+  };
+
+  if (bundle.ring === 'near') {
+    addLayer('tunnelPortals', bundle.tunnelPortals);
+    addLayer('metroStationPlatforms', bundle.metroStationPlatforms);
+    addLayer('walls', bundle.walls);
+    addLayer('trim', bundle.trim);
+    addLayer('roofs', bundle.roofs);
+    addLayer('windows', bundle.windows);
+    header.metroStations = bundle.metroStations;
+
+    const si = bundle.surfaceIndex;
+    const sameGraded =
+      si.gradedHeightsY.buffer === bundle.gradedHeightsY.buffer &&
+      si.gradedHeightsY.byteOffset === bundle.gradedHeightsY.byteOffset &&
+      si.gradedHeightsY.length === bundle.gradedHeightsY.length;
+    header.surfaceMeta = {
+      key: si.key,
+      ix: si.ix,
+      iz: si.iz,
+      centerX: si.centerX,
+      centerZ: si.centerZ,
+      tileSizeM: si.tileSizeM,
+      cellSizeM: si.cellSizeM,
+      gridDim: si.gridDim,
+      srcN: si.srcN,
+      spacingM: si.spacingM,
+      quadCount: si.quadCount,
+      extraTriCount: si.extraTriCount,
+      sameGraded,
+    };
+    arrays.siRawHeightsY = pushView(si.rawHeightsY, 'f32');
+    if (!sameGraded) {
+      arrays.siGradedHeightsY = pushView(si.gradedHeightsY, 'f32');
+    }
+    arrays.siQuads = pushView(si.quads, 'f32');
+    arrays.siMeta = pushView(si.meta, 'u8');
+    arrays.siCellStarts = pushView(si.cellStarts, 'i32');
+    arrays.siCellIndices = pushView(si.cellIndices, 'i32');
+    arrays.siExtraTris = pushView(si.extraTris, 'f32');
+    arrays.siExtraTriMeta = pushView(si.extraTriMeta, 'u8');
+    arrays.siTriCellStarts = pushView(si.triCellStarts, 'i32');
+    arrays.siTriCellIndices = pushView(si.triCellIndices, 'i32');
+
+    if (bundle.junctionDebug) {
+      header.hasJunctionDebug = true;
+      arrays.juncPolygonLines = pushView(bundle.junctionDebug.polygonLines, 'f32');
+      arrays.juncCutPointMarkers = pushView(bundle.junctionDebug.cutPointMarkers, 'f32');
+    }
+  } else {
+    addLayer('buildingsSimple', bundle.buildingsSimple);
+  }
+
+  const headerBytes = new TextEncoder().encode(JSON.stringify(header));
+  const dataStart = align4(4 + headerBytes.byteLength);
+  const full = new Uint8Array(dataStart + cursor);
+  new DataView(full.buffer).setUint32(0, headerBytes.byteLength, true);
+  full.set(headerBytes, 4);
+  for (let i = 0; i < rawParts.length; i++) {
+    full.set(rawParts[i], dataStart + chunks[i].off);
+  }
+
+  const gz = await gzipCompressBytes(full);
+  if (gz && gz.byteLength < full.byteLength) {
+    return {
+      format: 'abgc-v2',
+      ring: bundle.ring,
+      compressed: true,
+      payload: gz,
+      rawBytes,
+      encodedBytes: gz.byteLength,
+    };
+  }
+  return {
+    format: 'abgc-v2',
+    ring: bundle.ring,
+    compressed: false,
+    payload: full.buffer,
+    rawBytes,
+    encodedBytes: full.byteLength,
+  };
+}
+
+/**
+ * Decodes an `EncodedGeometryBundle` (decompressing gzip if needed and dequantizing
+ * normals/colors) or returns an already-decoded `SerializableTileBundle`.
+ */
+export async function decodeGeometryBundleFromCache(
+  input: CachedGeometryPayload
+): Promise<SerializableTileBundle> {
+  if (!isEncodedGeometryBundle(input)) {
+    return input;
+  }
+  const raw = input.compressed
+    ? await gzipDecompressBytes(input.payload)
+    : new Uint8Array(input.payload);
+  const headerLen = new DataView(raw.buffer, raw.byteOffset, raw.byteLength).getUint32(0, true);
+  const headerJson = new TextDecoder().decode(raw.subarray(4, 4 + headerLen));
+  const header = JSON.parse(headerJson) as EnvelopeHeader;
+  const dataStart = align4(4 + headerLen);
+
+  const readChunk = (idx: number): Float32Array | Int32Array | Uint32Array | Uint16Array | Uint8Array => {
+    const desc = header.chunks[idx];
+    const start = dataStart + desc.off;
+    const slice = raw.slice(start, start + desc.byteLen);
+    switch (desc.enc) {
+      case 'f32':
+        return new Float32Array(slice.buffer, 0, desc.len);
+      case 'i32':
+        return new Int32Array(slice.buffer, 0, desc.len);
+      case 'u32':
+        return new Uint32Array(slice.buffer, 0, desc.len);
+      case 'u16':
+        return new Uint16Array(slice.buffer, 0, desc.len);
+      case 'u8':
+        return slice;
+      case 'n-i8':
+        return dequantizeNormalsFromInt8(new Int8Array(slice.buffer, 0, desc.len));
+      case 'c-u8':
+        return dequantizeColorsFromUint8(slice, desc.scale ?? 1.0);
+    }
+  };
+
+  const readIndexed = (name: string): RawIndexedGeometryData => {
+    const desc = header.layers[name];
+    return {
+      positions: readChunk(desc.positions) as Float32Array,
+      normals: readChunk(desc.normals) as Float32Array,
+      uvs: readChunk(desc.uvs) as Float32Array,
+      colors: readChunk(desc.colors) as Float32Array,
+      indices: readChunk(desc.indices!) as Uint16Array | Uint32Array,
+    };
+  };
+
+  const readNonIndexed = (name: string): RawNonIndexedGeometryData | null => {
+    const desc = header.layers[name];
+    if (!desc) return null;
+    return {
+      positions: readChunk(desc.positions) as Float32Array,
+      normals: readChunk(desc.normals) as Float32Array,
+      uvs: readChunk(desc.uvs) as Float32Array,
+      colors: readChunk(desc.colors) as Float32Array,
+      matParams: desc.matParams !== undefined ? (readChunk(desc.matParams) as Float32Array) : undefined,
+    };
+  };
+
+  const gradedHeightsY = readChunk(header.arrays.gradedHeightsY) as Float32Array;
+
+  if (header.ring === 'near') {
+    const sm = header.surfaceMeta!;
+    return {
+      ring: 'near',
+      terrain: readIndexed('terrain'),
+      roads: readNonIndexed('roads'),
+      intersections: readNonIndexed('intersections'),
+      roadMarkings: readNonIndexed('roadMarkings'),
+      sidewalks: readNonIndexed('sidewalks'),
+      bridges: readNonIndexed('bridges'),
+      tunnelPortals: readNonIndexed('tunnelPortals'),
+      water: readNonIndexed('water'),
+      green: readNonIndexed('green'),
+      plazas: readNonIndexed('plazas'),
+      rail: readNonIndexed('rail'),
+      metroStationPlatforms: readNonIndexed('metroStationPlatforms'),
+      metroStations: header.metroStations ?? [],
+      walls: readNonIndexed('walls'),
+      trim: readNonIndexed('trim'),
+      roofs: readNonIndexed('roofs'),
+      windows: readNonIndexed('windows'),
+      props: header.props,
+      gradedHeightsY,
+      surfaceIndex: {
+        key: sm.key,
+        ix: sm.ix,
+        iz: sm.iz,
+        centerX: sm.centerX,
+        centerZ: sm.centerZ,
+        tileSizeM: sm.tileSizeM,
+        cellSizeM: sm.cellSizeM,
+        gridDim: sm.gridDim,
+        rawHeightsY: readChunk(header.arrays.siRawHeightsY) as Float32Array,
+        gradedHeightsY: sm.sameGraded
+          ? gradedHeightsY
+          : (readChunk(header.arrays.siGradedHeightsY) as Float32Array),
+        srcN: sm.srcN,
+        spacingM: sm.spacingM,
+        quads: readChunk(header.arrays.siQuads) as Float32Array,
+        meta: readChunk(header.arrays.siMeta) as Uint8Array,
+        quadCount: sm.quadCount,
+        cellStarts: readChunk(header.arrays.siCellStarts) as Int32Array,
+        cellIndices: readChunk(header.arrays.siCellIndices) as Int32Array,
+        extraTris: readChunk(header.arrays.siExtraTris) as Float32Array,
+        extraTriMeta: readChunk(header.arrays.siExtraTriMeta) as Uint8Array,
+        extraTriCount: sm.extraTriCount,
+        triCellStarts: readChunk(header.arrays.siTriCellStarts) as Int32Array,
+        triCellIndices: readChunk(header.arrays.siTriCellIndices) as Int32Array,
+      },
+      junctionDebug: header.hasJunctionDebug
+        ? {
+            polygonLines: readChunk(header.arrays.juncPolygonLines) as Float32Array,
+            cutPointMarkers: readChunk(header.arrays.juncCutPointMarkers) as Float32Array,
+          }
+        : null,
+    };
+  }
+
+  return {
+    ring: 'mid',
+    terrain: readIndexed('terrain'),
+    roads: readNonIndexed('roads'),
+    intersections: readNonIndexed('intersections'),
+    roadMarkings: readNonIndexed('roadMarkings'),
+    sidewalks: readNonIndexed('sidewalks'),
+    bridges: readNonIndexed('bridges'),
+    water: readNonIndexed('water'),
+    green: readNonIndexed('green'),
+    plazas: readNonIndexed('plazas'),
+    rail: readNonIndexed('rail'),
+    buildingsSimple: readNonIndexed('buildingsSimple'),
+    props: header.props,
+    gradedHeightsY,
+  };
+}
+
 /**
  * Fast synchronous 64-bit FNV-1a-style double hash over a Uint8Array (hex, 16 chars)
  * used as a zero-overhead content hash when SHA-1 is not needed or no ETag is returned.
@@ -530,12 +1061,14 @@ export async function hashBytesSha1Hex(bytes: Uint8Array): Promise<string> {
     typeof crypto.subtle.digest === 'function'
   ) {
     try {
-      const view = bytes.buffer instanceof ArrayBuffer
-        ? new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength)
-        : new Uint8Array(bytes);
-      const copy = view.byteOffset === 0 && view.byteLength === view.buffer.byteLength
-        ? view
-        : view.slice();
+      const view =
+        bytes.buffer instanceof ArrayBuffer
+          ? new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+          : new Uint8Array(bytes);
+      const copy =
+        view.byteOffset === 0 && view.byteLength === view.buffer.byteLength
+          ? view
+          : view.slice();
       const digest = await crypto.subtle.digest('SHA-1', copy as unknown as BufferSource);
       const arr = new Uint8Array(digest);
       let hex = '';
@@ -551,13 +1084,95 @@ export async function hashBytesSha1Hex(bytes: Uint8Array): Promise<string> {
 }
 
 /**
+ * Computes LRU eviction keys ONLY from the tiny `meta` object store (NEVER opens a cursor
+ * or reads any record from the heavy `bundles` store). Deletes evicted keys from both stores
+ * only if `totalBytes > maxBytes`.
+ */
+export async function evictGeometryCacheOverBudget(
+  db: IDBDatabase,
+  maxBytes: number
+): Promise<string[]> {
+  const metas = await new Promise<CachedGeometryMetaRecord[]>((resolve) => {
+    try {
+      const tx = db.transaction(GEOMETRY_CACHE_META_STORE_NAME, 'readonly');
+      const metaStore = tx.objectStore(GEOMETRY_CACHE_META_STORE_NAME);
+      if (typeof metaStore.getAll === 'function') {
+        const req = metaStore.getAll();
+        req.onsuccess = () => {
+          resolve((req.result as CachedGeometryMetaRecord[] | undefined) ?? []);
+        };
+        req.onerror = () => resolve([]);
+        return;
+      }
+      const out: CachedGeometryMetaRecord[] = [];
+      const cursorReq = metaStore.openCursor();
+      cursorReq.onsuccess = () => {
+        const cursor = cursorReq.result;
+        if (cursor) {
+          if (cursor.value) out.push(cursor.value as CachedGeometryMetaRecord);
+          cursor.continue();
+        } else {
+          resolve(out);
+        }
+      };
+      cursorReq.onerror = () => resolve(out);
+    } catch {
+      resolve([]);
+    }
+  });
+
+  let totalBytes = 0;
+  for (let i = 0; i < metas.length; i++) {
+    const bl = metas[i]?.byteLength;
+    if (typeof bl === 'number' && bl > 0) totalBytes += bl;
+  }
+  if (totalBytes <= maxBytes) return [];
+
+  metas.sort((a, b) => (a.lastUsedMs || 0) - (b.lastUsedMs || 0));
+  const keysToDelete: string[] = [];
+  for (let i = 0; i < metas.length && totalBytes > maxBytes; i++) {
+    const m = metas[i];
+    if (!m || typeof m.key !== 'string') continue;
+    keysToDelete.push(m.key);
+    totalBytes -= typeof m.byteLength === 'number' && m.byteLength > 0 ? m.byteLength : 0;
+  }
+  if (keysToDelete.length === 0) return [];
+
+  await new Promise<void>((resolve) => {
+    try {
+      const tx = db.transaction(
+        [GEOMETRY_CACHE_STORE_NAME, GEOMETRY_CACHE_META_STORE_NAME],
+        'readwrite'
+      );
+      const bundleStore = tx.objectStore(GEOMETRY_CACHE_STORE_NAME);
+      const metaStore = tx.objectStore(GEOMETRY_CACHE_META_STORE_NAME);
+      for (let i = 0; i < keysToDelete.length; i++) {
+        bundleStore.delete(keysToDelete[i]);
+        metaStore.delete(keysToDelete[i]);
+      }
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+      tx.onabort = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+  return keysToDelete;
+}
+
+/**
  * Creates a persistent IndexedDB LRU store capped at `maxBytes` (default 150 MB).
+ * - `get()` uses a `readonly` transaction on `bundles` only (never blocks behind writes).
+ * - `meta` object store holds tiny `{ key, generatorVersion, byteLength, lastUsedMs }` records.
+ * - `evictOverBudget()` reads ONLY `meta` and runs at most once every 30 s.
  * Every operation fails gracefully (returning `null`/`false`) so the app always rebuilds cleanly.
  */
 export function createIndexedDbGeometryCacheStore(
-  maxBytes = GEOMETRY_CACHE_MAX_BYTES
+  maxBytes = GEOMETRY_CACHE_MAX_BYTES,
+  evictMinIntervalMs = GEOMETRY_CACHE_EVICT_MIN_INTERVAL_MS
 ): GeometryCacheStore {
   let dbPromise: Promise<IDBDatabase | null> | null = null;
+  let lastEvictMs = 0;
 
   const openDb = (): Promise<IDBDatabase | null> => {
     if (typeof indexedDB === 'undefined') return Promise.resolve(null);
@@ -565,10 +1180,18 @@ export function createIndexedDbGeometryCacheStore(
     dbPromise = new Promise<IDBDatabase | null>((resolve) => {
       try {
         const req = indexedDB.open(GEOMETRY_CACHE_DB_NAME, GEOMETRY_CACHE_DB_VERSION);
-        req.onupgradeneeded = () => {
+        req.onupgradeneeded = (ev) => {
           const db = req.result;
+          const oldVersion = (ev as IDBVersionChangeEvent).oldVersion ?? 0;
+          // Upgrade from v1 -> v2: recreate bundles store so incompatible uncompressed records are dropped
+          if (oldVersion < 2 && db.objectStoreNames.contains(GEOMETRY_CACHE_STORE_NAME)) {
+            db.deleteObjectStore(GEOMETRY_CACHE_STORE_NAME);
+          }
           if (!db.objectStoreNames.contains(GEOMETRY_CACHE_STORE_NAME)) {
             db.createObjectStore(GEOMETRY_CACHE_STORE_NAME, { keyPath: 'key' });
+          }
+          if (!db.objectStoreNames.contains(GEOMETRY_CACHE_META_STORE_NAME)) {
+            db.createObjectStore(GEOMETRY_CACHE_META_STORE_NAME, { keyPath: 'key' });
           }
         };
         req.onsuccess = () => resolve(req.result);
@@ -581,66 +1204,45 @@ export function createIndexedDbGeometryCacheStore(
     return dbPromise;
   };
 
-  const evictOverBudget = (db: IDBDatabase): Promise<void> =>
-    new Promise<void>((resolve) => {
-      try {
-        const tx = db.transaction(GEOMETRY_CACHE_STORE_NAME, 'readwrite');
-        const store = tx.objectStore(GEOMETRY_CACHE_STORE_NAME);
-        const metas: Array<{ key: string; byteLength: number; lastUsedMs: number }> = [];
-        let totalBytes = 0;
-
-        const cursorReq = store.openCursor();
-        cursorReq.onsuccess = () => {
-          const cursor = cursorReq.result;
-          if (cursor) {
-            const val = cursor.value as CachedGeometryRecord | undefined;
-            if (val && typeof val.key === 'string') {
-              const bl = typeof val.byteLength === 'number' && val.byteLength > 0 ? val.byteLength : 0;
-              const lu = typeof val.lastUsedMs === 'number' ? val.lastUsedMs : 0;
-              metas.push({ key: val.key, byteLength: bl, lastUsedMs: lu });
-              totalBytes += bl;
-            }
-            cursor.continue();
-            return;
-          }
-          if (totalBytes <= maxBytes) {
-            return;
-          }
-          metas.sort((a, b) => a.lastUsedMs - b.lastUsedMs);
-          for (let i = 0; i < metas.length && totalBytes > maxBytes; i++) {
-            store.delete(metas[i].key);
-            totalBytes -= metas[i].byteLength;
-          }
-        };
-        tx.oncomplete = () => resolve();
-        tx.onerror = () => resolve();
-        tx.onabort = () => resolve();
-      } catch {
-        resolve();
-      }
-    });
+  const touchMetaBestEffort = (db: IDBDatabase, key: string): void => {
+    try {
+      const tx = db.transaction(GEOMETRY_CACHE_META_STORE_NAME, 'readwrite');
+      const metaStore = tx.objectStore(GEOMETRY_CACHE_META_STORE_NAME);
+      const getReq = metaStore.get(key);
+      getReq.onsuccess = () => {
+        const m = getReq.result as CachedGeometryMetaRecord | undefined;
+        if (!m || m.key !== key) return;
+        m.lastUsedMs = Date.now();
+        try {
+          metaStore.put(m);
+        } catch {
+          // Ignore LRU timestamp update error
+        }
+      };
+    } catch {
+      // Never fail or block a get() on LRU timestamp refresh
+    }
+  };
 
   return {
-    async get(key: string): Promise<SerializableTileBundle | null> {
+    async get(key: string): Promise<CachedGeometryPayload | null> {
       const db = await openDb();
       if (!db) return null;
-      return new Promise<SerializableTileBundle | null>((resolve) => {
+      const result = await new Promise<CachedGeometryPayload | null>((resolve) => {
         try {
-          const tx = db.transaction(GEOMETRY_CACHE_STORE_NAME, 'readwrite');
+          const tx = db.transaction(GEOMETRY_CACHE_STORE_NAME, 'readonly');
           const store = tx.objectStore(GEOMETRY_CACHE_STORE_NAME);
           const req = store.get(key);
           req.onsuccess = () => {
             const rec = req.result as CachedGeometryRecord | undefined;
-            if (!rec || rec.key !== key || rec.generatorVersion !== GEOMETRY_GENERATOR_VERSION || !rec.bundle) {
+            if (
+              !rec ||
+              rec.key !== key ||
+              rec.generatorVersion !== GEOMETRY_GENERATOR_VERSION ||
+              !rec.bundle
+            ) {
               resolve(null);
               return;
-            }
-            // Refresh LRU timestamp best-effort
-            rec.lastUsedMs = Date.now();
-            try {
-              store.put(rec);
-            } catch {
-              // Ignore LRU timestamp update error
             }
             resolve(rec.bundle);
           };
@@ -649,25 +1251,40 @@ export function createIndexedDbGeometryCacheStore(
           resolve(null);
         }
       });
+      if (result) {
+        touchMetaBestEffort(db, key);
+      }
+      return result;
     },
 
-    async set(key: string, bundle: SerializableTileBundle, byteLength?: number): Promise<boolean> {
+    async set(key: string, bundle: CachedGeometryPayload, byteLength?: number): Promise<boolean> {
       const db = await openDb();
       if (!db) return false;
-      const estimated = byteLength ?? estimateSerializedBundleBytes(bundle);
+      const estimated =
+        byteLength ??
+        (isEncodedGeometryBundle(bundle)
+          ? bundle.encodedBytes
+          : estimateSerializedBundleBytes(bundle));
       if (estimated > maxBytes) return false;
       const rec: CachedGeometryRecord = {
         key,
         generatorVersion: GEOMETRY_GENERATOR_VERSION,
+        bundle,
+      };
+      const meta: CachedGeometryMetaRecord = {
+        key,
+        generatorVersion: GEOMETRY_GENERATOR_VERSION,
         byteLength: estimated,
         lastUsedMs: Date.now(),
-        bundle,
       };
       const ok = await new Promise<boolean>((resolve) => {
         try {
-          const tx = db.transaction(GEOMETRY_CACHE_STORE_NAME, 'readwrite');
-          const store = tx.objectStore(GEOMETRY_CACHE_STORE_NAME);
-          store.put(rec);
+          const tx = db.transaction(
+            [GEOMETRY_CACHE_STORE_NAME, GEOMETRY_CACHE_META_STORE_NAME],
+            'readwrite'
+          );
+          tx.objectStore(GEOMETRY_CACHE_STORE_NAME).put(rec);
+          tx.objectStore(GEOMETRY_CACHE_META_STORE_NAME).put(meta);
           tx.oncomplete = () => resolve(true);
           tx.onerror = () => resolve(false);
           tx.onabort = () => resolve(false);
@@ -676,7 +1293,11 @@ export function createIndexedDbGeometryCacheStore(
         }
       });
       if (ok) {
-        await evictOverBudget(db);
+        const now = Date.now();
+        if (now - lastEvictMs >= evictMinIntervalMs) {
+          lastEvictMs = now;
+          void evictGeometryCacheOverBudget(db, maxBytes);
+        }
       }
       return ok;
     },
@@ -686,8 +1307,12 @@ export function createIndexedDbGeometryCacheStore(
       if (!db) return false;
       return new Promise<boolean>((resolve) => {
         try {
-          const tx = db.transaction(GEOMETRY_CACHE_STORE_NAME, 'readwrite');
+          const tx = db.transaction(
+            [GEOMETRY_CACHE_STORE_NAME, GEOMETRY_CACHE_META_STORE_NAME],
+            'readwrite'
+          );
           tx.objectStore(GEOMETRY_CACHE_STORE_NAME).clear();
+          tx.objectStore(GEOMETRY_CACHE_META_STORE_NAME).clear();
           tx.oncomplete = () => resolve(true);
           tx.onerror = () => resolve(false);
           tx.onabort = () => resolve(false);

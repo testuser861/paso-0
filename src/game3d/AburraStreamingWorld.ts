@@ -52,6 +52,17 @@ import type { TileTreeInput, TreeNurseryModelInfo, TreeSystem, TreeSystemStats }
 export const DEFAULT_MAX_TILES_PER_FRAME = 1;
 export const DEFAULT_BUILD_BUDGET_MS = 2.0;
 export const DEFAULT_UPLOAD_BUDGET_MS = 4.0;
+export const CACHE_GET_RACE_TIMEOUT_MS = 40;
+export const CACHE_WRITE_MIN_INTERVAL_MS = 1000;
+export const CACHE_WRITE_FALLBACK_DELAY_MS = 2000;
+export const STUCK_TILE_THRESHOLD_MS = 3000;
+
+export interface StuckTileEvent {
+  key: string;
+  stage: 'cache' | 'worker' | 'upload';
+  ms: number;
+  atMs: number;
+}
 
 const NEIGHBOR_N = 1;
 const NEIGHBOR_S = 2;
@@ -135,6 +146,14 @@ export interface AburraStreamingWorldOptions {
   geometryPool?: GeometryWorkerPool;
   /** Optional IndexedDB geometry bundle cache store (null disables caching). */
   geometryCache?: GeometryCacheStore | null;
+  /** Override 40 ms parallel cache read race timeout (ms). */
+  cacheGetTimeoutMs?: number;
+  /** Override minimum spacing between deferred cache writes (default 1000 ms). */
+  cacheWriteMinIntervalMs?: number;
+  /** Override fallback delay when requestIdleCallback is unavailable (default 2000 ms). */
+  cacheWriteFallbackDelayMs?: number;
+  /** Override 3 s stuck-tile watchdog threshold (ms). */
+  stuckTileThresholdMs?: number;
 }
 
 export interface AburraGeometryPerfCounters {
@@ -146,6 +165,10 @@ export interface AburraGeometryPerfCounters {
   usingWorkers: boolean;
   pendingAsyncBuilds: number;
   queuedUploads: number;
+  pendingCacheWrites: number;
+  avgCachedBundleBytes: number;
+  cachedBundleCount: number;
+  stuckTileEvents: StuckTileEvent[];
 }
 
 export interface AburraStreamingWorldStats {
@@ -342,10 +365,24 @@ export class AburraStreamingWorld {
   private readonly geometryPool: GeometryWorkerPool | null;
   private readonly ownsGeometryPool: boolean;
   private readonly geometryCache: GeometryCacheStore | null;
+  private readonly cacheGetTimeoutMs: number;
+  private readonly cacheWriteMinIntervalMs: number;
+  private readonly cacheWriteFallbackDelayMs: number;
+  private readonly stuckTileThresholdMs: number;
   private syncedGraphRef: DecodedGraphBin | null = null;
+  private spawnCacheKeys: Set<string> | null = null;
+  private startupComplete = false;
   private readonly pendingAsyncBuilds = new Map<
     string,
-    { ring: 'near' | 'mid'; requestId: number | null; neighborMask: number; cancelled: boolean }
+    {
+      ring: 'near' | 'mid';
+      requestId: number | null;
+      neighborMask: number;
+      cancelled: boolean;
+      settled: boolean;
+      cacheActive: boolean;
+      cacheTimerId: ReturnType<typeof setTimeout> | null;
+    }
   >();
   private readonly readyToUploadQueue: Array<{
     key: string;
@@ -355,8 +392,25 @@ export class AburraStreamingWorld {
     priority: number;
   }> = [];
   private readonly readyToUploadKeys = new Set<string>();
+  private readonly deferredCacheWriteQueue: Array<{
+    key: string;
+    cacheKey: string;
+    bundle: SerializableTileBundle;
+  }> = [];
+  private readonly deferredCacheWriteKeys = new Set<string>();
+  private deferredWriteTimerId: ReturnType<typeof setTimeout> | null = null;
+  private deferredWriteIdleId: number | null = null;
+  private deferredWriteInFlight = false;
+  private lastCacheWriteMs = -Infinity;
+  private readonly tileDesiredSinceMs = new Map<
+    string,
+    { firstMs: number; lastRetryMs: number }
+  >();
+  private readonly stuckTileEvents: StuckTileEvent[] = [];
   private geometryCacheHits = 0;
   private geometryCacheMisses = 0;
+  private cachedBundleBytesSum = 0;
+  private cachedBundleCount = 0;
   private workerGeometryMsTotal = 0;
   private meshUploadMsTotal = 0;
 
@@ -420,6 +474,11 @@ export class AburraStreamingWorld {
     } else {
       this.geometryCache = null;
     }
+    this.cacheGetTimeoutMs = options.cacheGetTimeoutMs ?? CACHE_GET_RACE_TIMEOUT_MS;
+    this.cacheWriteMinIntervalMs = options.cacheWriteMinIntervalMs ?? CACHE_WRITE_MIN_INTERVAL_MS;
+    this.cacheWriteFallbackDelayMs =
+      options.cacheWriteFallbackDelayMs ?? CACHE_WRITE_FALLBACK_DELAY_MS;
+    this.stuckTileThresholdMs = options.stuckTileThresholdMs ?? STUCK_TILE_THRESHOLD_MS;
 
     this.rootGroup = new THREE.Group();
     this.rootGroup.name = 'aburra-streaming-world';
@@ -435,6 +494,243 @@ export class AburraStreamingWorld {
     if (!this.geometryPool || this.syncedGraphRef === graph) return;
     this.syncedGraphRef = graph;
     this.geometryPool.setGraph(graph);
+  }
+
+  /**
+   * Restricts IndexedDB geometry cache reads and writes strictly to the spawn radius keys
+   * requested by `whenReady`. After `markStartupComplete()`, zones outside this set NEVER
+   * trigger a cache `get()` or `set()`.
+   */
+  setSpawnCacheKeys(keys: Iterable<string> | null): void {
+    this.spawnCacheKeys = keys === null ? null : new Set(keys);
+  }
+
+  /** Marks startup complete so gameplay zones outside the spawn radius never touch the cache. */
+  markStartupComplete(): void {
+    this.startupComplete = true;
+    if (this.spawnCacheKeys === null) {
+      this.spawnCacheKeys = new Set();
+    }
+    this.scheduleDeferredCacheDrain();
+  }
+
+  private isCacheEligible(key: string): boolean {
+    if (!this.geometryCache) return false;
+    if (this.spawnCacheKeys !== null) {
+      return this.spawnCacheKeys.has(key);
+    }
+    return !this.startupComplete;
+  }
+
+  private clearDeferredWriteHandles(): void {
+    if (this.deferredWriteTimerId !== null) {
+      clearTimeout(this.deferredWriteTimerId);
+      this.deferredWriteTimerId = null;
+    }
+    if (this.deferredWriteIdleId !== null) {
+      const cancelIdle = (
+        globalThis as unknown as { cancelIdleCallback?: (id: number) => void }
+      ).cancelIdleCallback;
+      if (typeof cancelIdle === 'function') {
+        cancelIdle(this.deferredWriteIdleId);
+      }
+      this.deferredWriteIdleId = null;
+    }
+  }
+
+  private enqueueDeferredCacheWrite(
+    key: string,
+    cacheKey: string,
+    bundle: SerializableTileBundle
+  ): void {
+    if (!this.geometryCache || !this.isCacheEligible(key)) return;
+    if (this.deferredCacheWriteKeys.has(cacheKey)) return;
+    this.deferredCacheWriteKeys.add(cacheKey);
+    this.deferredCacheWriteQueue.push({ key, cacheKey, bundle });
+    this.scheduleDeferredCacheDrain();
+  }
+
+  private hasPendingWork(): boolean {
+    return (
+      this.pendingAsyncBuilds.size > 0 ||
+      this.readyToUploadQueue.length > 0 ||
+      this.buildQueue.length > 0
+    );
+  }
+
+  private scheduleDeferredCacheDrain(explicitDelayMs?: number): void {
+    if (this.disposed || this.deferredCacheWriteQueue.length === 0) return;
+    if (this.deferredWriteInFlight) return;
+    if (this.deferredWriteTimerId !== null || this.deferredWriteIdleId !== null) return;
+
+    const sinceLast = this.nowMs() - this.lastCacheWriteMs;
+    const minWait = sinceLast >= this.cacheWriteMinIntervalMs
+      ? 0
+      : this.cacheWriteMinIntervalMs - sinceLast;
+
+    if (explicitDelayMs !== undefined || minWait > 0) {
+      const waitMs = Math.max(explicitDelayMs ?? 0, minWait);
+      this.deferredWriteTimerId = setTimeout(() => {
+        this.deferredWriteTimerId = null;
+        void this.drainOneDeferredCacheWrite();
+      }, waitMs);
+      return;
+    }
+
+    const reqIdle = (
+      globalThis as unknown as {
+        requestIdleCallback?: (cb: () => void, opts?: { timeout?: number }) => number;
+      }
+    ).requestIdleCallback;
+    if (typeof reqIdle === 'function') {
+      this.deferredWriteIdleId = reqIdle(
+        () => {
+          this.deferredWriteIdleId = null;
+          void this.drainOneDeferredCacheWrite();
+        },
+        { timeout: this.cacheWriteFallbackDelayMs }
+      );
+    } else {
+      this.deferredWriteTimerId = setTimeout(() => {
+        this.deferredWriteTimerId = null;
+        void this.drainOneDeferredCacheWrite();
+      }, this.cacheWriteFallbackDelayMs);
+    }
+  }
+
+  private async drainOneDeferredCacheWrite(): Promise<boolean> {
+    if (this.disposed || this.deferredWriteInFlight || !this.geometryCache) return false;
+    if (this.deferredCacheWriteQueue.length === 0) return false;
+
+    // Never write to IndexedDB while zones are pending build or upload
+    if (this.hasPendingWork()) {
+      this.scheduleDeferredCacheDrain(this.cacheWriteFallbackDelayMs);
+      return false;
+    }
+
+    const elapsed = this.nowMs() - this.lastCacheWriteMs;
+    if (elapsed < this.cacheWriteMinIntervalMs) {
+      this.scheduleDeferredCacheDrain(this.cacheWriteMinIntervalMs - elapsed);
+      return false;
+    }
+
+    const item = this.deferredCacheWriteQueue.shift()!;
+    this.deferredCacheWriteKeys.delete(item.cacheKey);
+    if (!this.isCacheEligible(item.key)) {
+      this.scheduleDeferredCacheDrain();
+      return false;
+    }
+
+    this.deferredWriteInFlight = true;
+    this.lastCacheWriteMs = this.nowMs();
+    try {
+      const payload = this.geometryPool
+        ? await this.geometryPool.encodeCache(item.bundle)
+        : item.bundle;
+      if (this.disposed) return false;
+      const encodedBytes =
+        'encodedBytes' in payload && typeof payload.encodedBytes === 'number'
+          ? payload.encodedBytes
+          : 0;
+      const ok = await this.geometryCache.set(item.cacheKey, payload, encodedBytes || undefined);
+      if (ok && encodedBytes > 0) {
+        this.cachedBundleBytesSum += encodedBytes;
+        this.cachedBundleCount++;
+      }
+      return ok;
+    } catch {
+      return false;
+    } finally {
+      this.deferredWriteInFlight = false;
+      if (this.deferredCacheWriteQueue.length > 0 && !this.disposed) {
+        this.scheduleDeferredCacheDrain(this.cacheWriteMinIntervalMs);
+      }
+    }
+  }
+
+  /** Flushes queued deferred cache writes sequentially (for tests/manual maintenance). */
+  async flushDeferredCacheWrites(): Promise<number> {
+    let written = 0;
+    while (this.deferredCacheWriteQueue.length > 0 && !this.disposed) {
+      if (this.deferredWriteInFlight) {
+        await new Promise((r) => setTimeout(r, 10));
+        continue;
+      }
+      const prevLast = this.lastCacheWriteMs;
+      this.lastCacheWriteMs = -Infinity;
+      const ok = await this.drainOneDeferredCacheWrite();
+      if (ok) written++;
+      else if (this.hasPendingWork()) {
+        this.lastCacheWriteMs = prevLast;
+        break;
+      }
+    }
+    return written;
+  }
+
+  private recordStuckTile(key: string, stage: 'cache' | 'worker' | 'upload', ms: number, atMs: number): void {
+    const rounded = Math.round(ms);
+    const existingIdx = this.stuckTileEvents.findIndex((e) => e.key === key);
+    const ev: StuckTileEvent = { key, stage, ms: rounded, atMs };
+    if (existingIdx >= 0) {
+      this.stuckTileEvents[existingIdx] = ev;
+    } else {
+      this.stuckTileEvents.push(ev);
+      if (this.stuckTileEvents.length > 12) {
+        this.stuckTileEvents.shift();
+      }
+    }
+    console.warn(`[Valle] Zona ${key} tardó ${rounded} ms en etapa "${stage}"; relanzando.`);
+  }
+
+  private checkStuckTiles(): void {
+    if (!this.useAsyncTileBuilds || !this.geometryPool || this.disposed) return;
+    const now = this.nowMs();
+
+    // Clear tracking for tiles no longer desired or already mounted at desired ring
+    const toClear: string[] = [];
+    this.tileDesiredSinceMs.forEach((_, key) => {
+      const desired = this.desiredTileRings.get(key);
+      if (desired !== 'near' && desired !== 'mid') {
+        toClear.push(key);
+      } else if (this.tileRigs.get(key)?.ring === desired) {
+        toClear.push(key);
+      }
+    });
+    for (let i = 0; i < toClear.length; i++) {
+      this.tileDesiredSinceMs.delete(toClear[i]);
+    }
+
+    this.desiredTileRings.forEach((ring, key) => {
+      if (ring !== 'near' && ring !== 'mid') return;
+      if (this.tileRigs.get(key)?.ring === ring) return;
+      if (!this.streamer.getTile(key) || !this.streamer.getHeightGrid(key)) return;
+
+      let entry = this.tileDesiredSinceMs.get(key);
+      if (!entry) {
+        entry = { firstMs: now, lastRetryMs: now };
+        this.tileDesiredSinceMs.set(key, entry);
+        return;
+      }
+
+      const ageMs = now - entry.firstMs;
+      if (ageMs < this.stuckTileThresholdMs) return;
+      if (now - entry.lastRetryMs < this.stuckTileThresholdMs) return;
+      entry.lastRetryMs = now;
+
+      if (this.readyToUploadKeys.has(key)) {
+        const idx = this.readyToUploadQueue.findIndex((item) => item.key === key);
+        if (idx >= 0) this.readyToUploadQueue[idx].priority = -100;
+        this.recordStuckTile(key, 'upload', ageMs, now);
+        return;
+      }
+
+      const pending = this.pendingAsyncBuilds.get(key);
+      const stage: 'cache' | 'worker' = pending?.cacheActive ? 'cache' : 'worker';
+      this.recordStuckTile(key, stage, ageMs, now);
+      this.cancelPendingAsyncBuild(key);
+      this.scheduleAsyncTileBuild(key, ring, -100, true);
+    });
   }
 
   private ensureGraphSynced(): void {
@@ -537,6 +833,11 @@ export class AburraStreamingWorld {
     const pending = this.pendingAsyncBuilds.get(key);
     if (pending) {
       pending.cancelled = true;
+      pending.cacheActive = false;
+      if (pending.cacheTimerId !== null) {
+        clearTimeout(pending.cacheTimerId);
+        pending.cacheTimerId = null;
+      }
       if (pending.requestId !== null && this.geometryPool) {
         this.geometryPool.cancel(pending.requestId);
       }
@@ -549,11 +850,16 @@ export class AburraStreamingWorld {
     }
   }
 
-  private scheduleAsyncTileBuild(key: string, ring: 'near' | 'mid', priority: number): void {
+  private scheduleAsyncTileBuild(
+    key: string,
+    ring: 'near' | 'mid',
+    priority: number,
+    bypassCache = false
+  ): void {
     if (!this.geometryPool || this.disposed) return;
     const existingPending = this.pendingAsyncBuilds.get(key);
     if (existingPending) {
-      if (existingPending.ring === ring) return;
+      if (existingPending.ring === ring && !bypassCache) return;
       this.cancelPendingAsyncBuild(key);
     }
     if (this.readyToUploadKeys.has(key)) {
@@ -585,12 +891,27 @@ export class AburraStreamingWorld {
       GEOMETRY_GENERATOR_VERSION,
       neighborMask
     );
+    const useCache = !bypassCache && Boolean(sourceHash) && this.isCacheEligible(key);
 
-    const record = { ring, requestId: null as number | null, neighborMask, cancelled: false };
+    const record = {
+      ring,
+      requestId: null as number | null,
+      neighborMask,
+      cancelled: false,
+      settled: false,
+      cacheActive: useCache,
+      cacheTimerId: null as ReturnType<typeof setTimeout> | null,
+    };
     this.pendingAsyncBuilds.set(key, record);
 
     const pushReady = (bundle: SerializableTileBundle) => {
-      if (this.disposed || record.cancelled) return;
+      if (this.disposed || record.cancelled || record.settled) return;
+      record.settled = true;
+      record.cacheActive = false;
+      if (record.cacheTimerId !== null) {
+        clearTimeout(record.cacheTimerId);
+        record.cacheTimerId = null;
+      }
       this.pendingAsyncBuilds.delete(key);
       const desired = this.desiredTileRings.get(key);
       if (desired !== ring) return;
@@ -601,50 +922,77 @@ export class AburraStreamingWorld {
       }
     };
 
-    void (async () => {
-      // 1) Check persistent IndexedDB geometry cache first (only when pack content hash is known)
-      if (this.geometryCache && sourceHash) {
-        try {
-          const cached = await this.geometryCache.get(cacheKey);
-          if (this.disposed || record.cancelled) return;
-          if (cached && cached.ring === ring) {
-            this.geometryCacheHits++;
-            pushReady(cached);
-            return;
-          }
-        } catch {
-          // Read failure falls through to rebuild via worker
-        }
-      }
-      if (this.disposed || record.cancelled || !this.geometryPool) return;
-      this.geometryCacheMisses++;
+    // 1) ALWAYS dispatch to worker pool immediately — NEVER block on IndexedDB!
+    const pool = this.geometryPool;
+    const job = pool.enqueue({
+      tileKey: key,
+      ring,
+      tile,
+      grid,
+      neighbors,
+      tileSize: manifest.tileSize,
+      heightSpacing: manifest.heightSpacing,
+      priority,
+    });
+    record.requestId = job.requestId;
 
-      // 2) Dispatch to worker pool with neighbor height grids
-      const job = this.geometryPool.enqueue({
-        tileKey: key,
-        ring,
-        tile,
-        grid,
-        neighbors,
-        tileSize: manifest.tileSize,
-        heightSpacing: manifest.heightSpacing,
-        priority,
-      });
-      record.requestId = job.requestId;
-      try {
-        const result = await job.promise;
-        if (this.disposed || record.cancelled) return;
+    job.promise
+      .then((result) => {
+        if (this.disposed || record.cancelled || record.settled) return;
         this.workerGeometryMsTotal += result.buildMs;
-        if (this.geometryCache && sourceHash) {
-          void this.geometryCache.set(cacheKey, result.bundle, result.byteLength);
+        if (useCache) {
+          this.geometryCacheMisses++;
+          this.enqueueDeferredCacheWrite(key, cacheKey, result.bundle);
         }
         pushReady(result.bundle);
-      } catch {
-        if (!record.cancelled) {
+      })
+      .catch(() => {
+        if (!record.cancelled && !record.settled) {
+          record.settled = true;
+          record.cacheActive = false;
           this.pendingAsyncBuilds.delete(key);
         }
-      }
-    })();
+      });
+
+    // 2) In parallel (ONLY for spawn-radius keys), race cache read + off-thread decode against 40 ms cap.
+    //    If cache hits before worker completes, cancel worker and use cache bundle.
+    if (useCache && this.geometryCache) {
+      let timerDone = false;
+      const timerId = setTimeout(() => {
+        timerDone = true;
+        record.cacheActive = false;
+        record.cacheTimerId = null;
+      }, this.cacheGetTimeoutMs);
+      record.cacheTimerId = timerId;
+
+      const cacheStore = this.geometryCache;
+      void (async () => {
+        try {
+          const cachedPayload = await cacheStore.get(cacheKey);
+          if (timerDone || this.disposed || record.cancelled || record.settled) return;
+          if (!cachedPayload) return;
+          const decoded = await pool.decodeCache(cachedPayload);
+          if (timerDone || this.disposed || record.cancelled || record.settled) return;
+          if (!decoded || decoded.ring !== ring) return;
+
+          // Cache won the race! Cancel in-flight worker task and upload cached bundle.
+          clearTimeout(timerId);
+          record.cacheTimerId = null;
+          record.cacheActive = false;
+          if (record.requestId !== null) {
+            pool.cancel(record.requestId);
+          }
+          this.geometryCacheHits++;
+          pushReady(decoded);
+        } catch {
+          // Cache read/decode errors are silently ignored; worker build continues uninterrupted.
+        } finally {
+          clearTimeout(timerId);
+          record.cacheTimerId = null;
+          record.cacheActive = false;
+        }
+      })();
+    }
   }
 
   /**
@@ -765,6 +1113,8 @@ export class AburraStreamingWorld {
     if (this.populationDirty) {
       this.rebuildNearRoadCaches();
     }
+
+    this.checkStuckTiles();
   }
 
   /**
@@ -1183,6 +1533,7 @@ export class AburraStreamingWorld {
       this.attachJunctionDebug(rig);
     }
     this.tileRigs.set(key, rig);
+    this.tileDesiredSinceMs.delete(key);
 
     this.refreshBaseCutoutForTile(tile.ix, tile.iz);
     this.notifyNeighborsOfHeight(tile.ix, tile.iz);
@@ -1655,6 +2006,11 @@ export class AburraStreamingWorld {
       usingWorkers: poolStats?.usingWorkers ?? false,
       pendingAsyncBuilds: this.pendingAsyncBuilds.size,
       queuedUploads: this.readyToUploadQueue.length,
+      pendingCacheWrites: this.deferredCacheWriteQueue.length,
+      avgCachedBundleBytes:
+        this.cachedBundleCount > 0 ? this.cachedBundleBytesSum / this.cachedBundleCount : 0,
+      cachedBundleCount: this.cachedBundleCount,
+      stuckTileEvents: this.stuckTileEvents.slice(),
     };
   }
 
@@ -1686,8 +2042,18 @@ export class AburraStreamingWorld {
     if (this.disposed) return;
     this.disposed = true;
 
+    this.clearDeferredWriteHandles();
+    this.deferredCacheWriteQueue.length = 0;
+    this.deferredCacheWriteKeys.clear();
+    this.tileDesiredSinceMs.clear();
+
     this.pendingAsyncBuilds.forEach((p) => {
       p.cancelled = true;
+      p.cacheActive = false;
+      if (p.cacheTimerId !== null) {
+        clearTimeout(p.cacheTimerId);
+        p.cacheTimerId = null;
+      }
       if (p.requestId !== null && this.geometryPool) {
         this.geometryPool.cancel(p.requestId);
       }
