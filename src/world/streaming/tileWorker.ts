@@ -7,6 +7,7 @@ import {
   parseBaseTerrainIndex,
 } from './aburraReaders';
 import { createPackAwareFetchBytes } from './mapPacks';
+import { fastBytesHashHex } from './geometryCache';
 import type { WorkerRequestMessage, WorkerResponseMessage } from './types';
 
 export type FetchBytesFn = (url: string, signal?: AbortSignal) => Promise<Uint8Array>;
@@ -70,17 +71,19 @@ export async function handleWorkerLoadRequest(
         };
       }
       case 'tile': {
+        const sourceHash = fastBytesHashHex(raw);
         const tile = await decodeTileBytes(raw);
         return {
-          response: { type: 'ok', requestId: req.requestId, kind: 'tile', key: req.key, tile, byteLength },
+          response: { type: 'ok', requestId: req.requestId, kind: 'tile', key: req.key, tile, byteLength, sourceHash },
           transferables: [],
         };
       }
       case 'height': {
+        const sourceHash = fastBytesHashHex(raw);
         const grid = await decodeHeightBytes(raw, req.samplesPerSide, req.heightBase);
         const transferables = collectUniqueBuffers([grid.heightsDm.buffer, grid.heightsY.buffer]);
         return {
-          response: { type: 'ok', requestId: req.requestId, kind: 'height', key: req.key, grid, byteLength },
+          response: { type: 'ok', requestId: req.requestId, kind: 'height', key: req.key, grid, byteLength, sourceHash },
           transferables,
         };
       }

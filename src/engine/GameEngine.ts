@@ -6466,6 +6466,9 @@ export class GameEngine {
           sunDirZ: weatherOut.sunDirZ,
         }
       );
+      if (this.valleAdapter && this.valleAdapter.world.getStats().buildsThisFlush > 0) {
+        this.valleAdapter.recordZoneEntryFrameMs(dt * 1000);
+      }
       if (this.valleAdapter && !noclipRef.current) {
         const playerState = playerRef.current;
         const pxNow = _pxzScratch.x;

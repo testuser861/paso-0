@@ -102,6 +102,7 @@ interface DeveloperMenuModalProps {
   showTreeLodColors?: boolean;
   onToggleShowTreeLodColors?: () => void;
   onClearTreeCache?: () => void;
+  onClearGeometryCache?: () => void;
   vibrationEnabled?: boolean;
   onToggleVibration?: () => void;
   isRecording?: boolean;
@@ -188,6 +189,7 @@ export const DeveloperMenuModal: React.FC<DeveloperMenuModalProps> = ({
   showTreeLodColors = false,
   onToggleShowTreeLodColors,
   onClearTreeCache,
+  onClearGeometryCache,
   vibrationEnabled = true,
   onToggleVibration,
   isRecording = false,
@@ -944,6 +946,17 @@ export const DeveloperMenuModal: React.FC<DeveloperMenuModalProps> = ({
                 className="w-full px-2 py-1.5 rounded border border-amber-400/45 bg-amber-500/12 hover:bg-amber-500/22 text-[11px] font-bold text-amber-100 transition-colors cursor-pointer"
               >
                 Borrar caché de árboles
+              </button>
+            )}
+
+            {isValleMap && onClearGeometryCache && (
+              <button
+                type="button"
+                data-testid="dev-clear-geometry-cache"
+                onClick={onClearGeometryCache}
+                className="w-full px-2 py-1.5 rounded border border-cyan-400/45 bg-cyan-500/12 hover:bg-cyan-500/22 text-[11px] font-bold text-cyan-100 transition-colors cursor-pointer"
+              >
+                Borrar caché de geometría
               </button>
             )}
 

@@ -22,6 +22,17 @@ import {
   type RawNonIndexedGeometryData,
   type TilePropPlacements,
 } from '../world/streaming/aburraGeometry';
+import {
+  GEOMETRY_GENERATOR_VERSION,
+  computeGeometryCacheKey,
+  deserializeSurfaceIndex,
+  getDefaultGeometryCacheStore,
+  toSerializableMidBundle,
+  toSerializableNearBundle,
+  type GeometryCacheStore,
+  type SerializableTileBundle,
+} from '../world/streaming/geometryCache';
+import { GeometryWorkerPool } from '../world/streaming/geometryWorkerPool';
 import type { JunctionDebugData } from '../world/streaming/roadJunctions';
 import { AburraRoadSurfaceManager } from '../world/streaming/roadSurfaceIndex';
 import { routeOnAburraGraph, type AburraRoutePoint } from '../world/streaming/aburraRouting';
@@ -34,12 +45,13 @@ import {
 } from '../world/streaming/playableBoundary';
 import { buildTileRoadSegments, buildTileStaticColliders, type TileRoadGraphChunk } from '../world/streaming/tilePhysicsAdapter';
 import type { TileStreamer } from '../world/streaming/TileStreamer';
-import type { AburraLatLng, SupertileRing, TileRing } from '../world/streaming/types';
+import type { AburraLatLng, DecodedGraphBin, SupertileRing, TileRing } from '../world/streaming/types';
 import type { AburraMaterialBundle } from './aburraWorldMaterials';
 import type { TileTreeInput, TreeNurseryModelInfo, TreeSystem, TreeSystemStats } from './trees/TreeSystem';
 
 export const DEFAULT_MAX_TILES_PER_FRAME = 1;
 export const DEFAULT_BUILD_BUDGET_MS = 2.0;
+export const DEFAULT_UPLOAD_BUDGET_MS = 4.0;
 
 const NEIGHBOR_N = 1;
 const NEIGHBOR_S = 2;
@@ -117,6 +129,23 @@ export interface AburraStreamingWorldOptions {
   ownsMaterials?: boolean;
   /** Optional clock override for deterministic tests. */
   nowMs?: () => number;
+  /** Enable async worker pool + 4ms/frame mesh upload queue for tile builds. */
+  useGeometryWorkers?: boolean;
+  /** Optional injected GeometryWorkerPool (implies async tile builds). */
+  geometryPool?: GeometryWorkerPool;
+  /** Optional IndexedDB geometry bundle cache store (null disables caching). */
+  geometryCache?: GeometryCacheStore | null;
+}
+
+export interface AburraGeometryPerfCounters {
+  geometryCacheHits: number;
+  geometryCacheMisses: number;
+  workerGeometryMsTotal: number;
+  meshUploadMsTotal: number;
+  workerCount: number;
+  usingWorkers: boolean;
+  pendingAsyncBuilds: number;
+  queuedUploads: number;
 }
 
 export interface AburraStreamingWorldStats {
@@ -308,6 +337,29 @@ export class AburraStreamingWorld {
   private readonly buildQueue: BuildJob[] = [];
   private readonly queuedJobKeys = new Set<string>();
 
+  // Async geometry worker pool & IndexedDB cache (enabled via options.useGeometryWorkers or options.geometryPool)
+  private readonly useAsyncTileBuilds: boolean;
+  private readonly geometryPool: GeometryWorkerPool | null;
+  private readonly ownsGeometryPool: boolean;
+  private readonly geometryCache: GeometryCacheStore | null;
+  private syncedGraphRef: DecodedGraphBin | null = null;
+  private readonly pendingAsyncBuilds = new Map<
+    string,
+    { ring: 'near' | 'mid'; requestId: number | null; neighborMask: number; cancelled: boolean }
+  >();
+  private readonly readyToUploadQueue: Array<{
+    key: string;
+    ring: 'near' | 'mid';
+    bundle: SerializableTileBundle;
+    neighborMask: number;
+    priority: number;
+  }> = [];
+  private readonly readyToUploadKeys = new Set<string>();
+  private geometryCacheHits = 0;
+  private geometryCacheMisses = 0;
+  private workerGeometryMsTotal = 0;
+  private meshUploadMsTotal = 0;
+
   private desiredTileRings = new Map<string, TileRing>();
   private desiredSupertileRings = new Map<string, SupertileRing>();
   private populationDirty = false;
@@ -347,12 +399,50 @@ export class AburraStreamingWorld {
     this.ownsMaterials = options.ownsMaterials ?? false;
     this.nowMs = options.nowMs ?? nowDefault;
 
+    if (options.geometryPool) {
+      this.geometryPool = options.geometryPool;
+      this.ownsGeometryPool = false;
+      this.useAsyncTileBuilds = true;
+    } else if (options.useGeometryWorkers) {
+      this.geometryPool = new GeometryWorkerPool();
+      this.ownsGeometryPool = true;
+      this.useAsyncTileBuilds = true;
+    } else {
+      this.geometryPool = null;
+      this.ownsGeometryPool = false;
+      this.useAsyncTileBuilds = false;
+    }
+
+    if (options.geometryCache !== undefined) {
+      this.geometryCache = options.geometryCache;
+    } else if (this.useAsyncTileBuilds) {
+      this.geometryCache = getDefaultGeometryCacheStore();
+    } else {
+      this.geometryCache = null;
+    }
+
     this.rootGroup = new THREE.Group();
     this.rootGroup.name = 'aburra-streaming-world';
     this.scene.add(this.rootGroup);
 
     if (this.syncPopulationSegments) {
       setDynamicSurfaceProvider(this.roadSurfaceManager);
+    }
+  }
+
+  /** Shares the decoded global graph.bin with the geometry worker pool once loaded. */
+  setGeometryGraph(graph: DecodedGraphBin | null): void {
+    if (!this.geometryPool || this.syncedGraphRef === graph) return;
+    this.syncedGraphRef = graph;
+    this.geometryPool.setGraph(graph);
+  }
+
+  private ensureGraphSynced(): void {
+    if (!this.geometryPool) return;
+    const g = this.streamer.getGraph();
+    if (g && g !== this.syncedGraphRef) {
+      this.syncedGraphRef = g;
+      this.geometryPool.setGraph(g);
     }
   }
 
@@ -443,12 +533,127 @@ export class AburraStreamingWorld {
     rig.geometry.setDrawRange(0, activeCount);
   }
 
+  private cancelPendingAsyncBuild(key: string): void {
+    const pending = this.pendingAsyncBuilds.get(key);
+    if (pending) {
+      pending.cancelled = true;
+      if (pending.requestId !== null && this.geometryPool) {
+        this.geometryPool.cancel(pending.requestId);
+      }
+      this.pendingAsyncBuilds.delete(key);
+    }
+    if (this.readyToUploadKeys.has(key)) {
+      this.readyToUploadKeys.delete(key);
+      const idx = this.readyToUploadQueue.findIndex((item) => item.key === key);
+      if (idx >= 0) this.readyToUploadQueue.splice(idx, 1);
+    }
+  }
+
+  private scheduleAsyncTileBuild(key: string, ring: 'near' | 'mid', priority: number): void {
+    if (!this.geometryPool || this.disposed) return;
+    const existingPending = this.pendingAsyncBuilds.get(key);
+    if (existingPending) {
+      if (existingPending.ring === ring) return;
+      this.cancelPendingAsyncBuild(key);
+    }
+    if (this.readyToUploadKeys.has(key)) {
+      const idx = this.readyToUploadQueue.findIndex((item) => item.key === key);
+      if (idx >= 0 && this.readyToUploadQueue[idx].ring === ring) {
+        if (priority < this.readyToUploadQueue[idx].priority) {
+          this.readyToUploadQueue[idx].priority = priority;
+        }
+        return;
+      }
+      this.cancelPendingAsyncBuild(key);
+    }
+
+    const manifest = this.streamer.getManifest();
+    const tile = this.streamer.getTile(key);
+    const grid = this.streamer.getHeightGrid(key);
+    if (!manifest || !tile || !grid) return;
+
+    this.ensureGraphSynced();
+    const { grids: neighbors, mask: neighborMask } = this.computeNeighborGrids(tile.ix, tile.iz);
+    const sourceHash =
+      typeof this.streamer.getTileSourceHash === 'function'
+        ? this.streamer.getTileSourceHash(key)
+        : '';
+    const cacheKey = computeGeometryCacheKey(
+      ring,
+      key,
+      sourceHash,
+      GEOMETRY_GENERATOR_VERSION,
+      neighborMask
+    );
+
+    const record = { ring, requestId: null as number | null, neighborMask, cancelled: false };
+    this.pendingAsyncBuilds.set(key, record);
+
+    const pushReady = (bundle: SerializableTileBundle) => {
+      if (this.disposed || record.cancelled) return;
+      this.pendingAsyncBuilds.delete(key);
+      const desired = this.desiredTileRings.get(key);
+      if (desired !== ring) return;
+      if (this.tileRigs.get(key)?.ring === ring) return;
+      if (!this.readyToUploadKeys.has(key)) {
+        this.readyToUploadKeys.add(key);
+        this.readyToUploadQueue.push({ key, ring, bundle, neighborMask, priority });
+      }
+    };
+
+    void (async () => {
+      // 1) Check persistent IndexedDB geometry cache first (only when pack content hash is known)
+      if (this.geometryCache && sourceHash) {
+        try {
+          const cached = await this.geometryCache.get(cacheKey);
+          if (this.disposed || record.cancelled) return;
+          if (cached && cached.ring === ring) {
+            this.geometryCacheHits++;
+            pushReady(cached);
+            return;
+          }
+        } catch {
+          // Read failure falls through to rebuild via worker
+        }
+      }
+      if (this.disposed || record.cancelled || !this.geometryPool) return;
+      this.geometryCacheMisses++;
+
+      // 2) Dispatch to worker pool with neighbor height grids
+      const job = this.geometryPool.enqueue({
+        tileKey: key,
+        ring,
+        tile,
+        grid,
+        neighbors,
+        tileSize: manifest.tileSize,
+        heightSpacing: manifest.heightSpacing,
+        priority,
+      });
+      record.requestId = job.requestId;
+      try {
+        const result = await job.promise;
+        if (this.disposed || record.cancelled) return;
+        this.workerGeometryMsTotal += result.buildMs;
+        if (this.geometryCache && sourceHash) {
+          void this.geometryCache.set(cacheKey, result.bundle, result.byteLength);
+        }
+        pushReady(result.bundle);
+      } catch {
+        if (!record.cancelled) {
+          this.pendingAsyncBuilds.delete(key);
+        }
+      }
+    })();
+  }
+
   /**
    * Synchronizes desired ring sets from TileStreamer, unloads evicted/out-of-ring rigs,
    * downgrades colliders cleanly when tiles leave the `near` ring, and queues needed builds.
    */
   syncFromStreamer(): void {
     if (this.disposed) return;
+    this.ensureGraphSynced();
 
     const nearKeys = this.streamer.getActiveNearKeys();
     const midKeys = this.streamer.getActiveMidKeys();
@@ -469,7 +674,7 @@ export class AburraStreamingWorld {
       this.desiredSupertileRings.set(farKeys[i], 'far');
     }
 
-    // 1. Unload tile rigs no longer in near/mid
+    // 1. Unload tile rigs no longer in near/mid & cancel stale async jobs
     const tilesToUnload: string[] = [];
     this.tileRigs.forEach((rig, key) => {
       if (!this.desiredTileRings.has(key)) {
@@ -477,7 +682,25 @@ export class AburraStreamingWorld {
       }
     });
     for (let i = 0; i < tilesToUnload.length; i++) {
+      this.cancelPendingAsyncBuild(tilesToUnload[i]);
       this.unloadTile(tilesToUnload[i]);
+    }
+    if (this.useAsyncTileBuilds) {
+      const staleAsync: string[] = [];
+      this.pendingAsyncBuilds.forEach((pending, key) => {
+        if (this.desiredTileRings.get(key) !== pending.ring) staleAsync.push(key);
+      });
+      for (let i = 0; i < staleAsync.length; i++) {
+        this.cancelPendingAsyncBuild(staleAsync[i]);
+      }
+      const staleUploads: string[] = [];
+      for (let i = 0; i < this.readyToUploadQueue.length; i++) {
+        const item = this.readyToUploadQueue[i];
+        if (this.desiredTileRings.get(item.key) !== item.ring) staleUploads.push(item.key);
+      }
+      for (let i = 0; i < staleUploads.length; i++) {
+        this.cancelPendingAsyncBuild(staleUploads[i]);
+      }
     }
 
     // 2. Ensure desired near/mid tiles are built or upgraded/downgraded
@@ -501,12 +724,16 @@ export class AburraStreamingWorld {
       }
 
       if (this.streamer.getTile(key) && this.streamer.getHeightGrid(key)) {
-        this.enqueueJob({
-          kind: 'tile',
-          key,
-          targetRing: ring,
-          priority: ring === 'near' ? 0 : 1,
-        });
+        if (this.useAsyncTileBuilds) {
+          this.scheduleAsyncTileBuild(key, ring, ring === 'near' ? 0 : 1);
+        } else {
+          this.enqueueJob({
+            kind: 'tile',
+            key,
+            targetRing: ring,
+            priority: ring === 'near' ? 0 : 1,
+          });
+        }
       }
     });
 
@@ -541,50 +768,85 @@ export class AburraStreamingWorld {
   }
 
   /**
-   * Builds queued geometry rigs within the frame budget (default max 1 fine tile / 2 ms).
+   * Uploads worker-built bundles and builds queued geometry rigs within the frame budget
+   * (max 4 ms/frame for async mesh uploads by default; max 1 tile / 2 ms in sync fallback).
    */
   flushBuildQueue(
     maxTiles: number = DEFAULT_MAX_TILES_PER_FRAME,
-    maxMs: number = DEFAULT_BUILD_BUDGET_MS
+    maxMs: number = this.useAsyncTileBuilds ? DEFAULT_UPLOAD_BUDGET_MS : DEFAULT_BUILD_BUDGET_MS
   ): number {
-    if (this.disposed || this.buildQueue.length === 0) {
+    if (
+      this.disposed ||
+      (this.buildQueue.length === 0 && this.readyToUploadQueue.length === 0)
+    ) {
       this.lastBuildMs = 0;
       this.buildsThisFlush = 0;
       return 0;
     }
 
-    this.buildQueue.sort((a, b) => a.priority - b.priority);
     const t0 = this.nowMs();
     let tilesBuilt = 0;
     let totalBuilt = 0;
 
-    while (this.buildQueue.length > 0) {
-      const next = this.buildQueue[0];
-      if (next.kind === 'tile' && tilesBuilt >= maxTiles) break;
-      if (totalBuilt > 0 && this.nowMs() - t0 >= maxMs) break;
+    // 1. Upload ready async tile bundles first (zero geometry computation on main thread)
+    if (this.readyToUploadQueue.length > 0) {
+      this.readyToUploadQueue.sort((a, b) => a.priority - b.priority);
+      while (this.readyToUploadQueue.length > 0) {
+        if (tilesBuilt >= maxTiles) break;
+        if (totalBuilt > 0 && this.nowMs() - t0 >= maxMs) break;
 
-      const job = this.buildQueue.shift()!;
-      this.queuedJobKeys.delete(`${job.kind}:${job.key}`);
+        const ready = this.readyToUploadQueue.shift()!;
+        this.readyToUploadKeys.delete(ready.key);
+        const desired = this.desiredTileRings.get(ready.key);
+        if (desired !== ready.ring) continue;
+        if (this.tileRigs.get(ready.key)?.ring === ready.ring) continue;
 
-      if (job.kind === 'tile') {
-        const ring = job.targetRing ?? this.desiredTileRings.get(job.key);
-        if (ring === 'near' || ring === 'mid') {
-          if (this.mountTile(job.key, ring)) {
-            tilesBuilt++;
+        const upT0 = this.nowMs();
+        const mounted = this.mountTileFromBundle(
+          ready.key,
+          ready.ring,
+          ready.bundle,
+          ready.neighborMask
+        );
+        this.meshUploadMsTotal += this.nowMs() - upT0;
+        if (mounted) {
+          tilesBuilt++;
+          totalBuilt++;
+        }
+      }
+    }
+
+    // 2. Process base / lod / terrainNormals (and sync tiles if workers disabled)
+    if (this.buildQueue.length > 0) {
+      this.buildQueue.sort((a, b) => a.priority - b.priority);
+      while (this.buildQueue.length > 0) {
+        const next = this.buildQueue[0];
+        if (next.kind === 'tile' && tilesBuilt >= maxTiles) break;
+        if (totalBuilt > 0 && this.nowMs() - t0 >= maxMs) break;
+
+        const job = this.buildQueue.shift()!;
+        this.queuedJobKeys.delete(`${job.kind}:${job.key}`);
+
+        if (job.kind === 'tile') {
+          const ring = job.targetRing ?? this.desiredTileRings.get(job.key);
+          if (ring === 'near' || ring === 'mid') {
+            if (this.mountTile(job.key, ring)) {
+              tilesBuilt++;
+              totalBuilt++;
+            }
+          }
+        } else if (job.kind === 'base') {
+          if (!this.baseRigs.has(job.key) && this.mountBaseSupertile(job.key)) {
             totalBuilt++;
           }
-        }
-      } else if (job.kind === 'base') {
-        if (!this.baseRigs.has(job.key) && this.mountBaseSupertile(job.key)) {
-          totalBuilt++;
-        }
-      } else if (job.kind === 'lod') {
-        if (!this.lodRigs.has(job.key) && this.mountLodSupertile(job.key)) {
-          totalBuilt++;
-        }
-      } else if (job.kind === 'terrainNormals') {
-        if (this.refreshTileTerrainNormals(job.key)) {
-          totalBuilt++;
+        } else if (job.kind === 'lod') {
+          if (!this.lodRigs.has(job.key) && this.mountLodSupertile(job.key)) {
+            totalBuilt++;
+          }
+        } else if (job.kind === 'terrainNormals') {
+          if (this.refreshTileTerrainNormals(job.key)) {
+            totalBuilt++;
+          }
         }
       }
     }
@@ -599,7 +861,7 @@ export class AburraStreamingWorld {
   }
 
   /**
-   * Builds or rebuilds a single fine tile rig for the specified ring ('near' or 'mid').
+   * Builds or rebuilds a single fine tile rig synchronously for the specified ring ('near' or 'mid').
    * Public so callers and leak tests can mount tiles deterministically.
    */
   mountTile(key: string, ring: 'near' | 'mid'): boolean {
@@ -608,12 +870,52 @@ export class AburraStreamingWorld {
     const grid = this.streamer.getHeightGrid(key);
     if (!manifest || !tile || !grid) return false;
 
+    const { grids: neighbors, mask: neighborMask } = this.computeNeighborGrids(tile.ix, tile.iz);
+    const globalGraph = this.streamer.getGraph();
+    const bundle: SerializableTileBundle =
+      ring === 'near'
+        ? toSerializableNearBundle(
+            buildTileNearGeometryBundle(
+              tile,
+              grid,
+              manifest.tileSize,
+              manifest.heightSpacing,
+              neighbors,
+              globalGraph
+            )
+          )
+        : toSerializableMidBundle(
+            buildTileMidGeometryBundle(
+              tile,
+              grid,
+              manifest.tileSize,
+              manifest.heightSpacing,
+              neighbors,
+              globalGraph
+            )
+          );
+    return this.mountTileFromBundle(key, ring, bundle, neighborMask);
+  }
+
+  /**
+   * Uploads a prebuilt (worker or IndexedDB cache) serializable tile bundle into Three.js meshes.
+   * Performs zero geometry generation on the main thread.
+   */
+  mountTileFromBundle(
+    key: string,
+    ring: 'near' | 'mid',
+    bundle: SerializableTileBundle,
+    neighborMask: number
+  ): boolean {
+    const manifest = this.streamer.getManifest();
+    const tile = this.streamer.getTile(key);
+    if (!manifest || !tile) return false;
+
     // Cleanly dispose any previous rig for this key before mounting the replacement
     if (this.tileRigs.has(key)) {
       this.unloadTile(key);
     }
 
-    const { grids: neighbors, mask: neighborMask } = this.computeNeighborGrids(tile.ix, tile.iz);
     const group = new THREE.Group();
     group.name = `aburra-tile-${key}-${ring}`;
     // Local vertices centered at tile origin avoid float precision jitter across the Valley
@@ -749,40 +1051,29 @@ export class AburraStreamingWorld {
       }
     };
 
-    let terrainGeom: THREE.BufferGeometry;
-    let terrainMesh: THREE.Mesh;
     const hasUrban = tile.buildings.length > 0 || tile.renderRoads.length > 0;
     const plazaMat = this.materials.plazas ?? this.materials.green;
     const sidewalkMat = this.materials.sidewalks ?? this.materials.tunnelPortals;
 
-    let gradedHeightsY: Float32Array = grid.heightsY;
+    const gradedHeightsY: Float32Array = bundle.gradedHeightsY;
     let hasSurfaceIndex = false;
     let junctionDebug: JunctionDebugData | undefined;
-    const globalGraph = this.streamer.getGraph();
 
-    if (ring === 'near') {
-      const bundle = buildTileNearGeometryBundle(
-        tile,
-        grid,
-        manifest.tileSize,
-        manifest.heightSpacing,
-        neighbors,
-        globalGraph
-      );
-      gradedHeightsY = bundle.gradedHeightsY;
-      junctionDebug = bundle.junctionDebug;
-      this.roadSurfaceManager.insertTile(bundle.surfaceIndex);
+    const terrainGeom = this.trackGeometry(createIndexedBufferGeometry(bundle.terrain));
+    geometries.push(terrainGeom);
+    const terrainMesh = new THREE.Mesh(terrainGeom, this.materials.terrain);
+    terrainMesh.name = 'terrain';
+    terrainMesh.renderOrder = -1;
+    terrainMesh.receiveShadow = true;
+    terrainMesh.castShadow = false;
+    terrainMesh.matrixAutoUpdate = false;
+    terrainMesh.updateMatrix();
+    group.add(terrainMesh);
+
+    if (ring === 'near' && bundle.ring === 'near') {
+      junctionDebug = bundle.junctionDebug ?? undefined;
+      this.roadSurfaceManager.insertTile(deserializeSurfaceIndex(bundle.surfaceIndex));
       hasSurfaceIndex = true;
-      terrainGeom = this.trackGeometry(createIndexedBufferGeometry(bundle.terrain));
-      geometries.push(terrainGeom);
-      terrainMesh = new THREE.Mesh(terrainGeom, this.materials.terrain);
-      terrainMesh.name = 'terrain';
-      terrainMesh.renderOrder = -1;
-      terrainMesh.receiveShadow = true;
-      terrainMesh.castShadow = false;
-      terrainMesh.matrixAutoUpdate = false;
-      terrainMesh.updateMatrix();
-      group.add(terrainMesh);
 
       addMesh(bundle.green, this.materials.green, 'green', false, 0, false, true);
       addMesh(bundle.plazas, plazaMat, 'plazas', false, 1, false, true);
@@ -817,27 +1108,7 @@ export class AburraStreamingWorld {
       addMesh(bundle.roofs, this.materials.roofs, 'buildings-roofs', false, 0, true, true);
       addMesh(bundle.windows, this.materials.windows, 'buildings-windows', false, 0, false, false);
       mountTileProps(bundle.props);
-    } else {
-      const bundle = buildTileMidGeometryBundle(
-        tile,
-        grid,
-        manifest.tileSize,
-        manifest.heightSpacing,
-        neighbors,
-        globalGraph
-      );
-      gradedHeightsY = bundle.gradedHeightsY;
-      terrainGeom = this.trackGeometry(createIndexedBufferGeometry(bundle.terrain));
-      geometries.push(terrainGeom);
-      terrainMesh = new THREE.Mesh(terrainGeom, this.materials.terrain);
-      terrainMesh.name = 'terrain';
-      terrainMesh.renderOrder = -1;
-      terrainMesh.receiveShadow = true;
-      terrainMesh.castShadow = false;
-      terrainMesh.matrixAutoUpdate = false;
-      terrainMesh.updateMatrix();
-      group.add(terrainMesh);
-
+    } else if (bundle.ring === 'mid') {
       addMesh(bundle.green, this.materials.green, 'green', false, 0, false, true);
       addMesh(bundle.plazas, plazaMat, 'plazas', false, 1, false, true);
       addMesh(bundle.roads, this.materials.roads, 'roads', false, 2, false, true);
@@ -1340,6 +1611,53 @@ export class AburraStreamingWorld {
     return routeOnAburraGraph(graph, manifest.heightBase, manifest.origin, start, goal);
   }
 
+  hasMountedTile(key: string, ring?: 'near' | 'mid'): boolean {
+    const rig = this.tileRigs.get(key);
+    if (!rig) return false;
+    if (ring === 'near') return rig.ring === 'near';
+    return true;
+  }
+
+  /**
+   * Returns true when every near tile is mounted (and its trees are registered if a TreeSystem exists)
+   * and every required close-mid tile is mounted.
+   */
+  countSpawnTilesReady(
+    nearKeys: ReadonlyArray<string>,
+    midKeys: ReadonlyArray<string>
+  ): { ready: number; total: number } {
+    let ready = 0;
+    const total = nearKeys.length + midKeys.length;
+    for (let i = 0; i < nearKeys.length; i++) {
+      const rig = this.tileRigs.get(nearKeys[i]);
+      if (rig && rig.ring === 'near') {
+        if (rig.trees.length === 0 || this.treeSystem !== null) {
+          ready++;
+        }
+      }
+    }
+    for (let i = 0; i < midKeys.length; i++) {
+      if (this.tileRigs.has(midKeys[i])) {
+        ready++;
+      }
+    }
+    return { ready, total };
+  }
+
+  getPerfCounters(): AburraGeometryPerfCounters {
+    const poolStats = this.geometryPool?.getStats();
+    return {
+      geometryCacheHits: this.geometryCacheHits,
+      geometryCacheMisses: this.geometryCacheMisses,
+      workerGeometryMsTotal: this.workerGeometryMsTotal,
+      meshUploadMsTotal: this.meshUploadMsTotal,
+      workerCount: poolStats?.workerCount ?? 0,
+      usingWorkers: poolStats?.usingWorkers ?? false,
+      pendingAsyncBuilds: this.pendingAsyncBuilds.size,
+      queuedUploads: this.readyToUploadQueue.length,
+    };
+  }
+
   getStats(): AburraStreamingWorldStats {
     let nearTileRigs = 0;
     let midTileRigs = 0;
@@ -1352,7 +1670,8 @@ export class AburraStreamingWorld {
       midTileRigs,
       baseRigs: this.baseRigs.size,
       lodRigs: this.lodRigs.size,
-      queuedBuilds: this.buildQueue.length,
+      queuedBuilds:
+        this.buildQueue.length + this.readyToUploadQueue.length + this.pendingAsyncBuilds.size,
       geometriesCreated: this.geometriesCreated,
       geometriesDisposed: this.geometriesDisposed,
       activeGeometries: this.geometriesCreated - this.geometriesDisposed,
@@ -1366,6 +1685,19 @@ export class AburraStreamingWorld {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+
+    this.pendingAsyncBuilds.forEach((p) => {
+      p.cancelled = true;
+      if (p.requestId !== null && this.geometryPool) {
+        this.geometryPool.cancel(p.requestId);
+      }
+    });
+    this.pendingAsyncBuilds.clear();
+    this.readyToUploadQueue.length = 0;
+    this.readyToUploadKeys.clear();
+    if (this.ownsGeometryPool && this.geometryPool) {
+      this.geometryPool.dispose();
+    }
 
     const tileKeys = Array.from(this.tileRigs.keys());
     for (let i = 0; i < tileKeys.length; i++) this.unloadTile(tileKeys[i]);

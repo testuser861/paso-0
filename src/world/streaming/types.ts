@@ -296,7 +296,7 @@ export type WorkerRequestMessage =
 export type WorkerResponseMessage =
   | { type: 'ok'; requestId: number; kind: 'manifest'; manifest: AburraManifest; byteLength: number }
   | { type: 'ok'; requestId: number; kind: 'baseIndex'; baseIndex: BaseTerrainIndex; byteLength: number }
-  | { type: 'ok'; requestId: number; kind: 'tile'; key: string; tile: TileData; byteLength: number }
+  | { type: 'ok'; requestId: number; kind: 'tile'; key: string; tile: TileData; byteLength: number; sourceHash?: string }
   | {
       type: 'ok';
       requestId: number;
@@ -304,6 +304,7 @@ export type WorkerResponseMessage =
       key: string;
       grid: DecodedHeightGrid;
       byteLength: number;
+      sourceHash?: string;
     }
   | { type: 'ok'; requestId: number; kind: 'lod'; key: string; lod: LodSupertileData; byteLength: number }
   | {

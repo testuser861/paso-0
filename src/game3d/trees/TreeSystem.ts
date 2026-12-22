@@ -387,6 +387,8 @@ export class TreeSystem {
   readonly models: GeneratedTreeModel[];
   readonly catalogBuildMs: number;
   readonly impostorBakeMs: number;
+  readonly usedCache: boolean;
+  readonly isFallback: boolean;
 
   private readonly foliageAtlas: THREE.Texture;
   private readonly materials: TreeMaterialSet;
@@ -492,8 +494,12 @@ export class TreeSystem {
     pregeneratedGeos?: { lod0: THREE.BufferGeometry[]; lod1: THREE.BufferGeometry[] };
     skipPoolBuild?: boolean;
     catalogBuildMs?: number;
+    usedCache?: boolean;
+    isFallback?: boolean;
   } = {}) {
     this.root.name = 'aburra-tree-system';
+    this.usedCache = options.usedCache ?? false;
+    this.isFallback = options.isFallback ?? false;
 
     const tCat0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
     this.models = options.pregeneratedModels ?? generateAllTreeModels();
@@ -2168,6 +2174,8 @@ export async function createTreeSystemAsync(
       pregeneratedImpostorAtlas: impostorAtlas,
       skipPoolBuild: true,
       catalogBuildMs: (typeof performance !== 'undefined' ? performance.now() : Date.now()) - tCat0,
+      usedCache: true,
+      isFallback: false,
     });
     for (let m = 0; m < TREE_MODEL_COUNT; m++) {
       const g0 = buildTreeBufferGeometry(cached.models[m].lod0);
@@ -2295,6 +2303,8 @@ export async function createTreeSystemAsync(
       pregeneratedImpostorAtlas: impostorAtlas,
       skipPoolBuild: true,
       catalogBuildMs,
+      usedCache: false,
+      isFallback: false,
     });
 
     for (let m = 0; m < TREE_MODEL_COUNT; m++) {

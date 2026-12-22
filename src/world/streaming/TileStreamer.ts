@@ -237,6 +237,9 @@ export class TileStreamer {
   private readonly heightCache = new Map<string, CacheEntry<DecodedHeightGrid>>();
   private readonly lodCache = new Map<string, CacheEntry<LodSupertileData>>();
   private readonly baseCache = new Map<string, CacheEntry<DecodedHeightGrid>>();
+  private readonly tileSourceHashes = new Map<string, string>();
+  private readonly heightSourceHashes = new Map<string, string>();
+  private readonly tileWaiters = new Set<() => void>();
 
   private accessSeq = 0;
   private cacheBytes = 0;
@@ -370,6 +373,41 @@ export class TileStreamer {
     if (!entry) return null;
     entry.lastAccessSeq = ++this.accessSeq;
     return entry.value;
+  }
+
+  /**
+   * Combined content hash of the tile JSON and height grid bytes used as part of the
+   * IndexedDB geometry bundle cache key.
+   */
+  getTileSourceHash(key: string): string {
+    const th = this.tileSourceHashes.get(key) ?? '';
+    const hh = this.heightSourceHashes.get(key) ?? '';
+    if (!th && !hh) return '';
+    return `${th}_${hh}`;
+  }
+
+  /**
+   * Returns all active near tile keys plus mid tile keys whose bounding box is within
+   * `midWaitRadiusM` (default 1500 m) of `(focusX, focusZ)`. Used so startup waits only
+   * for visible near/close-mid zones and lets far/outer-mid continue streaming after spawn.
+   */
+  getSpawnRequiredKeys(
+    focusX: number,
+    focusZ: number,
+    midWaitRadiusM = 1500
+  ): { nearKeys: string[]; midKeys: string[] } {
+    const nearKeys = this.activeNearKeys.slice();
+    const midKeys: string[] = [];
+    const maxSq = midWaitRadiusM * midWaitRadiusM;
+    for (let i = 0; i < this.activeMidKeys.length; i++) {
+      const key = this.activeMidKeys[i];
+      const rec = this.tileRecords.get(key);
+      if (!rec) continue;
+      if (pointToBoxDistSq(focusX, focusZ, rec.minX, rec.maxX, rec.minZ, rec.maxZ) <= maxSq) {
+        midKeys.push(key);
+      }
+    }
+    return { nearKeys, midKeys };
   }
 
   getTileRing(key: string): TileRing {
@@ -963,19 +1001,28 @@ export class TileStreamer {
     }
   }
 
+  private notifyTileWaiters(): void {
+    if (this.tileWaiters.size === 0) return;
+    this.tileWaiters.forEach((fn) => fn());
+  }
+
   private storeLoadedResponse(res: Extract<WorkerResponseMessage, { type: 'ok' }>): void {
     const seq = ++this.accessSeq;
     switch (res.kind) {
       case 'tile': {
         const bytes = estimateTilePayloadBytes(res.tile, res.byteLength);
         this.setCacheEntry(this.tileCache, res.key, res.tile, bytes, seq);
+        if (res.sourceHash) this.tileSourceHashes.set(res.key, res.sourceHash);
         this.callbacks.onTileLoaded?.(res.key, res.tile);
+        this.notifyTileWaiters();
         break;
       }
       case 'height': {
         const bytes = estimateHeightGridBytes(res.grid);
         this.setCacheEntry(this.heightCache, res.key, res.grid, bytes, seq);
+        if (res.sourceHash) this.heightSourceHashes.set(res.key, res.sourceHash);
         this.callbacks.onHeightLoaded?.(res.key, res.grid);
+        this.notifyTileWaiters();
         break;
       }
       case 'lod': {
@@ -1110,8 +1157,82 @@ export class TileStreamer {
   }
 
   /**
+   * Resolves once every tile key in `keys` has both its tile payload and height grid loaded
+   * (or when no matching tasks remain queued/in-flight due to errors or disposal).
+   */
+  async waitForTiles(
+    keys: ReadonlyArray<string>,
+    onProgress?: (loaded: number, total: number) => void
+  ): Promise<void> {
+    if (keys.length === 0) {
+      onProgress?.(1, 1);
+      return;
+    }
+    const targetSet = new Set(keys);
+    const total = targetSet.size;
+
+    const countReady = (): number => {
+      let ready = 0;
+      targetSet.forEach((k) => {
+        if (this.tileCache.has(k) && this.heightCache.has(k)) ready++;
+      });
+      return ready;
+    };
+
+    const hasPendingForTargets = (): boolean => {
+      let pending = false;
+      this.inFlightByTask.forEach((inf) => {
+        if (
+          (inf.resourceKind === 'tile' || inf.resourceKind === 'height') &&
+          inf.key &&
+          targetSet.has(inf.key)
+        ) {
+          pending = true;
+        }
+      });
+      if (pending) return true;
+      for (let i = 0; i < this.queue.length; i++) {
+        const q = this.queue[i];
+        if ((q.resourceKind === 'tile' || q.resourceKind === 'height') && targetSet.has(q.key)) {
+          return true;
+        }
+      }
+      return false;
+    };
+
+    const initialReady = countReady();
+    onProgress?.(initialReady, total);
+    if (initialReady >= total || !hasPendingForTargets()) {
+      return;
+    }
+
+    await new Promise<void>((resolve) => {
+      let done = false;
+      let timer: ReturnType<typeof setInterval> | null = null;
+      const check = () => {
+        if (done) return;
+        const ready = countReady();
+        onProgress?.(ready, total);
+        if (this.disposed || ready >= total || !hasPendingForTargets()) {
+          done = true;
+          this.tileWaiters.delete(check);
+          if (timer !== null) {
+            clearInterval(timer);
+            timer = null;
+          }
+          resolve();
+        }
+      };
+      this.tileWaiters.add(check);
+      // Poll fallback for error completions that don't invoke storeLoadedResponse
+      timer = setInterval(check, 60);
+      check();
+    });
+  }
+
+  /**
    * Resolves once all currently queued and in-flight requests have settled.
-   * Useful for initial spawn loading and deterministic unit tests.
+   * Useful for deterministic unit tests and teleports.
    */
   async waitForIdle(): Promise<void> {
     while (this.inFlightById.size > 0 || this.queue.length > 0) {
@@ -1165,6 +1286,10 @@ export class TileStreamer {
     this.heightCache.clear();
     this.lodCache.clear();
     this.baseCache.clear();
+    this.tileSourceHashes.clear();
+    this.heightSourceHashes.clear();
+    this.tileWaiters.forEach((fn) => fn());
+    this.tileWaiters.clear();
     this.cacheBytes = 0;
   }
 }

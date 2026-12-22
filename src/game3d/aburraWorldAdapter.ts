@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { CaldasPlace, LatLng } from '../game/types';
+import type { LatLng } from '../game/types';
 import { setActiveMap } from '../game/activeMap';
 import { CALDAS_MAP } from '../game/geo';
 import type { EffectiveRenderBudgets, GraphicsPreset } from '../game/graphicsSettings';
@@ -7,15 +7,18 @@ import { ABURRA_CALDAS_SPAWN, ABURRA_REGIONS, ABURRA_VALLEY_ORIGIN } from '../wo
 import { createValleMapDefinition } from '../world/valleMap';
 import { snapToNearestGraphRoad } from '../world/streaming/aburraGraph';
 import { TileStreamer } from '../world/streaming/TileStreamer';
+import { clearGeometryCache, type GeometryCacheStore } from '../world/streaming/geometryCache';
+import type { GeometryWorkerPool } from '../world/streaming/geometryWorkerPool';
 import type { TileData } from '../world/streaming/types';
 import type { PlayableAreaEvaluation } from '../world/streaming/playableBoundary';
 import { createAburraWorldMaterials, type AburraMaterialBundle } from './aburraWorldMaterials';
 import {
   AburraStreamingWorld,
-  DEFAULT_BUILD_BUDGET_MS,
   DEFAULT_MAX_TILES_PER_FRAME,
+  DEFAULT_UPLOAD_BUDGET_MS,
   type AburraStreamingWorldStats,
 } from './AburraStreamingWorld';
+import { StartupProgressAggregator } from './startupProgress';
 import type { TextureCompressionCaps } from './textureCompression';
 import type { BuildingShadowContext } from '../game/buildingShadowCull';
 import type { BuildingGlobalLightingInput, WorldProps3D } from './worldProps3d';
@@ -28,6 +31,28 @@ import {
 } from './trees/TreeSystem';
 import { clearTreeAssetCache, type TreeCacheStore } from './trees/treeCache';
 import { yieldTreeTaskFrame } from './trees/treeTextures';
+
+export const DEFAULT_STALL_TIMEOUT_MS = 15_000;
+export const SPAWN_MID_WAIT_RADIUS_M = 1500;
+
+export interface ValleStartupMetrics {
+  manifestMs: number;
+  graphMs: number;
+  downloadsMs: number;
+  treesMs: number;
+  geometryWorkerMs: number;
+  meshUploadMs: number;
+  shadersMs: number;
+  totalMs: number;
+  treeCacheHit: boolean;
+  geometryCacheHits: number;
+  geometryCacheMisses: number;
+  usedFallbackTrees: boolean;
+  replacedFallbackTrees: boolean;
+  workerCount: number;
+  usingWorkers: boolean;
+  maxZoneEntryFrameMs: number;
+}
 
 export interface ValleStreamingTelemetrySnapshot {
   nearTiles: number;
@@ -43,6 +68,7 @@ export interface ValleStreamingTelemetrySnapshot {
   inFlightRequests: number;
   jsHeapMb: number | null;
   treeStats: TreeSystemStats | null;
+  startupMetrics: ValleStartupMetrics;
 }
 
 export interface ValleTeleportResult {
@@ -80,26 +106,94 @@ export interface ValleWorldProps3D extends WorldProps3D {
   getTreeNurseryInfo: () => TreeNurseryModelInfo[];
   whenReady: () => Promise<void>;
   clearTreeCache: () => Promise<boolean>;
+  clearGeometryCache: () => Promise<boolean>;
+  notifyPausedState: (paused: boolean) => void;
+  recordZoneEntryFrameMs: (frameMs: number) => void;
+  getStartupMetrics: () => ValleStartupMetrics;
 }
 
 export interface ValleAdapterOptions {
-  /** Override timeout (ms) before resolving whenReady() with a fallback TreeSystem (default 20 000). */
+  /** Override stall watchdog timeout (ms) with zero stage progress (default 15 000). */
   timeoutMs?: number;
   /** Override TreeSystem factory (used by deterministic tests). */
   createTreeSystem?: (opts: CreateTreeSystemAsyncOptions) => Promise<TreeSystem>;
   /** Override TileStreamer instance (used by deterministic tests). */
   streamer?: TileStreamer;
-  /** Override cache store (defaults to IndexedDB). */
+  /** Override tree cache store (defaults to IndexedDB). */
   cacheStore?: TreeCacheStore | null;
+  /** Override geometry cache store (defaults to IndexedDB when workers are enabled). */
+  geometryCacheStore?: GeometryCacheStore | null;
+  /** Override geometry worker pool (used by deterministic tests). */
+  geometryPool?: GeometryWorkerPool;
+  /** Enable Web Worker pool for tile geometry builds (default true). */
+  useGeometryWorkers?: boolean;
   /** Allow Worker offloading for tree assets (default true). */
   useWorker?: boolean;
   /** Skip render-to-texture impostor bake (default false). */
   skipImpostorBake?: boolean;
   /** Optional prebuilt materials bundle (used by headless Node tests without DOM canvas). */
   materials?: AburraMaterialBundle;
+  /** Override frame yield helper (used by deterministic Node tests). */
+  yieldFrame?: () => Promise<void>;
+  /** Override mid-ring wait radius at startup (default 1500 m). */
+  spawnMidWaitRadiusM?: number;
+  /** Override stall watchdog check timer (ms). */
+  stallCheckIntervalMs?: number;
 }
 
 const METERS_PER_DEG_LAT = 110574;
+const STILL_POS_EPS = 0.08;
+const STILL_QUAT_EPS = 0.002;
+
+function createDummyPrecompileGroup(materials: AburraMaterialBundle): {
+  group: THREE.Group;
+  dispose: () => void;
+} {
+  const group = new THREE.Group();
+  group.name = 'aburra-shader-precompile-dummy';
+
+  const geo = new THREE.PlaneGeometry(1, 1);
+  const vCount = geo.attributes.position.count;
+  geo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(vCount * 3).fill(1), 3));
+  geo.setAttribute('aMatParams', new THREE.BufferAttribute(new Float32Array(vCount * 2).fill(1), 2));
+  geo.setAttribute('aLodWin', new THREE.BufferAttribute(new Float32Array(vCount * 3), 3));
+
+  const matList: Array<THREE.Material | undefined> = [
+    materials.terrain,
+    materials.baseTerrain,
+    materials.roads,
+    materials.intersections,
+    materials.roadMarkings,
+    materials.sidewalks,
+    materials.bridges,
+    materials.tunnelPortals,
+    materials.green,
+    materials.plazas,
+    materials.water,
+    materials.rail,
+    materials.walls,
+    materials.trim,
+    materials.roofs,
+    materials.windows,
+    materials.buildingsSimple,
+  ];
+  const seen = new Set<THREE.Material>();
+  for (let i = 0; i < matList.length; i++) {
+    const mat = matList[i];
+    if (!mat || seen.has(mat)) continue;
+    seen.add(mat);
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.frustumCulled = false;
+    mesh.position.set(0, -10000, 0);
+    group.add(mesh);
+  }
+  return {
+    group,
+    dispose: () => {
+      geo.dispose();
+    },
+  };
+}
 
 /**
  * Bootstraps the Valle de Aburrá streaming world (`TileStreamer` + `AburraStreamingWorld`
@@ -116,6 +210,11 @@ export function createValleWorldProps3D(
   camera?: THREE.Camera,
   options: ValleAdapterOptions = {}
 ): ValleWorldProps3D {
+  const tBootStart = performance.now();
+  const yieldFrame = options.yieldFrame ?? yieldTreeTaskFrame;
+  const spawnMidWaitRadiusM = options.spawnMidWaitRadiusM ?? SPAWN_MID_WAIT_RADIUS_M;
+  const useGeometryWorkers = options.useGeometryWorkers ?? true;
+
   const materials: AburraMaterialBundle =
     options.materials ?? createAburraWorldMaterials(maxAnisotropy, compressionCaps);
   const streamer =
@@ -131,15 +230,41 @@ export function createValleWorldProps3D(
     syncPopulationSegments: true,
     regions: ABURRA_REGIONS,
     ownsMaterials: true,
+    useGeometryWorkers,
+    geometryPool: options.geometryPool,
+    geometryCache: options.geometryCacheStore,
   });
 
-  // Pre-allocated scratch vectors for zero-GC lighting updates
+  const startupMetrics: ValleStartupMetrics = {
+    manifestMs: 0,
+    graphMs: 0,
+    downloadsMs: 0,
+    treesMs: 0,
+    geometryWorkerMs: 0,
+    meshUploadMs: 0,
+    shadersMs: 0,
+    totalMs: 0,
+    treeCacheHit: false,
+    geometryCacheHits: 0,
+    geometryCacheMisses: 0,
+    usedFallbackTrees: false,
+    replacedFallbackTrees: false,
+    workerCount: 0,
+    usingWorkers: false,
+    maxZoneEntryFrameMs: 0,
+  };
+
+  // Pre-allocated scratch vectors for zero-GC lighting & camera-stillness updates
   const _sunDir = new THREE.Vector3(0.54, 0.68, 0.49);
   const _sunCol = new THREE.Color(1, 0.94, 0.82);
   const _skyTop = new THREE.Color(0.22, 0.47, 0.84);
   const _horizon = new THREE.Color(0.76, 0.85, 0.92);
   const _bounce = new THREE.Color(0.32, 0.27, 0.21);
   const _camWorldPos = new THREE.Vector3();
+  const _prevCamPos = new THREE.Vector3();
+  const _curCamQuat = new THREE.Quaternion();
+  const _prevCamQuat = new THREE.Quaternion();
+  let hasPrevCamPose = false;
 
   // Simple GPS beacon marker for destination visibility in the Valley
   const beaconGeom = new THREE.CylinderGeometry(1.1, 1.1, 28, 10, 1, true);
@@ -157,6 +282,7 @@ export function createValleWorldProps3D(
 
   let lastStreamingMs = 0;
   let lastWorldStats: AburraStreamingWorldStats = world.getStats();
+  let prevTotalMountedTiles = 0;
   let lastFocusX = 0;
   let lastFocusZ = 0;
   let hasLastFocus = false;
@@ -185,16 +311,32 @@ export function createValleWorldProps3D(
   const _treeFogColor = new THREE.Color(0xbfd4e8);
   let mainCamera: THREE.Camera | null = camera ?? null;
   let disposed = false;
-  let readyTimer: ReturnType<typeof setTimeout> | null = null;
+  let readySettled = false;
+  let isPaused = false;
+  let pendingRealTreeSystem: TreeSystem | null = null;
+
+  // Stall watchdog: reset whenever ANY startup stage advances
+  const stallTimeoutMs = options.timeoutMs ?? DEFAULT_STALL_TIMEOUT_MS;
+  let lastStageAdvanceMs = performance.now();
+  let stallWatchTimer: ReturnType<typeof setInterval> | null = null;
+
+  const progress = new StartupProgressAggregator({
+    onProgress: (p, label) => {
+      if (!disposed) onProgress?.(p, label);
+    },
+    onAdvance: () => {
+      lastStageAdvanceMs = performance.now();
+    },
+  });
 
   const prevSceneOnBeforeRender = scene.onBeforeRender;
-  scene.onBeforeRender = (r, s, camera, geometry, material, group) => {
-    if (!disposed && mainCamera && camera === mainCamera) {
-      camera.getWorldPosition(_camWorldPos);
+  scene.onBeforeRender = (r, s, cam, geometry, material, group) => {
+    if (!disposed && mainCamera && cam === mainCamera) {
+      cam.getWorldPosition(_camWorldPos);
       world.setTreeCameraPos(_camWorldPos);
     }
     if (typeof prevSceneOnBeforeRender === 'function') {
-      prevSceneOnBeforeRender.call(scene, r, s, camera, geometry, material, group);
+      prevSceneOnBeforeRender.call(scene, r, s, cam, geometry, material, group);
     }
   };
 
@@ -275,16 +417,14 @@ export function createValleWorldProps3D(
     });
   };
 
-  const attachBuiltTreeSystem = (ts: TreeSystem) => {
-    if (disposed) {
-      ts.dispose();
-      return;
-    }
-    if (world.getTreeSystem()) {
-      ts.dispose();
-      return;
-    }
+  const applyAttachedTreeSystem = (ts: TreeSystem, isReplacement: boolean) => {
     world.attachTreeSystem(ts, true);
+    startupMetrics.treeCacheHit = ts.usedCache;
+    if (ts.isFallback) {
+      startupMetrics.usedFallbackTrees = true;
+    } else if (isReplacement) {
+      startupMetrics.replacedFallbackTrees = true;
+    }
     if (pendingDebugLodColors) {
       ts.setDebugLodColors(true);
     }
@@ -293,6 +433,42 @@ export function createValleWorldProps3D(
       const ny = world.heightAt(lastFocusX, lastFocusZ) ?? 0;
       world.setShowNursery(true, { x: lastFocusX, y: ny, z: lastFocusZ });
     }
+    if (isReplacement) {
+      const camPos = hasPrevCamPose ? _prevCamPos : _camWorldPos;
+      ts.update(camPos, performance.now(), true);
+    }
+  };
+
+  const trySwapPendingRealTreeSystem = (forceNow: boolean) => {
+    if (disposed || !pendingRealTreeSystem) return;
+    if (!forceNow && !isPaused) return;
+    const realTs = pendingRealTreeSystem;
+    pendingRealTreeSystem = null;
+    applyAttachedTreeSystem(realTs, true);
+  };
+
+  const attachBuiltTreeSystem = (ts: TreeSystem) => {
+    if (disposed) {
+      ts.dispose();
+      return;
+    }
+    const existing = world.getTreeSystem();
+    if (!existing) {
+      applyAttachedTreeSystem(ts, false);
+      return;
+    }
+    // If existing is a fallback and the real TreeSystem just finished:
+    // queue it for seamless replacement (immediate if paused or during startup, else on next still-camera frame).
+    if (existing.isFallback && !ts.isFallback) {
+      if (pendingRealTreeSystem) pendingRealTreeSystem.dispose();
+      pendingRealTreeSystem = ts;
+      if (isPaused || !readySettled) {
+        trySwapPendingRealTreeSystem(true);
+      }
+      return;
+    }
+    // Never downgrade a real TreeSystem back to a fallback or duplicate one.
+    ts.dispose();
   };
 
   const ensureFallbackTreeSystem = () => {
@@ -301,6 +477,7 @@ export function createValleWorldProps3D(
       const fallbackTs = new TreeSystem({
         renderer: null,
         maxAnisotropy,
+        isFallback: true,
       });
       attachBuiltTreeSystem(fallbackTs);
     } catch (err) {
@@ -308,8 +485,9 @@ export function createValleWorldProps3D(
     }
   };
 
-  // Start TreeSystem build immediately in parallel with streamer.init() (zero dependency on tiles)
+  // Start TreeSystem build immediately in parallel with streamer startup
   updateSpawnAndActivate();
+  const tTrees0 = performance.now();
   const buildTreeFactory = options.createTreeSystem ?? createTreeSystemAsync;
   const treeSystemPromise: Promise<TreeSystem | null> = (async () => {
     try {
@@ -321,30 +499,92 @@ export function createValleWorldProps3D(
         skipImpostorBake: options.skipImpostorBake,
         onStep: (frac, label) => {
           if (disposed) return;
-          onProgress?.(0.22 + frac * 0.62, label);
+          progress.setStage('trees', frac, label);
         },
       });
+      startupMetrics.treesMs = performance.now() - tTrees0;
       if (disposed) {
         ts.dispose();
         return null;
       }
+      progress.setStage('trees', 1);
       attachBuiltTreeSystem(ts);
       return ts;
     } catch (err) {
+      startupMetrics.treesMs = performance.now() - tTrees0;
       if (!disposed) {
         console.warn('[Valle] Error inicializando árboles procedurales; usando respaldo:', err);
         ensureFallbackTreeSystem();
+        progress.setStage('trees', 1);
       }
       return world.getTreeSystem();
     }
   })();
 
-  const readyTimeoutMs = options.timeoutMs ?? 20_000;
+  // Parallel minimal-mesh shader precompilation (does not wait for any tile to download)
+  const startMaterialPrecompile = async (activeCam: THREE.Camera | null) => {
+    if (!renderer || !activeCam || typeof renderer.compileAsync !== 'function' || disposed) {
+      return;
+    }
+    const dummy = createDummyPrecompileGroup(materials);
+    try {
+      scene.add(dummy.group);
+      await renderer.compileAsync(dummy.group, activeCam);
+    } catch {
+      // Non-fatal; final warmup compileAsync handles anything missed
+    } finally {
+      scene.remove(dummy.group);
+      dummy.dispose();
+    }
+  };
+
   const readyWorkPromise = (async (): Promise<void> => {
     try {
-      onProgress?.(0.18, 'Cargando manifiesto del Valle…');
-      await streamer.init();
-      if (disposed) return;
+      const tMan0 = performance.now();
+      progress.setStage('manifest', 0.1, 'Cargando manifiesto del Valle…');
+
+      // Load manifest first (if custom fake streamer provides init() instead of loadManifest(), use init())
+      const hasGranularLoaders =
+        typeof (streamer as { loadManifest?: unknown }).loadManifest === 'function' &&
+        typeof (streamer as { loadGraph?: unknown }).loadGraph === 'function';
+
+      let graphPromise: Promise<unknown> = Promise.resolve();
+      if (hasGranularLoaders) {
+        await streamer.loadManifest();
+        startupMetrics.manifestMs = performance.now() - tMan0;
+        if (disposed) return;
+        progress.setStage('manifest', 1);
+
+        // Immediately kick off graph.bin, base/index.json (background), and material precompilation in parallel!
+        const tGraph0 = performance.now();
+        graphPromise = streamer
+          .loadGraph()
+          .then((g) => {
+            startupMetrics.graphMs = performance.now() - tGraph0;
+            if (!disposed) {
+              world.setGeometryGraph(g);
+            }
+          })
+          .catch((err) => {
+            startupMetrics.graphMs = performance.now() - tGraph0;
+            console.warn('[Valle] Error cargando graph.bin.gz:', err);
+          });
+
+        if (typeof (streamer as { loadBaseIndex?: unknown }).loadBaseIndex === 'function') {
+          void streamer.loadBaseIndex().catch(() => {
+            // Non-blocking background base terrain index
+          });
+        }
+      } else {
+        await streamer.init();
+        startupMetrics.manifestMs = performance.now() - tMan0;
+        if (disposed) return;
+        progress.setStage('manifest', 1);
+      }
+
+      const activeCam = mainCamera ?? camera ?? null;
+      const precompilePromise = startMaterialPrecompile(activeCam);
+
       const manifest = streamer.getManifest();
       const origin = manifest?.origin ?? ABURRA_VALLEY_ORIGIN;
       const mPerDegLng = 111320 * Math.cos((origin.lat * Math.PI) / 180);
@@ -354,35 +594,76 @@ export function createValleWorldProps3D(
       lastFocusZ = spawnZ;
       hasLastFocus = true;
 
-      onProgress?.(0.42, 'Descargando zona de Caldas…');
+      // Kick off prioritized tile downloads right away (near -> mid -> far)
+      const tDl0 = performance.now();
+      progress.setStage('downloads', 0.05, 'Descargando zonas cercanas…');
       streamer.update(spawnX, spawnZ, 0, 0, false);
-      await streamer.waitForIdle();
-      if (disposed) return;
 
-      // Ensure TreeSystem finishes before the first flushBuildQueue so tiles register directly
+      const required =
+        typeof (streamer as { getSpawnRequiredKeys?: unknown }).getSpawnRequiredKeys === 'function'
+          ? streamer.getSpawnRequiredKeys(spawnX, spawnZ, spawnMidWaitRadiusM)
+          : { nearKeys: streamer.getActiveNearKeys().slice(), midKeys: [] };
+      const requiredAllKeys = [...required.nearKeys, ...required.midKeys];
+
+      // Wait ONLY for near tiles + mid tiles within 1.5 km (NEVER far LOD/base or outer mid!)
+      if (typeof (streamer as { waitForTiles?: unknown }).waitForTiles === 'function') {
+        await streamer.waitForTiles(requiredAllKeys, (loaded, total) => {
+          if (disposed || total <= 0) return;
+          progress.setStage('downloads', loaded / total, 'Descargando zonas cercanas…');
+        });
+      } else {
+        await streamer.waitForIdle();
+      }
+      await graphPromise;
+      startupMetrics.downloadsMs = performance.now() - tDl0;
+      if (disposed) return;
+      progress.setStage('downloads', 1);
+
+      // Kick off geometry worker builds immediately as soon as downloads+graph are ready,
+      // in parallel with waiting for TreeSystem to finish.
+      world.syncFromStreamer();
+
+      // Wait for TreeSystem (or fallback) before marking near tiles' trees registered
       await treeSystemPromise;
       if (disposed) return;
       if (!world.getTreeSystem()) {
         ensureFallbackTreeSystem();
       }
-
+      // Ensure treeSystem has registered any tiles already built
       world.syncFromStreamer();
-      // Flush initial spawn zones so player spawns on solid ground with all trees registered
-      let guard = 0;
-      while (world.getStats().queuedBuilds > 0 && guard < 24) {
-        world.flushBuildQueue(1, 16);
-        guard++;
+
+      // Flush spawn zones yielding a frame between zones so no startup step blocks > 50 ms
+      const maxFlushIters = Math.max(24, requiredAllKeys.length * 4 + 12);
+      for (let guard = 0; guard < maxFlushIters && !disposed; guard++) {
+        world.syncFromStreamer();
+        const readyCounts = world.countSpawnTilesReady(required.nearKeys, required.midKeys);
+        if (readyCounts.total > 0) {
+          progress.setStage(
+            'geometry',
+            readyCounts.ready / readyCounts.total,
+            'Construyendo geometría…'
+          );
+        }
+        const statsNow = world.getStats();
+        const built = world.flushBuildQueue(1, DEFAULT_UPLOAD_BUDGET_MS);
+        if (readyCounts.total > 0 && readyCounts.ready >= readyCounts.total) {
+          break;
+        }
+        if (statsNow.queuedBuilds === 0 && built === 0) {
+          break;
+        }
+        await yieldFrame();
       }
+      if (disposed) return;
+      progress.setStage('geometry', 1);
       lastWorldStats = world.getStats();
       updateSpawnAndActivate();
 
-      const activeCam = mainCamera ?? camera ?? null;
       const ts = world.getTreeSystem();
       if (ts) {
         const spawnY = world.heightAt(spawnX, spawnZ) ?? 0;
         if (activeCam) {
           activeCam.getWorldPosition(_camWorldPos);
-          // On initial bootstrap before first game tick, classify around spawn if camera is still at origin
           if (Math.hypot(_camWorldPos.x - spawnX, _camWorldPos.z - spawnZ) > 2500) {
             _camWorldPos.set(spawnX, spawnY + 12, spawnZ + 24);
           }
@@ -397,7 +678,10 @@ export function createValleWorldProps3D(
         }
       }
 
-      onProgress?.(0.92, 'Compilando sombreadores…');
+      // Finish shader warmup for scene including tree materials
+      await precompilePromise;
+      const tSh0 = performance.now();
+      progress.setStage('shaders', 0.55, 'Compilando sombreadores…');
       if (renderer && activeCam) {
         try {
           if (typeof renderer.compileAsync === 'function') {
@@ -406,7 +690,7 @@ export function createValleWorldProps3D(
           if (!disposed) {
             renderer.shadowMap.needsUpdate = true;
             renderer.render(scene, activeCam);
-            await yieldTreeTaskFrame();
+            await yieldFrame();
             if (!disposed) {
               renderer.render(scene, activeCam);
             }
@@ -415,6 +699,8 @@ export function createValleWorldProps3D(
           console.warn('[Valle] Error compilando sombreadores:', err);
         }
       }
+      startupMetrics.shadersMs = performance.now() - tSh0;
+      progress.setStage('shaders', 1);
     } catch (err) {
       if (!disposed) {
         console.warn('[Valle] Error durante el arranque del Valle; continuando con respaldo:', err);
@@ -423,24 +709,50 @@ export function createValleWorldProps3D(
     }
   })();
 
+  const syncWorldCountersIntoStartupMetrics = () => {
+    const perf = world.getPerfCounters();
+    startupMetrics.geometryWorkerMs = perf.workerGeometryMsTotal;
+    startupMetrics.meshUploadMs = perf.meshUploadMsTotal;
+    startupMetrics.geometryCacheHits = perf.geometryCacheHits;
+    startupMetrics.geometryCacheMisses = perf.geometryCacheMisses;
+    startupMetrics.workerCount = perf.workerCount;
+    startupMetrics.usingWorkers = perf.usingWorkers;
+  };
+
   const whenReadyPromise = new Promise<void>((resolve) => {
-    let settled = false;
     const finish = () => {
-      if (settled) return;
-      settled = true;
-      if (readyTimer !== null) {
-        clearTimeout(readyTimer);
-        readyTimer = null;
+      if (readySettled) return;
+      readySettled = true;
+      if (stallWatchTimer !== null) {
+        clearInterval(stallWatchTimer);
+        stallWatchTimer = null;
       }
+      syncWorldCountersIntoStartupMetrics();
+      startupMetrics.totalMs = performance.now() - tBootStart;
       resolve();
     };
-    readyTimer = setTimeout(() => {
-      if (!settled && !disposed) {
-        console.warn(`[Valle] Tiempo de espera agotado (${readyTimeoutMs} ms); usando atlas de respaldo.`);
-        ensureFallbackTreeSystem();
+
+    const checkMs = options.stallCheckIntervalMs ?? Math.max(20, Math.min(250, stallTimeoutMs / 4));
+    stallWatchTimer = setInterval(() => {
+      if (readySettled || disposed) {
+        finish();
+        return;
       }
-      finish();
-    }, readyTimeoutMs);
+      const idleMs = performance.now() - lastStageAdvanceMs;
+      if (idleMs >= stallTimeoutMs) {
+        console.warn(
+          `[Valle] Tiempo de espera agotado sin avance durante ${Math.round(idleMs)} ms (límite ${stallTimeoutMs} ms); usando respaldo.`
+        );
+        ensureFallbackTreeSystem();
+        world.syncFromStreamer();
+        for (let i = 0; i < 16; i++) {
+          const built = world.flushBuildQueue(4, 16);
+          if (world.getStats().queuedBuilds === 0 || built === 0) break;
+        }
+        finish();
+      }
+    }, checkMs);
+
     void readyWorkPromise.then(finish, finish);
   });
 
@@ -486,13 +798,35 @@ export function createValleWorldProps3D(
       shadowCtx?: BuildingShadowContext
     ) {
       const t0 = performance.now();
+      let camStill = false;
       if (cameraOrPos instanceof THREE.Vector3) {
         _camWorldPos.copy(cameraOrPos);
+        if (hasPrevCamPose) {
+          camStill = _camWorldPos.distanceToSquared(_prevCamPos) <= STILL_POS_EPS * STILL_POS_EPS;
+        }
+        _prevCamPos.copy(_camWorldPos);
+        hasPrevCamPose = true;
       } else {
         mainCamera = cameraOrPos;
         cameraOrPos.getWorldPosition(_camWorldPos);
+        cameraOrPos.getWorldQuaternion(_curCamQuat);
+        if (hasPrevCamPose) {
+          const posMoved =
+            _camWorldPos.distanceToSquared(_prevCamPos) > STILL_POS_EPS * STILL_POS_EPS;
+          const dot = Math.abs(_curCamQuat.dot(_prevCamQuat));
+          const rotMoved = 1 - dot > STILL_QUAT_EPS;
+          camStill = !posMoved && !rotMoved;
+        }
+        _prevCamPos.copy(_camWorldPos);
+        _prevCamQuat.copy(_curCamQuat);
+        hasPrevCamPose = true;
       }
       world.setTreeCameraPos(_camWorldPos);
+
+      // If the real TreeSystem finished after a fallback was attached, swap it in when camera is still or paused
+      if (pendingRealTreeSystem && (isPaused || camStill)) {
+        trySwapPendingRealTreeSystem(true);
+      }
 
       if (!streamer.getManifest()) {
         return { visibleChunks: 0, totalChunks: 0 };
@@ -519,7 +853,6 @@ export function createValleWorldProps3D(
         const rawVx = hasLastFocus ? (focusX - lastFocusX) * 60 : 0;
         const rawVz = hasLastFocus ? (focusZ - lastFocusZ) * 60 : 0;
         const speed = Math.hypot(rawVx, rawVz);
-        // Ignore single-frame jumps (startup/teleport) so lookahead doesn't shoot far away
         vx = speed > 120 ? 0 : rawVx;
         vz = speed > 120 ? 0 : rawVz;
         movingFast = speed > 10 && speed <= 120;
@@ -531,7 +864,7 @@ export function createValleWorldProps3D(
 
       streamer.update(focusX, focusZ, vx, vz, movingFast);
       world.syncFromStreamer();
-      world.flushBuildQueue(DEFAULT_MAX_TILES_PER_FRAME, DEFAULT_BUILD_BUDGET_MS);
+      world.flushBuildQueue(DEFAULT_MAX_TILES_PER_FRAME, DEFAULT_UPLOAD_BUDGET_MS);
       const frustumM = budgets?.shadowFrustumM ?? 60;
       const castDistM = (budgets?.shadowCastChunkDistM ?? frustumM + 55) * Math.max(0.5, dynamicLodScale);
       const sFocusX = shadowCtx?.focusX ?? focusX;
@@ -543,6 +876,13 @@ export function createValleWorldProps3D(
       world.updateTrees(cameraOrPos, nowMs);
       lastWorldStats = world.getStats();
       lastStreamingMs = performance.now() - t0;
+
+      // Track max main-thread streaming cost whenever new zones mount during gameplay
+      const totalMountedNow = lastWorldStats.nearTileRigs + lastWorldStats.midTileRigs;
+      if (readySettled && totalMountedNow > prevTotalMountedTiles && lastStreamingMs > startupMetrics.maxZoneEntryFrameMs) {
+        startupMetrics.maxZoneEntryFrameMs = lastStreamingMs;
+      }
+      prevTotalMountedTiles = totalMountedNow;
 
       const sStats = streamer.getStats();
       return {
@@ -593,6 +933,7 @@ export function createValleWorldProps3D(
     },
     getStreamingTelemetry(): ValleStreamingTelemetrySnapshot {
       const sStats = streamer.getStats();
+      syncWorldCountersIntoStartupMetrics();
       const perfMem = (performance as unknown as { memory?: { usedJSHeapSize?: number } }).memory;
       const jsHeapMb =
         perfMem && typeof perfMem.usedJSHeapSize === 'number'
@@ -612,6 +953,7 @@ export function createValleWorldProps3D(
         inFlightRequests: sStats.inFlightCount,
         jsHeapMb,
         treeStats: world.getTreeStats(),
+        startupMetrics: { ...startupMetrics },
       };
     },
     getLoadedNearAndMidTiles(): ReadonlyArray<TileData> {
@@ -638,7 +980,6 @@ export function createValleWorldProps3D(
       let tz = -(lat - origin.lat) * METERS_PER_DEG_LAT;
       let snappedRoadName = '';
 
-      // Re-snap onto the nearest playable road segment so teleport always lands on a road
       const graph = streamer.getGraph();
       if (graph) {
         const snapped = snapToNearestGraphRoad(graph, tx, tz, 650, (px, pz) =>
@@ -676,10 +1017,10 @@ export function createValleWorldProps3D(
         streamer.update(tx, tz, 0, 0, false);
         await streamer.waitForIdle();
         world.syncFromStreamer();
-        let guard = 0;
-        while (world.getStats().queuedBuilds > 0 && guard < 36) {
-          world.flushBuildQueue(2, 24);
-          guard++;
+        for (let guard = 0; guard < 36; guard++) {
+          const built = world.flushBuildQueue(2, 24);
+          if (world.getStats().queuedBuilds === 0 && built === 0) break;
+          await yieldFrame();
         }
         lastWorldStats = world.getStats();
 
@@ -699,7 +1040,6 @@ export function createValleWorldProps3D(
           };
         }
 
-        // Keep lock briefly so the next frames keep streaming around the destination while camera snaps
         teleportFocusLock = { x: tx, z: tz, untilMs: performance.now() + 1500 };
         return {
           ok: true,
@@ -753,20 +1093,41 @@ export function createValleWorldProps3D(
     clearTreeCache() {
       return clearTreeAssetCache(options.cacheStore);
     },
+    clearGeometryCache() {
+      return clearGeometryCache(options.geometryCacheStore);
+    },
+    notifyPausedState(paused: boolean) {
+      isPaused = paused;
+      if (paused && pendingRealTreeSystem) {
+        trySwapPendingRealTreeSystem(true);
+      }
+    },
+    recordZoneEntryFrameMs(frameMs: number) {
+      if (readySettled && frameMs > startupMetrics.maxZoneEntryFrameMs) {
+        startupMetrics.maxZoneEntryFrameMs = frameMs;
+      }
+    },
+    getStartupMetrics() {
+      syncWorldCountersIntoStartupMetrics();
+      return { ...startupMetrics };
+    },
     dispose() {
       disposed = true;
       scene.onBeforeRender = prevSceneOnBeforeRender;
       mainCamera = null;
-      if (readyTimer !== null) {
-        clearTimeout(readyTimer);
-        readyTimer = null;
+      if (stallWatchTimer !== null) {
+        clearInterval(stallWatchTimer);
+        stallWatchTimer = null;
+      }
+      if (pendingRealTreeSystem) {
+        pendingRealTreeSystem.dispose();
+        pendingRealTreeSystem = null;
       }
       scene.remove(beaconMesh);
       beaconGeom.dispose();
       beaconMat.dispose();
       world.dispose();
       streamer.dispose();
-      // Always restore CALDAS_MAP so returning to TitleScreen or switching maps stays clean
       setActiveMap(CALDAS_MAP);
     },
   };

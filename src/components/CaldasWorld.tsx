@@ -1063,6 +1063,7 @@ export const CaldasWorld: React.FC<CaldasWorldProps> = ({
         radioWheelRef.current.open = false;
         setRadioWheelUi((prev) => ({ ...prev, open: false }));
       }
+      engineRef.current?.getValleAdapter()?.notifyPausedState(true);
     } else if (phaseRef.current === 'paused') {
       phaseRef.current = 'playing';
       syncBodyState('playing');
@@ -1070,6 +1071,7 @@ export const CaldasWorld: React.FC<CaldasWorldProps> = ({
       keysHeldRef.current = {};
       lookBehindRef.current = false;
       steerInputRef.current = 0;
+      engineRef.current?.getValleAdapter()?.notifyPausedState(false);
     }
   }, [syncBodyState]);
 
@@ -1610,6 +1612,14 @@ export const CaldasWorld: React.FC<CaldasWorldProps> = ({
     if (!adapter) return;
     void adapter.clearTreeCache().then((ok) => {
       showToast(ok ? 'Caché de árboles borrada' : 'No se pudo borrar la caché de árboles');
+    });
+  }, [showToast]);
+
+  const handleDevClearGeometryCache = useCallback(() => {
+    const adapter = engineRef.current?.getValleAdapter();
+    if (!adapter) return;
+    void adapter.clearGeometryCache().then((ok) => {
+      showToast(ok ? 'Caché de geometría borrada' : 'No se pudo borrar la caché de geometría');
     });
   }, [showToast]);
 
@@ -2581,7 +2591,9 @@ export const CaldasWorld: React.FC<CaldasWorldProps> = ({
       } else {
         minimapLiveRef.current.getValleTiles = undefined;
       }
-      onLoadProgressRef.current?.(0.95, 'Iniciando partida…');
+      if (selectedMapId !== 'aburra') {
+        onLoadProgressRef.current?.(0.95, 'Iniciando partida…');
+      }
       startGame(false);
       engine.start();
       if (selectedMapId === 'aburra') {
@@ -3184,6 +3196,7 @@ export const CaldasWorld: React.FC<CaldasWorldProps> = ({
               showTreeLodColors={showTreeLodColors}
               onToggleShowTreeLodColors={handleDevToggleTreeLodColors}
               onClearTreeCache={handleDevClearTreeCache}
+              onClearGeometryCache={handleDevClearGeometryCache}
               vibrationEnabled={gamepadControls.vibration}
               onToggleVibration={handleDevToggleVibration}
               isRecording={isRecording}
@@ -3261,6 +3274,37 @@ export const CaldasWorld: React.FC<CaldasWorldProps> = ({
                   <span className="text-[#f4f1ea]/65">Impostor VRAM / Sh1</span>
                   <span className="text-right font-semibold">
                     {`${streamingTelemetry.treeStats.impostorVramMb.toFixed(1)} MB · ${streamingTelemetry.treeStats.lod1ShadowCount}`}
+                  </span>
+                </>
+              )}
+              {streamingTelemetry?.startupMetrics && (
+                <>
+                  <span className="col-span-2 border-t border-white/10 mt-1 pt-1 text-[9px] font-bold uppercase tracking-wider text-cyan-300">
+                    Último arranque
+                  </span>
+                  <span className="text-[#f4f1ea]/65">Manifest / Graph</span>
+                  <span className="text-right font-semibold">
+                    {`${Math.round(streamingTelemetry.startupMetrics.manifestMs)} / ${Math.round(streamingTelemetry.startupMetrics.graphMs)} ms`}
+                  </span>
+                  <span className="text-[#f4f1ea]/65">Descargas / Árboles</span>
+                  <span className="text-right font-semibold">
+                    {`${Math.round(streamingTelemetry.startupMetrics.downloadsMs)} / ${Math.round(streamingTelemetry.startupMetrics.treesMs)} ms`}
+                  </span>
+                  <span className="text-[#f4f1ea]/65">Geo workers / Subida</span>
+                  <span className="text-right font-semibold">
+                    {`${Math.round(streamingTelemetry.startupMetrics.geometryWorkerMs)} / ${Math.round(streamingTelemetry.startupMetrics.meshUploadMs)} ms`}
+                  </span>
+                  <span className="text-[#f4f1ea]/65">Shaders / Total</span>
+                  <span className="text-right font-semibold">
+                    {`${Math.round(streamingTelemetry.startupMetrics.shadersMs)} / ${Math.round(streamingTelemetry.startupMetrics.totalMs)} ms`}
+                  </span>
+                  <span className="text-[#f4f1ea]/65">Caché árboles / geo</span>
+                  <span className="text-right font-semibold">
+                    {`${streamingTelemetry.startupMetrics.treeCacheHit ? 'Sí' : 'No'} · ${streamingTelemetry.startupMetrics.geometryCacheHits}/${streamingTelemetry.startupMetrics.geometryCacheMisses}`}
+                  </span>
+                  <span className="text-[#f4f1ea]/65">Máx frame zona nueva</span>
+                  <span className="text-right font-semibold">
+                    {`${streamingTelemetry.startupMetrics.maxZoneEntryFrameMs.toFixed(1)} ms`}
                   </span>
                 </>
               )}
