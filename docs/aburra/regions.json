@@ -186,12 +186,14 @@
         "tiles": 58,
         "adminLevel": 8
       },
-      "integrada": null,
+      "integrada": {
+        "fecha": "2026-12-22"
+      },
       "teletransporte": {
         "lat": 6.230121649784433,
         "lng": -75.55214547624821
       },
-      "notas": "Comunas 8 y 9."
+      "notas": "Comunas 8 y 9: 58 tiles (1486.9–2117.6 m), 20174 edificios (pico 1648 en 32_32), 4360 tramos viales, 104 cuerpos de agua, 688 zonas verdes, 9 plazas (Parque Las Tinajas en 31_31), 314 árboles, 0 postes street_lamp, 42 semáforos, 431 cruces, 53 puentes (1 layer=2 peatonal en 27_27), 4 túneles (Conexión Vial Aburrá - Oriente en 27_34/27_35 y Salida a Avenida de Las Palmas en 27_35), 6 bus_station, 36 tramos ferroviarios (25 tram del Tranvía de Ayacucho incl. 4 en túnel, 11 gondola de Metrocable Línea M y Línea H; 17 sin nombre), 1 estación Oriente en 30_32 con 2 vías en su mismo tile y 0 diferencias en bordes/esquinas (109 aristas, 107 esquinas)."
     },
     {
       "id": "medellin-noroccidente",
