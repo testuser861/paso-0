@@ -4446,8 +4446,11 @@ export class GameEngine {
               ? (player.equippedWeapon as ThrowableKind)
               : null;
           const hasMolotov = equippedThrowable !== null;
+          if (playerVeh && player.equippedWeapon === 'binoculars') {
+            player.equippedWeapon = 'unarmed';
+          }
           const hasBinoculars =
-            weaponActionEligible && (player.equippedWeapon ?? 'unarmed') === 'binoculars';
+            weaponActionEligible && !playerVeh && (player.equippedWeapon ?? 'unarmed') === 'binoculars';
           const gpFireBinding = playerVeh ? gpB.vehicleFire : gpB.onFootFire;
           const gpAimBinding = playerVeh ? gpB.vehicleAim : gpB.onFootAim;
           const gpFireNow =

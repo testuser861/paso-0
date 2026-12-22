@@ -3,6 +3,7 @@ export * from './gzip';
 export * from './aburraReaders';
 export * from './aburraGraph';
 export * from './aburraGeometry';
+export * from './roadJunctions';
 export * from './aburraRouting';
 export * from './tilePhysicsAdapter';
 export * from './playableBoundary';

@@ -21,6 +21,7 @@ import {
   type RawNonIndexedGeometryData,
   type TilePropPlacements,
 } from '../world/streaming/aburraGeometry';
+import type { JunctionDebugData } from '../world/streaming/roadJunctions';
 import { AburraRoadSurfaceManager } from '../world/streaming/roadSurfaceIndex';
 import { routeOnAburraGraph, type AburraRoutePoint } from '../world/streaming/aburraRouting';
 import {
@@ -63,6 +64,9 @@ interface TileRig {
   hasSurfaceIndex: boolean;
   gradedHeightsY: Float32Array;
   roadChunk: TileRoadGraphChunk | null;
+  junctionDebug?: JunctionDebugData;
+  debugGroup?: THREE.Group;
+  debugGeometries?: THREE.BufferGeometry[];
 }
 
 interface BaseSupertileRig {
@@ -253,6 +257,19 @@ export class AburraStreamingWorld {
   private lastBuildMs = 0;
   private buildsThisFlush = 0;
   private disposed = false;
+  private showJunctions = false;
+  private readonly debugPolyMat = new THREE.LineBasicMaterial({
+    color: 0x22d3ee,
+    depthTest: true,
+    transparent: true,
+    opacity: 0.92,
+  });
+  private readonly debugCutMat = new THREE.LineBasicMaterial({
+    color: 0xf59e0b,
+    depthTest: true,
+    transparent: true,
+    opacity: 0.96,
+  });
 
   constructor(options: AburraStreamingWorldOptions) {
     this.scene = options.scene;
@@ -682,6 +699,8 @@ export class AburraStreamingWorld {
 
     let gradedHeightsY: Float32Array = grid.heightsY;
     let hasSurfaceIndex = false;
+    let junctionDebug: JunctionDebugData | undefined;
+    const globalGraph = this.streamer.getGraph();
 
     if (ring === 'near') {
       const bundle = buildTileNearGeometryBundle(
@@ -689,9 +708,11 @@ export class AburraStreamingWorld {
         grid,
         manifest.tileSize,
         manifest.heightSpacing,
-        neighbors
+        neighbors,
+        globalGraph
       );
       gradedHeightsY = bundle.gradedHeightsY;
+      junctionDebug = bundle.junctionDebug;
       this.roadSurfaceManager.insertTile(bundle.surfaceIndex);
       hasSurfaceIndex = true;
       terrainGeom = this.trackGeometry(createIndexedBufferGeometry(bundle.terrain));
@@ -713,6 +734,13 @@ export class AburraStreamingWorld {
         false,
         2
       );
+      addMesh(
+        bundle.roadMarkings ?? null,
+        this.materials.roadMarkings ?? this.materials.tunnelPortals,
+        'road-markings',
+        false,
+        3
+      );
       addMesh(bundle.sidewalks, sidewalkMat, 'sidewalks', false, 3);
       addMesh(bundle.bridges, this.materials.bridges, 'bridges', false, 3);
       addMesh(bundle.tunnelPortals, this.materials.tunnelPortals, 'tunnel-portals', false, 4);
@@ -731,7 +759,8 @@ export class AburraStreamingWorld {
         grid,
         manifest.tileSize,
         manifest.heightSpacing,
-        neighbors
+        neighbors,
+        globalGraph
       );
       gradedHeightsY = bundle.gradedHeightsY;
       terrainGeom = this.trackGeometry(createIndexedBufferGeometry(bundle.terrain));
@@ -752,6 +781,13 @@ export class AburraStreamingWorld {
         'intersections',
         false,
         2
+      );
+      addMesh(
+        bundle.roadMarkings ?? null,
+        this.materials.roadMarkings ?? this.materials.tunnelPortals,
+        'road-markings',
+        false,
+        3
       );
       addMesh(bundle.sidewalks, sidewalkMat, 'sidewalks', false, 3);
       addMesh(bundle.bridges, this.materials.bridges, 'bridges', false, 3);
@@ -775,7 +811,7 @@ export class AburraStreamingWorld {
     const terrainSampleStep =
       ring === 'near' ? TERRAIN_NEAR_SAMPLE_STEP : TERRAIN_MID_SAMPLE_STEP;
 
-    this.tileRigs.set(key, {
+    const rig: TileRig = {
       key,
       ix: tile.ix,
       iz: tile.iz,
@@ -794,7 +830,12 @@ export class AburraStreamingWorld {
       hasSurfaceIndex,
       gradedHeightsY,
       roadChunk,
-    });
+      junctionDebug,
+    };
+    if (this.showJunctions && junctionDebug) {
+      this.attachJunctionDebug(rig);
+    }
+    this.tileRigs.set(key, rig);
 
     this.refreshBaseCutoutForTile(tile.ix, tile.iz);
     this.notifyNeighborsOfHeight(tile.ix, tile.iz);
@@ -832,6 +873,8 @@ export class AburraStreamingWorld {
       rig.textures[i].dispose();
     }
     rig.textures.length = 0;
+
+    this.detachJunctionDebug(rig);
 
     if (rig.hasColliders) {
       this.colliderIndex.removeTile(key);
@@ -1006,6 +1049,67 @@ export class AburraStreamingWorld {
     return this.baseRigs.get(key)?.activeIndexCount ?? 0;
   }
 
+  private attachJunctionDebug(rig: TileRig): void {
+    const dbg = rig.junctionDebug;
+    if (!dbg || rig.debugGroup) return;
+    if (dbg.polygonLines.length === 0 && dbg.cutPointMarkers.length === 0) return;
+
+    const dg = new THREE.Group();
+    dg.name = 'junction-debug-wireframe';
+    dg.renderOrder = 20;
+    const geos: THREE.BufferGeometry[] = [];
+
+    if (dbg.polygonLines.length > 0) {
+      const geo = this.trackGeometry(new THREE.BufferGeometry());
+      geo.setAttribute('position', new THREE.BufferAttribute(dbg.polygonLines, 3));
+      geos.push(geo);
+      const lines = new THREE.LineSegments(geo, this.debugPolyMat);
+      lines.name = 'junction-debug-polygons';
+      lines.renderOrder = 20;
+      dg.add(lines);
+    }
+    if (dbg.cutPointMarkers.length > 0) {
+      const geo = this.trackGeometry(new THREE.BufferGeometry());
+      geo.setAttribute('position', new THREE.BufferAttribute(dbg.cutPointMarkers, 3));
+      geos.push(geo);
+      const lines = new THREE.LineSegments(geo, this.debugCutMat);
+      lines.name = 'junction-debug-cuts';
+      lines.renderOrder = 21;
+      dg.add(lines);
+    }
+
+    rig.group.add(dg);
+    rig.debugGroup = dg;
+    rig.debugGeometries = geos;
+  }
+
+  private detachJunctionDebug(rig: TileRig): void {
+    if (!rig.debugGroup) return;
+    rig.group.remove(rig.debugGroup);
+    rig.debugGroup.clear();
+    rig.debugGroup = undefined;
+    if (rig.debugGeometries) {
+      for (let i = 0; i < rig.debugGeometries.length; i++) {
+        this.disposeGeometry(rig.debugGeometries[i]);
+      }
+      rig.debugGeometries = undefined;
+    }
+  }
+
+  /** Toggles the wireframe "Ver cruces" debug overlay for junction polygons and cut points. */
+  setShowJunctions(show: boolean): void {
+    if (this.showJunctions === show) return;
+    this.showJunctions = show;
+    this.tileRigs.forEach((rig) => {
+      if (show) this.attachJunctionDebug(rig);
+      else this.detachJunctionDebug(rig);
+    });
+  }
+
+  getShowJunctions(): boolean {
+    return this.showJunctions;
+  }
+
   heightAt(x: number, z: number): number | null {
     return this.streamer.heightAt(x, z);
   }
@@ -1089,6 +1193,8 @@ export class AburraStreamingWorld {
       setDynamicSurfaceProvider(null);
     }
 
+    this.debugPolyMat.dispose();
+    this.debugCutMat.dispose();
     this.scene.remove(this.rootGroup);
     if (this.ownsMaterials) {
       this.materials.dispose();

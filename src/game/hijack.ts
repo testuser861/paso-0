@@ -489,6 +489,9 @@ export function stepHijackSequence(
       vehicle.turnRate = 2.6;
     }
     player.vehicleId = vehicle.id;
+    if (player.equippedWeapon === 'binoculars') {
+      player.equippedWeapon = 'unarmed';
+    }
     player.lat = vehicle.lat;
     player.lng = vehicle.lng;
     player.heading = vehicle.heading;
@@ -713,6 +716,9 @@ export function stepHijackSequence(
     vehicle.doorLocked = false;
     vehicle.wasEverOccupied = true;
     player.vehicleId = vehicle.id;
+    if (player.equippedWeapon === 'binoculars') {
+      player.equippedWeapon = 'unarmed';
+    }
     player.lat = vehicle.lat;
     player.lng = vehicle.lng;
     player.heading = vehicle.heading;

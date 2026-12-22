@@ -14,12 +14,23 @@ import {
   type SidewalkEmitMask,
   type TileRoadSurfaceIndex,
 } from './roadSurfaceIndex';
+import type { IntersectionExclusionZone } from './roadIntersections';
 import {
-  buildRoadIntersections,
-  stitchAllIntersectionHeights,
-  type IntersectionExclusionZone,
-} from './roadIntersections';
+  ROAD_UNIFIED_Y_OFFSET_M,
+  applyJunctionTransitionsToProfiles,
+  buildJunctionDebugData,
+  buildSyntheticGraphFromRoads,
+  computeTileJunctionNetwork,
+  gradeTerrainUnderJunctions,
+  isPointInAnyJunctionPolygon,
+  splitAndTrimRoadsAtJunctions,
+  splitSyntheticSameLayerCrossings,
+  type ComputedJunction,
+  type JunctionDebugData,
+  type ProfileEndpointBinding,
+} from './roadJunctions';
 import type {
+  DecodedGraphBin,
   DecodedHeightGrid,
   LodSupertileData,
   RenderRoad,
@@ -139,6 +150,7 @@ export interface TileNearGeometryBundle {
   terrain: RawIndexedGeometryData;
   roads: RawNonIndexedGeometryData | null;
   intersections?: RawNonIndexedGeometryData | null;
+  roadMarkings?: RawNonIndexedGeometryData | null;
   sidewalks: RawNonIndexedGeometryData | null;
   bridges: RawNonIndexedGeometryData | null;
   tunnelPortals: RawNonIndexedGeometryData | null;
@@ -157,12 +169,17 @@ export interface TileNearGeometryBundle {
   gradedHeightsY: Float32Array;
   /** Exact CSR spatial surface index matching rendered road/bridge/sidewalk/terrain triangles. */
   surfaceIndex: TileRoadSurfaceIndex;
+  /** Optional wireframe debug geometry for "Ver cruces" developer toggle. */
+  junctionDebug?: JunctionDebugData;
+  /** Computed junctions affecting this tile (for diagnostics/tests). */
+  junctions?: ComputedJunction[];
 }
 
 export interface TileMidGeometryBundle {
   terrain: RawIndexedGeometryData;
   roads: RawNonIndexedGeometryData | null;
   intersections?: RawNonIndexedGeometryData | null;
+  roadMarkings?: RawNonIndexedGeometryData | null;
   sidewalks: RawNonIndexedGeometryData | null;
   bridges: RawNonIndexedGeometryData | null;
   water: RawNonIndexedGeometryData | null;
@@ -331,13 +348,8 @@ function sampleLocalTileHeightY(
   );
 }
 
-function roadYOffsetForClass(roadClass: number): number {
-  if (roadClass <= 0) return 0.18;
-  if (roadClass === 1) return 0.165;
-  if (roadClass === 2) return 0.15;
-  if (roadClass === 3) return 0.135;
-  if (roadClass === 4) return 0.125;
-  return 0.115;
+function roadYOffsetForClass(_roadClass: number): number {
+  return ROAD_UNIFIED_Y_OFFSET_M;
 }
 
 function sampleTerrainVertexColor(gameY: number, isUrban: boolean): [number, number, number] {
@@ -1292,13 +1304,17 @@ export function enforceZeroClippingPostLift(
   gradedHeightsY: Float32Array,
   srcN: number,
   tileSizeM: number,
-  spacingM: number
+  spacingM: number,
+  bindings?: ReadonlyArray<ProfileEndpointBinding>
 ): number {
   let totalLiftedStations = 0;
 
   for (let p = 0; p < profiles.length; p++) {
     const prof = profiles[p];
     if (prof.isBridge || prof.count < 2) continue;
+    const bind = bindings?.[p];
+    const lockStart = Boolean(bind?.startJunction && bind?.startLeg);
+    const lockEnd = Boolean(bind?.endJunction && bind?.endLeg);
 
     const { count, xs, zs, ys, lOffX, lOffZ, rOffX, rOffZ, leftYs, rightYs, dists } = prof;
     const rawLift = new Float32Array(count);
@@ -1384,8 +1400,10 @@ export function enforceZeroClippingPostLift(
       }
     }
 
-    // Apply pure vertical lift so `bankDelta = 0.5*(leftY - rightY)` is preserved strictly
+    // Apply pure vertical lift so `bankDelta = 0.5*(leftY - rightY)` is preserved strictly.
+    // Never shift endpoints locked to a junction polygon edge (zero steps at cut points!).
     for (let i = 0; i < count; i++) {
+      if ((i === 0 && lockStart) || (i === count - 1 && lockEnd)) continue;
       const lift = env[i];
       if (lift <= 0.0005) continue;
       ys[i] += lift;
@@ -1410,7 +1428,8 @@ export function gradeTerrainHeightsUnderRoads(
   tileSizeM: number,
   spacingM: number,
   profiles: ReadonlyArray<ConformedRoadProfile>,
-  isMidRing = false
+  isMidRing = false,
+  junctions?: ReadonlyArray<ComputedJunction>
 ): Float32Array {
   let hasGroundRoad = false;
   for (let i = 0; i < profiles.length; i++) {
@@ -1419,7 +1438,8 @@ export function gradeTerrainHeightsUnderRoads(
       break;
     }
   }
-  if (!hasGroundRoad) return srcHeightsY;
+  const hasJunctions = Boolean(junctions && junctions.length > 0);
+  if (!hasGroundRoad && !hasJunctions) return srcHeightsY;
 
   const graded = new Float32Array(srcHeightsY);
   const halfTile = tileSizeM * 0.5;
@@ -1495,18 +1515,29 @@ export function gradeTerrainHeightsUnderRoads(
     }
   }
 
+  if (junctions && junctions.length > 0) {
+    gradeTerrainUnderJunctions(srcHeightsY, graded, srcN, tileSizeM, spacingM, junctions);
+  }
+
   return graded;
 }
+
+const SKIRT_MIN_CLEARANCE_M = 0.05;
 
 function appendConformedRoadRibbon(
   buf: ArchLayerBuffer,
   prof: ConformedRoadProfile,
   grid: DecodedHeightGrid,
-  tileSizeM: number
+  tileSizeM: number,
+  gradedGrid?: DecodedHeightGrid,
+  binding?: ProfileEndpointBinding
 ): void {
   const { road, isBridge, halfW, count, xs, zs, lOffX, lOffZ, rOffX, rOffZ, perpX, perpZ, leftYs, rightYs, dists, nxs, nys, nzs } = prof;
   const tint = road.roadClass <= 1 ? 0.94 : road.roadClass === 5 ? 1.18 : 1.0;
   const skirtTint = tint * 0.76;
+  const terrainGrid = gradedGrid ?? grid;
+  const hasStartJ = Boolean(binding?.startJunction && binding?.startLeg);
+  const hasEndJ = Boolean(binding?.endJunction && binding?.endLeg);
 
   for (let i = 0; i < count - 1; i++) {
     const lx0 = xs[i] + lOffX[i];
@@ -1566,26 +1597,38 @@ function appendConformedRoadRibbon(
       pushTri(buf, rx1, ry1 - deckThick, rz1, rx1, ry1 + 0.85, rz1, rx0, ry0 + 0.85, rz0, -pnX, 0, -pnZ, 0, 0, 0, 1, 1, 1, 0.68, 0.69, 0.70);
       pushTri(buf, rx1, ry1 - deckThick, rz1, rx0, ry0 + 0.85, rz0, rx0, ry0 - deckThick, rz0, -pnX, 0, -pnZ, 0, 0, 1, 1, 1, 0, 0.68, 0.69, 0.70);
     } else {
-      // Cut-and-fill shoulder skirts dipping beneath roadbed so sloped curves never reveal floating gaps
-      const lsx0 = lx0 + perpX[i] * ROAD_SKIRT_WIDTH_M;
-      const lsz0 = lz0 + perpZ[i] * ROAD_SKIRT_WIDTH_M;
-      const lsx1 = lx1 + perpX[i + 1] * ROAD_SKIRT_WIDTH_M;
-      const lsz1 = lz1 + perpZ[i + 1] * ROAD_SKIRT_WIDTH_M;
-      const rsx0 = rx0 - perpX[i] * ROAD_SKIRT_WIDTH_M;
-      const rsz0 = rz0 - perpZ[i] * ROAD_SKIRT_WIDTH_M;
-      const rsx1 = rx1 - perpX[i + 1] * ROAD_SKIRT_WIDTH_M;
-      const rsz1 = rz1 - perpZ[i + 1] * ROAD_SKIRT_WIDTH_M;
+      // Cut-and-fill shoulder skirts drawn ONLY where roadway is > 5 cm above terrain,
+      // and never directly on edge segments touching a junction mouth.
+      const touchJ = (hasStartJ && i === 0) || (hasEndJ && i === count - 2);
+      const tL0 = sampleLocalTileHeightY(terrainGrid, tileSizeM, lx0, lz0);
+      const tL1 = sampleLocalTileHeightY(terrainGrid, tileSizeM, lx1, lz1);
+      const tR0 = sampleLocalTileHeightY(terrainGrid, tileSizeM, rx0, rz0);
+      const tR1 = sampleLocalTileHeightY(terrainGrid, tileSizeM, rx1, rz1);
 
-      const lsy0 = ly0 - ROAD_SKIRT_DROP_M;
-      const lsy1 = ly1 - ROAD_SKIRT_DROP_M;
-      const rsy0 = ry0 - ROAD_SKIRT_DROP_M;
-      const rsy1 = ry1 - ROAD_SKIRT_DROP_M;
+      const emitLeftSkirt = !touchJ && (ly0 - tL0 > SKIRT_MIN_CLEARANCE_M || ly1 - tL1 > SKIRT_MIN_CLEARANCE_M);
+      const emitRightSkirt = !touchJ && (ry0 - tR0 > SKIRT_MIN_CLEARANCE_M || ry1 - tR1 > SKIRT_MIN_CLEARANCE_M);
 
-      pushTri(buf, lsx0, lsy0, lsz0, lsx1, lsy1, lsz1, lx1, ly1, lz1, perpX[i] * 0.85, 0.52, perpZ[i] * 0.85, 0, v0, 0, v1, 0.12, v1, skirtTint, skirtTint, skirtTint);
-      pushTri(buf, lsx0, lsy0, lsz0, lx1, ly1, lz1, lx0, ly0, lz0, perpX[i] * 0.85, 0.52, perpZ[i] * 0.85, 0, v0, 0.12, v1, 0.12, v0, skirtTint, skirtTint, skirtTint);
+      if (emitLeftSkirt) {
+        const lsx0 = lx0 + perpX[i] * ROAD_SKIRT_WIDTH_M;
+        const lsz0 = lz0 + perpZ[i] * ROAD_SKIRT_WIDTH_M;
+        const lsx1 = lx1 + perpX[i + 1] * ROAD_SKIRT_WIDTH_M;
+        const lsz1 = lz1 + perpZ[i + 1] * ROAD_SKIRT_WIDTH_M;
+        const lsy0 = Math.min(ly0 - ROAD_SKIRT_DROP_M, tL0 - 0.15);
+        const lsy1 = Math.min(ly1 - ROAD_SKIRT_DROP_M, tL1 - 0.15);
+        pushTri(buf, lsx0, lsy0, lsz0, lsx1, lsy1, lsz1, lx1, ly1, lz1, perpX[i] * 0.85, 0.52, perpZ[i] * 0.85, 0, v0, 0, v1, 0.12, v1, skirtTint, skirtTint, skirtTint);
+        pushTri(buf, lsx0, lsy0, lsz0, lx1, ly1, lz1, lx0, ly0, lz0, perpX[i] * 0.85, 0.52, perpZ[i] * 0.85, 0, v0, 0.12, v1, 0.12, v0, skirtTint, skirtTint, skirtTint);
+      }
 
-      pushTri(buf, rx0, ry0, rz0, rx1, ry1, rz1, rsx1, rsy1, rsz1, -perpX[i] * 0.85, 0.52, -perpZ[i] * 0.85, 0.88, v0, 0.88, v1, 1, v1, skirtTint, skirtTint, skirtTint);
-      pushTri(buf, rx0, ry0, rz0, rsx1, rsy1, rsz1, rsx0, rsy0, rsz0, -perpX[i] * 0.85, 0.52, -perpZ[i] * 0.85, 0.88, v0, 1, v1, 1, v0, skirtTint, skirtTint, skirtTint);
+      if (emitRightSkirt) {
+        const rsx0 = rx0 - perpX[i] * ROAD_SKIRT_WIDTH_M;
+        const rsz0 = rz0 - perpZ[i] * ROAD_SKIRT_WIDTH_M;
+        const rsx1 = rx1 - perpX[i + 1] * ROAD_SKIRT_WIDTH_M;
+        const rsz1 = rz1 - perpZ[i + 1] * ROAD_SKIRT_WIDTH_M;
+        const rsy0 = Math.min(ry0 - ROAD_SKIRT_DROP_M, tR0 - 0.15);
+        const rsy1 = Math.min(ry1 - ROAD_SKIRT_DROP_M, tR1 - 0.15);
+        pushTri(buf, rx0, ry0, rz0, rx1, ry1, rz1, rsx1, rsy1, rsz1, -perpX[i] * 0.85, 0.52, -perpZ[i] * 0.85, 0.88, v0, 0.88, v1, 1, v1, skirtTint, skirtTint, skirtTint);
+        pushTri(buf, rx0, ry0, rz0, rsx1, rsy1, rsz1, rsx0, rsy0, rsz0, -perpX[i] * 0.85, 0.52, -perpZ[i] * 0.85, 0.88, v0, 1, v1, 1, v0, skirtTint, skirtTint, skirtTint);
+      }
     }
   }
 
@@ -1618,7 +1661,9 @@ function buildRoadAndTunnelData(
   roads: ReadonlyArray<RenderRoad>,
   grid: DecodedHeightGrid,
   tileSizeM: number,
-  precomputedProfiles?: ReadonlyArray<ConformedRoadProfile>
+  precomputedProfiles?: ReadonlyArray<ConformedRoadProfile>,
+  gradedGrid?: DecodedHeightGrid,
+  bindings?: ReadonlyArray<ProfileEndpointBinding>
 ): {
   roads: RawNonIndexedGeometryData | null;
   bridges: RawNonIndexedGeometryData | null;
@@ -1647,9 +1692,9 @@ function buildRoadAndTunnelData(
   for (let i = 0; i < profiles.length; i++) {
     const prof = profiles[i];
     if (prof.isBridge) {
-      appendConformedRoadRibbon(bridgeBuf, prof, grid, tileSizeM);
+      appendConformedRoadRibbon(bridgeBuf, prof, grid, tileSizeM, gradedGrid, bindings?.[i]);
     } else {
-      appendConformedRoadRibbon(roadBuf, prof, grid, tileSizeM);
+      appendConformedRoadRibbon(roadBuf, prof, grid, tileSizeM, gradedGrid, bindings?.[i]);
     }
   }
 
@@ -1657,6 +1702,152 @@ function buildRoadAndTunnelData(
     roads: finalizeLayerBuf(roadBuf),
     bridges: finalizeLayerBuf(bridgeBuf),
     tunnelPortals: finalizeLayerBuf(portalBuf),
+  };
+}
+
+/**
+ * Builds visual junction polygon meshes (owned by this tile only), collision triangles for
+ * TileRoadSurfaceIndex (SURFACE_KIND_ASPHALT, upward normal), and stop line / zebra crosswalk markings.
+ */
+function buildJunctionGeometryAndMarkings(
+  junctions: ReadonlyArray<ComputedJunction>,
+  gradedGrid: DecodedHeightGrid,
+  tileSizeM: number
+): {
+  geometry: RawNonIndexedGeometryData | null;
+  markings: RawNonIndexedGeometryData | null;
+  collisionTris: Float32Array;
+  collisionMeta: Uint8Array;
+  triCount: number;
+} {
+  const juncBuf = makeLayerBuf();
+  const markBuf = makeLayerBuf();
+  const triCoords: number[] = [];
+  const triMeta: number[] = [];
+
+  for (let ji = 0; ji < junctions.length; ji++) {
+    const j = junctions[ji];
+    if (!j.ownedByTile) continue;
+
+    const tint = j.minRoadClass <= 1 ? 0.94 : j.minRoadClass === 5 ? 1.18 : 1.0;
+    const skirtTint = tint * 0.76;
+    const y = j.surfaceY;
+    const { polyX, polyZ, polyEdgeIsLeg, triIndices } = j;
+    const metaByte = (0 & 3) | ((Math.max(0, Math.min(7, j.minRoadClass)) & 7) << 2); // SURFACE_KIND_ASPHALT = 0
+
+    // Top plain-asphalt polygon deck
+    for (let t = 0; t < triIndices.length; t += 3) {
+      const ia = triIndices[t];
+      const ib = triIndices[t + 1];
+      const ic = triIndices[t + 2];
+      const ax = polyX[ia];
+      const az = polyZ[ia];
+      const bx = polyX[ib];
+      const bz = polyZ[ib];
+      const cx = polyX[ic];
+      const cz = polyZ[ic];
+
+      pushTri(
+        juncBuf,
+        ax, y, az,
+        bx, y, bz,
+        cx, y, cz,
+        0, 1, 0,
+        ax * 0.1, az * 0.1,
+        bx * 0.1, bz * 0.1,
+        cx * 0.1, cz * 0.1,
+        tint, tint, tint
+      );
+
+      triCoords.push(ax, y, az, bx, y, bz, cx, y, cz);
+      triMeta.push(metaByte);
+    }
+
+    // Skirts ONLY on polygon edges NOT touching a leg, and only where > 5 cm above terrain
+    const pCount = polyX.length;
+    for (let e = 0; e < pCount; e++) {
+      if (polyEdgeIsLeg[e]) continue;
+      const e1 = (e + 1) % pCount;
+      const ax = polyX[e];
+      const az = polyZ[e];
+      const bx = polyX[e1];
+      const bz = polyZ[e1];
+      const tA = sampleLocalTileHeightY(gradedGrid, tileSizeM, ax, az);
+      const tB = sampleLocalTileHeightY(gradedGrid, tileSizeM, bx, bz);
+      if (y - tA <= SKIRT_MIN_CLEARANCE_M && y - tB <= SKIRT_MIN_CLEARANCE_M) continue;
+
+      const dx = bx - ax;
+      const dz = bz - az;
+      const len = Math.hypot(dx, dz) || 1;
+      let nx = dz / len;
+      let nz = -dx / len;
+      const mx = 0.5 * (ax + bx) - j.centerX;
+      const mz = 0.5 * (az + bz) - j.centerZ;
+      if (nx * mx + nz * mz < 0) {
+        nx = -nx;
+        nz = -nz;
+      }
+      const saX = ax + nx * ROAD_SKIRT_WIDTH_M;
+      const saZ = az + nz * ROAD_SKIRT_WIDTH_M;
+      const sbX = bx + nx * ROAD_SKIRT_WIDTH_M;
+      const sbZ = bz + nz * ROAD_SKIRT_WIDTH_M;
+      const syA = Math.min(y - ROAD_SKIRT_DROP_M, tA - 0.15);
+      const syB = Math.min(y - ROAD_SKIRT_DROP_M, tB - 0.15);
+      pushTri(juncBuf, ax, y, az, sbX, syB, sbZ, bx, y, bz, nx * 0.85, 0.52, nz * 0.85, 0, 0, 0.12, 1, 0.12, 0, skirtTint, skirtTint, skirtTint);
+      pushTri(juncBuf, ax, y, az, saX, syA, saZ, sbX, syB, sbZ, nx * 0.85, 0.52, nz * 0.85, 0, 0, 0, 1, 0.12, 1, skirtTint, skirtTint, skirtTint);
+    }
+
+    // Road markings OUTSIDE the junction polygon (zero painted lines inside the junction!)
+    const markY = y + 0.018;
+    for (let li = 0; li < j.legs.length; li++) {
+      const leg = j.legs[li];
+      if (!leg.hasStopLine && !leg.hasCrosswalk) continue;
+      const dirX = leg.dirX;
+      const dirZ = leg.dirZ;
+      const rx = -dirZ;
+      const rz = dirX;
+      const halfW = Math.max(1.5, leg.widthM * 0.5);
+
+      const emitQuad = (d0: number, d1: number, lat0: number, lat1: number) => {
+        const ax = leg.cutX + dirX * d0 + rx * lat0;
+        const az = leg.cutZ + dirZ * d0 + rz * lat0;
+        const bx = leg.cutX + dirX * d1 + rx * lat0;
+        const bz = leg.cutZ + dirZ * d1 + rz * lat0;
+        const cx = leg.cutX + dirX * d1 + rx * lat1;
+        const cz = leg.cutZ + dirZ * d1 + rz * lat1;
+        const dxp = leg.cutX + dirX * d0 + rx * lat1;
+        const dzp = leg.cutZ + dirZ * d0 + rz * lat1;
+        pushTri(markBuf, ax, markY, az, bx, markY, bz, cx, markY, cz, 0, 1, 0, 0, 0, 0, 1, 1, 1, 0.94, 0.95, 0.96);
+        pushTri(markBuf, ax, markY, az, cx, markY, cz, dxp, markY, dzp, 0, 1, 0, 0, 0, 1, 1, 1, 0, 0.94, 0.95, 0.96);
+      };
+
+      // Zebra crosswalk (stripes parallel to leg direction)
+      if (leg.hasCrosswalk) {
+        const stripeW = 0.60;
+        const gapW = 0.65;
+        const step = stripeW + gapW;
+        const startLat = -halfW + 0.45;
+        const endLat = halfW - 0.45;
+        for (let lat = startLat; lat + stripeW <= endLat + 0.01; lat += step) {
+          emitQuad(0.6, 3.0, lat, Math.min(lat + stripeW, endLat));
+        }
+      }
+
+      // Stop line (transverse bar before crosswalk or cut point)
+      if (leg.hasStopLine) {
+        const stopD0 = leg.hasCrosswalk ? 3.6 : 0.55;
+        const stopD1 = stopD0 + 0.42;
+        emitQuad(stopD0, stopD1, -halfW + 0.25, halfW - 0.25);
+      }
+    }
+  }
+
+  return {
+    geometry: finalizeLayerBuf(juncBuf),
+    markings: finalizeLayerBuf(markBuf),
+    collisionTris: new Float32Array(triCoords),
+    collisionMeta: new Uint8Array(triMeta),
+    triCount: triMeta.length,
   };
 }
 
@@ -1888,10 +2079,17 @@ interface RoadSegMaskEntry {
 export function computeSidewalkSkipMasks(
   profiles: ReadonlyArray<ConformedRoadProfile>,
   tileSizeM: number,
-  exclusionZones?: ReadonlyArray<IntersectionExclusionZone>
+  exclusionZones?: ReadonlyArray<IntersectionExclusionZone>,
+  junctions?: ReadonlyArray<ComputedJunction>
 ): Array<SidewalkEmitMask | null> {
   const masks: Array<SidewalkEmitMask | null> = new Array(profiles.length).fill(null);
-  if (profiles.length < 2 && (!exclusionZones || exclusionZones.length === 0)) return masks;
+  if (
+    profiles.length < 2 &&
+    (!exclusionZones || exclusionZones.length === 0) &&
+    (!junctions || junctions.length === 0)
+  ) {
+    return masks;
+  }
 
   const cellSize = 16;
   const invCell = 1 / cellSize;
@@ -1936,6 +2134,9 @@ export function computeSidewalkSkipMasks(
   }
 
   const hitsExclusionZone = (x: number, z: number): boolean => {
+    if (junctions && junctions.length > 0 && isPointInAnyJunctionPolygon(x, z, junctions, 0.05)) {
+      return true;
+    }
     if (!exclusionZones || exclusionZones.length === 0) return false;
     for (let i = 0; i < exclusionZones.length; i++) {
       const ez = exclusionZones[i];
@@ -2027,7 +2228,8 @@ function buildSidewalksGeometryData(
   grid: DecodedHeightGrid,
   tileSizeM: number,
   precomputedProfiles?: ReadonlyArray<ConformedRoadProfile>,
-  skipMasks?: ReadonlyArray<SidewalkEmitMask | null>
+  skipMasks?: ReadonlyArray<SidewalkEmitMask | null>,
+  junctions?: ReadonlyArray<ComputedJunction>
 ): RawNonIndexedGeometryData | null {
   const buf = makeLayerBuf();
   const profiles = precomputedProfiles ?? buildAllConformedRoadProfiles(roads, grid, tileSizeM, false);
@@ -2107,6 +2309,63 @@ function buildSidewalksGeometryData(
       }
     }
   }
+
+  // Emit curved sidewalks following junction corner curves, offset outward by SIDEWALK_WIDTH_M
+  if (junctions && junctions.length > 0) {
+    for (let ji = 0; ji < junctions.length; ji++) {
+      const j = junctions[ji];
+      if (!j.ownedByTile) continue;
+      const yTop = j.surfaceY + SIDEWALK_CURB_HEIGHT_M;
+      const yBot = j.surfaceY - 0.30;
+      const ySkirt = yTop - SIDEWALK_SKIRT_DROP_M;
+      for (let ci = 0; ci < j.corners.length; ci++) {
+        const c = j.corners[ci];
+        const clsA = j.legs[c.legIndexA]?.roadClass ?? 99;
+        const clsB = j.legs[c.legIndexB]?.roadClass ?? 99;
+        if (!((clsA >= 1 && clsA <= 3) || (clsB >= 1 && clsB <= 3))) continue;
+        const pCount = c.ptsX.length;
+        if (pCount < 2) continue;
+        let vDist = 0;
+        for (let s = 0; s < pCount - 1; s++) {
+          const ix0 = c.ptsX[s];
+          const iz0 = c.ptsZ[s];
+          const ix1 = c.ptsX[s + 1];
+          const iz1 = c.ptsZ[s + 1];
+          const segLen = Math.hypot(ix1 - ix0, iz1 - iz0);
+          if (segLen < 0.05) continue;
+          const ox0 = ix0 + c.outNX[s] * SIDEWALK_WIDTH_M;
+          const oz0 = iz0 + c.outNZ[s] * SIDEWALK_WIDTH_M;
+          const ox1 = ix1 + c.outNX[s + 1] * SIDEWALK_WIDTH_M;
+          const oz1 = iz1 + c.outNZ[s + 1] * SIDEWALK_WIDTH_M;
+          // Ensure curved sidewalk never crosses back inside another junction polygon
+          const mx = 0.25 * (ix0 + ix1 + ox0 + ox1);
+          const mz = 0.25 * (iz0 + iz1 + oz0 + oz1);
+          if (isPointInAnyJunctionPolygon(mx, mz, junctions, -0.05)) continue;
+          const v0 = vDist / 4;
+          vDist += segLen;
+          const v1 = vDist / 4;
+          // Guarantee upward normal (+Y)
+          const crossY = (oz0 - iz0) * (ox1 - ix0) - (ox0 - ix0) * (oz1 - iz0);
+          if (crossY >= 0) {
+            pushTri(buf, ix0, yTop, iz0, ox0, yTop, oz0, ox1, yTop, oz1, 0, 1, 0, 0, v0, 0.5, v0, 0.5, v1, 0.96, 0.94, 0.90);
+            pushTri(buf, ix0, yTop, iz0, ox1, yTop, oz1, ix1, yTop, iz1, 0, 1, 0, 0, v0, 0.5, v1, 0, v1, 0.96, 0.94, 0.90);
+          } else {
+            pushTri(buf, ix0, yTop, iz0, ox1, yTop, oz1, ox0, yTop, oz0, 0, 1, 0, 0, v0, 0.5, v1, 0.5, v0, 0.96, 0.94, 0.90);
+            pushTri(buf, ix0, yTop, iz0, ix1, yTop, iz1, ox1, yTop, oz1, 0, 1, 0, 0, v0, 0, v1, 0.5, v1, 0.96, 0.94, 0.90);
+          }
+          const nx = 0.5 * (c.outNX[s] + c.outNX[s + 1]);
+          const nz = 0.5 * (c.outNZ[s] + c.outNZ[s + 1]);
+          // Inner curb face toward junction asphalt
+          pushTri(buf, ix0, yBot, iz0, ix1, yBot, iz1, ix1, yTop, iz1, -nx, 0, -nz, 0, v0, 0, v1, 0.12, v1, 0.78, 0.76, 0.73);
+          pushTri(buf, ix0, yBot, iz0, ix1, yTop, iz1, ix0, yTop, iz0, -nx, 0, -nz, 0, v0, 0.12, v1, 0.12, v0, 0.78, 0.76, 0.73);
+          // Outer retaining skirt
+          pushTri(buf, ox0, yTop, oz0, ox0, ySkirt, oz0, ox1, ySkirt, oz1, nx, 0, nz, 0.5, v0, 0.65, v0, 0.65, v1, 0.74, 0.72, 0.69);
+          pushTri(buf, ox0, yTop, oz0, ox1, ySkirt, oz1, ox1, yTop, oz1, nx, 0, nz, 0.5, v0, 0.65, v1, 0.5, v1, 0.74, 0.72, 0.69);
+        }
+      }
+    }
+  }
+
   return finalizeLayerBuf(buf);
 }
 
@@ -2800,18 +3059,58 @@ export function buildTileNearGeometryBundle(
   grid: DecodedHeightGrid,
   tileSizeM: number,
   heightSpacingM: number,
-  neighbors?: NeighborHeightGrids
+  neighbors?: NeighborHeightGrids,
+  globalGraph?: DecodedGraphBin | null
 ): TileNearGeometryBundle {
   const hasUrban = tile.buildings.length > 0 || tile.renderRoads.length > 0;
-  const roadProfiles = buildAllConformedRoadProfiles(tile.renderRoads, grid, tileSizeM, false, neighbors);
-  stitchAllIntersectionHeights(roadProfiles, tileSizeM, true);
+  const hasGlobalGraph = Boolean(globalGraph && globalGraph.nodeCount > 0);
+  const effectiveRoads = hasGlobalGraph
+    ? tile.renderRoads
+    : splitSyntheticSameLayerCrossings(tile.renderRoads);
+  const graph = hasGlobalGraph
+    ? globalGraph!
+    : buildSyntheticGraphFromRoads(effectiveRoads, tile.centerX, tile.centerZ, grid.heightBase);
+  const junctionNetwork = computeTileJunctionNetwork(
+    graph,
+    effectiveRoads,
+    tile.centerX,
+    tile.centerZ,
+    tileSizeM,
+    grid,
+    ROAD_UNIFIED_Y_OFFSET_M,
+    tile.trafficSignals,
+    tile.crossings,
+    (lx, lz) => sampleLocalTileHeightY(grid, tileSizeM, lx, lz, neighbors)
+  );
+  const splitRuns = splitAndTrimRoadsAtJunctions(effectiveRoads, junctionNetwork);
+  const roadProfiles: ConformedRoadProfile[] = [];
+  const bindings: ProfileEndpointBinding[] = [];
+  for (let i = 0; i < splitRuns.length; i++) {
+    const run = splitRuns[i];
+    if (run.consumed || run.road.tunnel) continue;
+    const prof = buildConformedRoadProfile(run.road, grid, tileSizeM, false, neighbors);
+    if (!prof) continue;
+    roadProfiles.push(prof);
+    bindings.push({
+      startJunction: run.startJunction,
+      startLeg: run.startLeg,
+      endJunction: run.endJunction,
+      endLeg: run.endLeg,
+    });
+  }
+  applyJunctionTransitionsToProfiles(
+    roadProfiles,
+    bindings,
+    (p) => recomputeProfileNormals(p as ConformedRoadProfile)
+  );
   const gradedHeightsY = gradeTerrainHeightsUnderRoads(
     grid.heightsY,
     grid.samplesPerSide,
     tileSizeM,
     heightSpacingM,
     roadProfiles,
-    false
+    false,
+    junctionNetwork.junctions
   );
   const lifted = enforceZeroClippingPostLift(
     roadProfiles,
@@ -2819,23 +3118,26 @@ export function buildTileNearGeometryBundle(
     gradedHeightsY,
     grid.samplesPerSide,
     tileSizeM,
-    heightSpacingM
+    heightSpacingM,
+    bindings
   );
   if (lifted > 0) {
-    stitchAllIntersectionHeights(roadProfiles, tileSizeM, true);
+    applyJunctionTransitionsToProfiles(
+      roadProfiles,
+      bindings,
+      (p) => recomputeProfileNormals(p as ConformedRoadProfile)
+    );
   }
-  const intersectionResult = buildRoadIntersections(
-    roadProfiles,
-    grid.heightsY,
-    gradedHeightsY,
-    grid.samplesPerSide,
-    tileSizeM,
-    heightSpacingM
+  const junctionBuilt = buildJunctionGeometryAndMarkings(
+    junctionNetwork.junctions,
+    gradedHeightsY === grid.heightsY ? grid : { ...grid, heightsY: gradedHeightsY },
+    tileSizeM
   );
   const sidewalkSkipMasks = computeSidewalkSkipMasks(
     roadProfiles,
     tileSizeM,
-    intersectionResult.exclusionZones
+    undefined,
+    junctionNetwork.junctions
   );
   const gradedGrid: DecodedHeightGrid =
     gradedHeightsY === grid.heightsY ? grid : { ...grid, heightsY: gradedHeightsY };
@@ -2853,14 +3155,17 @@ export function buildTileNearGeometryBundle(
     tile.renderRoads,
     grid,
     tileSizeM,
-    roadProfiles
+    roadProfiles,
+    gradedGrid,
+    bindings
   );
   const sidewalks = buildSidewalksGeometryData(
     tile.renderRoads,
     grid,
     tileSizeM,
     roadProfiles,
-    sidewalkSkipMasks
+    sidewalkSkipMasks,
+    junctionNetwork.junctions
   );
   const surfaceIndex = buildTileRoadSurfaceIndex(
     tile,
@@ -2871,9 +3176,9 @@ export function buildTileNearGeometryBundle(
     roadProfiles,
     sidewalkSkipMasks,
     undefined,
-    intersectionResult.collisionTris,
-    intersectionResult.collisionMeta,
-    intersectionResult.triCount
+    junctionBuilt.collisionTris,
+    junctionBuilt.collisionMeta,
+    junctionBuilt.triCount
   );
   const water = buildWaterGeometryData(tile.water, grid, tileSizeM);
   const green = buildGreenGeometryData(tile.green, gradedGrid, tileSizeM, 16.0);
@@ -2887,11 +3192,13 @@ export function buildTileNearGeometryBundle(
   );
   const { walls, trim, roofs, windows } = buildBuildingsNearData(tile.buildings);
   const props = buildTilePropPlacements(tile, gradedGrid, tileSizeM);
+  const junctionDebug = buildJunctionDebugData(junctionNetwork.junctions);
 
   return {
     terrain,
     roads,
-    intersections: intersectionResult.geometry,
+    intersections: junctionBuilt.geometry,
+    roadMarkings: junctionBuilt.markings,
     sidewalks,
     bridges,
     tunnelPortals,
@@ -2908,6 +3215,8 @@ export function buildTileNearGeometryBundle(
     props,
     gradedHeightsY,
     surfaceIndex,
+    junctionDebug,
+    junctions: junctionNetwork.junctions,
   };
 }
 
@@ -2919,18 +3228,59 @@ export function buildTileMidGeometryBundle(
   grid: DecodedHeightGrid,
   tileSizeM: number,
   heightSpacingM: number,
-  neighbors?: NeighborHeightGrids
+  neighbors?: NeighborHeightGrids,
+  globalGraph?: DecodedGraphBin | null
 ): TileMidGeometryBundle {
   const hasUrban = tile.buildings.length > 0 || tile.renderRoads.length > 0;
-  const roadProfiles = buildAllConformedRoadProfiles(tile.renderRoads, grid, tileSizeM, true, neighbors);
-  stitchAllIntersectionHeights(roadProfiles, tileSizeM, true);
+  const hasGlobalGraph = Boolean(globalGraph && globalGraph.nodeCount > 0);
+  const effectiveRoads = hasGlobalGraph
+    ? tile.renderRoads
+    : splitSyntheticSameLayerCrossings(tile.renderRoads);
+  const graph = hasGlobalGraph
+    ? globalGraph!
+    : buildSyntheticGraphFromRoads(effectiveRoads, tile.centerX, tile.centerZ, grid.heightBase);
+  const midYOff = ROAD_UNIFIED_Y_OFFSET_M + ROAD_MID_EXTRA_LIFT_M;
+  const junctionNetwork = computeTileJunctionNetwork(
+    graph,
+    effectiveRoads,
+    tile.centerX,
+    tile.centerZ,
+    tileSizeM,
+    grid,
+    midYOff,
+    tile.trafficSignals,
+    tile.crossings,
+    (lx, lz) => sampleLocalTileHeightY(grid, tileSizeM, lx, lz, neighbors)
+  );
+  const splitRuns = splitAndTrimRoadsAtJunctions(effectiveRoads, junctionNetwork);
+  const roadProfiles: ConformedRoadProfile[] = [];
+  const bindings: ProfileEndpointBinding[] = [];
+  for (let i = 0; i < splitRuns.length; i++) {
+    const run = splitRuns[i];
+    if (run.consumed || run.road.tunnel) continue;
+    const prof = buildConformedRoadProfile(run.road, grid, tileSizeM, true, neighbors);
+    if (!prof) continue;
+    roadProfiles.push(prof);
+    bindings.push({
+      startJunction: run.startJunction,
+      startLeg: run.startLeg,
+      endJunction: run.endJunction,
+      endLeg: run.endLeg,
+    });
+  }
+  applyJunctionTransitionsToProfiles(
+    roadProfiles,
+    bindings,
+    (p) => recomputeProfileNormals(p as ConformedRoadProfile)
+  );
   const gradedHeightsY = gradeTerrainHeightsUnderRoads(
     grid.heightsY,
     grid.samplesPerSide,
     tileSizeM,
     heightSpacingM,
     roadProfiles,
-    true
+    true,
+    junctionNetwork.junctions
   );
   const lifted = enforceZeroClippingPostLift(
     roadProfiles,
@@ -2938,26 +3288,29 @@ export function buildTileMidGeometryBundle(
     gradedHeightsY,
     grid.samplesPerSide,
     tileSizeM,
-    heightSpacingM
+    heightSpacingM,
+    bindings
   );
   if (lifted > 0) {
-    stitchAllIntersectionHeights(roadProfiles, tileSizeM, true);
+    applyJunctionTransitionsToProfiles(
+      roadProfiles,
+      bindings,
+      (p) => recomputeProfileNormals(p as ConformedRoadProfile)
+    );
   }
-  const intersectionResult = buildRoadIntersections(
-    roadProfiles,
-    grid.heightsY,
-    gradedHeightsY,
-    grid.samplesPerSide,
-    tileSizeM,
-    heightSpacingM
+  const gradedGrid: DecodedHeightGrid =
+    gradedHeightsY === grid.heightsY ? grid : { ...grid, heightsY: gradedHeightsY };
+  const junctionBuilt = buildJunctionGeometryAndMarkings(
+    junctionNetwork.junctions,
+    gradedGrid,
+    tileSizeM
   );
   const sidewalkSkipMasks = computeSidewalkSkipMasks(
     roadProfiles,
     tileSizeM,
-    intersectionResult.exclusionZones
+    undefined,
+    junctionNetwork.junctions
   );
-  const gradedGrid: DecodedHeightGrid =
-    gradedHeightsY === grid.heightsY ? grid : { ...grid, heightsY: gradedHeightsY };
 
   const terrain = buildTileTerrainGeometryDataCore(
     grid,
@@ -2972,14 +3325,17 @@ export function buildTileMidGeometryBundle(
     tile.renderRoads,
     grid,
     tileSizeM,
-    roadProfiles
+    roadProfiles,
+    gradedGrid,
+    bindings
   );
   const sidewalks = buildSidewalksGeometryData(
     tile.renderRoads,
     grid,
     tileSizeM,
     roadProfiles,
-    sidewalkSkipMasks
+    sidewalkSkipMasks,
+    junctionNetwork.junctions
   );
   const water = buildWaterGeometryData(tile.water, grid, tileSizeM);
   const green = buildGreenGeometryData(tile.green, gradedGrid, tileSizeM, 28.0);
@@ -2991,7 +3347,8 @@ export function buildTileMidGeometryBundle(
   return {
     terrain,
     roads,
-    intersections: intersectionResult.geometry,
+    intersections: junctionBuilt.geometry,
+    roadMarkings: junctionBuilt.markings,
     sidewalks,
     bridges,
     water,

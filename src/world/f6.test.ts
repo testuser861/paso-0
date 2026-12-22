@@ -2276,11 +2276,11 @@ test('Section 9: bello baked region integrates cleanly with Metro Línea A stati
     const sector = world.sectorNameAt(tx, tz);
     assert.equal(sector, 'Bello');
 
-    // Verify Metro Línea A stations (all 4 with rail + label sprite), plazas, tunnel portal,
+    // Verify Metro Línea A stations (3 active stations with rail + label sprite;
+    // historic railway station in 27_10 is filtered on decode), plazas, tunnel portal,
     // street lamps, and Metrocable Línea L gondola segment
     for (const [tid, expectedChild] of [
       ['27_11', 'metro-station-label-607681834'], // Bello + workshops
-      ['27_10', 'metro-station-label-616456097'], // Antigua Estación de Bello del Ferrocarril
       ['30_9', 'metro-station-label-8621185731'], // Niquía
       ['27_14', 'metro-station-label-607683610'], // Madera
       ['26_10', 'plazas'], // Parque Principal de Bello
@@ -2299,6 +2299,21 @@ test('Section 9: bello baked region integrates cleanly with Metro Línea A stati
       assert.ok(
         grp?.children.find((c) => c.name === expectedChild),
         `Tile ${tid} must mount ${expectedChild}`
+      );
+    }
+
+    // Confirm legacy "Antigua Estación de Bello del Ferrocarril" in 27_10 is filtered out
+    {
+      const cx = manifest.gridOriginXZ.minX + (27 + 0.5) * manifest.tileSize;
+      const cz = manifest.gridOriginXZ.minZ + (10 + 0.5) * manifest.tileSize;
+      streamer.update(cx, cz, 0, 0, false);
+      await streamer.waitForIdle();
+      assert.equal(world.mountTile('27_10', 'near'), true, 'Tile 27_10 must mount in near ring');
+      const grp = world.rootGroup.children.find((c) => c.name === 'aburra-tile-27_10-near');
+      assert.equal(
+        grp?.children.find((c) => c.name === 'metro-station-label-616456097'),
+        undefined,
+        'Historic railway station Antigua Estación de Bello del Ferrocarril must be excluded'
       );
     }
 

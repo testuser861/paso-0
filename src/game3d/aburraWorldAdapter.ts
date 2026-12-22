@@ -59,6 +59,8 @@ export interface ValleWorldProps3D extends WorldProps3D {
   getStreamingTelemetry: () => ValleStreamingTelemetrySnapshot;
   getLoadedNearAndMidTiles: () => ReadonlyArray<TileData>;
   teleportFocus: (lat: number, lng: number) => Promise<ValleTeleportResult>;
+  setShowJunctions: (show: boolean) => void;
+  getShowJunctions: () => boolean;
 }
 
 const METERS_PER_DEG_LAT = 110574;
@@ -412,6 +414,12 @@ export function createValleWorldProps3D(
         teleportFocusLock = null;
         throw err;
       }
+    },
+    setShowJunctions(show: boolean) {
+      world.setShowJunctions(show);
+    },
+    getShowJunctions() {
+      return world.getShowJunctions();
     },
     dispose() {
       disposed = true;

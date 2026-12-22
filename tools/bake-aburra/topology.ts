@@ -341,7 +341,17 @@ function hasRailPublicTransportTag(tags: OsmTags): boolean {
   );
 }
 
+function isHistoricOrDisusedRailStationTags(tags: OsmTags | undefined): boolean {
+  if (!tags) return false;
+  if (isTruthyTag(tags['railway:historic'])) return true;
+  if ((tags.historic ?? '').toLowerCase().trim() === 'railway_station') return true;
+  if (isTruthyTag(tags['disused:railway'])) return true;
+  if (isTruthyTag(tags['abandoned:railway'])) return true;
+  return false;
+}
+
 function isRailStationTags(tags: OsmTags): boolean {
+  if (isHistoricOrDisusedRailStationTags(tags)) return false;
   return (
     tags.railway === 'station' ||
     tags.railway === 'halt' ||
@@ -350,7 +360,7 @@ function isRailStationTags(tags: OsmTags): boolean {
 }
 
 function isRailwayMemberTags(tags: OsmTags | undefined): boolean {
-  if (!tags) return false;
+  if (!tags || isHistoricOrDisusedRailStationTags(tags)) return false;
   return (
     tags.railway === 'station' ||
     tags.railway === 'halt' ||
@@ -636,7 +646,10 @@ export function parseOsmCatalog(responses: ReadonlyArray<OsmResponse>): ParsedOs
           placeNodes.push(el);
         }
         const isMetroStation = isRailStationTags(tags);
-        const isBusStation = !isMetroStation && tags.public_transport === 'station';
+        const isBusStation =
+          !isMetroStation &&
+          !isHistoricOrDisusedRailStationTags(tags) &&
+          tags.public_transport === 'station';
         if (isMetroStation && !nodePoiSeen.has(el.id)) {
           nodePoiSeen.add(el.id);
           stationCandidates.push({
@@ -910,7 +923,7 @@ export function parseOsmCatalog(responses: ReadonlyArray<OsmResponse>): ParsedOs
             }
           }
 
-          if (hasRailMember && resolvedMembers.length > 0) {
+          if (!isHistoricOrDisusedRailStationTags(tags) && hasRailMember && resolvedMembers.length > 0) {
             const preferred = resolvedMembers.filter(
               (rm) => isRailwayMemberTags(rm.tags) || isStopOrPlatformRole(rm.role)
             );
@@ -941,6 +954,7 @@ export function parseOsmCatalog(responses: ReadonlyArray<OsmResponse>): ParsedOs
             if (!info) continue;
             memberKeys.push(info.key);
             if (!isStopOrPlatformRole(m.role)) continue;
+            if (isHistoricOrDisusedRailStationTags(info.tags)) continue;
             const mName = (info.tags?.name ?? '').trim();
             if (!mName) continue;
             namedStops.push({ name: mName, x: info.center[0], z: info.center[1] });

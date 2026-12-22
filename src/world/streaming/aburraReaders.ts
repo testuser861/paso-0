@@ -96,6 +96,14 @@ export function parseBaseTerrainIndex(input: string | unknown): BaseTerrainIndex
   };
 }
 
+export function isExcludedLegacyMetroStationName(name: string): boolean {
+  const normalized = name
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+  return normalized.includes('antigua') || normalized.includes('ferrocarril');
+}
+
 export function parseTileData(input: string | unknown): TileData {
   const obj = asJsonObject(input, 'tile json');
   if (typeof obj.id !== 'string' || typeof obj.region !== 'string') {
@@ -108,6 +116,12 @@ export function parseTileData(input: string | unknown): TileData {
   ) {
     throw new Error('Tile inválido: boundaryGrid incompleto.');
   }
+
+  const rawPois = Array.isArray(obj.pois) ? (obj.pois as TileData['pois']) : [];
+  const pois = rawPois.filter((p) => {
+    if (!p || p.category !== 'metro_station') return true;
+    return !isExcludedLegacyMetroStationName(String(p.name ?? ''));
+  });
 
   return {
     id: obj.id,
@@ -122,7 +136,7 @@ export function parseTileData(input: string | unknown): TileData {
     water: Array.isArray(obj.water) ? (obj.water as TileData['water']) : [],
     green: Array.isArray(obj.green) ? (obj.green as TileData['green']) : [],
     rail: Array.isArray(obj.rail) ? (obj.rail as TileData['rail']) : [],
-    pois: Array.isArray(obj.pois) ? (obj.pois as TileData['pois']) : [],
+    pois,
     trees: Array.isArray(obj.trees) ? (obj.trees as TileData['trees']) : [],
     streetLamps: Array.isArray(obj.streetLamps) ? (obj.streetLamps as TileData['streetLamps']) : [],
     trafficSignals: Array.isArray(obj.trafficSignals) ? (obj.trafficSignals as TileData['trafficSignals']) : [],

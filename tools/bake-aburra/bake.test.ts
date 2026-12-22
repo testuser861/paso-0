@@ -1000,6 +1000,68 @@ test('station normalization strips estacion/metro/de/del/la/el and merges Enviga
   );
 });
 
+test('parseOsmCatalog excludes railway:historic, historic=railway_station, disused:railway, and abandoned:railway from metro_station', () => {
+  const catalog = parseOsmCatalog([
+    {
+      elements: [
+        {
+          type: 'node',
+          id: 9001,
+          lat: zToLat(0),
+          lon: xToLng(0),
+          tags: { railway: 'station', 'railway:historic': 'station', name: 'Estación Histórica' },
+        },
+        {
+          type: 'node',
+          id: 9002,
+          lat: zToLat(300),
+          lon: xToLng(0),
+          tags: {
+            railway: 'station',
+            historic: 'railway_station',
+            name: 'Antigua Estación de Bello del Ferrocarril',
+          },
+        },
+        {
+          type: 'node',
+          id: 9003,
+          lat: zToLat(600),
+          lon: xToLng(0),
+          tags: { railway: 'station', 'disused:railway': 'station', name: 'Estación En Desuso' },
+        },
+        {
+          type: 'way',
+          id: 9004,
+          nodes: [9010, 9011, 9012, 9013],
+          geometry: [
+            { lat: zToLat(900), lon: xToLng(0) },
+            { lat: zToLat(900), lon: xToLng(20) },
+            { lat: zToLat(920), lon: xToLng(20) },
+            { lat: zToLat(920), lon: xToLng(0) },
+          ],
+          tags: {
+            railway: 'station',
+            'abandoned:railway': 'station',
+            name: 'Estación Abandonada',
+          },
+        },
+        {
+          type: 'node',
+          id: 9005,
+          lat: zToLat(1200),
+          lon: xToLng(0),
+          tags: { railway: 'station', subway: 'yes', name: 'Bello' },
+        },
+      ],
+    },
+  ]);
+
+  const metroNames = catalog.pois
+    .filter((p) => p.category === 'metro_station')
+    .map((p) => p.name);
+  assert.deepEqual(metroNames, ['Bello']);
+});
+
 test('diagonal neighbor corners lock exact height, verifyAllTileBorders detects diffs, and runBake fails on mismatch', async () => {
   const tmpDir = await makeTempDir('aburra-corner-test-');
   try {

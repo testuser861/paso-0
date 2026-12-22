@@ -548,6 +548,7 @@ export const CaldasWorld: React.FC<CaldasWorldProps> = ({
   );
   const [customWaypointUi, setCustomWaypointUi] = useState<CustomWaypoint | null>(null);
   const [streamingOverlayOpen, setStreamingOverlayOpen] = useState(false);
+  const [showJunctions, setShowJunctions] = useState(false);
   const [streamingTelemetry, setStreamingTelemetry] =
     useState<ValleStreamingTelemetrySnapshot | null>(null);
   const regionTeleportsUi = getAburraRegionTeleports();
@@ -1577,6 +1578,14 @@ export const CaldasWorld: React.FC<CaldasWorldProps> = ({
     const id = window.setInterval(poll, 250);
     return () => window.clearInterval(id);
   }, [streamingOverlayOpen]);
+
+  const handleDevToggleShowJunctions = useCallback(() => {
+    setShowJunctions((prev) => {
+      const next = !prev;
+      engineRef.current?.getValleAdapter()?.setShowJunctions(next);
+      return next;
+    });
+  }, []);
 
   const handleDevTeleportRandomRamp = useCallback(() => {
     const ramps = getActiveOutskirtsRamps();
@@ -3131,6 +3140,8 @@ export const CaldasWorld: React.FC<CaldasWorldProps> = ({
               onOpenTeleportMap={handleOpenDevTeleportMap}
               streamingOverlayOpen={streamingOverlayOpen}
               onToggleStreamingOverlay={() => setStreamingOverlayOpen((prev) => !prev)}
+              showJunctions={showJunctions}
+              onToggleShowJunctions={handleDevToggleShowJunctions}
               vibrationEnabled={gamepadControls.vibration}
               onToggleVibration={handleDevToggleVibration}
               isRecording={isRecording}

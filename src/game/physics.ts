@@ -6201,6 +6201,9 @@ export function hijackVehicle(
   vehicle.motoUnbalanced = false;
   vehicle.driverDead = false;
   player.vehicleId = vehicle.id;
+  if (player.equippedWeapon === 'binoculars') {
+    player.equippedWeapon = 'unarmed';
+  }
   player.lat = vehicle.lat;
   player.lng = vehicle.lng;
   player.heading = vehicle.heading;

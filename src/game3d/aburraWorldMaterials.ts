@@ -21,6 +21,7 @@ export interface AburraMaterialBundle {
   baseTerrain: THREE.Material;
   roads: THREE.Material;
   intersections?: THREE.Material;
+  roadMarkings?: THREE.Material;
   bridges: THREE.Material;
   tunnelPortals: THREE.Material;
   water: THREE.Material;
@@ -157,6 +158,26 @@ export function createAburraWorldMaterials(
         vertexAoIndirectBoost: 0.25,
         asphaltWetFresnel: true,
         wetnessUniform: rainWetnessUniform,
+        nightBlendUniform,
+      }
+    )
+  );
+
+  // White painted road markings (stop lines & zebra crosswalks) sorted above asphalt via polygonOffset.
+  const roadMarkings = track(
+    enhanceWorldStandardMaterial(
+      new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        vertexColors: true,
+        roughness: 0.72,
+        metalness: 0.0,
+        polygonOffset: true,
+        polygonOffsetFactor: -8,
+        polygonOffsetUnits: -8,
+      }),
+      {
+        cavityAo: 0.08,
+        vertexAoIndirectBoost: 0.12,
         nightBlendUniform,
       }
     )
@@ -494,6 +515,7 @@ export function createAburraWorldMaterials(
     baseTerrain,
     roads,
     intersections,
+    roadMarkings,
     bridges,
     tunnelPortals,
     water,

@@ -190,12 +190,12 @@ test('Molotov and Grenade share top weapon wheel slot and integrate into arsenal
   assert.equal(p.molotovMaxAmmo, MOLOTOV_MAX_AMMO);
   assert.equal(p.grenadeAmmo, GRENADE_INITIAL_AMMO);
   assert.equal(p.grenadeMaxAmmo, GRENADE_MAX_AMMO);
-  assert.deepEqual(AVAILABLE_WEAPONS, ['unarmed', 'pistol', 'molotov', 'grenade', 'binoculars']);
+  assert.deepEqual(AVAILABLE_WEAPONS, ['unarmed', 'pistol', 'molotov', 'grenade']);
 
   assert.equal(cycleNextWeapon('unarmed'), 'pistol');
   assert.equal(cycleNextWeapon('pistol'), 'molotov');
   assert.equal(cycleNextWeapon('molotov'), 'grenade');
-  assert.equal(cycleNextWeapon('grenade'), 'binoculars');
+  assert.equal(cycleNextWeapon('grenade'), 'unarmed');
   assert.equal(cycleNextWeapon('binoculars'), 'unarmed');
 
   assert.equal(toggleThrowableWeapon('molotov'), 'grenade');

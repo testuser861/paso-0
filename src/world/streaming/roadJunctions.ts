@@ -1,0 +1,2099 @@
+import * as THREE from 'three';
+import { sampleHeightGridBilinear } from './aburraReaders';
+import type {
+  DecodedGraphBin,
+  DecodedHeightGrid,
+  RenderRoad,
+  TileCrossing,
+  TilePropPoint,
+} from './types';
+
+// Single unified roadway elevation offset for all road classes and junctions (meters)
+export const ROAD_UNIFIED_Y_OFFSET_M = 0.15;
+
+export const JUNCTION_VERTEX_MATCH_RADIUS_M = 0.35;
+export const JUNCTION_TURN_ANGLE_DEG = 35;
+export const JUNCTION_CLUSTER_FACTOR = 0.6;
+export const JUNCTION_MIN_TRIM_PAD_M = 1.0;
+export const JUNCTION_MAX_TRIM_M = 30.0;
+export const JUNCTION_MAX_EDGE_TRIM_FRAC = 0.45;
+export const JUNCTION_CURVE_SAMPLE_STEP_M = 1.5;
+export const JUNCTION_COLLINEAR_DEG = 20;
+export const JUNCTION_TRANSITION_MIN_M = 10.0;
+export const JUNCTION_TRANSITION_MAX_M = 30.0;
+export const JUNCTION_MAX_SLOPE = 0.08; // 8% max longitudinal slope in transition
+export const JUNCTION_TERRAIN_SINK_M = 0.02; // 2 cm under junction polygon
+export const JUNCTION_TERRAIN_BLEND_M = 4.0; // 4 m smooth blend outside polygon
+export const JUNCTION_SIGNAL_RADIUS_M = 25.0;
+export const JUNCTION_CROSSING_RADIUS_M = 15.0;
+
+const TURN_COS_THRESHOLD = Math.cos(((180 - JUNCTION_TURN_ANGLE_DEG) * Math.PI) / 180); // dot(d0,d1) > -cos(35°) => turn > 35°
+const COLLINEAR_RAD = (JUNCTION_COLLINEAR_DEG * Math.PI) / 180;
+const GRAPH_SPATIAL_CELL_M = 128;
+
+export function defaultRoadWidthForClass(roadClass: number): number {
+  if (roadClass <= 0) return 12.0;
+  if (roadClass === 1) return 10.0;
+  if (roadClass === 2) return 8.0;
+  if (roadClass === 3) return 7.0;
+  if (roadClass === 4) return 6.0;
+  return 4.5;
+}
+
+export function cornerRadiusForClass(roadClass: number): number {
+  if (roadClass <= 0) return 10.0; // troncal
+  if (roadClass === 1) return 8.0; // principal
+  if (roadClass === 2) return 6.0; // secundaria
+  return 4.0; // residencial / local
+}
+
+export interface GlobalGraphTopology {
+  graph: DecodedGraphBin;
+  nodeCount: number;
+  /** Undirected CSR offsets (length = nodeCount + 1) */
+  uOffsets: Int32Array;
+  /** Undirected CSR neighbor node indices */
+  uNeighbors: Int32Array;
+  /** Minimum roadClass of the undirected edge */
+  uRoadClass: Uint8Array;
+  /** 1 if node is a junction candidate (deg >= 3, or deg == 2 with turn > 35° or class change) */
+  isCandidate: Uint8Array;
+  /** Spatial CSR grid over all nodes for O(1) tile window queries */
+  originX: number;
+  originZ: number;
+  gridCols: number;
+  gridRows: number;
+  cellSize: number;
+  cellStarts: Int32Array;
+  cellNodes: Int32Array;
+}
+
+const _topologyCache = new WeakMap<DecodedGraphBin, GlobalGraphTopology>();
+
+/**
+ * Builds (and caches per DecodedGraphBin) a compact typed-array undirected graph topology
+ * and spatial grid so every tile deterministically queries the exact same global junctions.
+ */
+export function getGlobalGraphTopology(graph: DecodedGraphBin): GlobalGraphTopology {
+  const cached = _topologyCache.get(graph);
+  if (cached) return cached;
+
+  const n = graph.nodeCount;
+  const degCounts = new Int32Array(n);
+
+  // Pass 1: count upper bound on undirected incidence (both directions of every directed edge)
+  for (let u = 0; u < n; u++) {
+    const s = graph.offsets[u];
+    const e = graph.offsets[u + 1];
+    for (let k = s; k < e; k++) {
+      const v = graph.neighbors[k];
+      if (v === u || v < 0 || v >= n) continue;
+      degCounts[u]++;
+      degCounts[v]++;
+    }
+  }
+
+  const rawOffsets = new Int32Array(n + 1);
+  let totalRaw = 0;
+  for (let u = 0; u < n; u++) {
+    rawOffsets[u] = totalRaw;
+    totalRaw += degCounts[u];
+  }
+  rawOffsets[n] = totalRaw;
+
+  const rawNbr = new Int32Array(totalRaw);
+  const rawCls = new Uint8Array(totalRaw);
+  const cursor = new Int32Array(rawOffsets.subarray(0, n));
+
+  for (let u = 0; u < n; u++) {
+    const s = graph.offsets[u];
+    const e = graph.offsets[u + 1];
+    for (let k = s; k < e; k++) {
+      const v = graph.neighbors[k];
+      if (v === u || v < 0 || v >= n) continue;
+      const cls = graph.roadClass[k];
+      const pu = cursor[u]++;
+      rawNbr[pu] = v;
+      rawCls[pu] = cls;
+      const pv = cursor[v]++;
+      rawNbr[pv] = u;
+      rawCls[pv] = cls;
+    }
+  }
+
+  // Deduplicate each node's neighbor slice (insertion sort is blazing fast for degree 1..12)
+  const uOffsets = new Int32Array(n + 1);
+  const tmpNbr = new Int32Array(totalRaw);
+  const tmpCls = new Uint8Array(totalRaw);
+  let write = 0;
+
+  for (let u = 0; u < n; u++) {
+    uOffsets[u] = write;
+    const s = rawOffsets[u];
+    const e = rawOffsets[u + 1];
+    const cnt = e - s;
+    if (cnt === 0) continue;
+
+    // Insertion sort by neighbor ID ascending for deterministic order
+    for (let i = s + 1; i < e; i++) {
+      const vn = rawNbr[i];
+      const vc = rawCls[i];
+      let j = i - 1;
+      while (j >= s && rawNbr[j] > vn) {
+        rawNbr[j + 1] = rawNbr[j];
+        rawCls[j + 1] = rawCls[j];
+        j--;
+      }
+      rawNbr[j + 1] = vn;
+      rawCls[j + 1] = vc;
+    }
+
+    let prev = -1;
+    for (let i = s; i < e; i++) {
+      const vn = rawNbr[i];
+      const vc = rawCls[i];
+      if (vn === prev) {
+        if (vc < tmpCls[write - 1]) tmpCls[write - 1] = vc;
+      } else {
+        tmpNbr[write] = vn;
+        tmpCls[write] = vc;
+        write++;
+        prev = vn;
+      }
+    }
+  }
+  uOffsets[n] = write;
+
+  const uNeighbors = tmpNbr.subarray(0, write).slice();
+  const uRoadClass = tmpCls.subarray(0, write).slice();
+
+  // Identify candidate junction nodes deterministically from global graph
+  const isCandidate = new Uint8Array(n);
+  const gx = graph.x;
+  const gz = graph.z;
+  for (let u = 0; u < n; u++) {
+    const s = uOffsets[u];
+    const e = uOffsets[u + 1];
+    const deg = e - s;
+    if (deg >= 3) {
+      isCandidate[u] = 1;
+    } else if (deg === 2) {
+      const c0 = uRoadClass[s];
+      const c1 = uRoadClass[s + 1];
+      if (c0 !== c1) {
+        isCandidate[u] = 1;
+      } else {
+        const a = uNeighbors[s];
+        const b = uNeighbors[s + 1];
+        const d0x = gx[a] - gx[u];
+        const d0z = gz[a] - gz[u];
+        const d1x = gx[b] - gx[u];
+        const d1z = gz[b] - gz[u];
+        const l0 = Math.hypot(d0x, d0z);
+        const l1 = Math.hypot(d1x, d1z);
+        if (l0 > 1e-4 && l1 > 1e-4) {
+          const dot = (d0x * d1x + d0z * d1z) / (l0 * l1);
+          // Straight through has dot = -1. Turn > 35° means dot > -cos(35°).
+          if (dot > TURN_COS_THRESHOLD) {
+            isCandidate[u] = 1;
+          }
+        }
+      }
+    }
+  }
+
+  // Build spatial CSR grid over all nodes
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minZ = Infinity;
+  let maxZ = -Infinity;
+  for (let u = 0; u < n; u++) {
+    const x = gx[u];
+    const z = gz[u];
+    if (x < minX) minX = x;
+    if (x > maxX) maxX = x;
+    if (z < minZ) minZ = z;
+    if (z > maxZ) maxZ = z;
+  }
+  if (!Number.isFinite(minX)) {
+    minX = 0;
+    maxX = 0;
+    minZ = 0;
+    maxZ = 0;
+  }
+  const cellSize = GRAPH_SPATIAL_CELL_M;
+  const invCell = 1 / cellSize;
+  const originX = Math.floor(minX * invCell) * cellSize;
+  const originZ = Math.floor(minZ * invCell) * cellSize;
+  const gridCols = Math.max(1, Math.floor((maxX - originX) * invCell) + 1);
+  const gridRows = Math.max(1, Math.floor((maxZ - originZ) * invCell) + 1);
+  const cellCount = gridCols * gridRows;
+
+  const cellCounts = new Int32Array(cellCount);
+  for (let u = 0; u < n; u++) {
+    const cx = Math.max(0, Math.min(gridCols - 1, Math.floor((gx[u] - originX) * invCell)));
+    const cz = Math.max(0, Math.min(gridRows - 1, Math.floor((gz[u] - originZ) * invCell)));
+    cellCounts[cz * gridCols + cx]++;
+  }
+  const cellStarts = new Int32Array(cellCount + 1);
+  let cc = 0;
+  for (let i = 0; i < cellCount; i++) {
+    cellStarts[i] = cc;
+    cc += cellCounts[i];
+  }
+  cellStarts[cellCount] = cc;
+  const cellNodes = new Int32Array(cc);
+  const cWrite = new Int32Array(cellStarts.subarray(0, cellCount));
+  for (let u = 0; u < n; u++) {
+    const cx = Math.max(0, Math.min(gridCols - 1, Math.floor((gx[u] - originX) * invCell)));
+    const cz = Math.max(0, Math.min(gridRows - 1, Math.floor((gz[u] - originZ) * invCell)));
+    cellNodes[cWrite[cz * gridCols + cx]++] = u;
+  }
+
+  const topo: GlobalGraphTopology = {
+    graph,
+    nodeCount: n,
+    uOffsets,
+    uNeighbors,
+    uRoadClass,
+    isCandidate,
+    originX,
+    originZ,
+    gridCols,
+    gridRows,
+    cellSize,
+    cellStarts,
+    cellNodes,
+  };
+  _topologyCache.set(graph, topo);
+  return topo;
+}
+
+/**
+ * Splits proper interior crossings between at-grade, same-layer RenderRoads ONLY when no
+ * global `DecodedGraphBin` is supplied (synthetic unit-test fallback). Real tiles with
+ * `globalGraph` never synthesize crossings—they strictly use shared graph nodes.
+ */
+export function splitSyntheticSameLayerCrossings(
+  roads: ReadonlyArray<RenderRoad>
+): RenderRoad[] {
+  const nRoads = roads.length;
+  if (nRoads < 2) return roads as RenderRoad[];
+
+  // Per-road, per-segment insertion parameters t in (0, 1)
+  const inserts = new Map<number, Map<number, number[]>>();
+  const addInsert = (ri: number, si: number, t: number) => {
+    let rm = inserts.get(ri);
+    if (!rm) {
+      rm = new Map();
+      inserts.set(ri, rm);
+    }
+    let arr = rm.get(si);
+    if (!arr) {
+      arr = [];
+      rm.set(si, arr);
+    }
+    for (let k = 0; k < arr.length; k++) {
+      if (Math.abs(arr[k] - t) < 1e-4) return;
+    }
+    arr.push(t);
+  };
+
+  for (let i = 0; i < nRoads; i++) {
+    const a = roads[i];
+    if (a.bridge || a.tunnel) continue;
+    const la = a.layer ?? 0;
+    const ap = a.ptsDm;
+    const an = Math.floor(ap.length / 2);
+    if (an < 2) continue;
+
+    for (let j = i + 1; j < nRoads; j++) {
+      const b = roads[j];
+      if (b.bridge || b.tunnel || (b.layer ?? 0) !== la) continue;
+      const bp = b.ptsDm;
+      const bn = Math.floor(bp.length / 2);
+      if (bn < 2) continue;
+
+      for (let sa = 0; sa < an - 1; sa++) {
+        const ax0 = ap[sa * 2];
+        const az0 = ap[sa * 2 + 1];
+        const ax1 = ap[(sa + 1) * 2];
+        const az1 = ap[(sa + 1) * 2 + 1];
+        const dax = ax1 - ax0;
+        const daz = az1 - az0;
+        const aMinX = Math.min(ax0, ax1);
+        const aMaxX = Math.max(ax0, ax1);
+        const aMinZ = Math.min(az0, az1);
+        const aMaxZ = Math.max(az0, az1);
+
+        for (let sb = 0; sb < bn - 1; sb++) {
+          const bx0 = bp[sb * 2];
+          const bz0 = bp[sb * 2 + 1];
+          const bx1 = bp[(sb + 1) * 2];
+          const bz1 = bp[(sb + 1) * 2 + 1];
+          if (
+            Math.max(bx0, bx1) < aMinX ||
+            Math.min(bx0, bx1) > aMaxX ||
+            Math.max(bz0, bz1) < aMinZ ||
+            Math.min(bz0, bz1) > aMaxZ
+          ) {
+            continue;
+          }
+          const dbx = bx1 - bx0;
+          const dbz = bz1 - bz0;
+          const denom = dax * dbz - daz * dbx;
+          if (Math.abs(denom) < 1e-4) continue;
+          const dx = bx0 - ax0;
+          const dz = bz0 - az0;
+          const t = (dx * dbz - dz * dbx) / denom;
+          const u = (dx * daz - dz * dax) / denom;
+          if (t > 0.01 && t < 0.99 && u > 0.01 && u < 0.99) {
+            addInsert(i, sa, t);
+            addInsert(j, sb, u);
+          }
+        }
+      }
+    }
+  }
+
+  if (inserts.size === 0) return roads as RenderRoad[];
+
+  const out: RenderRoad[] = new Array(nRoads);
+  for (let i = 0; i < nRoads; i++) {
+    const r = roads[i];
+    const rm = inserts.get(i);
+    if (!rm) {
+      out[i] = r;
+      continue;
+    }
+    const pts = r.ptsDm;
+    const ys = r.yDm;
+    const n = Math.floor(pts.length / 2);
+    const newPts: number[] = [];
+    const newYs: number[] | null = ys && ys.length >= n ? [] : null;
+    for (let s = 0; s < n - 1; s++) {
+      const x0 = pts[s * 2];
+      const z0 = pts[s * 2 + 1];
+      const x1 = pts[(s + 1) * 2];
+      const z1 = pts[(s + 1) * 2 + 1];
+      newPts.push(x0, z0);
+      if (newYs) newYs.push(ys![s]);
+      const ts = rm.get(s);
+      if (ts) {
+        ts.sort((p, q) => p - q);
+        for (let k = 0; k < ts.length; k++) {
+          const t = ts[k];
+          newPts.push(Math.round(x0 + (x1 - x0) * t), Math.round(z0 + (z1 - z0) * t));
+          if (newYs) newYs.push(Math.round(ys![s] + (ys![s + 1] - ys![s]) * t));
+        }
+      }
+    }
+    newPts.push(pts[(n - 1) * 2], pts[(n - 1) * 2 + 1]);
+    if (newYs) newYs.push(ys![n - 1]);
+    out[i] = {
+      ...r,
+      ptsDm: newPts,
+      yDm: newYs ?? r.yDm,
+    };
+  }
+  return out;
+}
+
+/**
+ * Builds a deterministic DecodedGraphBin from tile-local RenderRoads when no global
+ * graph.bin is passed (e.g., synthetic unit tests or standalone tile previews).
+ * Automatically merges coinciding vertices (within 0.25 m) including interior vertices.
+ */
+export function buildSyntheticGraphFromRoads(
+  roads: ReadonlyArray<RenderRoad>,
+  tileCenterX: number,
+  tileCenterZ: number,
+  heightBase = 0
+): DecodedGraphBin {
+  const nodeBuckets = new Map<number, number[]>();
+  const xs: number[] = [];
+  const zs: number[] = [];
+  const ys: number[] = [];
+  const adjMaps: Array<Map<number, { cls: number; oneway: number }>> = [];
+
+  const qKey = (qx: number, qz: number) => (qx + 16384) * 32768 + (qz + 16384);
+
+  const getOrCreateNode = (wx: number, wz: number, wy: number): number => {
+    const qx = Math.round(wx * 2);
+    const qz = Math.round(wz * 2);
+    for (let oz = -1; oz <= 1; oz++) {
+      for (let ox = -1; ox <= 1; ox++) {
+        const bucket = nodeBuckets.get(qKey(qx + ox, qz + oz));
+        if (!bucket) continue;
+        for (let i = 0; i < bucket.length; i++) {
+          const nid = bucket[i];
+          if (Math.hypot(xs[nid] - wx, zs[nid] - wz) <= 0.35) {
+            return nid;
+          }
+        }
+      }
+    }
+    const id = xs.length;
+    xs.push(wx);
+    zs.push(wz);
+    ys.push(wy);
+    adjMaps.push(new Map());
+    const k = qKey(qx, qz);
+    let b = nodeBuckets.get(k);
+    if (!b) {
+      b = [];
+      nodeBuckets.set(k, b);
+    }
+    b.push(id);
+    return id;
+  };
+
+  for (let i = 0; i < roads.length; i++) {
+    const r = roads[i];
+    if (r.tunnel || r.bridge) continue; // Only at-grade roads participate in ground junction graph
+    const pts = r.ptsDm;
+    const n = Math.floor(pts.length / 2);
+    if (n < 2) continue;
+    let prevId = -1;
+    for (let k = 0; k < n; k++) {
+      const wx = tileCenterX + pts[k * 2] * 0.1;
+      const wz = tileCenterZ + pts[k * 2 + 1] * 0.1;
+      const wy = heightBase + (r.yDm && r.yDm[k] !== undefined ? r.yDm[k] * 0.1 : 0);
+      const id = getOrCreateNode(wx, wz, wy);
+      if (prevId >= 0 && prevId !== id) {
+        const m0 = adjMaps[prevId];
+        const prev0 = m0.get(id);
+        if (!prev0 || r.roadClass < prev0.cls) m0.set(id, { cls: r.roadClass, oneway: r.oneway });
+        const m1 = adjMaps[id];
+        const prev1 = m1.get(prevId);
+        if (!prev1 || r.roadClass < prev1.cls) m1.set(prevId, { cls: r.roadClass, oneway: r.oneway });
+      }
+      prevId = id;
+    }
+  }
+
+  const nodeCount = xs.length;
+  const offsets = new Int32Array(nodeCount + 1);
+  let edgeCount = 0;
+  for (let i = 0; i < nodeCount; i++) {
+    offsets[i] = edgeCount;
+    edgeCount += adjMaps[i].size;
+  }
+  offsets[nodeCount] = edgeCount;
+
+  const neighbors = new Int32Array(edgeCount);
+  const roadClass = new Uint8Array(edgeCount);
+  const oneway = new Uint8Array(edgeCount);
+  const nameIdx = new Int32Array(edgeCount);
+  nameIdx.fill(-1);
+
+  let cursor = 0;
+  for (let i = 0; i < nodeCount; i++) {
+    const m = adjMaps[i];
+    const keys = Array.from(m.keys()).sort((a, b) => a - b);
+    for (let j = 0; j < keys.length; j++) {
+      const v = keys[j];
+      const info = m.get(v)!;
+      neighbors[cursor] = v;
+      roadClass[cursor] = info.cls;
+      oneway[cursor] = info.oneway === 1 ? 1 : info.oneway === -1 ? 2 : 0;
+      cursor++;
+    }
+  }
+
+  return {
+    nodeCount,
+    edgeCount,
+    x: Float32Array.from(xs),
+    z: Float32Array.from(zs),
+    y: Float32Array.from(ys),
+    offsets,
+    neighbors,
+    roadClass,
+    oneway,
+    nameIdx,
+    names: [],
+  };
+}
+
+export interface JunctionLeg {
+  /** Graph node belonging to the junction cluster where this leg starts */
+  fromNode: number;
+  /** Graph node outside the junction cluster this leg goes toward */
+  toNode: number;
+  /** Unit outgoing direction from `fromNode` toward `toNode` */
+  dirX: number;
+  dirZ: number;
+  /** Angle around junction center in radians [-PI, PI] */
+  angle: number;
+  /** Width in meters */
+  widthM: number;
+  roadClass: number;
+  /** Edge length in meters (fromNode to toNode) */
+  edgeLenM: number;
+  /** Corner radius assigned to this leg's class */
+  cornerRadiusM: number;
+  /** Trim distance along edge from `fromNode` toward `toNode` */
+  trimDistM: number;
+  /** Local tile coords of `fromNode` */
+  originX: number;
+  originZ: number;
+  /** Local tile coords of cut centerline point */
+  cutX: number;
+  cutZ: number;
+  /** Local tile coords of left edge at cut point (looking outward along dir) */
+  leftX: number;
+  leftZ: number;
+  /** Local tile coords of right edge at cut point (looking outward along dir) */
+  rightX: number;
+  rightZ: number;
+  /** True if this leg qualifies for stop line / zebra markings */
+  hasStopLine: boolean;
+  hasCrosswalk: boolean;
+}
+
+export interface JunctionCornerCurve {
+  legIndexA: number;
+  legIndexB: number;
+  /** Ordered curve vertices in tile-local XZ from leg A right edge to leg B left edge */
+  ptsX: number[];
+  ptsZ: number[];
+  /** Unit outward normal at each curve vertex (pointing away from junction interior) */
+  outNX: number[];
+  outNZ: number[];
+  isStraight: boolean;
+  effectiveRadiusM: number;
+}
+
+export interface ComputedJunction {
+  id: string;
+  /** Global world center XZ */
+  worldCenterX: number;
+  worldCenterZ: number;
+  /** Tile-local center XZ */
+  centerX: number;
+  centerZ: number;
+  /** True if junction center lies inside this tile's owned bounds [minX, maxX) x [minZ, maxZ) */
+  ownedByTile: boolean;
+  /** Graph node IDs clustered into this junction (sorted ascending) */
+  nodeIds: number[];
+  /** Min roadClass among all legs */
+  minRoadClass: number;
+  legs: JunctionLeg[];
+  corners: JunctionCornerCurve[];
+  /** Simple non-self-intersecting polygon boundary in tile-local XZ */
+  polyX: number[];
+  polyZ: number[];
+  /** For each polygon edge `i -> (i+1)%N`, true if it is a leg mouth edge (no skirt!) */
+  polyEdgeIsLeg: boolean[];
+  /** Single flat junction surface Y in game meters (includes unified Y offset) */
+  surfaceY: number;
+  /** Axis-aligned bounding box in tile-local XZ */
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+  /** True if convex hull fallback had to be used */
+  usedConvexHull: boolean;
+  /** Triangulated polygon indices into (polyX, polyZ) — triples */
+  triIndices: number[];
+}
+
+export interface JunctionDebugData {
+  /** Line segment pairs (6 floats per segment: x0,y0,z0, x1,y1,z1) for polygon wireframes */
+  polygonLines: Float32Array;
+  /** Line segment pairs for leg cut-point crosshairs */
+  cutPointMarkers: Float32Array;
+}
+
+export interface SplitRoadSegment {
+  road: RenderRoad;
+  /** True if this split run connects to a junction at its start vertex (index 0) */
+  startJunction: ComputedJunction | null;
+  startLeg: JunctionLeg | null;
+  /** True if this split run connects to a junction at its end vertex (last index) */
+  endJunction: ComputedJunction | null;
+  endLeg: JunctionLeg | null;
+  /** True if this segment was entirely consumed inside a junction cluster */
+  consumed: boolean;
+}
+
+function normalizeAngleDiffPositive(a: number, b: number): number {
+  let d = b - a;
+  while (d <= 0) d += Math.PI * 2;
+  while (d > Math.PI * 2) d -= Math.PI * 2;
+  return d;
+}
+
+function pointInPolygonXZ(x: number, z: number, px: ReadonlyArray<number>, pz: ReadonlyArray<number>): boolean {
+  const n = px.length;
+  let inside = false;
+  for (let i = 0, j = n - 1; i < n; j = i++) {
+    const xi = px[i];
+    const zi = pz[i];
+    const xj = px[j];
+    const zj = pz[j];
+    const intersect = zi > z !== zj > z && x < ((xj - xi) * (z - zi)) / (zj - zi + 1e-12) + xi;
+    if (intersect) inside = !inside;
+  }
+  return inside;
+}
+
+export function pointToSegmentDistSq(
+  px: number,
+  pz: number,
+  ax: number,
+  az: number,
+  bx: number,
+  bz: number
+): number {
+  const vx = bx - ax;
+  const vz = bz - az;
+  const lenSq = vx * vx + vz * vz;
+  if (lenSq < 1e-10) {
+    const dx = px - ax;
+    const dz = pz - az;
+    return dx * dx + dz * dz;
+  }
+  let t = ((px - ax) * vx + (pz - az) * vz) / lenSq;
+  if (t < 0) t = 0;
+  else if (t > 1) t = 1;
+  const dx = px - (ax + vx * t);
+  const dz = pz - (az + vz * t);
+  return dx * dx + dz * dz;
+}
+
+export function pointToPolygonSignedDistXZ(
+  x: number,
+  z: number,
+  px: ReadonlyArray<number>,
+  pz: ReadonlyArray<number>
+): number {
+  const n = px.length;
+  if (n < 3) return Infinity;
+  let bestSq = Infinity;
+  for (let i = 0, j = n - 1; i < n; j = i++) {
+    const dSq = pointToSegmentDistSq(x, z, px[j], pz[j], px[i], pz[i]);
+    if (dSq < bestSq) bestSq = dSq;
+  }
+  const d = Math.sqrt(bestSq);
+  return pointInPolygonXZ(x, z, px, pz) ? -d : d;
+}
+
+function segmentsProperlyIntersect(
+  ax: number, az: number, bx: number, bz: number,
+  cx: number, cz: number, dx: number, dz: number
+): boolean {
+  const d1x = bx - ax;
+  const d1z = bz - az;
+  const d2x = dx - cx;
+  const d2z = dz - cz;
+  const denom = d1x * d2z - d1z * d2x;
+  if (Math.abs(denom) < 1e-9) return false;
+  const acx = cx - ax;
+  const acz = cz - az;
+  const t = (acx * d2z - acz * d2x) / denom;
+  const u = (acx * d1z - acz * d1x) / denom;
+  return t > 1e-4 && t < 1 - 1e-4 && u > 1e-4 && u < 1 - 1e-4;
+}
+
+export function isPolygonSelfIntersecting(px: ReadonlyArray<number>, pz: ReadonlyArray<number>): boolean {
+  const n = px.length;
+  if (n < 4) return false;
+  for (let i = 0; i < n; i++) {
+    const i1 = (i + 1) % n;
+    const ax = px[i], az = pz[i], bx = px[i1], bz = pz[i1];
+    const aMinX = ax < bx ? ax : bx;
+    const aMaxX = ax > bx ? ax : bx;
+    const aMinZ = az < bz ? az : bz;
+    const aMaxZ = az > bz ? az : bz;
+    for (let j = i + 2; j < n; j++) {
+      if (i === 0 && j === n - 1) continue;
+      const j1 = (j + 1) % n;
+      const cx = px[j], cz = pz[j], dx = px[j1], dz = pz[j1];
+      const bMinX = cx < dx ? cx : dx;
+      const bMaxX = cx > dx ? cx : dx;
+      if (bMaxX < aMinX || bMinX > aMaxX) continue;
+      const bMinZ = cz < dz ? cz : dz;
+      const bMaxZ = cz > dz ? cz : dz;
+      if (bMaxZ < aMinZ || bMinZ > aMaxZ) continue;
+      if (segmentsProperlyIntersect(ax, az, bx, bz, cx, cz, dx, dz)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/** Andrew's monotone chain convex hull returning counterclockwise-or-consistent hull vertices */
+function computeConvexHull(ptsX: ReadonlyArray<number>, ptsZ: ReadonlyArray<number>): { x: number[]; z: number[] } {
+  const pts: Array<[number, number]> = [];
+  for (let i = 0; i < ptsX.length; i++) {
+    pts.push([ptsX[i], ptsZ[i]]);
+  }
+  pts.sort((a, b) => (a[0] !== b[0] ? a[0] - b[0] : a[1] - b[1]));
+  // Deduplicate nearly identical points
+  const uniq: Array<[number, number]> = [];
+  for (let i = 0; i < pts.length; i++) {
+    if (uniq.length === 0 || Math.hypot(pts[i][0] - uniq[uniq.length - 1][0], pts[i][1] - uniq[uniq.length - 1][1]) > 0.02) {
+      uniq.push(pts[i]);
+    }
+  }
+  if (uniq.length < 3) {
+    return { x: uniq.map((p) => p[0]), z: uniq.map((p) => p[1]) };
+  }
+  const cross = (o: [number, number], a: [number, number], b: [number, number]) =>
+    (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+
+  const lower: Array<[number, number]> = [];
+  for (let i = 0; i < uniq.length; i++) {
+    while (lower.length >= 2 && cross(lower[lower.length - 2], lower[lower.length - 1], uniq[i]) <= 0) {
+      lower.pop();
+    }
+    lower.push(uniq[i]);
+  }
+  const upper: Array<[number, number]> = [];
+  for (let i = uniq.length - 1; i >= 0; i--) {
+    while (upper.length >= 2 && cross(upper[upper.length - 2], upper[upper.length - 1], uniq[i]) <= 0) {
+      upper.pop();
+    }
+    upper.push(uniq[i]);
+  }
+  lower.pop();
+  upper.pop();
+  const hull = lower.concat(upper);
+  return { x: hull.map((p) => p[0]), z: hull.map((p) => p[1]) };
+}
+
+/**
+ * Signed polygon area in XZ plane (> 0 if clockwise when viewed from +Y, < 0 if CCW).
+ */
+function signedAreaXZ(px: ReadonlyArray<number>, pz: ReadonlyArray<number>): number {
+  const n = px.length;
+  let s = 0;
+  for (let i = 0, j = n - 1; i < n; j = i++) {
+    s += (px[j] - px[i]) * (pz[j] + pz[i]);
+  }
+  return 0.5 * s;
+}
+
+function queryGraphNodesInBox(
+  topo: GlobalGraphTopology,
+  minX: number,
+  maxX: number,
+  minZ: number,
+  maxZ: number
+): number[] {
+  const invCell = 1 / topo.cellSize;
+  const c0 = Math.max(0, Math.min(topo.gridCols - 1, Math.floor((minX - topo.originX) * invCell)));
+  const c1 = Math.max(0, Math.min(topo.gridCols - 1, Math.floor((maxX - topo.originX) * invCell)));
+  const r0 = Math.max(0, Math.min(topo.gridRows - 1, Math.floor((minZ - topo.originZ) * invCell)));
+  const r1 = Math.max(0, Math.min(topo.gridRows - 1, Math.floor((maxZ - topo.originZ) * invCell)));
+
+  const out: number[] = [];
+  const gx = topo.graph.x;
+  const gz = topo.graph.z;
+  for (let r = r0; r <= r1; r++) {
+    const rowOff = r * topo.gridCols;
+    for (let c = c0; c <= c1; c++) {
+      const ci = rowOff + c;
+      const s = topo.cellStarts[ci];
+      const e = topo.cellStarts[ci + 1];
+      for (let k = s; k < e; k++) {
+        const nid = topo.cellNodes[k];
+        const x = gx[nid];
+        const z = gz[nid];
+        if (x >= minX && x <= maxX && z >= minZ && z <= maxZ) {
+          out.push(nid);
+        }
+      }
+    }
+  }
+  out.sort((a, b) => a - b);
+  return out;
+}
+
+/** Local spatial hash for matching RenderRoad vertices to global graph nodes within 0.35 m */
+class LocalNodeMatcher {
+  private readonly cellSize = 2.0;
+  private readonly buckets = new Map<number, number[]>();
+  private readonly gx: Float32Array;
+  private readonly gz: Float32Array;
+  private readonly centerX: number;
+  private readonly centerZ: number;
+
+  constructor(topo: GlobalGraphTopology, nodeIds: ReadonlyArray<number>, centerX: number, centerZ: number) {
+    this.gx = topo.graph.x;
+    this.gz = topo.graph.z;
+    this.centerX = centerX;
+    this.centerZ = centerZ;
+    for (let i = 0; i < nodeIds.length; i++) {
+      const nid = nodeIds[i];
+      const cx = Math.floor((this.gx[nid] - centerX) / this.cellSize);
+      const cz = Math.floor((this.gz[nid] - centerZ) / this.cellSize);
+      const k = (cx + 4096) * 8192 + (cz + 4096);
+      let b = this.buckets.get(k);
+      if (!b) {
+        b = [];
+        this.buckets.set(k, b);
+      }
+      b.push(nid);
+    }
+  }
+
+  match(lx: number, lz: number, maxDist = JUNCTION_VERTEX_MATCH_RADIUS_M): number {
+    const cx = Math.floor(lx / this.cellSize);
+    const cz = Math.floor(lz / this.cellSize);
+    let bestId = -1;
+    let bestSq = maxDist * maxDist;
+    for (let oz = -1; oz <= 1; oz++) {
+      for (let ox = -1; ox <= 1; ox++) {
+        const k = (cx + ox + 4096) * 8192 + (cz + oz + 4096);
+        const b = this.buckets.get(k);
+        if (!b) continue;
+        for (let i = 0; i < b.length; i++) {
+          const nid = b[i];
+          const dx = this.gx[nid] - this.centerX - lx;
+          const dz = this.gz[nid] - this.centerZ - lz;
+          const dSq = dx * dx + dz * dz;
+          if (dSq <= bestSq) {
+            bestSq = dSq;
+            bestId = nid;
+          }
+        }
+      }
+    }
+    return bestId;
+  }
+}
+
+/** Union-find helper */
+class UnionFind {
+  parent: Int32Array;
+  constructor(size: number) {
+    this.parent = new Int32Array(size);
+    for (let i = 0; i < size; i++) this.parent[i] = i;
+  }
+  find(x: number): number {
+    let r = x;
+    while (this.parent[r] !== r) r = this.parent[r];
+    while (this.parent[x] !== r) {
+      const p = this.parent[x];
+      this.parent[x] = r;
+      x = p;
+    }
+    return r;
+  }
+  union(a: number, b: number): void {
+    const ra = this.find(a);
+    const rb = this.find(b);
+    if (ra === rb) return;
+    if (ra < rb) this.parent[rb] = ra;
+    else this.parent[ra] = rb;
+  }
+}
+
+function edgeKey(a: number, b: number): string {
+  return a < b ? `${a}_${b}` : `${b}_${a}`;
+}
+
+/**
+ * Computes the corner curve between leg A's right edge endpoint and leg B's left edge endpoint.
+ */
+function buildCornerCurve(
+  legA: JunctionLeg,
+  legB: JunctionLeg,
+  legIndexA: number,
+  legIndexB: number,
+  angularGap: number,
+  targetRadiusM: number,
+  polyCenterX: number,
+  polyCenterZ: number
+): JunctionCornerCurve {
+  const ax = legA.rightX;
+  const az = legA.rightZ;
+  const bx = legB.leftX;
+  const bz = legB.leftZ;
+
+  // Inward tangent directions along each leg toward the junction
+  const tAx = -legA.dirX;
+  const tAz = -legA.dirZ;
+  const tBx = -legB.dirX;
+  const tBz = -legB.dirZ;
+
+  const chord = Math.hypot(bx - ax, bz - az);
+  // Nearly collinear (< 20° deviation from 180°): join with straight line
+  if (Math.abs(angularGap - Math.PI) < COLLINEAR_RAD || chord < 0.25 || targetRadiusM < 0.25) {
+    const nx = -(bz - az);
+    const nz = bx - ax;
+    const nl = Math.hypot(nx, nz) || 1;
+    let onx = nx / nl;
+    let onz = nz / nl;
+    // Ensure normal points outward from junction center
+    const mx = 0.5 * (ax + bx) - polyCenterX;
+    const mz = 0.5 * (az + bz) - polyCenterZ;
+    if (onx * mx + onz * mz < 0) {
+      onx = -onx;
+      onz = -onz;
+    }
+    return {
+      legIndexA,
+      legIndexB,
+      ptsX: [ax, bx],
+      ptsZ: [az, bz],
+      outNX: [onx, onx],
+      outNZ: [onz, onz],
+      isStraight: true,
+      effectiveRadiusM: 0,
+    };
+  }
+
+  // Compute intersection of inward tangent rays from A and B for convex corners (< PI)
+  let hA = Math.min(targetRadiusM * 0.5523, chord * 0.35);
+  let hB = hA;
+
+  if (angularGap < Math.PI - COLLINEAR_RAD) {
+    const denom = tAx * tBz - tAz * tBx;
+    if (Math.abs(denom) > 1e-4) {
+      const abx = bx - ax;
+      const abz = bz - az;
+      const u = (abx * tBz - abz * tBx) / denom;
+      const v = (abx * tAz - abz * tAx) / denom;
+      if (u > 0.05 && v > 0.05) {
+        const cap = Math.min(targetRadiusM * 1.4, Math.max(0.5, chord * 0.8));
+        hA = Math.min(u * 0.65, cap);
+        hB = Math.min(v * 0.65, cap);
+      }
+    }
+  } else {
+    // Reflex corner (> PI, e.g. outer side of a degree-2 bend): gentle rounded arc
+    const rClamp = Math.min(targetRadiusM * 0.4, chord * 0.25);
+    hA = rClamp;
+    hB = rClamp;
+  }
+
+  const c1x = ax + tAx * hA;
+  const c1z = az + tAz * hA;
+  const c2x = bx + tBx * hB;
+  const c2z = bz + tBz * hB;
+
+  const approxLen =
+    Math.hypot(c1x - ax, c1z - az) +
+    Math.hypot(c2x - c1x, c2z - c1z) +
+    Math.hypot(bx - c2x, bz - c2z);
+  const segs = Math.max(2, Math.min(16, Math.ceil(approxLen / JUNCTION_CURVE_SAMPLE_STEP_M)));
+
+  const ptsX: number[] = [];
+  const ptsZ: number[] = [];
+  for (let s = 0; s <= segs; s++) {
+    const t = s / segs;
+    const mt = 1 - t;
+    const x = mt * mt * mt * ax + 3 * mt * mt * t * c1x + 3 * mt * t * t * c2x + t * t * t * bx;
+    const z = mt * mt * mt * az + 3 * mt * mt * t * c1z + 3 * mt * t * t * c2z + t * t * t * bz;
+    ptsX.push(x);
+    ptsZ.push(z);
+  }
+
+  // Exact tangent-matched outward normals:
+  // At leg A right edge, outward normal matches leg A right vector (-dirZ, dirX)
+  // At leg B left edge, outward normal matches leg B left vector (dirZ, -dirX)
+  const outNX: number[] = new Array(ptsX.length);
+  const outNZ: number[] = new Array(ptsX.length);
+  for (let s = 0; s < ptsX.length; s++) {
+    if (s === 0) {
+      outNX[s] = -legA.dirZ;
+      outNZ[s] = legA.dirX;
+    } else if (s === ptsX.length - 1) {
+      outNX[s] = legB.dirZ;
+      outNZ[s] = -legB.dirX;
+    } else {
+      const dx = ptsX[s + 1] - ptsX[s - 1];
+      const dz = ptsZ[s + 1] - ptsZ[s - 1];
+      const len = Math.hypot(dx, dz) || 1;
+      // Walking clockwise around polygon from A -> B, left of tangent = outward? Check:
+      // East leg right (tE, +w/2) -> South leg left (+w/2, tS): tangent is (-, +) -> (+dz, -dx) = (+, +) OUTWARD!
+      let nx = dz / len;
+      let nz = -dx / len;
+      const mx = ptsX[s] - polyCenterX;
+      const mz = ptsZ[s] - polyCenterZ;
+      if (nx * mx + nz * mz < 0) {
+        nx = -nx;
+        nz = -nz;
+      }
+      outNX[s] = nx;
+      outNZ[s] = nz;
+    }
+  }
+
+  return {
+    legIndexA,
+    legIndexB,
+    ptsX,
+    ptsZ,
+    outNX,
+    outNZ,
+    isStraight: false,
+    effectiveRadiusM: targetRadiusM,
+  };
+}
+
+/**
+ * Computes junction polygon boundary from ordered legs and per-corner radii,
+ * checking for self-intersection and falling back to halved radii -> convex hull.
+ */
+function buildJunctionPolygon(
+  legs: JunctionLeg[],
+  centerX: number,
+  centerZ: number
+): {
+  corners: JunctionCornerCurve[];
+  polyX: number[];
+  polyZ: number[];
+  polyEdgeIsLeg: boolean[];
+  usedConvexHull: boolean;
+  triIndices: number[];
+} {
+  const k = legs.length;
+  const radii: number[] = new Array(k);
+  for (let i = 0; i < k; i++) {
+    const j = (i + 1) % k;
+    radii[i] = Math.min(legs[i].cornerRadiusM, legs[j].cornerRadiusM);
+  }
+
+  let corners: JunctionCornerCurve[] = [];
+  let polyX: number[] = [];
+  let polyZ: number[] = [];
+  let polyEdgeIsLeg: boolean[] = [];
+  let usedConvexHull = false;
+
+  const assemble = (): void => {
+    corners = [];
+    polyX = [];
+    polyZ = [];
+    polyEdgeIsLeg = [];
+    for (let i = 0; i < k; i++) {
+      const legA = legs[i];
+      const nextIdx = (i + 1) % k;
+      const legB = legs[nextIdx];
+      const gap = normalizeAngleDiffPositive(legA.angle, legB.angle);
+
+      // Push leg A left edge -> leg A right edge (exact leg mouth edge)
+      const legStartIdx = polyX.length;
+      polyX.push(legA.leftX);
+      polyZ.push(legA.leftZ);
+      polyEdgeIsLeg.push(true); // edge legStartIdx -> legStartIdx+1 is the leg mouth
+
+      const curve = buildCornerCurve(legA, legB, i, nextIdx, gap, radii[i], centerX, centerZ);
+      corners.push(curve);
+
+      // Push right edge + interior curve samples (stop before curve end which is legB.left)
+      for (let s = 0; s < curve.ptsX.length - 1; s++) {
+        polyX.push(curve.ptsX[s]);
+        polyZ.push(curve.ptsZ[s]);
+        polyEdgeIsLeg.push(false);
+      }
+      void legStartIdx;
+    }
+  };
+
+  for (let attempt = 0; attempt < 6; attempt++) {
+    assemble();
+    if (!isPolygonSelfIntersecting(polyX, polyZ) && polyX.length >= 3) {
+      break;
+    }
+    if (attempt < 5) {
+      for (let i = 0; i < k; i++) {
+        radii[i] *= 0.5;
+      }
+    } else {
+      // Last resort: convex hull of trimmed leg endpoints
+      const hx: number[] = [];
+      const hz: number[] = [];
+      for (let i = 0; i < k; i++) {
+        hx.push(legs[i].leftX, legs[i].rightX);
+        hz.push(legs[i].leftZ, legs[i].rightZ);
+      }
+      const hull = computeConvexHull(hx, hz);
+      polyX = hull.x;
+      polyZ = hull.z;
+      polyEdgeIsLeg = new Array(polyX.length).fill(false);
+      // Mark hull edges matching a leg mouth
+      for (let e = 0; e < polyX.length; e++) {
+        const e1 = (e + 1) % polyX.length;
+        for (let i = 0; i < k; i++) {
+          const d0 =
+            Math.hypot(polyX[e] - legs[i].leftX, polyZ[e] - legs[i].leftZ) +
+            Math.hypot(polyX[e1] - legs[i].rightX, polyZ[e1] - legs[i].rightZ);
+          const d1 =
+            Math.hypot(polyX[e] - legs[i].rightX, polyZ[e] - legs[i].rightZ) +
+            Math.hypot(polyX[e1] - legs[i].leftX, polyZ[e1] - legs[i].leftZ);
+          if (d0 < 0.08 || d1 < 0.08) {
+            polyEdgeIsLeg[e] = true;
+            break;
+          }
+        }
+      }
+      usedConvexHull = true;
+    }
+  }
+
+  // Triangulate with Three.js ShapeUtils (expects Vector2 array in XY; we pass (x, z))
+  const contour: THREE.Vector2[] = [];
+  for (let i = 0; i < polyX.length; i++) {
+    contour.push(new THREE.Vector2(polyX[i], polyZ[i]));
+  }
+  const rawTris = polyX.length >= 3 ? THREE.ShapeUtils.triangulateShape(contour, []) : [];
+  const triIndices: number[] = [];
+  for (let t = 0; t < rawTris.length; t++) {
+    const [ia, ib, ic] = rawTris[t];
+    // Guarantee upward (+Y) normal in XZ space:
+    // Cross(B-A, C-A) in (x, 0, z) has ny = (az - cz)*(bx - ax) - (ax - cx)*(bz - az) = (bz - az)*(cx - ax) - (bx - ax)*(cz - az)
+    const ny = (polyZ[ib] - polyZ[ia]) * (polyX[ic] - polyX[ia]) - (polyX[ib] - polyX[ia]) * (polyZ[ic] - polyZ[ia]);
+    if (ny >= 0) {
+      triIndices.push(ia, ib, ic);
+    } else {
+      triIndices.push(ia, ic, ib);
+    }
+  }
+
+  return { corners, polyX, polyZ, polyEdgeIsLeg, usedConvexHull, triIndices };
+}
+
+/**
+ * Computes minimum non-overlapping trim distance for leg `i` against its two angular neighbors.
+ */
+function computeLegTrimDist(legs: ReadonlyArray<JunctionLeg>, idx: number): number {
+  const k = legs.length;
+  const leg = legs[idx];
+  const minT = leg.widthM * 0.5 + JUNCTION_MIN_TRIM_PAD_M;
+  const maxT = Math.min(JUNCTION_MAX_TRIM_M, leg.edgeLenM * JUNCTION_MAX_EDGE_TRIM_FRAC);
+  if (maxT <= minT) {
+    return Math.max(0.5, maxT);
+  }
+
+  let requiredT = minT;
+  const rightX = -leg.dirZ;
+  const rightZ = leg.dirX;
+  const leftX = leg.dirZ;
+  const leftZ = -leg.dirX;
+
+  const checkNeighbor = (nIdx: number, isNext: boolean) => {
+    const nbr = legs[nIdx];
+    const gap = isNext
+      ? normalizeAngleDiffPositive(leg.angle, nbr.angle)
+      : normalizeAngleDiffPositive(nbr.angle, leg.angle);
+
+    // If neighbor is nearly collinear or beyond PI, no forward edge overlap on this side
+    if (gap >= Math.PI - 0.05) return;
+
+    const mySideX = isNext ? rightX : leftX;
+    const mySideZ = isNext ? rightZ : leftZ;
+    const nbrSideX = isNext ? nbr.dirZ : -nbr.dirZ; // nbr left if next, nbr right if prev
+    const nbrSideZ = isNext ? -nbr.dirX : nbr.dirX;
+
+    const myBaseX = leg.originX + mySideX * (leg.widthM * 0.5);
+    const myBaseZ = leg.originZ + mySideZ * (leg.widthM * 0.5);
+    const nbrBaseX = nbr.originX + nbrSideX * (nbr.widthM * 0.5);
+    const nbrBaseZ = nbr.originZ + nbrSideZ * (nbr.widthM * 0.5);
+
+    const denom = leg.dirX * nbr.dirZ - leg.dirZ * nbr.dirX;
+    let s = minT;
+    if (Math.abs(denom) > 1e-4) {
+      const dx = nbrBaseX - myBaseX;
+      const dz = nbrBaseZ - myBaseZ;
+      const hitS = (dx * nbr.dirZ - dz * nbr.dirX) / denom;
+      if (Number.isFinite(hitS) && hitS > 0) {
+        s = hitS;
+      }
+    } else {
+      const sinG = Math.max(0.15, Math.sin(gap));
+      s = (nbr.widthM * 0.5 + leg.widthM * 0.5 * Math.cos(gap)) / sinG;
+    }
+
+    const r = Math.min(leg.cornerRadiusM, nbr.cornerRadiusM);
+    const tCand = s + r;
+    if (tCand > requiredT) requiredT = tCand;
+  };
+
+  if (k >= 2) {
+    checkNeighbor((idx + 1) % k, true);
+    if (k >= 3) {
+      checkNeighbor((idx - 1 + k) % k, false);
+    }
+  }
+
+  return Math.max(minT, Math.min(maxT, requiredT));
+}
+
+export interface TileJunctionNetwork {
+  /** All junctions affecting this tile (both owned and border neighbors whose legs enter this tile) */
+  junctions: ComputedJunction[];
+  /** Only junctions whose centers are owned by this tile (mesh emitted only here) */
+  ownedJunctions: ComputedJunction[];
+  /** Map from global node ID -> ComputedJunction (for O(1) polyline splitting) */
+  nodeToJunction: Map<number, ComputedJunction>;
+  /** Local vertex matcher referencing the global graph nodes in padded tile bounds */
+  matcher: LocalNodeMatcher;
+  /** Undirected edge key -> widthM derived from local RenderRoads */
+  edgeWidthMap: Map<string, number>;
+  /** Global topology used */
+  topology: GlobalGraphTopology;
+  /** Tile center in world coords */
+  tileCenterX: number;
+  tileCenterZ: number;
+  tileSizeM: number;
+}
+
+/**
+ * Detects, clusters, trims, and builds polygons + single flat heights for all junctions
+ * affecting a tile using the global `DecodedGraphBin`. Deterministic regardless of tile load order.
+ */
+export function computeTileJunctionNetwork(
+  globalGraph: DecodedGraphBin,
+  renderRoads: ReadonlyArray<RenderRoad>,
+  tileCenterX: number,
+  tileCenterZ: number,
+  tileSizeM: number,
+  heightGrid: DecodedHeightGrid,
+  yOffsetM = ROAD_UNIFIED_Y_OFFSET_M,
+  trafficSignals?: ReadonlyArray<TilePropPoint>,
+  crossings?: ReadonlyArray<TileCrossing>,
+  heightSampleFn?: (lx: number, lz: number) => number
+): TileJunctionNetwork {
+  const topo = getGlobalGraphTopology(globalGraph);
+  const halfTile = tileSizeM * 0.5;
+  const pad = 90.0; // Large enough to catch adjacent-tile junctions whose legs cross the border
+  const nodeIds = queryGraphNodesInBox(
+    topo,
+    tileCenterX - halfTile - pad,
+    tileCenterX + halfTile + pad,
+    tileCenterZ - halfTile - pad,
+    tileCenterZ + halfTile + pad
+  );
+
+  const matcher = new LocalNodeMatcher(topo, nodeIds, tileCenterX, tileCenterZ);
+  const edgeWidthMap = new Map<string, number>();
+  const nodeMaxWidth = new Map<number, number>();
+  const nodeGradeSeen = new Map<number, Set<number>>();
+
+  // Match RenderRoad vertices (within 0.35 m) to graph nodes to extract real widthM & grade isolation
+  for (let i = 0; i < renderRoads.length; i++) {
+    const r = renderRoads[i];
+    if (r.tunnel) continue;
+    const pts = r.ptsDm;
+    const n = Math.floor(pts.length / 2);
+    if (n < 2) continue;
+    const grade = r.bridge ? 1000 + r.layer : r.layer;
+    const widthM = Math.max(3.0, r.widthM || defaultRoadWidthForClass(r.roadClass));
+    let prevNode = -1;
+    for (let k = 0; k < n; k++) {
+      const lx = pts[k * 2] * 0.1;
+      const lz = pts[k * 2 + 1] * 0.1;
+      const nid = matcher.match(lx, lz);
+      if (nid >= 0) {
+        let gSet = nodeGradeSeen.get(nid);
+        if (!gSet) {
+          gSet = new Set();
+          nodeGradeSeen.set(nid, gSet);
+        }
+        gSet.add(grade);
+        // Only record at-grade width for the global graph node
+        if (!r.bridge && r.layer === 0) {
+          const prevW = nodeMaxWidth.get(nid) ?? 0;
+          if (widthM > prevW) nodeMaxWidth.set(nid, widthM);
+          if (prevNode >= 0 && prevNode !== nid) {
+            const ek = edgeKey(prevNode, nid);
+            const cur = edgeWidthMap.get(ek) ?? 0;
+            if (widthM > cur) edgeWidthMap.set(ek, widthM);
+          }
+        }
+      }
+      prevNode = r.bridge || r.layer !== 0 ? -1 : nid;
+    }
+  }
+
+  // Gather candidate nodes in padded window (exclude bridge-only / non-zero-layer-only nodes)
+  const candidates: number[] = [];
+  const candWidth: number[] = [];
+  for (let i = 0; i < nodeIds.length; i++) {
+    const nid = nodeIds[i];
+    if (!topo.isCandidate[nid]) continue;
+    const gSet = nodeGradeSeen.get(nid);
+    if (gSet && gSet.size > 0 && !gSet.has(0)) continue; // Bridge/elevated-only node
+
+    const s = topo.uOffsets[nid];
+    const e = topo.uOffsets[nid + 1];
+    let minCls = 99;
+    for (let k = s; k < e; k++) {
+      if (topo.uRoadClass[k] < minCls) minCls = topo.uRoadClass[k];
+    }
+    const w = nodeMaxWidth.get(nid) ?? defaultRoadWidthForClass(minCls);
+    candidates.push(nid);
+    candWidth.push(w);
+  }
+
+  // Union-find clustering for nodes closer than 0.6 * (w1 + w2) (e.g., dual carriageways)
+  const uf = new UnionFind(candidates.length);
+  const gx = globalGraph.x;
+  const gz = globalGraph.z;
+
+  // Spatial bucket over candidates for O(n) clustering
+  const cCell = 24;
+  const cBuckets = new Map<number, number[]>();
+  for (let i = 0; i < candidates.length; i++) {
+    const nid = candidates[i];
+    const cx = Math.floor((gx[nid] - tileCenterX) / cCell);
+    const cz = Math.floor((gz[nid] - tileCenterZ) / cCell);
+    const k = (cx + 2048) * 4096 + (cz + 2048);
+    let b = cBuckets.get(k);
+    if (!b) {
+      b = [];
+      cBuckets.set(k, b);
+    }
+    b.push(i);
+  }
+
+  for (let i = 0; i < candidates.length; i++) {
+    const ni = candidates[i];
+    const wi = candWidth[i];
+    const xi = gx[ni];
+    const zi = gz[ni];
+    const cx = Math.floor((xi - tileCenterX) / cCell);
+    const cz = Math.floor((zi - tileCenterZ) / cCell);
+    for (let oz = -1; oz <= 1; oz++) {
+      for (let ox = -1; ox <= 1; ox++) {
+        const b = cBuckets.get((cx + ox + 2048) * 4096 + (cz + oz + 2048));
+        if (!b) continue;
+        for (let bi = 0; bi < b.length; bi++) {
+          const j = b[bi];
+          if (j <= i) continue;
+          const nj = candidates[j];
+          const wj = candWidth[j];
+          const thresh = JUNCTION_CLUSTER_FACTOR * (wi + wj);
+          const dx = xi - gx[nj];
+          const dz = zi - gz[nj];
+          if (dx * dx + dz * dz < thresh * thresh) {
+            uf.union(i, j);
+          }
+        }
+      }
+    }
+  }
+
+  // Group clusters deterministically
+  const clusterMap = new Map<number, number[]>();
+  for (let i = 0; i < candidates.length; i++) {
+    const root = uf.find(i);
+    let list = clusterMap.get(root);
+    if (!list) {
+      list = [];
+      clusterMap.set(root, list);
+    }
+    list.push(candidates[i]);
+  }
+
+  const sampleH =
+    heightSampleFn ??
+    ((lx: number, lz: number) =>
+      sampleHeightGridBilinear(
+        heightGrid.heightsY,
+        -halfTile,
+        -halfTile,
+        heightGrid.samplesPerSide,
+        heightGrid.samplesPerSide,
+        tileSizeM / (heightGrid.samplesPerSide - 1),
+        lx,
+        lz
+      ));
+
+  const junctions: ComputedJunction[] = [];
+  const ownedJunctions: ComputedJunction[] = [];
+  const nodeToJunction = new Map<number, ComputedJunction>();
+
+  const clusterRoots = Array.from(clusterMap.keys()).sort((a, b) => candidates[a] - candidates[b]);
+
+  for (let ci = 0; ci < clusterRoots.length; ci++) {
+    const nodeList = clusterMap.get(clusterRoots[ci])!;
+    nodeList.sort((a, b) => a - b);
+    const memberSet = new Set(nodeList);
+
+    // Center = average of clustered nodes
+    let sumX = 0;
+    let sumZ = 0;
+    for (let i = 0; i < nodeList.length; i++) {
+      sumX += gx[nodeList[i]];
+      sumZ += gz[nodeList[i]];
+    }
+    const worldCenterX = sumX / nodeList.length;
+    const worldCenterZ = sumZ / nodeList.length;
+    const centerX = worldCenterX - tileCenterX;
+    const centerZ = worldCenterZ - tileCenterZ;
+    // Border-straddling junctions only see one tile's RenderRoads per call; using the global
+    // roadClass default width guarantees both neighboring tiles compute the exact same
+    // leg widths, trim distances, corner curves, and flat surfaceY regardless of load order.
+    const isNearTileBorder =
+      Math.abs(Math.abs(centerX) - halfTile) <= 20 ||
+      Math.abs(Math.abs(centerZ) - halfTile) <= 20;
+
+    // Collect external legs leaving the cluster
+    const legs: JunctionLeg[] = [];
+    let minRoadClass = 99;
+
+    for (let i = 0; i < nodeList.length; i++) {
+      const u = nodeList[i];
+      const s = topo.uOffsets[u];
+      const e = topo.uOffsets[u + 1];
+      for (let k = s; k < e; k++) {
+        const v = topo.uNeighbors[k];
+        if (memberSet.has(v)) continue; // Internal edge absorbed by junction
+        const dx = gx[v] - gx[u];
+        const dz = gz[v] - gz[u];
+        const len = Math.hypot(dx, dz);
+        if (len < 0.25) continue;
+        const cls = topo.uRoadClass[k];
+        if (cls < minRoadClass) minRoadClass = cls;
+        const widthM = isNearTileBorder
+          ? defaultRoadWidthForClass(cls)
+          : (edgeWidthMap.get(edgeKey(u, v)) ?? defaultRoadWidthForClass(cls));
+        const dirX = dx / len;
+        const dirZ = dz / len;
+        // Angle around cluster center using outgoing direction (stable for dual carriageways too)
+        const refX = gx[v] - worldCenterX;
+        const refZ = gz[v] - worldCenterZ;
+        const angle = Math.atan2(refZ, refX);
+
+        legs.push({
+          fromNode: u,
+          toNode: v,
+          dirX,
+          dirZ,
+          angle,
+          widthM,
+          roadClass: cls,
+          edgeLenM: len,
+          cornerRadiusM: cornerRadiusForClass(cls),
+          trimDistM: 0,
+          originX: gx[u] - tileCenterX,
+          originZ: gz[u] - tileCenterZ,
+          cutX: 0,
+          cutZ: 0,
+          leftX: 0,
+          leftZ: 0,
+          rightX: 0,
+          rightZ: 0,
+          hasStopLine: false,
+          hasCrosswalk: false,
+        });
+      }
+    }
+
+    if (legs.length < 2) continue;
+
+    // Sort legs deterministically by angle ascending (clockwise in XZ viewed from +Y)
+    legs.sort((a, b) => (a.angle !== b.angle ? a.angle - b.angle : a.toNode - b.toNode));
+
+    // Compute trim distances & exact cut point coordinates
+    for (let i = 0; i < legs.length; i++) {
+      const leg = legs[i];
+      const t = computeLegTrimDist(legs, i);
+      leg.trimDistM = t;
+      leg.cutX = leg.originX + leg.dirX * t;
+      leg.cutZ = leg.originZ + leg.dirZ * t;
+      // Right = (-dirZ, dirX), Left = (dirZ, -dirX)
+      const hw = leg.widthM * 0.5;
+      leg.leftX = leg.cutX + leg.dirZ * hw;
+      leg.leftZ = leg.cutZ - leg.dirX * hw;
+      leg.rightX = leg.cutX - leg.dirZ * hw;
+      leg.rightZ = leg.cutZ + leg.dirX * hw;
+    }
+
+    // Check traffic signals (within 25 m of junction center) & crossings (within 15 m of leg cut point)
+    let hasNearbySignal = false;
+    if (trafficSignals && trafficSignals.length > 0) {
+      const sigRSq = JUNCTION_SIGNAL_RADIUS_M * JUNCTION_SIGNAL_RADIUS_M;
+      for (let s = 0; s < trafficSignals.length; s++) {
+        const sg = trafficSignals[s];
+        const dx = sg.xDm * 0.1 - centerX;
+        const dz = sg.zDm * 0.1 - centerZ;
+        if (dx * dx + dz * dz <= sigRSq) {
+          hasNearbySignal = true;
+          break;
+        }
+      }
+    }
+
+    for (let i = 0; i < legs.length; i++) {
+      const leg = legs[i];
+      // Stop line on legs with traffic signal OR lower priority class than main road at junction
+      leg.hasStopLine = hasNearbySignal || leg.roadClass > minRoadClass;
+      if (crossings && crossings.length > 0) {
+        const crRSq = JUNCTION_CROSSING_RADIUS_M * JUNCTION_CROSSING_RADIUS_M;
+        for (let c = 0; c < crossings.length; c++) {
+          const cr = crossings[c];
+          if (cr.kind !== 'crossing') continue;
+          const dx = cr.xDm * 0.1 - leg.cutX;
+          const dz = cr.zDm * 0.1 - leg.cutZ;
+          if (dx * dx + dz * dz <= crRSq) {
+            leg.hasCrosswalk = true;
+            break;
+          }
+        }
+      }
+    }
+
+    // Build curved non-self-intersecting polygon & triangulate with ShapeUtils
+    const { corners, polyX, polyZ, polyEdgeIsLeg, usedConvexHull, triIndices } = buildJunctionPolygon(
+      legs,
+      centerX,
+      centerZ
+    );
+    if (polyX.length < 3 || triIndices.length < 3) continue;
+
+    // Bounds
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minZ = Infinity;
+    let maxZ = -Infinity;
+    for (let i = 0; i < polyX.length; i++) {
+      if (polyX[i] < minX) minX = polyX[i];
+      if (polyX[i] > maxX) maxX = polyX[i];
+      if (polyZ[i] < minZ) minZ = polyZ[i];
+      if (polyZ[i] > maxZ) maxZ = polyZ[i];
+    }
+
+    // Single flat surface height: width-weighted average terrain height at leg cut points,
+    // clamped to [terrainMinUnderPoly - 0.5, terrainMaxUnderPoly + 0.5], then + unified Y offset.
+    let wSum = 0;
+    let hWSum = 0;
+    for (let i = 0; i < legs.length; i++) {
+      const h = sampleH(legs[i].cutX, legs[i].cutZ);
+      hWSum += h * legs[i].widthM;
+      wSum += legs[i].widthM;
+    }
+    const avgLegTerrain = wSum > 0 ? hWSum / wSum : sampleH(centerX, centerZ);
+
+    let polyMinH = sampleH(centerX, centerZ);
+    let polyMaxH = polyMinH;
+    for (let i = 0; i < polyX.length; i++) {
+      const hp = sampleH(polyX[i], polyZ[i]);
+      if (hp < polyMinH) polyMinH = hp;
+      if (hp > polyMaxH) polyMaxH = hp;
+    }
+    const clampedTerrainY = Math.max(polyMinH - 0.5, Math.min(polyMaxH + 0.5, avgLegTerrain));
+    const surfaceY = clampedTerrainY + yOffsetM;
+
+    const ownedByTile =
+      centerX >= -halfTile && centerX < halfTile && centerZ >= -halfTile && centerZ < halfTile;
+
+    const junc: ComputedJunction = {
+      id: `j_${nodeList[0]}`,
+      worldCenterX,
+      worldCenterZ,
+      centerX,
+      centerZ,
+      ownedByTile,
+      nodeIds: nodeList,
+      minRoadClass,
+      legs,
+      corners,
+      polyX,
+      polyZ,
+      polyEdgeIsLeg,
+      surfaceY,
+      minX,
+      maxX,
+      minZ,
+      maxZ,
+      usedConvexHull,
+      triIndices,
+    };
+
+    junctions.push(junc);
+    if (ownedByTile) ownedJunctions.push(junc);
+    for (let i = 0; i < nodeList.length; i++) {
+      nodeToJunction.set(nodeList[i], junc);
+    }
+  }
+
+  // Silence unused helper warning
+  void signedAreaXZ;
+
+  return {
+    junctions,
+    ownedJunctions,
+    nodeToJunction,
+    matcher,
+    edgeWidthMap,
+    topology: topo,
+    tileCenterX,
+    tileCenterZ,
+    tileSizeM,
+  };
+}
+
+/** Finds the leg of `junc` whose outgoing direction matches `(outDirX, outDirZ)` best (or connects to `nextNode`). */
+function matchLegOnJunction(
+  junc: ComputedJunction,
+  fromNode: number,
+  outDirX: number,
+  outDirZ: number,
+  targetNode: number
+): JunctionLeg | null {
+  let bestLeg: JunctionLeg | null = null;
+  let bestScore = -Infinity;
+  for (let i = 0; i < junc.legs.length; i++) {
+    const leg = junc.legs[i];
+    if (targetNode >= 0 && leg.toNode === targetNode && leg.fromNode === fromNode) {
+      return leg;
+    }
+    const dot = leg.dirX * outDirX + leg.dirZ * outDirZ;
+    const nodeBonus = leg.fromNode === fromNode ? 0.5 : 0;
+    const score = dot + nodeBonus;
+    if (score > bestScore && dot > 0.4) {
+      bestScore = score;
+      bestLeg = leg;
+    }
+  }
+  return bestLeg;
+}
+
+/**
+ * Splits every non-tunnel at-grade RenderRoad polyline at ALL junction vertices (including interior vertices)
+ * and trims each resulting run strictly to its junction leg's cut point.
+ * Bridges and tunnels pass through untouched.
+ */
+export function splitAndTrimRoadsAtJunctions(
+  roads: ReadonlyArray<RenderRoad>,
+  network: TileJunctionNetwork
+): SplitRoadSegment[] {
+  const out: SplitRoadSegment[] = [];
+  const { matcher, nodeToJunction } = network;
+
+  for (let i = 0; i < roads.length; i++) {
+    const r = roads[i];
+    if (r.tunnel || r.bridge || r.layer !== 0) {
+      out.push({
+        road: r,
+        startJunction: null,
+        startLeg: null,
+        endJunction: null,
+        endLeg: null,
+        consumed: false,
+      });
+      continue;
+    }
+
+    const pts = r.ptsDm;
+    const n = Math.floor(pts.length / 2);
+    if (n < 2) continue;
+
+    // Match every vertex to global graph node & junction
+    const vNodes = new Int32Array(n);
+    const vJunc: Array<ComputedJunction | null> = new Array(n);
+    let anyJunction = false;
+    for (let k = 0; k < n; k++) {
+      const nid = matcher.match(pts[k * 2] * 0.1, pts[k * 2 + 1] * 0.1);
+      vNodes[k] = nid;
+      const j = nid >= 0 ? nodeToJunction.get(nid) ?? null : null;
+      vJunc[k] = j;
+      if (j) anyJunction = true;
+    }
+
+    if (!anyJunction) {
+      out.push({
+        road: r,
+        startJunction: null,
+        startLeg: null,
+        endJunction: null,
+        endLeg: null,
+        consumed: false,
+      });
+      continue;
+    }
+
+    // Split into contiguous sub-runs between junction vertices
+    let startIdx = 0;
+    while (startIdx < n - 1) {
+      let endIdx = startIdx + 1;
+      while (endIdx < n - 1 && vJunc[endIdx] === null) {
+        endIdx++;
+      }
+
+      const sj = vJunc[startIdx];
+      const ej = vJunc[endIdx];
+
+      // Skip runs completely inside the same junction cluster (internal edges)
+      if (sj && ej && sj === ej && endIdx === startIdx + 1) {
+        startIdx = endIdx;
+        continue;
+      }
+
+      // Build coordinates in meters for this sub-run
+      const runX: number[] = [];
+      const runZ: number[] = [];
+      for (let k = startIdx; k <= endIdx; k++) {
+        runX.push(pts[k * 2] * 0.1);
+        runZ.push(pts[k * 2 + 1] * 0.1);
+      }
+
+      let startLeg: JunctionLeg | null = null;
+      let endLeg: JunctionLeg | null = null;
+
+      // Trim start at sj
+      if (sj) {
+        const dx = runX[1] - runX[0];
+        const dz = runZ[1] - runZ[0];
+        const len = Math.hypot(dx, dz) || 1;
+        startLeg = matchLegOnJunction(sj, vNodes[startIdx], dx / len, dz / len, vNodes[startIdx + 1]);
+        if (startLeg) {
+          // Consume vertices closer to leg origin than trimDistM
+          const targetT = startLeg.trimDistM;
+          let accum = 0;
+          let dropCount = 0;
+          while (dropCount < runX.length - 1) {
+            const sl = Math.hypot(runX[dropCount + 1] - runX[dropCount], runZ[dropCount + 1] - runZ[dropCount]);
+            if (accum + sl >= targetT) break;
+            accum += sl;
+            dropCount++;
+          }
+          if (dropCount > 0) {
+            runX.splice(0, dropCount);
+            runZ.splice(0, dropCount);
+          }
+          runX[0] = startLeg.cutX;
+          runZ[0] = startLeg.cutZ;
+        }
+      }
+
+      // Trim end at ej
+      if (ej && runX.length >= 2) {
+        const last = runX.length - 1;
+        const dx = runX[last - 1] - runX[last];
+        const dz = runZ[last - 1] - runZ[last];
+        const len = Math.hypot(dx, dz) || 1;
+        endLeg = matchLegOnJunction(ej, vNodes[endIdx], dx / len, dz / len, vNodes[endIdx - 1]);
+        if (endLeg) {
+          const targetT = endLeg.trimDistM;
+          let accum = 0;
+          let dropCount = 0;
+          while (runX.length - 1 - dropCount > 0) {
+            const pA = runX.length - 1 - dropCount;
+            const pB = pA - 1;
+            const sl = Math.hypot(runX[pB] - runX[pA], runZ[pB] - runZ[pA]);
+            if (accum + sl >= targetT) break;
+            accum += sl;
+            dropCount++;
+          }
+          if (dropCount > 0) {
+            runX.splice(runX.length - dropCount, dropCount);
+            runZ.splice(runZ.length - dropCount, dropCount);
+          }
+          const nl = runX.length - 1;
+          runX[nl] = endLeg.cutX;
+          runZ[nl] = endLeg.cutZ;
+        }
+      }
+
+      // Check remaining length after trimming both ends
+      if (runX.length < 2) {
+        startIdx = endIdx;
+        continue;
+      }
+      let remLen = 0;
+      for (let k = 0; k < runX.length - 1; k++) {
+        remLen += Math.hypot(runX[k + 1] - runX[k], runZ[k + 1] - runZ[k]);
+      }
+      // If start & end trimmed past each other (dot product reversed on 2-point segment), mark consumed
+      if (sj && ej && runX.length === 2) {
+        const origDx = pts[endIdx * 2] * 0.1 - pts[startIdx * 2] * 0.1;
+        const origDz = pts[endIdx * 2 + 1] * 0.1 - pts[startIdx * 2 + 1] * 0.1;
+        const newDx = runX[1] - runX[0];
+        const newDz = runZ[1] - runZ[0];
+        if (origDx * newDx + origDz * newDz <= 0.01) {
+          startIdx = endIdx;
+          continue;
+        }
+      }
+      if (remLen < 0.05) {
+        startIdx = endIdx;
+        continue;
+      }
+
+      // Build new sub-RenderRoad preserving all metadata
+      const newPtsDm: number[] = new Array(runX.length * 2);
+      for (let k = 0; k < runX.length; k++) {
+        newPtsDm[k * 2] = Math.round(runX[k] * 10);
+        newPtsDm[k * 2 + 1] = Math.round(runZ[k] * 10);
+      }
+      out.push({
+        road: {
+          ...r,
+          ptsDm: newPtsDm,
+        },
+        startJunction: startLeg ? sj : null,
+        startLeg,
+        endJunction: endLeg ? ej : null,
+        endLeg,
+        consumed: false,
+      });
+
+      startIdx = endIdx;
+    }
+  }
+
+  return out;
+}
+
+function smoothstep01(t: number): number {
+  const c = t <= 0 ? 0 : t >= 1 ? 1 : t;
+  return c * c * (3 - 2 * c);
+}
+
+export interface ProfileEndpointBinding {
+  startJunction: ComputedJunction | null;
+  startLeg: JunctionLeg | null;
+  endJunction: ComputedJunction | null;
+  endLeg: JunctionLeg | null;
+}
+
+interface MinimalRoadProfile {
+  count: number;
+  xs: Float32Array;
+  zs: Float32Array;
+  ys: Float32Array;
+  leftYs: Float32Array;
+  rightYs: Float32Array;
+  lOffX: Float32Array;
+  lOffZ: Float32Array;
+  rOffX: Float32Array;
+  rOffZ: Float32Array;
+  dists: Float32Array;
+  halfW: number;
+  road: RenderRoad;
+}
+
+/**
+ * Transitions each leg profile smoothly to its junction's single flat surface height
+ * over L = max(10 m, 2 * width) (lengthened up to 30 m if needed to keep slope <= 8%),
+ * fades banking to 0 at the cut point, and locks exact coincident vertex coordinates
+ * between the leg's end and the junction polygon edge.
+ */
+export function applyJunctionTransitionsToProfiles(
+  profiles: ReadonlyArray<MinimalRoadProfile>,
+  bindings: ReadonlyArray<ProfileEndpointBinding>,
+  recomputeNormals: (prof: MinimalRoadProfile) => void
+): void {
+  for (let i = 0; i < profiles.length; i++) {
+    const prof = profiles[i];
+    const bind = bindings[i];
+    if (!bind || prof.count < 2) continue;
+
+    const { count, xs, zs, ys, leftYs, rightYs, lOffX, lOffZ, rOffX, rOffZ, dists } = prof;
+    const totalLen = dists[count - 1];
+    const hasStart = bind.startJunction !== null && bind.startLeg !== null;
+    const hasEnd = bind.endJunction !== null && bind.endLeg !== null;
+    if (!hasStart && !hasEnd) continue;
+
+    // 1. Lock exact XZ coordinates at junction-facing endpoints (zero gaps!)
+    if (hasStart) {
+      const leg = bind.startLeg!;
+      xs[0] = leg.cutX;
+      zs[0] = leg.cutZ;
+      lOffX[0] = leg.leftX - leg.cutX;
+      lOffZ[0] = leg.leftZ - leg.cutZ;
+      rOffX[0] = leg.rightX - leg.cutX;
+      rOffZ[0] = leg.rightZ - leg.cutZ;
+    }
+    if (hasEnd) {
+      const last = count - 1;
+      const leg = bind.endLeg!;
+      xs[last] = leg.cutX;
+      zs[last] = leg.cutZ;
+      // Note: walking FROM start TO end means walking INTO the junction, which is opposite of leg.dir!
+      // So road's left edge at end matches leg's RIGHT edge, and road's right edge matches leg's LEFT edge.
+      lOffX[last] = leg.rightX - leg.cutX;
+      lOffZ[last] = leg.rightZ - leg.cutZ;
+      rOffX[last] = leg.leftX - leg.cutX;
+      rOffZ[last] = leg.leftZ - leg.cutZ;
+    }
+
+    // 2. Smoothstep elevation & banking transitions (max slope <= 8%)
+    const halfCap = hasStart && hasEnd ? totalLen * 0.5 : totalLen;
+
+    if (hasStart) {
+      const targetY = bind.startJunction!.surfaceY;
+      const dy = targetY - ys[0];
+      // smoothstep peak derivative is 1.5 -> L >= 1.5 * |dy| / 0.08 guarantees slope <= 8%
+      const minL = Math.max(JUNCTION_TRANSITION_MIN_M, 2.0 * prof.road.widthM);
+      const slopeL = (1.5 * Math.abs(dy)) / JUNCTION_MAX_SLOPE;
+      const L = Math.min(halfCap, Math.max(minL, Math.min(JUNCTION_TRANSITION_MAX_M, slopeL)));
+      for (let k = 0; k < count; k++) {
+        const d = dists[k];
+        if (d > L) break;
+        const w = L > 1e-4 ? smoothstep01(1 - d / L) : 1;
+        const curBank = 0.5 * (leftYs[k] - rightYs[k]);
+        const nextY = ys[k] + dy * w;
+        const nextBank = curBank * (1 - w);
+        ys[k] = nextY;
+        leftYs[k] = nextY + nextBank;
+        rightYs[k] = nextY - nextBank;
+      }
+      ys[0] = targetY;
+      leftYs[0] = targetY;
+      rightYs[0] = targetY;
+    }
+
+    if (hasEnd) {
+      const last = count - 1;
+      const targetY = bind.endJunction!.surfaceY;
+      const dy = targetY - ys[last];
+      const minL = Math.max(JUNCTION_TRANSITION_MIN_M, 2.0 * prof.road.widthM);
+      const slopeL = (1.5 * Math.abs(dy)) / JUNCTION_MAX_SLOPE;
+      const L = Math.min(halfCap, Math.max(minL, Math.min(JUNCTION_TRANSITION_MAX_M, slopeL)));
+      for (let k = last; k >= 0; k--) {
+        const d = totalLen - dists[k];
+        if (d > L) break;
+        const w = L > 1e-4 ? smoothstep01(1 - d / L) : 1;
+        const curBank = 0.5 * (leftYs[k] - rightYs[k]);
+        const nextY = ys[k] + dy * w;
+        const nextBank = curBank * (1 - w);
+        ys[k] = nextY;
+        leftYs[k] = nextY + nextBank;
+        rightYs[k] = nextY - nextBank;
+      }
+      ys[last] = targetY;
+      leftYs[last] = targetY;
+      rightYs[last] = targetY;
+    }
+
+    recomputeNormals(prof);
+  }
+}
+
+/**
+ * Generates wireframe debug geometry data for the "Ver cruces" developer toggle.
+ */
+export function buildJunctionDebugData(junctions: ReadonlyArray<ComputedJunction>): JunctionDebugData {
+  let polySegs = 0;
+  let markerSegs = 0;
+  for (let i = 0; i < junctions.length; i++) {
+    const j = junctions[i];
+    if (!j.ownedByTile) continue;
+    polySegs += j.polyX.length;
+    markerSegs += j.legs.length * 2; // small X crosshair per cut point
+  }
+
+  const polygonLines = new Float32Array(polySegs * 6);
+  const cutPointMarkers = new Float32Array(markerSegs * 6);
+  let pi = 0;
+  let mi = 0;
+  const lift = 0.35;
+
+  for (let i = 0; i < junctions.length; i++) {
+    const j = junctions[i];
+    if (!j.ownedByTile) continue;
+    const y = j.surfaceY + lift;
+    const n = j.polyX.length;
+    for (let k = 0; k < n; k++) {
+      const k1 = (k + 1) % n;
+      polygonLines[pi++] = j.polyX[k];
+      polygonLines[pi++] = y;
+      polygonLines[pi++] = j.polyZ[k];
+      polygonLines[pi++] = j.polyX[k1];
+      polygonLines[pi++] = y;
+      polygonLines[pi++] = j.polyZ[k1];
+    }
+    for (let l = 0; l < j.legs.length; l++) {
+      const leg = j.legs[l];
+      const r = 0.8;
+      cutPointMarkers[mi++] = leg.cutX - r;
+      cutPointMarkers[mi++] = y + 0.08;
+      cutPointMarkers[mi++] = leg.cutZ - r;
+      cutPointMarkers[mi++] = leg.cutX + r;
+      cutPointMarkers[mi++] = y + 0.08;
+      cutPointMarkers[mi++] = leg.cutZ + r;
+
+      cutPointMarkers[mi++] = leg.cutX - r;
+      cutPointMarkers[mi++] = y + 0.08;
+      cutPointMarkers[mi++] = leg.cutZ + r;
+      cutPointMarkers[mi++] = leg.cutX + r;
+      cutPointMarkers[mi++] = y + 0.08;
+      cutPointMarkers[mi++] = leg.cutZ - r;
+    }
+  }
+
+  return { polygonLines, cutPointMarkers };
+}
+
+/**
+ * Computes deterministic terrain height grading under every junction polygon:
+ * 2 cm below junction surface with a 4 m smoothstep transition outside the polygon.
+ * Safe for tile borders when called with the same global junctions on adjacent tiles.
+ */
+export function gradeTerrainUnderJunctions(
+  baseHeightsY: Float32Array,
+  gradedHeightsY: Float32Array,
+  srcN: number,
+  tileSizeM: number,
+  spacingM: number,
+  junctions: ReadonlyArray<ComputedJunction>
+): void {
+  if (junctions.length === 0) return;
+  const halfTile = tileSizeM * 0.5;
+  const invSpacing = 1 / spacingM;
+  const blendM = JUNCTION_TERRAIN_BLEND_M;
+  const sinkM = JUNCTION_TERRAIN_SINK_M;
+
+  for (let ji = 0; ji < junctions.length; ji++) {
+    const j = junctions[ji];
+    const targetY = j.surfaceY - sinkM;
+    const minX = j.minX - blendM;
+    const maxX = j.maxX + blendM;
+    const minZ = j.minZ - blendM;
+    const maxZ = j.maxZ + blendM;
+
+    const c0 = Math.max(0, Math.min(srcN - 1, Math.floor((minX + halfTile) * invSpacing)));
+    const c1 = Math.max(0, Math.min(srcN - 1, Math.ceil((maxX + halfTile) * invSpacing)));
+    const r0 = Math.max(0, Math.min(srcN - 1, Math.floor((minZ + halfTile) * invSpacing)));
+    const r1 = Math.max(0, Math.min(srcN - 1, Math.ceil((maxZ + halfTile) * invSpacing)));
+
+    for (let rz = r0; rz <= r1; rz++) {
+      const gz = -halfTile + rz * spacingM;
+      const rowOff = rz * srcN;
+      for (let cx = c0; cx <= c1; cx++) {
+        const gx = -halfTile + cx * spacingM;
+        const sd = pointToPolygonSignedDistXZ(gx, gz, j.polyX, j.polyZ);
+        if (sd >= blendM) continue;
+        const idx = rowOff + cx;
+        if (sd <= 0) {
+          if (targetY < gradedHeightsY[idx]) gradedHeightsY[idx] = targetY;
+        } else {
+          const w = smoothstep01(sd / blendM);
+          const blended = targetY + (baseHeightsY[idx] - targetY) * w;
+          if (blended < gradedHeightsY[idx]) gradedHeightsY[idx] = blended;
+        }
+      }
+    }
+  }
+}
+
+/**
+ * Checks whether point (lx, lz) lies strictly inside any junction polygon (with optional padding).
+ */
+export function isPointInAnyJunctionPolygon(
+  lx: number,
+  lz: number,
+  junctions: ReadonlyArray<ComputedJunction>,
+  padM = 0
+): boolean {
+  for (let i = 0; i < junctions.length; i++) {
+    const j = junctions[i];
+    if (lx < j.minX - padM || lx > j.maxX + padM || lz < j.minZ - padM || lz > j.maxZ + padM) continue;
+    if (padM <= 0) {
+      if (pointInPolygonXZ(lx, lz, j.polyX, j.polyZ)) return true;
+    } else if (pointToPolygonSignedDistXZ(lx, lz, j.polyX, j.polyZ) <= padM) {
+      return true;
+    }
+  }
+  return false;
+}

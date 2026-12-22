@@ -258,6 +258,9 @@ export function spawnDevVehicleInFront(
     }
     veh.occupiedBy = 'player';
     player.vehicleId = veh.id;
+    if (player.equippedWeapon === 'binoculars') {
+      player.equippedWeapon = 'unarmed';
+    }
     player.lat = veh.lat;
     player.lng = veh.lng;
     player.heading = veh.heading;

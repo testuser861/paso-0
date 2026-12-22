@@ -407,6 +407,53 @@ test('aburraReaders validate malformed buffers and preset streaming budgets scal
   assert.equal(label, 'Caldas');
 });
 
+test('parseTileData discards legacy railway metro_station POIs containing antigua or ferrocarril', () => {
+  const tile = parseTileData({
+    id: '27_10',
+    ix: 27,
+    iz: 10,
+    centerX: 0,
+    centerZ: 0,
+    region: 'bello',
+    pois: [
+      {
+        osmId: 1,
+        name: 'Antigua Estación de Bello del Ferrocarril',
+        category: 'metro_station',
+        xDm: 10,
+        zDm: 20,
+      },
+      {
+        osmId: 2,
+        name: 'Bello',
+        category: 'metro_station',
+        xDm: 30,
+        zDm: 40,
+      },
+      {
+        osmId: 3,
+        name: 'Museo del Ferrocarríl',
+        category: 'museum',
+        xDm: 50,
+        zDm: 60,
+      },
+    ],
+    boundaryGrid: {
+      cellSizeM: 50,
+      cols: 1,
+      rows: 1,
+      municipalityIds: [0],
+      barrioIds: [-1],
+    },
+  });
+
+  const metroNames = tile.pois
+    .filter((p) => p.category === 'metro_station')
+    .map((p) => p.name);
+  assert.deepEqual(metroNames, ['Bello']);
+  assert.ok(tile.pois.some((p) => p.name === 'Museo del Ferrocarríl' && p.category === 'museum'));
+});
+
 test('real baked Caldas graph.bin.gz decodes and runs A* in under 50ms when present', async () => {
   const realDir = path.resolve(process.cwd(), 'public', 'maps', 'aburra');
   try {

@@ -11,8 +11,10 @@ export const DEFAULT_SURFACE_GRID_CELL_M = 16;
 const SIDEWALK_WIDTH_M = 2.0;
 const SIDEWALK_CURB_HEIGHT_M = 0.14;
 
-/** Maximum vertical step above `refY` considered reachable when selecting between bridge and ground deck. */
-const MULTI_LEVEL_STEP_UP_M = 1.45;
+/** Maximum vertical step above `refY` considered reachable (prevents climbing walls or snapping to overhead slabs). */
+const MULTI_LEVEL_STEP_UP_M = 0.6;
+/** Minimum upward normal Y component accepted as a drivable surface (rejects vertical walls/skirts). */
+const MIN_DRIVABLE_NORMAL_Y = 0.5;
 /** Tiny barycentric tolerance so points exactly on shared quad edges never fall through cracks. */
 const BARY_EPS = -1e-4;
 
@@ -405,6 +407,7 @@ export class TileRoadSurfaceIndex {
         nx /= nLen;
         ny /= nLen;
         nz /= nLen;
+        if (ny < MIN_DRIVABLE_NORMAL_Y) continue;
 
         if (hasRefY) {
           // Only accept surfaces reachable from refY (rejects overhead viaducts when driving below),
@@ -547,6 +550,7 @@ export class TileRoadSurfaceIndex {
         nx /= nLen;
         ny /= nLen;
         nz /= nLen;
+        if (ny < MIN_DRIVABLE_NORMAL_Y) continue;
 
         const mb = tMeta[ti];
         const kind = mb & 3;

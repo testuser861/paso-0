@@ -168,7 +168,6 @@ export const AVAILABLE_WEAPONS: ReadonlyArray<WeaponId> = [
   'pistol',
   'molotov',
   'grenade',
-  'binoculars',
 ];
 
 export function cycleNextWeapon(current: WeaponId): WeaponId {

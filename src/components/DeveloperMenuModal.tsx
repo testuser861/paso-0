@@ -95,6 +95,8 @@ interface DeveloperMenuModalProps {
   onOpenTeleportMap?: () => void;
   streamingOverlayOpen?: boolean;
   onToggleStreamingOverlay?: () => void;
+  showJunctions?: boolean;
+  onToggleShowJunctions?: () => void;
   vibrationEnabled?: boolean;
   onToggleVibration?: () => void;
   isRecording?: boolean;
@@ -174,6 +176,8 @@ export const DeveloperMenuModal: React.FC<DeveloperMenuModalProps> = ({
   onOpenTeleportMap,
   streamingOverlayOpen = false,
   onToggleStreamingOverlay,
+  showJunctions = false,
+  onToggleShowJunctions,
   vibrationEnabled = true,
   onToggleVibration,
   isRecording = false,
@@ -874,6 +878,21 @@ export const DeveloperMenuModal: React.FC<DeveloperMenuModalProps> = ({
                 }`}
               >
                 {streamingOverlayOpen ? 'Overlay streaming: ON' : 'Overlay streaming: OFF'}
+              </button>
+            )}
+
+            {isValleMap && onToggleShowJunctions && (
+              <button
+                type="button"
+                data-testid="dev-toggle-show-junctions"
+                onClick={onToggleShowJunctions}
+                className={`w-full px-2 py-1.5 rounded border text-[11px] font-bold transition-colors cursor-pointer ${
+                  showJunctions
+                    ? 'border-cyan-400/70 bg-cyan-500/20 text-cyan-200'
+                    : 'border-white/15 bg-white/5 hover:bg-white/12 text-[#f4f1ea]/85'
+                }`}
+              >
+                {showJunctions ? 'Ver cruces: ON' : 'Ver cruces: OFF'}
               </button>
             )}
 
