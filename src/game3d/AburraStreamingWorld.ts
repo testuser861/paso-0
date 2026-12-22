@@ -1332,6 +1332,10 @@ export class AburraStreamingWorld {
     }
   }
 
+  setTreeCameraPos(pos: { x: number; y: number; z: number }): void {
+    this.treeSystem?.setCameraPositionUniform(pos);
+  }
+
   consumeTreeShadowRefreshNeeded(): boolean {
     return this.treeSystem ? this.treeSystem.consumeShadowRefreshNeeded() : false;
   }

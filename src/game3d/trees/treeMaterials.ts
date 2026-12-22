@@ -14,6 +14,8 @@ export const TREE_RECIPROCAL_PI = 1 / Math.PI;
 export const TREE_BACKLIGHT_STRENGTH = 0.65;
 export const TREE_IMPOSTOR_ELEV_START_RAD = (25 * Math.PI) / 180;
 export const TREE_IMPOSTOR_ELEV_FULL_RAD = (70 * Math.PI) / 180;
+export const TREE_SHADOW_FADE_START_M = 70;
+export const TREE_SHADOW_FADE_END_M = 80;
 
 export type TreeFogMode = 0 | 1 | 2; // 0 = none, 1 = THREE.Fog, 2 = THREE.FogExp2
 
@@ -60,6 +62,8 @@ export interface TreeShaderUniforms {
   uLod1Dist: { value: number };
   uMaxFadeStart: { value: number };
   uMaxPropDist: { value: number };
+  uShadowFadeStart: { value: number };
+  uShadowFadeEnd: { value: number };
   uClassifyMargin: { value: number };
   uNightBlend: { value: number };
   uCameraPos: { value: THREE.Vector3 };
@@ -71,6 +75,8 @@ export interface TreeMaterialSet {
   lod0Material: THREE.MeshLambertMaterial;
   lod1Material: THREE.MeshLambertMaterial;
   depthMaterial: THREE.MeshDepthMaterial;
+  lod0DepthMaterial: THREE.MeshDepthMaterial;
+  lod1ShadowDepthMaterial: THREE.MeshDepthMaterial;
   shadowOnlyMaterial: THREE.MeshBasicMaterial;
   createImpostorMaterial: (
     colorAtlas: THREE.Texture,
@@ -97,20 +103,44 @@ export function treeInterleavedGradientNoise(fragX: number, fragY: number): numb
   return fract(52.9829189 * fract(fragX * 0.06711056 + fragY * 0.00583715));
 }
 
-/** JS mirror of GLSL `treeOriginHash(origin)`. */
-export function treeOriginHash(ox: number, oy: number, oz: number): number {
-  return fract(Math.sin(ox * 12.9898 + oy * 78.233 + oz * 37.719) * 43758.5453123);
+/**
+ * Deterministic CPU integer hash computing a per-tree seed in [0, 1) from
+ * `(tileKeyHash, origTreeIdx)`. Passed to GPU as instanced attribute `aLodSeed`
+ * and forwarded with `flat` interpolation so LOD0, LOD1, shadow-only LOD1,
+ * and LOD2 impostors share the exact same bit-for-bit threshold per tree.
+ */
+export function computeTreeLodSeed(tileKeyHash: number, origTreeIdx: number): number {
+  let h = (Math.imul(tileKeyHash >>> 0, 2654435761) ^ Math.imul((origTreeIdx + 1) | 0, 2246822519)) >>> 0;
+  h = Math.imul(h ^ (h >>> 15), 2246822519) >>> 0;
+  h = Math.imul(h ^ (h >>> 13), 3266489917) >>> 0;
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
 }
 
-/** JS mirror of GLSL `treeLodThreshold(gl_FragCoord.xy, origin)`. */
+/** JS mirror of GLSL `treeLodThreshold(gl_FragCoord.xy, vLodSeed)`. */
 export function treeLodThreshold(
   fragX: number,
   fragY: number,
-  ox: number,
-  oy: number,
-  oz: number
+  lodSeed: number
 ): number {
-  return fract(treeInterleavedGradientNoise(fragX, fragY) + treeOriginHash(ox, oy, oz));
+  return fract(treeInterleavedGradientNoise(fragX, fragY) + lodSeed);
+}
+
+/** JS mirror of the complementary shadow dither rules driven by main camera distance. */
+export function evalTreeShadowComplementaryPass(
+  isLod0: boolean,
+  camDistM: number,
+  u: number,
+  lod0FadeStart = TREE_LOD0_FADE_START_M,
+  lod0Dist = TREE_LOD0_DIST_M,
+  shadowFadeStart = TREE_SHADOW_FADE_START_M,
+  shadowFadeEnd = TREE_SHADOW_FADE_END_M
+): boolean {
+  const f0 = treeSmoothstep(lod0FadeStart, lod0Dist, camDistM);
+  if (isLod0) {
+    return u >= f0;
+  }
+  const fFade = treeSmoothstep(shadowFadeStart, shadowFadeEnd, camDistM);
+  return u < f0 && u >= fFade;
 }
 
 /**
@@ -219,11 +249,14 @@ export function evalTreeLitColor(params: {
 const WIND_GLSL_COMMON = /* glsl */ `
 attribute float aWindWeight;
 attribute float aIsLeaf;
+attribute float aLodSeed;
 uniform float uTreeTime;
 uniform float uWindStrength;
+uniform vec3 uCameraPos;
 varying float vIsLeaf;
 varying vec3 vTreeWorldPos;
-varying vec3 vTreeOrigin;
+flat varying float vLodSeed;
+flat varying float vLodCamDist;
 `;
 
 const WIND_GLSL_BEGIN_VERTEX = /* glsl */ `
@@ -233,15 +266,36 @@ vec3 treeInstOrigin = vec3(0.0);
 #ifdef USE_INSTANCING
   treeInstOrigin = instanceMatrix[3].xyz;
 #endif
-vTreeOrigin = treeInstOrigin;
-float treePhase = fract(sin(dot(treeInstOrigin.xz, vec2(12.9898, 78.233))) * 43758.5453) * 6.2831853;
+vLodSeed = aLodSeed;
+vLodCamDist = length(treeInstOrigin.xz - uCameraPos.xz);
+float treePhase = aLodSeed * 6.2831853;
 float swayPrimary = sin(uTreeTime * 1.45 + treePhase + transformed.y * 0.22);
 float swaySecondary = cos(uTreeTime * 2.35 + treePhase * 1.7 + transformed.x * 0.55 + transformed.z * 0.45);
-float gust = 0.72 + 0.28 * sin(uTreeTime * 0.42 + dot(treeInstOrigin.xz, vec2(0.015, 0.011)));
+float gustArg = mod(dot(treeInstOrigin.xz, vec2(0.015, 0.011)), 6.2831853);
+float gust = 0.72 + 0.28 * sin(uTreeTime * 0.42 + gustArg);
 float windAmp = uWindStrength * aWindWeight * gust;
 transformed.x += (swayPrimary * 0.14 + swaySecondary * 0.05) * windAmp;
 transformed.z += (swaySecondary * 0.11 + swayPrimary * 0.04) * windAmp;
 transformed.y += sin(uTreeTime * 2.9 + treePhase + transformed.x * 0.8) * 0.025 * windAmp * aIsLeaf;
+`;
+
+const WIND_ONLY_GLSL_COMMON = /* glsl */ `
+attribute float aWindWeight;
+attribute float aIsLeaf;
+uniform float uTreeTime;
+uniform float uWindStrength;
+varying float vIsLeaf;
+`;
+
+const WIND_ONLY_GLSL_BEGIN_VERTEX = /* glsl */ `
+#include <begin_vertex>
+vIsLeaf = aIsLeaf;
+float swayPrimary = sin(uTreeTime * 1.45 + transformed.y * 0.22);
+float swaySecondary = cos(uTreeTime * 2.35 + transformed.x * 0.55 + transformed.z * 0.45);
+float windAmp = uWindStrength * aWindWeight * 0.78;
+transformed.x += (swayPrimary * 0.14 + swaySecondary * 0.05) * windAmp;
+transformed.z += (swaySecondary * 0.11 + swayPrimary * 0.04) * windAmp;
+transformed.y += sin(uTreeTime * 2.9 + transformed.x * 0.8) * 0.025 * windAmp * aIsLeaf;
 `;
 
 const WORLD_POS_GLSL_PROJECT = /* glsl */ `
@@ -258,12 +312,8 @@ float treeInterleavedGradientNoise(vec2 fragCoord) {
   return fract(52.9829189 * fract(dot(fragCoord, vec2(0.06711056, 0.00583715))));
 }
 
-float treeOriginHash(vec3 origin) {
-  return fract(sin(dot(origin, vec3(12.9898, 78.233, 37.719))) * 43758.5453123);
-}
-
-float treeLodThreshold(vec2 fragCoord, vec3 origin) {
-  return fract(treeInterleavedGradientNoise(fragCoord) + treeOriginHash(origin));
+float treeLodThreshold(vec2 fragCoord, float lodSeed) {
+  return fract(treeInterleavedGradientNoise(fragCoord) + lodSeed);
 }
 `;
 
@@ -290,6 +340,8 @@ export function createTreeMaterialSet(
     uLod1Dist: { value: TREE_LOD1_DIST_M },
     uMaxFadeStart: { value: TREE_MAX_FADE_START_M },
     uMaxPropDist: { value: TREE_MAX_PROP_DIST_M },
+    uShadowFadeStart: { value: TREE_SHADOW_FADE_START_M },
+    uShadowFadeEnd: { value: TREE_SHADOW_FADE_END_M },
     uClassifyMargin: { value: TREE_CLASSIFY_MARGIN_M },
     uNightBlend: { value: 0 },
     uCameraPos: { value: new THREE.Vector3() },
@@ -307,7 +359,7 @@ export function createTreeMaterialSet(
       fog: true,
     });
     mat.customProgramCacheKey = () =>
-      `aburra_tree_lambert_v2_lod${lodMode}_${enableAlphaToCoverage ? 'a2c' : 'cut'}`;
+      `aburra_tree_lambert_v3_lod${lodMode}_${enableAlphaToCoverage ? 'a2c' : 'cut'}`;
 
     mat.onBeforeCompile = (shader) => {
       shader.uniforms.uTreeTime = uniforms.uTreeTime;
@@ -342,21 +394,21 @@ uniform vec3 uCameraPos;
 uniform float uDebugLodColors;
 varying float vIsLeaf;
 varying vec3 vTreeWorldPos;
-varying vec3 vTreeOrigin;
+flat varying float vLodSeed;
+flat varying float vLodCamDist;
 ${COMPLEMENTARY_DITHER_GLSL}`
         )
         .replace(
           '#include <alphatest_fragment>',
           /* glsl */ `
-          // Complementary IGN screen-space dithered LOD crossfade (zero holes, zero double draw)
-          float lodCamDist = length(vTreeOrigin.xz - uCameraPos.xz);
-          float lodU = treeLodThreshold(gl_FragCoord.xy, vTreeOrigin);
+          // Complementary IGN screen-space dithered LOD crossfade using flat per-tree seed & distance
+          float lodU = treeLodThreshold(gl_FragCoord.xy, vLodSeed);
           ${
             lodMode === 0
-              ? `float lodF0 = smoothstep(uLod0FadeStart, uLod0Dist, lodCamDist);
+              ? `float lodF0 = smoothstep(uLod0FadeStart, uLod0Dist, vLodCamDist);
                  if (lodU < lodF0) discard;`
-              : `float lodF0 = smoothstep(uLod0FadeStart, uLod0Dist, lodCamDist);
-                 float lodF1 = smoothstep(uLod1FadeStart, uLod1Dist, lodCamDist);
+              : `float lodF0 = smoothstep(uLod0FadeStart, uLod0Dist, vLodCamDist);
+                 float lodF1 = smoothstep(uLod1FadeStart, uLod1Dist, vLodCamDist);
                  if (lodU >= lodF0 || lodU < lodF1) discard;`
           }
           if (vIsLeaf > 0.5) {
@@ -389,21 +441,80 @@ ${COMPLEMENTARY_DITHER_GLSL}`
   const lod0Material = makeLodMaterial(0);
   const lod1Material = makeLodMaterial(1);
 
+  // Plain wind-only depth material for non-instanced nursery preview trees
   const depthMaterial = new THREE.MeshDepthMaterial({
     depthPacking: THREE.RGBADepthPacking,
     map: foliageAtlas,
     alphaTest: 0.5,
     side: THREE.DoubleSide,
   });
-  depthMaterial.customProgramCacheKey = () => 'aburra_tree_depth_wind';
+  depthMaterial.customProgramCacheKey = () => 'aburra_tree_depth_wind_preview';
   depthMaterial.onBeforeCompile = (shader) => {
     shader.uniforms.uTreeTime = uniforms.uTreeTime;
     shader.uniforms.uWindStrength = uniforms.uWindStrength;
     shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', `#include <common>\n${WIND_GLSL_COMMON}`)
-      .replace('#include <begin_vertex>', WIND_GLSL_BEGIN_VERTEX)
-      .replace('#include <project_vertex>', WORLD_POS_GLSL_PROJECT);
+      .replace('#include <common>', `#include <common>\n${WIND_ONLY_GLSL_COMMON}`)
+      .replace('#include <begin_vertex>', WIND_ONLY_GLSL_BEGIN_VERTEX);
   };
+
+  // Complementary shadow depth materials driven by MAIN camera position (uCameraPos), NOT light camera
+  const makeLodDepthMaterial = (isLod0: boolean): THREE.MeshDepthMaterial => {
+    const mat = new THREE.MeshDepthMaterial({
+      depthPacking: THREE.RGBADepthPacking,
+      map: foliageAtlas,
+      alphaTest: 0.5,
+      side: THREE.DoubleSide,
+    });
+    mat.customProgramCacheKey = () => `aburra_tree_depth_v3_${isLod0 ? 'lod0' : 'lod1shadow'}`;
+    mat.onBeforeCompile = (shader) => {
+      shader.uniforms.uTreeTime = uniforms.uTreeTime;
+      shader.uniforms.uWindStrength = uniforms.uWindStrength;
+      shader.uniforms.uCameraPos = uniforms.uCameraPos;
+      shader.uniforms.uLod0FadeStart = uniforms.uLod0FadeStart;
+      shader.uniforms.uLod0Dist = uniforms.uLod0Dist;
+      shader.uniforms.uShadowFadeStart = uniforms.uShadowFadeStart;
+      shader.uniforms.uShadowFadeEnd = uniforms.uShadowFadeEnd;
+
+      shader.vertexShader = shader.vertexShader
+        .replace('#include <common>', `#include <common>\n${WIND_GLSL_COMMON}`)
+        .replace('#include <begin_vertex>', WIND_GLSL_BEGIN_VERTEX)
+        .replace('#include <project_vertex>', WORLD_POS_GLSL_PROJECT);
+
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+uniform float uLod0FadeStart;
+uniform float uLod0Dist;
+uniform float uShadowFadeStart;
+uniform float uShadowFadeEnd;
+varying float vIsLeaf;
+flat varying float vLodSeed;
+flat varying float vLodCamDist;
+${COMPLEMENTARY_DITHER_GLSL}`
+        )
+        .replace(
+          '#include <alphatest_fragment>',
+          /* glsl */ `
+          float shLodU = treeLodThreshold(gl_FragCoord.xy, vLodSeed);
+          float shF0 = smoothstep(uLod0FadeStart, uLod0Dist, vLodCamDist);
+          ${
+            isLod0
+              ? `if (shLodU < shF0) discard;`
+              : `float shFadeOut = smoothstep(uShadowFadeStart, uShadowFadeEnd, vLodCamDist);
+                 if (shLodU >= shF0 || shLodU < shFadeOut) discard;`
+          }
+          if (vIsLeaf > 0.5) {
+            #include <alphatest_fragment>
+          }
+          `
+        );
+    };
+    return mat;
+  };
+
+  const lod0DepthMaterial = makeLodDepthMaterial(true);
+  const lod1ShadowDepthMaterial = makeLodDepthMaterial(false);
 
   const shadowOnlyMaterial = new THREE.MeshBasicMaterial({
     colorWrite: false,
@@ -462,8 +573,10 @@ ${COMPLEMENTARY_DITHER_GLSL}`
         attribute float aModelId;
         attribute float aTreeRotY;
         attribute vec2 aImpostorSize;
+        attribute float aImpostorMinY;
         attribute vec3 aTintColor;
         attribute float aNoFade;
+        attribute float aLodSeed;
 
         uniform float uTreeTime;
         uniform float uWindStrength;
@@ -495,10 +608,11 @@ ${COMPLEMENTARY_DITHER_GLSL}`
         varying float vViewYawB;
         varying float vTreeRotY;
         varying vec3 vWorldPos;
-        varying vec3 vOrigin;
         varying vec3 vTint;
         varying float vNoFade;
         varying float vFogDepth;
+        flat varying float vLodSeed;
+        flat varying float vLodCamDist;
 
         vec2 impostorColorCellUv(float slotIdx, vec2 localUv) {
           float col = mod(slotIdx, uColorCols);
@@ -558,12 +672,12 @@ ${COMPLEMENTARY_DITHER_GLSL}`
           float cardH = mix(height, width, topBlend);
           float localY = mix(position.y, position.y - 0.5, topBlend);
 
-          // Subtle top sway synced to global windStrength
-          float phase = fract(sin(dot(instOrigin.xz, vec2(12.9898, 78.233))) * 43758.5453) * 6.2831853;
+          // Subtle top sway synced to global windStrength using per-tree seed (no world-coord sin hash)
+          float phase = aLodSeed * 6.2831853;
           float topMask = clamp(position.y, 0.0, 1.0);
           float sway = sin(uTreeTime * 1.2 + phase) * 0.14 * uWindStrength * topMask;
 
-          vec3 pivot = instOrigin + vec3(0.0, height * 0.55 * topBlend, 0.0);
+          vec3 pivot = instOrigin + vec3(0.0, aImpostorMinY * instScale + height * 0.5 * topBlend, 0.0);
           vec3 worldPos = pivot + cardRight * (position.x * width + sway) + cardUp * (localY * cardH);
 
           // Pick 2 closest horizontal azimuth views for smooth blending around the tree
@@ -601,9 +715,10 @@ ${COMPLEMENTARY_DITHER_GLSL}`
           vViewYawB = (viewB / uHorizViews) * 6.2831853 + aTreeRotY;
           vTreeRotY = aTreeRotY;
           vWorldPos = worldPos;
-          vOrigin = instOrigin;
           vTint = aTintColor;
           vNoFade = aNoFade;
+          vLodSeed = aLodSeed;
+          vLodCamDist = distXZ;
 
           vec4 mvPosition = viewMatrix * vec4(worldPos, 1.0);
           vFogDepth = -mvPosition.z;
@@ -645,10 +760,11 @@ ${COMPLEMENTARY_DITHER_GLSL}`
         varying float vViewYawB;
         varying float vTreeRotY;
         varying vec3 vWorldPos;
-        varying vec3 vOrigin;
         varying vec3 vTint;
         varying float vNoFade;
         varying float vFogDepth;
+        flat varying float vLodSeed;
+        flat varying float vLodCamDist;
 
         ${COMPLEMENTARY_DITHER_GLSL}
 
@@ -664,12 +780,11 @@ ${COMPLEMENTARY_DITHER_GLSL}`
         }
 
         void main() {
-          // Complementary IGN dither matches LOD1 exactly (LOD2 draws iff u < f1 && u >= fMax)
+          // Complementary IGN dither matches LOD1 bit-for-bit via flat vLodSeed & vLodCamDist
           if (vNoFade < 0.5) {
-            float camDist = length(vOrigin.xz - uCameraPos.xz);
-            float lodU = treeLodThreshold(gl_FragCoord.xy, vOrigin);
-            float f1 = smoothstep(uLod1FadeStart, uLod1Dist, camDist);
-            float fMax = smoothstep(uMaxFadeStart, uMaxPropDist, camDist);
+            float lodU = treeLodThreshold(gl_FragCoord.xy, vLodSeed);
+            float f1 = smoothstep(uLod1FadeStart, uLod1Dist, vLodCamDist);
+            float fMax = smoothstep(uMaxFadeStart, uMaxPropDist, vLodCamDist);
             if (lodU >= f1 || lodU < fMax) discard;
           }
 
@@ -732,6 +847,8 @@ ${COMPLEMENTARY_DITHER_GLSL}`
     lod0Material,
     lod1Material,
     depthMaterial,
+    lod0DepthMaterial,
+    lod1ShadowDepthMaterial,
     shadowOnlyMaterial,
     createImpostorMaterial,
     setDebugLodColors(enabled: boolean) {
@@ -766,6 +883,8 @@ ${COMPLEMENTARY_DITHER_GLSL}`
       lod0Material.dispose();
       lod1Material.dispose();
       depthMaterial.dispose();
+      lod0DepthMaterial.dispose();
+      lod1ShadowDepthMaterial.dispose();
       shadowOnlyMaterial.dispose();
       for (const m of impostorMaterials) m.dispose();
     },

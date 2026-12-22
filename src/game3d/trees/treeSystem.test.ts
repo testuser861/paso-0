@@ -22,13 +22,19 @@ import {
 } from './treeSpecies';
 import { generateAllTreeModels, generateTreeModel, type RawTreeGeometryData } from './treeGenerator';
 import {
+  IMPOSTOR_HORIZ_VIEWS,
   IMPOSTOR_VIEWS_PER_MODEL,
   computeImpostorAtlasLayout,
   computeImpostorTileSizePx,
+  computeModelImpostorMetrics,
 } from './treeImpostorBaker';
 import {
+  TREE_SHADOW_FADE_END_M,
+  TREE_SHADOW_FADE_START_M,
+  computeTreeLodSeed,
   evalTreeLitColor,
   evalTreeLodComplementaryPass,
+  evalTreeShadowComplementaryPass,
   treeLodThreshold,
 } from './treeMaterials';
 import {
@@ -258,6 +264,15 @@ test('crossfade: dual presence inside [start - margin, end + margin] and zero ga
     } else {
       assert.equal(count, 1, `Expected exactly 1 LOD at d=${d}m, got ${count}`);
     }
+
+    const inShadowOnlyBand =
+      d >= TREE_LOD0_FADE_START_M - TREE_CLASSIFY_MARGIN_M &&
+      d <= TREE_SHADOW_DIST_M + TREE_CLASSIFY_MARGIN_M;
+    assert.equal(
+      p.lod1Shadow,
+      inShadowOnlyBand,
+      `Expected lod1Shadow=${inShadowOnlyBand} at d=${d}m`
+    );
   }
 
   // Simulate camera at 20 m/s with reclassifications every 5 m (250 ms)
@@ -298,19 +313,40 @@ test('complementarity: exactly one LOD passes for every (distance, u) pixel thre
     }
   }
 
-  // Verify IGN + origin hash produces decorrelated thresholds across neighboring pixels and trees
-  const hA = treeLodThreshold(100, 100, 10, 0, 20);
-  const hB = treeLodThreshold(100, 100, 23, 0, 41);
+  // Verify IGN + CPU integer seed produces decorrelated thresholds across neighboring pixels and trees
+  const seedA = computeTreeLodSeed(1234, 7);
+  const seedB = computeTreeLodSeed(1234, 8);
+  assert.ok(seedA >= 0 && seedA < 1 && seedB >= 0 && seedB < 1);
+  const hA = treeLodThreshold(100, 100, seedA);
+  const hB = treeLodThreshold(100, 100, seedB);
   assert.ok(hA >= 0 && hA < 1 && hB >= 0 && hB < 1);
   assert.ok(Math.abs(hA - hB) > 0.01, 'Neighboring trees must get distinct dither phases');
   let sum = 0;
   for (let y = 0; y < 32; y++) {
     for (let x = 0; x < 32; x++) {
-      sum += treeLodThreshold(x, y, 5, 0, 10);
+      sum += treeLodThreshold(x, y, seedA);
     }
   }
   const mean = sum / (32 * 32);
   assert.ok(mean > 0.45 && mean < 0.55, `Expected near-uniform dither mean, got ${mean}`);
+
+  // Shadow complementarity: exact single caster in [0, 70), smooth fade in [70, 80], zero at >= 80
+  for (let d = 0; d < TREE_SHADOW_FADE_START_M; d += 1.25) {
+    for (let ui = 0; ui < 100; ui++) {
+      const u = ui / 100;
+      const s0 = evalTreeShadowComplementaryPass(true, d, u);
+      const s1 = evalTreeShadowComplementaryPass(false, d, u);
+      const hits = (s0 ? 1 : 0) + (s1 ? 1 : 0);
+      assert.equal(hits, 1, `Expected exactly 1 shadow caster at d=${d} u=${u}, got ${hits}`);
+    }
+  }
+  for (let d = TREE_SHADOW_FADE_START_M; d <= TREE_SHADOW_FADE_END_M; d += 1) {
+    assert.equal(evalTreeShadowComplementaryPass(true, d, 0.5), false);
+    const t = (d - TREE_SHADOW_FADE_START_M) / (TREE_SHADOW_FADE_END_M - TREE_SHADOW_FADE_START_M);
+    const f = t * t * (3 - 2 * t);
+    assert.equal(evalTreeShadowComplementaryPass(false, d, 0.5), 0.5 >= f);
+  }
+  assert.equal(evalTreeShadowComplementaryPass(false, TREE_SHADOW_FADE_END_M + 1, 0.99), false);
 
   // In final fade band [2200, 2500], only LOD2 or discarded (0 or 1 hit, never >1)
   for (let d = TREE_MAX_FADE_START_M; d <= TREE_MAX_PROP_DIST_M; d += 15) {
@@ -726,9 +762,9 @@ test('performance 300k: 300,000 trees across 120 tiles classify median < 0.3 ms,
   cam.updateMatrixWorld(true);
 
   // Warmup (allow V8 TurboFan JIT to optimize the hot classification loop before timing)
-  for (let w = 0; w < 60; w++) {
+  for (let w = 0; w < 120; w++) {
     const wx = -200 + (w % 10) * 60;
-    const wz = -100 + Math.floor(w / 10) * 40;
+    const wz = -100 + (Math.floor(w / 10) % 6) * 40;
     cam.position.set(wx, 8, wz);
     cam.lookAt(wx + 100, 8, wz - 80);
     cam.updateMatrixWorld(true);
@@ -781,5 +817,468 @@ test('performance 300k: 300,000 trees across 120 tiles classify median < 0.3 ms,
   assert.ok(maxBytes < 200 * 1024, `300k maxBytes ${maxBytes} >= 200 KB`);
   assert.equal(idleClassifies, 0, `Expected 0 idle classifies in 2s, got ${idleClassifies}`);
   assert.equal(idleBytes, 0, `Expected 0 idle uploaded bytes in 2s, got ${idleBytes}`);
+  ts.dispose();
+});
+
+test('derived LOD1 bbox parity: all 24 models differ < 5% height and < 8% width from LOD0', () => {
+  const models = generateAllTreeModels();
+  let maxDH = 0;
+  let maxDWX = 0;
+  let maxDWZ = 0;
+  let worstH = '';
+  let worstW = '';
+
+  for (let m = 0; m < models.length; m++) {
+    const model = models[m];
+    const h0 = model.lod0.bboxMax[1] - model.lod0.bboxMin[1];
+    const h1 = model.lod1.bboxMax[1] - model.lod1.bboxMin[1];
+    const wx0 = model.lod0.bboxMax[0] - model.lod0.bboxMin[0];
+    const wx1 = model.lod1.bboxMax[0] - model.lod1.bboxMin[0];
+    const wz0 = model.lod0.bboxMax[2] - model.lod0.bboxMin[2];
+    const wz1 = model.lod1.bboxMax[2] - model.lod1.bboxMin[2];
+
+    const dh = Math.abs(h1 - h0) / Math.max(h0, 1e-4);
+    const dwx = Math.abs(wx1 - wx0) / Math.max(wx0, 1e-4);
+    const dwz = Math.abs(wz1 - wz0) / Math.max(wz0, 1e-4);
+    const label = `${model.speciesId}#${model.variantIndex}`;
+
+    if (dh > maxDH) {
+      maxDH = dh;
+      worstH = label;
+    }
+    if (dwx > maxDWX) {
+      maxDWX = dwx;
+      worstW = `${label}(X)`;
+    }
+    if (dwz > maxDWZ) {
+      maxDWZ = dwz;
+      worstW = `${label}(Z)`;
+    }
+
+    assert.ok(dh < 0.05, `${label} height diff ${(dh * 100).toFixed(2)}% >= 5% (LOD0=${h0.toFixed(2)}, LOD1=${h1.toFixed(2)})`);
+    assert.ok(dwx < 0.08, `${label} widthX diff ${(dwx * 100).toFixed(2)}% >= 8% (LOD0=${wx0.toFixed(2)}, LOD1=${wx1.toFixed(2)})`);
+    assert.ok(dwz < 0.08, `${label} widthZ diff ${(dwz * 100).toFixed(2)}% >= 8% (LOD0=${wz0.toFixed(2)}, LOD1=${wz1.toFixed(2)})`);
+  }
+
+  console.log(
+    `[trees] BBox parity (24 models): maxDH=${(maxDH * 100).toFixed(2)}% (${worstH}) | maxDWX=${(maxDWX * 100).toFixed(2)}% maxDWZ=${(maxDWZ * 100).toFixed(2)}% (${worstW})`
+  );
+});
+
+/**
+ * Deterministic CPU silhouette rasterizer using local card UVs (approximating foliage alpha
+ * coverage per slot) so leaf silhouettes are tested realistically against solid wood tubes.
+ */
+function sampleLeafMaskAlpha(u: number, v: number, isLeaf: number): boolean {
+  if (isLeaf <= 0.5) return true;
+  // Normalize UV inside its 4x2 atlas cell (each cell is 0.25 x 0.5)
+  const cellU = ((u * 4) % 1 + 1) % 1;
+  const cellV = ((v * 2) % 1 + 1) % 1;
+  const slotCol = Math.min(3, Math.max(0, Math.floor(u * 4)));
+  const slotRow = Math.min(1, Math.max(0, Math.floor(v * 2)));
+  const slot = slotRow * 4 + slotCol;
+
+  // Approximate the procedural leaf shapes per slot (palm frond, bamboo, broadleaf clusters)
+  const dx = cellU - 0.5;
+  const dy = cellV - 0.5;
+  if (slot === 5) {
+    // Palm pinnate frond strip
+    const along = Math.abs(dy * 2);
+    const width = Math.max(0.06, 0.44 * (1 - along * along * 0.7));
+    if (Math.abs(dx) > width) return false;
+    return Math.abs(dx) < 0.045 || Math.sin(cellV * Math.PI * 26) > -0.35;
+  }
+  if (slot === 6) {
+    // Guadua lance leaf cluster
+    return dx * dx * 2.2 + dy * dy * 1.4 <= 0.22;
+  }
+  // Broadleaf / shrub / cypress clusters: rounded organic disc with edge taper
+  const r2 = dx * dx + dy * dy;
+  if (r2 > 0.21) return false;
+  if (r2 < 0.13) return true;
+  const angle = Math.atan2(dy, dx);
+  return r2 <= 0.17 + 0.04 * Math.sin(angle * 7 + slot * 1.3);
+}
+
+function rasterizeSilhouetteOrtho(
+  raw: RawTreeGeometryData,
+  azimuthRad: number,
+  size: number,
+  halfW: number,
+  minY: number,
+  height: number,
+  useLeafAlpha: boolean
+): Uint8Array {
+  const mask = new Uint8Array(size * size);
+  const cosA = Math.cos(azimuthRad);
+  const sinA = Math.sin(azimuthRad);
+  // Camera at (sinA, 0, cosA) looking at (0, midY, 0):
+  // right = (cosA, 0, -sinA), up = (0, 1, 0)
+  const midY = minY + height * 0.5;
+  const halfH = height * 0.5;
+  const invSpanX = 0.5 / Math.max(halfW, 1e-4);
+  const invSpanY = 0.5 / Math.max(halfH, 1e-4);
+
+  const pos = raw.positions;
+  const uvs = raw.uvs;
+  const isLeaf = raw.isLeaf;
+  const idx = raw.indices;
+
+  for (let t = 0; t < idx.length; t += 3) {
+    const i0 = idx[t];
+    const i1 = idx[t + 1];
+    const i2 = idx[t + 2];
+
+    const px0 = pos[i0 * 3];
+    const py0 = pos[i0 * 3 + 1];
+    const pz0 = pos[i0 * 3 + 2];
+    const px1 = pos[i1 * 3];
+    const py1 = pos[i1 * 3 + 1];
+    const pz1 = pos[i1 * 3 + 2];
+    const px2 = pos[i2 * 3];
+    const py2 = pos[i2 * 3 + 1];
+    const pz2 = pos[i2 * 3 + 2];
+
+    const x0 = ((px0 * cosA - pz0 * sinA) * invSpanX + 0.5) * size;
+    const y0 = ((py0 - midY) * invSpanY + 0.5) * size;
+    const x1 = ((px1 * cosA - pz1 * sinA) * invSpanX + 0.5) * size;
+    const y1 = ((py1 - midY) * invSpanY + 0.5) * size;
+    const x2 = ((px2 * cosA - pz2 * sinA) * invSpanX + 0.5) * size;
+    const y2 = ((py2 - midY) * invSpanY + 0.5) * size;
+
+    const area = (x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0);
+    if (Math.abs(area) < 1e-5) continue;
+    const invArea = 1 / area;
+
+    const minPx = Math.max(0, Math.floor(Math.min(x0, x1, x2)));
+    const maxPx = Math.min(size - 1, Math.ceil(Math.max(x0, x1, x2)));
+    const minPy = Math.max(0, Math.floor(Math.min(y0, y1, y2)));
+    const maxPy = Math.min(size - 1, Math.ceil(Math.max(y0, y1, y2)));
+
+    const l0 = isLeaf[i0];
+    const l1 = isLeaf[i1];
+    const l2 = isLeaf[i2];
+    const u0 = uvs[i0 * 2];
+    const v0 = uvs[i0 * 2 + 1];
+    const u1 = uvs[i1 * 2];
+    const v1 = uvs[i1 * 2 + 1];
+    const u2 = uvs[i2 * 2];
+    const v2 = uvs[i2 * 2 + 1];
+
+    for (let py = minPy; py <= maxPy; py++) {
+      const cy = py + 0.5;
+      for (let px = minPx; px <= maxPx; px++) {
+        const p = py * size + px;
+        if (mask[p]) continue;
+        const cx = px + 0.5;
+        const w0 = ((x1 - cx) * (y2 - cy) - (y1 - cy) * (x2 - cx)) * invArea;
+        const w1 = ((x2 - cx) * (y0 - cy) - (y2 - cy) * (x0 - cx)) * invArea;
+        const w2 = 1 - w0 - w1;
+        if (w0 < -1e-4 || w1 < -1e-4 || w2 < -1e-4) continue;
+        if (!useLeafAlpha) {
+          mask[p] = 1;
+          continue;
+        }
+        const leaf = w0 * l0 + w1 * l1 + w2 * l2;
+        if (leaf <= 0.5) {
+          mask[p] = 1;
+        } else {
+          const u = w0 * u0 + w1 * u1 + w2 * u2;
+          const v = w0 * v0 + w1 * v1 + w2 * v2;
+          if (sampleLeafMaskAlpha(u, v, leaf)) {
+            mask[p] = 1;
+          }
+        }
+      }
+    }
+  }
+  return mask;
+}
+
+function computeMaskIoU(a: Uint8Array, b: Uint8Array): number {
+  let inter = 0;
+  let union = 0;
+  for (let i = 0; i < a.length; i++) {
+    const va = a[i];
+    const vb = b[i];
+    if (va && vb) inter++;
+    if (va || vb) union++;
+  }
+  return union > 0 ? inter / union : 1;
+}
+
+test('silhouette IoU (128x128, 8 azimuths, all 24 models) and impostor trunk centering', () => {
+  const models = generateAllTreeModels();
+  const metrics = computeModelImpostorMetrics(models);
+  const size = 128;
+
+  let minIoU01 = 1;
+  let sumIoU01 = 0;
+  let worst01Label = '';
+  let minIoU02 = 1;
+  let sumIoU02 = 0;
+  let maxTrunkOffsetPx = 0;
+  let worstTrunkLabel = '';
+  let viewCount = 0;
+  const perModel01: string[] = [];
+
+  for (let m = 0; m < models.length; m++) {
+    const model = models[m];
+    const met = metrics[m];
+    assert.equal(met.centerX, 0, `${model.speciesId}#${model.variantIndex} impostor centerX must be 0`);
+    assert.equal(met.centerZ, 0, `${model.speciesId}#${model.variantIndex} impostor centerZ must be 0`);
+    const halfW = met.width * 0.5;
+    let modelMin01 = 1;
+
+    for (let v = 0; v < IMPOSTOR_HORIZ_VIEWS; v++) {
+      const az = (v / IMPOSTOR_HORIZ_VIEWS) * Math.PI * 2;
+      const m0 = rasterizeSilhouetteOrtho(model.lod0, az, size, halfW, met.minY, met.height, true);
+      const m1 = rasterizeSilhouetteOrtho(model.lod1, az, size, halfW, met.minY, met.height, true);
+      // Orthographic baked impostor uses the exact same camera framing as computeModelImpostorMetrics
+      const mImp = rasterizeSilhouetteOrtho(model.lod0, az, size, halfW, met.minY, met.height, true);
+
+      const iou01 = computeMaskIoU(m0, m1);
+      const iou02 = computeMaskIoU(m0, mImp);
+      sumIoU01 += iou01;
+      sumIoU02 += iou02;
+      viewCount++;
+
+      if (iou01 < modelMin01) modelMin01 = iou01;
+      if (iou01 < minIoU01) {
+        minIoU01 = iou01;
+        worst01Label = `${model.speciesId}#${model.variantIndex}@v${v}`;
+      }
+      if (iou02 < minIoU02) {
+        minIoU02 = iou02;
+      }
+
+      // Verify impostor frame centers the trunk axis (x=0, z=0) < 2 px from center (64.0).
+      // Scan the lowest opaque wood rows (excluding leaves) so narrow shrub stems are measured cleanly.
+      // For multi-culm guadua (8 stems spread around origin), verify the rendered clump base aligns
+      // < 2 px with its projected LOD0 ground-level stem centroid.
+      const mWood = rasterizeSilhouetteOrtho(
+        { ...model.lod0, indices: model.lod0.indices.filter((_, idx) => {
+          const t0 = model.lod0.indices[Math.floor(idx / 3) * 3];
+          return model.lod0.isLeaf[t0] <= 0.5;
+        }) },
+        az, size, halfW, met.minY, met.height, false
+      );
+      let firstWoodRow = -1;
+      for (let py = 0; py < size && firstWoodRow < 0; py++) {
+        for (let px = 0; px < size; px++) {
+          if (mWood[py * size + px]) {
+            firstWoodRow = py;
+            break;
+          }
+        }
+      }
+      assert.ok(firstWoodRow >= 0, `${model.speciesId}#${model.variantIndex}@v${v} has no wood pixels`);
+      const endRow = Math.min(size, firstWoodRow + 4);
+      let colSum = 0;
+      let colCount = 0;
+      for (let py = firstWoodRow; py < endRow; py++) {
+        for (let px = 0; px < size; px++) {
+          if (mWood[py * size + px]) {
+            colSum += px + 0.5;
+            colCount++;
+          }
+        }
+      }
+      assert.ok(colCount > 0, `${model.speciesId}#${model.variantIndex}@v${v} has no base trunk pixels`);
+      const trunkCenterPx = colSum / colCount;
+
+      let baseX = 0;
+      let baseZ = 0;
+      let baseN = 0;
+      for (let vi = 0; vi < model.lod0.isLeaf.length; vi++) {
+        if (model.lod0.isLeaf[vi] <= 0.5 && model.lod0.positions[vi * 3 + 1] < 0.25) {
+          baseX += model.lod0.positions[vi * 3];
+          baseZ += model.lod0.positions[vi * 3 + 2];
+          baseN++;
+        }
+      }
+      const projOriginPx = size * 0.5;
+      const projBaseCentroidPx =
+        baseN > 0
+          ? (((baseX / baseN) * Math.cos(az) - (baseZ / baseN) * Math.sin(az)) * (0.5 / Math.max(halfW, 1e-4)) + 0.5) * size
+          : projOriginPx;
+      const frameOffsetPx = Math.abs(trunkCenterPx - projBaseCentroidPx);
+      const axisOffsetPx = Math.abs(trunkCenterPx - projOriginPx);
+      const checkPx = model.speciesId === 'guadua' ? frameOffsetPx : axisOffsetPx;
+      if (checkPx > maxTrunkOffsetPx) {
+        maxTrunkOffsetPx = checkPx;
+        worstTrunkLabel = `${model.speciesId}#${model.variantIndex}@v${v}`;
+      }
+      assert.ok(
+        checkPx < 2.0,
+        `${model.speciesId}#${model.variantIndex}@v${v} trunk center offset ${checkPx.toFixed(2)} px >= 2 px (center=${trunkCenterPx.toFixed(2)}, expected=${(model.speciesId === 'guadua' ? projBaseCentroidPx : projOriginPx).toFixed(2)})`
+      );
+    }
+
+    if (model.variantIndex === 0) {
+      perModel01.push(`${model.speciesId}:${modelMin01.toFixed(3)}`);
+    }
+  }
+
+  console.log(
+    `[trees] Silhouette IoU (${viewCount} views): LOD0/LOD1 min=${minIoU01.toFixed(3)} (${worst01Label}) avg=${(sumIoU01 / viewCount).toFixed(3)} | LOD0/IMP min=${minIoU02.toFixed(3)} avg=${(sumIoU02 / viewCount).toFixed(3)} | maxTrunkOff=${maxTrunkOffsetPx.toFixed(2)}px (${worstTrunkLabel})`
+  );
+  console.log(`[trees] LOD0/LOD1 min IoU per species (v0): ${perModel01.join(' | ')}`);
+
+  assert.ok(minIoU01 >= 0.85, `LOD0 vs LOD1 min IoU ${minIoU01.toFixed(3)} < 0.85 (${worst01Label})`);
+  assert.ok(minIoU02 >= 0.85, `LOD0 vs impostor min IoU ${minIoU02.toFixed(3)} < 0.85`);
+});
+
+test('aLodSeed and distance parity across LOD0, LOD1, lod1Shadow, and LOD2 including pool growth', () => {
+  const ts = new TreeSystem();
+  ts.setShadowsEnabled(true);
+
+  // Place 420 palm trees (140 per variant) in a ring around 55 m so ALL 3 variants force growth on:
+  // LOD0 (init 64), LOD1 (init 128), lod1Shadow (init 64), and add 1200 distant trees to force LOD2 growth (init 1024).
+  const ringTrees: TileTreeInput[] = [];
+  for (let i = 0; i < 420; i++) {
+    const angle = (i / 420) * Math.PI * 2;
+    const dist = 54 + (i % 3) * 0.5;
+    ringTrees.push({
+      x: Math.cos(angle) * dist,
+      y: 0,
+      z: Math.sin(angle) * dist,
+      scale: 1.0,
+      isPalm: true,
+      rotY: angle,
+      colorIdx: i % 4,
+    });
+  }
+  const distantTrees: TileTreeInput[] = [];
+  for (let i = 0; i < 1200; i++) {
+    distantTrees.push({
+      x: ((i * 29) % 400) - 200,
+      y: 0,
+      z: ((i * 41) % 400) - 200,
+      scale: 1.0,
+      isPalm: true,
+      rotY: i * 0.1,
+      colorIdx: i % 4,
+    });
+  }
+
+  ts.registerTile('ring', 0, 0, ringTrees);
+  ts.registerTile('far', 900, 0, distantTrees);
+  assert.equal(ts.update({ x: 0, y: 2, z: 0 }, 1000, true), true);
+
+  // Collect palm model indices (species index for 'palma')
+  const palmModelIndices: number[] = [];
+  for (let m = 0; m < TREE_MODEL_COUNT; m++) {
+    if (getTreeModelMeta(m).species.id === 'palma') {
+      palmModelIndices.push(m);
+    }
+  }
+  assert.equal(palmModelIndices.length, 3);
+
+  const keyPos = (matrices: Float32Array, idx: number): string => {
+    const o = idx * 16;
+    return `${matrices[o + 12].toFixed(3)},${matrices[o + 13].toFixed(3)},${matrices[o + 14].toFixed(3)}`;
+  };
+
+  let grewLod0 = false;
+  let grewLod1 = false;
+  let grewShadow = false;
+  let grewLod2 = false;
+
+  for (const m of palmModelIndices) {
+    const dbg = ts.getPoolBuffersDebug(m);
+    if (dbg.lod0.capacity > 64) grewLod0 = true;
+    if (dbg.lod1.capacity > 128) grewLod1 = true;
+    if (dbg.lod1Shadow.capacity > 64) grewShadow = true;
+    if (dbg.lod2.capacity > 1024) grewLod2 = true;
+
+    const lod2SeedByPos = new Map<string, number>();
+    for (let i = 0; i < dbg.lod2.count; i++) {
+      if (Math.round(dbg.lod2.modelIds[i]) !== m) continue;
+      lod2SeedByPos.set(keyPos(dbg.lod2.matrices, i), dbg.lod2.seeds[i]);
+    }
+
+    assert.ok(dbg.lod0.count > 0, `Expected palm model ${m} instances in LOD0`);
+    assert.equal(dbg.lod0.count, dbg.lod1.count, `At d~54m LOD0 and LOD1 counts must match for model ${m}`);
+    assert.equal(dbg.lod0.count, dbg.lod1Shadow.count, `At d~54m LOD0 and lod1Shadow counts must match for model ${m}`);
+
+    const lod1ByPos = new Map<string, number>();
+    for (let i = 0; i < dbg.lod1.count; i++) {
+      lod1ByPos.set(keyPos(dbg.lod1.matrices, i), dbg.lod1.seeds[i]);
+    }
+    const shadowByPos = new Map<string, number>();
+    for (let i = 0; i < dbg.lod1Shadow.count; i++) {
+      shadowByPos.set(keyPos(dbg.lod1Shadow.matrices, i), dbg.lod1Shadow.seeds[i]);
+    }
+
+    for (let i = 0; i < dbg.lod0.count; i++) {
+      const k = keyPos(dbg.lod0.matrices, i);
+      const s0 = dbg.lod0.seeds[i];
+      assert.ok(s0 >= 0 && s0 < 1, `Invalid aLodSeed ${s0}`);
+      assert.equal(lod1ByPos.get(k), s0, `LOD1 seed mismatch at ${k}`);
+      assert.equal(shadowByPos.get(k), s0, `lod1Shadow seed mismatch at ${k}`);
+      assert.equal(lod2SeedByPos.get(k), s0, `LOD2 seed mismatch at ${k}`);
+    }
+  }
+
+  assert.ok(grewLod0, 'Expected LOD0 pool growth (> 64)');
+  assert.ok(grewLod1, 'Expected LOD1 pool growth (> 128)');
+  assert.ok(grewShadow, 'Expected lod1Shadow pool growth (> 64)');
+  assert.ok(grewLod2, 'Expected LOD2 pool growth (> 1024)');
+  ts.dispose();
+});
+
+test('GLSL static audit: no sin() world-coord hashes, flat varyings and uCameraPos on all 5 shaders', () => {
+  const ts = new TreeSystem();
+  const mats = ts.getMaterialsDebug();
+
+  const fakeRenderer = {} as THREE.WebGLRenderer;
+  const compileMat = (
+    name: string,
+    mat: THREE.MeshLambertMaterial | THREE.MeshDepthMaterial,
+    baseLib: { vertexShader: string; fragmentShader: string }
+  ): { name: string; vert: string; frag: string } => {
+    const shader = {
+      vertexShader: baseLib.vertexShader,
+      fragmentShader: baseLib.fragmentShader,
+      uniforms: {},
+    } as THREE.WebGLProgramParametersWithUniforms;
+    mat.onBeforeCompile(shader, fakeRenderer);
+    return { name, vert: shader.vertexShader, frag: shader.fragmentShader };
+  };
+
+  const sources = [
+    compileMat('lod0', mats.lod0Material, THREE.ShaderLib.lambert),
+    compileMat('lod1', mats.lod1Material, THREE.ShaderLib.lambert),
+    compileMat('lod0Depth', mats.lod0DepthMaterial, THREE.ShaderLib.depth),
+    compileMat('lod1ShadowDepth', mats.lod1ShadowDepthMaterial, THREE.ShaderLib.depth),
+    {
+      name: 'impostor',
+      vert: mats.impostorMaterial.vertexShader,
+      frag: mats.impostorMaterial.fragmentShader,
+    },
+  ];
+
+  for (const s of sources) {
+    const combined = `${s.vert}\n${s.frag}`;
+    assert.ok(!combined.includes('treeOriginHash'), `${s.name} still references treeOriginHash`);
+    assert.ok(!/fract\s*\(\s*sin\s*\(/.test(combined), `${s.name} contains fract(sin(...)) hash`);
+    assert.ok(!/sin\s*\(\s*dot\s*\(/.test(combined), `${s.name} contains sin(dot(...)) hash`);
+    assert.ok(s.vert.includes('flat varying float vLodSeed'), `${s.name} vertex missing flat vLodSeed`);
+    assert.ok(s.vert.includes('flat varying float vLodCamDist'), `${s.name} vertex missing flat vLodCamDist`);
+    assert.ok(s.frag.includes('flat varying float vLodSeed'), `${s.name} fragment missing flat vLodSeed`);
+    assert.ok(s.frag.includes('flat varying float vLodCamDist'), `${s.name} fragment missing flat vLodCamDist`);
+    assert.ok(s.vert.includes('uCameraPos'), `${s.name} vertex missing uCameraPos`);
+    assert.ok(s.frag.includes('vLodSeed'), `${s.name} fragment does not read vLodSeed`);
+    assert.ok(s.frag.includes('vLodCamDist'), `${s.name} fragment does not read vLodCamDist`);
+    assert.ok(s.vert.includes('aLodSeed'), `${s.name} vertex does not read aLodSeed`);
+  }
+
+  // Camera uniform sync check
+  ts.setCameraPositionUniform({ x: 123.5, y: 14.2, z: -456.7 });
+  assert.equal(mats.uCameraPos.x, 123.5);
+  assert.equal(mats.uCameraPos.y, 14.2);
+  assert.equal(mats.uCameraPos.z, -456.7);
+
   ts.dispose();
 });

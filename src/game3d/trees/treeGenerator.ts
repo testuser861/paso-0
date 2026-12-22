@@ -47,6 +47,69 @@ interface BranchTip {
   radius: number;
 }
 
+interface RecordedTube {
+  points: Vec3[];
+  radii: number[];
+  sides: number;
+  baseColor: readonly [number, number, number];
+  aoStart: number;
+  aoEnd: number;
+  windStart: number;
+  windEnd: number;
+  capEnd: boolean;
+  level: number;
+}
+
+interface RecordedLeafCard {
+  cx: number;
+  cy: number;
+  cz: number;
+  ux: number;
+  uy: number;
+  uz: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  nx: number;
+  ny: number;
+  nz: number;
+  halfW: number;
+  halfH: number;
+  uvRect: [number, number, number, number];
+  r: number;
+  g: number;
+  b: number;
+  windWeight: number;
+}
+
+interface FinalizeMetadata {
+  yShift: number;
+  crownCenter: [number, number, number];
+  crownRadius: number;
+  leafMinY: number;
+  leafMaxY: number;
+  bboxMin: [number, number, number];
+  bboxMax: [number, number, number];
+}
+
+interface RecordedFrondArc {
+  dirX: number;
+  dirZ: number;
+  sideX: number;
+  sideZ: number;
+  originX: number;
+  originY: number;
+  originZ: number;
+  lift: number;
+  droop: number;
+  fLen: number;
+  frondWidth: number;
+  cr: number;
+  cg: number;
+  cb: number;
+  uvRect: [number, number, number, number];
+}
+
 class TreeMeshBuilder {
   positions: number[] = [];
   normals: number[] = [];
@@ -55,11 +118,17 @@ class TreeMeshBuilder {
   windWeights: number[] = [];
   isLeaf: number[] = [];
   indices: number[] = [];
+  recordedTubes: RecordedTube[] = [];
+  recordedCards: RecordedLeafCard[] = [];
+  recordedFronds: RecordedFrondArc[] = [];
+  recordEnabled = false;
+  lastFinalizeMeta: FinalizeMetadata | null = null;
   private readonly woodUv: [number, number, number, number];
   private readonly woodCenterU: number;
   private readonly woodCenterV: number;
 
-  constructor() {
+  constructor(recordEnabled = false) {
+    this.recordEnabled = recordEnabled;
     this.woodUv = getFoliageAtlasUvRect(SOLID_WOOD_ATLAS_SLOT);
     this.woodCenterU = (this.woodUv[0] + this.woodUv[2]) * 0.5;
     this.woodCenterV = (this.woodUv[1] + this.woodUv[3]) * 0.5;
@@ -116,9 +185,24 @@ class TreeMeshBuilder {
     windStart: number,
     windEnd: number,
     capEnd: boolean,
-    ringMod?: (segIdx: number) => number
+    ringMod?: (segIdx: number) => number,
+    recordLevel = -1
   ): void {
     if (points.length < 2 || sides < 3) return;
+    if (this.recordEnabled && recordLevel >= 0) {
+      this.recordedTubes.push({
+        points: points.map((p) => ({ x: p.x, y: p.y, z: p.z })),
+        radii: radii.slice(),
+        sides,
+        baseColor: [baseColor[0], baseColor[1], baseColor[2]],
+        aoStart,
+        aoEnd,
+        windStart,
+        windEnd,
+        capEnd,
+        level: recordLevel,
+      });
+    }
 
     const rings: number[][] = [];
     let refX = 1;
@@ -313,6 +397,30 @@ class TreeMeshBuilder {
     const d = this.addVertex(p3x, p3y, p3z, nx, ny, nz, u0, v1, r, g, b, windWeight, 1.0);
     this.addTri(a, bb, c);
     this.addTri(a, c, d);
+
+    if (this.recordEnabled) {
+      this.recordedCards.push({
+        cx,
+        cy,
+        cz,
+        ux,
+        uy,
+        uz,
+        vx,
+        vy,
+        vz,
+        nx,
+        ny,
+        nz,
+        halfW,
+        halfH,
+        uvRect: [u0, v0, u1, v1],
+        r,
+        g,
+        b,
+        windWeight,
+      });
+    }
   }
 
   /**
@@ -320,7 +428,7 @@ class TreeMeshBuilder {
    * blends leaf normals toward crown radial direction (factor 0.75),
    * and applies fake vertex AO darkening inside/under the crown.
    */
-  finalize(): RawTreeGeometryData {
+  finalize(override?: FinalizeMetadata): RawTreeGeometryData {
     const vCount = this.vertexCount;
     let minX = Infinity;
     let minY = Infinity;
@@ -350,9 +458,10 @@ class TreeMeshBuilder {
       woodMinY = 0;
     }
 
-    // Ground the tree using trunk/culm base so low-hanging leaves never lift the root off y = 0
+    // Ground the tree using trunk/culm base so low-hanging leaves never lift the root off y = 0.
+    // Derived LOD1 reuses LOD0's exact yShift so skeletons remain aligned to the millimeter.
     const groundRefY = Number.isFinite(woodMinY) ? woodMinY : minY;
-    const yShift = groundRefY < -0.1 || groundRefY > 0.05 ? -groundRefY : 0;
+    const yShift = override ? override.yShift : groundRefY < -0.1 || groundRefY > 0.05 ? -groundRefY : 0;
     if (yShift !== 0) {
       for (let i = 0; i < vCount; i++) {
         this.positions[i * 3 + 1] += yShift;
@@ -361,47 +470,90 @@ class TreeMeshBuilder {
       maxY += yShift;
     }
 
-    // Compute crown center from leaf vertices
+    // Optional strict clamp to LOD0 bounding box for derived LOD1
+    if (override) {
+      const bMin = override.bboxMin;
+      const bMax = override.bboxMax;
+      minX = Infinity;
+      minY = Infinity;
+      minZ = Infinity;
+      maxX = -Infinity;
+      maxY = -Infinity;
+      maxZ = -Infinity;
+      for (let i = 0; i < vCount; i++) {
+        const o = i * 3;
+        let x = this.positions[o];
+        let y = this.positions[o + 1];
+        let z = this.positions[o + 2];
+        if (x < bMin[0]) x = bMin[0];
+        else if (x > bMax[0]) x = bMax[0];
+        if (y < bMin[1]) y = bMin[1];
+        else if (y > bMax[1]) y = bMax[1];
+        if (z < bMin[2]) z = bMin[2];
+        else if (z > bMax[2]) z = bMax[2];
+        this.positions[o] = x;
+        this.positions[o + 1] = y;
+        this.positions[o + 2] = z;
+        if (x < minX) minX = x;
+        if (y < minY) minY = y;
+        if (z < minZ) minZ = z;
+        if (x > maxX) maxX = x;
+        if (y > maxY) maxY = y;
+        if (z > maxZ) maxZ = z;
+      }
+    }
+
+    // Compute crown center from leaf vertices (or reuse LOD0's crown metadata)
     let ccx = 0;
     let ccy = 0;
     let ccz = 0;
     let leafVerts = 0;
     let leafMinY = Infinity;
     let leafMaxY = -Infinity;
-    for (let i = 0; i < vCount; i++) {
-      if (this.isLeaf[i] > 0.5) {
-        const o = i * 3;
-        const y = this.positions[o + 1];
-        ccx += this.positions[o];
-        ccy += y;
-        ccz += this.positions[o + 2];
-        if (y < leafMinY) leafMinY = y;
-        if (y > leafMaxY) leafMaxY = y;
-        leafVerts++;
-      }
-    }
-
-    if (leafVerts > 0) {
-      ccx /= leafVerts;
-      ccy /= leafVerts;
-      ccz /= leafVerts;
-    } else {
-      ccx = (minX + maxX) * 0.5;
-      ccy = (minY + maxY) * 0.65;
-      ccz = (minZ + maxZ) * 0.5;
-      leafMinY = minY;
-      leafMaxY = maxY;
-    }
-
     let crownRadius = 0.5;
-    for (let i = 0; i < vCount; i++) {
-      if (this.isLeaf[i] > 0.5) {
-        const o = i * 3;
-        const dx = this.positions[o] - ccx;
-        const dy = this.positions[o + 1] - ccy;
-        const dz = this.positions[o + 2] - ccz;
-        const d = Math.hypot(dx, dy, dz);
-        if (d > crownRadius) crownRadius = d;
+
+    if (override) {
+      ccx = override.crownCenter[0];
+      ccy = override.crownCenter[1];
+      ccz = override.crownCenter[2];
+      crownRadius = override.crownRadius;
+      leafMinY = override.leafMinY;
+      leafMaxY = override.leafMaxY;
+    } else {
+      for (let i = 0; i < vCount; i++) {
+        if (this.isLeaf[i] > 0.5) {
+          const o = i * 3;
+          const y = this.positions[o + 1];
+          ccx += this.positions[o];
+          ccy += y;
+          ccz += this.positions[o + 2];
+          if (y < leafMinY) leafMinY = y;
+          if (y > leafMaxY) leafMaxY = y;
+          leafVerts++;
+        }
+      }
+
+      if (leafVerts > 0) {
+        ccx /= leafVerts;
+        ccy /= leafVerts;
+        ccz /= leafVerts;
+      } else {
+        ccx = (minX + maxX) * 0.5;
+        ccy = (minY + maxY) * 0.65;
+        ccz = (minZ + maxZ) * 0.5;
+        leafMinY = minY;
+        leafMaxY = maxY;
+      }
+
+      for (let i = 0; i < vCount; i++) {
+        if (this.isLeaf[i] > 0.5) {
+          const o = i * 3;
+          const dx = this.positions[o] - ccx;
+          const dy = this.positions[o + 1] - ccy;
+          const dz = this.positions[o + 2] - ccz;
+          const d = Math.hypot(dx, dy, dz);
+          if (d > crownRadius) crownRadius = d;
+        }
       }
     }
 
@@ -417,7 +569,7 @@ class TreeMeshBuilder {
         const ry = dy / d;
         const rz = dz / d;
 
-        // Requirement 2: normalize(lerp(cardNormal, dirFromCrownCenter, 0.75))
+        // normalize(lerp(cardNormal, dirFromCrownCenter, 0.75))
         let nx = this.normals[o] * 0.25 + rx * 0.75;
         let ny = this.normals[o + 1] * 0.25 + ry * 0.75;
         let nz = this.normals[o + 2] * 0.25 + rz * 0.75;
@@ -436,6 +588,16 @@ class TreeMeshBuilder {
         this.colors[o + 2] = Math.min(1, this.colors[o + 2] * aoClamped);
       }
     }
+
+    this.lastFinalizeMeta = {
+      yShift,
+      crownCenter: [ccx, ccy, ccz],
+      crownRadius,
+      leafMinY,
+      leafMaxY,
+      bboxMin: [minX, minY, minZ],
+      bboxMax: [maxX, maxY, maxZ],
+    };
 
     return {
       positions: new Float32Array(this.positions),
@@ -598,21 +760,390 @@ function addRandomLeafCardsAroundTip(
   }
 }
 
-function generateRecursiveTree(
+function subsamplePolyline(points: Vec3[], radii: number[], targetSegs: number): { points: Vec3[]; radii: number[] } {
+  const n = points.length;
+  if (n - 1 <= targetSegs || targetSegs < 1) {
+    return { points, radii };
+  }
+  const outPts: Vec3[] = [points[0]];
+  const outRad: number[] = [radii[0]];
+  for (let s = 1; s < targetSegs; s++) {
+    const idx = Math.min(n - 1, Math.round((s / targetSegs) * (n - 1)));
+    outPts.push(points[idx]);
+    outRad.push(radii[idx]);
+  }
+  outPts.push(points[n - 1]);
+  outRad.push(radii[n - 1]);
+  return { points: outPts, radii: outRad };
+}
+
+function uvRectKey(uv: [number, number, number, number]): number {
+  return Math.round(uv[0] * 1024) * 2048 + Math.round(uv[1] * 1024);
+}
+
+/**
+ * Computes the largest safe half-extent `h` along unit axis `ax` from `center`
+ * so `center +/- ax * h` stays strictly inside `[boxMin, boxMax]`.
+ */
+function maxHalfExtentInsideBox(
+  cx: number,
+  cy: number,
+  cz: number,
+  ax: number,
+  ay: number,
+  az: number,
+  minX: number,
+  minY: number,
+  minZ: number,
+  maxX: number,
+  maxY: number,
+  maxZ: number
+): number {
+  let limit = Infinity;
+  const check = (c: number, a: number, lo: number, hi: number) => {
+    const absA = Math.abs(a);
+    if (absA < 1e-6) return;
+    const dist = Math.min(hi - c, c - lo) / absA;
+    if (dist < limit) limit = dist;
+  };
+  check(cx, ax, minX, maxX);
+  check(cy, ay, minY, maxY);
+  check(cz, az, minZ, maxZ);
+  return Math.max(0.05, limit);
+}
+
+function emitClusteredLeafCards(
+  lod1Builder: TreeMeshBuilder,
+  cards: ReadonlyArray<RecordedLeafCard>,
+  lod0Meta: FinalizeMetadata,
+  maxCards: number,
+  initialCellSize: number
+): void {
+  if (cards.length === 0 || maxCards <= 0) return;
+
+  const yShift = lod0Meta.yShift;
+  const uMinX = lod0Meta.bboxMin[0];
+  const uMinY = lod0Meta.bboxMin[1] - yShift;
+  const uMinZ = lod0Meta.bboxMin[2];
+  const uMaxX = lod0Meta.bboxMax[0];
+  const uMaxY = lod0Meta.bboxMax[1] - yShift;
+  const uMaxZ = lod0Meta.bboxMax[2];
+  const ccx = lod0Meta.crownCenter[0];
+  const ccy = lod0Meta.crownCenter[1] - yShift;
+  const ccz = lod0Meta.crownCenter[2];
+
+  const targetMax = Math.max(1, Math.min(maxCards, Math.max(1, cards.length - 1)));
+
+  const crownSpan = Math.max(uMaxX - uMinX, uMaxY - uMinY, uMaxZ - uMinZ, 1.0);
+  const countGrid = (cell: number): Array<RecordedLeafCard[]> => {
+    const map = new Map<string, RecordedLeafCard[]>();
+    const inv = 1 / cell;
+    for (let i = 0; i < cards.length; i++) {
+      const c = cards[i];
+      const gx = Math.floor((c.cx - uMinX) * inv);
+      const gy = Math.floor((c.cy - uMinY) * inv);
+      const gz = Math.floor((c.cz - uMinZ) * inv);
+      const key = `${gx},${gy},${gz}`;
+      let list = map.get(key);
+      if (!list) {
+        list = [];
+        map.set(key, list);
+      }
+      list.push(c);
+    }
+    return Array.from(map.values());
+  };
+
+  let lo = Math.max(0.18, initialCellSize * 0.35);
+  let hi = Math.max(lo * 1.5, Math.min(crownSpan * 0.65, 3.5));
+  let clusters = countGrid(lo);
+  if (clusters.length > targetMax) {
+    let hiClusters = countGrid(hi);
+    while (hiClusters.length > targetMax && hi < crownSpan * 2) {
+      hi *= 1.5;
+      hiClusters = countGrid(hi);
+    }
+    clusters = hiClusters;
+    for (let iter = 0; iter < 12; iter++) {
+      const mid = 0.5 * (lo + hi);
+      const midClusters = countGrid(mid);
+      if (midClusters.length <= targetMax) {
+        clusters = midClusters;
+        hi = mid;
+      } else {
+        lo = mid;
+      }
+    }
+  }
+
+  // Hard cap via nearest-pair merge only if grid growth still exceeded targetMax
+  if (clusters.length > targetMax) {
+    clusters.sort((a, b) => b.length - a.length);
+    const kept = clusters.slice(0, targetMax);
+    for (let i = targetMax; i < clusters.length; i++) {
+      const extra = clusters[i];
+      let ex = 0, ey = 0, ez = 0;
+      for (const c of extra) {
+        ex += c.cx;
+        ey += c.cy;
+        ez += c.cz;
+      }
+      ex /= extra.length;
+      ey /= extra.length;
+      ez /= extra.length;
+      let bestIdx = 0;
+      let bestDistSq = Infinity;
+      for (let k = 0; k < kept.length; k++) {
+        const ref = kept[k][0];
+        const dx = ref.cx - ex;
+        const dy = ref.cy - ey;
+        const dz = ref.cz - ez;
+        const dSq = dx * dx + dy * dy + dz * dz;
+        if (dSq < bestDistSq) {
+          bestDistSq = dSq;
+          bestIdx = k;
+        }
+      }
+      for (const c of extra) kept[bestIdx].push(c);
+    }
+    clusters = kept;
+  }
+
+  for (let ci = 0; ci < clusters.length; ci++) {
+    const group = clusters[ci];
+    if (group.length === 1) {
+      const c = group[0];
+      lod1Builder.addLeafQuad(
+        c.cx, c.cy, c.cz,
+        c.ux, c.uy, c.uz,
+        c.vx, c.vy, c.vz,
+        c.halfW, c.halfH,
+        c.uvRect,
+        c.r, c.g, c.b,
+        c.windWeight
+      );
+      continue;
+    }
+
+    // Centroid + majority UV slot (so guayacán flower clusters stay bright yellow/pink)
+    let cx = 0, cy = 0, cz = 0, ww = 0;
+    const slotCounts = new Map<number, { count: number; rect: [number, number, number, number]; r: number; g: number; b: number }>();
+    for (let i = 0; i < group.length; i++) {
+      const c = group[i];
+      cx += c.cx;
+      cy += c.cy;
+      cz += c.cz;
+      ww += c.windWeight;
+      const sk = uvRectKey(c.uvRect);
+      let entry = slotCounts.get(sk);
+      if (!entry) {
+        entry = { count: 0, rect: c.uvRect, r: 0, g: 0, b: 0 };
+        slotCounts.set(sk, entry);
+      }
+      entry.count++;
+      entry.r += c.r;
+      entry.g += c.g;
+      entry.b += c.b;
+    }
+    cx /= group.length;
+    cy /= group.length;
+    cz /= group.length;
+    ww /= group.length;
+
+    let bestSlot: { count: number; rect: [number, number, number, number]; r: number; g: number; b: number } | null = null;
+    for (const entry of slotCounts.values()) {
+      if (!bestSlot || entry.count > bestSlot.count) bestSlot = entry;
+    }
+    const winRect = bestSlot!.rect;
+    const avgR = bestSlot!.r / bestSlot!.count;
+    const avgG = bestSlot!.g / bestSlot!.count;
+    const avgB = bestSlot!.b / bestSlot!.count;
+
+    // Mean normal oriented outward from crown center so opposing cards don't cancel out
+    const rx = cx - ccx;
+    const ry = cy - ccy;
+    const rz = cz - ccz;
+    let mnx = 0, mny = 0, mnz = 0;
+    for (let i = 0; i < group.length; i++) {
+      const c = group[i];
+      const sign = c.nx * rx + c.ny * ry + c.nz * rz >= 0 ? 1 : -1;
+      mnx += c.nx * sign;
+      mny += c.ny * sign;
+      mnz += c.nz * sign;
+    }
+    let mnLen = Math.hypot(mnx, mny, mnz);
+    if (mnLen < 1e-4) {
+      mnx = rx;
+      mny = ry;
+      mnz = rz;
+      mnLen = Math.hypot(mnx, mny, mnz) || 1;
+    }
+    const meanNormal: Vec3 = { x: mnx / mnLen, y: mny / mnLen, z: mnz / mnLen };
+
+    // Choose tangent basis aligned with the largest card in the cluster projected onto the plane
+    let refCard = group[0];
+    let refArea = refCard.halfW * refCard.halfH;
+    for (let i = 1; i < group.length; i++) {
+      const area = group[i].halfW * group[i].halfH;
+      if (area > refArea) {
+        refArea = area;
+        refCard = group[i];
+      }
+    }
+    const dotU = refCard.ux * meanNormal.x + refCard.uy * meanNormal.y + refCard.uz * meanNormal.z;
+    let ux = refCard.ux - meanNormal.x * dotU;
+    let uy = refCard.uy - meanNormal.y * dotU;
+    let uz = refCard.uz - meanNormal.z * dotU;
+    const uLen = Math.hypot(ux, uy, uz);
+    let vx: number, vy: number, vz: number;
+    if (uLen > 1e-4) {
+      ux /= uLen;
+      uy /= uLen;
+      uz /= uLen;
+      vx = meanNormal.y * uz - meanNormal.z * uy;
+      vy = meanNormal.z * ux - meanNormal.x * uz;
+      vz = meanNormal.x * uy - meanNormal.y * ux;
+    } else {
+      const basis = buildOrthonormalBasis(meanNormal);
+      ux = basis.right.x;
+      uy = basis.right.y;
+      uz = basis.right.z;
+      vx = basis.forward.x;
+      vy = basis.forward.y;
+      vz = basis.forward.z;
+    }
+
+    // Size & center cluster card to cover member cards' exact [min, max] extent inside LOD0 bbox
+    let minU = Infinity;
+    let maxU = -Infinity;
+    let minV = Infinity;
+    let maxV = -Infinity;
+    for (let i = 0; i < group.length; i++) {
+      const c = group[i];
+      const dx = c.cx - cx;
+      const dy = c.cy - cy;
+      const dz = c.cz - cz;
+      const projU = dx * ux + dy * uy + dz * uz;
+      const projV = dx * vx + dy * vy + dz * vz;
+      const radU =
+        Math.abs(c.ux * ux + c.uy * uy + c.uz * uz) * c.halfW +
+        Math.abs(c.vx * ux + c.vy * uy + c.vz * uz) * c.halfH;
+      const radV =
+        Math.abs(c.ux * vx + c.uy * vy + c.uz * vz) * c.halfW +
+        Math.abs(c.vx * vx + c.vy * vy + c.vz * vz) * c.halfH;
+      if (projU - radU < minU) minU = projU - radU;
+      if (projU + radU > maxU) maxU = projU + radU;
+      if (projV - radV < minV) minV = projV - radV;
+      if (projV + radV > maxV) maxV = projV + radV;
+    }
+
+    const midU = 0.5 * (minU + maxU);
+    const midV = 0.5 * (minV + maxV);
+    const cardX = Math.max(uMinX, Math.min(uMaxX, cx + ux * midU + vx * midV));
+    const cardY = Math.max(uMinY, Math.min(uMaxY, cy + uy * midU + vy * midV));
+    const cardZ = Math.max(uMinZ, Math.min(uMaxZ, cz + uz * midU + vz * midV));
+    const maxHalfU = maxHalfExtentInsideBox(cardX, cardY, cardZ, ux, uy, uz, uMinX, uMinY, uMinZ, uMaxX, uMaxY, uMaxZ);
+    const maxHalfV = maxHalfExtentInsideBox(cardX, cardY, cardZ, vx, vy, vz, uMinX, uMinY, uMinZ, uMaxX, uMaxY, uMaxZ);
+    // Slight inflation compensates for rounded foliage alpha corners when merging 2+ cards
+    const halfW = Math.min(0.5 * (maxU - minU) * 1.12, maxHalfU);
+    const halfH = Math.min(0.5 * (maxV - minV) * 1.12, maxHalfV);
+
+    lod1Builder.addLeafQuad(
+      cardX, cardY, cardZ,
+      ux, uy, uz,
+      vx, vy, vz,
+      halfW, halfH,
+      winRect,
+      avgR, avgG, avgB,
+      ww
+    );
+  }
+}
+
+function emitDerivedSkeleton(
+  lod1Builder: TreeMeshBuilder,
+  tubes: ReadonlyArray<RecordedTube>,
+  lod1MaxTris: number,
+  maxLeafReserveTris: number,
+  trunkSides: number,
+  branchSides: number,
+  branchTargetSegs?: number
+): void {
+  const estimateTubeTris = (ptsLen: number, sides: number, capEnd: boolean): number => {
+    const segs = Math.max(1, ptsLen - 1);
+    return segs * sides * 2 + (capEnd ? sides : 0);
+  };
+
+  let estTotal = 0;
+  for (let i = 0; i < tubes.length; i++) {
+    const t = tubes[i];
+    const sides = t.level === 0 ? trunkSides : branchSides;
+    const ptsLen = branchTargetSegs && t.level > 0 ? Math.min(t.points.length, branchTargetSegs + 1) : t.points.length;
+    estTotal += estimateTubeTris(ptsLen, sides, t.capEnd);
+  }
+
+  const maxWoodTris = Math.max(40, lod1MaxTris - maxLeafReserveTris);
+  let adaptiveBranchSegs = branchTargetSegs ?? 3;
+  let adaptiveBranchSides = branchSides;
+  if (estTotal > maxWoodTris && adaptiveBranchSegs > 2) {
+    adaptiveBranchSegs = 2;
+    estTotal = 0;
+    for (let i = 0; i < tubes.length; i++) {
+      const t = tubes[i];
+      const sides = t.level === 0 ? trunkSides : adaptiveBranchSides;
+      const ptsLen = t.level > 0 ? Math.min(t.points.length, adaptiveBranchSegs + 1) : t.points.length;
+      estTotal += estimateTubeTris(ptsLen, sides, t.capEnd);
+    }
+  }
+  if (estTotal > maxWoodTris && adaptiveBranchSegs > 1) {
+    adaptiveBranchSegs = 1;
+    estTotal = 0;
+    for (let i = 0; i < tubes.length; i++) {
+      const t = tubes[i];
+      const sides = t.level === 0 ? trunkSides : adaptiveBranchSides;
+      const ptsLen = t.level > 0 ? Math.min(t.points.length, adaptiveBranchSegs + 1) : t.points.length;
+      estTotal += estimateTubeTris(ptsLen, sides, t.capEnd);
+    }
+  }
+  if (estTotal > maxWoodTris && adaptiveBranchSides > 3) {
+    adaptiveBranchSides = 3;
+  }
+
+  for (let i = 0; i < tubes.length; i++) {
+    const t = tubes[i];
+    const sides = t.level === 0 ? trunkSides : adaptiveBranchSides;
+    const sub =
+      t.level > 0 && t.points.length - 1 > adaptiveBranchSegs
+        ? subsamplePolyline(t.points, t.radii, adaptiveBranchSegs)
+        : { points: t.points, radii: t.radii };
+    lod1Builder.addTube(
+      sub.points,
+      sub.radii,
+      sides,
+      t.baseColor,
+      t.aoStart,
+      t.aoEnd,
+      t.windStart,
+      t.windEnd,
+      t.capEnd
+    );
+  }
+}
+
+function generateRecursiveTreePair(
   species: TreeSpeciesParams,
-  seed: number,
-  isLod1: boolean
-): RawTreeGeometryData {
+  seed: number
+): { lod0: RawTreeGeometryData; lod1: RawTreeGeometryData } {
   const rng = createSeededRng(seed);
-  const builder = new TreeMeshBuilder();
+  const builder = new TreeMeshBuilder(true);
   const isShrub = species.kind === 'shrub';
 
   const variantHeightScale = 0.90 + rng() * 0.22;
   const trunkH = species.trunkHeightM * variantHeightScale;
   const trunkR = species.trunkRadiusM * (0.90 + rng() * 0.20);
-  const maxLevels = isLod1 ? 1 : species.levels;
-  const trunkSides = isLod1 ? 5 : 7;
-  const trunkSegs = isLod1 ? 2 : isShrub ? 2 : 4;
+  const maxLevels = species.levels;
+  const trunkSides = 7;
+  const trunkSegs = isShrub ? 2 : 4;
 
   // Trunk with slight natural curve & grounded root flare
   const leanX = (rng() - 0.5) * (isShrub ? 0.22 : 0.12);
@@ -633,7 +1164,19 @@ function generateRecursiveTree(
     const flare = i === 0 ? 1.24 : 1.0;
     trunkRadii.push(trunkR * flare * (1 - 0.26 * t));
   }
-  builder.addTube(trunkPath.points, trunkRadii, trunkSides, species.barkColor, 0.56, 0.86, 0.0, 0.14, true);
+  builder.addTube(
+    trunkPath.points,
+    trunkRadii,
+    trunkSides,
+    species.barkColor,
+    0.56,
+    0.86,
+    0.0,
+    0.14,
+    true,
+    undefined,
+    0 // Record trunk for derived LOD1
+  );
 
   const tips: BranchTip[] = [];
 
@@ -648,7 +1191,7 @@ function generateRecursiveTree(
     const count =
       level === 1 && !isShrub
         ? species.branchesPerLevel + (rng() < 0.45 ? 1 : 0)
-        : Math.max(2, species.branchesPerLevel - (level >= 3 && !isLod1 ? 1 : 0));
+        : Math.max(2, species.branchesPerLevel - (level >= 3 ? 1 : 0));
 
     // For columnar/urapán add a slight central leader
     const totalCount = level === 1 && species.crownShape === 'columnar' ? count + 1 : count;
@@ -680,8 +1223,8 @@ function generateRecursiveTree(
       const len = parentLen * species.lengthDecay * (0.84 + rng() * 0.32) * (isLeader ? 1.25 : 1.0);
       const radStart = Math.max(0.018, parentRad * species.radiusDecay * (0.9 + rng() * 0.16));
       const radEnd = Math.max(0.012, radStart * 0.58);
-      const sides = isLod1 ? 4 : level <= 2 ? 5 : 3;
-      const segs = isLod1 ? 1 : level === 1 ? 3 : level === 2 ? 2 : 1;
+      const sides = level <= 2 ? 5 : 3;
+      const segs = level === 1 ? 3 : level === 2 ? 2 : 1;
 
       const path = makeCurvedBranchPoints(
         startPt,
@@ -699,18 +1242,30 @@ function generateRecursiveTree(
       const windEnd = Math.min(0.62, windParent + 0.13);
       const aoStart = Math.min(0.95, 0.72 + level * 0.06);
       const aoEnd = Math.min(1.0, aoStart + 0.12);
-      builder.addTube(path.points, radii, sides, species.barkColor, aoStart, aoEnd, windParent, windEnd, true);
+      builder.addTube(
+        path.points,
+        radii,
+        sides,
+        species.barkColor,
+        aoStart,
+        aoEnd,
+        windParent,
+        windEnd,
+        true,
+        undefined,
+        level === 1 ? 1 : -1 // Record level-1 branches for derived LOD1
+      );
 
       const endPt = path.points[path.points.length - 1];
       if (level >= maxLevels) {
         tips.push({ pos: endPt, dir: path.endDir, level, radius: radEnd });
         // Also populate mid-branch cluster on wide/dense canopies
-        if (!isLod1 && (species.crownShape === 'umbrella' || species.id === 'mango') && path.points.length >= 2) {
+        if ((species.crownShape === 'umbrella' || species.id === 'mango') && path.points.length >= 2) {
           tips.push({ pos: path.points[Math.floor(path.points.length * 0.5)], dir: path.endDir, level, radius: radStart });
         }
       } else {
         // Optional lateral spur for richer silhouette at level 1
-        if (level === 1 && !isLod1 && species.crownShape === 'columnar' && path.points.length >= 3) {
+        if (level === 1 && species.crownShape === 'columnar' && path.points.length >= 3) {
           tips.push({ pos: path.points[1], dir: path.endDir, level: 2, radius: radStart });
         }
         growBranch(endPt, path.endDir, len, radEnd, level + 1, windEnd);
@@ -738,24 +1293,13 @@ function generateRecursiveTree(
   const tipCount = Math.max(1, tips.length);
   const woodTris = builder.triCount;
   const maxAllowedLeafTris = Math.max(0, species.lod0MaxTris - woodTris);
-  const maxLeafCards = isLod1
-    ? Math.max(0, Math.floor((species.lod1MaxTris - woodTris) / 2))
-    : Math.max(0, Math.floor(maxAllowedLeafTris / 2));
-
-  const targetCards = isLod1
-    ? Math.min(maxLeafCards, Math.max(16, Math.round(species.leafDensity * 0.22)))
-    : Math.min(maxLeafCards, species.leafDensity);
+  const maxLeafCards = Math.max(0, Math.floor(maxAllowedLeafTris / 2));
+  const targetCards = Math.min(maxLeafCards, species.leafDensity);
 
   const cardsPerTipBase = Math.floor(targetCards / tipCount);
   let remainder = targetCards - cardsPerTipBase * tipCount;
-  const cardSize = isLod1 ? species.leafCardSizeM * 2.45 : species.leafCardSizeM;
-  const spreadRadius = isLod1
-    ? Math.max(0.8, species.leafCardSizeM * 0.85)
-    : isShrub
-      ? 0.45
-      : species.crownShape === 'umbrella'
-        ? 1.55
-        : 1.18;
+  const cardSize = species.leafCardSizeM;
+  const spreadRadius = isShrub ? 0.45 : species.crownShape === 'umbrella' ? 1.55 : 1.18;
 
   for (let i = 0; i < tipCount; i++) {
     const nCards = cardsPerTipBase + (remainder > 0 ? 1 : 0);
@@ -764,17 +1308,36 @@ function generateRecursiveTree(
     addRandomLeafCardsAroundTip(builder, tips[i], nCards, cardSize, spreadRadius, species, rng);
   }
 
-  return builder.finalize();
+  const lod0 = builder.finalize();
+  const lod0Meta = builder.lastFinalizeMeta!;
+
+  // Derive LOD1 directly from LOD0's trunk + level-1 branches + spatially clustered leaf cards
+  const lod1Builder = new TreeMeshBuilder(false);
+  emitDerivedSkeleton(lod1Builder, builder.recordedTubes, species.lod1MaxTris, 200, 5, 4, 3);
+  const remainingLeafCards = Math.max(1, Math.floor((species.lod1MaxTris - lod1Builder.triCount) / 2));
+  const crownSpan = Math.max(
+    lod0.bboxMax[0] - lod0.bboxMin[0],
+    lod0.bboxMax[1] - lod0.bboxMin[1],
+    lod0.bboxMax[2] - lod0.bboxMin[2]
+  );
+  const baseCell = isShrub ? Math.max(0.28, Math.min(0.6, crownSpan * 0.14)) : 1.0;
+  emitClusteredLeafCards(lod1Builder, builder.recordedCards, lod0Meta, remainingLeafCards, baseCell);
+  const lod1 = lod1Builder.finalize(lod0Meta);
+
+  return { lod0, lod1 };
 }
 
-function generatePalmTree(species: TreeSpeciesParams, seed: number, isLod1: boolean): RawTreeGeometryData {
+function generatePalmTreePair(
+  species: TreeSpeciesParams,
+  seed: number
+): { lod0: RawTreeGeometryData; lod1: RawTreeGeometryData } {
   const rng = createSeededRng(seed);
-  const builder = new TreeMeshBuilder();
+  const builder = new TreeMeshBuilder(true);
 
   const height = species.trunkHeightM * (0.90 + rng() * 0.24);
   const baseRadius = species.trunkRadiusM * (0.90 + rng() * 0.20);
-  const segs = isLod1 ? 5 : 14;
-  const sides = isLod1 ? 5 : 7;
+  const segs = 14;
+  const sides = 7;
 
   // Graceful curved trunk
   const bendDirAng = rng() * Math.PI * 2;
@@ -795,30 +1358,77 @@ function generatePalmTree(species: TreeSpeciesParams, seed: number, isLod1: bool
   }
 
   // Ringed palm bark modulation on LOD0
-  const ringMod = isLod1 ? undefined : (segIdx: number) => (segIdx > 0 && segIdx < segs ? (segIdx % 2 === 0 ? 1.09 : 0.96) : 1.0);
-  builder.addTube(points, radii, sides, species.barkColor, 0.58, 0.86, 0.0, 0.38, true, ringMod);
+  const ringMod = (segIdx: number) => (segIdx > 0 && segIdx < segs ? (segIdx % 2 === 0 ? 1.09 : 0.96) : 1.0);
+  builder.addTube(points, radii, sides, species.barkColor, 0.58, 0.86, 0.0, 0.38, true, ringMod, 0);
 
   const crownBase = points[points.length - 1];
   const crownShaftTop: Vec3 = { x: crownBase.x, y: crownBase.y + 0.55, z: crownBase.z };
   builder.addTube(
     [crownBase, crownShaftTop],
     [baseRadius * 0.72, baseRadius * 0.45],
-    isLod1 ? 5 : 6,
+    6,
     [0.24, 0.42, 0.18],
     0.72,
     0.92,
     0.38,
     0.46,
-    true
+    true,
+    undefined,
+    1
   );
 
   // Arching segmented palm fronds using slot 3
   const frondUv = getFoliageAtlasUvRect(species.leafSlot);
   const [u0, v0, u1, v1] = frondUv;
-  const frondCount = isLod1 ? 8 : 14;
-  const frondSegs = isLod1 ? 2 : 4;
+  const frondCount = 14;
+  const frondSegs = 4;
   const frondLen = species.leafCardSizeM * (0.94 + rng() * 0.22);
-  const frondWidth = isLod1 ? 1.85 : 1.38;
+  const frondWidth = 1.38;
+
+  const emitFrond = (target: TreeMeshBuilder, frond: RecordedFrondArc, segCount: number): void => {
+    const [fu0, fv0, fu1, fv1] = frond.uvRect;
+    let prevL = -1;
+    let prevR = -1;
+    for (let s = 0; s <= segCount; s++) {
+      const t = s / segCount;
+      const dist = t * frond.fLen;
+      const archY = frond.originY + frond.lift * t - frond.droop * t * t;
+      const widthEnv = (0.34 + 0.66 * Math.sin(Math.pow(t, 0.7) * Math.PI * 0.96)) * frond.frondWidth * 0.5;
+      const vDrop = widthEnv * 0.22; // Gentle V-fold along leaflets
+      const cx = frond.originX + frond.dirX * dist;
+      const cz = frond.originZ + frond.dirZ * dist;
+      const ww = 0.44 + t * 0.52;
+      const vUv = fv0 + (fv1 - fv0) * t;
+      const nx = frond.dirX * 0.2;
+      const ny = 0.95;
+      const nz = frond.dirZ * 0.2;
+
+      const li = target.addVertex(
+        cx - frond.sideX * widthEnv,
+        archY - vDrop,
+        cz - frond.sideZ * widthEnv,
+        nx, ny, nz,
+        fu0, vUv,
+        frond.cr, frond.cg, frond.cb,
+        ww, 1.0
+      );
+      const ri = target.addVertex(
+        cx + frond.sideX * widthEnv,
+        archY - vDrop,
+        cz + frond.sideZ * widthEnv,
+        nx, ny, nz,
+        fu1, vUv,
+        frond.cr, frond.cg, frond.cb,
+        ww, 1.0
+      );
+      if (s > 0) {
+        target.addTri(prevL, prevR, li);
+        target.addTri(prevR, ri, li);
+      }
+      prevL = li;
+      prevR = ri;
+    }
+  };
 
   for (let f = 0; f < frondCount; f++) {
     const tier = f < Math.ceil(frondCount * 0.38) ? 0 : f < Math.ceil(frondCount * 0.75) ? 1 : 2;
@@ -831,75 +1441,75 @@ function generatePalmTree(species: TreeSpeciesParams, seed: number, isLod1: bool
     const droop = tier === 0 ? 2.2 : tier === 1 ? 2.85 : 3.45;
     const fLen = frondLen * (tier === 0 ? 0.84 : tier === 1 ? 1.02 : 0.96);
     const shade = (tier === 0 ? 1.04 : tier === 1 ? 0.94 : 0.82) * (0.92 + rng() * 0.14);
-    const cr = species.leafColor[0] * shade;
-    const cg = species.leafColor[1] * shade;
-    const cb = species.leafColor[2] * shade;
-
-    let prevL = -1;
-    let prevR = -1;
-    for (let s = 0; s <= frondSegs; s++) {
-      const t = s / frondSegs;
-      const dist = t * fLen;
-      const archY = crownShaftTop.y + lift * t - droop * t * t;
-      const widthEnv = (0.34 + 0.66 * Math.sin(Math.pow(t, 0.7) * Math.PI * 0.96)) * frondWidth * 0.5;
-      const vDrop = widthEnv * 0.22; // Gentle V-fold along leaflets
-      const cx = crownShaftTop.x + dirX * dist;
-      const cz = crownShaftTop.z + dirZ * dist;
-      const ww = 0.44 + t * 0.52;
-      const vUv = v0 + (v1 - v0) * t;
-      const nx = dirX * 0.2;
-      const ny = 0.95;
-      const nz = dirZ * 0.2;
-
-      const li = builder.addVertex(
-        cx - sideX * widthEnv,
-        archY - vDrop,
-        cz - sideZ * widthEnv,
-        nx,
-        ny,
-        nz,
-        u0,
-        vUv,
-        cr,
-        cg,
-        cb,
-        ww,
-        1.0
-      );
-      const ri = builder.addVertex(
-        cx + sideX * widthEnv,
-        archY - vDrop,
-        cz + sideZ * widthEnv,
-        nx,
-        ny,
-        nz,
-        u1,
-        vUv,
-        cr,
-        cg,
-        cb,
-        ww,
-        1.0
-      );
-      if (s > 0) {
-        builder.addTri(prevL, prevR, li);
-        builder.addTri(prevR, ri, li);
-      }
-      prevL = li;
-      prevR = ri;
-    }
+    const arc: RecordedFrondArc = {
+      dirX,
+      dirZ,
+      sideX,
+      sideZ,
+      originX: crownShaftTop.x,
+      originY: crownShaftTop.y,
+      originZ: crownShaftTop.z,
+      lift,
+      droop,
+      fLen,
+      frondWidth,
+      cr: species.leafColor[0] * shade,
+      cg: species.leafColor[1] * shade,
+      cb: species.leafColor[2] * shade,
+      uvRect: [u0, v0, u1, v1],
+    };
+    builder.recordedFronds.push(arc);
+    emitFrond(builder, arc, frondSegs);
   }
 
-  return builder.finalize();
+  const lod0 = builder.finalize();
+  const lod0Meta = builder.lastFinalizeMeta!;
+
+  // Derive LOD1 directly from LOD0's exact trunk + crown shaft + all 14 frond arcs (fewer segments)
+  const lod1Builder = new TreeMeshBuilder(false);
+  const trunkTube = builder.recordedTubes[0];
+  const trunkSub = subsamplePolyline(trunkTube.points, trunkTube.radii, 7);
+  lod1Builder.addTube(
+    trunkSub.points,
+    trunkSub.radii,
+    5,
+    trunkTube.baseColor,
+    trunkTube.aoStart,
+    trunkTube.aoEnd,
+    trunkTube.windStart,
+    trunkTube.windEnd,
+    trunkTube.capEnd
+  );
+  const shaftTube = builder.recordedTubes[1];
+  lod1Builder.addTube(
+    shaftTube.points,
+    shaftTube.radii,
+    5,
+    shaftTube.baseColor,
+    shaftTube.aoStart,
+    shaftTube.aoEnd,
+    shaftTube.windStart,
+    shaftTube.windEnd,
+    shaftTube.capEnd
+  );
+  for (let f = 0; f < builder.recordedFronds.length; f++) {
+    emitFrond(lod1Builder, builder.recordedFronds[f], 4);
+  }
+  const lod1 = lod1Builder.finalize(lod0Meta);
+
+  return { lod0, lod1 };
 }
 
-function generateGuaduaClump(species: TreeSpeciesParams, seed: number, isLod1: boolean): RawTreeGeometryData {
+function generateGuaduaClumpPair(
+  species: TreeSpeciesParams,
+  seed: number
+): { lod0: RawTreeGeometryData; lod1: RawTreeGeometryData } {
   const rng = createSeededRng(seed);
-  const builder = new TreeMeshBuilder();
+  const builder = new TreeMeshBuilder(true);
 
-  const culmCount = isLod1 ? 5 : 8;
-  const culmSegs = isLod1 ? 3 : 6;
-  const culmSides = isLod1 ? 4 : 5;
+  const culmCount = 8;
+  const culmSegs = 6;
+  const culmSides = 5;
   const leafTips: BranchTip[] = [];
 
   for (let c = 0; c < culmCount; c++) {
@@ -925,14 +1535,14 @@ function generateGuaduaClump(species: TreeSpeciesParams, seed: number, isLod1: b
       radii.push(rad * (1 - 0.46 * t));
     }
 
-    const nodeRingMod = isLod1 ? undefined : (segIdx: number) => (segIdx > 0 && segIdx < culmSegs ? 1.12 : 1.0);
+    const nodeRingMod = (segIdx: number) => (segIdx > 0 && segIdx < culmSegs ? 1.12 : 1.0);
     const tint = 0.88 + rng() * 0.22;
     const culmColor: [number, number, number] = [
       species.barkColor[0] * tint,
       species.barkColor[1] * tint,
       species.barkColor[2] * tint,
     ];
-    builder.addTube(points, radii, culmSides, culmColor, 0.58, 0.94, 0.0, 0.54, true, nodeRingMod);
+    builder.addTube(points, radii, culmSides, culmColor, 0.58, 0.94, 0.0, 0.54, true, nodeRingMod, 1);
 
     // Fine arching leaf plumes on upper 45% of each culm
     const startSeg = Math.max(1, Math.floor(culmSegs * 0.52));
@@ -948,38 +1558,39 @@ function generateGuaduaClump(species: TreeSpeciesParams, seed: number, isLod1: b
   }
 
   const woodTris = builder.triCount;
-  const maxCards = isLod1
-    ? Math.max(12, Math.floor((species.lod1MaxTris - woodTris) / 2))
-    : Math.max(36, Math.floor((species.lod0MaxTris - woodTris) / 2));
-  const targetCards = isLod1 ? Math.min(maxCards, 26) : Math.min(maxCards, species.leafDensity);
+  const maxCards = Math.max(36, Math.floor((species.lod0MaxTris - woodTris) / 2));
+  const targetCards = Math.min(maxCards, species.leafDensity);
   const perTip = Math.max(1, Math.floor(targetCards / Math.max(1, leafTips.length)));
   let rem = Math.max(0, targetCards - perTip * leafTips.length);
-  const cardSize = isLod1 ? species.leafCardSizeM * 2.25 : species.leafCardSizeM;
+  const cardSize = species.leafCardSizeM;
 
   for (const tip of leafTips) {
     const n = perTip + (rem > 0 ? 1 : 0);
     if (rem > 0) rem--;
-    addRandomLeafCardsAroundTip(builder, tip, n, cardSize, isLod1 ? 1.15 : 0.85, species, rng);
+    addRandomLeafCardsAroundTip(builder, tip, n, cardSize, 0.85, species, rng);
   }
 
-  return builder.finalize();
+  const lod0 = builder.finalize();
+  const lod0Meta = builder.lastFinalizeMeta!;
+
+  // Derive LOD1 directly from ALL 8 LOD0 culms (3 segments, 4 sides) + clustered leaf cards
+  const lod1Builder = new TreeMeshBuilder(false);
+  emitDerivedSkeleton(lod1Builder, builder.recordedTubes, species.lod1MaxTris, 140, 4, 4, 3);
+  const remainingLeafCards = Math.max(1, Math.floor((species.lod1MaxTris - lod1Builder.triCount) / 2));
+  emitClusteredLeafCards(lod1Builder, builder.recordedCards, lod0Meta, remainingLeafCards, 0.9);
+  const lod1 = lod1Builder.finalize(lod0Meta);
+
+  return { lod0, lod1 };
 }
 
 export function generateTreeModel(modelIndex: number): GeneratedTreeModel {
   const { species, variantIndex, seed } = getTreeModelMeta(modelIndex);
-  let lod0: RawTreeGeometryData;
-  let lod1: RawTreeGeometryData;
-
-  if (species.kind === 'palm') {
-    lod0 = generatePalmTree(species, seed, false);
-    lod1 = generatePalmTree(species, seed + 17, true);
-  } else if (species.kind === 'guadua') {
-    lod0 = generateGuaduaClump(species, seed, false);
-    lod1 = generateGuaduaClump(species, seed + 17, true);
-  } else {
-    lod0 = generateRecursiveTree(species, seed, false);
-    lod1 = generateRecursiveTree(species, seed + 17, true);
-  }
+  const pair =
+    species.kind === 'palm'
+      ? generatePalmTreePair(species, seed)
+      : species.kind === 'guadua'
+        ? generateGuaduaClumpPair(species, seed)
+        : generateRecursiveTreePair(species, seed);
 
   return {
     modelIndex,
@@ -987,8 +1598,8 @@ export function generateTreeModel(modelIndex: number): GeneratedTreeModel {
     displayName: species.displayName,
     variantIndex,
     seed,
-    lod0,
-    lod1,
+    lod0: pair.lod0,
+    lod1: pair.lod1,
   };
 }
 

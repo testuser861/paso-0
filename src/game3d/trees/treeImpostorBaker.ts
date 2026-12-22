@@ -14,6 +14,7 @@ export const IMPOSTOR_NORMAL_ROWS = 6; // 36 * 6 = 216 == 24 models * 9 views at
 export interface ImpostorModelMetric {
   width: number;
   height: number;
+  minY: number;
   centerX: number;
   centerZ: number;
 }
@@ -97,19 +98,24 @@ export function computeImpostorAtlasLayout(tileSizePx: number): ImpostorAtlasLay
   };
 }
 
-function computeModelImpostorMetrics(models: ReadonlyArray<GeneratedTreeModel>): ImpostorModelMetric[] {
+export function computeModelImpostorMetrics(models: ReadonlyArray<GeneratedTreeModel>): ImpostorModelMetric[] {
   return models.map((m) => {
     const min = m.lod0.bboxMin;
     const max = m.lod0.bboxMax;
-    const spanX = max[0] - min[0];
-    const spanZ = max[2] - min[2];
-    const maxHoriz = Math.max(spanX, spanZ, 1.0);
+    const maxAbsXZ = Math.max(
+      Math.abs(min[0]),
+      Math.abs(max[0]),
+      Math.abs(min[2]),
+      Math.abs(max[2]),
+      0.5
+    );
     const height = Math.max(max[1] - min[1], 1.0);
     return {
-      width: maxHoriz * 1.12,
-      height: height * 1.06,
-      centerX: (min[0] + max[0]) * 0.5,
-      centerZ: (min[2] + max[2]) * 0.5,
+      width: 2 * maxAbsXZ * 1.06,
+      height,
+      minY: min[1],
+      centerX: 0,
+      centerZ: 0,
     };
   });
 }
@@ -259,7 +265,8 @@ export function bakeTreeImpostorAtlas(
       const metric = metrics[mIdx];
       const halfW = metric.width * 0.5;
       const halfH = metric.height * 0.5;
-      const midY = models[mIdx].lod0.bboxMin[1] + metric.height * 0.48;
+      // Bottom edge of frame is exactly y = minY; camera is at midY with zero tilt, aimed at trunk axis (0, midY, 0)
+      const midY = metric.minY + halfH;
       const camDist = Math.max(24, metric.width * 2.2);
 
       camera.near = 0.5;
@@ -282,11 +289,11 @@ export function bakeTreeImpostorAtlas(
 
         const az = (v / IMPOSTOR_HORIZ_VIEWS) * Math.PI * 2;
         camera.position.set(
-          metric.centerX + Math.sin(az) * camDist,
-          midY + metric.height * 0.06,
-          metric.centerZ + Math.cos(az) * camDist
+          Math.sin(az) * camDist,
+          midY,
+          Math.cos(az) * camDist
         );
-        camera.lookAt(metric.centerX, midY, metric.centerZ);
+        camera.lookAt(0, midY, 0);
 
         renderer.setViewport(vpX, vpY, cellPx, cellPx);
         renderer.setScissor(vpX, vpY, cellPx, cellPx);
@@ -294,7 +301,7 @@ export function bakeTreeImpostorAtlas(
         renderer.render(bakeScene, camera);
       }
 
-      // View 8: zenith (top-down) view using square crown bounds
+      // View 8: zenith (top-down) view centered on trunk axis (0, 0)
       const topSlotIdx = mIdx * IMPOSTOR_VIEWS_PER_MODEL + IMPOSTOR_TOP_VIEW_INDEX;
       const tCol = topSlotIdx % cols;
       const tRowFromTop = Math.floor(topSlotIdx / cols);
@@ -307,8 +314,8 @@ export function bakeTreeImpostorAtlas(
       camera.bottom = -halfW;
       camera.up.set(0, 0, -1);
       camera.updateProjectionMatrix();
-      camera.position.set(metric.centerX, midY + camDist, metric.centerZ);
-      camera.lookAt(metric.centerX, midY, metric.centerZ);
+      camera.position.set(0, midY + camDist, 0);
+      camera.lookAt(0, midY, 0);
 
       renderer.setViewport(tvpX, tvpY, cellPx, cellPx);
       renderer.setScissor(tvpX, tvpY, cellPx, cellPx);

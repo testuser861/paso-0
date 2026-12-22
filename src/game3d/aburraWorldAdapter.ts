@@ -153,7 +153,19 @@ export function createValleWorldProps3D(
   const _treeHemiGround = new THREE.Color(0x4a5038);
   const _treeAmbientColor = new THREE.Color(0x000000);
   const _treeFogColor = new THREE.Color(0xbfd4e8);
+  let mainCamera: THREE.Camera | null = null;
   let disposed = false;
+
+  const prevSceneOnBeforeRender = scene.onBeforeRender;
+  scene.onBeforeRender = (r, s, camera, geometry, material, group) => {
+    if (!disposed && mainCamera && camera === mainCamera) {
+      camera.getWorldPosition(_camWorldPos);
+      world.setTreeCameraPos(_camWorldPos);
+    }
+    if (typeof prevSceneOnBeforeRender === 'function') {
+      prevSceneOnBeforeRender.call(scene, r, s, camera, geometry, material, group);
+    }
+  };
 
   const ensureSceneLights = () => {
     if (lightsScanned && cachedSunLight && cachedHemiLight) return;
@@ -350,8 +362,10 @@ export function createValleWorldProps3D(
       if (cameraOrPos instanceof THREE.Vector3) {
         _camWorldPos.copy(cameraOrPos);
       } else {
+        mainCamera = cameraOrPos;
         cameraOrPos.getWorldPosition(_camWorldPos);
       }
+      world.setTreeCameraPos(_camWorldPos);
 
       if (!streamer.getManifest()) {
         return { visibleChunks: 0, totalChunks: 0 };
@@ -608,6 +622,8 @@ export function createValleWorldProps3D(
     },
     dispose() {
       disposed = true;
+      scene.onBeforeRender = prevSceneOnBeforeRender;
+      mainCamera = null;
       if (idleTreeHandle !== null && typeof window !== 'undefined') {
         const w = window as unknown as { cancelIdleCallback?: (id: number) => void };
         if (idleTreeUsedRic && typeof w.cancelIdleCallback === 'function') {

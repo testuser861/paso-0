@@ -10,6 +10,7 @@ import {
   type BakedTreeImpostorAtlas,
 } from './treeImpostorBaker';
 import {
+  computeTreeLodSeed,
   createTreeMaterialSet,
   type TreeEnvironmentParams,
   type TreeMaterialSet,
@@ -107,7 +108,7 @@ export function classifyTreeLodPresence(
   const lod0 = distXZ <= lod0End + margin;
   const lod1 = distXZ >= lod0FadeStart - margin && distXZ <= lod1End + margin;
   const lod2 = distXZ >= lod1FadeStart - margin && distXZ <= maxDist + margin;
-  const lod1Shadow = distXZ > lod0End + margin && distXZ <= shadowDist + margin;
+  const lod1Shadow = distXZ >= lod0FadeStart - margin && distXZ <= shadowDist + margin;
   return { lod0, lod1, lod2, lod1Shadow };
 }
 
@@ -142,6 +143,7 @@ interface StoredTileRecord {
   tintR: Float32Array;
   tintG: Float32Array;
   tintB: Float32Array;
+  lodSeed: Float32Array;
   /** Compact 4x4 spatial sub-cells within the tile so 197m classify skips distant quarters of 500m tiles */
   subCellCount: number;
   subCellStart: Int32Array;
@@ -246,6 +248,21 @@ function createImpostorQuadGeometry(): THREE.BufferGeometry {
   const geo = new THREE.PlaneGeometry(1, 1, 1, 1);
   // Pivot at base center (y in [0, 1], x in [-0.5, 0.5])
   geo.translate(0, 0.5, 0);
+  return geo;
+}
+
+/** Creates a lightweight geometry wrapper sharing base vertex attributes while owning its own instanced attributes. */
+function createInstancedGeometryWrapper(baseGeo: THREE.BufferGeometry, lodSeedAttr: THREE.InstancedBufferAttribute): THREE.BufferGeometry {
+  const geo = new THREE.BufferGeometry();
+  for (const name of Object.keys(baseGeo.attributes)) {
+    geo.setAttribute(name, baseGeo.attributes[name]);
+  }
+  if (baseGeo.index) {
+    geo.setIndex(baseGeo.index);
+  }
+  geo.boundingBox = baseGeo.boundingBox;
+  geo.boundingSphere = baseGeo.boundingSphere;
+  geo.setAttribute('aLodSeed', lodSeedAttr);
   return geo;
 }
 
@@ -364,6 +381,9 @@ export class TreeSystem {
   private readonly lod0PoolState: PoolGrowthState[] = [];
   private readonly lod1PoolState: PoolGrowthState[] = [];
   private readonly lod1ShadowPoolState: PoolGrowthState[] = [];
+  private readonly lod0SeedAttrs: THREE.InstancedBufferAttribute[] = [];
+  private readonly lod1SeedAttrs: THREE.InstancedBufferAttribute[] = [];
+  private readonly lod1ShadowSeedAttrs: THREE.InstancedBufferAttribute[] = [];
 
   private lod2Mesh: THREE.InstancedMesh;
   private lod2PoolState: PoolGrowthState = { capacity: INITIAL_LOD2_CAP, count: 0 };
@@ -373,8 +393,10 @@ export class TreeSystem {
   private lod2ModelIdAttr!: THREE.InstancedBufferAttribute;
   private lod2RotYAttr!: THREE.InstancedBufferAttribute;
   private lod2SizeAttr!: THREE.InstancedBufferAttribute;
+  private lod2MinYAttr!: THREE.InstancedBufferAttribute;
   private lod2TintAttr!: THREE.InstancedBufferAttribute;
   private lod2NoFadeAttr!: THREE.InstancedBufferAttribute;
+  private lod2SeedAttr!: THREE.InstancedBufferAttribute;
 
   private readonly tiles = new Map<string, StoredTileRecord>();
   private readonly tileGrid = new Map<number, StoredTileRecord[]>();
@@ -428,6 +450,9 @@ export class TreeSystem {
   private readonly lod1ShadowMatArrs: Array<Float32Array | null> = new Array(TREE_MODEL_COUNT).fill(null);
   private readonly lod0ColArrs: Array<Float32Array | null> = new Array(TREE_MODEL_COUNT).fill(null);
   private readonly lod1ColArrs: Array<Float32Array | null> = new Array(TREE_MODEL_COUNT).fill(null);
+  private readonly lod0SeedArrs: Array<Float32Array | null> = new Array(TREE_MODEL_COUNT).fill(null);
+  private readonly lod1SeedArrs: Array<Float32Array | null> = new Array(TREE_MODEL_COUNT).fill(null);
+  private readonly lod1ShadowSeedArrs: Array<Float32Array | null> = new Array(TREE_MODEL_COUNT).fill(null);
   private readonly frustumPlanes = new Float32Array(24);
   private readonly _projScreenMatrix = new THREE.Matrix4();
   private readonly _frustum = new THREE.Frustum();
@@ -497,15 +522,18 @@ export class TreeSystem {
       );
       const ms = this.createShadowOnlyPoolMesh(g1, INITIAL_LOD1_SHADOW_CAP, `tree-lod1-shadow-${m}`);
 
-      this.lod0Meshes.push(m0);
-      this.lod1Meshes.push(m1);
-      this.lod1ShadowMeshes.push(ms);
+      this.lod0Meshes.push(m0.mesh);
+      this.lod1Meshes.push(m1.mesh);
+      this.lod1ShadowMeshes.push(ms.mesh);
+      this.lod0SeedAttrs.push(m0.seedAttr);
+      this.lod1SeedAttrs.push(m1.seedAttr);
+      this.lod1ShadowSeedAttrs.push(ms.seedAttr);
       this.lod0PoolState.push({ capacity: INITIAL_LOD0_CAP, count: 0 });
       this.lod1PoolState.push({ capacity: INITIAL_LOD1_CAP, count: 0 });
       this.lod1ShadowPoolState.push({ capacity: INITIAL_LOD1_SHADOW_CAP, count: 0 });
-      this.root.add(m0);
-      this.root.add(m1);
-      this.root.add(ms);
+      this.root.add(m0.mesh);
+      this.root.add(m1.mesh);
+      this.root.add(ms.mesh);
     }
 
     // 1 shared static LOD2 impostor InstancedMesh -> 49 main-pass draw calls max (<= 70)
@@ -514,13 +542,16 @@ export class TreeSystem {
   }
 
   private createStandardPoolMesh(
-    geo: THREE.BufferGeometry,
+    baseGeo: THREE.BufferGeometry,
     mat: THREE.MeshLambertMaterial,
     capacity: number,
     castShadow: boolean,
     receiveShadow: boolean,
     name: string
-  ): THREE.InstancedMesh {
+  ): { mesh: THREE.InstancedMesh; seedAttr: THREE.InstancedBufferAttribute } {
+    const seedAttr = new THREE.InstancedBufferAttribute(new Float32Array(capacity), 1);
+    seedAttr.setUsage(THREE.DynamicDrawUsage);
+    const geo = createInstancedGeometryWrapper(baseGeo, seedAttr);
     const mesh = new THREE.InstancedMesh(geo, mat, capacity);
     mesh.name = name;
     mesh.count = 0;
@@ -534,16 +565,19 @@ export class TreeSystem {
     colAttr.setUsage(THREE.DynamicDrawUsage);
     mesh.instanceColor = colAttr;
     if (castShadow) {
-      mesh.customDepthMaterial = this.materials.depthMaterial;
+      mesh.customDepthMaterial = this.materials.lod0DepthMaterial;
     }
-    return mesh;
+    return { mesh, seedAttr };
   }
 
   private createShadowOnlyPoolMesh(
-    geo: THREE.BufferGeometry,
+    baseGeo: THREE.BufferGeometry,
     capacity: number,
     name: string
-  ): THREE.InstancedMesh {
+  ): { mesh: THREE.InstancedMesh; seedAttr: THREE.InstancedBufferAttribute } {
+    const seedAttr = new THREE.InstancedBufferAttribute(new Float32Array(capacity), 1);
+    seedAttr.setUsage(THREE.DynamicDrawUsage);
+    const geo = createInstancedGeometryWrapper(baseGeo, seedAttr);
     const mesh = new THREE.InstancedMesh(geo, this.materials.shadowOnlyMaterial, capacity);
     mesh.name = name;
     mesh.count = 0;
@@ -551,8 +585,8 @@ export class TreeSystem {
     mesh.receiveShadow = false;
     mesh.frustumCulled = false;
     mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-    mesh.customDepthMaterial = this.materials.depthMaterial;
-    return mesh;
+    mesh.customDepthMaterial = this.materials.lod1ShadowDepthMaterial;
+    return { mesh, seedAttr };
   }
 
   private createImpostorPoolMesh(capacity: number): THREE.InstancedMesh {
@@ -560,27 +594,35 @@ export class TreeSystem {
     const modelIdArr = new Float32Array(capacity);
     const rotYArr = new Float32Array(capacity);
     const sizeArr = new Float32Array(capacity * 2);
+    const minYArr = new Float32Array(capacity);
     const tintArr = new Float32Array(capacity * 3);
     tintArr.fill(1.0);
     const noFadeArr = new Float32Array(capacity);
+    const seedArr = new Float32Array(capacity);
 
     this.lod2ModelIdAttr = new THREE.InstancedBufferAttribute(modelIdArr, 1);
     this.lod2RotYAttr = new THREE.InstancedBufferAttribute(rotYArr, 1);
     this.lod2SizeAttr = new THREE.InstancedBufferAttribute(sizeArr, 2);
+    this.lod2MinYAttr = new THREE.InstancedBufferAttribute(minYArr, 1);
     this.lod2TintAttr = new THREE.InstancedBufferAttribute(tintArr, 3);
     this.lod2NoFadeAttr = new THREE.InstancedBufferAttribute(noFadeArr, 1);
+    this.lod2SeedAttr = new THREE.InstancedBufferAttribute(seedArr, 1);
 
     this.lod2ModelIdAttr.setUsage(THREE.StaticDrawUsage);
     this.lod2RotYAttr.setUsage(THREE.StaticDrawUsage);
     this.lod2SizeAttr.setUsage(THREE.StaticDrawUsage);
+    this.lod2MinYAttr.setUsage(THREE.StaticDrawUsage);
     this.lod2TintAttr.setUsage(THREE.StaticDrawUsage);
     this.lod2NoFadeAttr.setUsage(THREE.StaticDrawUsage);
+    this.lod2SeedAttr.setUsage(THREE.StaticDrawUsage);
 
     geo.setAttribute('aModelId', this.lod2ModelIdAttr);
     geo.setAttribute('aTreeRotY', this.lod2RotYAttr);
     geo.setAttribute('aImpostorSize', this.lod2SizeAttr);
+    geo.setAttribute('aImpostorMinY', this.lod2MinYAttr);
     geo.setAttribute('aTintColor', this.lod2TintAttr);
     geo.setAttribute('aNoFade', this.lod2NoFadeAttr);
+    geo.setAttribute('aLodSeed', this.lod2SeedAttr);
 
     const mesh = new THREE.InstancedMesh(geo, this.impostorMaterial, capacity);
     mesh.name = 'tree-lod2-impostors';
@@ -598,9 +640,10 @@ export class TreeSystem {
 
     const newCap = roundUpBlock(Math.max(needed, state.capacity * 2), POOL_BLOCK_SIZE);
     const oldMesh = lod === 0 ? this.lod0Meshes[modelIdx] : this.lod1Meshes[modelIdx];
+    const oldSeedAttr = lod === 0 ? this.lod0SeedAttrs[modelIdx] : this.lod1SeedAttrs[modelIdx];
     const geo = lod === 0 ? this.lod0Geos[modelIdx] : this.lod1Geos[modelIdx];
     const mat = lod === 0 ? this.materials.lod0Material : this.materials.lod1Material;
-    const newMesh = this.createStandardPoolMesh(
+    const created = this.createStandardPoolMesh(
       geo,
       mat,
       newCap,
@@ -608,6 +651,7 @@ export class TreeSystem {
       true,
       oldMesh.name
     );
+    const newMesh = created.mesh;
     if (written > 0) {
       const oldMat = oldMesh.instanceMatrix.array as Float32Array;
       const newMat = newMesh.instanceMatrix.array as Float32Array;
@@ -615,18 +659,24 @@ export class TreeSystem {
       const oldCol = oldMesh.instanceColor!.array as Float32Array;
       const newCol = newMesh.instanceColor!.array as Float32Array;
       newCol.set(oldCol.subarray(0, written * 3));
+      (created.seedAttr.array as Float32Array).set((oldSeedAttr.array as Float32Array).subarray(0, written));
     }
     if (lod === 0) {
-      newMesh.customDepthMaterial = this.materials.depthMaterial;
+      newMesh.customDepthMaterial = this.materials.lod0DepthMaterial;
       this.lod0Meshes[modelIdx] = newMesh;
+      this.lod0SeedAttrs[modelIdx] = created.seedAttr;
       this.lod0MatArrs[modelIdx] = newMesh.instanceMatrix.array as Float32Array;
       this.lod0ColArrs[modelIdx] = newMesh.instanceColor!.array as Float32Array;
+      this.lod0SeedArrs[modelIdx] = created.seedAttr.array as Float32Array;
     } else {
       this.lod1Meshes[modelIdx] = newMesh;
+      this.lod1SeedAttrs[modelIdx] = created.seedAttr;
       this.lod1MatArrs[modelIdx] = newMesh.instanceMatrix.array as Float32Array;
       this.lod1ColArrs[modelIdx] = newMesh.instanceColor!.array as Float32Array;
+      this.lod1SeedArrs[modelIdx] = created.seedAttr.array as Float32Array;
     }
     this.root.remove(oldMesh);
+    oldMesh.geometry.dispose();
     oldMesh.dispose();
     this.root.add(newMesh);
     state.capacity = newCap;
@@ -638,15 +688,21 @@ export class TreeSystem {
 
     const newCap = roundUpBlock(Math.max(needed, state.capacity * 2), POOL_BLOCK_SIZE);
     const oldMesh = this.lod1ShadowMeshes[modelIdx];
-    const newMesh = this.createShadowOnlyPoolMesh(this.lod1Geos[modelIdx], newCap, oldMesh.name);
+    const oldSeedAttr = this.lod1ShadowSeedAttrs[modelIdx];
+    const created = this.createShadowOnlyPoolMesh(this.lod1Geos[modelIdx], newCap, oldMesh.name);
+    const newMesh = created.mesh;
     if (written > 0) {
       const oldMat = oldMesh.instanceMatrix.array as Float32Array;
       const newMat = newMesh.instanceMatrix.array as Float32Array;
       newMat.set(oldMat.subarray(0, written * 16));
+      (created.seedAttr.array as Float32Array).set((oldSeedAttr.array as Float32Array).subarray(0, written));
     }
     this.lod1ShadowMeshes[modelIdx] = newMesh;
+    this.lod1ShadowSeedAttrs[modelIdx] = created.seedAttr;
     this.lod1ShadowMatArrs[modelIdx] = newMesh.instanceMatrix.array as Float32Array;
+    this.lod1ShadowSeedArrs[modelIdx] = created.seedAttr.array as Float32Array;
     this.root.remove(oldMesh);
+    oldMesh.geometry.dispose();
     oldMesh.dispose();
     this.root.add(newMesh);
     state.capacity = newCap;
@@ -662,8 +718,10 @@ export class TreeSystem {
     const oldMidArr = this.lod2ModelIdAttr.array as Float32Array;
     const oldRotArr = this.lod2RotYAttr.array as Float32Array;
     const oldSizeArr = this.lod2SizeAttr.array as Float32Array;
+    const oldMinYArr = this.lod2MinYAttr.array as Float32Array;
     const oldTintArr = this.lod2TintAttr.array as Float32Array;
     const oldNoFadeArr = this.lod2NoFadeAttr.array as Float32Array;
+    const oldSeedArr = this.lod2SeedAttr.array as Float32Array;
     const copyCount = this.lod2HighWater;
 
     const newMesh = this.createImpostorPoolMesh(newCap);
@@ -672,14 +730,18 @@ export class TreeSystem {
       (this.lod2ModelIdAttr.array as Float32Array).set(oldMidArr.subarray(0, copyCount));
       (this.lod2RotYAttr.array as Float32Array).set(oldRotArr.subarray(0, copyCount));
       (this.lod2SizeAttr.array as Float32Array).set(oldSizeArr.subarray(0, copyCount * 2));
+      (this.lod2MinYAttr.array as Float32Array).set(oldMinYArr.subarray(0, copyCount));
       (this.lod2TintAttr.array as Float32Array).set(oldTintArr.subarray(0, copyCount * 3));
       (this.lod2NoFadeAttr.array as Float32Array).set(oldNoFadeArr.subarray(0, copyCount));
+      (this.lod2SeedAttr.array as Float32Array).set(oldSeedArr.subarray(0, copyCount));
       markAttrRange(newMesh.instanceMatrix, 0, copyCount * 16);
       markAttrRange(this.lod2ModelIdAttr, 0, copyCount);
       markAttrRange(this.lod2RotYAttr, 0, copyCount);
       markAttrRange(this.lod2SizeAttr, 0, copyCount * 2);
+      markAttrRange(this.lod2MinYAttr, 0, copyCount);
       markAttrRange(this.lod2TintAttr, 0, copyCount * 3);
       markAttrRange(this.lod2NoFadeAttr, 0, copyCount);
+      markAttrRange(this.lod2SeedAttr, 0, copyCount);
     }
     newMesh.count = this.lod2HighWater;
 
@@ -783,8 +845,10 @@ export class TreeSystem {
     const midArr = this.lod2ModelIdAttr.array as Float32Array;
     const rotArr = this.lod2RotYAttr.array as Float32Array;
     const sizeArr = this.lod2SizeAttr.array as Float32Array;
+    const minYArr = this.lod2MinYAttr.array as Float32Array;
     const tintArr = this.lod2TintAttr.array as Float32Array;
     const noFadeArr = this.lod2NoFadeAttr.array as Float32Array;
+    const seedArr = this.lod2SeedAttr.array as Float32Array;
 
     let write = 0;
     for (const tile of this.tiles.values()) {
@@ -795,8 +859,10 @@ export class TreeSystem {
         midArr.copyWithin(write, src, src + len);
         rotArr.copyWithin(write, src, src + len);
         sizeArr.copyWithin(write * 2, src * 2, (src + len) * 2);
+        minYArr.copyWithin(write, src, src + len);
         tintArr.copyWithin(write * 3, src * 3, (src + len) * 3);
         noFadeArr.copyWithin(write, src, src + len);
+        seedArr.copyWithin(write, src, src + len);
         tile.lod2Start = write;
       }
       write += len;
@@ -811,8 +877,10 @@ export class TreeSystem {
       markAttrRange(this.lod2ModelIdAttr, 0, write);
       markAttrRange(this.lod2RotYAttr, 0, write);
       markAttrRange(this.lod2SizeAttr, 0, write * 2);
+      markAttrRange(this.lod2MinYAttr, 0, write);
       markAttrRange(this.lod2TintAttr, 0, write * 3);
       markAttrRange(this.lod2NoFadeAttr, 0, write);
+      markAttrRange(this.lod2SeedAttr, 0, write);
     }
     return true;
   }
@@ -858,6 +926,8 @@ export class TreeSystem {
     const tintR = new Float32Array(n);
     const tintG = new Float32Array(n);
     const tintB = new Float32Array(n);
+    const lodSeed = new Float32Array(n);
+    const keyHash = hashString32(tileKey);
 
     let minX = Infinity;
     let maxX = -Infinity;
@@ -872,8 +942,10 @@ export class TreeSystem {
     const l2MidArr = this.lod2ModelIdAttr.array as Float32Array;
     const l2RotArr = this.lod2RotYAttr.array as Float32Array;
     const l2SizeArr = this.lod2SizeAttr.array as Float32Array;
+    const l2MinYArr = this.lod2MinYAttr.array as Float32Array;
     const l2TintArr = this.lod2TintAttr.array as Float32Array;
     const l2NoFadeArr = this.lod2NoFadeAttr.array as Float32Array;
+    const l2SeedArr = this.lod2SeedAttr.array as Float32Array;
     const metrics = this.impostorAtlas.metrics;
 
     for (let i = 0; i < n; i++) {
@@ -883,6 +955,7 @@ export class TreeSystem {
       const isPark = isParkMask ? isParkMask[i] === 1 : false;
       const modelIdx = selectTreeModelForInstance(t.isPalm, wx, wz, isPark);
       const p = computeTreeInstanceParams(wx, wz, t.scale, t.rotY, t.colorIdx);
+      const treeSeed = computeTreeLodSeed(keyHash, i);
 
       modelIds[i] = modelIdx;
       posX[i] = wx;
@@ -894,6 +967,7 @@ export class TreeSystem {
       tintR[i] = p.tintR;
       tintG[i] = p.tintG;
       tintB[i] = p.tintB;
+      lodSeed[i] = treeSeed;
 
       const h = this.modelHeights[modelIdx] * p.scale;
       if (wx < minX) minX = wx;
@@ -912,11 +986,13 @@ export class TreeSystem {
       const met = metrics[modelIdx];
       l2SizeArr[w * 2] = met.width;
       l2SizeArr[w * 2 + 1] = met.height;
+      l2MinYArr[w] = met.minY;
       const co = w * 3;
       l2TintArr[co] = p.tintR;
       l2TintArr[co + 1] = p.tintG;
       l2TintArr[co + 2] = p.tintB;
       l2NoFadeArr[w] = 0.0;
+      l2SeedArr[w] = treeSeed;
     }
 
     this.lod2Mesh.count = this.lod2HighWater;
@@ -924,8 +1000,10 @@ export class TreeSystem {
     markAttrRange(this.lod2ModelIdAttr, lod2Start, n);
     markAttrRange(this.lod2RotYAttr, lod2Start, n);
     markAttrRange(this.lod2SizeAttr, lod2Start * 2, n * 2);
+    markAttrRange(this.lod2MinYAttr, lod2Start, n);
     markAttrRange(this.lod2TintAttr, lod2Start * 3, n * 3);
     markAttrRange(this.lod2NoFadeAttr, lod2Start, n);
+    markAttrRange(this.lod2SeedAttr, lod2Start, n);
 
     // Group trees into compact 4x4 sub-cells so update() only scans quarters intersecting 197 m
     let finalModelIds = modelIds;
@@ -938,6 +1016,7 @@ export class TreeSystem {
     let finalTintR = tintR;
     let finalTintG = tintG;
     let finalTintB = tintB;
+    let finalLodSeed = lodSeed;
     let subCellCount = 1;
     let subCellStart = new Int32Array([0]);
     let subCellLen = new Int32Array([n]);
@@ -984,6 +1063,7 @@ export class TreeSystem {
       finalTintR = new Float32Array(n);
       finalTintG = new Float32Array(n);
       finalTintB = new Float32Array(n);
+      finalLodSeed = new Float32Array(n);
 
       const writePos = new Int32Array(offsets);
       for (let i = 0; i < n; i++) {
@@ -998,6 +1078,7 @@ export class TreeSystem {
         finalTintR[d] = tintR[i];
         finalTintG[d] = tintG[i];
         finalTintB[d] = tintB[i];
+        finalLodSeed[d] = lodSeed[i];
         const s9 = i * 9;
         const d9 = d * 9;
         finalRotMat9[d9] = rotMat9[s9];
@@ -1048,7 +1129,7 @@ export class TreeSystem {
     const gridCells: number[] = [];
     const rec: StoredTileRecord = {
       key: tileKey,
-      keyHash: hashString32(tileKey),
+      keyHash,
       count: n,
       minX,
       maxX,
@@ -1071,6 +1152,7 @@ export class TreeSystem {
       tintR: finalTintR,
       tintG: finalTintG,
       tintB: finalTintB,
+      lodSeed: finalLodSeed,
       subCellCount,
       subCellStart,
       subCellLen,
@@ -1296,6 +1378,9 @@ export class TreeSystem {
     const lsMatArrs = this.lod1ShadowMatArrs;
     const l0ColArrs = this.lod0ColArrs;
     const l1ColArrs = this.lod1ColArrs;
+    const l0SeedArrs = this.lod0SeedArrs;
+    const l1SeedArrs = this.lod1SeedArrs;
+    const lsSeedArrs = this.lod1ShadowSeedArrs;
     const l0Caps = this.lod0PoolState;
     const l1Caps = this.lod1PoolState;
     const lsCaps = this.lod1ShadowPoolState;
@@ -1305,6 +1390,9 @@ export class TreeSystem {
       lsMatArrs[m] = this.lod1ShadowMeshes[m].instanceMatrix.array as Float32Array;
       l0ColArrs[m] = this.lod0Meshes[m].instanceColor!.array as Float32Array;
       l1ColArrs[m] = this.lod1Meshes[m].instanceColor!.array as Float32Array;
+      l0SeedArrs[m] = this.lod0SeedAttrs[m].array as Float32Array;
+      l1SeedArrs[m] = this.lod1SeedAttrs[m].array as Float32Array;
+      lsSeedArrs[m] = this.lod1ShadowSeedAttrs[m].array as Float32Array;
     }
 
     const shadowsOn = this.shadowsEnabled;
@@ -1359,6 +1447,7 @@ export class TreeSystem {
           const tr = tile.tintR;
           const tg = tile.tintG;
           const tb = tile.tintB;
+          const lSeed = tile.lodSeed;
           const keyHash = tile.keyHash;
 
           const sCnt = tile.subCellCount;
@@ -1394,7 +1483,8 @@ export class TreeSystem {
               const y = py[i];
               const needLod0 = dSq <= lod0EndSq;
               const needLod1 = dSq >= lod1StartSq && dSq <= lod1EndSq;
-              const needShadowOnly = shadowsOn && dSq > lod0EndSq && dSq <= shadowEndSq;
+              // Include 45-65 m crossfade band so shadow-only LOD1 crossfades seamlessly with LOD0 shadow
+              const needShadowOnly = shadowsOn && dSq >= lod1StartSq && dSq <= shadowEndSq;
 
               let inFrustum = true;
               let shadowVisible = true;
@@ -1437,6 +1527,7 @@ export class TreeSystem {
                 colArr[co] = tr[i];
                 colArr[co + 1] = tg[i];
                 colArr[co + 2] = tb[i];
+                l0SeedArrs[mIdx]![w] = lSeed[i];
                 if (shadowsOn) {
                   shadowHash ^= Math.imul(keyHash ^ Math.imul(i + 1, 2654435761), 40503) >>> 0;
                   shadowCount++;
@@ -1455,6 +1546,7 @@ export class TreeSystem {
                 colArr[co] = tr[i];
                 colArr[co + 1] = tg[i];
                 colArr[co + 2] = tb[i];
+                l1SeedArrs[mIdx]![w] = lSeed[i];
               }
 
               if (needShadowOnly && shadowVisible) {
@@ -1464,6 +1556,7 @@ export class TreeSystem {
                 }
                 this.lod1ShadowWrite[mIdx] = w + 1;
                 setInstanceMatrixFromRot9(lsMatArrs[mIdx]!, w, x, y, z, rm9, i);
+                lsSeedArrs[mIdx]![w] = lSeed[i];
                 shadowHash ^= Math.imul(keyHash ^ Math.imul(i + 1, 2246822519) ^ 0x9e3779b9, 1597334677) >>> 0;
                 shadowCount++;
               }
@@ -1497,16 +1590,19 @@ export class TreeSystem {
       if (c0 > 0) {
         markAttrRange(m0.instanceMatrix, 0, c0 * 16);
         markAttrRange(m0.instanceColor!, 0, c0 * 3);
-        uploadBytes += c0 * (16 + 3) * 4;
+        markAttrRange(this.lod0SeedAttrs[m], 0, c0);
+        uploadBytes += c0 * (16 + 3 + 1) * 4;
       }
       if (c1 > 0) {
         markAttrRange(m1.instanceMatrix, 0, c1 * 16);
         markAttrRange(m1.instanceColor!, 0, c1 * 3);
-        uploadBytes += c1 * (16 + 3) * 4;
+        markAttrRange(this.lod1SeedAttrs[m], 0, c1);
+        uploadBytes += c1 * (16 + 3 + 1) * 4;
       }
       if (cs > 0) {
         markAttrRange(ms.instanceMatrix, 0, cs * 16);
-        uploadBytes += cs * 16 * 4;
+        markAttrRange(this.lod1ShadowSeedAttrs[m], 0, cs);
+        uploadBytes += cs * (16 + 1) * 4;
       }
       total0 += c0;
       total1 += c1;
@@ -1577,10 +1673,17 @@ export class TreeSystem {
     return this.materials.getDebugLodColors();
   }
 
+  /** Syncs the main camera position uniform immediately before rendering (e.g. from scene.onBeforeRender). */
+  setCameraPositionUniform(pos: { x: number; y: number; z: number }): void {
+    this.materials.uniforms.uCameraPos.value.set(pos.x, pos.y, pos.z);
+  }
+
   /** Exposes compiled shader sources & material flags for verification tests. */
   getMaterialsDebug(): {
     lod0Material: THREE.MeshLambertMaterial;
     lod1Material: THREE.MeshLambertMaterial;
+    lod0DepthMaterial: THREE.MeshDepthMaterial;
+    lod1ShadowDepthMaterial: THREE.MeshDepthMaterial;
     shadowOnlyMaterial: THREE.MeshBasicMaterial;
     impostorMaterial: THREE.ShaderMaterial;
     lod0MeshReceiveShadow: boolean;
@@ -1588,10 +1691,13 @@ export class TreeSystem {
     lod1ShadowMeshCastShadow: boolean;
     lod1ShadowMeshCount: number;
     impostorLayout: BakedTreeImpostorAtlas['layout'];
+    uCameraPos: THREE.Vector3;
   } {
     return {
       lod0Material: this.materials.lod0Material,
       lod1Material: this.materials.lod1Material,
+      lod0DepthMaterial: this.materials.lod0DepthMaterial,
+      lod1ShadowDepthMaterial: this.materials.lod1ShadowDepthMaterial,
       shadowOnlyMaterial: this.materials.shadowOnlyMaterial,
       impostorMaterial: this.impostorMaterial,
       lod0MeshReceiveShadow: this.lod0Meshes[0].receiveShadow,
@@ -1599,6 +1705,43 @@ export class TreeSystem {
       lod1ShadowMeshCastShadow: this.lod1ShadowMeshes[0].castShadow,
       lod1ShadowMeshCount: this.lod1ShadowMeshes.length,
       impostorLayout: this.impostorAtlas.layout,
+      uCameraPos: this.materials.uniforms.uCameraPos.value,
+    };
+  }
+
+  /** Exposes active pool buffers for seed/distance/growth parity tests. */
+  getPoolBuffersDebug(modelIdx: number): {
+    lod0: { count: number; capacity: number; matrices: Float32Array; seeds: Float32Array };
+    lod1: { count: number; capacity: number; matrices: Float32Array; seeds: Float32Array };
+    lod1Shadow: { count: number; capacity: number; matrices: Float32Array; seeds: Float32Array };
+    lod2: { count: number; capacity: number; matrices: Float32Array; seeds: Float32Array; modelIds: Float32Array };
+  } {
+    return {
+      lod0: {
+        count: this.lod0Meshes[modelIdx].count,
+        capacity: this.lod0PoolState[modelIdx].capacity,
+        matrices: this.lod0Meshes[modelIdx].instanceMatrix.array as Float32Array,
+        seeds: this.lod0SeedAttrs[modelIdx].array as Float32Array,
+      },
+      lod1: {
+        count: this.lod1Meshes[modelIdx].count,
+        capacity: this.lod1PoolState[modelIdx].capacity,
+        matrices: this.lod1Meshes[modelIdx].instanceMatrix.array as Float32Array,
+        seeds: this.lod1SeedAttrs[modelIdx].array as Float32Array,
+      },
+      lod1Shadow: {
+        count: this.lod1ShadowMeshes[modelIdx].count,
+        capacity: this.lod1ShadowPoolState[modelIdx].capacity,
+        matrices: this.lod1ShadowMeshes[modelIdx].instanceMatrix.array as Float32Array,
+        seeds: this.lod1ShadowSeedAttrs[modelIdx].array as Float32Array,
+      },
+      lod2: {
+        count: this.lod2HighWater,
+        capacity: this.lod2PoolState.capacity,
+        matrices: this.lod2Mesh.instanceMatrix.array as Float32Array,
+        seeds: this.lod2SeedAttr.array as Float32Array,
+        modelIds: this.lod2ModelIdAttr.array as Float32Array,
+      },
     };
   }
 
@@ -1664,15 +1807,19 @@ export class TreeSystem {
     const impModelIds = new Float32Array(TREE_MODEL_COUNT);
     const impRotY = new Float32Array(TREE_MODEL_COUNT);
     const impSizes = new Float32Array(TREE_MODEL_COUNT * 2);
+    const impMinY = new Float32Array(TREE_MODEL_COUNT);
     const impTints = new Float32Array(TREE_MODEL_COUNT * 3);
     impTints.fill(1.0);
     const impNoFade = new Float32Array(TREE_MODEL_COUNT);
     impNoFade.fill(1.0);
+    const impSeed = new Float32Array(TREE_MODEL_COUNT);
     impGeo.setAttribute('aModelId', new THREE.InstancedBufferAttribute(impModelIds, 1));
     impGeo.setAttribute('aTreeRotY', new THREE.InstancedBufferAttribute(impRotY, 1));
     impGeo.setAttribute('aImpostorSize', new THREE.InstancedBufferAttribute(impSizes, 2));
+    impGeo.setAttribute('aImpostorMinY', new THREE.InstancedBufferAttribute(impMinY, 1));
     impGeo.setAttribute('aTintColor', new THREE.InstancedBufferAttribute(impTints, 3));
     impGeo.setAttribute('aNoFade', new THREE.InstancedBufferAttribute(impNoFade, 1));
+    impGeo.setAttribute('aLodSeed', new THREE.InstancedBufferAttribute(impSeed, 1));
     const impMesh = new THREE.InstancedMesh(impGeo, this.impostorMaterial, TREE_MODEL_COUNT);
     impMesh.frustumCulled = false;
 
@@ -1700,6 +1847,8 @@ export class TreeSystem {
         impRotY[mIdx] = 0;
         impSizes[mIdx * 2] = metrics[mIdx].width;
         impSizes[mIdx * 2 + 1] = metrics[mIdx].height;
+        impMinY[mIdx] = metrics[mIdx].minY;
+        impSeed[mIdx] = computeTreeLodSeed(12345, mIdx);
       }
     }
     impMesh.instanceMatrix.needsUpdate = true;
@@ -1771,9 +1920,18 @@ export class TreeSystem {
     this.lod2FreeSlotTotal = 0;
     this.lod2HighWater = 0;
     this.totalRegisteredTrees = 0;
-    for (const m of this.lod0Meshes) m.dispose();
-    for (const m of this.lod1Meshes) m.dispose();
-    for (const m of this.lod1ShadowMeshes) m.dispose();
+    for (const m of this.lod0Meshes) {
+      m.geometry.dispose();
+      m.dispose();
+    }
+    for (const m of this.lod1Meshes) {
+      m.geometry.dispose();
+      m.dispose();
+    }
+    for (const m of this.lod1ShadowMeshes) {
+      m.geometry.dispose();
+      m.dispose();
+    }
     this.lod2Mesh.dispose();
     this.lod2Mesh.geometry.dispose();
     for (const g of this.lod0Geos) g.dispose();
