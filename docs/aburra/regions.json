@@ -181,9 +181,16 @@
         "Comuna 9 - Buenos Aires"
       ],
       "dentroDe": "Medellín",
-      "horneada": null,
+      "horneada": {
+        "fecha": "2026-12-22",
+        "tiles": 58,
+        "adminLevel": 8
+      },
       "integrada": null,
-      "teletransporte": null,
+      "teletransporte": {
+        "lat": 6.230121649784433,
+        "lng": -75.55214547624821
+      },
       "notas": "Comunas 8 y 9."
     },
     {
