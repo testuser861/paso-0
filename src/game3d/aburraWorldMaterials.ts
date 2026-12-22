@@ -120,8 +120,8 @@ export function createAburraWorldMaterials(
         metalness: 0.02,
         envMapIntensity: 0.20,
         polygonOffset: true,
-        polygonOffsetFactor: -2,
-        polygonOffsetUnits: -2,
+        polygonOffsetFactor: -4,
+        polygonOffsetUnits: -4,
       }),
       {
         cavityAo: 0.20,
@@ -144,6 +144,9 @@ export function createAburraWorldMaterials(
         roughnessMap: textures.asphaltRoughness,
         roughness: 0.88,
         metalness: 0.04,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+        polygonOffsetUnits: -2,
       }),
       {
         cavityAo: 0.28,
@@ -182,8 +185,8 @@ export function createAburraWorldMaterials(
         roughness: 0.95,
         metalness: 0.0,
         polygonOffset: true,
-        polygonOffsetFactor: -1,
-        polygonOffsetUnits: -1,
+        polygonOffsetFactor: 2,
+        polygonOffsetUnits: 2,
       }),
       { cavityAo: 0.20, vertexAoIndirectBoost: 0.24, nightBlendUniform }
     )
@@ -202,8 +205,8 @@ export function createAburraWorldMaterials(
         roughness: 0.93,
         envMapIntensity: 0.16,
         polygonOffset: true,
-        polygonOffsetFactor: -3,
-        polygonOffsetUnits: -3,
+        polygonOffsetFactor: -1,
+        polygonOffsetUnits: -1,
       }),
       { cavityAo: 0.24, vertexAoIndirectBoost: 0.3, nightBlendUniform }
     )
@@ -223,8 +226,8 @@ export function createAburraWorldMaterials(
         metalness: 0.0,
         envMapIntensity: 0.16,
         polygonOffset: true,
-        polygonOffsetFactor: -1,
-        polygonOffsetUnits: -1,
+        polygonOffsetFactor: -3,
+        polygonOffsetUnits: -3,
       }),
       { cavityAo: 0.30, vertexAoIndirectBoost: 0.45, nightBlendUniform }
     )
@@ -481,11 +484,40 @@ export function createAburraWorldMaterials(
     signalTrim,
     signalLens,
     props,
-    updateEnvironment(timeSec: number, nightAmount: number, rainAmount: number) {
-      waterTimeUniform.value = timeSec;
-      nightBlendUniform.value = nightAmount;
-      rainWetnessUniform.value = rainAmount;
-    },
+    updateEnvironment: (() => {
+      let lastNightBucket = -1;
+      let lastRainBucket = -1;
+      return (timeSec: number, nightAmount: number, rainAmount: number) => {
+        waterTimeUniform.value = timeSec;
+        const nightBucket = Math.round(nightAmount * 50);
+        const rainBucket = Math.round(rainAmount * 50);
+        const nightChanged = nightBucket !== lastNightBucket;
+        const rainChanged = rainBucket !== lastRainBucket;
+        if (nightChanged || rainChanged) {
+          lastNightBucket = nightBucket;
+          nightBlendUniform.value = nightAmount;
+          lampBulb.emissiveIntensity = 0.35 + nightAmount * 3.65 + rainAmount * 0.7;
+
+          const dryRoadEnv = 0.20 * (1 - nightAmount * 0.55);
+          const roadEnv = dryRoadEnv + rainAmount * (1.35 - dryRoadEnv);
+          roads.envMapIntensity = roadEnv;
+          bridges.envMapIntensity = roadEnv;
+
+          const dryWalkEnv = 0.16 * (1 - nightAmount * 0.55);
+          const walkEnv = dryWalkEnv + rainAmount * (0.95 - dryWalkEnv);
+          sidewalks.envMapIntensity = walkEnv;
+          plazas.envMapIntensity = walkEnv;
+        }
+        if (rainChanged) {
+          lastRainBucket = rainBucket;
+          rainWetnessUniform.value = rainAmount;
+          roads.roughness = Math.max(0.14, 0.94 - rainAmount * 0.78);
+          bridges.roughness = Math.max(0.14, 0.88 - rainAmount * 0.72);
+          sidewalks.roughness = Math.max(0.28, 0.94 - rainAmount * 0.62);
+          plazas.roughness = Math.max(0.28, 0.93 - rainAmount * 0.60);
+        }
+      };
+    })(),
     setAnisotropy(anisotropy: number) {
       textures.setAnisotropy(anisotropy);
     },

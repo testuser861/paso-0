@@ -146,7 +146,10 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
       const edges = stepGamepadEdges(edgeTracker, readout);
 
       if (readout.connected) {
-        const navEv = stepGamepadMenuNav(repeater, readout, edges, nowMs);
+        const modal = stateRef.current.activeModal;
+        const navEv = stepGamepadMenuNav(repeater, readout, edges, nowMs, {
+          allowStickNav: modal !== 'map',
+        });
         syncStatus(true, readout.profile, readout.displayName);
         if (!gpPrimed) {
           // Baseline buttons/sticks already held when TitleScreen mounts so returning from
@@ -155,7 +158,6 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
           rafId = requestAnimationFrame(tick);
           return;
         }
-        const modal = stateRef.current.activeModal;
 
         if (modal === 'settings') {
           if (navEv.dir || navEv.confirm || navEv.back || navEv.lb || navEv.rb || navEv.altX || navEv.altY || navEv.start) {
@@ -164,11 +166,23 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
             }
           }
         } else if (modal === 'map') {
-          const zoomDelta = (readout.throttle - readout.brake) * 1.4;
+          const zoomDelta = readout.throttle - readout.brake - readout.lookY * 0.9;
           const hasActivity =
-            Boolean(navEv.dir || navEv.confirm || navEv.back || navEv.lb || navEv.rb || navEv.altX || navEv.altY || navEv.start) ||
-            Math.hypot(readout.moveX, readout.moveY) > 0.1 ||
-            Math.abs(zoomDelta) > 0.05;
+            Boolean(
+              navEv.dir ||
+                navEv.confirm ||
+                navEv.back ||
+                navEv.lb ||
+                navEv.rb ||
+                navEv.altX ||
+                navEv.altY ||
+                navEv.start ||
+                edges.l3 ||
+                edges.r3
+            ) ||
+            Math.abs(readout.moveX) > 0.02 ||
+            Math.abs(readout.moveY) > 0.02 ||
+            Math.abs(zoomDelta) > 0.02;
           if (hasActivity) {
             window.dispatchEvent(
               new CustomEvent('caldas:gp-map-control', {
@@ -177,6 +191,8 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                   panX: readout.moveX,
                   panY: readout.moveY,
                   zoomDelta,
+                  l3: edges.l3,
+                  r3: edges.r3,
                   dt,
                 },
               })

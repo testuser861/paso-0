@@ -5,6 +5,7 @@ import { CALDAS_MAP } from '../game/geo';
 import type { GraphicsPreset } from '../game/graphicsSettings';
 import { ABURRA_CALDAS_SPAWN, ABURRA_REGIONS, ABURRA_VALLEY_ORIGIN } from '../world/aburraConfig';
 import { createValleMapDefinition } from '../world/valleMap';
+import { snapToNearestGraphRoad } from '../world/streaming/aburraGraph';
 import { TileStreamer } from '../world/streaming/TileStreamer';
 import type { TileData } from '../world/streaming/types';
 import type { PlayableAreaEvaluation } from '../world/streaming/playableBoundary';
@@ -33,6 +34,18 @@ export interface ValleStreamingTelemetrySnapshot {
   jsHeapMb: number | null;
 }
 
+export interface ValleTeleportResult {
+  ok: boolean;
+  hasFloor: boolean;
+  groundY: number | null;
+  x: number;
+  z: number;
+  lat: number;
+  lng: number;
+  roadName?: string;
+  reason?: 'not_playable' | 'no_floor';
+}
+
 export interface ValleWorldProps3D extends WorldProps3D {
   readonly streamer: TileStreamer;
   readonly world: AburraStreamingWorld;
@@ -45,7 +58,7 @@ export interface ValleWorldProps3D extends WorldProps3D {
   ) => { x: number; z: number; blocked: boolean };
   getStreamingTelemetry: () => ValleStreamingTelemetrySnapshot;
   getLoadedNearAndMidTiles: () => ReadonlyArray<TileData>;
-  teleportFocus: (lat: number, lng: number) => Promise<void>;
+  teleportFocus: (lat: number, lng: number) => Promise<ValleTeleportResult>;
 }
 
 const METERS_PER_DEG_LAT = 110574;
@@ -103,6 +116,7 @@ export function createValleWorldProps3D(
   let lastFocusX = 0;
   let lastFocusZ = 0;
   let hasLastFocus = false;
+  let teleportFocusLock: { x: number; z: number; untilMs: number } | null = null;
   const loadedTilesScratch: TileData[] = [];
 
   const updateSpawnAndActivate = () => {
@@ -191,17 +205,38 @@ export function createValleWorldProps3D(
         return { visibleChunks: 0, totalChunks: 0 };
       }
 
-      const rawVx = hasLastFocus ? (_camWorldPos.x - lastFocusX) * 60 : 0;
-      const rawVz = hasLastFocus ? (_camWorldPos.z - lastFocusZ) * 60 : 0;
-      const speed = Math.hypot(rawVx, rawVz);
-      // Ignore single-frame jumps (startup/teleport) so lookahead doesn't shoot far away
-      const vx = speed > 120 ? 0 : rawVx;
-      const vz = speed > 120 ? 0 : rawVz;
-      lastFocusX = _camWorldPos.x;
-      lastFocusZ = _camWorldPos.z;
+      const nowMs = performance.now();
+      let focusX = _camWorldPos.x;
+      let focusZ = _camWorldPos.z;
+      let vx = 0;
+      let vz = 0;
+      let movingFast = false;
+
+      if (teleportFocusLock) {
+        const distToLock = Math.hypot(_camWorldPos.x - teleportFocusLock.x, _camWorldPos.z - teleportFocusLock.z);
+        if (nowMs >= teleportFocusLock.untilMs || distToLock < 180) {
+          teleportFocusLock = null;
+        } else {
+          focusX = teleportFocusLock.x;
+          focusZ = teleportFocusLock.z;
+        }
+      }
+
+      if (!teleportFocusLock) {
+        const rawVx = hasLastFocus ? (focusX - lastFocusX) * 60 : 0;
+        const rawVz = hasLastFocus ? (focusZ - lastFocusZ) * 60 : 0;
+        const speed = Math.hypot(rawVx, rawVz);
+        // Ignore single-frame jumps (startup/teleport) so lookahead doesn't shoot far away
+        vx = speed > 120 ? 0 : rawVx;
+        vz = speed > 120 ? 0 : rawVz;
+        movingFast = speed > 10 && speed <= 120;
+      }
+
+      lastFocusX = focusX;
+      lastFocusZ = focusZ;
       hasLastFocus = true;
 
-      streamer.update(_camWorldPos.x, _camWorldPos.z, vx, vz, speed > 10 && speed <= 120);
+      streamer.update(focusX, focusZ, vx, vz, movingFast);
       world.syncFromStreamer();
       world.flushBuildQueue(DEFAULT_MAX_TILES_PER_FRAME, DEFAULT_BUILD_BUDGET_MS);
       lastWorldStats = world.getStats();
@@ -225,10 +260,15 @@ export function createValleWorldProps3D(
     },
     setBuildingGlobalLighting(input: BuildingGlobalLightingInput) {
       _sunDir.set(input.sunDirX, input.sunDirY, input.sunDirZ);
-      _sunCol.setRGB(input.sunR, input.sunG, input.sunB);
-      _skyTop.setRGB(input.skyTopR, input.skyTopG, input.skyTopB);
-      _horizon.setRGB(input.horizonR, input.horizonG, input.horizonB);
-      _bounce.setRGB(input.groundBounceR, input.groundBounceG, input.groundBounceB);
+      _sunCol.setRGB(input.sunR, input.sunG, input.sunB, THREE.SRGBColorSpace);
+      _skyTop.setRGB(input.skyTopR, input.skyTopG, input.skyTopB, THREE.SRGBColorSpace);
+      _horizon.setRGB(input.horizonR, input.horizonG, input.horizonB, THREE.SRGBColorSpace);
+      _bounce.setRGB(
+        input.groundBounceR,
+        input.groundBounceG,
+        input.groundBounceB,
+        THREE.SRGBColorSpace
+      );
       materials.setGlobalLighting?.(_sunDir, _sunCol, _skyTop, _horizon, _bounce, input.twilight01);
     },
     setLivePlaces() {
@@ -285,22 +325,93 @@ export function createValleWorldProps3D(
       }
       return loadedTilesScratch;
     },
-    async teleportFocus(lat: number, lng: number) {
+    async teleportFocus(lat: number, lng: number): Promise<ValleTeleportResult> {
+      if (!streamer.getManifest()) {
+        await streamer.init();
+      }
       const origin = streamer.getManifest()?.origin ?? ABURRA_VALLEY_ORIGIN;
       const mPerDegLng = 111320 * Math.cos((origin.lat * Math.PI) / 180);
-      const tx = (lng - origin.lng) * mPerDegLng;
-      const tz = -(lat - origin.lat) * METERS_PER_DEG_LAT;
+      let tx = (lng - origin.lng) * mPerDegLng;
+      let tz = -(lat - origin.lat) * METERS_PER_DEG_LAT;
+      let snappedRoadName = '';
+
+      // Re-snap onto the nearest playable road segment so teleport always lands on a road
+      const graph = streamer.getGraph();
+      if (graph) {
+        const snapped = snapToNearestGraphRoad(graph, tx, tz, 650, (px, pz) =>
+          streamer.isInsidePlayableArea(px, pz)
+        );
+        if (snapped) {
+          tx = snapped.x;
+          tz = snapped.z;
+          snappedRoadName = snapped.roadName;
+        }
+      }
+
+      const finalLat = origin.lat - tz / METERS_PER_DEG_LAT;
+      const finalLng = origin.lng + tx / mPerDegLng;
+
+      if (!streamer.isInsidePlayableArea(tx, tz)) {
+        return {
+          ok: false,
+          hasFloor: false,
+          groundY: null,
+          x: tx,
+          z: tz,
+          lat: finalLat,
+          lng: finalLng,
+          reason: 'not_playable',
+        };
+      }
+
+      teleportFocusLock = { x: tx, z: tz, untilMs: performance.now() + 8000 };
       lastFocusX = tx;
       lastFocusZ = tz;
-      streamer.update(tx, tz, 0, 0, false);
-      await streamer.waitForIdle();
-      world.syncFromStreamer();
-      let guard = 0;
-      while (world.getStats().queuedBuilds > 0 && guard < 18) {
-        world.flushBuildQueue(1, 16);
-        guard++;
+      hasLastFocus = true;
+
+      try {
+        streamer.update(tx, tz, 0, 0, false);
+        await streamer.waitForIdle();
+        world.syncFromStreamer();
+        let guard = 0;
+        while (world.getStats().queuedBuilds > 0 && guard < 36) {
+          world.flushBuildQueue(2, 24);
+          guard++;
+        }
+        lastWorldStats = world.getStats();
+
+        const groundY = world.heightAt(tx, tz);
+        const ready = streamer.isPositionReady(tx, tz);
+        if (!ready || groundY === null || !Number.isFinite(groundY)) {
+          teleportFocusLock = null;
+          return {
+            ok: false,
+            hasFloor: false,
+            groundY: null,
+            x: tx,
+            z: tz,
+            lat: finalLat,
+            lng: finalLng,
+            reason: 'no_floor',
+          };
+        }
+
+        // Keep lock briefly so the next frames keep streaming around the destination while camera snaps
+        teleportFocusLock = { x: tx, z: tz, untilMs: performance.now() + 1500 };
+        return {
+          ok: true,
+          hasFloor: true,
+          groundY,
+          x: tx,
+          z: tz,
+          lat: finalLat,
+          lng: finalLng,
+          roadName: snappedRoadName || undefined,
+        };
+      } catch (err) {
+        teleportFocusLock = null;
+        throw err;
       }
-      lastWorldStats = world.getStats();
     },
     dispose() {
       disposed = true;

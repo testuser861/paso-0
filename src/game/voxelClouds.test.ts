@@ -5,12 +5,23 @@ import type { WeatherState, WeatherType } from './types';
 import {
   buildVoxelCloudMesh,
   computeCloudColumnBaseLayer,
+  computeValleCloudBaseAltitudeMASL,
+  computeValleCloudBaseAltitudeY,
   computeVoxelCloudLightingWeights,
   computeVoxelCloudWeatherParams,
   createVoxelCloudMeshBuffers,
   createVoxelCloudSpawnSeed,
   evaluateCloudVoxelDensity,
   evaluateCloudVoxelDensityAtWorld,
+  VALLE_CLOUD_BASE_MASL,
+  VALLE_CLOUD_DEFAULT_HEIGHT_BASE_M,
+  VALLE_CLOUD_HORIZON_CELL_XZ,
+  VALLE_CLOUD_HORIZON_GRID_SIZE,
+  VALLE_CLOUD_HORIZON_INNER_SKIP_M,
+  VALLE_CLOUD_HORIZON_MAX_QUADS,
+  VALLE_CLOUD_MAX_MASL,
+  VALLE_CLOUD_MIN_MASL,
+  VALLE_CLOUD_WORLD_SCALE,
   VOXEL_CLOUD_CELL_XZ,
   VOXEL_CLOUD_CELL_Y,
   VOXEL_CLOUD_FAR_CELL_XZ,
@@ -610,3 +621,127 @@ test('computeVoxelCloudLightingWeights keeps day bright, transitions smoothly th
     `expected midpoint night weather clouds: presetNight=${presetNightMidLuma}, day=${noonLuma}`
   );
 });
+
+test('Valle de Aburrá cloud bases stay within 2400-3000 m s.n.m. (1100-1700 m game Y) and respond to weather and time of day', () => {
+  const allWeathers = Object.keys(VALLE_CLOUD_BASE_MASL) as WeatherType[];
+  const minY = VALLE_CLOUD_MIN_MASL - VALLE_CLOUD_DEFAULT_HEIGHT_BASE_M; // 1100
+  const maxY = VALLE_CLOUD_MAX_MASL - VALLE_CLOUD_DEFAULT_HEIGHT_BASE_M; // 1700
+
+  for (const kind of allWeathers) {
+    const w = makeWeather(kind);
+    for (let h = 0; h < 24; h += 2) {
+      const masl = computeValleCloudBaseAltitudeMASL(w, h);
+      const y = computeValleCloudBaseAltitudeY(w, h, VALLE_CLOUD_DEFAULT_HEIGHT_BASE_M);
+      assert.ok(
+        masl >= VALLE_CLOUD_MIN_MASL && masl <= VALLE_CLOUD_MAX_MASL,
+        `${kind}@${h}h masl=${masl} out of [${VALLE_CLOUD_MIN_MASL}, ${VALLE_CLOUD_MAX_MASL}]`
+      );
+      assert.ok(
+        y >= minY && y <= maxY,
+        `${kind}@${h}h gameY=${y} out of [${minY}, ${maxY}]`
+      );
+    }
+  }
+
+  // Midday clear base > dawn/night clear base > storm/fog base
+  const clearAfternoon = computeValleCloudBaseAltitudeMASL(makeWeather('clear'), 14);
+  const clearDawn = computeValleCloudBaseAltitudeMASL(makeWeather('clear'), 5);
+  const overcastMidday = computeValleCloudBaseAltitudeMASL(makeWeather('overcast'), 12);
+  const stormMidday = computeValleCloudBaseAltitudeMASL(makeWeather('storm'), 12);
+  const fogDawn = computeValleCloudBaseAltitudeMASL(makeWeather('night_fog'), 5);
+
+  assert.ok(
+    clearAfternoon > clearDawn,
+    `expected solar heating to lift clear clouds (${clearAfternoon} > ${clearDawn})`
+  );
+  assert.ok(
+    clearAfternoon > overcastMidday && overcastMidday > stormMidday,
+    `expected clear (${clearAfternoon}) > overcast (${overcastMidday}) > storm (${stormMidday})`
+  );
+  assert.ok(fogDawn <= 2460, `expected low pre-dawn fog stratus near 2400-2460m, got ${fogDawn}`);
+
+  // Transitions interpolate smoothly without jumps
+  const transMid = computeValleCloudBaseAltitudeMASL(makeWeather('clear', 'storm', 0.5), 14);
+  const stormAfternoon = computeValleCloudBaseAltitudeMASL(makeWeather('storm'), 14);
+  assert.ok(
+    transMid < clearAfternoon && transMid > stormAfternoon,
+    `expected blended transition altitude (${transMid}) between storm (${stormAfternoon}) and clear (${clearAfternoon})`
+  );
+
+  // Even extreme spawn seed shifts stay clamped to [2400, 3000] m s.n.m.
+  const lowSeed = { ...createVoxelCloudSpawnSeed(() => 0), altitudeShiftM: -100 };
+  const highSeed = { ...createVoxelCloudSpawnSeed(() => 1), altitudeShiftM: 100 };
+  assert.equal(
+    computeValleCloudBaseAltitudeY(makeWeather('night_fog'), 3, VALLE_CLOUD_DEFAULT_HEIGHT_BASE_M, lowSeed),
+    minY
+  );
+  assert.equal(
+    computeValleCloudBaseAltitudeY(makeWeather('night_frost'), 14, VALLE_CLOUD_DEFAULT_HEIGHT_BASE_M, highSeed),
+    maxY
+  );
+});
+
+test('Valle de Aburrá horizon LOD 2 cloud ring extends past 14 km, skips interior LOD 0/1 core, and stays above 2400 m s.n.m.', () => {
+  const seed = createVoxelCloudSpawnSeed(() => 0.42);
+  const weather = makeWeather('partly_cloudy');
+  const baseParams = computeVoxelCloudWeatherParams(weather, 0, 0, seed);
+  const horizonParams = {
+    ...baseParams,
+    macroFreq: baseParams.macroFreq * 0.22,
+    detailFreq: baseParams.detailFreq * 0.22,
+  };
+  const baseY = computeValleCloudBaseAltitudeY(weather, 12, VALLE_CLOUD_DEFAULT_HEIGHT_BASE_M, seed);
+
+  const horizonBuf = createVoxelCloudMeshBuffers(
+    VALLE_CLOUD_HORIZON_MAX_QUADS,
+    VALLE_CLOUD_HORIZON_GRID_SIZE
+  );
+  buildVoxelCloudMesh(
+    {
+      anchorCellX: 0,
+      anchorCellZ: 0,
+      params: horizonParams,
+      morphTime: 0,
+      sunDirX: 0.6,
+      sunDirY: 0.7,
+      sunDirZ: 0.3,
+      seed,
+      cellXZ: VALLE_CLOUD_HORIZON_CELL_XZ,
+      innerSkipRadiusM: VALLE_CLOUD_HORIZON_INNER_SKIP_M,
+      smoothPasses: 1,
+      sunRaySteps: 2,
+      maxQuads: VALLE_CLOUD_HORIZON_MAX_QUADS,
+    },
+    horizonBuf
+  );
+
+  assert.ok(
+    horizonBuf.quadCount > 300 && horizonBuf.quadCount <= VALLE_CLOUD_HORIZON_MAX_QUADS,
+    `horizon quads=${horizonBuf.quadCount}`
+  );
+
+  let minWorldR = Infinity;
+  let maxWorldR = 0;
+  for (let i = 0; i < horizonBuf.vertexCount; i++) {
+    const x = horizonBuf.positions[i * 3 + 0] * VALLE_CLOUD_WORLD_SCALE;
+    const y = horizonBuf.positions[i * 3 + 1] * VALLE_CLOUD_WORLD_SCALE;
+    const z = horizonBuf.positions[i * 3 + 2] * VALLE_CLOUD_WORLD_SCALE;
+    const r = Math.hypot(x, z);
+    if (r < minWorldR) minWorldR = r;
+    if (r > maxWorldR) maxWorldR = r;
+    assert.ok(
+      baseY + y >= VALLE_CLOUD_MIN_MASL - VALLE_CLOUD_DEFAULT_HEIGHT_BASE_M - 1e-6,
+      `horizon cloud dipped below 2400 m s.n.m.: gameY=${baseY + y}`
+    );
+  }
+  assert.ok(
+    minWorldR >= (VALLE_CLOUD_HORIZON_INNER_SKIP_M - VALLE_CLOUD_HORIZON_CELL_XZ) * VALLE_CLOUD_WORLD_SCALE,
+    `expected horizon LOD 2 to skip interior core, minWorldR=${minWorldR}`
+  );
+  assert.ok(
+    maxWorldR > 14000,
+    `expected horizon LOD 2 clouds past 14 km world radius, maxWorldR=${maxWorldR}`
+  );
+});
+
+

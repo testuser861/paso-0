@@ -8,6 +8,7 @@ import { ValleMapModal } from './ValleMapModal';
 interface MapPickerModalProps {
   open: boolean;
   mapId?: MapId;
+  mode?: 'gps' | 'teleport';
   playerPos: LatLng;
   playerHeading?: number;
   vehicles?: Vehicle[];
@@ -21,11 +22,13 @@ interface MapPickerModalProps {
   onClose: () => void;
   onSelectDestination: (dest: LatLng, label: string) => void;
   onClearDestination: () => void;
+  onTeleportDestination?: (dest: LatLng, label: string) => void;
 }
 
 export const MapPickerModal: React.FC<MapPickerModalProps> = ({
   open,
   mapId = 'caldas',
+  mode = 'gps',
   playerPos,
   playerHeading = -Math.PI / 2,
   vehicles = [],
@@ -39,17 +42,22 @@ export const MapPickerModal: React.FC<MapPickerModalProps> = ({
   onClose,
   onSelectDestination,
   onClearDestination,
+  onTeleportDestination,
 }) => {
   if (mapId === 'aburra') {
     return (
       <ValleMapModal
         open={open}
+        mode={mode}
         playerPos={playerPos}
         playerHeading={playerHeading}
         activeWaypoint={activeWaypoint}
+        gamepadConnected={gamepadConnected}
+        gamepadProfile={gamepadProfile}
         onClose={onClose}
         onSelectDestination={onSelectDestination}
         onClearDestination={onClearDestination}
+        onTeleportDestination={onTeleportDestination}
       />
     );
   }
@@ -57,6 +65,7 @@ export const MapPickerModal: React.FC<MapPickerModalProps> = ({
   return (
     <CaldasrottenMenuMap
       open={open}
+      mode={mode}
       playerPos={playerPos}
       playerHeading={playerHeading}
       vehicles={vehicles}
@@ -70,6 +79,7 @@ export const MapPickerModal: React.FC<MapPickerModalProps> = ({
       onClose={onClose}
       onSelectDestination={onSelectDestination}
       onClearDestination={handleClearDestinationFallback(onClearDestination)}
+      onTeleportDestination={onTeleportDestination}
     />
   );
 };

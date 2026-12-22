@@ -30,6 +30,20 @@ export const TERRAIN_NEAR_SAMPLE_STEP = 1;
 export const TERRAIN_MID_SAMPLE_STEP = 4;
 export const BASE_CELLS_PER_SIDE = 4; // 4x4 = 16 cells of 500 m inside each 2x2 km supertile
 
+// Road conformance & anti-poke-through algorithm constants
+export const ROAD_NEAR_SUBDIV_STEP_M = 4.0;
+export const ROAD_MID_SUBDIV_STEP_M = 10.0;
+export const ROAD_MAX_CROSS_SLOPE = 0.085; // ~4.8° smooth banking/camber on Andean hillsides
+export const ROAD_TERRAIN_CLEARANCE_M = 0.24; // minimum depression of terrain vertices below roadbed
+export const ROAD_SHOULDER_BLEND_M = 3.6; // smooth cut-and-fill embankment transition width
+export const ROAD_SKIRT_WIDTH_M = 0.55;
+export const ROAD_SKIRT_DROP_M = 1.15;
+export const ROAD_MITER_LIMIT = 1.85;
+export const ROAD_MID_EXTRA_LIFT_M = 0.22; // extra clearance over coarse mid-ring terrain cells
+export const ROAD_CORNER_MAX_FILLET_M = 5.5;
+export const SIDEWALK_CURB_HEIGHT_M = 0.14;
+export const SIDEWALK_SKIRT_DROP_M = 0.65;
+
 /** Converts absolute altitude in meters (as stored in graph.bin) to game Y (altitude - heightBase). */
 export function graphYToGameY(graphAltitudeM: number, heightBase: number): number {
   return graphAltitudeM - heightBase;
@@ -171,6 +185,15 @@ function clamp01(v: number): number {
   return v < 0 ? 0 : v > 1 ? 1 : v;
 }
 
+function clamp(v: number, lo: number, hi: number): number {
+  return v < lo ? lo : v > hi ? hi : v;
+}
+
+function smoothstep01(t: number): number {
+  const c = clamp01(t);
+  return c * c * (3 - 2 * c);
+}
+
 function makeLayerBuf(): ArchLayerBuffer {
   return { pos: [], norm: [], uv: [], col: [], matParams: [] };
 }
@@ -199,6 +222,19 @@ function pushTri(
 ): void {
   buf.pos.push(ax, ay, az, bx, by, bz, cx, cy, cz);
   buf.norm.push(nx, ny, nz, nx, ny, nz, nx, ny, nz);
+  buf.uv.push(au, av, bu, bv, cu, cv);
+  buf.col.push(r, g, b, r, g, b, r, g, b);
+}
+
+function pushTriSmooth(
+  buf: ArchLayerBuffer,
+  ax: number, ay: number, az: number, anx: number, any: number, anz: number, au: number, av: number,
+  bx: number, by: number, bz: number, bnx: number, bny: number, bnz: number, bu: number, bv: number,
+  cx: number, cy: number, cz: number, cnx: number, cny: number, cnz: number, cu: number, cv: number,
+  r: number, g: number, b: number
+): void {
+  buf.pos.push(ax, ay, az, bx, by, bz, cx, cy, cz);
+  buf.norm.push(anx, any, anz, bnx, bny, bnz, cnx, cny, cnz);
   buf.uv.push(au, av, bu, bv, cu, cv);
   buf.col.push(r, g, b, r, g, b, r, g, b);
 }
@@ -257,12 +293,12 @@ function sampleLocalTileHeightY(grid: DecodedHeightGrid, tileSizeM: number, lx: 
 }
 
 function roadYOffsetForClass(roadClass: number): number {
-  if (roadClass <= 0) return 0.14;
-  if (roadClass === 1) return 0.125;
-  if (roadClass === 2) return 0.11;
-  if (roadClass === 3) return 0.095;
-  if (roadClass === 4) return 0.085;
-  return 0.075;
+  if (roadClass <= 0) return 0.18;
+  if (roadClass === 1) return 0.165;
+  if (roadClass === 2) return 0.15;
+  if (roadClass === 3) return 0.135;
+  if (roadClass === 4) return 0.125;
+  return 0.115;
 }
 
 function sampleTerrainVertexColor(gameY: number, isUrban: boolean): [number, number, number] {
@@ -301,21 +337,19 @@ function buildTerrainSampleIndices(srcN: number, sampleStep: number): Int32Array
 }
 
 /**
- * Builds a local-space terrain BufferGeometry payload (centered at tile center) with:
- * - Optional downsampling via `sampleStep` (1 = full resolution, 4 = 32x32 for 126x126 grids)
- *   always preserving exact border samples 0 and srcN - 1
- * - Seamless edge normals using neighboring height grids when available
- * - 18 m hanging skirts along all 4 sides to seal T-junctions against coarser base/neighbor terrain
+ * Internal terrain geometry builder operating on an already-graded heightfield
+ * while preserving exact ungraded border heights and border normals for seamless tile stitching.
  */
-export function buildTileTerrainGeometryData(
-  grid: DecodedHeightGrid,
+function buildTileTerrainGeometryDataCore(
+  rawGrid: DecodedHeightGrid,
+  gradedHeightsY: Float32Array,
   tileSizeM: number,
   spacingM: number,
   neighbors?: NeighborHeightGrids,
   hasUrbanFeatures = false,
   sampleStep: number = TERRAIN_NEAR_SAMPLE_STEP
 ): RawIndexedGeometryData {
-  const srcN = grid.samplesPerSide;
+  const srcN = rawGrid.samplesPerSide;
   const srcSegs = srcN - 1;
   const sampleIdx = buildTerrainSampleIndices(srcN, sampleStep);
   const N = sampleIdx.length;
@@ -330,50 +364,59 @@ export function buildTileTerrainGeometryData(
   const uvs = new Float32Array(totalVerts * 2);
   const colors = new Float32Array(totalVerts * 3);
 
-  const sampleHeightWithNeighbors = (cx: number, rz: number): number => {
+  const sampleRawHeightWithNeighbors = (cx: number, rz: number): number => {
     if (cx < 0) {
       if (neighbors?.west && neighbors.west.samplesPerSide === srcN) {
         return neighbors.west.heightsY[Math.max(0, Math.min(srcN - 1, rz)) * srcN + (srcN - 2)];
       }
-      return grid.heightsY[Math.max(0, Math.min(srcN - 1, rz)) * srcN];
+      return rawGrid.heightsY[Math.max(0, Math.min(srcN - 1, rz)) * srcN];
     }
     if (cx >= srcN) {
       if (neighbors?.east && neighbors.east.samplesPerSide === srcN) {
         return neighbors.east.heightsY[Math.max(0, Math.min(srcN - 1, rz)) * srcN + 1];
       }
-      return grid.heightsY[Math.max(0, Math.min(srcN - 1, rz)) * srcN + (srcN - 1)];
+      return rawGrid.heightsY[Math.max(0, Math.min(srcN - 1, rz)) * srcN + (srcN - 1)];
     }
     if (rz < 0) {
       if (neighbors?.north && neighbors.north.samplesPerSide === srcN) {
         return neighbors.north.heightsY[(srcN - 2) * srcN + cx];
       }
-      return grid.heightsY[cx];
+      return rawGrid.heightsY[cx];
     }
     if (rz >= srcN) {
       if (neighbors?.south && neighbors.south.samplesPerSide === srcN) {
         return neighbors.south.heightsY[srcN + cx];
       }
-      return grid.heightsY[(srcN - 1) * srcN + cx];
+      return rawGrid.heightsY[(srcN - 1) * srcN + cx];
     }
-    return grid.heightsY[rz * srcN + cx];
+    return rawGrid.heightsY[rz * srcN + cx];
+  };
+
+  const sampleGradedHeight = (cx: number, rz: number): number => {
+    const ccx = cx < 0 ? 0 : cx >= srcN ? srcN - 1 : cx;
+    const crz = rz < 0 ? 0 : rz >= srcN ? srcN - 1 : rz;
+    return gradedHeightsY[crz * srcN + ccx];
   };
 
   for (let rz = 0; rz < N; rz++) {
     const sz = sampleIdx[rz];
     const lz = -half + sz * spacingM;
     const vCoord = 1 - sz / srcSegs;
+    const isBorderZ = sz === 0 || sz === srcN - 1;
     for (let cx = 0; cx < N; cx++) {
       const sx = sampleIdx[cx];
       const idx = rz * N + cx;
       const vi = idx * 3;
       const ui = idx * 2;
       const lx = -half + sx * spacingM;
-      const y = grid.heightsY[sz * srcN + sx];
+      const isBorder = isBorderZ || sx === 0 || sx === srcN - 1;
+      const y = isBorder ? rawGrid.heightsY[sz * srcN + sx] : gradedHeightsY[sz * srcN + sx];
 
-      const hL = sampleHeightWithNeighbors(sx - 1, sz);
-      const hR = sampleHeightWithNeighbors(sx + 1, sz);
-      const hD = sampleHeightWithNeighbors(sx, sz - 1);
-      const hU = sampleHeightWithNeighbors(sx, sz + 1);
+      // Preserve exact neighbor-stitched normals along tile borders; compute graded normals inside
+      const hL = isBorder ? sampleRawHeightWithNeighbors(sx - 1, sz) : sampleGradedHeight(sx - 1, sz);
+      const hR = isBorder ? sampleRawHeightWithNeighbors(sx + 1, sz) : sampleGradedHeight(sx + 1, sz);
+      const hD = isBorder ? sampleRawHeightWithNeighbors(sx, sz - 1) : sampleGradedHeight(sx, sz - 1);
+      const hU = isBorder ? sampleRawHeightWithNeighbors(sx, sz + 1) : sampleGradedHeight(sx, sz + 1);
       const nx = hL - hR;
       const ny = spacingM * 2;
       const nz = hD - hU;
@@ -504,6 +547,49 @@ export function buildTileTerrainGeometryData(
 }
 
 /**
+ * Builds a local-space terrain BufferGeometry payload (centered at tile center) with:
+ * - Optional downsampling via `sampleStep` (1 = full resolution, 4 = 32x32 for 126x126 grids)
+ *   always preserving exact border samples 0 and srcN - 1
+ * - Seamless edge normals using neighboring height grids when available
+ * - Optional local terrain-under-road grading when `roads` is provided so terrain never pokes through asphalt
+ * - 18 m hanging skirts along all 4 sides to seal T-junctions against coarser base/neighbor terrain
+ */
+export function buildTileTerrainGeometryData(
+  grid: DecodedHeightGrid,
+  tileSizeM: number,
+  spacingM: number,
+  neighbors?: NeighborHeightGrids,
+  hasUrbanFeatures = false,
+  sampleStep: number = TERRAIN_NEAR_SAMPLE_STEP,
+  roads?: ReadonlyArray<RenderRoad>
+): RawIndexedGeometryData {
+  let gradedHeightsY = grid.heightsY;
+  if (roads && roads.length > 0) {
+    const isMidRing = sampleStep > TERRAIN_NEAR_SAMPLE_STEP;
+    const profiles = buildAllConformedRoadProfiles(roads, grid, tileSizeM, isMidRing);
+    if (profiles.length > 0) {
+      gradedHeightsY = gradeTerrainHeightsUnderRoads(
+        grid.heightsY,
+        grid.samplesPerSide,
+        tileSizeM,
+        spacingM,
+        profiles,
+        isMidRing
+      );
+    }
+  }
+  return buildTileTerrainGeometryDataCore(
+    grid,
+    gradedHeightsY,
+    tileSizeM,
+    spacingM,
+    neighbors,
+    hasUrbanFeatures,
+    sampleStep
+  );
+}
+
+/**
  * Builds a 2x2 km coarse base terrain supertile partitioned into 16 (4x4) 500 m geometry groups
  * so cells covered by loaded fine terrain tiles can be masked out cleanly (0 z-fighting).
  */
@@ -626,68 +712,565 @@ export function compactBaseSupertileIndices(
   return write;
 }
 
-function appendRoadRibbon(
-  buf: ArchLayerBuffer,
+export interface ConformedRoadProfile {
+  road: RenderRoad;
+  isBridge: boolean;
+  halfW: number;
+  yOff: number;
+  count: number;
+  xs: Float32Array;
+  zs: Float32Array;
+  /** Centerline Y in game meters (already includes yOff). */
+  ys: Float32Array;
+  /** Mitered left/right world offsets from centerline (already scaled by halfW and miter factor). */
+  lOffX: Float32Array;
+  lOffZ: Float32Array;
+  rOffX: Float32Array;
+  rOffZ: Float32Array;
+  /** Unit perpendicular direction (left side) used for sidewalk and skirt projection. */
+  perpX: Float32Array;
+  perpZ: Float32Array;
+  /** Edge elevations matching left/right mitered edges (smoothly cross-slope clamped). */
+  leftYs: Float32Array;
+  rightYs: Float32Array;
+  /** Cumulative arc length in meters for distortion-free asphalt/sidewalk UVs. */
+  dists: Float32Array;
+  /** Unit upward surface normal tilted along both longitudinal pitch and cross-slope. */
+  nxs: Float32Array;
+  nys: Float32Array;
+  nzs: Float32Array;
+}
+
+/**
+ * Builds a terrain-conformed, corner-rounded, densely resampled, mitered, and longitudinally smoothed
+ * road profile for a single non-tunnel RenderRoad.
+ * Endpoints remain strictly locked in XZ and Y to preserve tile borders and graph intersections.
+ */
+export function buildConformedRoadProfile(
   road: RenderRoad,
   grid: DecodedHeightGrid,
   tileSizeM: number,
-  isBridge: boolean
-): void {
+  isMidRing = false
+): ConformedRoadProfile | null {
   const pts = road.ptsDm;
-  const vertCount = Math.floor(pts.length / 2);
-  if (vertCount < 2) return;
+  const rawCount = Math.floor(pts.length / 2);
+  if (rawCount < 2) return null;
 
+  const isBridge = Boolean(road.bridge);
   const halfW = Math.max(1.5, road.widthM * 0.5);
-  const yOff = roadYOffsetForClass(road.roadClass);
-  const tint = road.roadClass <= 1 ? 0.94 : road.roadClass === 5 ? 1.18 : 1.0;
+  const yOff = roadYOffsetForClass(road.roadClass) + (!isBridge && isMidRing ? ROAD_MID_EXTRA_LIFT_M : 0);
+  const stepM = isMidRing ? ROAD_MID_SUBDIV_STEP_M : ROAD_NEAR_SUBDIV_STEP_M;
+  const halfTile = tileSizeM * 0.5;
 
-  let accumDist = 0;
-  for (let i = 0; i < vertCount - 1; i++) {
-    const x0 = pts[i * 2] * 0.1;
-    const z0 = pts[i * 2 + 1] * 0.1;
-    const x1 = pts[(i + 1) * 2] * 0.1;
-    const z1 = pts[(i + 1) * 2 + 1] * 0.1;
-    const dx = x1 - x0;
-    const dz = z1 - z0;
-    const len = Math.hypot(dx, dz);
-    if (len < 0.05) continue;
+  // Step 1: deduplicate consecutive points while tracking optional bridge elevation yDm
+  const cleanX: number[] = [];
+  const cleanZ: number[] = [];
+  const cleanBridgeY: number[] = [];
+  for (let i = 0; i < rawCount; i++) {
+    const x = pts[i * 2] * 0.1;
+    const z = pts[i * 2 + 1] * 0.1;
+    const by = isBridge && road.yDm && road.yDm[i] !== undefined ? dmToGameY(road.yDm[i]) + 0.14 : NaN;
+    if (cleanX.length > 0) {
+      const prevIdx = cleanX.length - 1;
+      const d = Math.hypot(x - cleanX[prevIdx], z - cleanZ[prevIdx]);
+      if (d < 0.08 && i < rawCount - 1) continue;
+      if (d < 0.02) continue;
+    }
+    cleanX.push(x);
+    cleanZ.push(z);
+    cleanBridgeY.push(by);
+  }
+  if (cleanX.length < 2) return null;
 
-    const px = (-dz / len) * halfW;
-    const pz = (dx / len) * halfW;
+  // Step 2: gentle quadratic corner filleting on interior bends (locked endpoints!)
+  const smoothedX: number[] = [cleanX[0]];
+  const smoothedZ: number[] = [cleanZ[0]];
+  const smoothedBY: number[] = [cleanBridgeY[0]];
 
-    const y0 =
-      isBridge && road.yDm && road.yDm[i] !== undefined
-        ? dmToGameY(road.yDm[i]) + 0.12
-        : sampleLocalTileHeightY(grid, tileSizeM, x0, z0) + yOff;
-    const y1 =
-      isBridge && road.yDm && road.yDm[i + 1] !== undefined
-        ? dmToGameY(road.yDm[i + 1]) + 0.12
-        : sampleLocalTileHeightY(grid, tileSizeM, x1, z1) + yOff;
+  for (let i = 1; i < cleanX.length - 1; i++) {
+    const px = cleanX[i - 1];
+    const pz = cleanZ[i - 1];
+    const cx = cleanX[i];
+    const cz = cleanZ[i];
+    const nx = cleanX[i + 1];
+    const nz = cleanZ[i + 1];
 
-    const v0 = accumDist / 10;
-    accumDist += len;
-    const v1 = accumDist / 10;
+    const v0x = cx - px;
+    const v0z = cz - pz;
+    const v1x = nx - cx;
+    const v1z = nz - cz;
+    const l0 = Math.hypot(v0x, v0z);
+    const l1 = Math.hypot(v1x, v1z);
 
-    pushTri(buf, x0 + px, y0, z0 + pz, x1 + px, y1, z1 + pz, x1 - px, y1, z1 - pz, 0, 1, 0, 0, v0, 0, v1, 1, v1, tint, tint, tint);
-    pushTri(buf, x0 + px, y0, z0 + pz, x1 - px, y1, z1 - pz, x0 - px, y0, z0 - pz, 0, 1, 0, 0, v0, 1, v1, 1, v0, tint, tint, tint);
+    if (l0 >= 2.2 && l1 >= 2.2 && !isBridge) {
+      const u0x = v0x / l0;
+      const u0z = v0z / l0;
+      const u1x = v1x / l1;
+      const u1z = v1z / l1;
+      const dot = u0x * u1x + u0z * u1z;
+
+      if (dot < 0.985 && dot > -0.85) {
+        const fillet = Math.min(ROAD_CORNER_MAX_FILLET_M, l0 * 0.32, l1 * 0.32);
+        const ax = cx - u0x * fillet;
+        const az = cz - u0z * fillet;
+        const bx = cx + u1x * fillet;
+        const bz = cz + u1z * fillet;
+        const samples = dot < 0.55 ? 4 : 3;
+        for (let s = 0; s <= samples; s++) {
+          const t = s / samples;
+          const mt = 1 - t;
+          const qx = mt * mt * ax + 2 * mt * t * cx + t * t * bx;
+          const qz = mt * mt * az + 2 * mt * t * cz + t * t * bz;
+          if (Math.hypot(qx - smoothedX[smoothedX.length - 1], qz - smoothedZ[smoothedZ.length - 1]) > 0.08) {
+            smoothedX.push(qx);
+            smoothedZ.push(qz);
+            smoothedBY.push(NaN);
+          }
+        }
+        continue;
+      }
+    }
+
+    smoothedX.push(cx);
+    smoothedZ.push(cz);
+    smoothedBY.push(cleanBridgeY[i]);
+  }
+  const lastClean = cleanX.length - 1;
+  smoothedX.push(cleanX[lastClean]);
+  smoothedZ.push(cleanZ[lastClean]);
+  smoothedBY.push(cleanBridgeY[lastClean]);
+
+  // Step 3: dense arc-length resampling so roads hug hills continuously without chord poke-through
+  const resX: number[] = [smoothedX[0]];
+  const resZ: number[] = [smoothedZ[0]];
+  const resBY: number[] = [smoothedBY[0]];
+  for (let i = 0; i < smoothedX.length - 1; i++) {
+    const x0 = smoothedX[i];
+    const z0 = smoothedZ[i];
+    const x1 = smoothedX[i + 1];
+    const z1 = smoothedZ[i + 1];
+    const by0 = smoothedBY[i];
+    const by1 = smoothedBY[i + 1];
+    const segLen = Math.hypot(x1 - x0, z1 - z0);
+    if (segLen < 0.05) continue;
+    const divs = Math.max(1, Math.min(140, Math.ceil(segLen / stepM)));
+    for (let d = 1; d <= divs; d++) {
+      const t = d / divs;
+      resX.push(lerp(x0, x1, t));
+      resZ.push(lerp(z0, z1, t));
+      resBY.push(Number.isFinite(by0) && Number.isFinite(by1) ? lerp(by0, by1, t) : NaN);
+    }
+  }
+
+  const count = resX.length;
+  if (count < 2) return null;
+
+  const xs = new Float32Array(count);
+  const zs = new Float32Array(count);
+  const dists = new Float32Array(count);
+  for (let i = 0; i < count; i++) {
+    xs[i] = resX[i];
+    zs[i] = resZ[i];
+    if (i > 0) {
+      dists[i] = dists[i - 1] + Math.hypot(xs[i] - xs[i - 1], zs[i] - zs[i - 1]);
+    }
+  }
+
+  // Step 4: compute mitered tangent & perpendicular frames at every station
+  const lOffX = new Float32Array(count);
+  const lOffZ = new Float32Array(count);
+  const rOffX = new Float32Array(count);
+  const rOffZ = new Float32Array(count);
+  const perpX = new Float32Array(count);
+  const perpZ = new Float32Array(count);
+  const segDirX = new Float32Array(count - 1);
+  const segDirZ = new Float32Array(count - 1);
+
+  for (let i = 0; i < count - 1; i++) {
+    const dx = xs[i + 1] - xs[i];
+    const dz = zs[i + 1] - zs[i];
+    const len = Math.hypot(dx, dz) || 1;
+    segDirX[i] = dx / len;
+    segDirZ[i] = dz / len;
+  }
+
+  for (let i = 0; i < count; i++) {
+    let n0x = 0;
+    let n0z = 0;
+    let n1x = 0;
+    let n1z = 0;
+    if (i > 0) {
+      n0x = -segDirZ[i - 1];
+      n0z = segDirX[i - 1];
+    }
+    if (i < count - 1) {
+      n1x = -segDirZ[i];
+      n1z = segDirX[i];
+    }
+
+    let mx = i === 0 ? n1x : i === count - 1 ? n0x : n0x + n1x;
+    let mz = i === 0 ? n1z : i === count - 1 ? n0z : n0z + n1z;
+    const mLen = Math.hypot(mx, mz);
+    let miterScale = 1;
+
+    if (mLen > 1e-4) {
+      mx /= mLen;
+      mz /= mLen;
+      if (i > 0 && i < count - 1) {
+        const denom = mx * n0x + mz * n0z;
+        miterScale = clamp(1 / Math.max(1 / ROAD_MITER_LIMIT, denom), 1.0, ROAD_MITER_LIMIT);
+      }
+    } else {
+      mx = n1x || n0x || 1;
+      mz = n1z || n0z || 0;
+    }
+
+    perpX[i] = mx;
+    perpZ[i] = mz;
+    const wScaled = halfW * miterScale;
+    lOffX[i] = mx * wScaled;
+    lOffZ[i] = mz * wScaled;
+    rOffX[i] = -mx * wScaled;
+    rOffZ[i] = -mz * wScaled;
+  }
+
+  // Step 5: sample terrain height & clamped cross-slope banking at every station
+  const rawCenterY = new Float32Array(count);
+  const ys = new Float32Array(count);
+  const bankDelta = new Float32Array(count);
+
+  for (let i = 0; i < count; i++) {
+    const cx = xs[i];
+    const cz = zs[i];
+    if (isBridge && Number.isFinite(resBY[i])) {
+      rawCenterY[i] = resBY[i];
+      ys[i] = resBY[i];
+      bankDelta[i] = 0;
+      continue;
+    }
+
+    const hC = sampleLocalTileHeightY(grid, tileSizeM, cx, cz);
+    const hL = sampleLocalTileHeightY(grid, tileSizeM, cx + lOffX[i], cz + lOffZ[i]);
+    const hR = sampleLocalTileHeightY(grid, tileSizeM, cx + rOffX[i], cz + rOffZ[i]);
+    rawCenterY[i] = hC + yOff;
+
+    const isEndpoint = i === 0 || i === count - 1;
+    const nearBorder = Math.abs(cx) >= halfTile - 1.5 || Math.abs(cz) >= halfTile - 1.5;
 
     if (isBridge) {
-      // Concrete bridge deck underside & side parapets
-      const deckThick = 0.85;
-      pushTri(buf, x0 - px, y0 - deckThick, z0 - pz, x1 - px, y1 - deckThick, z1 - pz, x1 + px, y1 - deckThick, z1 + pz, 0, -1, 0, 0, v0, 0, v1, 1, v1, 0.56, 0.58, 0.60);
-      pushTri(buf, x0 - px, y0 - deckThick, z0 - pz, x1 + px, y1 - deckThick, z1 + pz, x0 + px, y0 - deckThick, z0 + pz, 0, -1, 0, 0, v0, 1, v1, 1, v0, 0.56, 0.58, 0.60);
+      ys[i] = hC + yOff;
+      bankDelta[i] = 0;
+    } else if (isEndpoint && nearBorder) {
+      // Lock tile-boundary vertices cleanly with zero cross-twist so neighboring tiles match seamlessly
+      ys[i] = Math.max(hC, hL, hR) * 0.15 + hC * 0.85 + yOff;
+      bankDelta[i] = 0;
+    } else {
+      const avgEdge = 0.5 * (hL + hR);
+      const rawSlope = (hL - hR) / Math.max(2.0, halfW * 2);
+      const clampedSlope = clamp(rawSlope, -ROAD_MAX_CROSS_SLOPE, ROAD_MAX_CROSS_SLOPE);
+      const bDelta = clampedSlope * halfW;
+      // Blend centerline subtly toward edge midpoint and lift gently on steep side-slopes
+      let targetY = lerp(hC, avgEdge, 0.35) + yOff;
+      const edgeDeficit = Math.max(hL + yOff - (targetY + bDelta), hR + yOff - (targetY - bDelta));
+      if (edgeDeficit > 0) {
+        targetY += edgeDeficit * 0.38;
+      }
+      // Guarantee centerline never sinks beneath the raw center sample on flat terrain
+      if (targetY < hC + yOff - 0.12) {
+        targetY = hC + yOff - 0.12;
+      }
+      ys[i] = targetY;
+      bankDelta[i] = bDelta;
+    }
+  }
 
+  // Step 6: 2-pass longitudinal smoothing along interior stations for butter-smooth driving
+  if (!isBridge && count >= 3) {
+    const tmpY = new Float32Array(count);
+    const tmpB = new Float32Array(count);
+    for (let pass = 0; pass < 2; pass++) {
+      tmpY[0] = ys[0];
+      tmpY[count - 1] = ys[count - 1];
+      tmpB[0] = bankDelta[0];
+      tmpB[count - 1] = bankDelta[count - 1];
+      for (let i = 1; i < count - 1; i++) {
+        tmpY[i] = ys[i - 1] * 0.25 + ys[i] * 0.5 + ys[i + 1] * 0.25;
+        tmpB[i] = bankDelta[i - 1] * 0.25 + bankDelta[i] * 0.5 + bankDelta[i + 1] * 0.25;
+      }
+      ys.set(tmpY);
+      bankDelta.set(tmpB);
+    }
+    // Keep smoothed interior elevation tightly bounded relative to raw terrain so roads never float/bury excessively
+    for (let i = 1; i < count - 1; i++) {
+      ys[i] = clamp(ys[i], rawCenterY[i] - 0.85, rawCenterY[i] + 1.05);
+    }
+  }
+
+  const leftYs = new Float32Array(count);
+  const rightYs = new Float32Array(count);
+  for (let i = 0; i < count; i++) {
+    leftYs[i] = ys[i] + bankDelta[i];
+    rightYs[i] = ys[i] - bankDelta[i];
+  }
+
+  // Step 7: compute true slope-aligned unit normals from longitudinal tangent x transverse edge vector
+  const nxs = new Float32Array(count);
+  const nys = new Float32Array(count);
+  const nzs = new Float32Array(count);
+  for (let i = 0; i < count; i++) {
+    const i0 = i > 0 ? i - 1 : i;
+    const i1 = i < count - 1 ? i + 1 : i;
+    const fx = xs[i1] - xs[i0];
+    const fy = ys[i1] - ys[i0];
+    const fz = zs[i1] - zs[i0];
+    const rx = rOffX[i] - lOffX[i];
+    const ry = rightYs[i] - leftYs[i];
+    const rz = rOffZ[i] - lOffZ[i];
+    // Cross(forward, leftToRight) points upward (+Y) with exact pitch & bank tilt
+    let nx = fy * rz - fz * ry;
+    let ny = fz * rx - fx * rz;
+    let nz = fx * ry - fy * rx;
+    if (ny < 0) {
+      nx = -nx;
+      ny = -ny;
+      nz = -nz;
+    }
+    const len = Math.hypot(nx, ny, nz);
+    if (len > 1e-5) {
+      nxs[i] = nx / len;
+      nys[i] = ny / len;
+      nzs[i] = nz / len;
+    } else {
+      nxs[i] = 0;
+      nys[i] = 1;
+      nzs[i] = 0;
+    }
+  }
+
+  return {
+    road,
+    isBridge,
+    halfW,
+    yOff,
+    count,
+    xs,
+    zs,
+    ys,
+    lOffX,
+    lOffZ,
+    rOffX,
+    rOffZ,
+    perpX,
+    perpZ,
+    leftYs,
+    rightYs,
+    dists,
+    nxs,
+    nys,
+    nzs,
+  };
+}
+
+function buildAllConformedRoadProfiles(
+  roads: ReadonlyArray<RenderRoad>,
+  grid: DecodedHeightGrid,
+  tileSizeM: number,
+  isMidRing: boolean
+): ConformedRoadProfile[] {
+  const out: ConformedRoadProfile[] = [];
+  for (let i = 0; i < roads.length; i++) {
+    const r = roads[i];
+    if (r.tunnel) continue;
+    const prof = buildConformedRoadProfile(r, grid, tileSizeM, isMidRing);
+    if (prof) out.push(prof);
+  }
+  return out;
+}
+
+/**
+ * Grades interior terrain grid vertices underneath every non-bridge conformed road profile
+ * so terrain triangles can NEVER poke through road asphalt, even across convex hills or steep slopes.
+ * Border vertices (cx===0, cx===srcN-1, rz===0, rz===srcN-1) remain strictly untouched for zero seams.
+ */
+export function gradeTerrainHeightsUnderRoads(
+  srcHeightsY: Float32Array,
+  srcN: number,
+  tileSizeM: number,
+  spacingM: number,
+  profiles: ReadonlyArray<ConformedRoadProfile>,
+  isMidRing = false
+): Float32Array {
+  let hasGroundRoad = false;
+  for (let i = 0; i < profiles.length; i++) {
+    if (!profiles[i].isBridge) {
+      hasGroundRoad = true;
+      break;
+    }
+  }
+  if (!hasGroundRoad) return srcHeightsY;
+
+  const graded = new Float32Array(srcHeightsY);
+  const halfTile = tileSizeM * 0.5;
+  const invSpacing = 1 / spacingM;
+  const clearance = isMidRing ? ROAD_TERRAIN_CLEARANCE_M + 0.14 : ROAD_TERRAIN_CLEARANCE_M;
+  const extraCore = isMidRing ? 4.2 : 0.45;
+  const blendW = isMidRing ? ROAD_SHOULDER_BLEND_M + 6.0 : ROAD_SHOULDER_BLEND_M;
+  const maxIdx = srcN - 2;
+
+  for (let p = 0; p < profiles.length; p++) {
+    const prof = profiles[p];
+    if (prof.isBridge) continue;
+    const coreHalfW = prof.halfW + extraCore;
+    const influenceR = coreHalfW + blendW;
+    const influenceRSq = influenceR * influenceR;
+
+    for (let k = 0; k < prof.count - 1; k++) {
+      const ax = prof.xs[k];
+      const az = prof.zs[k];
+      const bx = prof.xs[k + 1];
+      const bz = prof.zs[k + 1];
+      const vx = bx - ax;
+      const vz = bz - az;
+      const lenSq = vx * vx + vz * vz;
+      if (lenSq < 1e-5) continue;
+
+      const ayLow = Math.min(prof.leftYs[k], prof.rightYs[k]) - clearance;
+      const byLow = Math.min(prof.leftYs[k + 1], prof.rightYs[k + 1]) - clearance;
+
+      const minX = Math.min(ax, bx) - influenceR;
+      const maxX = Math.max(ax, bx) + influenceR;
+      const minZ = Math.min(az, bz) - influenceR;
+      const maxZ = Math.max(az, bz) + influenceR;
+
+      const c0 = Math.max(1, Math.floor((minX + halfTile) * invSpacing));
+      const c1 = Math.min(maxIdx, Math.ceil((maxX + halfTile) * invSpacing));
+      const r0 = Math.max(1, Math.floor((minZ + halfTile) * invSpacing));
+      const r1 = Math.min(maxIdx, Math.ceil((maxZ + halfTile) * invSpacing));
+
+      for (let rz = r0; rz <= r1; rz++) {
+        const gz = -halfTile + rz * spacingM;
+        const rowOff = rz * srcN;
+        for (let cx = c0; cx <= c1; cx++) {
+          const gx = -halfTile + cx * spacingM;
+          const t = clamp01(((gx - ax) * vx + (gz - az) * vz) / lenSq);
+          const dx = gx - (ax + vx * t);
+          const dz = gz - (az + vz * t);
+          const dSq = dx * dx + dz * dz;
+          if (dSq >= influenceRSq) continue;
+
+          const idx = rowOff + cx;
+          const targetY = lerp(ayLow, byLow, t);
+          const dist = Math.sqrt(dSq);
+          if (dist <= coreHalfW) {
+            if (targetY < graded[idx]) graded[idx] = targetY;
+          } else {
+            const blend = smoothstep01((dist - coreHalfW) / blendW);
+            const blendedY = lerp(targetY, srcHeightsY[idx], blend);
+            if (blendedY < graded[idx]) graded[idx] = blendedY;
+          }
+        }
+      }
+    }
+  }
+
+  return graded;
+}
+
+function appendConformedRoadRibbon(
+  buf: ArchLayerBuffer,
+  prof: ConformedRoadProfile,
+  grid: DecodedHeightGrid,
+  tileSizeM: number
+): void {
+  const { road, isBridge, halfW, count, xs, zs, lOffX, lOffZ, rOffX, rOffZ, perpX, perpZ, leftYs, rightYs, dists, nxs, nys, nzs } = prof;
+  const tint = road.roadClass <= 1 ? 0.94 : road.roadClass === 5 ? 1.18 : 1.0;
+  const skirtTint = tint * 0.76;
+
+  for (let i = 0; i < count - 1; i++) {
+    const lx0 = xs[i] + lOffX[i];
+    const lz0 = zs[i] + lOffZ[i];
+    const rx0 = xs[i] + rOffX[i];
+    const rz0 = zs[i] + rOffZ[i];
+    const ly0 = leftYs[i];
+    const ry0 = rightYs[i];
+
+    const lx1 = xs[i + 1] + lOffX[i + 1];
+    const lz1 = zs[i + 1] + lOffZ[i + 1];
+    const rx1 = xs[i + 1] + rOffX[i + 1];
+    const rz1 = zs[i + 1] + rOffZ[i + 1];
+    const ly1 = leftYs[i + 1];
+    const ry1 = rightYs[i + 1];
+
+    const v0 = dists[i] / 10;
+    const v1 = dists[i + 1] / 10;
+
+    const n0x = nxs[i];
+    const n0y = nys[i];
+    const n0z = nzs[i];
+    const n1x = nxs[i + 1];
+    const n1y = nys[i + 1];
+    const n1z = nzs[i + 1];
+
+    // Continuous mitered road deck with smooth slope-aligned normals (no outer gaps, no inner z-fighting)
+    pushTriSmooth(
+      buf,
+      lx0, ly0, lz0, n0x, n0y, n0z, 0, v0,
+      lx1, ly1, lz1, n1x, n1y, n1z, 0, v1,
+      rx1, ry1, rz1, n1x, n1y, n1z, 1, v1,
+      tint, tint, tint
+    );
+    pushTriSmooth(
+      buf,
+      lx0, ly0, lz0, n0x, n0y, n0z, 0, v0,
+      rx1, ry1, rz1, n1x, n1y, n1z, 1, v1,
+      rx0, ry0, rz0, n0x, n0y, n0z, 1, v0,
+      tint, tint, tint
+    );
+
+    if (isBridge) {
+      const deckThick = 0.85;
+      const dx = xs[i + 1] - xs[i];
+      const dz = zs[i + 1] - zs[i];
+      const len = Math.hypot(dx, dz) || 1;
+      const pnX = -dz / len;
+      const pnZ = dx / len;
+      // Deck underside
+      pushTri(buf, rx0, ry0 - deckThick, rz0, rx1, ry1 - deckThick, rz1, lx1, ly1 - deckThick, lz1, 0, -1, 0, 0, v0, 0, v1, 1, v1, 0.56, 0.58, 0.60);
+      pushTri(buf, rx0, ry0 - deckThick, rz0, lx1, ly1 - deckThick, lz1, lx0, ly0 - deckThick, lz0, 0, -1, 0, 0, v0, 1, v1, 1, v0, 0.56, 0.58, 0.60);
       // Left parapet
-      pushTri(buf, x0 + px, y0 - deckThick, z0 + pz, x0 + px, y0 + 0.85, z0 + pz, x1 + px, y1 + 0.85, z1 + pz, -dz / len, 0, dx / len, 0, 0, 0, 1, 1, 1, 0.68, 0.69, 0.70);
-      pushTri(buf, x0 + px, y0 - deckThick, z0 + pz, x1 + px, y1 + 0.85, z1 + pz, x1 + px, y1 - deckThick, z1 + pz, -dz / len, 0, dx / len, 0, 0, 1, 1, 1, 0, 0.68, 0.69, 0.70);
+      pushTri(buf, lx0, ly0 - deckThick, lz0, lx0, ly0 + 0.85, lz0, lx1, ly1 + 0.85, lz1, pnX, 0, pnZ, 0, 0, 0, 1, 1, 1, 0.68, 0.69, 0.70);
+      pushTri(buf, lx0, ly0 - deckThick, lz0, lx1, ly1 + 0.85, lz1, lx1, ly1 - deckThick, lz1, pnX, 0, pnZ, 0, 0, 1, 1, 1, 0, 0.68, 0.69, 0.70);
       // Right parapet
-      pushTri(buf, x1 - px, y1 - deckThick, z1 - pz, x1 - px, y1 + 0.85, z1 - pz, x0 - px, y0 + 0.85, z0 - pz, dz / len, 0, -dx / len, 0, 0, 0, 1, 1, 1, 0.68, 0.69, 0.70);
-      pushTri(buf, x1 - px, y1 - deckThick, z1 - pz, x0 - px, y0 + 0.85, z0 - pz, x0 - px, y0 - deckThick, z0 - pz, dz / len, 0, -dx / len, 0, 0, 1, 1, 1, 0, 0.68, 0.69, 0.70);
+      pushTri(buf, rx1, ry1 - deckThick, rz1, rx1, ry1 + 0.85, rz1, rx0, ry0 + 0.85, rz0, -pnX, 0, -pnZ, 0, 0, 0, 1, 1, 1, 0.68, 0.69, 0.70);
+      pushTri(buf, rx1, ry1 - deckThick, rz1, rx0, ry0 + 0.85, rz0, rx0, ry0 - deckThick, rz0, -pnX, 0, -pnZ, 0, 0, 1, 1, 1, 0, 0.68, 0.69, 0.70);
+    } else {
+      // Cut-and-fill shoulder skirts dipping beneath roadbed so sloped curves never reveal floating gaps
+      const lsx0 = lx0 + perpX[i] * ROAD_SKIRT_WIDTH_M;
+      const lsz0 = lz0 + perpZ[i] * ROAD_SKIRT_WIDTH_M;
+      const lsx1 = lx1 + perpX[i + 1] * ROAD_SKIRT_WIDTH_M;
+      const lsz1 = lz1 + perpZ[i + 1] * ROAD_SKIRT_WIDTH_M;
+      const rsx0 = rx0 - perpX[i] * ROAD_SKIRT_WIDTH_M;
+      const rsz0 = rz0 - perpZ[i] * ROAD_SKIRT_WIDTH_M;
+      const rsx1 = rx1 - perpX[i + 1] * ROAD_SKIRT_WIDTH_M;
+      const rsz1 = rz1 - perpZ[i + 1] * ROAD_SKIRT_WIDTH_M;
+
+      const lsy0 = ly0 - ROAD_SKIRT_DROP_M;
+      const lsy1 = ly1 - ROAD_SKIRT_DROP_M;
+      const rsy0 = ry0 - ROAD_SKIRT_DROP_M;
+      const rsy1 = ry1 - ROAD_SKIRT_DROP_M;
+
+      pushTri(buf, lsx0, lsy0, lsz0, lsx1, lsy1, lsz1, lx1, ly1, lz1, perpX[i] * 0.85, 0.52, perpZ[i] * 0.85, 0, v0, 0, v1, 0.12, v1, skirtTint, skirtTint, skirtTint);
+      pushTri(buf, lsx0, lsy0, lsz0, lx1, ly1, lz1, lx0, ly0, lz0, perpX[i] * 0.85, 0.52, perpZ[i] * 0.85, 0, v0, 0.12, v1, 0.12, v0, skirtTint, skirtTint, skirtTint);
+
+      pushTri(buf, rx0, ry0, rz0, rx1, ry1, rz1, rsx1, rsy1, rsz1, -perpX[i] * 0.85, 0.52, -perpZ[i] * 0.85, 0.88, v0, 0.88, v1, 1, v1, skirtTint, skirtTint, skirtTint);
+      pushTri(buf, rx0, ry0, rz0, rsx1, rsy1, rsz1, rsx0, rsy0, rsz0, -perpX[i] * 0.85, 0.52, -perpZ[i] * 0.85, 0.88, v0, 1, v1, 1, v0, skirtTint, skirtTint, skirtTint);
     }
   }
 
   // Bridge support pillars extending straight into the terrain below
   if (isBridge && road.pillarsDm && road.pillarsDm.length >= 2) {
+    const pts = road.ptsDm;
+    const vertCount = Math.floor(pts.length / 2);
     for (let i = 0; i < road.pillarsDm.length - 1; i += 2) {
       const px = road.pillarsDm[i] * 0.1;
       const pz = road.pillarsDm[i + 1] * 0.1;
@@ -712,7 +1295,8 @@ function appendRoadRibbon(
 function buildRoadAndTunnelData(
   roads: ReadonlyArray<RenderRoad>,
   grid: DecodedHeightGrid,
-  tileSizeM: number
+  tileSizeM: number,
+  precomputedProfiles?: ReadonlyArray<ConformedRoadProfile>
 ): {
   roads: RawNonIndexedGeometryData | null;
   bridges: RawNonIndexedGeometryData | null;
@@ -724,26 +1308,26 @@ function buildRoadAndTunnelData(
 
   for (let i = 0; i < roads.length; i++) {
     const r = roads[i];
-    if (r.tunnel) {
-      // Tunnels do not modify terrain; draw only their portals
-      if (r.tunnelPortalsDm && r.tunnelPortalsDm.length >= 2) {
-        const halfW = Math.max(3.5, r.widthM * 0.65);
-        for (let p = 0; p < r.tunnelPortalsDm.length - 1; p += 2) {
-          const px = r.tunnelPortalsDm[p] * 0.1;
-          const pz = r.tunnelPortalsDm[p + 1] * 0.1;
-          const gy = sampleLocalTileHeightY(grid, tileSizeM, px, pz);
-          // Concrete tunnel portal frame (two side piers + lintel)
-          pushBox(portalBuf, px - halfW, gy - 1.5, pz, 0.9, 6.2, 1.4, 0.52, 0.54, 0.56);
-          pushBox(portalBuf, px + halfW, gy - 1.5, pz, 0.9, 6.2, 1.4, 0.52, 0.54, 0.56);
-          pushBox(portalBuf, px, gy + 4.1, pz, halfW + 1.0, 1.6, 1.6, 0.45, 0.47, 0.49);
-        }
+    if (r.tunnel && r.tunnelPortalsDm && r.tunnelPortalsDm.length >= 2) {
+      const halfW = Math.max(3.5, r.widthM * 0.65);
+      for (let p = 0; p < r.tunnelPortalsDm.length - 1; p += 2) {
+        const px = r.tunnelPortalsDm[p] * 0.1;
+        const pz = r.tunnelPortalsDm[p + 1] * 0.1;
+        const gy = sampleLocalTileHeightY(grid, tileSizeM, px, pz);
+        pushBox(portalBuf, px - halfW, gy - 1.5, pz, 0.9, 6.2, 1.4, 0.52, 0.54, 0.56);
+        pushBox(portalBuf, px + halfW, gy - 1.5, pz, 0.9, 6.2, 1.4, 0.52, 0.54, 0.56);
+        pushBox(portalBuf, px, gy + 4.1, pz, halfW + 1.0, 1.6, 1.6, 0.45, 0.47, 0.49);
       }
-      continue;
     }
-    if (r.bridge) {
-      appendRoadRibbon(bridgeBuf, r, grid, tileSizeM, true);
+  }
+
+  const profiles = precomputedProfiles ?? buildAllConformedRoadProfiles(roads, grid, tileSizeM, false);
+  for (let i = 0; i < profiles.length; i++) {
+    const prof = profiles[i];
+    if (prof.isBridge) {
+      appendConformedRoadRibbon(bridgeBuf, prof, grid, tileSizeM);
     } else {
-      appendRoadRibbon(roadBuf, r, grid, tileSizeM, false);
+      appendConformedRoadRibbon(roadBuf, prof, grid, tileSizeM);
     }
   }
 
@@ -754,6 +1338,74 @@ function buildRoadAndTunnelData(
   };
 }
 
+/**
+ * Emits a terrain-conformed polygon triangle recursively subdivided along long edges
+ * so parks and plazas hug hillside curvature and follow the road-graded heightfield underneath streets.
+ */
+function emitSubdividedConformedTri(
+  buf: ArchLayerBuffer,
+  grid: DecodedHeightGrid,
+  tileSizeM: number,
+  yOffset: number,
+  ax: number, az: number, ay: number,
+  bx: number, bz: number, by: number,
+  cx: number, cz: number, cy: number,
+  r: number, g: number, b: number,
+  maxEdgeSq: number,
+  depth: number
+): void {
+  if (depth > 0) {
+    const dabSq = (bx - ax) * (bx - ax) + (bz - az) * (bz - az);
+    const dbcSq = (cx - bx) * (cx - bx) + (cz - bz) * (cz - bz);
+    const dcaSq = (ax - cx) * (ax - cx) + (az - cz) * (az - cz);
+    if (dabSq > maxEdgeSq || dbcSq > maxEdgeSq || dcaSq > maxEdgeSq) {
+      const mx = (ax + bx) * 0.5;
+      const mz = (az + bz) * 0.5;
+      const my = sampleLocalTileHeightY(grid, tileSizeM, mx, mz) + yOffset;
+      const nx = (bx + cx) * 0.5;
+      const nz = (bz + cz) * 0.5;
+      const ny = sampleLocalTileHeightY(grid, tileSizeM, nx, nz) + yOffset;
+      const ox = (cx + ax) * 0.5;
+      const oz = (cz + az) * 0.5;
+      const oy = sampleLocalTileHeightY(grid, tileSizeM, ox, oz) + yOffset;
+      const nextDepth = depth - 1;
+      emitSubdividedConformedTri(buf, grid, tileSizeM, yOffset, ax, az, ay, mx, mz, my, ox, oz, oy, r, g, b, maxEdgeSq, nextDepth);
+      emitSubdividedConformedTri(buf, grid, tileSizeM, yOffset, mx, mz, my, bx, bz, by, nx, nz, ny, r, g, b, maxEdgeSq, nextDepth);
+      emitSubdividedConformedTri(buf, grid, tileSizeM, yOffset, ox, oz, oy, nx, nz, ny, cx, cz, cy, r, g, b, maxEdgeSq, nextDepth);
+      emitSubdividedConformedTri(buf, grid, tileSizeM, yOffset, mx, mz, my, nx, nz, ny, ox, oz, oy, r, g, b, maxEdgeSq, nextDepth);
+      return;
+    }
+  }
+
+  // Upward surface normal matching local triangle slope
+  const ux = bx - ax;
+  const uy = by - ay;
+  const uz = bz - az;
+  const vx = cx - ax;
+  const vy = cy - ay;
+  const vz = cz - az;
+  let normX = uy * vz - uz * vy;
+  let normY = uz * vx - ux * vz;
+  let normZ = ux * vy - uy * vx;
+  if (normY < 0) {
+    normX = -normX;
+    normY = -normY;
+    normZ = -normZ;
+  }
+  const len = Math.hypot(normX, normY, normZ) || 1;
+  pushTri(
+    buf,
+    ax, ay, az,
+    bx, by, bz,
+    cx, cy, cz,
+    normX / len, normY / len, normZ / len,
+    ax / 16, az / 16,
+    bx / 16, bz / 16,
+    cx / 16, cz / 16,
+    r, g, b
+  );
+}
+
 function appendPolygonFlat(
   buf: ArchLayerBuffer,
   ptsDm: ReadonlyArray<number>,
@@ -762,20 +1414,26 @@ function appendPolygonFlat(
   yOffset: number,
   r: number,
   g: number,
-  b: number
+  b: number,
+  conformToTerrain = false,
+  maxEdgeM = 18.0
 ): void {
   const n = Math.floor(ptsDm.length / 2);
   if (n < 3) return;
   const contour: THREE.Vector2[] = [];
+  const vertYs: number[] = [];
   let sumY = 0;
   for (let i = 0; i < n; i++) {
     const x = ptsDm[i * 2] * 0.1;
     const z = ptsDm[i * 2 + 1] * 0.1;
     contour.push(new THREE.Vector2(x, z));
-    sumY += sampleLocalTileHeightY(grid, tileSizeM, x, z);
+    const h = sampleLocalTileHeightY(grid, tileSizeM, x, z);
+    vertYs.push(h + yOffset);
+    sumY += h;
   }
   const tris = THREE.ShapeUtils.triangulateShape(contour, []);
   const avgY = sumY / n + yOffset;
+  const maxEdgeSq = maxEdgeM * maxEdgeM;
   for (let t = 0; t < tris.length; t++) {
     const [ia, ib, ic] = tris[t];
     const a = contour[ia];
@@ -783,10 +1441,16 @@ function appendPolygonFlat(
     const c = contour[ic];
     // Ensure upward-facing winding (+Y)
     const crossY = (bPt.x - a.x) * (c.y - a.y) - (bPt.y - a.y) * (c.x - a.x);
-    if (crossY <= 0) {
-      pushTri(buf, a.x, avgY, a.y, bPt.x, avgY, bPt.y, c.x, avgY, c.y, 0, 1, 0, a.x / 16, a.y / 16, bPt.x / 16, bPt.y / 16, c.x / 16, c.y / 16, r, g, b);
+    if (!conformToTerrain) {
+      if (crossY <= 0) {
+        pushTri(buf, a.x, avgY, a.y, bPt.x, avgY, bPt.y, c.x, avgY, c.y, 0, 1, 0, a.x / 16, a.y / 16, bPt.x / 16, bPt.y / 16, c.x / 16, c.y / 16, r, g, b);
+      } else {
+        pushTri(buf, a.x, avgY, a.y, c.x, avgY, c.y, bPt.x, avgY, bPt.y, 0, 1, 0, a.x / 16, a.y / 16, c.x / 16, c.y / 16, bPt.x / 16, bPt.y / 16, r, g, b);
+      }
+    } else if (crossY <= 0) {
+      emitSubdividedConformedTri(buf, grid, tileSizeM, yOffset, a.x, a.y, vertYs[ia], bPt.x, bPt.y, vertYs[ib], c.x, c.y, vertYs[ic], r, g, b, maxEdgeSq, 2);
     } else {
-      pushTri(buf, a.x, avgY, a.y, c.x, avgY, c.y, bPt.x, avgY, bPt.y, 0, 1, 0, a.x / 16, a.y / 16, c.x / 16, c.y / 16, bPt.x / 16, bPt.y / 16, r, g, b);
+      emitSubdividedConformedTri(buf, grid, tileSizeM, yOffset, a.x, a.y, vertYs[ia], c.x, c.y, vertYs[ic], bPt.x, bPt.y, vertYs[ib], r, g, b, maxEdgeSq, 2);
     }
   }
 }
@@ -800,7 +1464,7 @@ function buildWaterGeometryData(
   for (let i = 0; i < water.length; i++) {
     const w = water[i];
     if (w.isPolygon) {
-      appendPolygonFlat(buf, w.ptsDm, grid, tileSizeM, 0.22, 0.9, 0.96, 1.0);
+      appendPolygonFlat(buf, w.ptsDm, grid, tileSizeM, 0.22, 0.9, 0.96, 1.0, true, 22.0);
     } else {
       const pts = w.ptsDm;
       const n = Math.floor(pts.length / 2);
@@ -843,7 +1507,8 @@ export function isPlazaParkName(name: string): boolean {
 function buildGreenGeometryData(
   green: ReadonlyArray<TileGreenArea>,
   grid: DecodedHeightGrid,
-  tileSizeM: number
+  tileSizeM: number,
+  maxEdgeM = 16.0
 ): RawNonIndexedGeometryData | null {
   const buf = makeLayerBuf();
   for (let i = 0; i < green.length; i++) {
@@ -853,7 +1518,8 @@ function buildGreenGeometryData(
     const r = g.kind === 0 ? 0.34 : g.kind === 1 ? 0.28 : 0.30;
     const gr = g.kind === 0 ? 0.56 : g.kind === 1 ? 0.62 : 0.52;
     const b = g.kind === 0 ? 0.30 : g.kind === 1 ? 0.26 : 0.24;
-    appendPolygonFlat(buf, g.ptsDm, grid, tileSizeM, 0.045, r, gr, b);
+    // Conformed onto the road-graded heightfield at +0.025 m so park grass NEVER floats over streets
+    appendPolygonFlat(buf, g.ptsDm, grid, tileSizeM, 0.025, r, gr, b, true, maxEdgeM);
   }
   return finalizeLayerBuf(buf);
 }
@@ -862,20 +1528,21 @@ function buildPlazasGeometryData(
   plazas: ReadonlyArray<TilePlaza>,
   green: ReadonlyArray<TileGreenArea>,
   grid: DecodedHeightGrid,
-  tileSizeM: number
+  tileSizeM: number,
+  maxEdgeM = 16.0
 ): RawNonIndexedGeometryData | null {
   const buf = makeLayerBuf();
   const seenIds = new Set<number>();
   for (let i = 0; i < plazas.length; i++) {
     const pl = plazas[i];
     seenIds.add(pl.osmId);
-    appendPolygonFlat(buf, pl.ptsDm, grid, tileSizeM, 0.06, 0.95, 0.92, 0.88);
+    appendPolygonFlat(buf, pl.ptsDm, grid, tileSizeM, 0.055, 0.95, 0.92, 0.88, true, maxEdgeM);
   }
   // Defensive fallback for legacy baked tiles where "Parque Principal" or "Plaza" still sits in tile.green
   for (let i = 0; i < green.length; i++) {
     const g = green[i];
     if (g.kind === 0 && isPlazaParkName(g.name) && !seenIds.has(g.osmId)) {
-      appendPolygonFlat(buf, g.ptsDm, grid, tileSizeM, 0.06, 0.95, 0.92, 0.88);
+      appendPolygonFlat(buf, g.ptsDm, grid, tileSizeM, 0.055, 0.95, 0.92, 0.88, true, maxEdgeM);
     }
   }
   return finalizeLayerBuf(buf);
@@ -884,69 +1551,83 @@ function buildPlazasGeometryData(
 function buildSidewalksGeometryData(
   roads: ReadonlyArray<RenderRoad>,
   grid: DecodedHeightGrid,
-  tileSizeM: number
+  tileSizeM: number,
+  precomputedProfiles?: ReadonlyArray<ConformedRoadProfile>
 ): RawNonIndexedGeometryData | null {
   const buf = makeLayerBuf();
-  for (let i = 0; i < roads.length; i++) {
-    const r = roads[i];
-    if (r.bridge || r.tunnel || r.roadClass < 1 || r.roadClass > 3) continue;
-    const pts = r.ptsDm;
-    const vertCount = Math.floor(pts.length / 2);
-    if (vertCount < 2) continue;
+  const profiles = precomputedProfiles ?? buildAllConformedRoadProfiles(roads, grid, tileSizeM, false);
 
-    const halfRoadW = Math.max(1.5, r.widthM * 0.5);
-    const outerDist = halfRoadW + SIDEWALK_WIDTH_M;
-    const yTopOff = roadYOffsetForClass(r.roadClass) + 0.11;
-    const yCurbBotOff = roadYOffsetForClass(r.roadClass) - 0.14;
+  for (let i = 0; i < profiles.length; i++) {
+    const prof = profiles[i];
+    const r = prof.road;
+    if (prof.isBridge || r.tunnel || r.roadClass < 1 || r.roadClass > 3) continue;
 
-    let accumDist = 0;
-    for (let k = 0; k < vertCount - 1; k++) {
-      const x0 = pts[k * 2] * 0.1;
-      const z0 = pts[k * 2 + 1] * 0.1;
-      const x1 = pts[(k + 1) * 2] * 0.1;
-      const z1 = pts[(k + 1) * 2 + 1] * 0.1;
-      const dx = x1 - x0;
-      const dz = z1 - z0;
-      const len = Math.hypot(dx, dz);
-      if (len < 0.05) continue;
+    const { count, xs, zs, lOffX, lOffZ, rOffX, rOffZ, perpX, perpZ, leftYs, rightYs, dists, nxs, nys, nzs } = prof;
 
-      const nx = -dz / len;
-      const nz = dx / len;
-      const y0Base = sampleLocalTileHeightY(grid, tileSizeM, x0, z0);
-      const y1Base = sampleLocalTileHeightY(grid, tileSizeM, x1, z1);
-      const y0Top = y0Base + yTopOff;
-      const y1Top = y1Base + yTopOff;
-      const y0Bot = y0Base + yCurbBotOff;
-      const y1Bot = y1Base + yCurbBotOff;
+    for (let k = 0; k < count - 1; k++) {
+      const v0 = dists[k] / 4;
+      const v1 = dists[k + 1] / 4;
+      const n0x = nxs[k];
+      const n0y = nys[k];
+      const n0z = nzs[k];
+      const n1x = nxs[k + 1];
+      const n1y = nys[k + 1];
+      const n1z = nzs[k + 1];
 
-      const v0 = accumDist / 4;
-      accumDist += len;
-      const v1 = accumDist / 4;
+      // Left sidewalk (+perp) mated seamlessly to mitered road left edge
+      {
+        const ix0 = xs[k] + lOffX[k];
+        const iz0 = zs[k] + lOffZ[k];
+        const ix1 = xs[k + 1] + lOffX[k + 1];
+        const iz1 = zs[k + 1] + lOffZ[k + 1];
+        const ox0 = ix0 + perpX[k] * SIDEWALK_WIDTH_M;
+        const oz0 = iz0 + perpZ[k] * SIDEWALK_WIDTH_M;
+        const ox1 = ix1 + perpX[k + 1] * SIDEWALK_WIDTH_M;
+        const oz1 = iz1 + perpZ[k + 1] * SIDEWALK_WIDTH_M;
 
-      for (const side of [1, -1] as const) {
-        const ix0 = x0 + nx * side * halfRoadW;
-        const iz0 = z0 + nz * side * halfRoadW;
-        const ix1 = x1 + nx * side * halfRoadW;
-        const iz1 = z1 + nz * side * halfRoadW;
-        const ox0 = x0 + nx * side * outerDist;
-        const oz0 = z0 + nz * side * outerDist;
-        const ox1 = x1 + nx * side * outerDist;
-        const oz1 = z1 + nz * side * outerDist;
+        const y0Top = leftYs[k] + SIDEWALK_CURB_HEIGHT_M;
+        const y1Top = leftYs[k + 1] + SIDEWALK_CURB_HEIGHT_M;
+        const y0Bot = leftYs[k] - 0.30;
+        const y1Bot = leftYs[k + 1] - 0.30;
+        const y0Skirt = y0Top - SIDEWALK_SKIRT_DROP_M;
+        const y1Skirt = y1Top - SIDEWALK_SKIRT_DROP_M;
 
-        // Top deck (+Y winding)
-        if (side === 1) {
-          pushTri(buf, ix0, y0Top, iz0, ox0, y0Top, oz0, ox1, y1Top, oz1, 0, 1, 0, 0, v0, 0.5, v0, 0.5, v1, 0.96, 0.94, 0.90);
-          pushTri(buf, ix0, y0Top, iz0, ox1, y1Top, oz1, ix1, y1Top, iz1, 0, 1, 0, 0, v0, 0.5, v1, 0, v1, 0.96, 0.94, 0.90);
-          // Inner curb face toward road
-          pushTri(buf, ix0, y0Bot, iz0, ix1, y1Bot, iz1, ix1, y1Top, iz1, -nx, 0, -nz, 0, v0, 0, v1, 0.12, v1, 0.78, 0.76, 0.73);
-          pushTri(buf, ix0, y0Bot, iz0, ix1, y1Top, iz1, ix0, y0Top, iz0, -nx, 0, -nz, 0, v0, 0.12, v1, 0.12, v0, 0.78, 0.76, 0.73);
-        } else {
-          pushTri(buf, ox0, y0Top, oz0, ix0, y0Top, iz0, ix1, y1Top, iz1, 0, 1, 0, 0.5, v0, 0, v0, 0, v1, 0.96, 0.94, 0.90);
-          pushTri(buf, ox0, y0Top, oz0, ix1, y1Top, iz1, ox1, y1Top, oz1, 0, 1, 0, 0.5, v0, 0, v1, 0.5, v1, 0.96, 0.94, 0.90);
-          // Inner curb face toward road
-          pushTri(buf, ix1, y1Bot, iz1, ix0, y0Bot, iz0, ix0, y0Top, iz0, nx, 0, nz, 0, v1, 0, v0, 0.12, v0, 0.78, 0.76, 0.73);
-          pushTri(buf, ix1, y1Bot, iz1, ix0, y0Top, iz0, ix1, y1Top, iz1, nx, 0, nz, 0, v1, 0.12, v0, 0.12, v1, 0.78, 0.76, 0.73);
-        }
+        pushTriSmooth(buf, ix0, y0Top, iz0, n0x, n0y, n0z, 0, v0, ox0, y0Top, oz0, n0x, n0y, n0z, 0.5, v0, ox1, y1Top, oz1, n1x, n1y, n1z, 0.5, v1, 0.96, 0.94, 0.90);
+        pushTriSmooth(buf, ix0, y0Top, iz0, n0x, n0y, n0z, 0, v0, ox1, y1Top, oz1, n1x, n1y, n1z, 0.5, v1, ix1, y1Top, iz1, n1x, n1y, n1z, 0, v1, 0.96, 0.94, 0.90);
+        // Inner curb face toward road
+        pushTri(buf, ix0, y0Bot, iz0, ix1, y1Bot, iz1, ix1, y1Top, iz1, -perpX[k], 0, -perpZ[k], 0, v0, 0, v1, 0.12, v1, 0.78, 0.76, 0.73);
+        pushTri(buf, ix0, y0Bot, iz0, ix1, y1Top, iz1, ix0, y0Top, iz0, -perpX[k], 0, -perpZ[k], 0, v0, 0.12, v1, 0.12, v0, 0.78, 0.76, 0.73);
+        // Outer retaining skirt into hillside
+        pushTri(buf, ox0, y0Top, oz0, ox0, y0Skirt, oz0, ox1, y1Skirt, oz1, perpX[k], 0, perpZ[k], 0.5, v0, 0.65, v0, 0.65, v1, 0.74, 0.72, 0.69);
+        pushTri(buf, ox0, y0Top, oz0, ox1, y1Skirt, oz1, ox1, y1Top, oz1, perpX[k], 0, perpZ[k], 0.5, v0, 0.65, v1, 0.5, v1, 0.74, 0.72, 0.69);
+      }
+
+      // Right sidewalk (-perp) mated seamlessly to mitered road right edge
+      {
+        const ix0 = xs[k] + rOffX[k];
+        const iz0 = zs[k] + rOffZ[k];
+        const ix1 = xs[k + 1] + rOffX[k + 1];
+        const iz1 = zs[k + 1] + rOffZ[k + 1];
+        const ox0 = ix0 - perpX[k] * SIDEWALK_WIDTH_M;
+        const oz0 = iz0 - perpZ[k] * SIDEWALK_WIDTH_M;
+        const ox1 = ix1 - perpX[k + 1] * SIDEWALK_WIDTH_M;
+        const oz1 = iz1 - perpZ[k + 1] * SIDEWALK_WIDTH_M;
+
+        const y0Top = rightYs[k] + SIDEWALK_CURB_HEIGHT_M;
+        const y1Top = rightYs[k + 1] + SIDEWALK_CURB_HEIGHT_M;
+        const y0Bot = rightYs[k] - 0.30;
+        const y1Bot = rightYs[k + 1] - 0.30;
+        const y0Skirt = y0Top - SIDEWALK_SKIRT_DROP_M;
+        const y1Skirt = y1Top - SIDEWALK_SKIRT_DROP_M;
+
+        pushTriSmooth(buf, ox0, y0Top, oz0, n0x, n0y, n0z, 0.5, v0, ix0, y0Top, iz0, n0x, n0y, n0z, 0, v0, ix1, y1Top, iz1, n1x, n1y, n1z, 0, v1, 0.96, 0.94, 0.90);
+        pushTriSmooth(buf, ox0, y0Top, oz0, n0x, n0y, n0z, 0.5, v0, ix1, y1Top, iz1, n1x, n1y, n1z, 0, v1, ox1, y1Top, oz1, n1x, n1y, n1z, 0.5, v1, 0.96, 0.94, 0.90);
+        // Inner curb face toward road
+        pushTri(buf, ix1, y1Bot, iz1, ix0, y0Bot, iz0, ix0, y0Top, iz0, perpX[k], 0, perpZ[k], 0, v1, 0, v0, 0.12, v0, 0.78, 0.76, 0.73);
+        pushTri(buf, ix1, y1Bot, iz1, ix0, y0Top, iz0, ix1, y1Top, iz1, perpX[k], 0, perpZ[k], 0, v1, 0.12, v0, 0.12, v1, 0.78, 0.76, 0.73);
+        // Outer retaining skirt into hillside
+        pushTri(buf, ox1, y1Top, oz1, ox1, y1Skirt, oz1, ox0, y0Skirt, oz0, -perpX[k], 0, -perpZ[k], 0.5, v1, 0.65, v1, 0.65, v0, 0.74, 0.72, 0.69);
+        pushTri(buf, ox1, y1Top, oz1, ox0, y0Skirt, oz0, ox0, y0Top, oz0, -perpX[k], 0, -perpZ[k], 0.5, v1, 0.65, v0, 0.5, v0, 0.74, 0.72, 0.69);
       }
     }
   }
@@ -1646,19 +2327,37 @@ export function buildTileNearGeometryBundle(
   neighbors?: NeighborHeightGrids
 ): TileNearGeometryBundle {
   const hasUrban = tile.buildings.length > 0 || tile.renderRoads.length > 0;
-  const terrain = buildTileTerrainGeometryData(
+  const roadProfiles = buildAllConformedRoadProfiles(tile.renderRoads, grid, tileSizeM, false);
+  const gradedHeightsY = gradeTerrainHeightsUnderRoads(
+    grid.heightsY,
+    grid.samplesPerSide,
+    tileSizeM,
+    heightSpacingM,
+    roadProfiles,
+    false
+  );
+  const gradedGrid: DecodedHeightGrid =
+    gradedHeightsY === grid.heightsY ? grid : { ...grid, heightsY: gradedHeightsY };
+
+  const terrain = buildTileTerrainGeometryDataCore(
     grid,
+    gradedHeightsY,
     tileSizeM,
     heightSpacingM,
     neighbors,
     hasUrban,
     TERRAIN_NEAR_SAMPLE_STEP
   );
-  const { roads, bridges, tunnelPortals } = buildRoadAndTunnelData(tile.renderRoads, grid, tileSizeM);
-  const sidewalks = buildSidewalksGeometryData(tile.renderRoads, grid, tileSizeM);
+  const { roads, bridges, tunnelPortals } = buildRoadAndTunnelData(
+    tile.renderRoads,
+    grid,
+    tileSizeM,
+    roadProfiles
+  );
+  const sidewalks = buildSidewalksGeometryData(tile.renderRoads, grid, tileSizeM, roadProfiles);
   const water = buildWaterGeometryData(tile.water, grid, tileSizeM);
-  const green = buildGreenGeometryData(tile.green, grid, tileSizeM);
-  const plazas = buildPlazasGeometryData(tile.plazas ?? [], tile.green, grid, tileSizeM);
+  const green = buildGreenGeometryData(tile.green, gradedGrid, tileSizeM, 16.0);
+  const plazas = buildPlazasGeometryData(tile.plazas ?? [], tile.green, gradedGrid, tileSizeM, 16.0);
   const rail = buildRailGeometryData(tile.rail, grid, tileSizeM);
   const { metroStationPlatforms, metroStations } = buildMetroStationsData(
     tile.pois,
@@ -1667,7 +2366,7 @@ export function buildTileNearGeometryBundle(
     tileSizeM
   );
   const { walls, trim, roofs, windows } = buildBuildingsNearData(tile.buildings);
-  const props = buildTilePropPlacements(tile, grid, tileSizeM);
+  const props = buildTilePropPlacements(tile, gradedGrid, tileSizeM);
 
   return {
     terrain,
@@ -1700,22 +2399,40 @@ export function buildTileMidGeometryBundle(
   neighbors?: NeighborHeightGrids
 ): TileMidGeometryBundle {
   const hasUrban = tile.buildings.length > 0 || tile.renderRoads.length > 0;
-  const terrain = buildTileTerrainGeometryData(
+  const roadProfiles = buildAllConformedRoadProfiles(tile.renderRoads, grid, tileSizeM, true);
+  const gradedHeightsY = gradeTerrainHeightsUnderRoads(
+    grid.heightsY,
+    grid.samplesPerSide,
+    tileSizeM,
+    heightSpacingM,
+    roadProfiles,
+    true
+  );
+  const gradedGrid: DecodedHeightGrid =
+    gradedHeightsY === grid.heightsY ? grid : { ...grid, heightsY: gradedHeightsY };
+
+  const terrain = buildTileTerrainGeometryDataCore(
     grid,
+    gradedHeightsY,
     tileSizeM,
     heightSpacingM,
     neighbors,
     hasUrban,
     TERRAIN_MID_SAMPLE_STEP
   );
-  const { roads, bridges } = buildRoadAndTunnelData(tile.renderRoads, grid, tileSizeM);
-  const sidewalks = buildSidewalksGeometryData(tile.renderRoads, grid, tileSizeM);
+  const { roads, bridges } = buildRoadAndTunnelData(
+    tile.renderRoads,
+    grid,
+    tileSizeM,
+    roadProfiles
+  );
+  const sidewalks = buildSidewalksGeometryData(tile.renderRoads, grid, tileSizeM, roadProfiles);
   const water = buildWaterGeometryData(tile.water, grid, tileSizeM);
-  const green = buildGreenGeometryData(tile.green, grid, tileSizeM);
-  const plazas = buildPlazasGeometryData(tile.plazas ?? [], tile.green, grid, tileSizeM);
+  const green = buildGreenGeometryData(tile.green, gradedGrid, tileSizeM, 28.0);
+  const plazas = buildPlazasGeometryData(tile.plazas ?? [], tile.green, gradedGrid, tileSizeM, 28.0);
   const rail = buildRailGeometryData(tile.rail, grid, tileSizeM);
   const buildingsSimple = buildBuildingsMidSimpleData(tile.buildings);
-  const props = buildTilePropPlacements(tile, grid, tileSizeM);
+  const props = buildTilePropPlacements(tile, gradedGrid, tileSizeM);
 
   return { terrain, roads, sidewalks, bridges, water, green, plazas, rail, buildingsSimple, props };
 }

@@ -1,81 +1,163 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ChevronLeft,
+  ChevronRight,
   Compass,
   Crosshair,
-  MapPin,
   Maximize2,
   Minus,
   Navigation,
   Plus,
   Search,
+  Sparkles,
   X,
 } from 'lucide-react';
+import {
+  getGamepadInputLabel,
+  type GamepadProfile,
+} from '../game/gamepad';
+import {
+  applyGamepadMenuEventToDom,
+  clearGamepadMenuFocus,
+  ensureDefaultGamepadFocus,
+  getGamepadMenuHints,
+  type GamepadMenuEvent,
+} from '../game/gamepadMenu';
 import { haversineMeters } from '../game/geo';
 import type { CustomWaypoint, LatLng } from '../game/types';
 import { ABURRA_CREDITS, ABURRA_REGIONS, ABURRA_VALLEY_ORIGIN } from '../world/aburraConfig';
 import type { TileData } from '../world/streaming/types';
+import { snapToNearestGraphRoad } from '../world/streaming/aburraGraph';
 import {
   buildValleRegionLabels,
-  buildVisibleZoneLabels,
   getCachedValleTile,
   loadValleOverviewData,
   requestValleTile,
   resolveValleZoneNameAtXZ,
+  shortRegionLabel,
   valleLatLngToXZ,
   valleXZToLatLng,
   type ValleOverviewData,
   type ZoneLabelPoint,
 } from '../world/valleMapData';
+import {
+  drawTileVectorsBatched,
+  getCachedTextWidth,
+  getCachedTileBitmap,
+  getCachedVisibleZoneLabels,
+  getOrBakeOverviewBitmap,
+  rasterizeTileBitmap,
+} from '../world/valleMapRenderer';
 
 interface ValleMapModalProps {
   open: boolean;
+  mode?: 'gps' | 'teleport';
   playerPos: LatLng;
   playerHeading?: number;
   activeWaypoint: CustomWaypoint | null;
+  gamepadConnected?: boolean;
+  gamepadProfile?: GamepadProfile;
   onClose: () => void;
   onSelectDestination: (dest: LatLng, label: string) => void;
   onClearDestination: () => void;
+  onTeleportDestination?: (dest: LatLng, label: string) => void;
+}
+
+interface GpMapControlDetail {
+  ev: GamepadMenuEvent;
+  panX: number;
+  panY: number;
+  zoomDelta: number;
+  l3?: boolean;
+  r3?: boolean;
+  dt: number;
+}
+
+interface PinPulse {
+  x: number;
+  z: number;
+  startedAt: number;
+  color: string;
+}
+
+interface PendingTeleport {
+  lat: number;
+  lng: number;
+  label: string;
+  roadName?: string;
+  worldX: number;
+  worldZ: number;
+  hasFloor: boolean;
 }
 
 const MIN_PX_PER_M = 0.018;
 const MAX_PX_PER_M = 3.2;
 const DETAIL_TILE_MIN_PX_PER_M = 0.14;
+const VECTOR_TILE_MIN_PX_PER_M = 0.72;
 const MAX_VISIBLE_DETAIL_TILES = 90;
 const MAX_CONCURRENT_TILE_FETCHES = 6;
+const MAX_RASTERIZED_TILES_PER_FRAME = 3;
+const PULSE_DURATION_MS = 480;
 
-const ROAD_COLORS = [
-  '#d99a32', // 0 trunk
-  '#d7e0ec', // 1 primary / secondary
-  '#a5b3c6', // 2 tertiary
-  '#6c7b92', // 3 residential
-  '#49566a', // 4 service
-  '#3c485a', // 5 pedestrian
-] as const;
+function formatDistanceCompact(meters: number): string {
+  if (!Number.isFinite(meters) || meters < 0) return '0 m';
+  if (meters >= 1000) {
+    const km = meters / 1000;
+    return `${km >= 10 ? Math.round(km) : km.toFixed(1)} km`;
+  }
+  return `${Math.round(meters)} m`;
+}
+
+function formatZoomScale(pxPerM: number): string {
+  if (pxPerM >= 1.2) return 'Calle';
+  if (pxPerM >= 0.45) return 'Barrio';
+  if (pxPerM >= 0.14) return 'Zona';
+  if (pxPerM >= 0.06) return 'Sector';
+  return 'Valle';
+}
 
 export const ValleMapModal: React.FC<ValleMapModalProps> = ({
   open,
+  mode = 'gps',
   playerPos,
   playerHeading = -Math.PI / 2,
   activeWaypoint,
+  gamepadConnected = false,
+  gamepadProfile = 'xbox',
   onClose,
   onSelectDestination,
   onClearDestination,
+  onTeleportDestination,
 }) => {
+  const isTeleportMode = mode === 'teleport';
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const sidebarRef = useRef<HTMLElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+
   const [overview, setOverview] = useState<ValleOverviewData | null>(null);
   const [showLabels, setShowLabels] = useState(true);
   const [showBuildings, setShowBuildings] = useState(true);
   const [searchText, setSearchText] = useState('');
-  const [hoverZone, setHoverZone] = useState<string>('Arrastra para mover · Rueda para zoom · Clic para fijar ruta GPS');
-  const [renderTick, setRenderTick] = useState(0);
+  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [selectedRegionId, setSelectedRegionId] = useState<string | null>(null);
   const [loadingTiles, setLoadingTiles] = useState(false);
-
-  // Camera state in Valle local meters (x East, z South) and pixels per meter
-  const viewRef = useRef({
-    cx: 0,
-    cz: 0,
-    pxPerM: 0.032,
+  const [gpFocusArea, setGpFocusArea] = useState<'map' | 'menu'>('map');
+  const [pendingTeleport, setPendingTeleport] = useState<PendingTeleport | null>(null);
+  const [readout, setReadout] = useState<{
+    zone: string;
+    distM: number;
+    zoomLabel: string;
+    overPin: boolean;
+  }>({
+    zone: 'Valle de Aburrá',
+    distM: 0,
+    zoomLabel: 'Valle',
+    overPin: false,
   });
+
+  // Refs for smooth 60fps Canvas2D loop without forcing React re-renders per frame
+  const viewRef = useRef({ cx: 0, cz: 0, pxPerM: 0.032 });
   const initializedViewRef = useRef(false);
   const dragRef = useRef({
     active: false,
@@ -87,6 +169,19 @@ export const ValleMapModal: React.FC<ValleMapModalProps> = ({
   });
   const activeFetchesRef = useRef(0);
   const requestedIdsRef = useRef<Set<string>>(new Set());
+  const drawRafRef = useRef<number | null>(null);
+  const drawFnRef = useRef<(() => void) | null>(null);
+  const pulseRef = useRef<PinPulse | null>(null);
+  const pendingTeleportRef = useRef<PendingTeleport | null>(null);
+  const tpPopupRef = useRef<HTMLDivElement | null>(null);
+  const lastReadoutUpdateRef = useRef(0);
+  const gpFocusAreaRef = useRef<'map' | 'menu'>('map');
+  const sidebarOpenRef = useRef(true);
+  const selectedRegionIdxRef = useRef(-1);
+
+  gpFocusAreaRef.current = gpFocusArea;
+  sidebarOpenRef.current = sidebarOpen;
+  pendingTeleportRef.current = pendingTeleport;
 
   const origin = overview?.manifest.origin ?? ABURRA_VALLEY_ORIGIN;
 
@@ -94,6 +189,33 @@ export const ValleMapModal: React.FC<ValleMapModalProps> = ({
     if (!overview) return [];
     return buildValleRegionLabels(overview.manifest);
   }, [overview]);
+
+  const bakedTileSet = useMemo(() => {
+    const set = new Set<string>();
+    if (!overview) return set;
+    for (const reg of overview.manifest.regions) {
+      for (let i = 0; i < reg.tiles.length; i++) {
+        set.add(reg.tiles[i]);
+      }
+    }
+    return set;
+  }, [overview]);
+
+  const hasFloorAtWorldXZ = useCallback(
+    (wx: number, wz: number): boolean => {
+      if (!overview) return false;
+      const m = overview.manifest;
+      const ix = Math.floor((wx - m.gridOriginXZ.minX) / m.tileSize);
+      const iz = Math.floor((wz - m.gridOriginXZ.minZ) / m.tileSize);
+      return bakedTileSet.has(`${ix}_${iz}`);
+    },
+    [overview, bakedTileSet]
+  );
+
+  const integratedRegions = useMemo(
+    () => ABURRA_REGIONS.filter((r) => r.integrada !== null),
+    []
+  );
 
   const filteredRegions = useMemo(() => {
     const q = searchText.trim().toLowerCase();
@@ -106,63 +228,319 @@ export const ValleMapModal: React.FC<ValleMapModalProps> = ({
     );
   }, [searchText]);
 
+  const latestPropsRef = useRef({
+    overview,
+    origin,
+    isTeleportMode,
+    playerPos,
+    playerHeading,
+    activeWaypoint,
+    showLabels,
+    showBuildings,
+    gamepadConnected,
+    onClose,
+    onSelectDestination,
+    onClearDestination,
+    onTeleportDestination,
+  });
+  latestPropsRef.current = {
+    overview,
+    origin,
+    isTeleportMode,
+    playerPos,
+    playerHeading,
+    activeWaypoint,
+    showLabels,
+    showBuildings,
+    gamepadConnected,
+    onClose,
+    onSelectDestination,
+    onClearDestination,
+    onTeleportDestination,
+  };
+
+  useEffect(() => {
+    if (!open || !isTeleportMode) {
+      setPendingTeleport(null);
+    }
+  }, [open, isTeleportMode]);
+
   const clampCamera = useCallback(
     (cx: number, cz: number) => {
-      if (!overview) return { cx, cz };
+      const ov = latestPropsRef.current.overview;
+      if (!ov) return { cx, cz };
       const pad = 2500;
       return {
-        cx: Math.max(overview.minX - pad, Math.min(overview.maxX + pad, cx)),
-        cz: Math.max(overview.minZ - pad, Math.min(overview.maxZ + pad, cz)),
+        cx: Math.max(ov.minX - pad, Math.min(ov.maxX + pad, cx)),
+        cz: Math.max(ov.minZ - pad, Math.min(ov.maxZ + pad, cz)),
       };
     },
-    [overview]
+    []
+  );
+
+  const syncReadout = useCallback((force = false, targetWx?: number, targetWz?: number) => {
+    const now = performance.now();
+    if (!force && now - lastReadoutUpdateRef.current < 90) return;
+    lastReadoutUpdateRef.current = now;
+
+    const { overview: ov, origin: orig, playerPos: pPos, activeWaypoint: wp } = latestPropsRef.current;
+    const { cx, cz, pxPerM } = viewRef.current;
+    const wx = targetWx ?? cx;
+    const wz = targetWz ?? cz;
+
+    const zone = ov
+      ? resolveValleZoneNameAtXZ(wx, wz, ov.manifest) ?? 'Fuera del área horneada'
+      : 'Cargando cartografía…';
+    const ll = valleXZToLatLng(wx, wz, orig);
+    const distM = haversineMeters(pPos, ll);
+
+    let overPin = false;
+    if (wp) {
+      const wpXZ = valleLatLngToXZ(wp.lat, wp.lng, orig);
+      overPin = Math.hypot(wpXZ.x - wx, wpXZ.z - wz) * pxPerM <= 24;
+    }
+
+    const zoomLabel = formatZoomScale(pxPerM);
+    setReadout((prev) => {
+      if (
+        prev.zone === zone &&
+        Math.abs(prev.distM - distM) < 1 &&
+        prev.zoomLabel === zoomLabel &&
+        prev.overPin === overPin
+      ) {
+        return prev;
+      }
+      return { zone, distM, zoomLabel, overPin };
+    });
+  }, []);
+
+  const scheduleDraw = useCallback(() => {
+    if (drawRafRef.current !== null) return;
+    drawRafRef.current = requestAnimationFrame(() => {
+      drawRafRef.current = null;
+      drawFnRef.current?.();
+      if (pulseRef.current) {
+        if (performance.now() - pulseRef.current.startedAt < PULSE_DURATION_MS) {
+          scheduleDraw();
+        } else {
+          pulseRef.current = null;
+        }
+      }
+    });
+  }, []);
+
+  const triggerPinPulse = useCallback(
+    (x: number, z: number, color: string) => {
+      pulseRef.current = { x, z, startedAt: performance.now(), color };
+      scheduleDraw();
+    },
+    [scheduleDraw]
   );
 
   const fitFullValley = useCallback(() => {
-    if (!overview) return;
+    const ov = latestPropsRef.current.overview;
+    if (!ov) return;
     const canvas = canvasRef.current;
     const cssW = canvas?.clientWidth || 800;
     const cssH = canvas?.clientHeight || 680;
-    const worldW = overview.maxX - overview.minX;
-    const worldH = overview.maxZ - overview.minZ;
-    const fitScale = Math.min((cssW * 0.92) / worldW, (cssH * 0.92) / worldH);
+    const worldW = ov.maxX - ov.minX;
+    const worldH = ov.maxZ - ov.minZ;
+    const fitScale = Math.min((cssW * 0.9) / worldW, (cssH * 0.9) / worldH);
     viewRef.current = {
-      cx: (overview.minX + overview.maxX) * 0.5,
-      cz: (overview.minZ + overview.maxZ) * 0.5,
+      cx: (ov.minX + ov.maxX) * 0.5,
+      cz: (ov.minZ + ov.maxZ) * 0.5,
       pxPerM: Math.max(MIN_PX_PER_M, Math.min(0.12, fitScale)),
     };
-    setRenderTick((t) => t + 1);
-  }, [overview]);
+    syncReadout(true);
+    scheduleDraw();
+  }, [scheduleDraw, syncReadout]);
 
   const focusOnLatLng = useCallback(
     (lat: number, lng: number, targetZoom = 0.55) => {
-      const xz = valleLatLngToXZ(lat, lng, origin);
+      const xz = valleLatLngToXZ(lat, lng, latestPropsRef.current.origin);
       const clamped = clampCamera(xz.x, xz.z);
       viewRef.current.cx = clamped.cx;
       viewRef.current.cz = clamped.cz;
       viewRef.current.pxPerM = Math.max(MIN_PX_PER_M, Math.min(MAX_PX_PER_M, targetZoom));
-      setRenderTick((t) => t + 1);
+      syncReadout(true);
+      scheduleDraw();
     },
-    [clampCamera, origin]
+    [clampCamera, scheduleDraw, syncReadout]
   );
 
-  const adjustZoom = useCallback((factor: number, anchorSx?: number, anchorSy?: number) => {
-    const canvas = canvasRef.current;
-    const cssW = canvas?.clientWidth || 800;
-    const cssH = canvas?.clientHeight || 680;
-    const prev = viewRef.current;
-    const nextPxPerM = Math.max(MIN_PX_PER_M, Math.min(MAX_PX_PER_M, prev.pxPerM * factor));
-    if (anchorSx !== undefined && anchorSy !== undefined) {
-      const worldX = prev.cx + (anchorSx - cssW * 0.5) / prev.pxPerM;
-      const worldZ = prev.cz + (anchorSy - cssH * 0.5) / prev.pxPerM;
-      prev.cx = worldX - (anchorSx - cssW * 0.5) / nextPxPerM;
-      prev.cz = worldZ - (anchorSy - cssH * 0.5) / nextPxPerM;
-    }
-    prev.pxPerM = nextPxPerM;
-    setRenderTick((t) => t + 1);
+  const adjustZoom = useCallback(
+    (factor: number, anchorSx?: number, anchorSy?: number) => {
+      const canvas = canvasRef.current;
+      const cssW = canvas?.clientWidth || 800;
+      const cssH = canvas?.clientHeight || 680;
+      const prev = viewRef.current;
+      const nextPxPerM = Math.max(MIN_PX_PER_M, Math.min(MAX_PX_PER_M, prev.pxPerM * factor));
+      if (anchorSx !== undefined && anchorSy !== undefined) {
+        const worldX = prev.cx + (anchorSx - cssW * 0.5) / prev.pxPerM;
+        const worldZ = prev.cz + (anchorSy - cssH * 0.5) / prev.pxPerM;
+        const clamped = clampCamera(
+          worldX - (anchorSx - cssW * 0.5) / nextPxPerM,
+          worldZ - (anchorSy - cssH * 0.5) / nextPxPerM
+        );
+        prev.cx = clamped.cx;
+        prev.cz = clamped.cz;
+      }
+      prev.pxPerM = nextPxPerM;
+      syncReadout(true);
+      scheduleDraw();
+    },
+    [clampCamera, scheduleDraw, syncReadout]
+  );
+
+  const confirmPendingTeleport = useCallback(() => {
+    const tp = pendingTeleportRef.current;
+    const cb = latestPropsRef.current.onTeleportDestination;
+    if (!tp || !cb || !tp.hasFloor) return;
+    setPendingTeleport(null);
+    cb({ lat: tp.lat, lng: tp.lng }, tp.label);
   }, []);
 
-  // Load cached manifest + bucketed road graph once when opened
+  const toggleOrMarkAtWorldXZ = useCallback(
+    (wx: number, wz: number, allowToggleClear = true) => {
+      const {
+        overview: ov,
+        origin: orig,
+        isTeleportMode: tpMode,
+        activeWaypoint: wp,
+        onSelectDestination: selectDest,
+        onClearDestination: clearDest,
+      } = latestPropsRef.current;
+
+      if (tpMode) {
+        let targetX = wx;
+        let targetZ = wz;
+        let roadName = '';
+        if (ov?.graph) {
+          const snapped = snapToNearestGraphRoad(ov.graph, wx, wz, 650, hasFloorAtWorldXZ);
+          if (snapped) {
+            targetX = snapped.x;
+            targetZ = snapped.z;
+            roadName = snapped.roadName;
+          }
+        }
+        const ll = valleXZToLatLng(targetX, targetZ, orig);
+        const zoneLabel = ov
+          ? resolveValleZoneNameAtXZ(targetX, targetZ, ov.manifest) ?? 'Punto en el Valle'
+          : 'Punto en el Valle';
+        const label = roadName ? `${roadName} · ${zoneLabel}` : zoneLabel;
+        const hasFloor = hasFloorAtWorldXZ(targetX, targetZ);
+        setPendingTeleport({
+          lat: ll.lat,
+          lng: ll.lng,
+          label,
+          roadName: roadName || undefined,
+          worldX: targetX,
+          worldZ: targetZ,
+          hasFloor,
+        });
+        triggerPinPulse(targetX, targetZ, hasFloor ? '#22d3ee' : '#f43f5e');
+        syncReadout(true, targetX, targetZ);
+        scheduleDraw();
+        return;
+      }
+
+      if (allowToggleClear && wp) {
+        const wpXZ = valleLatLngToXZ(wp.lat, wp.lng, orig);
+        if (Math.hypot(wpXZ.x - wx, wpXZ.z - wz) * viewRef.current.pxPerM <= 24) {
+          clearDest();
+          triggerPinPulse(wpXZ.x, wpXZ.z, '#f43f5e');
+          syncReadout(true, wx, wz);
+          return;
+        }
+      }
+
+      const ll = valleXZToLatLng(wx, wz, orig);
+      const label = ov
+        ? resolveValleZoneNameAtXZ(wx, wz, ov.manifest) ?? 'Punto en el Valle'
+        : 'Punto en el Valle';
+      selectDest(ll, label);
+      triggerPinPulse(wx, wz, '#a855f7');
+      syncReadout(true, wx, wz);
+    },
+    [hasFloorAtWorldXZ, scheduleDraw, syncReadout, triggerPinPulse]
+  );
+
+  const selectRegion = useCallback(
+    (regionId: string, setAsDestination: boolean) => {
+      const idx = ABURRA_REGIONS.findIndex((r) => r.id === regionId);
+      if (idx < 0) return;
+      const reg = ABURRA_REGIONS[idx];
+      selectedRegionIdxRef.current = idx;
+      setSelectedRegionId(reg.id);
+
+      const ov = latestPropsRef.current.overview;
+      let targetLat: number | null = null;
+      let targetLng: number | null = null;
+
+      if (reg.teletransporte) {
+        targetLat = reg.teletransporte.lat;
+        targetLng = reg.teletransporte.lng;
+      } else if (ov) {
+        const mReg = ov.manifest.regions.find((r) => r.id === reg.id);
+        if (mReg && mReg.tiles.length > 0) {
+          let sx = 0;
+          let sz = 0;
+          for (let t = 0; t < mReg.tiles.length; t++) {
+            const key = mReg.tiles[t];
+            const sep = key.indexOf('_');
+            const ix = Number(key.slice(0, sep));
+            const iz = Number(key.slice(sep + 1));
+            sx += ov.manifest.gridOriginXZ.minX + (ix + 0.5) * ov.manifest.tileSize;
+            sz += ov.manifest.gridOriginXZ.minZ + (iz + 0.5) * ov.manifest.tileSize;
+          }
+          const ll = valleXZToLatLng(sx / mReg.tiles.length, sz / mReg.tiles.length, ov.manifest.origin);
+          targetLat = ll.lat;
+          targetLng = ll.lng;
+        }
+      }
+
+      if (targetLat !== null && targetLng !== null) {
+        focusOnLatLng(targetLat, targetLng, 0.42);
+        const xz = valleLatLngToXZ(targetLat, targetLng, latestPropsRef.current.origin);
+        if (latestPropsRef.current.isTeleportMode && setAsDestination) {
+          let targetX = xz.x;
+          let targetZ = xz.z;
+          let roadName = '';
+          if (ov?.graph) {
+            const snapped = snapToNearestGraphRoad(ov.graph, xz.x, xz.z, 650, hasFloorAtWorldXZ);
+            if (snapped) {
+              targetX = snapped.x;
+              targetZ = snapped.z;
+              roadName = snapped.roadName;
+            }
+          }
+          const snappedLL = valleXZToLatLng(targetX, targetZ, latestPropsRef.current.origin);
+          const hasFloor = hasFloorAtWorldXZ(targetX, targetZ);
+          setPendingTeleport({
+            lat: snappedLL.lat,
+            lng: snappedLL.lng,
+            label: roadName ? `${roadName} · ${reg.nombre}` : reg.nombre,
+            roadName: roadName || undefined,
+            worldX: targetX,
+            worldZ: targetZ,
+            hasFloor,
+          });
+          setGpFocusArea('map');
+          clearGamepadMenuFocus();
+          triggerPinPulse(targetX, targetZ, hasFloor ? '#22d3ee' : '#f43f5e');
+          scheduleDraw();
+        } else if (setAsDestination && reg.integrada !== null && reg.teletransporte) {
+          latestPropsRef.current.onSelectDestination(reg.teletransporte, reg.nombre);
+          triggerPinPulse(xz.x, xz.z, '#a855f7');
+        } else {
+          triggerPinPulse(xz.x, xz.z, '#f59e0b');
+        }
+      }
+    },
+    [focusOnLatLng, hasFloorAtWorldXZ, scheduleDraw, triggerPinPulse]
+  );
+
+  // Load cached manifest + road graph once when opened
   useEffect(() => {
     if (!open) return;
     let cancelled = false;
@@ -176,12 +554,19 @@ export const ValleMapModal: React.FC<ValleMapModalProps> = ({
     };
   }, [open]);
 
-  // Set initial camera when modal opens and overview is ready
+  // Set initial camera & reset focus mode when modal opens
   useEffect(() => {
     if (!open) {
       initializedViewRef.current = false;
+      clearGamepadMenuFocus();
+      if (drawRafRef.current !== null) {
+        cancelAnimationFrame(drawRafRef.current);
+        drawRafRef.current = null;
+      }
       return;
     }
+    setGpFocusArea('map');
+    clearGamepadMenuFocus();
     if (!overview || initializedViewRef.current) return;
     initializedViewRef.current = true;
     const playerXZ = valleLatLngToXZ(playerPos.lat, playerPos.lng, overview.manifest.origin);
@@ -190,8 +575,6 @@ export const ValleMapModal: React.FC<ValleMapModalProps> = ({
       playerXZ.x <= overview.maxX &&
       playerXZ.z >= overview.minZ &&
       playerXZ.z <= overview.maxZ;
-    // If player is inside a region (in-game pause map), open focused near player like the minimap;
-    // if opening from title screen overview, fit the whole Valley cleanly.
     const distFromCenter = Math.hypot(playerXZ.x, playerXZ.z);
     if (inValley && distFromCenter > 500) {
       viewRef.current = {
@@ -199,25 +582,265 @@ export const ValleMapModal: React.FC<ValleMapModalProps> = ({
         cz: playerXZ.z,
         pxPerM: 0.42,
       };
-      setRenderTick((t) => t + 1);
+      syncReadout(true);
+      scheduleDraw();
     } else {
       fitFullValley();
     }
-  }, [open, overview, playerPos.lat, playerPos.lng, fitFullValley]);
+  }, [open, overview, playerPos.lat, playerPos.lng, fitFullValley, syncReadout, scheduleDraw]);
 
-  // Close on Escape / M / G
+  // Keyboard shortcuts (safe when typing inside the search input)
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (ev: KeyboardEvent) => {
-      if (ev.code === 'Escape' || ev.code === 'KeyM' || ev.code === 'KeyG') {
+      const target = ev.target as HTMLElement | null;
+      const inInput = Boolean(
+        target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')
+      );
+      if (inInput) {
+        if (ev.code === 'Escape') {
+          ev.preventDefault();
+          (target as HTMLInputElement).blur();
+        }
+        return;
+      }
+      if (ev.code === 'Escape') {
+        ev.preventDefault();
+        if (pendingTeleportRef.current) {
+          setPendingTeleport(null);
+          scheduleDraw();
+        } else {
+          onClose();
+        }
+      } else if (ev.code === 'Enter' && pendingTeleportRef.current) {
+        ev.preventDefault();
+        confirmPendingTeleport();
+      } else if (ev.code === 'KeyM' || ev.code === 'KeyG') {
+        ev.preventDefault();
         onClose();
+      } else if (ev.code === 'Equal' || ev.code === 'NumpadAdd') {
+        ev.preventDefault();
+        adjustZoom(1.3);
+      } else if (ev.code === 'Minus' || ev.code === 'NumpadSubtract') {
+        ev.preventDefault();
+        adjustZoom(0.76);
+      } else if (ev.code === 'KeyC') {
+        focusOnLatLng(playerPos.lat, playerPos.lng, 0.72);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, onClose]);
+  }, [open, onClose, adjustZoom, focusOnLatLng, playerPos.lat, playerPos.lng, confirmPendingTeleport, scheduleDraw]);
 
-  // Main tactical Canvas2D render loop (triggered on pan/zoom/tile arrival/resize)
+  // Clear gamepad menu focus if switching back to mouse drag/click
+  useEffect(() => {
+    if (!open) return;
+    const onPointer = () => {
+      if (gpFocusAreaRef.current === 'menu') {
+        setGpFocusArea('map');
+        clearGamepadMenuFocus();
+      }
+    };
+    const canvas = canvasRef.current;
+    canvas?.addEventListener('pointerdown', onPointer, { passive: true });
+    return () => canvas?.removeEventListener('pointerdown', onPointer);
+  }, [open]);
+
+  // Full Gamepad Control Listener (in-game & title screen)
+  useEffect(() => {
+    if (!open) return;
+    const onGpMapControl = (e: Event) => {
+      const detail = (e as CustomEvent<GpMapControlDetail>).detail;
+      if (!detail) return;
+      const { ev, panX, panY, zoomDelta, l3, r3, dt } = detail;
+
+      if (ev.start) {
+        latestPropsRef.current.onClose();
+        return;
+      }
+
+      // B / ○ / equivalent accepts the pending teleport when the pop-up is open; otherwise closes map
+      if (ev.back) {
+        if (latestPropsRef.current.isTeleportMode && pendingTeleportRef.current) {
+          if (pendingTeleportRef.current.hasFloor) {
+            confirmPendingTeleport();
+          } else {
+            setPendingTeleport(null);
+            scheduleDraw();
+          }
+        } else {
+          latestPropsRef.current.onClose();
+        }
+        return;
+      }
+
+      // L3 -> Fit full valley; R3 -> Center on player with street zoom
+      if (l3) {
+        setGpFocusArea('map');
+        clearGamepadMenuFocus();
+        fitFullValley();
+        return;
+      }
+      if (r3) {
+        setGpFocusArea('map');
+        clearGamepadMenuFocus();
+        focusOnLatLng(
+          latestPropsRef.current.playerPos.lat,
+          latestPropsRef.current.playerPos.lng,
+          0.72
+        );
+        return;
+      }
+
+      // Y / △ -> Center on player
+      if (ev.altY) {
+        setGpFocusArea('map');
+        clearGamepadMenuFocus();
+        focusOnLatLng(
+          latestPropsRef.current.playerPos.lat,
+          latestPropsRef.current.playerPos.lng,
+          Math.max(0.55, viewRef.current.pxPerM)
+        );
+        return;
+      }
+
+      // X / □ -> Cancel teleport pop-up if open, else clear GPS or toggle buildings
+      if (ev.altX) {
+        if (latestPropsRef.current.isTeleportMode && pendingTeleportRef.current) {
+          setPendingTeleport(null);
+          scheduleDraw();
+          return;
+        }
+        const wp = latestPropsRef.current.activeWaypoint;
+        if (wp) {
+          const wpXZ = valleLatLngToXZ(wp.lat, wp.lng, latestPropsRef.current.origin);
+          latestPropsRef.current.onClearDestination();
+          triggerPinPulse(wpXZ.x, wpXZ.z, '#f43f5e');
+          syncReadout(true);
+        } else {
+          setShowBuildings((v) => !v);
+        }
+        return;
+      }
+
+      // LB / RB -> Cycle through integrated Valle de Aburrá regions
+      if (ev.lb || ev.rb) {
+        const count = ABURRA_REGIONS.length;
+        if (count > 0) {
+          const step = ev.rb ? 1 : -1;
+          const nextIdx =
+            selectedRegionIdxRef.current < 0
+              ? step > 0
+                ? 0
+                : count - 1
+              : (selectedRegionIdxRef.current + step + count) % count;
+          selectRegion(ABURRA_REGIONS[nextIdx].id, false);
+          setGpFocusArea('map');
+          clearGamepadMenuFocus();
+          const btn = sidebarRef.current?.querySelector<HTMLElement>(
+            `[data-region-id="${ABURRA_REGIONS[nextIdx].id}"]`
+          );
+          btn?.scrollIntoView({ block: 'nearest' });
+        }
+        return;
+      }
+
+      // Smooth Right-Stick / Trigger Zoom (anchored at screen center reticle)
+      let camMoved = false;
+      if (Math.abs(zoomDelta) > 0.02) {
+        const clampedZoom = Math.max(-2, Math.min(2, zoomDelta));
+        const factor = Math.exp(clampedZoom * 1.75 * dt);
+        viewRef.current.pxPerM = Math.max(
+          MIN_PX_PER_M,
+          Math.min(MAX_PX_PER_M, viewRef.current.pxPerM * factor)
+        );
+        camMoved = true;
+      }
+
+      // Smooth Left-Stick Panning (zoom-scaled speed in world meters)
+      if (Math.abs(panX) > 0.02 || Math.abs(panY) > 0.02) {
+        const panSpeedPxPerSec = 520;
+        const speedM = panSpeedPxPerSec / Math.max(MIN_PX_PER_M, viewRef.current.pxPerM);
+        const clamped = clampCamera(
+          viewRef.current.cx + panX * speedM * dt,
+          viewRef.current.cz + panY * speedM * dt
+        );
+        viewRef.current.cx = clamped.cx;
+        viewRef.current.cz = clamped.cz;
+        camMoved = true;
+        if (gpFocusAreaRef.current !== 'map') {
+          setGpFocusArea('map');
+          clearGamepadMenuFocus();
+        }
+      }
+
+      if (camMoved) {
+        syncReadout(false);
+        scheduleDraw();
+      }
+
+      // D-Pad navigates the minimalist left menu cleanly
+      if (ev.dir) {
+        if (!sidebarOpenRef.current) {
+          setSidebarOpen(true);
+          setGpFocusArea('menu');
+          requestAnimationFrame(() => {
+            if (sidebarRef.current) ensureDefaultGamepadFocus(sidebarRef.current);
+          });
+          return;
+        }
+        const container = sidebarRef.current;
+        if (!container) return;
+
+        if (gpFocusAreaRef.current === 'map') {
+          setGpFocusArea('menu');
+          ensureDefaultGamepadFocus(container);
+          scheduleDraw();
+          return;
+        }
+
+        const prevFocused = container.querySelector<HTMLElement>('[data-gp-focused="true"]');
+        applyGamepadMenuEventToDom(container, ev);
+        const nextFocused = container.querySelector<HTMLElement>('[data-gp-focused="true"]');
+
+        // Pressing D-Pad Right at the right edge of the left menu returns seamlessly to map cursor mode
+        if (ev.dir === 'right' && prevFocused && prevFocused === nextFocused) {
+          setGpFocusArea('map');
+          clearGamepadMenuFocus();
+          scheduleDraw();
+        }
+        return;
+      }
+
+      // A / ✕ confirms focused menu item OR (re)marks point snapped to nearest road at reticle
+      if (ev.confirm) {
+        const container = sidebarRef.current;
+        const hasFocused =
+          gpFocusAreaRef.current === 'menu' &&
+          container?.querySelector('[data-gp-focused="true"]');
+        if (hasFocused && container) {
+          applyGamepadMenuEventToDom(container, ev);
+        } else {
+          toggleOrMarkAtWorldXZ(viewRef.current.cx, viewRef.current.cz, true);
+        }
+      }
+    };
+
+    window.addEventListener('caldas:gp-map-control', onGpMapControl);
+    return () => window.removeEventListener('caldas:gp-map-control', onGpMapControl);
+  }, [
+    open,
+    clampCamera,
+    fitFullValley,
+    focusOnLatLng,
+    scheduleDraw,
+    selectRegion,
+    syncReadout,
+    toggleOrMarkAtWorldXZ,
+    triggerPinPulse,
+  ]);
+
+  // Main tactical Canvas2D drawing implementation
   useEffect(() => {
     if (!open) return;
     const canvas = canvasRef.current;
@@ -242,7 +865,8 @@ export const ValleMapModal: React.FC<ValleMapModalProps> = ({
           requestedIdsRef.current.delete(id);
           if (!cancelled) {
             setLoadingTiles(activeFetchesRef.current > 0);
-            setRenderTick((t) => t + 1);
+            syncReadout(true);
+            scheduleDraw();
           }
         });
       }
@@ -264,6 +888,17 @@ export const ValleMapModal: React.FC<ValleMapModalProps> = ({
         canvas.height = targetH;
       }
 
+      const {
+        overview: ov,
+        origin: orig,
+        playerPos: pPos,
+        playerHeading: pHead,
+        activeWaypoint: wp,
+        showLabels: labelsOn,
+        showBuildings: buildingsOn,
+        gamepadConnected: gpOn,
+      } = latestPropsRef.current;
+
       const { cx, cz, pxPerM } = viewRef.current;
       const halfW = cssW * 0.5;
       const halfH = cssH * 0.5;
@@ -275,15 +910,15 @@ export const ValleMapModal: React.FC<ValleMapModalProps> = ({
       ctx.save();
       ctx.scale(dpr, dpr);
 
-      // 1. Exact minimap dark slate background
-      ctx.fillStyle = '#131922';
+      // 1. Dark slate backdrop
+      ctx.fillStyle = '#111720';
       ctx.fillRect(0, 0, cssW, cssH);
 
-      // Subtle tactical grid aligned to 2 km supertiles
+      // Subtle grid aligned to valley coordinates
       const gridStep = pxPerM >= 0.4 ? 500 : pxPerM >= 0.12 ? 1000 : 2000;
       const gx0 = Math.floor(viewMinX / gridStep) * gridStep;
       const gz0 = Math.floor(viewMinZ / gridStep) * gridStep;
-      ctx.strokeStyle = 'rgba(148, 163, 184, 0.05)';
+      ctx.strokeStyle = 'rgba(148, 163, 184, 0.045)';
       ctx.lineWidth = 1;
       ctx.beginPath();
       for (let gx = gx0; gx <= viewMaxX; gx += gridStep) {
@@ -299,359 +934,98 @@ export const ValleMapModal: React.FC<ValleMapModalProps> = ({
       ctx.stroke();
 
       const visibleDetailTiles: TileData[] = [];
+      const visibleDetailIds: string[] = [];
       const missingTileIds: Array<{ id: string; distSq: number }> = [];
+      let needsAnotherFrame = false;
 
-      if (overview) {
-        const { manifest, roadBuckets } = overview;
+      if (ov) {
+        const { manifest } = ov;
         const tileSize = manifest.tileSize;
         const gridMinX = manifest.gridOriginXZ.minX;
         const gridMinZ = manifest.gridOriginXZ.minZ;
 
-        // 2. Subtle baked coverage backdrop (seamless valley shape, no orange blocks)
-        const ix0 = Math.max(0, Math.floor((viewMinX - gridMinX) / tileSize));
-        const ix1 = Math.min(manifest.cols - 1, Math.floor((viewMaxX - gridMinX) / tileSize));
-        const iz0 = Math.max(0, Math.floor((viewMinZ - gridMinZ) / tileSize));
-        const iz1 = Math.min(manifest.rows - 1, Math.floor((viewMaxZ - gridMinZ) / tileSize));
+        // 2. Single O(1) drawImage from pre-baked valley overview bitmap (coverage + density + 633k roads)
+        const bakedOverview = getOrBakeOverviewBitmap(ov);
+        ctx.drawImage(
+          bakedOverview.canvas,
+          halfW + (bakedOverview.minX - cx) * pxPerM,
+          halfH + (bakedOverview.minZ - cz) * pxPerM,
+          bakedOverview.worldW * pxPerM,
+          bakedOverview.worldH * pxPerM
+        );
 
-        const tileWpx = tileSize * pxPerM;
-        ctx.fillStyle = '#18212e';
-        for (let iz = iz0; iz <= iz1; iz++) {
-          const z0 = gridMinZ + iz * tileSize;
-          const sy = halfH + (z0 - cz) * pxPerM;
-          for (let ix = ix0; ix <= ix1; ix++) {
-            const id = `${ix}_${iz}`;
-            if (!manifest.tiles[id]) continue;
-            const x0 = gridMinX + ix * tileSize;
-            const sx = halfW + (x0 - cx) * pxPerM;
-            ctx.fillRect(sx, sy, tileWpx + 0.6, tileWpx + 0.6);
+        // 3. Detailed streamed tiles (cached 256px bitmaps at zone zoom, batched live vectors at street zoom)
+        if (pxPerM >= DETAIL_TILE_MIN_PX_PER_M) {
+          const ix0 = Math.max(0, Math.floor((viewMinX - gridMinX) / tileSize));
+          const ix1 = Math.min(manifest.cols - 1, Math.floor((viewMaxX - gridMinX) / tileSize));
+          const iz0 = Math.max(0, Math.floor((viewMinZ - gridMinZ) / tileSize));
+          const iz1 = Math.min(manifest.rows - 1, Math.floor((viewMaxZ - gridMinZ) / tileSize));
+          const tileWpx = tileSize * pxPerM;
+          const useVectors = pxPerM >= VECTOR_TILE_MIN_PX_PER_M;
+          let rasterizedThisFrame = 0;
 
-            if (pxPerM >= DETAIL_TILE_MIN_PX_PER_M) {
-              const cached = getCachedValleTile(id);
-              if (cached) {
-                visibleDetailTiles.push(cached);
-              } else {
-                const tcx = x0 + tileSize * 0.5;
-                const tcz = z0 + tileSize * 0.5;
-                const dx = tcx - cx;
-                const dz = tcz - cz;
-                missingTileIds.push({ id, distSq: dx * dx + dz * dz });
-              }
-            }
-          }
-        }
-
-        // At overview zoom, hint built-up density gently using subtle slate blocks
-        if (pxPerM < DETAIL_TILE_MIN_PX_PER_M) {
           for (let iz = iz0; iz <= iz1; iz++) {
             const z0 = gridMinZ + iz * tileSize;
             const sy = halfH + (z0 - cz) * pxPerM;
             for (let ix = ix0; ix <= ix1; ix++) {
-              const meta = manifest.tiles[`${ix}_${iz}`];
-              if (!meta || meta.buildings <= 0) continue;
+              const id = `${ix}_${iz}`;
+              if (!manifest.tiles[id]) continue;
               const x0 = gridMinX + ix * tileSize;
               const sx = halfW + (x0 - cx) * pxPerM;
-              const alpha = Math.min(0.45, 0.08 + meta.buildings / 1800);
-              ctx.fillStyle = `rgba(46, 57, 74, ${alpha.toFixed(2)})`;
-              ctx.fillRect(sx, sy, tileWpx + 0.5, tileWpx + 0.5);
-            }
-          }
-        }
 
-        // 3. Base global road network from graph.bin.gz (instant full-valley minimap look)
-        if (roadBuckets && (pxPerM < DETAIL_TILE_MIN_PX_PER_M || visibleDetailTiles.length < (ix1 - ix0 + 1) * (iz1 - iz0 + 1))) {
-          const maxClass = pxPerM >= 0.35 ? 5 : pxPerM >= 0.14 ? 4 : pxPerM >= 0.06 ? 3 : 2;
-          ctx.lineCap = 'round';
-          ctx.lineJoin = 'round';
-          const pad = 250;
-          const cMinX = viewMinX - pad;
-          const cMaxX = viewMaxX + pad;
-          const cMinZ = viewMinZ - pad;
-          const cMaxZ = viewMaxZ + pad;
-
-          // Pass A: dark casing for primary & trunk roads
-          for (let cls = Math.min(maxClass, 2); cls >= 0; cls--) {
-            const arr = roadBuckets[cls];
-            if (arr.length === 0) continue;
-            ctx.beginPath();
-            for (let i = 0; i < arr.length; i += 4) {
-              const x0 = arr[i];
-              const z0 = arr[i + 1];
-              const x1 = arr[i + 2];
-              const z1 = arr[i + 3];
-              if (
-                (x0 < cMinX && x1 < cMinX) ||
-                (x0 > cMaxX && x1 > cMaxX) ||
-                (z0 < cMinZ && z1 < cMinZ) ||
-                (z0 > cMaxZ && z1 > cMaxZ)
-              ) {
+              const cached = getCachedValleTile(id);
+              if (!cached) {
+                const dx = x0 + tileSize * 0.5 - cx;
+                const dz = z0 + tileSize * 0.5 - cz;
+                missingTileIds.push({ id, distSq: dx * dx + dz * dz });
                 continue;
               }
-              ctx.moveTo(halfW + (x0 - cx) * pxPerM, halfH + (z0 - cz) * pxPerM);
-              ctx.lineTo(halfW + (x1 - cx) * pxPerM, halfH + (z1 - cz) * pxPerM);
-            }
-            ctx.strokeStyle = '#0a0e14';
-            ctx.lineWidth = cls === 0 ? Math.max(3.2, 14 * pxPerM + 2) : cls === 1 ? Math.max(2.2, 10 * pxPerM + 1.6) : Math.max(1.5, 7 * pxPerM + 1.2);
-            ctx.stroke();
-          }
 
-          // Pass B: exact minimap tactical fills
-          for (let cls = maxClass; cls >= 0; cls--) {
-            const arr = roadBuckets[cls];
-            if (arr.length === 0) continue;
-            ctx.beginPath();
-            for (let i = 0; i < arr.length; i += 4) {
-              const x0 = arr[i];
-              const z0 = arr[i + 1];
-              const x1 = arr[i + 2];
-              const z1 = arr[i + 3];
-              if (
-                (x0 < cMinX && x1 < cMinX) ||
-                (x0 > cMaxX && x1 > cMaxX) ||
-                (z0 < cMinZ && z1 < cMinZ) ||
-                (z0 > cMaxZ && z1 > cMaxZ)
-              ) {
-                continue;
-              }
-              ctx.moveTo(halfW + (x0 - cx) * pxPerM, halfH + (z0 - cz) * pxPerM);
-              ctx.lineTo(halfW + (x1 - cx) * pxPerM, halfH + (z1 - cz) * pxPerM);
-            }
-            ctx.strokeStyle = ROAD_COLORS[cls];
-            ctx.lineWidth =
-              cls === 0
-                ? Math.max(1.8, 14 * pxPerM)
-                : cls === 1
-                ? Math.max(1.15, 10 * pxPerM)
-                : cls === 2
-                ? Math.max(0.8, 7 * pxPerM)
-                : cls === 3
-                ? Math.max(0.55, 5.5 * pxPerM)
-                : Math.max(0.4, 3.5 * pxPerM);
-            ctx.stroke();
+              visibleDetailTiles.push(cached);
+              visibleDetailIds.push(id);
 
-            if (cls === 0 && pxPerM >= 0.1) {
-              ctx.save();
-              ctx.setLineDash([6, 6]);
-              ctx.strokeStyle = 'rgba(255, 250, 235, 0.55)';
-              ctx.lineWidth = Math.max(0.8, 1.1);
-              ctx.stroke();
-              ctx.restore();
-            }
-          }
-        }
-
-        // 4. High-detail tactical layers from streamed tiles (exact CaldasrottenMinimap parity!)
-        if (visibleDetailTiles.length > 0) {
-          ctx.lineCap = 'round';
-          ctx.lineJoin = 'round';
-
-          // Clear tile squares cleanly so detail layers replace the simplified graph backdrop
-          ctx.fillStyle = '#131922';
-          for (let t = 0; t < visibleDetailTiles.length; t++) {
-            const tile = visibleDetailTiles[t];
-            const sx = halfW + (tile.centerX - tileSize * 0.5 - cx) * pxPerM;
-            const sy = halfH + (tile.centerZ - tileSize * 0.5 - cz) * pxPerM;
-            ctx.fillRect(sx, sy, tileWpx + 0.5, tileWpx + 0.5);
-          }
-
-          // 4a. Green areas, pitches & plazas
-          for (let t = 0; t < visibleDetailTiles.length; t++) {
-            const tile = visibleDetailTiles[t];
-            const tcx = tile.centerX;
-            const tcz = tile.centerZ;
-            for (let i = 0; i < tile.green.length; i++) {
-              const g = tile.green[i];
-              const pts = g.ptsDm;
-              if (pts.length < 6) continue;
-              ctx.beginPath();
-              ctx.moveTo(halfW + (tcx + pts[0] * 0.1 - cx) * pxPerM, halfH + (tcz + pts[1] * 0.1 - cz) * pxPerM);
-              for (let k = 2; k < pts.length - 1; k += 2) {
-                ctx.lineTo(halfW + (tcx + pts[k] * 0.1 - cx) * pxPerM, halfH + (tcz + pts[k + 1] * 0.1 - cz) * pxPerM);
-              }
-              ctx.closePath();
-              ctx.fillStyle = g.kind === 0 ? '#252e3a' : g.kind === 2 ? '#1a4231' : '#1b3429';
-              ctx.fill();
-              ctx.strokeStyle = g.kind === 0 ? '#3e4c60' : g.kind === 2 ? '#2f6d52' : '#29503d';
-              ctx.lineWidth = 0.9;
-              ctx.stroke();
-            }
-            const plazas = tile.plazas ?? [];
-            for (let i = 0; i < plazas.length; i++) {
-              const pts = plazas[i].ptsDm;
-              if (pts.length < 6) continue;
-              ctx.beginPath();
-              ctx.moveTo(halfW + (tcx + pts[0] * 0.1 - cx) * pxPerM, halfH + (tcz + pts[1] * 0.1 - cz) * pxPerM);
-              for (let k = 2; k < pts.length - 1; k += 2) {
-                ctx.lineTo(halfW + (tcx + pts[k] * 0.1 - cx) * pxPerM, halfH + (tcz + pts[k + 1] * 0.1 - cz) * pxPerM);
-              }
-              ctx.closePath();
-              ctx.fillStyle = '#252e3a';
-              ctx.fill();
-              ctx.strokeStyle = '#3e4c60';
-              ctx.lineWidth = 1;
-              ctx.stroke();
-            }
-          }
-
-          // 4b. Waterways & ponds
-          for (let t = 0; t < visibleDetailTiles.length; t++) {
-            const tile = visibleDetailTiles[t];
-            const tcx = tile.centerX;
-            const tcz = tile.centerZ;
-            for (let i = 0; i < tile.water.length; i++) {
-              const w = tile.water[i];
-              const pts = w.ptsDm;
-              if (pts.length < (w.isPolygon ? 6 : 4)) continue;
-              ctx.beginPath();
-              ctx.moveTo(halfW + (tcx + pts[0] * 0.1 - cx) * pxPerM, halfH + (tcz + pts[1] * 0.1 - cz) * pxPerM);
-              for (let k = 2; k < pts.length - 1; k += 2) {
-                ctx.lineTo(halfW + (tcx + pts[k] * 0.1 - cx) * pxPerM, halfH + (tcz + pts[k + 1] * 0.1 - cz) * pxPerM);
-              }
-              if (w.isPolygon) {
-                ctx.closePath();
-                ctx.fillStyle = '#10445c';
-                ctx.fill();
-                ctx.strokeStyle = '#0b2535';
-                ctx.lineWidth = 1.2;
-                ctx.stroke();
+              if (useVectors) {
+                drawTileVectorsBatched(
+                  ctx,
+                  cached,
+                  tileSize,
+                  cx,
+                  cz,
+                  pxPerM,
+                  halfW,
+                  halfH,
+                  buildingsOn,
+                  true
+                );
               } else {
-                const widthM = Math.max(2, w.widthDm * 0.1);
-                ctx.strokeStyle = '#0b2535';
-                ctx.lineWidth = Math.max(2.2, (widthM + 3) * pxPerM);
-                ctx.stroke();
-                ctx.strokeStyle = '#10445c';
-                ctx.lineWidth = Math.max(1.4, widthM * pxPerM);
-                ctx.stroke();
-              }
-            }
-          }
-
-          // 4c. Roads — Pass A: dark casing
-          for (let cls = 4; cls >= 0; cls--) {
-            if (cls >= 4 && pxPerM < 0.35) continue;
-            for (let t = 0; t < visibleDetailTiles.length; t++) {
-              const tile = visibleDetailTiles[t];
-              const tcx = tile.centerX;
-              const tcz = tile.centerZ;
-              for (let i = 0; i < tile.renderRoads.length; i++) {
-                const r = tile.renderRoads[i];
-                if (r.roadClass !== cls || r.ptsDm.length < 4) continue;
-                const pts = r.ptsDm;
-                ctx.beginPath();
-                ctx.moveTo(halfW + (tcx + pts[0] * 0.1 - cx) * pxPerM, halfH + (tcz + pts[1] * 0.1 - cz) * pxPerM);
-                for (let k = 2; k < pts.length - 1; k += 2) {
-                  ctx.lineTo(halfW + (tcx + pts[k] * 0.1 - cx) * pxPerM, halfH + (tcz + pts[k + 1] * 0.1 - cz) * pxPerM);
+                let bmp = getCachedTileBitmap(id, buildingsOn);
+                if (!bmp && rasterizedThisFrame < MAX_RASTERIZED_TILES_PER_FRAME) {
+                  bmp = rasterizeTileBitmap(id, cached, tileSize, buildingsOn);
+                  rasterizedThisFrame++;
                 }
-                ctx.strokeStyle = '#0a0e14';
-                ctx.lineWidth = Math.max(1.8, r.widthM * pxPerM + 2.2);
-                ctx.stroke();
-              }
-            }
-          }
-
-          // 4d. Roads — Pass B: tactical road fills
-          for (let cls = 5; cls >= 0; cls--) {
-            if (cls === 5 && pxPerM < 0.45) continue;
-            const fill = ROAD_COLORS[cls];
-            for (let t = 0; t < visibleDetailTiles.length; t++) {
-              const tile = visibleDetailTiles[t];
-              const tcx = tile.centerX;
-              const tcz = tile.centerZ;
-              for (let i = 0; i < tile.renderRoads.length; i++) {
-                const r = tile.renderRoads[i];
-                if (r.roadClass !== cls || r.ptsDm.length < 4) continue;
-                const pts = r.ptsDm;
-                ctx.beginPath();
-                ctx.moveTo(halfW + (tcx + pts[0] * 0.1 - cx) * pxPerM, halfH + (tcz + pts[1] * 0.1 - cz) * pxPerM);
-                for (let k = 2; k < pts.length - 1; k += 2) {
-                  ctx.lineTo(halfW + (tcx + pts[k] * 0.1 - cx) * pxPerM, halfH + (tcz + pts[k + 1] * 0.1 - cz) * pxPerM);
-                }
-                ctx.strokeStyle = fill;
-                ctx.lineWidth = Math.max(1.0, r.widthM * pxPerM);
-                ctx.stroke();
-                if (cls === 0) {
-                  ctx.save();
-                  ctx.setLineDash([6, 6]);
-                  ctx.strokeStyle = 'rgba(255, 250, 235, 0.55)';
-                  ctx.lineWidth = Math.max(0.8, 1);
-                  ctx.stroke();
-                  ctx.restore();
+                if (bmp) {
+                  ctx.drawImage(bmp, sx, sy, tileWpx + 0.6, tileWpx + 0.6);
+                } else {
+                  needsAnotherFrame = true;
                 }
               }
             }
           }
 
-          // 4e. Metro / Tram / Metrocable lines (clean tactical transit accent)
-          ctx.beginPath();
-          for (let t = 0; t < visibleDetailTiles.length; t++) {
-            const tile = visibleDetailTiles[t];
-            const tcx = tile.centerX;
-            const tcz = tile.centerZ;
-            for (let i = 0; i < tile.rail.length; i++) {
-              const pts = tile.rail[i].ptsDm;
-              if (pts.length < 4) continue;
-              ctx.moveTo(halfW + (tcx + pts[0] * 0.1 - cx) * pxPerM, halfH + (tcz + pts[1] * 0.1 - cz) * pxPerM);
-              for (let k = 2; k < pts.length - 1; k += 2) {
-                ctx.lineTo(halfW + (tcx + pts[k] * 0.1 - cx) * pxPerM, halfH + (tcz + pts[k + 1] * 0.1 - cz) * pxPerM);
-              }
-            }
-          }
-          ctx.strokeStyle = 'rgba(34, 197, 94, 0.72)';
-          ctx.lineWidth = Math.max(1.4, 2.2 * Math.min(1.4, pxPerM));
-          ctx.stroke();
-
-          // 4f. Exact building footprints (same colors as CaldasrottenMinimap)
-          if (showBuildings) {
-            for (let t = 0; t < visibleDetailTiles.length; t++) {
-              const tile = visibleDetailTiles[t];
-              const tcx = tile.centerX;
-              const tcz = tile.centerZ;
-              for (let i = 0; i < tile.buildings.length; i++) {
-                const b = tile.buildings[i];
-                const pts = b.polyDm;
-                if (pts.length < 6) continue;
-                const isLandmark = b.styleCode === 3 || b.styleCode === 5 || Boolean(b.name && b.name.length > 3);
-                ctx.beginPath();
-                ctx.moveTo(halfW + (tcx + pts[0] * 0.1 - cx) * pxPerM, halfH + (tcz + pts[1] * 0.1 - cz) * pxPerM);
-                for (let k = 2; k < pts.length - 1; k += 2) {
-                  ctx.lineTo(halfW + (tcx + pts[k] * 0.1 - cx) * pxPerM, halfH + (tcz + pts[k + 1] * 0.1 - cz) * pxPerM);
-                }
-                ctx.closePath();
-                ctx.fillStyle = isLandmark
-                  ? '#4b4538'
-                  : b.styleCode === 2
-                  ? '#364357'
-                  : b.styleCode === 0
-                  ? '#2e394a'
-                  : '#2c3747';
-                ctx.fill();
-                if (pxPerM >= 0.35 || isLandmark) {
-                  ctx.strokeStyle = isLandmark ? '#c9973b' : '#415068';
-                  ctx.lineWidth = isLandmark ? 1.0 : 0.6;
-                  ctx.stroke();
-                }
-              }
-            }
+          if (missingTileIds.length > 0 && missingTileIds.length <= MAX_VISIBLE_DETAIL_TILES) {
+            missingTileIds.sort((a, b) => a.distSq - b.distSq);
+            scheduleVisibleTileFetches(missingTileIds.map((m) => m.id));
           }
         }
 
-        // Queue closest missing tiles inside viewport (capped so zooming out never explodes requests)
-        if (pxPerM >= DETAIL_TILE_MIN_PX_PER_M && missingTileIds.length > 0 && missingTileIds.length <= MAX_VISIBLE_DETAIL_TILES) {
-          missingTileIds.sort((a, b) => a.distSq - b.distSq);
-          scheduleVisibleTileFetches(missingTileIds.map((m) => m.id));
-        }
-
-        // 5. Active GPS Route
-        if (activeWaypoint && activeWaypoint.routePath.length >= 2) {
+        // Active GPS route line
+        if (wp && wp.routePath.length >= 2) {
           ctx.save();
           ctx.lineCap = 'round';
           ctx.lineJoin = 'round';
           ctx.beginPath();
-          for (let i = 0; i < activeWaypoint.routePath.length; i++) {
-            const pt = valleLatLngToXZ(
-              activeWaypoint.routePath[i].lat,
-              activeWaypoint.routePath[i].lng,
-              manifest.origin
-            );
+          for (let i = 0; i < wp.routePath.length; i++) {
+            const pt = valleLatLngToXZ(wp.routePath[i].lat, wp.routePath[i].lng, manifest.origin);
             const sx = halfW + (pt.x - cx) * pxPerM;
             const sy = halfH + (pt.z - cz) * pxPerM;
             if (i === 0) ctx.moveTo(sx, sy);
@@ -666,8 +1040,8 @@ export const ValleMapModal: React.FC<ValleMapModalProps> = ({
           ctx.restore();
         }
 
-        // 6. Collision-free zone names (regions, comunas/barrios, municipalities, Metro, plazas)
-        if (showLabels) {
+        // Collision-free zone labels (memoized per visible tile set + cached text widths)
+        if (labelsOn) {
           const candidates: ZoneLabelPoint[] = [];
           if (pxPerM < 0.24) {
             for (let i = 0; i < regionLabels.length; i++) {
@@ -675,7 +1049,8 @@ export const ValleMapModal: React.FC<ValleMapModalProps> = ({
             }
           }
           if (visibleDetailTiles.length > 0 && pxPerM >= DETAIL_TILE_MIN_PX_PER_M) {
-            const zoneLabels = buildVisibleZoneLabels(
+            const zoneLabels = getCachedVisibleZoneLabels(
+              visibleDetailIds,
               visibleDetailTiles,
               manifest,
               pxPerM >= 0.42
@@ -684,11 +1059,19 @@ export const ValleMapModal: React.FC<ValleMapModalProps> = ({
               candidates.push(zoneLabels[i]);
             }
           }
-          candidates.sort((a, b) => b.priority - a.priority);
+          if (pxPerM < 0.24 && visibleDetailTiles.length > 0) {
+            candidates.sort((a, b) => b.priority - a.priority);
+          }
 
           const placed: Array<{ x0: number; y0: number; x1: number; y1: number }> = [];
           ctx.textAlign = 'center';
           ctx.textBaseline = 'middle';
+
+          const regionFont =
+            pxPerM < 0.06
+              ? '800 11px "Barlow Condensed", system-ui, sans-serif'
+              : '800 12.5px "Barlow Condensed", system-ui, sans-serif';
+          let lastFont = '';
 
           for (let i = 0; i < candidates.length; i++) {
             const lbl = candidates[i];
@@ -696,19 +1079,23 @@ export const ValleMapModal: React.FC<ValleMapModalProps> = ({
             const sy = halfH + (lbl.z - cz) * pxPerM;
             if (sx < -60 || sx > cssW + 60 || sy < -20 || sy > cssH + 20) continue;
 
-            if (lbl.kind === 'region') {
-              ctx.font = pxPerM < 0.06 ? '800 11px "Barlow Condensed", system-ui, sans-serif' : '800 12.5px "Barlow Condensed", system-ui, sans-serif';
-            } else if (lbl.kind === 'barrio') {
-              ctx.font = '700 11px system-ui, sans-serif';
-            } else if (lbl.kind === 'municipality') {
-              ctx.font = '800 11.5px "Barlow Condensed", system-ui, sans-serif';
-            } else if (lbl.kind === 'metro') {
-              ctx.font = '700 10.5px system-ui, sans-serif';
-            } else {
-              ctx.font = '600 10px system-ui, sans-serif';
+            const font =
+              lbl.kind === 'region'
+                ? regionFont
+                : lbl.kind === 'barrio'
+                ? '700 11px system-ui, sans-serif'
+                : lbl.kind === 'municipality'
+                ? '800 11.5px "Barlow Condensed", system-ui, sans-serif'
+                : lbl.kind === 'metro'
+                ? '700 10.5px system-ui, sans-serif'
+                : '600 10px system-ui, sans-serif';
+
+            if (font !== lastFont) {
+              ctx.font = font;
+              lastFont = font;
             }
 
-            const w = ctx.measureText(lbl.text).width + 10;
+            const w = getCachedTextWidth(ctx, font, lbl.text) + 10;
             const h = lbl.kind === 'region' || lbl.kind === 'municipality' ? 18 : 15;
             const box = { x0: sx - w * 0.5, y0: sy - h * 0.5, x1: sx + w * 0.5, y1: sy + h * 0.5 };
             let overlaps = false;
@@ -724,15 +1111,15 @@ export const ValleMapModal: React.FC<ValleMapModalProps> = ({
 
             if (lbl.kind === 'region') {
               ctx.beginPath();
-              ctx.arc(sx, sy - 11, 3.2, 0, Math.PI * 2);
+              ctx.arc(sx, sy - 11, 3.0, 0, Math.PI * 2);
               ctx.fillStyle = lbl.integrated ? '#f59e0b' : '#64748b';
               ctx.fill();
               ctx.strokeStyle = '#090d14';
-              ctx.lineWidth = 1.5;
+              ctx.lineWidth = 1.4;
               ctx.stroke();
             } else if (lbl.kind === 'metro') {
               ctx.beginPath();
-              ctx.arc(sx, sy - 10, 3.4, 0, Math.PI * 2);
+              ctx.arc(sx, sy - 10, 3.2, 0, Math.PI * 2);
               ctx.fillStyle = '#22c55e';
               ctx.fill();
               ctx.strokeStyle = '#090d14';
@@ -761,27 +1148,98 @@ export const ValleMapModal: React.FC<ValleMapModalProps> = ({
         }
       }
 
-      // 7. Active Custom GPS Pin
-      if (activeWaypoint) {
-        const wpXZ = valleLatLngToXZ(activeWaypoint.lat, activeWaypoint.lng, origin);
+      if (needsAnotherFrame && !cancelled) {
+        scheduleDraw();
+      }
+
+      // Confirmation pulse ring when marking/clearing a destination
+      if (pulseRef.current) {
+        const elapsed = performance.now() - pulseRef.current.startedAt;
+        const p = Math.min(1, Math.max(0, elapsed / PULSE_DURATION_MS));
+        const px = halfW + (pulseRef.current.x - cx) * pxPerM;
+        const py = halfH + (pulseRef.current.z - cz) * pxPerM;
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(px, py, 8 + p * 34, 0, Math.PI * 2);
+        ctx.strokeStyle = pulseRef.current.color;
+        ctx.globalAlpha = 1 - p;
+        ctx.lineWidth = 2.4 * (1 - p * 0.5);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // Active GPS waypoint pin
+      if (wp) {
+        const wpXZ = valleLatLngToXZ(wp.lat, wp.lng, orig);
         const wx = halfW + (wpXZ.x - cx) * pxPerM;
         const wy = halfH + (wpXZ.z - cz) * pxPerM;
         ctx.beginPath();
-        ctx.arc(wx, wy, 8, 0, Math.PI * 2);
+        ctx.arc(wx, wy, 13, 0, Math.PI * 2);
+        ctx.fillStyle = 'rgba(168, 85, 247, 0.18)';
+        ctx.fill();
+        ctx.beginPath();
+        ctx.arc(wx, wy, 7, 0, Math.PI * 2);
         ctx.fillStyle = '#a855f7';
         ctx.fill();
-        ctx.lineWidth = 2.2;
+        ctx.lineWidth = 2;
         ctx.strokeStyle = '#ffffff';
         ctx.stroke();
       }
 
-      // 8. Player Navigation Arrow (matches CaldasrottenMinimap)
-      const pXZ = valleLatLngToXZ(playerPos.lat, playerPos.lng, origin);
+      // Pending teleport pin + anchored floating pop-up position
+      const tp = pendingTeleportRef.current;
+      if (tp && latestPropsRef.current.isTeleportMode) {
+        const tx = halfW + (tp.worldX - cx) * pxPerM;
+        const ty = halfH + (tp.worldZ - cz) * pxPerM;
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(tx, ty, 16, 0, Math.PI * 2);
+        ctx.fillStyle = tp.hasFloor
+          ? 'rgba(34, 211, 238, 0.16)'
+          : 'rgba(244, 63, 94, 0.18)';
+        ctx.fill();
+        ctx.lineWidth = 1.8;
+        ctx.strokeStyle = tp.hasFloor
+          ? 'rgba(34, 211, 238, 0.85)'
+          : 'rgba(244, 63, 94, 0.9)';
+        ctx.setLineDash([4, 3]);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        ctx.beginPath();
+        ctx.arc(tx, ty, 6.5, 0, Math.PI * 2);
+        ctx.fillStyle = tp.hasFloor ? '#06b6d4' : '#f43f5e';
+        ctx.fill();
+        ctx.lineWidth = 2;
+        ctx.strokeStyle = tp.hasFloor ? '#ecfeff' : '#fff1f2';
+        ctx.stroke();
+        ctx.restore();
+
+        if (tpPopupRef.current) {
+          const popupW = 248;
+          const popupH = 98;
+          const pad = 14;
+          const clampedX = Math.max(
+            popupW * 0.5 + pad,
+            Math.min(cssW - popupW * 0.5 - pad, tx)
+          );
+          const placeAbove = ty > popupH + 28;
+          const clampedY = Math.max(
+            pad + (placeAbove ? popupH : 0),
+            Math.min(cssH - (placeAbove ? 18 : popupH + 18), placeAbove ? ty - 22 : ty + 24)
+          );
+          tpPopupRef.current.style.left = `${clampedX}px`;
+          tpPopupRef.current.style.top = `${placeAbove ? clampedY - popupH : clampedY}px`;
+        }
+      }
+
+      // Player navigation arrow
+      const pXZ = valleLatLngToXZ(pPos.lat, pPos.lng, orig);
       const pSx = halfW + (pXZ.x - cx) * pxPerM;
       const pSy = halfH + (pXZ.z - cz) * pxPerM;
       ctx.save();
       ctx.translate(pSx, pSy);
-      ctx.rotate(playerHeading);
+      ctx.rotate(pHead);
       ctx.beginPath();
       ctx.moveTo(10, 0);
       ctx.lineTo(-6.5, -6.2);
@@ -795,49 +1253,107 @@ export const ValleMapModal: React.FC<ValleMapModalProps> = ({
       ctx.stroke();
       ctx.restore();
 
-      // 9. North compass badge at top center
+      // Subtle center targeting reticle (prominent when controller drives map)
+      if (gpOn) {
+        const active = gpFocusAreaRef.current === 'map';
+        ctx.save();
+        ctx.strokeStyle = active ? 'rgba(251, 191, 36, 0.92)' : 'rgba(251, 191, 36, 0.35)';
+        ctx.lineWidth = active ? 1.6 : 1.1;
+        const gap = 7;
+        const len = 15;
+        ctx.beginPath();
+        ctx.moveTo(halfW - len, halfH);
+        ctx.lineTo(halfW - gap, halfH);
+        ctx.moveTo(halfW + gap, halfH);
+        ctx.lineTo(halfW + len, halfH);
+        ctx.moveTo(halfW, halfH - len);
+        ctx.lineTo(halfW, halfH - gap);
+        ctx.moveTo(halfW, halfH + gap);
+        ctx.lineTo(halfW, halfH + len);
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.arc(halfW, halfH, 2.2, 0, Math.PI * 2);
+        ctx.fillStyle = active ? '#fbbf24' : 'rgba(251, 191, 36, 0.45)';
+        ctx.fill();
+        ctx.restore();
+      }
+
+      // Minimal North badge at top-center
       ctx.beginPath();
-      ctx.arc(halfW, 18, 10, 0, Math.PI * 2);
-      ctx.fillStyle = '#090d14';
+      ctx.arc(halfW, 18, 9.5, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(9, 13, 20, 0.78)';
       ctx.fill();
-      ctx.strokeStyle = 'rgba(248, 250, 252, 0.45)';
-      ctx.lineWidth = 1.2;
+      ctx.strokeStyle = 'rgba(248, 250, 252, 0.25)';
+      ctx.lineWidth = 1;
       ctx.stroke();
-      ctx.fillStyle = '#f8fafc';
-      ctx.font = '800 10px system-ui, sans-serif';
+      ctx.fillStyle = '#e2e8f0';
+      ctx.font = '700 9.5px system-ui, sans-serif';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillText('N', halfW, 18.5);
 
-      // 10. Scale bar bottom-left
+      // Minimal Scale bar bottom-left of canvas
       const barMeters =
-        pxPerM >= 1.2 ? 100 : pxPerM >= 0.45 ? 200 : pxPerM >= 0.18 ? 500 : pxPerM >= 0.08 ? 1000 : pxPerM >= 0.035 ? 2000 : 5000;
+        pxPerM >= 1.2
+          ? 100
+          : pxPerM >= 0.45
+          ? 200
+          : pxPerM >= 0.18
+          ? 500
+          : pxPerM >= 0.08
+          ? 1000
+          : pxPerM >= 0.035
+          ? 2000
+          : 5000;
       const barLabel = barMeters >= 1000 ? `${barMeters / 1000} km` : `${barMeters} m`;
       const barPx = barMeters * pxPerM;
-      ctx.fillStyle = 'rgba(9, 13, 20, 0.85)';
-      ctx.fillRect(14, cssH - 42, Math.max(96, barPx + 22), 26);
-      ctx.strokeStyle = '#f8fafc';
-      ctx.lineWidth = 2;
+      ctx.fillStyle = 'rgba(9, 13, 20, 0.72)';
+      ctx.fillRect(12, cssH - 36, Math.max(76, barPx + 18), 24);
+      ctx.strokeStyle = 'rgba(248, 250, 252, 0.75)';
+      ctx.lineWidth = 1.6;
       ctx.beginPath();
-      ctx.moveTo(22, cssH - 23);
-      ctx.lineTo(22 + barPx, cssH - 23);
+      ctx.moveTo(20, cssH - 18);
+      ctx.lineTo(20 + barPx, cssH - 18);
       ctx.stroke();
-      ctx.fillStyle = '#e2e8f0';
-      ctx.font = '700 10px monospace';
+      ctx.fillStyle = 'rgba(226, 232, 240, 0.85)';
+      ctx.font = '600 9.5px "JetBrains Mono", monospace';
       ctx.textAlign = 'left';
       ctx.textBaseline = 'bottom';
-      ctx.fillText(`${barLabel} · ESCALA 1:1`, 22, cssH - 27);
+      ctx.fillText(barLabel, 20, cssH - 22);
 
       ctx.restore();
     };
 
+    drawFnRef.current = draw;
     draw();
     window.addEventListener('resize', draw);
     return () => {
       cancelled = true;
       window.removeEventListener('resize', draw);
+      if (drawFnRef.current === draw) drawFnRef.current = null;
     };
-  }, [open, overview, renderTick, playerPos, playerHeading, activeWaypoint, showLabels, showBuildings, origin, regionLabels]);
+  }, [open, regionLabels, scheduleDraw, syncReadout]);
+
+  // Repaint cleanly when state/props affecting overlays or layers change
+  useEffect(() => {
+    if (!open) return;
+    scheduleDraw();
+  }, [
+    open,
+    overview,
+    isTeleportMode,
+    pendingTeleport,
+    playerPos,
+    playerHeading,
+    activeWaypoint,
+    showLabels,
+    showBuildings,
+    gamepadConnected,
+    gpFocusArea,
+    sidebarOpen,
+    scheduleDraw,
+  ]);
 
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     e.currentTarget.setPointerCapture(e.pointerId);
@@ -864,19 +1380,17 @@ export const ValleMapModal: React.FC<ValleMapModalProps> = ({
       );
       viewRef.current.cx = clamped.cx;
       viewRef.current.cz = clamped.cz;
-      setRenderTick((t) => t + 1);
+      syncReadout(false);
+      scheduleDraw();
       return;
     }
 
-    if (overview) {
-      const rect = canvas.getBoundingClientRect();
-      const sx = e.clientX - rect.left;
-      const sy = e.clientY - rect.top;
-      const wx = viewRef.current.cx + (sx - rect.width * 0.5) / viewRef.current.pxPerM;
-      const wz = viewRef.current.cz + (sy - rect.height * 0.5) / viewRef.current.pxPerM;
-      const zone = resolveValleZoneNameAtXZ(wx, wz, overview.manifest);
-      setHoverZone(zone ? `Zona: ${zone}` : 'Fuera del área horneada');
-    }
+    const rect = canvas.getBoundingClientRect();
+    const sx = e.clientX - rect.left;
+    const sy = e.clientY - rect.top;
+    const wx = viewRef.current.cx + (sx - rect.width * 0.5) / viewRef.current.pxPerM;
+    const wz = viewRef.current.cz + (sy - rect.height * 0.5) / viewRef.current.pxPerM;
+    syncReadout(false, wx, wz);
   };
 
   const handlePointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
@@ -890,12 +1404,7 @@ export const ValleMapModal: React.FC<ValleMapModalProps> = ({
     const sy = e.clientY - rect.top;
     const wx = viewRef.current.cx + (sx - rect.width * 0.5) / viewRef.current.pxPerM;
     const wz = viewRef.current.cz + (sy - rect.height * 0.5) / viewRef.current.pxPerM;
-    const ll = valleXZToLatLng(wx, wz, origin);
-    const label = overview
-      ? resolveValleZoneNameAtXZ(wx, wz, overview.manifest) ?? 'Punto en el Valle'
-      : 'Punto en el Valle';
-    onSelectDestination(ll, label);
-    setHoverZone(`Ruta GPS fijada: ${label}`);
+    toggleOrMarkAtWorldXZ(wx, wz, true);
   };
 
   const handleWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
@@ -906,46 +1415,287 @@ export const ValleMapModal: React.FC<ValleMapModalProps> = ({
 
   if (!open) return null;
 
-  const integratedRegions = ABURRA_REGIONS.filter((r) => r.integrada !== null);
+  const gpHints = gamepadConnected ? getGamepadMenuHints(gamepadProfile) : null;
+  const ltLabel = getGamepadInputLabel('lt', gamepadProfile);
+  const rtLabel = getGamepadInputLabel('rt', gamepadProfile);
 
   return (
     <div
-      className="fixed inset-0 z-[90] flex flex-col text-[#f4f1ea] select-none"
-      style={{ backgroundColor: '#090d14' }}
+      ref={rootRef}
+      data-gp-menu="valle-map"
+      className="fixed inset-0 z-[90] flex flex-col text-[#f4f1ea] select-none bg-[#090d14]"
       role="dialog"
       aria-label="Mapa del Valle de Aburrá 1:1"
     >
-      {/* HEADER (matches CaldasrottenMenuMap) */}
-      <header className="flex items-center justify-between gap-3 px-5 py-3 border-b border-white/10 bg-[#0d131d]">
-        <div className="flex items-center gap-2.5 min-w-0">
-          <Compass className="w-5 h-5 text-amber-400 shrink-0" />
-          <div className="min-w-0">
-            <h2 className="text-base font-black tracking-wider uppercase leading-none truncate">
-              VALLE DE ABURRÁ · MAPA TÁCTICO 1:1
-            </h2>
-            <div className="text-[11px] text-slate-400 mt-0.5 truncate">
-              {overview
-                ? `${Object.keys(overview.manifest.tiles).length} tiles · ${integratedRegions.length} regiones · Acerca para ver edificios, ríos, Metro y barrios`
-                : 'Cargando cartografía offline del Valle…'}
-            </div>
-          </div>
+      {/* MINIMAL SLIM HEADER */}
+      <header className="h-11 shrink-0 flex items-center justify-between gap-3 px-4 border-b border-white/[0.08] bg-[#0a0f17]">
+        <div className="flex items-center gap-2 min-w-0">
+          <Compass className={`w-4 h-4 shrink-0 ${isTeleportMode ? 'text-cyan-400' : 'text-amber-400'}`} />
+          <h2 className="font-display text-base font-bold tracking-widest uppercase leading-none truncate">
+            Valle de Aburrá
+          </h2>
+          {isTeleportMode ? (
+            <span className="text-[10px] font-mono-num uppercase tracking-wider text-cyan-200 bg-cyan-500/20 border border-cyan-400/50 px-1.5 py-0.5 rounded-[2px] shrink-0">
+              Teletransporte · Dev
+            </span>
+          ) : (
+            <span className="text-[10px] font-mono-num text-slate-400 border border-white/10 px-1.5 py-0.5 rounded-[2px] shrink-0">
+              1:1 · {readout.zoomLabel}
+            </span>
+          )}
+          {loadingTiles && (
+            <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse shrink-0" aria-label="Cargando detalle" />
+          )}
         </div>
 
         <button
           type="button"
+          data-gp-skip="true"
           onClick={onClose}
-          className="flex items-center gap-1.5 px-3 py-1.5 rounded-sm bg-rose-600/90 hover:bg-rose-500 text-xs font-bold uppercase tracking-wide cursor-pointer shrink-0"
+          className="flex items-center gap-1.5 px-2.5 py-1 rounded-[2px] text-[11px] font-semibold uppercase tracking-wider text-slate-300 hover:text-white hover:bg-white/[0.06] border border-white/10 cursor-pointer transition-colors shrink-0"
           aria-label="Cerrar mapa"
         >
-          <X className="w-4 h-4" />
+          {gpHints ? (
+            <span className="font-mono-num text-[10px] text-amber-300">{gpHints.back}</span>
+          ) : (
+            <X className="w-3.5 h-3.5" />
+          )}
           <span>Volver</span>
         </button>
       </header>
 
-      {/* BODY */}
-      <div className="flex-1 flex flex-col md:flex-row min-h-0">
+      {/* BODY: MINIMALIST LEFT MENU + FULL-BLEED CANVAS */}
+      <div className="flex-1 flex flex-col-reverse md:flex-row min-h-0 relative">
+        {/* LEFT MINIMALIST MENU */}
+        {sidebarOpen && (
+          <aside
+            ref={sidebarRef}
+            aria-label="Menú del mapa"
+            className="w-full md:w-[260px] max-h-[40vh] md:max-h-none shrink-0 bg-[#0a0f17]/95 border-t md:border-t-0 md:border-r border-white/[0.08] flex flex-col min-h-0 z-10"
+          >
+            {/* Active GPS compact readout */}
+            {activeWaypoint && (
+              <div className="px-3.5 py-2.5 border-b border-white/[0.07] bg-purple-500/[0.08] flex items-center justify-between gap-2">
+                <div className="min-w-0 flex items-center gap-2">
+                  <Navigation className="w-3.5 h-3.5 text-purple-400 shrink-0" />
+                  <div className="min-w-0">
+                    <div className="text-[11px] font-semibold text-purple-200 truncate">
+                      {activeWaypoint.label}
+                    </div>
+                    <div className="text-[10px] font-mono-num text-purple-300/80">
+                      {formatDistanceCompact(haversineMeters(playerPos, activeWaypoint))}
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClearDestination();
+                    syncReadout(true);
+                  }}
+                  className="text-[10px] uppercase tracking-wider text-slate-300 hover:text-white px-2 py-1 rounded-[2px] border border-white/10 hover:bg-white/[0.06] cursor-pointer shrink-0 transition-colors"
+                  aria-label="Quitar ruta GPS"
+                >
+                  Quitar
+                </button>
+              </div>
+            )}
+
+            {/* Quick view actions bar */}
+            <div className="px-3 pt-3 pb-2 flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => adjustZoom(1.35)}
+                className="flex-1 h-8 rounded-[2px] text-slate-300 hover:text-white hover:bg-white/[0.06] border border-white/[0.07] flex items-center justify-center cursor-pointer transition-colors"
+                aria-label="Acercar mapa"
+                title="Acercar (+)"
+              >
+                <Plus className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => adjustZoom(0.74)}
+                className="flex-1 h-8 rounded-[2px] text-slate-300 hover:text-white hover:bg-white/[0.06] border border-white/[0.07] flex items-center justify-center cursor-pointer transition-colors"
+                aria-label="Alejar mapa"
+                title="Alejar (−)"
+              >
+                <Minus className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => focusOnLatLng(playerPos.lat, playerPos.lng, 0.72)}
+                className="flex-1 h-8 rounded-[2px] text-amber-300 hover:bg-amber-400/10 border border-white/[0.07] flex items-center justify-center cursor-pointer transition-colors"
+                aria-label="Centrar en mi posición"
+                title="Mi ubicación (C)"
+              >
+                <Crosshair className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={fitFullValley}
+                className="flex-1 h-8 rounded-[2px] text-slate-300 hover:text-white hover:bg-white/[0.06] border border-white/[0.07] flex items-center justify-center cursor-pointer transition-colors"
+                aria-label="Ver todo el Valle"
+                title="Todo el Valle"
+              >
+                <Maximize2 className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            {/* Minimal layer toggles */}
+            <div className="px-3 pb-2.5 flex items-center gap-1 border-b border-white/[0.07]">
+              <button
+                type="button"
+                onClick={() => setShowLabels((v) => !v)}
+                className={`flex-1 py-1.5 px-2 rounded-[2px] text-[11px] font-medium flex items-center justify-center gap-1.5 border cursor-pointer transition-colors ${
+                  showLabels
+                    ? 'border-white/15 bg-white/[0.05] text-[#f4f1ea]'
+                    : 'border-transparent text-slate-500 hover:text-slate-300 hover:bg-white/[0.03]'
+                }`}
+              >
+                <span
+                  className={`w-1.5 h-1.5 rounded-full ${
+                    showLabels ? 'bg-amber-400' : 'bg-slate-600'
+                  }`}
+                />
+                Zonas
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowBuildings((v) => !v)}
+                className={`flex-1 py-1.5 px-2 rounded-[2px] text-[11px] font-medium flex items-center justify-center gap-1.5 border cursor-pointer transition-colors ${
+                  showBuildings
+                    ? 'border-white/15 bg-white/[0.05] text-[#f4f1ea]'
+                    : 'border-transparent text-slate-500 hover:text-slate-300 hover:bg-white/[0.03]'
+                }`}
+              >
+                <span
+                  className={`w-1.5 h-1.5 rounded-full ${
+                    showBuildings ? 'bg-sky-400' : 'bg-slate-600'
+                  }`}
+                />
+                Edificios
+              </button>
+            </div>
+
+            {/* Minimal search */}
+            <div className="px-3 py-2 border-b border-white/[0.07]">
+              <div className="relative flex items-center">
+                <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2 pointer-events-none" />
+                <input
+                  ref={searchInputRef}
+                  type="text"
+                  data-gp-skip="true"
+                  value={searchText}
+                  onChange={(e) => setSearchText(e.target.value)}
+                  placeholder="Buscar zona o municipio…"
+                  className="w-full pl-7 pr-6 py-1.5 text-[11.5px] bg-transparent text-slate-100 placeholder:text-slate-500 focus:outline-none border-b border-transparent focus:border-amber-400/50 transition-colors"
+                />
+                {searchText && (
+                  <button
+                    type="button"
+                    data-gp-skip="true"
+                    onClick={() => setSearchText('')}
+                    className="absolute right-1.5 text-slate-500 hover:text-slate-200 cursor-pointer"
+                    aria-label="Limpiar búsqueda"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Regions section header */}
+            <div className="px-3.5 pt-2.5 pb-1.5 flex items-center justify-between text-[10px] uppercase tracking-[0.14em] text-slate-500 font-semibold">
+              <span>Regiones</span>
+              <span className="font-mono-num">
+                {integratedRegions.length}/{ABURRA_REGIONS.length}
+              </span>
+            </div>
+
+            {/* Minimalist regions list */}
+            <div className="flex-1 overflow-y-auto valle-minimal-scroll px-1.5 pb-2">
+              {filteredRegions.map((r, idx) => {
+                const isIntegrated = r.integrada !== null;
+                const isSelected = selectedRegionId === r.id;
+                const isDefault =
+                  selectedRegionId !== null ? isSelected : idx === 0;
+                return (
+                  <button
+                    key={r.id}
+                    type="button"
+                    data-region-id={r.id}
+                    data-gp-default={isDefault ? 'true' : undefined}
+                    onClick={() => selectRegion(r.id, isTeleportMode || isIntegrated)}
+                    className={`w-full text-left px-2.5 py-2 rounded-[2px] flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                      isSelected
+                        ? 'bg-white/[0.06] text-white'
+                        : isIntegrated
+                        ? 'text-slate-200 hover:bg-white/[0.04]'
+                        : isTeleportMode
+                        ? 'text-slate-300 hover:bg-white/[0.04]'
+                        : 'text-slate-500 hover:bg-white/[0.03] hover:text-slate-300'
+                    }`}
+                  >
+                    <div className="min-w-0 flex items-center gap-2">
+                      <span
+                        className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                          isSelected
+                            ? isTeleportMode
+                              ? 'bg-cyan-400'
+                              : 'bg-amber-400'
+                            : isIntegrated
+                            ? isTeleportMode
+                              ? 'bg-cyan-400/70'
+                              : 'bg-amber-400/65'
+                            : 'bg-slate-600'
+                        }`}
+                      />
+                      <span className="text-[12px] font-medium truncate">
+                        {shortRegionLabel(r.nombre)}
+                      </span>
+                    </div>
+                    {(isTeleportMode || isIntegrated) && (
+                      <span className={`text-[9.5px] font-mono-num uppercase tracking-wider shrink-0 ${isTeleportMode ? 'text-cyan-300/80' : 'text-slate-500'}`}>
+                        {gpHints && isSelected ? gpHints.confirm : isTeleportMode ? 'TP' : 'GPS'}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+              {filteredRegions.length === 0 && (
+                <div className="px-3 py-4 text-[11px] text-slate-500 text-center">
+                  Sin resultados
+                </div>
+              )}
+            </div>
+
+            {/* Quiet credits footer */}
+            <div className="px-3.5 py-2 border-t border-white/[0.06] text-[9.5px] leading-snug text-slate-500/80">
+              <div className="truncate">{ABURRA_CREDITS[0]}</div>
+              <div className="truncate">{ABURRA_CREDITS[1]}</div>
+            </div>
+          </aside>
+        )}
+
+        {/* Desktop collapse handle attached to the left menu edge */}
+        <button
+          type="button"
+          data-gp-skip="true"
+          onClick={() => setSidebarOpen((v) => !v)}
+          className="hidden md:flex items-center justify-center w-4 h-12 absolute top-1/2 -translate-y-1/2 z-20 rounded-r-[2px] bg-[#0a0f17]/90 hover:bg-[#151e2c] border border-l-0 border-white/[0.1] text-slate-400 hover:text-amber-300 cursor-pointer transition-all"
+          style={{ left: sidebarOpen ? 260 : 0 }}
+          aria-label={sidebarOpen ? 'Ocultar menú lateral' : 'Mostrar menú lateral'}
+          title={sidebarOpen ? 'Ocultar menú' : 'Mostrar menú'}
+        >
+          {sidebarOpen ? (
+            <ChevronLeft className="w-3 h-3" />
+          ) : (
+            <ChevronRight className="w-3 h-3" />
+          )}
+        </button>
+
         {/* MAIN TACTICAL CANVAS */}
-        <div className="relative flex-1 min-h-0 bg-[#131922] overflow-hidden">
+        <div className="relative flex-1 min-h-0 bg-[#111720] overflow-hidden">
           <canvas
             ref={canvasRef}
             onPointerDown={handlePointerDown}
@@ -955,170 +1705,151 @@ export const ValleMapModal: React.FC<ValleMapModalProps> = ({
             className="w-full h-full block cursor-grab active:cursor-grabbing"
           />
 
-          {/* Zoom & Navigation Controls */}
-          <div className="absolute top-3 left-3 flex flex-col gap-1.5">
-            <button
-              type="button"
-              onClick={() => adjustZoom(1.35)}
-              className="w-9 h-9 rounded-sm bg-[#0d131d]/90 hover:bg-[#1a2436] border border-white/15 flex items-center justify-center cursor-pointer"
-              aria-label="Acercar mapa"
-              title="Acercar"
+          {/* Compact confirmation pop-up anchored to selected zone in teleport mode */}
+          {isTeleportMode && pendingTeleport && (
+            <div
+              ref={tpPopupRef}
+              data-testid="teleport-confirm-popup"
+              data-gp-skip="true"
+              className="absolute z-30 w-[248px] -translate-x-1/2 rounded-md border border-cyan-400/60 bg-[#0b111b]/95 p-2.5 shadow-[0_14px_34px_rgba(0,0,0,0.65)] backdrop-blur-sm"
+              style={{ left: '50%', top: '50%' }}
+              onMouseDown={(e) => e.stopPropagation()}
+              onPointerDown={(e) => e.stopPropagation()}
             >
-              <Plus className="w-4 h-4" />
-            </button>
-            <button
-              type="button"
-              onClick={() => adjustZoom(0.74)}
-              className="w-9 h-9 rounded-sm bg-[#0d131d]/90 hover:bg-[#1a2436] border border-white/15 flex items-center justify-center cursor-pointer"
-              aria-label="Alejar mapa"
-              title="Alejar"
-            >
-              <Minus className="w-4 h-4" />
-            </button>
-            <button
-              type="button"
-              onClick={() => focusOnLatLng(playerPos.lat, playerPos.lng, 0.72)}
-              className="w-9 h-9 rounded-sm bg-[#0d131d]/90 hover:bg-[#1a2436] border border-amber-400/45 text-amber-400 flex items-center justify-center cursor-pointer"
-              aria-label="Centrar en mi posición"
-              title="Centrar en mi posición"
-            >
-              <Crosshair className="w-4 h-4" />
-            </button>
-            <button
-              type="button"
-              onClick={fitFullValley}
-              className="w-9 h-9 rounded-sm bg-[#0d131d]/90 hover:bg-[#1a2436] border border-white/15 flex items-center justify-center cursor-pointer"
-              aria-label="Ver todo el Valle"
-              title="Ver todo el Valle"
-            >
-              <Maximize2 className="w-3.5 h-3.5" />
-            </button>
-          </div>
-
-          {/* Active GPS Waypoint Bar */}
-          {activeWaypoint && (
-            <div className="absolute top-3 right-3 flex items-center gap-2 px-3 py-1.5 rounded-sm bg-[#0d131d]/95 border border-purple-400/50 text-xs shadow-lg">
-              <Navigation className="w-3.5 h-3.5 text-purple-400 shrink-0" />
-              <span className="font-bold text-purple-200 max-w-[200px] truncate">
-                GPS: {activeWaypoint.label}
-              </span>
-              <span className="font-mono-num text-purple-300">
-                {Math.round(haversineMeters(playerPos, activeWaypoint))} m
-              </span>
-              <button
-                type="button"
-                onClick={onClearDestination}
-                className="ml-1 text-slate-400 hover:text-white cursor-pointer"
-                aria-label="Quitar destino GPS"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          )}
-
-          {/* Hover zone readout */}
-          <div className="absolute bottom-3 right-3 px-2.5 py-1.5 rounded-sm bg-[#0d131d]/90 border border-white/12 text-[11px] text-[#f4f1ea]/85 pointer-events-none max-w-[60vw] truncate">
-            {loadingTiles ? `${hoverZone} · Cargando detalle…` : hoverZone}
-          </div>
-        </div>
-
-        {/* RIGHT SIDEBAR (matches CaldasrottenMenuMap) */}
-        <aside className="w-full md:w-[320px] max-h-[38vh] md:max-h-none border-t md:border-t-0 md:border-l border-white/10 bg-[#0d131d] flex flex-col min-h-0">
-          {/* Layer toggles */}
-          <div className="p-3 border-b border-white/10 flex flex-wrap gap-1.5">
-            <button
-              type="button"
-              onClick={() => setShowLabels((v) => !v)}
-              className={`px-2.5 py-1 rounded-sm text-[11px] font-bold border cursor-pointer ${
-                showLabels
-                  ? 'bg-amber-400/20 border-amber-400/60 text-amber-200'
-                  : 'bg-white/5 border-white/10 text-slate-400'
-              }`}
-            >
-              Nombres de zonas
-            </button>
-            <button
-              type="button"
-              onClick={() => setShowBuildings((v) => !v)}
-              className={`px-2.5 py-1 rounded-sm text-[11px] font-bold border cursor-pointer ${
-                showBuildings
-                  ? 'bg-sky-400/20 border-sky-400/60 text-sky-300'
-                  : 'bg-white/5 border-white/10 text-slate-400'
-              }`}
-            >
-              Edificios
-            </button>
-          </div>
-
-          {/* Search regions */}
-          <div className="p-3 border-b border-white/10">
-            <div className="relative">
-              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                data-gp-skip="true"
-                value={searchText}
-                onChange={(e) => setSearchText(e.target.value)}
-                placeholder="Buscar municipio o comuna..."
-                className="w-full pl-8 pr-3 py-1.5 text-xs rounded-sm bg-[#141c2a] border border-white/10 text-white placeholder:text-slate-500 focus:outline-none focus:border-amber-400/60"
-              />
-            </div>
-          </div>
-
-          {/* Regions list */}
-          <div className="flex-1 overflow-y-auto divide-y divide-white/5">
-            {filteredRegions.map((r) => {
-              const isIntegrated = r.integrada !== null;
-              return (
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <div
+                    className={`text-[9px] font-mono-num font-bold uppercase tracking-[0.14em] leading-none ${
+                      pendingTeleport.hasFloor ? 'text-cyan-300' : 'text-rose-300'
+                    }`}
+                  >
+                    {pendingTeleport.hasFloor
+                      ? 'Teletransportar aquí · +2 m'
+                      : 'Sin piso en esta zona'}
+                  </div>
+                  <div className="mt-1 text-[12px] font-bold text-[#f4f1ea] truncate">
+                    {pendingTeleport.label}
+                  </div>
+                  <div className="text-[10px] font-mono-num text-slate-400">
+                    {pendingTeleport.hasFloor
+                      ? `${formatDistanceCompact(haversineMeters(playerPos, pendingTeleport))} · Ajustado a vía`
+                      : 'Elige una zona con calles del Valle'}
+                  </div>
+                </div>
                 <button
-                  key={r.id}
                   type="button"
-                  disabled={!isIntegrated || !r.teletransporte}
+                  data-gp-skip="true"
                   onClick={() => {
-                    if (!r.teletransporte) return;
-                    focusOnLatLng(r.teletransporte.lat, r.teletransporte.lng, 0.45);
-                    onSelectDestination(r.teletransporte, r.nombre);
-                    setHoverZone(`Ruta GPS fijada: ${r.nombre}`);
+                    setPendingTeleport(null);
+                    scheduleDraw();
                   }}
-                  className={`w-full text-left px-3.5 py-2.5 transition-colors flex items-center justify-between gap-2 ${
-                    isIntegrated
-                      ? 'hover:bg-white/5 text-slate-100 cursor-pointer'
-                      : 'text-slate-500 cursor-not-allowed'
+                  className="text-slate-400 hover:text-white p-0.5 cursor-pointer shrink-0"
+                  aria-label="Cancelar teletransporte"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+              <div className="mt-2 flex items-center gap-1.5">
+                <button
+                  type="button"
+                  data-gp-skip="true"
+                  data-testid="teleport-confirm-btn"
+                  disabled={!pendingTeleport.hasFloor}
+                  onClick={confirmPendingTeleport}
+                  className={`flex-1 py-1.5 px-2.5 rounded-[3px] text-[11px] font-extrabold flex items-center justify-center gap-1.5 transition-colors ${
+                    pendingTeleport.hasFloor
+                      ? 'bg-cyan-500 hover:bg-cyan-400 text-[#041016] cursor-pointer'
+                      : 'bg-white/10 text-slate-500 cursor-not-allowed'
                   }`}
                 >
-                  <div className="min-w-0 flex items-center gap-2">
-                    <MapPin className={`w-3.5 h-3.5 shrink-0 ${isIntegrated ? 'text-amber-400' : 'text-slate-600'}`} />
-                    <span className="text-xs font-bold truncate">{r.nombre}</span>
-                  </div>
-                  <span className="text-[10px] uppercase tracking-wider text-slate-400 shrink-0">
-                    {isIntegrated ? 'Ir' : 'Pronto'}
+                  <Sparkles className="w-3 h-3 shrink-0" />
+                  <span>
+                    {pendingTeleport.hasFloor
+                      ? gpHints
+                        ? `Ir (${gpHints.back})`
+                        : 'Teletransportar'
+                      : 'Sin piso'}
                   </span>
                 </button>
-              );
-            })}
-          </div>
-
-          {activeWaypoint && (
-            <div className="p-3 border-t border-purple-400/30 bg-purple-500/12 text-xs">
-              <div className="flex items-center gap-1.5 font-bold text-purple-200">
-                <Navigation className="w-3.5 h-3.5 shrink-0" />
-                <span className="truncate">{activeWaypoint.label}</span>
+                <button
+                  type="button"
+                  data-gp-skip="true"
+                  onClick={() => {
+                    setPendingTeleport(null);
+                    scheduleDraw();
+                  }}
+                  className="py-1.5 px-2.5 rounded-[3px] border border-white/15 bg-white/5 hover:bg-white/10 text-[11px] font-semibold text-slate-200 transition-colors cursor-pointer"
+                >
+                  {gpHints ? gpHints.altX : 'Cancelar'}
+                </button>
               </div>
-              <button
-                type="button"
-                onClick={onClearDestination}
-                className="mt-2 w-full py-1 rounded-sm border border-white/15 hover:bg-white/10 text-[11px] font-semibold cursor-pointer"
-              >
-                Cancelar ruta GPS
-              </button>
             </div>
           )}
 
-          <div className="px-3.5 py-2 border-t border-white/10 text-[10px] leading-relaxed text-[#f4f1ea]/55">
-            <div>{ABURRA_CREDITS[0]}</div>
-            <div>{ABURRA_CREDITS[1]}</div>
+          {/* Dynamic reticle readout under center crosshair when gamepad drives map */}
+          {gamepadConnected && gpFocusArea === 'map' && !(isTeleportMode && pendingTeleport) && (
+            <div className="pointer-events-none absolute left-1/2 top-1/2 translate-y-6 -translate-x-1/2 px-2.5 py-1 rounded-[2px] bg-[#090d14]/82 border border-white/10 text-[10.5px] flex items-center gap-2 whitespace-nowrap shadow-lg">
+              <span className="text-[#f4f1ea]/90 font-medium max-w-[210px] truncate">
+                {readout.zone}
+              </span>
+              <span className="font-mono-num text-slate-400">
+                {formatDistanceCompact(readout.distM)}
+              </span>
+              <span className={`text-[9.5px] font-mono-num ${isTeleportMode ? 'text-cyan-300' : 'text-amber-300'}`}>
+                {gpHints?.confirm} {isTeleportMode ? 'Señalar' : readout.overPin ? 'Quitar' : 'Marcar'}
+              </span>
+            </div>
+          )}
+
+          {/* Hover zone readout (bottom-right) */}
+          <div className="absolute bottom-3 right-3 flex flex-col items-end gap-1.5 pointer-events-none max-w-[70vw]">
+            {!gamepadConnected && (
+              <div className="px-2.5 py-1 rounded-[2px] bg-[#090d14]/78 border border-white/[0.08] text-[10.5px] text-slate-200 flex items-center gap-2 truncate">
+                <span className="truncate max-w-[260px]">{readout.zone}</span>
+                <span className="font-mono-num text-slate-400 shrink-0">
+                  {formatDistanceCompact(readout.distM)}
+                </span>
+              </div>
+            )}
+
+            <div className="px-2.5 py-1 rounded-[2px] bg-[#090d14]/78 border border-white/[0.08] text-[10px] tracking-wide text-slate-400 whitespace-nowrap overflow-hidden text-ellipsis max-w-full">
+              {gpHints ? (
+                gpFocusArea === 'menu' ? (
+                  <>
+                    <span className="text-slate-200">D-Pad</span> Menú ·{' '}
+                    <span className={isTeleportMode ? 'text-cyan-300' : 'text-amber-300'}>{gpHints.confirm}</span> Elegir ·{' '}
+                    <span className="text-amber-300">L-Stick</span> Mapa ·{' '}
+                    <span className="text-amber-300">{gpHints.tabPrev}/{gpHints.tabNext}</span> Región ·{' '}
+                    <span className="text-amber-300">{gpHints.back}</span> Cerrar
+                  </>
+                ) : isTeleportMode && pendingTeleport ? (
+                  <>
+                    <span className="text-cyan-300">{gpHints.back}</span> Aceptar TP ·{' '}
+                    <span className="text-slate-200">{gpHints.confirm}</span> Re-marcar ·{' '}
+                    <span className="text-slate-200">{gpHints.altX}</span> Cancelar ·{' '}
+                    <span className="text-slate-200">L-Stick</span> Mover
+                  </>
+                ) : (
+                  <>
+                    <span className="text-slate-200">L-Stick</span> Mover ·{' '}
+                    <span className="text-slate-200">R-Stick / {ltLabel}-{rtLabel}</span> Zoom ·{' '}
+                    <span className={isTeleportMode ? 'text-cyan-300' : 'text-amber-300'}>{gpHints.confirm}</span>{' '}
+                    {isTeleportMode ? 'Señalar' : readout.overPin ? 'Quitar' : 'Marcar'} ·{' '}
+                    <span className="text-amber-300">{gpHints.altY}</span> Yo ·{' '}
+                    <span className="text-amber-300">{gpHints.altX}</span> {activeWaypoint ? 'Quitar GPS' : 'Edificios'} ·{' '}
+                    <span className="text-amber-300">{gpHints.tabPrev}/{gpHints.tabNext}</span> Región ·{' '}
+                    <span className="text-slate-200">L3</span> Valle ·{' '}
+                    <span className="text-slate-200">D-Pad</span> Menú
+                  </>
+                )
+              ) : isTeleportMode ? (
+                'Clic en cualquier zona para teletransportarte · Arrastra para mover · Rueda para zoom · Esc para volver'
+              ) : (
+                'Arrastra para mover · Rueda para zoom · Clic para marcar GPS · M / Esc para volver'
+              )}
+            </div>
           </div>
-        </aside>
+        </div>
       </div>
     </div>
   );

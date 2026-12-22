@@ -174,6 +174,107 @@ export function findNearestGraphNode(
   return bestIdx;
 }
 
+export interface GraphRoadSnapResult {
+  x: number;
+  z: number;
+  roadName: string;
+  roadClass: number;
+  distM: number;
+}
+
+/**
+ * Projects world (x, z) onto the nearest road segment in graph.bin.
+ * Strongly prefers drivable roads (roadClass <= 4) and optionally restricts
+ * snapped points to those accepted by `isAllowedXZ` (e.g. baked playable tiles).
+ */
+export function snapToNearestGraphRoad(
+  graph: DecodedGraphBin,
+  x: number,
+  z: number,
+  maxDistM = 600,
+  isAllowedXZ?: (px: number, pz: number) => boolean
+): GraphRoadSnapResult | null {
+  const n = graph.nodeCount;
+  if (n === 0) return null;
+  const gx = graph.x;
+  const gz = graph.z;
+  const offsets = graph.offsets;
+  const neighbors = graph.neighbors;
+  const roadClass = graph.roadClass;
+  const nameIdx = graph.nameIdx;
+  const names = graph.names;
+
+  const tryPass = (allowPedestrian: boolean, radiusM: number): GraphRoadSnapResult | null => {
+    const radSq = radiusM * radiusM;
+    let bestDistSq = radSq;
+    let bestX = x;
+    let bestZ = z;
+    let bestClass = 255;
+    let bestName = '';
+    let found = false;
+
+    for (let u = 0; u < n; u++) {
+      const ux = gx[u];
+      const uz = gz[u];
+      const duX = ux - x;
+      const duZ = uz - z;
+      // Quick node bbox cull with generous edge length slack
+      const slack = radiusM + 260;
+      if (duX > slack || duX < -slack || duZ > slack || duZ < -slack) continue;
+
+      const start = offsets[u];
+      const end = offsets[u + 1];
+      for (let e = start; e < end; e++) {
+        const cls = roadClass[e];
+        if (!allowPedestrian && cls >= 5) continue;
+        const v = neighbors[e];
+        const vx = gx[v];
+        const vz = gz[v];
+        const dx = vx - ux;
+        const dz = vz - uz;
+        const lenSq = dx * dx + dz * dz;
+        let px = ux;
+        let pz = uz;
+        if (lenSq > 0.01) {
+          let t = ((x - ux) * dx + (z - uz) * dz) / lenSq;
+          if (t < 0) t = 0;
+          else if (t > 1) t = 1;
+          px = ux + dx * t;
+          pz = uz + dz * t;
+        }
+        const ex = px - x;
+        const ez = pz - z;
+        const dSq = ex * ex + ez * ez;
+        if (dSq >= bestDistSq) continue;
+        if (isAllowedXZ && !isAllowedXZ(px, pz)) continue;
+
+        bestDistSq = dSq;
+        bestX = px;
+        bestZ = pz;
+        bestClass = cls;
+        const ni = nameIdx[e];
+        bestName = ni >= 0 && ni < names.length ? names[ni] : '';
+        found = true;
+      }
+    }
+
+    if (!found) return null;
+    return {
+      x: bestX,
+      z: bestZ,
+      roadName: bestName,
+      roadClass: bestClass,
+      distM: Math.sqrt(bestDistSq),
+    };
+  };
+
+  return (
+    tryPass(false, Math.min(220, maxDistM)) ??
+    tryPass(false, maxDistM) ??
+    tryPass(true, maxDistM)
+  );
+}
+
 /**
  * Finds the closest graph node indices for two world points in a single scan over graph.bin.
  */

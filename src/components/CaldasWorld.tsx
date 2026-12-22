@@ -9,6 +9,7 @@ import { getActiveMap } from '../game/activeMap';
 import {
   elevationMetersAtXZ,
   findNearestRoadNode,
+  findNearestDrivableSegmentXZ,
   findShortestRoadPath,
   getRoadNameAtXZ,
   getSectorName,
@@ -489,6 +490,7 @@ export const CaldasWorld: React.FC<CaldasWorldProps> = ({
   const hudGamepadProfile = useHudSelector((s) => s.gamepadProfile);
   const hudGamepadLabel = useHudSelector((s) => s.gamepadLabel);
   const [mapModalOpen, setMapModalOpen] = useState(false);
+  const [mapModalMode, setMapModalMode] = useState<'gps' | 'teleport'>('gps');
   const [settingsModalOpen, setSettingsModalOpen] = useState(false);
   const [devMenuOpen, setDevMenuOpen] = useState(false);
   const [engineError, setEngineError] = useState<string | null>(null);
@@ -1509,35 +1511,57 @@ export const CaldasWorld: React.FC<CaldasWorldProps> = ({
   const handleDevTeleportRegion = useCallback(
     (region: { id: string; nombre: string; lat: number; lng: number }) => {
       const adapter = engineRef.current?.getValleAdapter();
-      const applyTeleport = () => {
+      const applyTeleport = (resolvedGroundY: number | null) => {
         const p = playerRef.current;
         p.lat = region.lat;
         p.lng = region.lng;
-        p.verticalY = 0.1;
+        p.verticalY = 2.0;
         p.verticalVel = 0;
+        p.fallTime = 0;
         p.speed = 0;
+        p.airVx = undefined;
+        p.airVz = undefined;
         const xz = latLngToMetersXZ(region.lat, region.lng);
-        const groundY = surfaceHeightAtXZ(xz.x, xz.z);
+        const groundY =
+          resolvedGroundY !== null && Number.isFinite(resolvedGroundY)
+            ? resolvedGroundY
+            : surfaceHeightAtXZ(xz.x, xz.z);
         const activeVeh = p.vehicleId
           ? vehiclesRef.current.find((v) => v.id === p.vehicleId) ?? null
           : null;
         if (activeVeh) {
           activeVeh.lat = region.lat;
           activeVeh.lng = region.lng;
-          activeVeh.bodyY = groundY + 0.1;
-          activeVeh.verticalY = 0;
+          activeVeh.bodyY = groundY;
+          activeVeh.verticalY = 2.0;
           activeVeh.verticalVel = 0;
           activeVeh.speed = 0;
           activeVeh.lateralSpeed = 0;
+          activeVeh.bodyPitch = 0;
+          activeVeh.bodyRoll = 0;
+          activeVeh.pitchVel = 0;
+          activeVeh.rollVel = 0;
+          activeVeh.yawVel = 0;
+          activeVeh.fallen = false;
         }
+        engineRef.current?.notifyPlayerTeleported(region.lat, region.lng, groundY + 2.0);
+        userOrbitOffsetRef.current = 0;
         refreshDevMenuState();
-        showToast(`Región: ${region.nombre}`, 2.2);
+        showToast(`Región: ${region.nombre} (+2 m)`, 2.2);
       };
       if (adapter) {
-        showToast(`Cargando ${region.nombre}…`, 1.8);
-        void adapter.teleportFocus(region.lat, region.lng).then(applyTeleport);
+        showToast(`Cargando piso en ${region.nombre}…`, 2.0);
+        void adapter.teleportFocus(region.lat, region.lng).then((res) => {
+          if (!res.ok || !res.hasFloor || res.groundY === null) {
+            showToast(`No hay piso disponible en ${region.nombre}`, 2.6);
+            return;
+          }
+          applyTeleport(res.groundY);
+        }).catch(() => {
+          showToast(`No se pudo cargar ${region.nombre}`, 2.4);
+        });
       } else {
-        applyTeleport();
+        applyTeleport(null);
       }
     },
     [refreshDevMenuState, showToast]
@@ -1580,6 +1604,92 @@ export const CaldasWorld: React.FC<CaldasWorldProps> = ({
     showToast(`${ramps.length} rampas aleatorias regeneradas en las afueras`, 2.2);
   }, [showToast]);
 
+  const handleDevTeleportPoint = useCallback(
+    (dest: LatLng, label: string) => {
+      const adapter = engineRef.current?.getValleAdapter();
+      const applyTeleport = (targetLL: LatLng, resolvedGroundY: number) => {
+        const p = playerRef.current;
+        p.lat = targetLL.lat;
+        p.lng = targetLL.lng;
+        p.verticalY = 2.0;
+        p.verticalVel = 0;
+        p.fallTime = 0;
+        p.speed = 0;
+        p.airVx = undefined;
+        p.airVz = undefined;
+        p.ragdoll = undefined;
+        const activeVeh = p.vehicleId
+          ? vehiclesRef.current.find((v) => v.id === p.vehicleId) ?? null
+          : null;
+        if (activeVeh) {
+          activeVeh.lat = targetLL.lat;
+          activeVeh.lng = targetLL.lng;
+          activeVeh.bodyY = resolvedGroundY;
+          activeVeh.verticalY = 2.0;
+          activeVeh.verticalVel = 0;
+          activeVeh.speed = 0;
+          activeVeh.lateralSpeed = 0;
+          activeVeh.bodyPitch = 0;
+          activeVeh.bodyRoll = 0;
+          activeVeh.pitchVel = 0;
+          activeVeh.rollVel = 0;
+          activeVeh.yawVel = 0;
+          activeVeh.fallen = false;
+        }
+        engineRef.current?.notifyPlayerTeleported(
+          targetLL.lat,
+          targetLL.lng,
+          resolvedGroundY + 2.0
+        );
+        userOrbitOffsetRef.current = 0;
+        setMapModalOpen(false);
+        setMapModalMode('gps');
+        refreshDevMenuState();
+        showToast(`Teletransportado: ${label} (+2 m)`, 2.2);
+      };
+
+      if (adapter) {
+        showToast(`Verificando vía y piso en ${label}…`, 2.2);
+        void adapter
+          .teleportFocus(dest.lat, dest.lng)
+          .then((res) => {
+            if (!res.ok || !res.hasFloor || res.groundY === null || !Number.isFinite(res.groundY)) {
+              showToast(
+                res.reason === 'not_playable'
+                  ? 'Esa zona no tiene piso disponible en el mapa'
+                  : 'No se encontró piso sólido en ese punto',
+                2.8
+              );
+              return;
+            }
+            const roadLabel = res.roadName ? `${res.roadName} · ${label}` : label;
+            applyTeleport({ lat: res.lat, lng: res.lng }, res.groundY);
+            if (res.roadName) {
+              showToast(`Teletransportado: ${roadLabel} (+2 m)`, 2.2);
+            }
+          })
+          .catch(() => {
+            showToast(`No se pudo cargar piso en ${label}`, 2.6);
+          });
+      } else {
+        const p = playerRef.current;
+        const xz = latLngToMetersXZ(dest.lat, dest.lng);
+        const hit = findNearestDrivableSegmentXZ(xz.x, xz.z);
+        const targetX = hit ? hit.projX : xz.x;
+        const targetZ = hit ? hit.projZ : xz.z;
+        const safe = pushPointOutOfWorld(targetX, targetZ, p.vehicleId ? 1.6 : 0.65);
+        const safeLL = metersXZToLatLng(safe.x, safe.z);
+        const groundY = surfaceHeightAtXZ(safe.x, safe.z);
+        if (!Number.isFinite(groundY)) {
+          showToast('No se encontró piso sólido en ese punto', 2.6);
+          return;
+        }
+        applyTeleport(safeLL, groundY);
+      }
+    },
+    [refreshDevMenuState, showToast]
+  );
+
   const handleOpenMap = useCallback(() => {
     document.exitPointerLock?.();
     audioRef.current.silenceLoops();
@@ -1588,6 +1698,19 @@ export const CaldasWorld: React.FC<CaldasWorldProps> = ({
     draggingLookRef.current.active = false;
     setSettingsModalOpen(false);
     setDevMenuOpen(false);
+    setMapModalMode('gps');
+    setMapModalOpen(true);
+  }, []);
+
+  const handleOpenDevTeleportMap = useCallback(() => {
+    document.exitPointerLock?.();
+    audioRef.current.silenceLoops();
+    keysHeldRef.current = {};
+    lookBehindRef.current = false;
+    draggingLookRef.current.active = false;
+    setSettingsModalOpen(false);
+    setDevMenuOpen(false);
+    setMapModalMode('teleport');
     setMapModalOpen(true);
   }, []);
 
@@ -2095,7 +2218,10 @@ export const CaldasWorld: React.FC<CaldasWorldProps> = ({
     onToggleFullscreen: handleToggleFullscreen,
     onFullscreenChange: (fs: boolean) => setIsFullscreen(fs),
     onCloseSettingsModal: () => setSettingsModalOpen(false),
-    onCloseMapModal: () => setMapModalOpen(false),
+    onCloseMapModal: () => {
+      setMapModalOpen(false);
+      setMapModalMode('gps');
+    },
     onCloseDevMenu: () => setDevMenuOpen(false),
     onToggleDevMenu: handleToggleDevMenu,
     onStartGame: () => startGame(),
@@ -2871,6 +2997,7 @@ export const CaldasWorld: React.FC<CaldasWorldProps> = ({
             <MapPickerModal
               open={mapModalOpen}
               mapId={selectedMapId}
+              mode={mapModalMode}
               playerPos={{ lat: playerRef.current.lat, lng: playerRef.current.lng }}
               playerHeading={playerRef.current.heading}
               vehicles={vehiclesRef.current}
@@ -2892,9 +3019,13 @@ export const CaldasWorld: React.FC<CaldasWorldProps> = ({
               }
               gamepadConnected={hudGamepadConnected}
               gamepadProfile={hudGamepadProfile}
-              onClose={() => setMapModalOpen(false)}
+              onClose={() => {
+                setMapModalOpen(false);
+                setMapModalMode('gps');
+              }}
               onSelectDestination={handleSelectCustomDestination}
               onClearDestination={handleClearWaypoint}
+              onTeleportDestination={handleDevTeleportPoint}
             />
           )}
         </Suspense>
@@ -2997,6 +3128,7 @@ export const CaldasWorld: React.FC<CaldasWorldProps> = ({
               isValleMap={selectedMapId === 'aburra'}
               regionTeleports={regionTeleportsUi}
               onTeleportRegion={handleDevTeleportRegion}
+              onOpenTeleportMap={handleOpenDevTeleportMap}
               streamingOverlayOpen={streamingOverlayOpen}
               onToggleStreamingOverlay={() => setStreamingOverlayOpen((prev) => !prev)}
               vibrationEnabled={gamepadControls.vibration}

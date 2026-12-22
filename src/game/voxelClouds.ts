@@ -9,6 +9,19 @@ export const VOXEL_CLOUD_MAX_LAYERS = 8;
 export const VOXEL_CLOUD_TOTAL_LAYERS = 11; // max thickness (8) + vertical altitude lift headroom
 export const VOXEL_CLOUD_PADDED_LAYERS = VOXEL_CLOUD_TOTAL_LAYERS + 2; // +1 air pad below & +1 above for closed smooth shells
 export const VOXEL_CLOUD_MIN_ALTITUDE_M = 112; // strict floor so clouds never sit too low over buildings/hills
+export const VALLE_CLOUD_DEFAULT_HEIGHT_BASE_M = 1300; // matches public/maps/aburra/manifest.json heightBase
+export const VALLE_CLOUD_MIN_MASL = 2400; // ~900m above Medellín (~1,500 m s.n.m.)
+export const VALLE_CLOUD_MAX_MASL = 3000; // ~1,500m above Medellín (~1,500 m s.n.m.)
+export const VALLE_CLOUD_WORLD_SCALE = 2.0; // shared world scale across Valle LOD 0 / LOD 1 / LOD 2 rings
+// Valle de Aburrá horizon LOD 2 ring (local coords scaled by VALLE_CLOUD_WORLD_SCALE -> ~16.6 km radius)
+export const VALLE_CLOUD_HORIZON_CELL_XZ = 400; // 800m world cell
+export const VALLE_CLOUD_HORIZON_GRID_SIZE = 44; // ~35.2 km world diameter (~17.6 km radius)
+export const VALLE_CLOUD_HORIZON_MAX_QUADS = 16000;
+export const VALLE_CLOUD_HORIZON_INNER_SKIP_M = 1250; // 2,500m world (safely inside LOD 1 outer core)
+export const VALLE_CLOUD_HORIZON_INNER_FADE_START_M = 1425; // 2,850m world
+export const VALLE_CLOUD_HORIZON_INNER_FADE_END_M = 1910; // 3,820m world
+export const VALLE_CLOUD_HORIZON_OUTER_FADE_START_M = 5900; // 11,800m world
+export const VALLE_CLOUD_HORIZON_OUTER_FADE_END_M = 8000; // 16,000m world (~4–5 deg above horizon)
 export const VOXEL_CLOUD_MAX_QUADS = 24000;
 export const VOXEL_CLOUD_MAX_VERTS = 24000;
 export const VOXEL_CLOUD_MAX_INDICES = VOXEL_CLOUD_MAX_QUADS * 6;
@@ -563,6 +576,81 @@ export function computeVoxelCloudWeatherParams(
     ),
     lightningScatter,
   };
+}
+
+/**
+ * Baseline Valle de Aburrá cloud base altitudes (m s.n.m., neutral midday before diurnal lift).
+ * Keeps low stratus/mist/storms near 2,400–2,550 m s.n.m. (~900–1,050 m above Medellín floor ~1,500 m)
+ * and fair-weather/clear cumulus near 2,740–2,920 m s.n.m. (~1,240–1,420 m above Medellín floor).
+ */
+export const VALLE_CLOUD_BASE_MASL: Record<WeatherType, number> = {
+  night_fog: 2430,
+  garua: 2450,
+  storm: 2460,
+  hail: 2465,
+  night_wind_rain: 2475,
+  aguacero: 2485,
+  fog: 2490,
+  orographic_rain: 2500,
+  night_sereno: 2510,
+  night_rain: 2525,
+  rain: 2560,
+  overcast: 2600,
+  night_muggy: 2620,
+  bochorno: 2680,
+  partly_cloudy: 2740,
+  calima: 2800,
+  night: 2820,
+  clear: 2840,
+  night_breeze: 2860,
+  night_frost: 2920,
+};
+
+/**
+ * Computes the realistic Valle de Aburrá cloud base altitude in m s.n.m. (clamped to 2,400–3,000 m),
+ * smoothly interpolating active weather transitions and applying diurnal solar heating lift
+ * (lowest pre-dawn/night, highest around 14:00 afternoon solar peak, dampened under storms/overcast).
+ */
+export function computeValleCloudBaseAltitudeMASL(
+  weather: WeatherState,
+  solarHours = 12,
+  seed: VoxelCloudSpawnSeed = NEUTRAL_VOXEL_CLOUD_SEED
+): number {
+  const a = CLOUD_PROFILES[weather.current];
+  const b = CLOUD_PROFILES[weather.next];
+  const rawT = clamp01(weather.blend);
+  const t =
+    b.coverage >= a.coverage ? smoothstep(0.0, 0.78, rawT) : smoothstep(0.16, 1.0, rawT);
+
+  const baseMasl = lerp(VALLE_CLOUD_BASE_MASL[weather.current], VALLE_CLOUD_BASE_MASL[weather.next], t);
+  const lightningScatter = clamp01(lerp(a.lightningScatter, b.lightningScatter, t));
+  const baseDarkness = clamp01(lerp(a.baseDarkness, b.baseDarkness, t));
+
+  // Diurnal LCL heating curve: lowest ~02:00-05:00, highest ~14:00 after solar heating of valley slopes
+  const wrappedHour = ((solarHours % 24) + 24) % 24;
+  const diurnalWave = Math.cos(((wrappedHour - 14.0) / 24.0) * Math.PI * 2.0);
+  const sunExposure = clamp01(1.0 - lightningScatter * 0.7 - baseDarkness * 0.55);
+  const diurnalAmpM = lerp(45, 130, sunExposure);
+  const diurnalLiftM = diurnalWave * diurnalAmpM;
+
+  const seedJitterM = seed.altitudeShiftM * 2.5;
+  return clamp(baseMasl + diurnalLiftM + seedJitterM, VALLE_CLOUD_MIN_MASL, VALLE_CLOUD_MAX_MASL);
+}
+
+/**
+ * Converts the Valle de Aburrá cloud base altitude from m s.n.m. into world game Y
+ * (gameY = altitudeMASL - heightBaseM; e.g. heightBaseM=1300 -> 1,100..1,700 m game Y).
+ */
+export function computeValleCloudBaseAltitudeY(
+  weather: WeatherState,
+  solarHours = 12,
+  heightBaseM: number = VALLE_CLOUD_DEFAULT_HEIGHT_BASE_M,
+  seed: VoxelCloudSpawnSeed = NEUTRAL_VOXEL_CLOUD_SEED
+): number {
+  const safeHeightBase = Number.isFinite(heightBaseM)
+    ? heightBaseM
+    : VALLE_CLOUD_DEFAULT_HEIGHT_BASE_M;
+  return computeValleCloudBaseAltitudeMASL(weather, solarHours, seed) - safeHeightBase;
 }
 
 export interface VoxelCloudLightingWeights {

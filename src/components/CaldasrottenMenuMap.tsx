@@ -8,10 +8,12 @@ import {
   Navigation,
   Plus,
   Search,
+  Sparkles,
   X,
 } from 'lucide-react';
 import { getActiveMap } from '../game/activeMap';
 import {
+  findNearestDrivableSegmentXZ,
   getRoadNameAtXZ,
   getSectorName,
   haversineMeters,
@@ -52,6 +54,7 @@ function formatRampVariant(variant: StuntRampVariant): string {
 
 interface CaldasrottenMenuMapProps {
   open: boolean;
+  mode?: 'gps' | 'teleport';
   playerPos: LatLng;
   playerHeading: number;
   vehicles: Vehicle[];
@@ -65,6 +68,7 @@ interface CaldasrottenMenuMapProps {
   onClose: () => void;
   onSelectDestination: (dest: LatLng, label: string) => void;
   onClearDestination: () => void;
+  onTeleportDestination?: (dest: LatLng, label: string) => void;
 }
 
 interface SelectedTarget {
@@ -77,6 +81,7 @@ interface SelectedTarget {
 
 export const CaldasrottenMenuMap: React.FC<CaldasrottenMenuMapProps> = ({
   open,
+  mode = 'gps',
   playerPos,
   playerHeading,
   vehicles,
@@ -90,12 +95,24 @@ export const CaldasrottenMenuMap: React.FC<CaldasrottenMenuMapProps> = ({
   onClose,
   onSelectDestination,
   onClearDestination,
+  onTeleportDestination,
 }) => {
+  const isTeleportMode = mode === 'teleport';
   const [theme, setTheme] = useState<OfflineMapTheme>('tactical');
   const [showPlaces, setShowPlaces] = useState(true);
   const [showVehicles, setShowVehicles] = useState(true);
   const [searchText, setSearchText] = useState('');
   const [selected, setSelected] = useState<SelectedTarget | null>(null);
+  const [pendingTeleport, setPendingTeleport] = useState<{
+    lat: number;
+    lng: number;
+    label: string;
+    worldX: number;
+    worldZ: number;
+  } | null>(null);
+  const pendingTeleportRef = useRef<typeof pendingTeleport>(null);
+  pendingTeleportRef.current = pendingTeleport;
+  const tpPopupRef = useRef<HTMLDivElement | null>(null);
 
   // Camera state in world meters (x, z) + zoom (pixels per meter)
   const viewRef = useRef({
@@ -133,7 +150,11 @@ export const CaldasrottenMenuMap: React.FC<CaldasrottenMenuMapProps> = ({
 
   // Center on player whenever the map opens
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setPendingTeleport(null);
+      return;
+    }
+    setPendingTeleport(null);
     mapCursorModeRef.current = true;
     viewRef.current = {
       cx: lngToX(playerPos.lng),
@@ -141,20 +162,35 @@ export const CaldasrottenMenuMap: React.FC<CaldasrottenMenuMapProps> = ({
       pxPerM: 1.05,
     };
     setRenderTick((t) => t + 1);
-  }, [open, playerPos.lat, playerPos.lng]);
+  }, [open, mode, playerPos.lat, playerPos.lng]);
 
-  // Close on Escape / G
+  const confirmPendingTeleport = useCallback(() => {
+    const tp = pendingTeleportRef.current;
+    if (!tp || !onTeleportDestination) return;
+    setPendingTeleport(null);
+    onTeleportDestination({ lat: tp.lat, lng: tp.lng }, tp.label);
+  }, [onTeleportDestination]);
+
+  // Close on Escape (or dismiss teleport pop-up first) / Enter confirms teleport
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape' || e.code === 'Escape') {
         e.preventDefault();
-        onClose();
+        if (pendingTeleportRef.current) {
+          setPendingTeleport(null);
+          setRenderTick((t) => t + 1);
+        } else {
+          onClose();
+        }
+      } else if (e.code === 'Enter' && pendingTeleportRef.current) {
+        e.preventDefault();
+        confirmPendingTeleport();
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [open, onClose]);
+  }, [open, onClose, confirmPendingTeleport]);
 
   const screenToWorldXZ = useCallback((sx: number, sy: number, canvas: HTMLCanvasElement) => {
     const { cx, cz, pxPerM } = viewRef.current;
@@ -182,6 +218,16 @@ export const CaldasrottenMenuMap: React.FC<CaldasrottenMenuMapProps> = ({
     (wx: number, wz: number) => {
       const clickLL = metersXZToLatLng(wx, wz);
 
+      const snapToRoad = (wxRaw: number, wzRaw: number, fallbackLabel: string) => {
+        const hit = findNearestDrivableSegmentXZ(wxRaw, wzRaw);
+        const targetX = hit ? hit.projX : wxRaw;
+        const targetZ = hit ? hit.projZ : wzRaw;
+        const ll = metersXZToLatLng(targetX, targetZ);
+        const roadName = hit?.seg.roadName?.trim() || getRoadNameAtXZ(targetX, targetZ);
+        const label = roadName ? `${roadName} · ${fallbackLabel}` : fallbackLabel;
+        return { lat: ll.lat, lng: ll.lng, worldX: targetX, worldZ: targetZ, label };
+      };
+
       if (showPlaces) {
         for (const p of mergedPlaces) {
           const distPx = Math.hypot(lngToX(p.lng) - wx, latToZ(p.lat) - wz) * viewRef.current.pxPerM;
@@ -193,7 +239,11 @@ export const CaldasrottenMenuMap: React.FC<CaldasrottenMenuMapProps> = ({
               lat: p.lat,
               lng: p.lng,
             });
-            onSelectDestination({ lat: p.lat, lng: p.lng }, p.name);
+            if (isTeleportMode) {
+              setPendingTeleport(snapToRoad(lngToX(p.lng), latToZ(p.lat), p.name));
+            } else {
+              onSelectDestination({ lat: p.lat, lng: p.lng }, p.name);
+            }
             return;
           }
         }
@@ -213,7 +263,11 @@ export const CaldasrottenMenuMap: React.FC<CaldasrottenMenuMapProps> = ({
             lat: r.approachLat,
             lng: r.approachLng,
           });
-          onSelectDestination({ lat: r.approachLat, lng: r.approachLng }, title);
+          if (isTeleportMode) {
+            setPendingTeleport(snapToRoad(lngToX(r.approachLng), latToZ(r.approachLat), title));
+          } else {
+            onSelectDestination({ lat: r.approachLat, lng: r.approachLng }, title);
+          }
           return;
         }
       }
@@ -224,13 +278,19 @@ export const CaldasrottenMenuMap: React.FC<CaldasrottenMenuMapProps> = ({
       setSelected({
         kind: 'custom',
         title: label,
-        subtitle: 'Punto GPS fijado sobre cartografía 1:1 de Caldas',
+        subtitle: isTeleportMode
+          ? 'Punto ajustado a la vía más cercana'
+          : 'Punto GPS fijado sobre cartografía 1:1 de Caldas',
         lat: clickLL.lat,
         lng: clickLL.lng,
       });
-      onSelectDestination(clickLL, label);
+      if (isTeleportMode) {
+        setPendingTeleport(snapToRoad(wx, wz, sector));
+      } else {
+        onSelectDestination(clickLL, label);
+      }
     },
-    [mergedPlaces, onSelectDestination, showPlaces]
+    [isTeleportMode, mergedPlaces, onSelectDestination, showPlaces]
   );
 
   // Full controller navigation, stick panning, trigger/stick zoom, and tab switching
@@ -249,13 +309,27 @@ export const CaldasrottenMenuMap: React.FC<CaldasrottenMenuMapProps> = ({
       if (!detail) return;
       const { ev, panX, panY, zoomDelta, dt } = detail;
 
-      if (ev.back || ev.start) {
+      if (ev.start) {
         onClose();
         return;
       }
 
+      if (ev.back) {
+        if (isTeleportMode && pendingTeleportRef.current) {
+          confirmPendingTeleport();
+        } else {
+          onClose();
+        }
+        return;
+      }
+
       if (ev.altX) {
-        setTheme((prev) => (prev === 'tactical' ? 'topo' : 'tactical'));
+        if (isTeleportMode && pendingTeleportRef.current) {
+          setPendingTeleport(null);
+          setRenderTick((t) => t + 1);
+        } else {
+          setTheme((prev) => (prev === 'tactical' ? 'topo' : 'tactical'));
+        }
         return;
       }
       if (ev.altY) {
@@ -312,7 +386,7 @@ export const CaldasrottenMenuMap: React.FC<CaldasrottenMenuMapProps> = ({
 
     window.addEventListener('caldas:gp-map-control', onGpMapControl);
     return () => window.removeEventListener('caldas:gp-map-control', onGpMapControl);
-  }, [focusOnLatLng, onClose, open, playerPos.lat, playerPos.lng, selectPointAtWorldXZ]);
+  }, [confirmPendingTeleport, focusOnLatLng, isTeleportMode, onClose, open, playerPos.lat, playerPos.lng, selectPointAtWorldXZ]);
 
   // Draw the full 1:1 Offline Caldasrotten Menu Map
   useEffect(() => {
@@ -582,11 +656,46 @@ export const CaldasrottenMenuMap: React.FC<CaldasrottenMenuMapProps> = ({
         const sy = halfH + (latToZ(selected.lat) - cz) * pxPerM;
         ctx.beginPath();
         ctx.arc(sx, sy, 14, 0, Math.PI * 2);
-        ctx.strokeStyle = '#fbbf24';
+        ctx.strokeStyle = isTeleportMode ? '#22d3ee' : '#fbbf24';
         ctx.lineWidth = 2.2;
         ctx.setLineDash([4, 3]);
         ctx.stroke();
         ctx.setLineDash([]);
+      }
+
+      // Pending Teleport Pin + anchored floating pop-up position
+      const tp = pendingTeleportRef.current;
+      if (tp && isTeleportMode) {
+        const tx = halfW + (tp.worldX - cx) * pxPerM;
+        const ty = halfH + (tp.worldZ - cz) * pxPerM;
+        ctx.beginPath();
+        ctx.arc(tx, ty, 16, 0, Math.PI * 2);
+        ctx.fillStyle = 'rgba(34, 211, 238, 0.16)';
+        ctx.fill();
+        ctx.beginPath();
+        ctx.arc(tx, ty, 6.5, 0, Math.PI * 2);
+        ctx.fillStyle = '#06b6d4';
+        ctx.fill();
+        ctx.lineWidth = 2;
+        ctx.strokeStyle = '#ecfeff';
+        ctx.stroke();
+
+        if (tpPopupRef.current) {
+          const popupW = 248;
+          const popupH = 98;
+          const pad = 14;
+          const clampedX = Math.max(
+            popupW * 0.5 + pad,
+            Math.min(cssW - popupW * 0.5 - pad, tx)
+          );
+          const placeAbove = ty > popupH + 28;
+          const clampedY = Math.max(
+            pad + (placeAbove ? popupH : 0),
+            Math.min(cssH - (placeAbove ? 18 : popupH + 18), placeAbove ? ty - 22 : ty + 24)
+          );
+          tpPopupRef.current.style.left = `${clampedX}px`;
+          tpPopupRef.current.style.top = `${placeAbove ? clampedY - popupH : clampedY}px`;
+        }
       }
 
       // Player Arrow
@@ -666,6 +775,8 @@ export const CaldasrottenMenuMap: React.FC<CaldasrottenMenuMapProps> = ({
     wantedState,
     crimeArea,
     gamepadConnected,
+    isTeleportMode,
+    pendingTeleport,
   ]);
 
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
@@ -727,13 +838,20 @@ export const CaldasrottenMenuMap: React.FC<CaldasrottenMenuMapProps> = ({
       <div className="flex items-center justify-between gap-3 px-6 py-3 border-b border-white/10 bg-[#0d131d]">
         <div className="flex items-center gap-4 min-w-0">
           <div className="flex items-center gap-2 shrink-0">
-            <Compass className="w-5 h-5 text-amber-400" />
+            <Compass className={`w-5 h-5 ${isTeleportMode ? 'text-cyan-400' : 'text-amber-400'}`} />
             <div>
-              <div className="text-base font-black tracking-wider uppercase leading-none">
-                CALDAS · MAPA TÁCTICO 1:1
+              <div className="flex items-center gap-2 text-base font-black tracking-wider uppercase leading-none">
+                <span>CALDAS · MAPA TÁCTICO 1:1</span>
+                {isTeleportMode && (
+                  <span className="text-[10px] font-mono-num uppercase tracking-wider text-cyan-200 bg-cyan-500/20 border border-cyan-400/50 px-1.5 py-0.5 rounded-[2px]">
+                    Teletransporte · Dev
+                  </span>
+                )}
               </div>
               <div className="text-[11px] text-slate-400 mt-0.5">
-                Cartografía offline de 1,782 edificaciones y vías reales · Clic para fijar ruta GPS
+                {isTeleportMode
+                  ? 'Selecciona cualquier punto o lugar del mapa para teletransportarte'
+                  : 'Cartografía offline de 1,782 edificaciones y vías reales · Clic para fijar ruta GPS'}
               </div>
             </div>
           </div>
@@ -825,9 +943,75 @@ export const CaldasrottenMenuMap: React.FC<CaldasrottenMenuMapProps> = ({
             </div>
           )}
 
+          {/* Compact confirmation pop-up anchored to selected zone in teleport mode */}
+          {isTeleportMode && pendingTeleport && (
+            <div
+              ref={tpPopupRef}
+              data-testid="teleport-confirm-popup"
+              data-gp-skip="true"
+              className="absolute z-30 w-[248px] -translate-x-1/2 rounded-md border border-cyan-400/60 bg-[#0b111b]/95 p-2.5 shadow-[0_14px_34px_rgba(0,0,0,0.65)] backdrop-blur-sm"
+              style={{ left: '50%', top: '50%' }}
+              onMouseDown={(e) => e.stopPropagation()}
+              onPointerDown={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="text-[9px] font-mono-num font-bold uppercase tracking-[0.14em] text-cyan-300 leading-none">
+                    Teletransportar aquí
+                  </div>
+                  <div className="mt-1 text-[12px] font-bold text-[#f4f1ea] truncate">
+                    {pendingTeleport.label}
+                  </div>
+                  <div className="text-[10px] font-mono-num text-slate-400">
+                    {Math.round(haversineMeters(playerPos, pendingTeleport))} m · Ajustado a vía (+2 m)
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  data-gp-skip="true"
+                  onClick={() => {
+                    setPendingTeleport(null);
+                    setRenderTick((t) => t + 1);
+                  }}
+                  className="text-slate-400 hover:text-white p-0.5 cursor-pointer shrink-0"
+                  aria-label="Cancelar teletransporte"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+              <div className="mt-2 flex items-center gap-1.5">
+                <button
+                  type="button"
+                  data-gp-skip="true"
+                  data-testid="teleport-confirm-btn"
+                  onClick={confirmPendingTeleport}
+                  className="flex-1 py-1.5 px-2.5 rounded-[3px] bg-cyan-500 hover:bg-cyan-400 text-[#041016] text-[11px] font-extrabold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                >
+                  <Sparkles className="w-3 h-3 shrink-0" />
+                  <span>{gpHints ? `Ir (${gpHints.back})` : 'Teletransportar'}</span>
+                </button>
+                <button
+                  type="button"
+                  data-gp-skip="true"
+                  onClick={() => {
+                    setPendingTeleport(null);
+                    setRenderTick((t) => t + 1);
+                  }}
+                  className="py-1.5 px-2.5 rounded-[3px] border border-white/15 bg-white/5 hover:bg-white/10 text-[11px] font-semibold text-slate-200 transition-colors cursor-pointer"
+                >
+                  {gpHints ? gpHints.altX : 'Cancelar'}
+                </button>
+              </div>
+            </div>
+          )}
+
           {gpHints && (
             <div className="absolute bottom-3 right-3 px-3 py-1.5 rounded-sm bg-[#0d131d]/92 border border-white/15 text-[10px] text-[#f4f1ea]/80 tracking-wide shadow-lg">
-              Stick Izq: Mover mapa · Stick Der: Zoom · D-Pad: Menú · {gpHints.confirm}: Pin GPS / Elegir · {gpHints.altY}: Mi ubicación · {gpHints.altX}: Estilo · {gpHints.back}: Volver
+              {isTeleportMode
+                ? pendingTeleport
+                  ? `${gpHints.back}: Aceptar TP · ${gpHints.confirm}: Re-marcar · ${gpHints.altX}: Cancelar · Stick Izq: Mover`
+                  : `Stick Izq: Mover mapa · Stick Der: Zoom · D-Pad: Menú · ${gpHints.confirm}: Señalar vía · ${gpHints.altY}: Mi ubicación · ${gpHints.back}: Volver`
+                : `Stick Izq: Mover mapa · Stick Der: Zoom · D-Pad: Menú · ${gpHints.confirm}: Pin GPS / Elegir · ${gpHints.altY}: Mi ubicación · ${gpHints.altX}: Estilo · ${gpHints.back}: Volver`}
             </div>
           )}
         </div>
@@ -835,7 +1019,7 @@ export const CaldasrottenMenuMap: React.FC<CaldasrottenMenuMapProps> = ({
         {/* RIGHT CALDASROTTEN LEGEND & INSPECTOR */}
         <aside className="w-[330px] border-l border-white/10 bg-[#0d131d] flex flex-col min-h-0">
           {/* Selected Target Card */}
-          {selected && (
+          {selected && !isTeleportMode && (
             <div className="p-3.5 border-b border-white/10 bg-amber-500/10">
               <div className="text-[10px] font-bold uppercase tracking-widest text-amber-400">
                 {selected.kind === 'place' ? 'Lugar de Caldas' : 'Destino GPS 1:1'}
@@ -916,7 +1100,26 @@ export const CaldasrottenMenuMap: React.FC<CaldasrottenMenuMapProps> = ({
                           lat: p.lat,
                           lng: p.lng,
                         });
-                        onSelectDestination({ lat: p.lat, lng: p.lng }, p.name);
+                        if (isTeleportMode) {
+                          mapCursorModeRef.current = true;
+                          clearGamepadMenuFocus();
+                          const rx = lngToX(p.lng);
+                          const rz = latToZ(p.lat);
+                          const hit = findNearestDrivableSegmentXZ(rx, rz);
+                          const tx = hit ? hit.projX : rx;
+                          const tz = hit ? hit.projZ : rz;
+                          const ll = metersXZToLatLng(tx, tz);
+                          const roadName = hit?.seg.roadName?.trim() || getRoadNameAtXZ(tx, tz);
+                          setPendingTeleport({
+                            lat: ll.lat,
+                            lng: ll.lng,
+                            label: roadName ? `${roadName} · ${p.name}` : p.name,
+                            worldX: tx,
+                            worldZ: tz,
+                          });
+                        } else {
+                          onSelectDestination({ lat: p.lat, lng: p.lng }, p.name);
+                        }
                       }}
                       className="w-full text-left px-3.5 py-2.5 hover:bg-white/5 transition-colors cursor-pointer flex items-center justify-between gap-2"
                     >

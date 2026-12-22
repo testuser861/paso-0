@@ -56,6 +56,11 @@ export interface Weather3DUpdateResult {
   godRayDecay: number;
 }
 
+export interface Weather3DRigOptions {
+  valleySky?: boolean;
+  heightBaseM?: number;
+}
+
 export interface Weather3DRig {
   update: (
     weather: WeatherState,
@@ -71,6 +76,7 @@ export interface Weather3DRig {
   setPrewarmVisibility: (active: boolean) => void;
   setSolarTimeHours: (hours: number) => void;
   getSolarTimeHours: () => number;
+  setValleyAltitudeConfig: (enabled: boolean, heightBaseM?: number) => void;
   dispose: () => void;
   sunLight: THREE.DirectionalLight;
   hemiLight: THREE.HemisphereLight;
@@ -80,8 +86,11 @@ export interface Weather3DRig {
 
 export function createWeather3DRig(
   scene: THREE.Scene,
-  isSoftwareGl: boolean
+  isSoftwareGl: boolean,
+  options?: Weather3DRigOptions
 ): Weather3DRig {
+  const initialValleySky = Boolean(options?.valleySky);
+  const initialHeightBaseM = options?.heightBaseM;
   let solarHours = SOLAR_START_HOURS;
   const initialSolar = computeSolarLightingState(solarHours, {
     current: 'clear',
@@ -93,7 +102,8 @@ export function createWeather3DRig(
   });
 
   // Atmospheric gradient sky dome with Sun, opposite Moon, and subtle night stars
-  const skyGeo = new THREE.SphereGeometry(2200, 24, 16);
+  const skyRadius = initialValleySky ? 19500 : 2200;
+  const skyGeo = new THREE.SphereGeometry(skyRadius, 24, 16);
   const skyUniforms = {
     topColor: { value: new THREE.Color().setRGB(...initialSolar.skyTopRgb, THREE.SRGBColorSpace) },
     bottomColor: {
@@ -192,11 +202,14 @@ export function createWeather3DRig(
     `,
     side: THREE.BackSide,
     depthWrite: false,
+    fog: false,
   });
   const skyDome = new THREE.Mesh(skyGeo, skyMat);
   skyDome.matrixAutoUpdate = false;
+  skyDome.frustumCulled = false;
   skyDome.renderOrder = -10;
   skyDome.updateMatrix();
+  skyDome.updateMatrixWorld(true);
   scene.add(skyDome);
 
   const fog = new THREE.FogExp2(
@@ -272,7 +285,10 @@ export function createWeather3DRig(
   scene.add(sunLight.target);
 
   // Procedural 3D voxel cloud system driven by weather morphology, wind drift, and global illumination
-  const voxelClouds = createVoxelCloudSystem3D(scene);
+  const voxelClouds = createVoxelCloudSystem3D(scene, undefined, {
+    enabled: initialValleySky,
+    heightBaseM: initialHeightBaseM,
+  });
 
   // Screen-space god-rays state forwarded to the post-process radial occlusion pass
   let godRaysEnabled = true;
@@ -790,10 +806,11 @@ export function createWeather3DRig(
       lastSkyZ = cameraPos.z;
       skyDome.position.copy(cameraPos);
       skyDome.updateMatrix();
+      skyDome.updateMatrixWorld(true);
     }
 
     // Advance procedural voxel clouds (continuous drift + morphing shapes + global lighting)
-    voxelClouds.update(weather, solar, fog.density, cameraPos, simDt);
+    voxelClouds.update(weather, solar, fog.density, cameraPos, simDt, solarHours);
 
     // Compute true occlusion-based screen-space god-ray parameters for post-processing
     computeGodRaysState(solar, weather, godRaysEnabled, _godRaysState);
@@ -1036,6 +1053,10 @@ export function createWeather3DRig(
     currentAirborneFogScale = computeAirborneFogScale(factor);
   };
 
+  const setValleyAltitudeConfig = (enabled: boolean, heightBaseM?: number) => {
+    voxelClouds.setValleyAltitudeConfig(enabled, heightBaseM);
+  };
+
   return {
     update,
     syncShadowLight,
@@ -1044,6 +1065,7 @@ export function createWeather3DRig(
     setPrewarmVisibility,
     setSolarTimeHours,
     getSolarTimeHours,
+    setValleyAltitudeConfig,
     dispose,
     sunLight,
     hemiLight,

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { setDynamicSurfaceRoadSegments } from '../game/geo';
 import { setDynamicDrivableSegments } from '../game/populationStreaming';
 import { StaticColliderIndex } from '../game/staticColliderIndex';
 import type { RoadNode, RoadSegment } from '../game/types';
@@ -533,7 +534,8 @@ export class AburraStreamingWorld {
       geomData: RawNonIndexedGeometryData | null,
       mat: THREE.Material,
       name: string,
-      withLodWinAttr = false
+      withLodWinAttr = false,
+      renderOrder = 0
     ): void => {
       if (!geomData) return;
       const geom = this.trackGeometry(createNonIndexedBufferGeometry(geomData));
@@ -541,6 +543,7 @@ export class AburraStreamingWorld {
       geometries.push(geom);
       const mesh = new THREE.Mesh(geom, mat);
       mesh.name = name;
+      mesh.renderOrder = renderOrder;
       mesh.matrixAutoUpdate = false;
       mesh.updateMatrix();
       group.add(mesh);
@@ -677,19 +680,20 @@ export class AburraStreamingWorld {
       geometries.push(terrainGeom);
       terrainMesh = new THREE.Mesh(terrainGeom, this.materials.terrain);
       terrainMesh.name = 'terrain';
+      terrainMesh.renderOrder = -1;
       terrainMesh.matrixAutoUpdate = false;
       terrainMesh.updateMatrix();
       group.add(terrainMesh);
 
-      addMesh(bundle.roads, this.materials.roads, 'roads');
-      addMesh(bundle.sidewalks, sidewalkMat, 'sidewalks');
-      addMesh(bundle.bridges, this.materials.bridges, 'bridges');
-      addMesh(bundle.tunnelPortals, this.materials.tunnelPortals, 'tunnel-portals');
-      addMesh(bundle.water, this.materials.water, 'water');
-      addMesh(bundle.green, this.materials.green, 'green');
-      addMesh(bundle.plazas, plazaMat, 'plazas');
-      addMesh(bundle.rail, this.materials.rail, 'rail');
-      addMesh(bundle.metroStationPlatforms, this.materials.rail, 'metro-stations');
+      addMesh(bundle.green, this.materials.green, 'green', false, 0);
+      addMesh(bundle.plazas, plazaMat, 'plazas', false, 1);
+      addMesh(bundle.roads, this.materials.roads, 'roads', false, 2);
+      addMesh(bundle.sidewalks, sidewalkMat, 'sidewalks', false, 3);
+      addMesh(bundle.bridges, this.materials.bridges, 'bridges', false, 3);
+      addMesh(bundle.tunnelPortals, this.materials.tunnelPortals, 'tunnel-portals', false, 4);
+      addMesh(bundle.water, this.materials.water, 'water', false, 1);
+      addMesh(bundle.rail, this.materials.rail, 'rail', false, 2);
+      addMesh(bundle.metroStationPlatforms, this.materials.rail, 'metro-stations', false, 3);
       mountMetroStationLabels(bundle.metroStations, group, spriteMaterials, textures);
       addMesh(bundle.walls, this.materials.walls, 'buildings-walls');
       addMesh(bundle.trim, this.materials.trim, 'buildings-trim');
@@ -708,17 +712,18 @@ export class AburraStreamingWorld {
       geometries.push(terrainGeom);
       terrainMesh = new THREE.Mesh(terrainGeom, this.materials.terrain);
       terrainMesh.name = 'terrain';
+      terrainMesh.renderOrder = -1;
       terrainMesh.matrixAutoUpdate = false;
       terrainMesh.updateMatrix();
       group.add(terrainMesh);
 
-      addMesh(bundle.roads, this.materials.roads, 'roads');
-      addMesh(bundle.sidewalks, sidewalkMat, 'sidewalks');
-      addMesh(bundle.bridges, this.materials.bridges, 'bridges');
-      addMesh(bundle.water, this.materials.water, 'water');
-      addMesh(bundle.green, this.materials.green, 'green');
-      addMesh(bundle.plazas, plazaMat, 'plazas');
-      addMesh(bundle.rail, this.materials.rail, 'rail');
+      addMesh(bundle.green, this.materials.green, 'green', false, 0);
+      addMesh(bundle.plazas, plazaMat, 'plazas', false, 1);
+      addMesh(bundle.roads, this.materials.roads, 'roads', false, 2);
+      addMesh(bundle.sidewalks, sidewalkMat, 'sidewalks', false, 3);
+      addMesh(bundle.bridges, this.materials.bridges, 'bridges', false, 3);
+      addMesh(bundle.water, this.materials.water, 'water', false, 1);
+      addMesh(bundle.rail, this.materials.rail, 'rail', false, 2);
       addMesh(bundle.buildingsSimple, this.materials.buildingsSimple, 'buildings-simple', true);
       mountTileProps(bundle.props);
     }
@@ -812,13 +817,15 @@ export class AburraStreamingWorld {
     const { grids: neighbors, mask } = this.computeNeighborGrids(rig.ix, rig.iz);
     if (mask === rig.neighborMask) return false;
 
+    const tileData = this.streamer.getTile(key);
     const nextData = buildTileTerrainGeometryData(
       grid,
       manifest.tileSize,
       manifest.heightSpacing,
       neighbors,
       rig.hasUrban,
-      rig.terrainSampleStep
+      rig.terrainSampleStep,
+      tileData?.renderRoads
     );
     const nextGeom = this.trackGeometry(createIndexedBufferGeometry(nextData));
     const oldGeom = rig.terrainGeom;
@@ -958,6 +965,7 @@ export class AburraStreamingWorld {
 
     if (this.syncPopulationSegments) {
       setDynamicDrivableSegments(this.nearRoadSegmentsCache);
+      setDynamicSurfaceRoadSegments(this.nearRoadSegmentsCache);
     }
   }
 
@@ -1058,6 +1066,7 @@ export class AburraStreamingWorld {
 
     if (this.syncPopulationSegments) {
       setDynamicDrivableSegments(null);
+      setDynamicSurfaceRoadSegments(null);
     }
 
     this.scene.remove(this.rootGroup);

@@ -36,6 +36,28 @@
   box-shadow: 0 0 0 4px rgba(245, 158, 11, 0.28) !important;
 }
 
+/* Minimalist focus state for the Valle de Aburrá left side menu */
+[data-gp-menu="valle-map"] [data-gp-focused="true"] {
+  outline: 1.5px solid rgba(251, 191, 36, 0.9) !important;
+  outline-offset: -1.5px !important;
+  box-shadow: inset 2px 0 0 #fbbf24, 0 0 0 1px rgba(251, 191, 36, 0.18) !important;
+  background-color: rgba(251, 191, 36, 0.1) !important;
+}
+
+.valle-minimal-scroll::-webkit-scrollbar {
+  width: 4px;
+}
+.valle-minimal-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.valle-minimal-scroll::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.22);
+  border-radius: 999px;
+}
+.valle-minimal-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(251, 191, 36, 0.45);
+}
+
 @keyframes dialogue-caret-blink {
   0%, 49% { opacity: 1; }
   50%, 100% { opacity: 0.25; }

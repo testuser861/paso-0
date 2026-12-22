@@ -1123,11 +1123,16 @@ interface SurfaceRoadSegEntry {
   halfW: number;
 }
 const surfaceRoadGrid = new Map<number, SurfaceRoadSegEntry[]>();
+let dynamicSurfaceRoadGrid: Map<number, SurfaceRoadSegEntry[]> | null = null;
 
-for (let i = 0; i < CALDAS_ROAD_SEGMENTS.length; i++) {
-  const seg = CALDAS_ROAD_SEGMENTS[i];
+function insertSurfaceRoadSegment(
+  grid: Map<number, SurfaceRoadSegEntry[]>,
+  seg: RoadSegment,
+  extraAsphaltPad = 0.02
+): void {
   const halfW = seg.widthM * 0.5;
-  const maxPad = seg.roadClass === 5 ? halfW + 0.65 : halfW + 2.85;
+  const asphaltR = halfW + extraAsphaltPad;
+  const maxPad = seg.roadClass === 5 ? halfW + 0.65 : Math.max(asphaltR + 0.25, halfW + 2.85);
   const vx = seg.bx - seg.ax;
   const vz = seg.bz - seg.az;
   const lenSq = vx * vx + vz * vz;
@@ -1142,7 +1147,7 @@ for (let i = 0; i < CALDAS_ROAD_SEGMENTS.length; i++) {
     minZ: Math.min(seg.az, seg.bz) - maxPad,
     maxZ: Math.max(seg.az, seg.bz) + maxPad,
     roadClass: seg.roadClass,
-    asphaltThreshSq: (halfW + 0.02) * (halfW + 0.02),
+    asphaltThreshSq: asphaltR * asphaltR,
     sidewalkThreshSq: (halfW + 2.62) * (halfW + 2.62),
     pedThreshSq: (halfW + 0.42) * (halfW + 0.42),
     halfW,
@@ -1155,14 +1160,37 @@ for (let i = 0; i < CALDAS_ROAD_SEGMENTS.length; i++) {
   for (let cx = minCx; cx <= maxCx; cx++) {
     for (let cz = minCz; cz <= maxCz; cz++) {
       const k = cellHashKey(cx, cz);
-      let b = surfaceRoadGrid.get(k);
+      let b = grid.get(k);
       if (!b) {
         b = [];
-        surfaceRoadGrid.set(k, b);
+        grid.set(k, b);
       }
       b.push(entry);
     }
   }
+}
+
+for (let i = 0; i < CALDAS_ROAD_SEGMENTS.length; i++) {
+  insertSurfaceRoadSegment(surfaceRoadGrid, CALDAS_ROAD_SEGMENTS[i], 0.02);
+}
+
+/**
+ * Registers streamed road segments (e.g. Valle de Aburrá near tiles) as the active
+ * physical surface classification grid so asphalt roads stop misclassifying as offroad
+ * for controller vibration, grip physics, and puddles. Pass null to restore Caldas clásico.
+ */
+export function setDynamicSurfaceRoadSegments(
+  segments: ReadonlyArray<RoadSegment> | null
+): void {
+  if (!segments) {
+    dynamicSurfaceRoadGrid = null;
+    return;
+  }
+  const nextGrid = new Map<number, SurfaceRoadSegEntry[]>();
+  for (let i = 0; i < segments.length; i++) {
+    insertSurfaceRoadSegment(nextGrid, segments[i], 0.35);
+  }
+  dynamicSurfaceRoadGrid = nextGrid;
 }
 
 const GREEN_CELL_SIZE = 48;
@@ -1191,12 +1219,13 @@ for (let i = 0; i < GREEN_AREA_POLYS.length; i++) {
  * using O(1) single-cell spatial hash lookups (zero allocations).
  */
 export function getSurfaceAtXZ(x: number, z: number): DrivingSurface {
+  const activeGrid = dynamicSurfaceRoadGrid ?? surfaceRoadGrid;
   const cx = Math.floor(x / SURFACE_CELL_SIZE);
   const cz = Math.floor(z / SURFACE_CELL_SIZE);
   let bestRoadClass = 99;
   let onSidewalk = false;
 
-  const bucket = surfaceRoadGrid.get(cellHashKey(cx, cz));
+  const bucket = activeGrid.get(cellHashKey(cx, cz));
   if (bucket) {
     for (let i = 0; i < bucket.length; i++) {
       const seg = bucket[i];
@@ -1236,16 +1265,18 @@ export function getSurfaceAtXZ(x: number, z: number): DrivingSurface {
   if (bestRoadClass <= 4) return 'asphalt_rough';
 
   let inPark = false;
-  const gBucket = greenAreaGrid.get(
-    cellHashKey(Math.floor(x / GREEN_CELL_SIZE), Math.floor(z / GREEN_CELL_SIZE))
-  );
-  if (gBucket) {
-    for (let i = 0; i < gBucket.length; i++) {
-      const area = gBucket[i];
-      if (x < area.minX || x > area.maxX || z < area.minZ || z > area.maxZ) continue;
-      if (pointInPolyXZ(x, z, area.pts)) {
-        if (area.kind === 0) return 'cobblestone';
-        inPark = true;
+  if (!dynamicSurfaceRoadGrid) {
+    const gBucket = greenAreaGrid.get(
+      cellHashKey(Math.floor(x / GREEN_CELL_SIZE), Math.floor(z / GREEN_CELL_SIZE))
+    );
+    if (gBucket) {
+      for (let i = 0; i < gBucket.length; i++) {
+        const area = gBucket[i];
+        if (x < area.minX || x > area.maxX || z < area.minZ || z > area.maxZ) continue;
+        if (pointInPolyXZ(x, z, area.pts)) {
+          if (area.kind === 0) return 'cobblestone';
+          inPark = true;
+        }
       }
     }
   }
@@ -1272,9 +1303,10 @@ export function asphaltYOffsetForRoadClass(roadClass: number): number {
  * (roadClass <= 4), optionally inset/outset by `edgePad` meters.
  */
 export function isPointOnDrivableAsphaltXZ(x: number, z: number, edgePad = -0.18): boolean {
+  const activeGrid = dynamicSurfaceRoadGrid ?? surfaceRoadGrid;
   const cx = Math.floor(x / SURFACE_CELL_SIZE);
   const cz = Math.floor(z / SURFACE_CELL_SIZE);
-  const bucket = surfaceRoadGrid.get(cellHashKey(cx, cz));
+  const bucket = activeGrid.get(cellHashKey(cx, cz));
   if (!bucket) return false;
   for (let i = 0; i < bucket.length; i++) {
     const seg = bucket[i];
@@ -1303,12 +1335,13 @@ export function isPointOnDrivableAsphaltXZ(x: number, z: number, edgePad = -0.18
 const _roadProbe = { bestRoadClass: 99, onSidewalk: false };
 
 function probeRoadOrSidewalkInPlace(x: number, z: number): void {
+  const activeGrid = dynamicSurfaceRoadGrid ?? surfaceRoadGrid;
   const cx = Math.floor(x / SURFACE_CELL_SIZE);
   const cz = Math.floor(z / SURFACE_CELL_SIZE);
   let bestRoadClass = 99;
   let onSidewalk = false;
 
-  const bucket = surfaceRoadGrid.get(cellHashKey(cx, cz));
+  const bucket = activeGrid.get(cellHashKey(cx, cz));
   if (bucket) {
     for (let i = 0; i < bucket.length; i++) {
       const seg = bucket[i];
@@ -1403,7 +1436,7 @@ export function surfaceHeightAtXZ(x: number, z: number): number {
     surfY = baseY + asphaltYOffsetForRoadClass(_roadProbe.bestRoadClass);
   } else if (_roadProbe.onSidewalk) {
     surfY = baseY + SURFACE_SIDEWALK_HEIGHT;
-  } else {
+  } else if (!dynamicSurfaceRoadGrid) {
     probeRiverChannelInPlace(x, z);
     if (_channelProbe.inChannel && _channelProbe.bedDepth > 0.01) {
       surfY = baseY - _channelProbe.bedDepth;

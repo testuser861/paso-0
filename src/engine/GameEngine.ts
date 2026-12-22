@@ -1271,17 +1271,21 @@ export class GameEngine {
     st.activeEnvIsNight = weatherRef.current.current === 'night';
     scene.environment = st.activeEnvIsNight ? envCubemaps.nightTexture : envCubemaps.dayTexture;
 
+    const isValleMap = callbacks.selectedMapId === 'aburra';
     const camera = new THREE.PerspectiveCamera(
       58,
       window.innerWidth / Math.max(1, window.innerHeight),
       0.5,
-      2400
+      isValleMap ? 22000 : 2400
     );
     camera.position.set(45, 22, 48);
 
     callbacks.onProgress?.(0.4, 'Preparando cielo y clima…');
     const compressionCaps = detectTextureCompressionCaps(renderer, isSoftwareGl);
-    const weatherRig = createWeather3DRig(scene, isSoftwareGl);
+    const weatherRig = createWeather3DRig(scene, isSoftwareGl, {
+      valleySky: isValleMap,
+      heightBaseM: 1300,
+    });
     weatherRigRef.current = weatherRig;
     weatherRig.applyGraphicsSettings(budgetsRef.current, isSoftwareGl);
     const startupHourRaw = new URLSearchParams(window.location.search).get('hour');
@@ -2082,6 +2086,29 @@ export class GameEngine {
     return this.valleAdapter;
   }
 
+  public notifyPlayerTeleported(lat: number, lng: number, worldY?: number | null): void {
+    const xz = latLngToMetersXZ(lat, lng);
+    this.lastSafeValleX = xz.x;
+    this.lastSafeValleZ = xz.z;
+    this.lastValleZoneWarning = null;
+    this.lastValleLoadingZone = false;
+    const baseY =
+      worldY !== undefined && worldY !== null && Number.isFinite(worldY)
+        ? worldY
+        : surfaceHeightAtXZ(xz.x, xz.z);
+    if (this.camera) {
+      const h = this.cb.playerRef.current.heading;
+      this.camera.position.set(
+        xz.x - Math.cos(h) * 8,
+        baseY + 5,
+        xz.z - Math.sin(h) * 8
+      );
+      this.camera.lookAt(xz.x, baseY + 1.2, xz.z);
+    }
+    this.st.lastGeoNameX = NaN;
+    this.st.lastGeoNameZ = NaN;
+  }
+
   public dispose(): void {
     if (this.st.disposed) return;
     this.stop();
@@ -2714,12 +2741,22 @@ export class GameEngine {
             }
           }
         } else if (mapModalOpenRef.current && navEv) {
-          if (navEv.back || navEv.start) {
+          if (navEv.start) {
             setMapModalOpen(false);
           } else {
             const zoomDelta = f.gp.throttle - f.gp.brake - f.gp.lookY * 0.9;
             const hasActivity =
-              Boolean(navEv.dir || navEv.confirm || navEv.altX || navEv.altY || navEv.lb || navEv.rb) ||
+              Boolean(
+                navEv.dir ||
+                  navEv.confirm ||
+                  navEv.back ||
+                  navEv.altX ||
+                  navEv.altY ||
+                  navEv.lb ||
+                  navEv.rb ||
+                  f.gpEdges.l3 ||
+                  f.gpEdges.r3
+              ) ||
               Math.abs(f.gp.moveX) > 0.02 ||
               Math.abs(f.gp.moveY) > 0.02 ||
               Math.abs(zoomDelta) > 0.02;
@@ -2731,6 +2768,8 @@ export class GameEngine {
                     panX: f.gp.moveX,
                     panY: f.gp.moveY,
                     zoomDelta,
+                    l3: f.gpEdges.l3,
+                    r3: f.gpEdges.r3,
                     dt,
                   },
                 })

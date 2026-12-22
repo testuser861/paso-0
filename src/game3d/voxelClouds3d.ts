@@ -1,10 +1,21 @@
 import * as THREE from 'three';
 import {
   buildVoxelCloudMesh,
+  computeValleCloudBaseAltitudeY,
   computeVoxelCloudLightingWeights,
   computeVoxelCloudWeatherParams,
   createVoxelCloudMeshBuffers,
   createVoxelCloudSpawnSeed,
+  VALLE_CLOUD_DEFAULT_HEIGHT_BASE_M,
+  VALLE_CLOUD_HORIZON_CELL_XZ,
+  VALLE_CLOUD_HORIZON_GRID_SIZE,
+  VALLE_CLOUD_HORIZON_INNER_FADE_END_M,
+  VALLE_CLOUD_HORIZON_INNER_FADE_START_M,
+  VALLE_CLOUD_HORIZON_INNER_SKIP_M,
+  VALLE_CLOUD_HORIZON_MAX_QUADS,
+  VALLE_CLOUD_HORIZON_OUTER_FADE_END_M,
+  VALLE_CLOUD_HORIZON_OUTER_FADE_START_M,
+  VALLE_CLOUD_WORLD_SCALE,
   VOXEL_CLOUD_CELL_XZ,
   VOXEL_CLOUD_CELL_Y,
   VOXEL_CLOUD_FAR_CELL_XZ,
@@ -26,18 +37,26 @@ import {
 import type { SolarLightingState } from '../game/solarLighting';
 import type { WeatherState } from '../game/types';
 
+export interface VoxelCloudValleyConfig {
+  enabled: boolean;
+  heightBaseM?: number;
+}
+
 export interface VoxelCloudSystem3D {
   update: (
     weather: WeatherState,
     solar: SolarLightingState,
     fogDensity: number,
     cameraPos: THREE.Vector3,
-    simDt: number
+    simDt: number,
+    solarHours?: number
   ) => void;
+  setValleyAltitudeConfig: (enabled: boolean, heightBaseM?: number) => void;
   setVisible: (visible: boolean) => void;
   dispose: () => void;
   mesh: THREE.Mesh;
   farMesh: THREE.Mesh;
+  horizonMesh: THREE.Mesh;
 }
 
 const VOXEL_CLOUD_VERT = /* glsl */ `
@@ -245,6 +264,8 @@ interface CloudLodTierConfig {
   fogScale: number;
   horizonBlendMask: number;
   renderOrder: number;
+  /** Optional low-pass scale on macro/detail noise for ultra-wide horizon LOD grids to avoid Nyquist aliasing */
+  macroFreqScale?: number;
 }
 
 function createCloudUniforms(cfg: CloudLodTierConfig) {
@@ -315,7 +336,8 @@ interface CloudLodRing {
     currentBaseY: number,
     morphTime: number,
     sunDir: { x: number; y: number; z: number },
-    dt: number
+    dt: number,
+    worldScale?: number
   ) => void;
   dispose: () => void;
 }
@@ -384,11 +406,19 @@ function createCloudLodRing(
     sunY: number,
     sunZ: number
   ) => {
+    const buildParams: VoxelCloudWeatherParams =
+      cfg.macroFreqScale !== undefined && cfg.macroFreqScale !== 1
+        ? {
+            ...params,
+            macroFreq: params.macroFreq * cfg.macroFreqScale,
+            detailFreq: params.detailFreq * cfg.macroFreqScale,
+          }
+        : params;
     buildVoxelCloudMesh(
       {
         anchorCellX: anchorX,
         anchorCellZ: anchorZ,
-        params,
+        params: buildParams,
         morphTime,
         sunDirX: sunX,
         sunDirY: sunY,
@@ -443,11 +473,13 @@ function createCloudLodRing(
     currentBaseY: number,
     morphTime: number,
     sunDir: { x: number; y: number; z: number },
-    dt: number
+    dt: number,
+    worldScale = 1
   ) => {
     rebuildAcc += dt;
-    const anchorX = Math.round((cameraPos.x - windOffsetX) / cfg.cellXZ);
-    const anchorZ = Math.round((cameraPos.z - windOffsetZ) / cfg.cellXZ);
+    const worldCellXZ = cfg.cellXZ * worldScale;
+    const anchorX = Math.round((cameraPos.x - windOffsetX) / worldCellXZ);
+    const anchorZ = Math.round((cameraPos.z - windOffsetZ) / worldCellXZ);
     const sunDot = Number.isNaN(lastSunX)
       ? 0
       : sunDir.x * lastSunX + sunDir.y * lastSunY + sunDir.z * lastSunZ;
@@ -467,8 +499,9 @@ function createCloudLodRing(
       rebuild(anchorX, anchorZ, params, morphTime, sunDir.x, sunDir.y, sunDir.z);
     }
 
-    const fieldX = anchorX * cfg.cellXZ + windOffsetX;
-    const fieldZ = anchorZ * cfg.cellXZ + windOffsetZ;
+    const fieldX = anchorX * worldCellXZ + windOffsetX;
+    const fieldZ = anchorZ * worldCellXZ + windOffsetZ;
+    mesh.scale.setScalar(worldScale);
     mesh.position.set(fieldX, currentBaseY, fieldZ);
     mesh.updateMatrixWorld();
   };
@@ -484,9 +517,34 @@ function createCloudLodRing(
 
 export function createVoxelCloudSystem3D(
   scene: THREE.Scene,
-  seed?: VoxelCloudSpawnSeed
+  seed?: VoxelCloudSpawnSeed,
+  valleyConfig?: VoxelCloudValleyConfig
 ): VoxelCloudSystem3D {
   const spawnSeed = seed ?? createVoxelCloudSpawnSeed();
+
+  const horizonRing = createCloudLodRing(
+    scene,
+    {
+      name: 'caldas_voxel_clouds_horizon_lod',
+      gridSize: VALLE_CLOUD_HORIZON_GRID_SIZE,
+      cellXZ: VALLE_CLOUD_HORIZON_CELL_XZ,
+      maxQuads: VALLE_CLOUD_HORIZON_MAX_QUADS,
+      innerSkipRadiusM: VALLE_CLOUD_HORIZON_INNER_SKIP_M,
+      smoothPasses: 1,
+      sunRaySteps: 2,
+      rebuildIntervalSec: 5.5,
+      innerFadeStart: VALLE_CLOUD_HORIZON_INNER_FADE_START_M,
+      innerFadeEnd: VALLE_CLOUD_HORIZON_INNER_FADE_END_M,
+      outerFadeStart: VALLE_CLOUD_HORIZON_OUTER_FADE_START_M,
+      outerFadeEnd: VALLE_CLOUD_HORIZON_OUTER_FADE_END_M,
+      fogScale: 0.042,
+      horizonBlendMask: 1.0,
+      renderOrder: -3,
+      macroFreqScale: 0.22,
+    },
+    spawnSeed
+  );
+  horizonRing.mesh.visible = false;
 
   const farRing = createCloudLodRing(
     scene,
@@ -532,7 +590,11 @@ export function createVoxelCloudSystem3D(
     spawnSeed
   );
 
-  const rings = [farRing, nearRing];
+  const rings = [horizonRing, farRing, nearRing];
+
+  let valleyEnabled = false;
+  let valleyHeightBaseM = VALLE_CLOUD_DEFAULT_HEIGHT_BASE_M;
+  let worldScale = 1.0;
 
   let windOffsetX = 0;
   let windOffsetZ = 0;
@@ -541,6 +603,49 @@ export function createVoxelCloudSystem3D(
   let currentBaseY = 172;
   let lastLightningFlash = 0;
   const lightningCenter = new THREE.Vector3(0, 145, 0);
+
+  const applyRingScaleUniforms = () => {
+    worldScale = valleyEnabled ? VALLE_CLOUD_WORLD_SCALE : 1.0;
+    horizonRing.mesh.visible = valleyEnabled && nearRing.mesh.visible;
+    for (const ring of rings) {
+      const u = ring.uniforms;
+      const c = ring.cfg;
+      u.uInnerFadeStart.value = c.innerFadeStart > 0 ? c.innerFadeStart * worldScale : c.innerFadeStart;
+      u.uInnerFadeEnd.value = c.innerFadeEnd > 0 ? c.innerFadeEnd * worldScale : c.innerFadeEnd;
+      u.uOuterFadeStart.value = c.outerFadeStart * worldScale;
+      u.uOuterFadeEnd.value = c.outerFadeEnd * worldScale;
+      if (valleyEnabled) {
+        // Clouds sit 900–1,500m overhead and extend 16 km across Valle de Aburrá:
+        // keep LOD 1 seamlessly handing off into LOD 2 (no sky-color fade seam) and soften fog
+        // progressively so horizon clouds remain visible down to the mountain ridges.
+        u.uHorizonBlendMask.value = c.renderOrder === -3 ? 1.0 : 0.0;
+        u.uFogScale.value =
+          c.renderOrder === -1 ? 0.1 : c.renderOrder === -2 ? 0.07 : 0.042;
+      } else {
+        u.uHorizonBlendMask.value = c.horizonBlendMask;
+        u.uFogScale.value = c.fogScale;
+      }
+      ring.mesh.scale.setScalar(worldScale);
+    }
+  };
+
+  const setValleyAltitudeConfig = (enabled: boolean, heightBaseM?: number) => {
+    const nextBase =
+      typeof heightBaseM === 'number' && Number.isFinite(heightBaseM)
+        ? heightBaseM
+        : VALLE_CLOUD_DEFAULT_HEIGHT_BASE_M;
+    const changed = enabled !== valleyEnabled || nextBase !== valleyHeightBaseM;
+    valleyEnabled = enabled;
+    valleyHeightBaseM = nextBase;
+    applyRingScaleUniforms();
+    if (changed) {
+      hasInit = false;
+    }
+  };
+
+  if (valleyConfig?.enabled) {
+    setValleyAltitudeConfig(true, valleyConfig.heightBaseM);
+  }
 
   const syncUniforms = (
     u: ReturnType<typeof createCloudUniforms>,
@@ -631,7 +736,8 @@ export function createVoxelCloudSystem3D(
     solar: SolarLightingState,
     fogDensity: number,
     cameraPos: THREE.Vector3,
-    simDt: number
+    simDt: number,
+    solarHours = 12
   ) => {
     const safeDt = Math.max(0, Math.min(0.25, simDt));
     const params = computeVoxelCloudWeatherParams(
@@ -641,11 +747,13 @@ export function createVoxelCloudSystem3D(
       spawnSeed
     );
 
-    windOffsetX += params.windSpeedX * safeDt;
-    windOffsetZ += params.windSpeedZ * safeDt;
+    windOffsetX += params.windSpeedX * worldScale * safeDt;
+    windOffsetZ += params.windSpeedZ * worldScale * safeDt;
     morphTime += params.morphRate * safeDt;
 
-    const targetBaseY = Math.max(VOXEL_CLOUD_MIN_ALTITUDE_M, params.baseAltitudeM);
+    const targetBaseY = valleyEnabled
+      ? computeValleCloudBaseAltitudeY(weather, solarHours, valleyHeightBaseM, spawnSeed)
+      : Math.max(VOXEL_CLOUD_MIN_ALTITUDE_M, params.baseAltitudeM);
     if (!hasInit) {
       currentBaseY = targetBaseY;
       hasInit = true;
@@ -657,10 +765,10 @@ export function createVoxelCloudSystem3D(
     const flash = Math.max(0, Math.min(1.5, weather.lightningFlash));
     if (flash > lastLightningFlash + 0.25) {
       const ang = Math.random() * Math.PI * 2;
-      const dist = 90 + Math.random() * 860;
+      const dist = (90 + Math.random() * 860) * worldScale;
       lightningCenter.set(
         cameraPos.x + Math.cos(ang) * dist,
-        currentBaseY + VOXEL_CLOUD_CELL_Y * (1.2 + Math.random() * 2.4),
+        currentBaseY + VOXEL_CLOUD_CELL_Y * worldScale * (1.2 + Math.random() * 2.4),
         cameraPos.z + Math.sin(ang) * dist
       );
     }
@@ -668,6 +776,7 @@ export function createVoxelCloudSystem3D(
 
     for (let i = 0; i < rings.length; i++) {
       const ring = rings[i];
+      if (ring === horizonRing && !valleyEnabled) continue;
       ring.updateIfNeeded(
         params,
         cameraPos,
@@ -676,7 +785,8 @@ export function createVoxelCloudSystem3D(
         currentBaseY,
         morphTime,
         solar.keyLightDir,
-        safeDt
+        safeDt,
+        worldScale
       );
       syncUniforms(ring.uniforms, solar, params, fogDensity, cameraPos, flash);
     }
@@ -685,18 +795,22 @@ export function createVoxelCloudSystem3D(
   const setVisible = (visible: boolean) => {
     nearRing.mesh.visible = visible;
     farRing.mesh.visible = visible;
+    horizonRing.mesh.visible = visible && valleyEnabled;
   };
 
   const dispose = () => {
     nearRing.dispose();
     farRing.dispose();
+    horizonRing.dispose();
   };
 
   return {
     update,
+    setValleyAltitudeConfig,
     setVisible,
     dispose,
     mesh: nearRing.mesh,
     farMesh: farRing.mesh,
+    horizonMesh: horizonRing.mesh,
   };
 }
