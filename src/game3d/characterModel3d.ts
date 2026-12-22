@@ -647,55 +647,73 @@ function buildUpperArmGeos(side: -1 | 1, isPolice: boolean): {
   skin: THREE.BufferGeometry;
 } {
   // Smooth natural deltoid tucked seamlessly into the sloping trapezius (no raised pad!)
-  const shoulderCap = new THREE.SphereGeometry(0.065, 12, 10);
+  const shoulderCap = new THREE.SphereGeometry(0.074, 12, 10);
   placed(shoulderCap, 0, -0.038, -side * 0.044, 0, 0, 0, 'XYZ', 1.04, 0.94, 1.02);
 
   const sleeveBottom = isPolice ? -0.18 : -0.162;
   const sleeveLen = -0.025 - sleeveBottom;
-  const sleeve = new THREE.CylinderGeometry(0.063, 0.055, sleeveLen, 12);
+  const sleeve = new THREE.CylinderGeometry(0.072, 0.064, sleeveLen, 12);
   // Negative rx * side gently angles -Y INWARD toward hip (straight natural hang, zero outward flare!)
   placed(sleeve, 0, (-0.025 + sleeveBottom) * 0.5, -side * 0.036, -side * 0.05, 0, 0);
 
   // Sleek subtle rolled sleeve cuff band hugging the arm
-  const cuff = new THREE.TorusGeometry(0.055, 0.006, 6, 12);
+  const cuff = new THREE.TorusGeometry(0.064, 0.006, 6, 12);
   cuff.rotateX(Math.PI * 0.5);
   placed(cuff, 0, sleeveBottom + 0.004, -side * 0.031);
 
   // Exposed upper arm connecting sleeve smoothly down to the elbow pivot at y = -0.24,
-  // with a strictly recessed inner plug tucked inside the forearm (zero visible sphere or band).
+  // with outward cylindrical normals and a strictly recessed inner plug (zero visible sphere or band).
   const skinTop = sleeveBottom + 0.02;
-  const skinPts = [
-    new THREE.Vector2(0.001, skinTop),
-    new THREE.Vector2(0.051, skinTop),
-    new THREE.Vector2(0.046, -0.239),
-    new THREE.Vector2(0.039, -0.241),
-    new THREE.Vector2(0.037, -0.256),
-    new THREE.Vector2(0.030, -0.270),
-    new THREE.Vector2(0.017, -0.279),
+  const skinBottom = -0.24;
+  const skinLen = skinTop - skinBottom;
+  const skinOuter = new THREE.CylinderGeometry(0.059, 0.054, skinLen, 10);
+  placed(
+    skinOuter,
+    0,
+    (skinTop + skinBottom) * 0.5,
+    -side * (0.022 + 0.02 * skinLen),
+    -side * 0.04,
+    0,
+    0
+  );
+  // Ordered LOW Y -> HIGH Y so LatheGeometry normals face outward.
+  const skinPlugPts = [
     new THREE.Vector2(0.001, -0.282),
+    new THREE.Vector2(0.020, -0.279),
+    new THREE.Vector2(0.036, -0.270),
+    new THREE.Vector2(0.044, -0.256),
+    new THREE.Vector2(0.047, -0.241),
+    new THREE.Vector2(0.047, -0.236),
+    new THREE.Vector2(0.001, -0.236),
   ];
-  const skinLathe = new THREE.LatheGeometry(skinPts, 10);
-  placed(skinLathe, 0, 0, -side * 0.022);
+  const skinPlug = placed(new THREE.LatheGeometry(skinPlugPts, 10), 0, 0, -side * 0.022);
 
   return {
     sleeve: mergeNormalized([shoulderCap, sleeve, cuff]),
-    skin: mergeNormalized([skinLathe]),
+    skin: mergeNormalized([skinOuter, skinPlug]),
   };
 }
 
 function buildForearmHandGeo(side: -1 | 1): THREE.BufferGeometry {
-  // Tapered athletic forearm down to slender wrist (tucked slightly past pivot with no protruding joint sphere)
+  // Tapered athletic forearm ordered LOW Y -> HIGH Y for outward normals,
+  // split from its recessed top cap so rim normals at y = 0 stay purely cylindrical.
   const forearmPts = [
-    new THREE.Vector2(0.001, 0.014),
-    new THREE.Vector2(0.043, 0.011),
-    new THREE.Vector2(0.046, 0.0),
-    new THREE.Vector2(0.047, -0.045),
-    new THREE.Vector2(0.041, -0.105),
-    new THREE.Vector2(0.034, -0.175),
-    new THREE.Vector2(0.031, -0.215),
     new THREE.Vector2(0.001, -0.218),
+    new THREE.Vector2(0.037, -0.215),
+    new THREE.Vector2(0.040, -0.175),
+    new THREE.Vector2(0.048, -0.105),
+    new THREE.Vector2(0.055, -0.045),
+    new THREE.Vector2(0.054, 0.0),
   ];
   const forearm = placed(new THREE.LatheGeometry(forearmPts, 10), 0, 0, -side * 0.022);
+  const forearmCapPts = [
+    new THREE.Vector2(0.001, -0.006),
+    new THREE.Vector2(0.047, -0.006),
+    new THREE.Vector2(0.047, 0.004),
+    new THREE.Vector2(0.042, 0.012),
+    new THREE.Vector2(0.001, 0.014),
+  ];
+  const forearmCap = placed(new THREE.LatheGeometry(forearmCapPts, 10), 0, 0, -side * 0.022);
 
   // Sculpted hand centered around y = -0.245 (matches pistol/molotov/grenade mount offsets!)
   const palm = makeRoundedBoxGeo(0.062, 0.070, 0.036, 0.014, 1);
@@ -706,7 +724,7 @@ function buildForearmHandGeo(side: -1 | 1): THREE.BufferGeometry {
   const thumb = new THREE.CapsuleGeometry(0.012, 0.032, 4, 6);
   placed(thumb, 0.033, -0.244, -side * 0.036, side * 0.22, 0, -0.42);
 
-  return mergeNormalized([forearm, palm, fingers, thumb]);
+  return mergeNormalized([forearm, forearmCap, palm, fingers, thumb]);
 }
 
 function buildThighGeo(): THREE.BufferGeometry {
@@ -714,24 +732,41 @@ function buildThighGeo(): THREE.BufferGeometry {
   const hipBall = new THREE.SphereGeometry(0.094, 12, 10);
   placed(hipBall, 0, 0.0, 0, 0, 0, 0, 'XYZ', 1.04, 1.02, 0.96);
 
-  // Straight athletic quad/hamstring down to knee pivot (y = -0.28),
-  // with a strictly recessed inner plug tucked inside the shin (zero visible knee sphere).
+  // Straight athletic quad/hamstring ordered LOW Y -> HIGH Y for outward normals,
+  // paired with a strictly recessed inner plug tucked inside the shin (zero visible knee sphere).
   const pts = [
-    new THREE.Vector2(0.001, 0.01),
-    new THREE.Vector2(0.089, 0.0),
-    new THREE.Vector2(0.086, -0.07),
-    new THREE.Vector2(0.080, -0.16),
+    new THREE.Vector2(0.067, -0.28),
     new THREE.Vector2(0.071, -0.255),
-    new THREE.Vector2(0.067, -0.279),
-    new THREE.Vector2(0.059, -0.281),
-    new THREE.Vector2(0.056, -0.302),
-    new THREE.Vector2(0.045, -0.320),
-    new THREE.Vector2(0.026, -0.332),
-    new THREE.Vector2(0.001, -0.336),
+    new THREE.Vector2(0.080, -0.16),
+    new THREE.Vector2(0.086, -0.07),
+    new THREE.Vector2(0.089, 0.0),
+    new THREE.Vector2(0.001, 0.01),
   ];
   const thigh = placed(new THREE.LatheGeometry(pts, 12), 0, 0, 0, 0, 0, 0, 'XYZ', 1.05, 1, 0.96);
+  const thighPlugPts = [
+    new THREE.Vector2(0.001, -0.336),
+    new THREE.Vector2(0.026, -0.332),
+    new THREE.Vector2(0.045, -0.320),
+    new THREE.Vector2(0.056, -0.302),
+    new THREE.Vector2(0.059, -0.281),
+    new THREE.Vector2(0.059, -0.275),
+    new THREE.Vector2(0.001, -0.275),
+  ];
+  const thighPlug = placed(
+    new THREE.LatheGeometry(thighPlugPts, 12),
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    'XYZ',
+    1.05,
+    1,
+    0.96
+  );
 
-  return mergeNormalized([hipBall, thigh]);
+  return mergeNormalized([hipBall, thigh, thighPlug]);
 }
 
 function buildShinLegGeos(): {
@@ -740,17 +775,16 @@ function buildShinLegGeos(): {
   shoeUpper: THREE.BufferGeometry;
   shoeSole: THREE.BufferGeometry;
 } {
-  // Clean straight-tracking lower leg with subtle natural calf curve behind (-X) and tucked top cap (no protruding knee sphere)
+  // Clean straight-tracking lower leg ordered LOW Y -> HIGH Y for outward normals,
+  // with subtle natural calf curve behind (-X) and a separate recessed top cap.
   const shinPts = [
-    new THREE.Vector2(0.001, 0.016),
-    new THREE.Vector2(0.062, 0.013),
-    new THREE.Vector2(0.066, 0.0),
-    new THREE.Vector2(0.068, -0.055),
-    new THREE.Vector2(0.067, -0.105),
-    new THREE.Vector2(0.061, -0.175),
-    new THREE.Vector2(0.055, -0.242),
-    new THREE.Vector2(0.056, -0.256),
     new THREE.Vector2(0.001, -0.258),
+    new THREE.Vector2(0.056, -0.256),
+    new THREE.Vector2(0.055, -0.242),
+    new THREE.Vector2(0.061, -0.175),
+    new THREE.Vector2(0.067, -0.105),
+    new THREE.Vector2(0.068, -0.055),
+    new THREE.Vector2(0.066, 0.0),
   ];
   const shin = makeDeformedGeo(new THREE.LatheGeometry(shinPts, 12), (x, y, z, out) => {
     const calfBulge = y < -0.03 && y > -0.19 && x < 0
@@ -760,6 +794,26 @@ function buildShinLegGeos(): {
     out[1] = y;
     out[2] = z * 0.96;
   });
+  const shinCapPts = [
+    new THREE.Vector2(0.001, -0.006),
+    new THREE.Vector2(0.059, -0.006),
+    new THREE.Vector2(0.059, 0.004),
+    new THREE.Vector2(0.055, 0.013),
+    new THREE.Vector2(0.001, 0.016),
+  ];
+  const shinCap = placed(
+    new THREE.LatheGeometry(shinCapPts, 12),
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    'XYZ',
+    1.04,
+    1,
+    0.96
+  );
 
   // Crisp trouser hem cuff ring
   const hemCuff = new THREE.TorusGeometry(0.057, 0.009, 6, 12);
@@ -783,7 +837,7 @@ function buildShinLegGeos(): {
   placed(sole, 0.028, -0.326, 0);
 
   return {
-    pants: mergeNormalized([shin, hemCuff]),
+    pants: mergeNormalized([shin, shinCap, hemCuff]),
     sock,
     shoeUpper: mergeNormalized([heel, toe, tongue]),
     shoeSole: sole,
@@ -802,8 +856,8 @@ function buildLod1Geos(): {
   const shoulderCap = new THREE.CapsuleGeometry(0.075, 0.44, 4, 6);
   shoulderCap.rotateX(Math.PI * 0.5);
   placed(shoulderCap, 0, 1.16, 0);
-  const armL = placed(new THREE.CylinderGeometry(0.06, 0.045, 0.46, 6), 0, 0.94, -0.27);
-  const armR = placed(new THREE.CylinderGeometry(0.06, 0.045, 0.46, 6), 0, 0.94, 0.27);
+  const armL = placed(new THREE.CylinderGeometry(0.070, 0.053, 0.46, 6), 0, 0.94, -0.27);
+  const armR = placed(new THREE.CylinderGeometry(0.070, 0.053, 0.46, 6), 0, 0.94, 0.27);
 
   const pelvis = placed(new THREE.SphereGeometry(0.15, 8, 6), 0, 0.64, 0, 0, 0, 0, 'XYZ', 0.85, 0.75, 1.28);
   const legL = placed(new THREE.CylinderGeometry(0.078, 0.056, 0.62, 7), 0, 0.31, -0.115);
@@ -953,10 +1007,10 @@ export function getCharacterSharedAssets(): CharacterSharedAssets {
   const lod1 = buildLod1Geos();
   const driver = buildDriverSilhouetteGeos();
 
-  const watchBandGeo = new THREE.TorusGeometry(0.036, 0.006, 6, 12);
+  const watchBandGeo = new THREE.TorusGeometry(0.042, 0.006, 6, 12);
   watchBandGeo.rotateX(Math.PI * 0.5);
   placed(watchBandGeo, 0, -0.194, 0.022);
-  const watchFaceGeo = placed(new THREE.BoxGeometry(0.015, 0.022, 0.022), 0.036, -0.194, 0.022);
+  const watchFaceGeo = placed(new THREE.BoxGeometry(0.015, 0.022, 0.022), 0.042, -0.194, 0.022);
 
   cachedCharAssets = {
     pantsMat: new THREE.MeshStandardMaterial({ color: 0x263244, roughness: 0.88, metalness: 0.0 }),

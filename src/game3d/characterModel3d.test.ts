@@ -208,3 +208,66 @@ test('LOD1 distant character has zero gap between torso, neck+head, and pants', 
   assert.ok(pantsBox.max.y > shirtBox.min.y, 'LOD1 pelvis connects directly into torso');
   assert.ok(Math.abs(pantsBox.min.y) < 0.005, 'LOD1 shoes sit flush at y=0');
 });
+
+test('all limb, torso, and head meshes have outward winding and outward normals', () => {
+  const a = getCharacterSharedAssets();
+  const keys = [
+    'torsoShirtGeo',
+    'torsoPelvisGeo',
+    'headSkinGeo',
+    'upperArmSleeveLGeo',
+    'upperArmSleeveRGeo',
+    'upperArmPoliceSleeveLGeo',
+    'upperArmPoliceSleeveRGeo',
+    'upperArmSkinLGeo',
+    'upperArmSkinRGeo',
+    'upperArmPoliceSkinLGeo',
+    'upperArmPoliceSkinRGeo',
+    'forearmHandLGeo',
+    'forearmHandRGeo',
+    'thighGeo',
+    'shinPantsGeo',
+  ] as const;
+
+  const v0 = new THREE.Vector3();
+  const v1 = new THREE.Vector3();
+  const v2 = new THREE.Vector3();
+  const c = new THREE.Vector3();
+  const n = new THREE.Vector3();
+
+  for (const key of keys) {
+    const raw = a[key];
+    const g = raw.index ? raw.toNonIndexed() : raw;
+    const pos = g.getAttribute('position');
+    const norm = g.getAttribute('normal');
+    let signedVol = 0;
+    for (let i = 0; i < pos.count; i += 3) {
+      v0.fromBufferAttribute(pos, i);
+      v1.fromBufferAttribute(pos, i + 1);
+      v2.fromBufferAttribute(pos, i + 2);
+      c.crossVectors(v1, v2);
+      signedVol += v0.dot(c) / 6;
+    }
+    assert.ok(signedVol > 0, `${key} must have outward CCW winding (got signedVol=${signedVol.toFixed(6)})`);
+
+    const box = bboxOf(g);
+    const center = box.getCenter(new THREE.Vector3());
+    let radialSum = 0;
+    let count = 0;
+    for (let i = 0; i < pos.count; i++) {
+      v0.fromBufferAttribute(pos, i);
+      n.fromBufferAttribute(norm, i);
+      const rx = v0.x - center.x;
+      const rz = v0.z - center.z;
+      const len = Math.hypot(rx, rz);
+      if (len > 0.01) {
+        radialSum += (rx * n.x + rz * n.z) / len;
+        count++;
+      }
+    }
+    assert.ok(
+      count > 0 && radialSum / count > 0.1,
+      `${key} radial normals must point outward (got ${(radialSum / Math.max(1, count)).toFixed(3)})`
+    );
+  }
+});
