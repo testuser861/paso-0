@@ -303,8 +303,412 @@ function paintSlot7SolidWhite(ctx: CanvasRenderingContext2D, ox: number, oy: num
   ctx.fillRect(ox, oy, w, h);
 }
 
+export interface MipLevelData {
+  data: Uint8Array;
+  width: number;
+  height: number;
+}
+
 /**
- * Generates the single shared 1024x1024 foliage & flower atlas CanvasTexture with mipmaps.
+ * Dilates RGB from opaque pixels (alpha >= alphaThreshold) outward into transparent pixels
+ * by at least `radiusPx` pixels, isolated per `(cellW x cellH)` tile so adjacent cells never bleed.
+ * Transparent pixels keep alpha = 0 so cutout masks stay exact while bilinear filtering and mipmaps
+ * never pull black/background fringes into foliage edges.
+ */
+export function dilateRgbaColorRegion(
+  data: Uint8Array,
+  atlasW: number,
+  yStart: number,
+  regionH: number,
+  cellW: number,
+  cellH: number,
+  radiusPx = 8,
+  alphaThreshold = 128,
+  isNormal = false
+): void {
+  const cols = Math.max(1, Math.floor(atlasW / cellW));
+  const rows = Math.max(1, Math.floor(regionH / cellH));
+  const cellPixels = cellW * cellH;
+  const distArr = new Int16Array(cellPixels);
+  const queueA = new Int32Array(cellPixels);
+  const queueB = new Int32Array(cellPixels);
+
+  const offsetsX = [-1, 0, 1, -1, 1, -1, 0, 1];
+  const offsetsY = [-1, -1, -1, 0, 0, 1, 1, 1];
+
+  for (let r = 0; r < rows; r++) {
+    const oy = yStart + r * cellH;
+    for (let c = 0; c < cols; c++) {
+      const ox = c * cellW;
+      distArr.fill(-1);
+      let curLen = 0;
+
+      for (let ly = 0; ly < cellH; ly++) {
+        const rowBase = (oy + ly) * atlasW + ox;
+        const lRowBase = ly * cellW;
+        for (let lx = 0; lx < cellW; lx++) {
+          if (data[(rowBase + lx) * 4 + 3] >= alphaThreshold) {
+            distArr[lRowBase + lx] = 0;
+          }
+        }
+      }
+
+      for (let ly = 0; ly < cellH; ly++) {
+        const lRowBase = ly * cellW;
+        for (let lx = 0; lx < cellW; lx++) {
+          const li = lRowBase + lx;
+          if (distArr[li] === 0) continue;
+          let hasOpaqueNeighbor = false;
+          for (let k = 0; k < 8; k++) {
+            const nx = lx + offsetsX[k];
+            const ny = ly + offsetsY[k];
+            if (nx >= 0 && nx < cellW && ny >= 0 && ny < cellH && distArr[ny * cellW + nx] === 0) {
+              hasOpaqueNeighbor = true;
+              break;
+            }
+          }
+          if (hasOpaqueNeighbor) {
+            distArr[li] = 1;
+            queueA[curLen++] = li;
+          }
+        }
+      }
+
+      let curQ = queueA;
+      let nextQ = queueB;
+      for (let step = 1; step <= radiusPx && curLen > 0; step++) {
+        for (let i = 0; i < curLen; i++) {
+          const li = curQ[i];
+          const ly = Math.floor(li / cellW);
+          const lx = li - ly * cellW;
+          let sumR = 0;
+          let sumG = 0;
+          let sumB = 0;
+          let cnt = 0;
+          for (let k = 0; k < 8; k++) {
+            const nx = lx + offsetsX[k];
+            const ny = ly + offsetsY[k];
+            if (nx >= 0 && nx < cellW && ny >= 0 && ny < cellH) {
+              const nd = distArr[ny * cellW + nx];
+              if (nd >= 0 && nd < step) {
+                const np = ((oy + ny) * atlasW + (ox + nx)) * 4;
+                if (isNormal) {
+                  sumR += data[np] - 127.5;
+                  sumG += data[np + 1] - 127.5;
+                  sumB += data[np + 2] - 127.5;
+                } else {
+                  sumR += data[np];
+                  sumG += data[np + 1];
+                  sumB += data[np + 2];
+                }
+                cnt++;
+              }
+            }
+          }
+          if (cnt > 0) {
+            const dp = ((oy + ly) * atlasW + (ox + lx)) * 4;
+            if (isNormal) {
+              const len = Math.hypot(sumR, sumG, sumB);
+              if (len > 1e-4) {
+                data[dp] = Math.max(0, Math.min(255, Math.round((sumR / len) * 127.5 + 127.5)));
+                data[dp + 1] = Math.max(0, Math.min(255, Math.round((sumG / len) * 127.5 + 127.5)));
+                data[dp + 2] = Math.max(0, Math.min(255, Math.round((sumB / len) * 127.5 + 127.5)));
+              } else {
+                data[dp] = 128;
+                data[dp + 1] = 255;
+                data[dp + 2] = 128;
+              }
+            } else {
+              data[dp] = Math.round(sumR / cnt);
+              data[dp + 1] = Math.round(sumG / cnt);
+              data[dp + 2] = Math.round(sumB / cnt);
+            }
+          }
+        }
+
+        if (step === radiusPx) break;
+        let nextLen = 0;
+        for (let i = 0; i < curLen; i++) {
+          const li = curQ[i];
+          const ly = Math.floor(li / cellW);
+          const lx = li - ly * cellW;
+          for (let k = 0; k < 8; k++) {
+            const nx = lx + offsetsX[k];
+            const ny = ly + offsetsY[k];
+            if (nx >= 0 && nx < cellW && ny >= 0 && ny < cellH) {
+              const ni = ny * cellW + nx;
+              if (distArr[ni] === -1) {
+                distArr[ni] = step + 1;
+                nextQ[nextLen++] = ni;
+              }
+            }
+          }
+        }
+        const tmp = curQ;
+        curQ = nextQ;
+        nextQ = tmp;
+        curLen = nextLen;
+      }
+    }
+  }
+}
+
+/** Computes fraction of pixels with alpha >= alphaThreshold in a rectangular region. */
+export function computeRegionAlphaCoverage(
+  data: Uint8Array,
+  width: number,
+  x0: number,
+  y0: number,
+  regionW: number,
+  regionH: number,
+  alphaThreshold = 128
+): number {
+  let pass = 0;
+  const total = Math.max(1, regionW * regionH);
+  for (let ly = 0; ly < regionH; ly++) {
+    const rowBase = (y0 + ly) * width + x0;
+    for (let lx = 0; lx < regionW; lx++) {
+      if (data[(rowBase + lx) * 4 + 3] >= alphaThreshold) pass++;
+    }
+  }
+  return pass / total;
+}
+
+/** Scales alpha inside a sub-region so the fraction of pixels >= alphaThreshold matches `targetCoverage`. */
+function preserveRegionAlphaCoverage(
+  data: Uint8Array,
+  width: number,
+  x0: number,
+  y0: number,
+  regionW: number,
+  regionH: number,
+  targetCoverage: number,
+  alphaThreshold = 128
+): void {
+  if (targetCoverage <= 0.001 || targetCoverage >= 0.999) return;
+  const total = regionW * regionH;
+  if (total < 4) return;
+  const targetCount = targetCoverage * total;
+
+  let lo = 0.25;
+  let hi = 4.0;
+  for (let iter = 0; iter < 14; iter++) {
+    const mid = (lo + hi) * 0.5;
+    let count = 0;
+    const minAlpha = alphaThreshold / mid;
+    for (let ly = 0; ly < regionH; ly++) {
+      const rowBase = (y0 + ly) * width + x0;
+      for (let lx = 0; lx < regionW; lx++) {
+        if (data[(rowBase + lx) * 4 + 3] >= minAlpha) count++;
+      }
+    }
+    if (count < targetCount) {
+      lo = mid;
+    } else {
+      hi = mid;
+    }
+  }
+  const scale = (lo + hi) * 0.5;
+  for (let ly = 0; ly < regionH; ly++) {
+    const rowBase = (y0 + ly) * width + x0;
+    for (let lx = 0; lx < regionW; lx++) {
+      const p = (rowBase + lx) * 4 + 3;
+      const v = Math.round(data[p] * scale);
+      data[p] = v > 255 ? 255 : v;
+    }
+  }
+}
+
+export interface CoverageMipmapOptions {
+  colorH: number;
+  colorCols: number;
+  colorRows: number;
+  normalH?: number;
+  alphaThreshold?: number;
+}
+
+/**
+ * Generates a full mipmap chain for an RGBA texture where:
+ * - Color region `[0, colorH)` and optional normal region `[colorH, height)` are downsampled independently.
+ * - Color alpha is scaled per cell (when cell >= 4px) or per region so the fraction of pixels
+ *   with alpha >= alphaThreshold stays equal to mip 0 at every mip level.
+ * - Normal vectors are box-averaged over valid pixels and renormalized back to unit length.
+ */
+export function buildCoveragePreservedMipmaps(
+  mip0: Uint8Array,
+  baseW: number,
+  baseH: number,
+  options: CoverageMipmapOptions
+): MipLevelData[] {
+  const alphaThreshold = options.alphaThreshold ?? 128;
+  const colorH0 = options.colorH;
+  const hasNormal = (options.normalH ?? 0) > 0 && colorH0 < baseH;
+  const colorCols = Math.max(1, options.colorCols);
+  const colorRows = Math.max(1, options.colorRows);
+  const baseCellW = Math.max(1, Math.floor(baseW / colorCols));
+  const baseCellH = Math.max(1, Math.floor(colorH0 / colorRows));
+
+  const cellCoverages = new Float32Array(colorCols * colorRows);
+  for (let r = 0; r < colorRows; r++) {
+    for (let c = 0; c < colorCols; c++) {
+      cellCoverages[r * colorCols + c] = computeRegionAlphaCoverage(
+        mip0,
+        baseW,
+        c * baseCellW,
+        r * baseCellH,
+        baseCellW,
+        baseCellH,
+        alphaThreshold
+      );
+    }
+  }
+  const globalCoverage = computeRegionAlphaCoverage(mip0, baseW, 0, 0, baseW, colorH0, alphaThreshold);
+
+  const levels: MipLevelData[] = [{ data: new Uint8Array(mip0), width: baseW, height: baseH }];
+  let prevW = baseW;
+  let prevH = baseH;
+  let prevColorH = colorH0;
+  let prevData = levels[0].data;
+
+  while (prevW > 1 || prevH > 1) {
+    const nextW = Math.max(1, prevW >> 1);
+    const nextH = Math.max(1, prevH >> 1);
+    const nextColorH = hasNormal ? Math.max(1, Math.min(nextH - 1, prevColorH >> 1)) : nextH;
+    const nextNormalH = hasNormal ? nextH - nextColorH : 0;
+    const nextData = new Uint8Array(nextW * nextH * 4);
+
+    for (let y = 0; y < nextColorH; y++) {
+      const sy0 = Math.min(prevColorH - 1, y * 2);
+      const sy1 = Math.min(prevColorH - 1, y * 2 + 1);
+      for (let x = 0; x < nextW; x++) {
+        const sx0 = Math.min(prevW - 1, x * 2);
+        const sx1 = Math.min(prevW - 1, x * 2 + 1);
+        const s0 = (sy0 * prevW + sx0) * 4;
+        const s1 = (sy0 * prevW + sx1) * 4;
+        const s2 = (sy1 * prevW + sx0) * 4;
+        const s3 = (sy1 * prevW + sx1) * 4;
+
+        let sumR = 0;
+        let sumG = 0;
+        let sumB = 0;
+        let sumA = 0;
+        let rawR = 0;
+        let rawG = 0;
+        let rawB = 0;
+        for (let k = 0; k < 4; k++) {
+          const sp = k === 0 ? s0 : k === 1 ? s1 : k === 2 ? s2 : s3;
+          const a = prevData[sp + 3];
+          rawR += prevData[sp];
+          rawG += prevData[sp + 1];
+          rawB += prevData[sp + 2];
+          if (a > 0) {
+            sumR += prevData[sp] * a;
+            sumG += prevData[sp + 1] * a;
+            sumB += prevData[sp + 2] * a;
+            sumA += a;
+          }
+        }
+        const dp = (y * nextW + x) * 4;
+        if (sumA > 0) {
+          nextData[dp] = Math.round(sumR / sumA);
+          nextData[dp + 1] = Math.round(sumG / sumA);
+          nextData[dp + 2] = Math.round(sumB / sumA);
+        } else {
+          nextData[dp] = Math.round(rawR * 0.25);
+          nextData[dp + 1] = Math.round(rawG * 0.25);
+          nextData[dp + 2] = Math.round(rawB * 0.25);
+        }
+        nextData[dp + 3] = Math.round((prevData[s0 + 3] + prevData[s1 + 3] + prevData[s2 + 3] + prevData[s3 + 3]) * 0.25);
+      }
+    }
+
+    const mipCellW = Math.floor(nextW / colorCols);
+    const mipCellH = Math.floor(nextColorH / colorRows);
+    if (mipCellW >= 4 && mipCellH >= 4 && mipCellW * colorCols === nextW && mipCellH * colorRows === nextColorH) {
+      for (let r = 0; r < colorRows; r++) {
+        for (let c = 0; c < colorCols; c++) {
+          preserveRegionAlphaCoverage(
+            nextData,
+            nextW,
+            c * mipCellW,
+            r * mipCellH,
+            mipCellW,
+            mipCellH,
+            cellCoverages[r * colorCols + c],
+            alphaThreshold
+          );
+        }
+      }
+    } else if (nextW >= 4 && nextColorH >= 4) {
+      preserveRegionAlphaCoverage(nextData, nextW, 0, 0, nextW, nextColorH, globalCoverage, alphaThreshold);
+    }
+
+    if (hasNormal && nextNormalH > 0) {
+      const prevNormalH = prevH - prevColorH;
+      for (let ny = 0; ny < nextNormalH; ny++) {
+        const sy0 = prevColorH + Math.min(prevNormalH - 1, ny * 2);
+        const sy1 = prevColorH + Math.min(prevNormalH - 1, ny * 2 + 1);
+        for (let x = 0; x < nextW; x++) {
+          const sx0 = Math.min(prevW - 1, x * 2);
+          const sx1 = Math.min(prevW - 1, x * 2 + 1);
+          const s0 = (sy0 * prevW + sx0) * 4;
+          const s1 = (sy0 * prevW + sx1) * 4;
+          const s2 = (sy1 * prevW + sx0) * 4;
+          const s3 = (sy1 * prevW + sx1) * 4;
+          let sumNx = 0;
+          let sumNy = 0;
+          let sumNz = 0;
+          let validCnt = 0;
+          let allNx = 0;
+          let allNy = 0;
+          let allNz = 0;
+          for (let k = 0; k < 4; k++) {
+            const sp = k === 0 ? s0 : k === 1 ? s1 : k === 2 ? s2 : s3;
+            const vx = prevData[sp] - 127.5;
+            const vy = prevData[sp + 1] - 127.5;
+            const vz = prevData[sp + 2] - 127.5;
+            allNx += vx;
+            allNy += vy;
+            allNz += vz;
+            if (prevData[sp + 3] >= alphaThreshold) {
+              sumNx += vx;
+              sumNy += vy;
+              sumNz += vz;
+              validCnt++;
+            }
+          }
+          const dp = ((nextColorH + ny) * nextW + x) * 4;
+          const bx = validCnt > 0 ? sumNx : allNx;
+          const by = validCnt > 0 ? sumNy : allNy;
+          const bz = validCnt > 0 ? sumNz : allNz;
+          const len = Math.hypot(bx, by, bz);
+          if (len > 1e-4) {
+            nextData[dp] = Math.max(0, Math.min(255, Math.round((bx / len) * 127.5 + 127.5)));
+            nextData[dp + 1] = Math.max(0, Math.min(255, Math.round((by / len) * 127.5 + 127.5)));
+            nextData[dp + 2] = Math.max(0, Math.min(255, Math.round((bz / len) * 127.5 + 127.5)));
+          } else {
+            nextData[dp] = 128;
+            nextData[dp + 1] = 255;
+            nextData[dp + 2] = 128;
+          }
+          nextData[dp + 3] = validCnt > 0 ? 255 : 0;
+        }
+      }
+    }
+
+    levels.push({ data: nextData, width: nextW, height: nextH });
+    prevW = nextW;
+    prevH = nextH;
+    prevColorH = nextColorH;
+    prevData = nextData;
+  }
+
+  return levels;
+}
+
+/**
+ * Generates the single shared 1024x1024 foliage & flower atlas with dilated RGB edges and
+ * coverage-preserved mipmaps so canopies never thin out with distance.
  * Slots 0..3: 4 leaf cluster types (broad, compound, narrow, palm frond)
  * Slots 4..5: 2 flowering cluster types (yellow & pink guayacán)
  * Slot 6: fine shrub/guadua leaf tuft
@@ -312,7 +716,6 @@ function paintSlot7SolidWhite(ctx: CanvasRenderingContext2D, ox: number, oy: num
  */
 export function createFoliageAtlasTexture(maxAnisotropy = 4): THREE.Texture {
   if (typeof document === 'undefined') {
-    // Headless Node fallback
     const data = new Uint8Array([255, 255, 255, 255]);
     const tex = new THREE.DataTexture(data, 1, 1, THREE.RGBAFormat);
     tex.colorSpace = THREE.SRGBColorSpace;
@@ -350,9 +753,40 @@ export function createFoliageAtlasTexture(maxAnisotropy = 4): THREE.Texture {
     ctx.restore();
   }
 
-  const texture = new THREE.CanvasTexture(canvas);
+  const img = ctx.getImageData(0, 0, FOLIAGE_ATLAS_SIZE, FOLIAGE_ATLAS_SIZE);
+  const src = img.data;
+  const flipped = new Uint8Array(src.length);
+  const rowBytes = FOLIAGE_ATLAS_SIZE * 4;
+  for (let y = 0; y < FOLIAGE_ATLAS_SIZE; y++) {
+    const dstY = FOLIAGE_ATLAS_SIZE - 1 - y;
+    flipped.set(src.subarray(y * rowBytes, (y + 1) * rowBytes), dstY * rowBytes);
+  }
+
+  dilateRgbaColorRegion(
+    flipped,
+    FOLIAGE_ATLAS_SIZE,
+    0,
+    FOLIAGE_ATLAS_SIZE,
+    FOLIAGE_CELL_W,
+    FOLIAGE_CELL_H,
+    8,
+    128,
+    false
+  );
+
+  const mipmaps = buildCoveragePreservedMipmaps(flipped, FOLIAGE_ATLAS_SIZE, FOLIAGE_ATLAS_SIZE, {
+    colorH: FOLIAGE_ATLAS_SIZE,
+    colorCols: FOLIAGE_ATLAS_COLS,
+    colorRows: FOLIAGE_ATLAS_ROWS,
+    alphaThreshold: 128,
+  });
+
+  const texture = new THREE.DataTexture(mipmaps[0].data, FOLIAGE_ATLAS_SIZE, FOLIAGE_ATLAS_SIZE, THREE.RGBAFormat);
+  texture.mipmaps = mipmaps as unknown as THREE.DataTexture['mipmaps'];
   texture.colorSpace = THREE.SRGBColorSpace;
-  texture.generateMipmaps = true;
+  texture.flipY = false;
+  texture.unpackAlignment = 1;
+  texture.generateMipmaps = false;
   texture.minFilter = THREE.LinearMipmapLinearFilter;
   texture.magFilter = THREE.LinearFilter;
   texture.wrapS = THREE.ClampToEdgeWrapping;

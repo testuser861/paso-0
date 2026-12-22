@@ -6514,8 +6514,9 @@ export class GameEngine {
             Math.abs(seatedVeh.steerAngle) > 0.02 ||
             Math.abs(seatedVeh.pitchImpulse) > 0.004 ||
             Math.abs(seatedVeh.rollAngle ?? 0) > 0.004);
+        const treeShadowDirty = this.valleAdapter?.consumeShadowRefreshNeeded() ?? false;
         const needShadowRefresh = shouldRefreshDynamicShadowMap({
-          settingsChanged: st.settingsChangedThisFrame,
+          settingsChanged: st.settingsChangedThisFrame || treeShadowDirty,
           hasPreviousRefresh: !Number.isNaN(st.lastShadowRefreshTime),
           shadowLightMoved: shadowMoved,
           simTimeSec: st.simTimeSec,

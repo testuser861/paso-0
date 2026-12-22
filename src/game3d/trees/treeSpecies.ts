@@ -76,12 +76,19 @@ export interface TreeSpeciesParams {
 }
 
 export const TREE_VARIANTS_PER_SPECIES = 3;
-export const TREE_LOD0_DIST_M = 60;
-export const TREE_LOD1_DIST_M = 180;
+export const TREE_LOD0_FADE_START_M = 45;
+export const TREE_LOD0_DIST_M = 65;
+export const TREE_LOD1_FADE_START_M = 150;
+export const TREE_LOD1_DIST_M = 190;
 export const TREE_SHADOW_DIST_M = 80;
+export const TREE_MAX_FADE_START_M = 2200;
 export const TREE_MAX_PROP_DIST_M = 2500;
 export const TREE_CLASSIFY_INTERVAL_MS = 200;
 export const TREE_CLASSIFY_MOVE_M = 5;
+export const TREE_CLASSIFY_IDLE_MOVE_M = 1;
+export const TREE_CLASSIFY_ROT_DEG = 8;
+export const TREE_CLASSIFY_MARGIN_M = TREE_CLASSIFY_MOVE_M + 2;
+export const TREE_FRUSTUM_PAD_M = 15;
 
 export const TREE_SPECIES_LIST: ReadonlyArray<TreeSpeciesParams> = [
   {

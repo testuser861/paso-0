@@ -1323,10 +1323,25 @@ export class AburraStreamingWorld {
     return this.treeSystem;
   }
 
-  updateTrees(cameraPos: { x: number; y: number; z: number }, nowMs: number): void {
+  updateTrees(
+    cameraOrPos: THREE.Camera | { x: number; y: number; z: number },
+    nowMs: number
+  ): void {
     if (this.treeSystem) {
-      this.treeSystem.update(cameraPos, nowMs);
+      this.treeSystem.update(cameraOrPos, nowMs);
     }
+  }
+
+  consumeTreeShadowRefreshNeeded(): boolean {
+    return this.treeSystem ? this.treeSystem.consumeShadowRefreshNeeded() : false;
+  }
+
+  setDebugTreeLodColors(enabled: boolean): void {
+    this.treeSystem?.setDebugLodColors(enabled);
+  }
+
+  getDebugTreeLodColors(): boolean {
+    return this.treeSystem?.getDebugLodColors() ?? false;
   }
 
   setShowNursery(show: boolean, anchorPos?: { x: number; y: number; z: number }): void {

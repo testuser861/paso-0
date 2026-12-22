@@ -550,6 +550,7 @@ export const CaldasWorld: React.FC<CaldasWorldProps> = ({
   const [streamingOverlayOpen, setStreamingOverlayOpen] = useState(false);
   const [showJunctions, setShowJunctions] = useState(false);
   const [showNursery, setShowNursery] = useState(false);
+  const [showTreeLodColors, setShowTreeLodColors] = useState(false);
   const [streamingTelemetry, setStreamingTelemetry] =
     useState<ValleStreamingTelemetrySnapshot | null>(null);
   const regionTeleportsUi = getAburraRegionTeleports();
@@ -1592,6 +1593,14 @@ export const CaldasWorld: React.FC<CaldasWorldProps> = ({
     setShowNursery((prev) => {
       const next = !prev;
       engineRef.current?.getValleAdapter()?.setShowNursery(next);
+      return next;
+    });
+  }, []);
+
+  const handleDevToggleTreeLodColors = useCallback(() => {
+    setShowTreeLodColors((prev) => {
+      const next = !prev;
+      engineRef.current?.getValleAdapter()?.setDebugTreeLodColors(next);
       return next;
     });
   }, []);
@@ -3153,6 +3162,8 @@ export const CaldasWorld: React.FC<CaldasWorldProps> = ({
               onToggleShowJunctions={handleDevToggleShowJunctions}
               showNursery={showNursery}
               onToggleShowNursery={handleDevToggleShowNursery}
+              showTreeLodColors={showTreeLodColors}
+              onToggleShowTreeLodColors={handleDevToggleTreeLodColors}
               vibrationEnabled={gamepadControls.vibration}
               onToggleVibration={handleDevToggleVibration}
               isRecording={isRecording}
@@ -3219,9 +3230,17 @@ export const CaldasWorld: React.FC<CaldasWorldProps> = ({
                   <span className="text-right font-semibold">
                     {`${streamingTelemetry.treeStats.lod0Count}/${streamingTelemetry.treeStats.lod1Count}/${streamingTelemetry.treeStats.lod2Count}`}
                   </span>
+                  <span className="text-[#f4f1ea]/65">Clasif/s · KB/s</span>
+                  <span className="text-right font-semibold">
+                    {`${streamingTelemetry.treeStats.classifiesPerSec.toFixed(1)} · ${streamingTelemetry.treeStats.uploadKbPerSec.toFixed(1)} KB/s`}
+                  </span>
                   <span className="text-[#f4f1ea]/65">Árboles DC / CPU</span>
                   <span className="text-right font-semibold">
                     {`${streamingTelemetry.treeStats.drawCalls}/${streamingTelemetry.treeStats.maxDrawCalls} · ${streamingTelemetry.treeStats.lastClassifyMs.toFixed(2)} ms`}
+                  </span>
+                  <span className="text-[#f4f1ea]/65">Impostor VRAM / Sh1</span>
+                  <span className="text-right font-semibold">
+                    {`${streamingTelemetry.treeStats.impostorVramMb.toFixed(1)} MB · ${streamingTelemetry.treeStats.lod1ShadowCount}`}
                   </span>
                 </>
               )}

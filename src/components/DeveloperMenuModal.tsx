@@ -99,6 +99,8 @@ interface DeveloperMenuModalProps {
   onToggleShowJunctions?: () => void;
   showNursery?: boolean;
   onToggleShowNursery?: () => void;
+  showTreeLodColors?: boolean;
+  onToggleShowTreeLodColors?: () => void;
   vibrationEnabled?: boolean;
   onToggleVibration?: () => void;
   isRecording?: boolean;
@@ -182,6 +184,8 @@ export const DeveloperMenuModal: React.FC<DeveloperMenuModalProps> = ({
   onToggleShowJunctions,
   showNursery = false,
   onToggleShowNursery,
+  showTreeLodColors = false,
+  onToggleShowTreeLodColors,
   vibrationEnabled = true,
   onToggleVibration,
   isRecording = false,
@@ -912,6 +916,21 @@ export const DeveloperMenuModal: React.FC<DeveloperMenuModalProps> = ({
                 }`}
               >
                 {showNursery ? 'Vivero: ON' : 'Vivero: OFF'}
+              </button>
+            )}
+
+            {isValleMap && onToggleShowTreeLodColors && (
+              <button
+                type="button"
+                data-testid="dev-toggle-tree-lod-colors"
+                onClick={onToggleShowTreeLodColors}
+                className={`w-full px-2 py-1.5 rounded border text-[11px] font-bold transition-colors cursor-pointer ${
+                  showTreeLodColors
+                    ? 'border-rose-400/70 bg-rose-500/20 text-rose-200'
+                    : 'border-white/15 bg-white/5 hover:bg-white/12 text-[#f4f1ea]/85'
+                }`}
+              >
+                {showTreeLodColors ? 'Colores LOD árboles: ON' : 'Colores LOD árboles: OFF'}
               </button>
             )}
 

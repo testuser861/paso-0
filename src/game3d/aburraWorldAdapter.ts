@@ -66,6 +66,9 @@ export interface ValleWorldProps3D extends WorldProps3D {
   getShowJunctions: () => boolean;
   setShowNursery: (show: boolean) => void;
   getShowNursery: () => boolean;
+  setDebugTreeLodColors: (enabled: boolean) => void;
+  getDebugTreeLodColors: () => boolean;
+  consumeShadowRefreshNeeded: () => boolean;
   getTreeNurseryInfo: () => TreeNurseryModelInfo[];
 }
 
@@ -138,44 +141,92 @@ export function createValleWorldProps3D(
   let lastNightAmount = 0;
   let lastRainAmount = 0;
   let pendingNurseryShow = false;
+  let pendingDebugLodColors = false;
   let idleTreeHandle: number | null = null;
   let idleTreeUsedRic = false;
+  let cachedSunLight: THREE.DirectionalLight | null = null;
+  let cachedHemiLight: THREE.HemisphereLight | null = null;
+  let cachedAmbientLight: THREE.AmbientLight | null = null;
+  let lightsScanned = false;
   const _treeSunColor = new THREE.Color(0xfff1d6);
   const _treeHemiSky = new THREE.Color(0x9bc7f0);
   const _treeHemiGround = new THREE.Color(0x4a5038);
+  const _treeAmbientColor = new THREE.Color(0x000000);
   const _treeFogColor = new THREE.Color(0xbfd4e8);
   let disposed = false;
+
+  const ensureSceneLights = () => {
+    if (lightsScanned && cachedSunLight && cachedHemiLight) return;
+    lightsScanned = true;
+    for (let i = 0; i < scene.children.length; i++) {
+      const child = scene.children[i];
+      if (!cachedSunLight && child instanceof THREE.DirectionalLight) {
+        cachedSunLight = child;
+      } else if (!cachedHemiLight && child instanceof THREE.HemisphereLight) {
+        cachedHemiLight = child;
+      } else if (!cachedAmbientLight && child instanceof THREE.AmbientLight) {
+        cachedAmbientLight = child;
+      }
+    }
+  };
 
   const syncTreeEnv = () => {
     const ts = world.getTreeSystem();
     if (!ts) return;
+    ensureSceneLights();
     const windStrength = 0.42 + lastRainAmount * 0.55;
+    let fogMode: 0 | 1 | 2 = 0;
     let fogNear = 520;
     let fogFar = 2450;
+    let fogDensity = 0;
     if (scene.fog instanceof THREE.Fog) {
+      fogMode = 1;
       _treeFogColor.copy(scene.fog.color);
       fogNear = scene.fog.near;
       fogFar = scene.fog.far;
     } else if (scene.fog instanceof THREE.FogExp2) {
+      fogMode = 2;
       _treeFogColor.copy(scene.fog.color);
-      fogNear = 180;
+      fogDensity = scene.fog.density;
+      fogNear = 0;
       fogFar = Math.max(400, 1.8 / Math.max(0.0001, scene.fog.density));
     } else {
+      fogMode = 0;
       _treeFogColor.copy(_horizon);
     }
-    _treeSunColor.copy(_sunCol);
-    _treeHemiSky.copy(_skyTop).lerp(_horizon, 0.45);
-    _treeHemiGround.copy(_bounce);
+    if (cachedSunLight) {
+      _treeSunColor.copy(cachedSunLight.color);
+    } else {
+      _treeSunColor.copy(_sunCol);
+    }
+    if (cachedHemiLight) {
+      _treeHemiSky.copy(cachedHemiLight.color);
+      _treeHemiGround.copy(cachedHemiLight.groundColor);
+    } else {
+      _treeHemiSky.copy(_skyTop).lerp(_horizon, 0.45);
+      _treeHemiGround.copy(_bounce);
+    }
+    if (cachedAmbientLight) {
+      _treeAmbientColor.copy(cachedAmbientLight.color);
+    } else {
+      _treeAmbientColor.setRGB(0, 0, 0);
+    }
     ts.updateEnvironment({
       timeSec: lastTimeSec,
       windStrength,
       sunDir: _sunDir,
       sunColor: _treeSunColor,
+      sunIntensity: cachedSunLight ? cachedSunLight.intensity : 1,
       hemiSkyColor: _treeHemiSky,
       hemiGroundColor: _treeHemiGround,
+      hemiIntensity: cachedHemiLight ? cachedHemiLight.intensity : 1,
+      ambientColor: _treeAmbientColor,
+      ambientIntensity: cachedAmbientLight ? cachedAmbientLight.intensity : 0,
       fogColor: _treeFogColor,
       fogNear,
       fogFar,
+      fogDensity,
+      fogMode,
       nightBlend: lastNightAmount,
       cameraPos: _camWorldPos,
     });
@@ -192,6 +243,9 @@ export function createValleWorldProps3D(
           maxAnisotropy,
         });
         world.attachTreeSystem(ts, true);
+        if (pendingDebugLodColors) {
+          ts.setDebugLodColors(true);
+        }
         syncTreeEnv();
         ts.update(_camWorldPos, performance.now(), true);
         if (pendingNurseryShow) {
@@ -345,7 +399,7 @@ export function createValleWorldProps3D(
       const sSunZ = shadowCtx?.sunDirZ ?? _sunDir.z;
       const activeShadows = shadowsEnabled && (budgets ? budgets.shadowMapSize > 0 : true);
       world.updateShadows(sFocusX, sFocusZ, sSunX, sSunZ, frustumM, castDistM, activeShadows);
-      world.updateTrees(_camWorldPos, nowMs);
+      world.updateTrees(cameraOrPos, nowMs);
       lastWorldStats = world.getStats();
       lastStreamingMs = performance.now() - t0;
 
@@ -538,6 +592,16 @@ export function createValleWorldProps3D(
     },
     getShowNursery() {
       return world.getShowNursery() || pendingNurseryShow;
+    },
+    setDebugTreeLodColors(enabled: boolean) {
+      pendingDebugLodColors = enabled;
+      world.setDebugTreeLodColors(enabled);
+    },
+    getDebugTreeLodColors() {
+      return world.getTreeSystem() ? world.getDebugTreeLodColors() : pendingDebugLodColors;
+    },
+    consumeShadowRefreshNeeded() {
+      return world.consumeTreeShadowRefreshNeeded();
     },
     getTreeNurseryInfo() {
       return world.getTreeNurseryInfo();

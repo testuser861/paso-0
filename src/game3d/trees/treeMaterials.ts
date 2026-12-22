@@ -1,9 +1,45 @@
 import * as THREE from 'three';
+import type { ImpostorAtlasLayout } from './treeImpostorBaker';
 import {
+  TREE_CLASSIFY_MARGIN_M,
   TREE_LOD0_DIST_M,
+  TREE_LOD0_FADE_START_M,
   TREE_LOD1_DIST_M,
+  TREE_LOD1_FADE_START_M,
+  TREE_MAX_FADE_START_M,
   TREE_MAX_PROP_DIST_M,
 } from './treeSpecies';
+
+export const TREE_RECIPROCAL_PI = 1 / Math.PI;
+export const TREE_BACKLIGHT_STRENGTH = 0.65;
+export const TREE_IMPOSTOR_ELEV_START_RAD = (25 * Math.PI) / 180;
+export const TREE_IMPOSTOR_ELEV_FULL_RAD = (70 * Math.PI) / 180;
+
+export type TreeFogMode = 0 | 1 | 2; // 0 = none, 1 = THREE.Fog, 2 = THREE.FogExp2
+
+export interface TreeEnvironmentParams {
+  timeSec: number;
+  windStrength: number;
+  sunDir: THREE.Vector3;
+  sunColor: THREE.Color;
+  /** Optional DirectionalLight intensity (defaults to 1.0 if sunColor is pre-scaled). */
+  sunIntensity?: number;
+  hemiSkyColor: THREE.Color;
+  hemiGroundColor: THREE.Color;
+  /** Optional HemisphereLight intensity (defaults to 1.0 if hemi colors are pre-scaled). */
+  hemiIntensity?: number;
+  /** Optional AmbientLight color (defaults to black). */
+  ambientColor?: THREE.Color;
+  /** Optional AmbientLight intensity (defaults to 1.0). */
+  ambientIntensity?: number;
+  fogColor: THREE.Color;
+  fogNear: number;
+  fogFar: number;
+  fogDensity?: number;
+  fogMode?: TreeFogMode;
+  nightBlend: number;
+  cameraPos: THREE.Vector3;
+}
 
 export interface TreeShaderUniforms {
   uTreeTime: { value: number };
@@ -12,14 +48,22 @@ export interface TreeShaderUniforms {
   uSunColor: { value: THREE.Color };
   uHemiSkyColor: { value: THREE.Color };
   uHemiGroundColor: { value: THREE.Color };
+  uAmbientColor: { value: THREE.Color };
   uFogColor: { value: THREE.Color };
   uFogNear: { value: number };
   uFogFar: { value: number };
+  uFogDensity: { value: number };
+  uFogMode: { value: number };
+  uLod0FadeStart: { value: number };
   uLod0Dist: { value: number };
+  uLod1FadeStart: { value: number };
   uLod1Dist: { value: number };
+  uMaxFadeStart: { value: number };
   uMaxPropDist: { value: number };
+  uClassifyMargin: { value: number };
   uNightBlend: { value: number };
   uCameraPos: { value: THREE.Vector3 };
+  uDebugLodColors: { value: number };
 }
 
 export interface TreeMaterialSet {
@@ -27,27 +71,149 @@ export interface TreeMaterialSet {
   lod0Material: THREE.MeshLambertMaterial;
   lod1Material: THREE.MeshLambertMaterial;
   depthMaterial: THREE.MeshDepthMaterial;
+  shadowOnlyMaterial: THREE.MeshBasicMaterial;
   createImpostorMaterial: (
     colorAtlas: THREE.Texture,
     normalAtlas: THREE.Texture,
-    cols: number,
-    rows: number,
-    viewsPerModel: number
+    layout: ImpostorAtlasLayout
   ) => THREE.ShaderMaterial;
-  updateEnvironment: (params: {
-    timeSec: number;
-    windStrength: number;
-    sunDir: THREE.Vector3;
-    sunColor: THREE.Color;
-    hemiSkyColor: THREE.Color;
-    hemiGroundColor: THREE.Color;
-    fogColor: THREE.Color;
-    fogNear: number;
-    fogFar: number;
-    nightBlend: number;
-    cameraPos: THREE.Vector3;
-  }) => void;
+  setDebugLodColors: (enabled: boolean) => void;
+  getDebugLodColors: () => boolean;
+  updateEnvironment: (params: TreeEnvironmentParams) => void;
   dispose: () => void;
+}
+
+function fract(x: number): number {
+  return x - Math.floor(x);
+}
+
+export function treeSmoothstep(edge0: number, edge1: number, x: number): number {
+  const t = Math.max(0, Math.min(1, (x - edge0) / Math.max(1e-6, edge1 - edge0)));
+  return t * t * (3 - 2 * t);
+}
+
+/** JS mirror of GLSL `treeInterleavedGradientNoise(gl_FragCoord.xy)`. */
+export function treeInterleavedGradientNoise(fragX: number, fragY: number): number {
+  return fract(52.9829189 * fract(fragX * 0.06711056 + fragY * 0.00583715));
+}
+
+/** JS mirror of GLSL `treeOriginHash(origin)`. */
+export function treeOriginHash(ox: number, oy: number, oz: number): number {
+  return fract(Math.sin(ox * 12.9898 + oy * 78.233 + oz * 37.719) * 43758.5453123);
+}
+
+/** JS mirror of GLSL `treeLodThreshold(gl_FragCoord.xy, origin)`. */
+export function treeLodThreshold(
+  fragX: number,
+  fragY: number,
+  ox: number,
+  oy: number,
+  oz: number
+): number {
+  return fract(treeInterleavedGradientNoise(fragX, fragY) + treeOriginHash(ox, oy, oz));
+}
+
+/**
+ * JS mirror of the complementary per-pixel LOD discard rules used in the shaders:
+ * - Near LOD passes iff `u >= f`
+ * - Far LOD passes iff `u < f`
+ */
+export function evalTreeLodComplementaryPass(
+  lod: 0 | 1 | 2,
+  distM: number,
+  u: number,
+  lod0FadeStart = TREE_LOD0_FADE_START_M,
+  lod0Dist = TREE_LOD0_DIST_M,
+  lod1FadeStart = TREE_LOD1_FADE_START_M,
+  lod1Dist = TREE_LOD1_DIST_M,
+  maxFadeStart = TREE_MAX_FADE_START_M,
+  maxDist = TREE_MAX_PROP_DIST_M
+): boolean {
+  const f0 = treeSmoothstep(lod0FadeStart, lod0Dist, distM);
+  const f1 = treeSmoothstep(lod1FadeStart, lod1Dist, distM);
+  const fMax = treeSmoothstep(maxFadeStart, maxDist, distM);
+  if (lod === 0) {
+    return u >= f0;
+  }
+  if (lod === 1) {
+    return u < f0 && u >= f1;
+  }
+  return u < f1 && u >= fMax;
+}
+
+/**
+ * JS mirror of the exact linear radiance formula shared by LOD0, LOD1, and impostor:
+ * Three.js Lambert diffuse (`directDiffuse + indirectDiffuse` with `RECIPROCAL_PI`)
+ * plus matching backlit translucency (`0.65 * (1 - nightBlend) * RECIPROCAL_PI`)
+ * and optional Three.js view-space Fog / FogExp2.
+ */
+export function evalTreeLitColor(params: {
+  albedoR: number;
+  albedoG: number;
+  albedoB: number;
+  normalX: number;
+  normalY: number;
+  normalZ: number;
+  sunDirX: number;
+  sunDirY: number;
+  sunDirZ: number;
+  sunR: number;
+  sunG: number;
+  sunB: number;
+  hemiSkyR: number;
+  hemiSkyG: number;
+  hemiSkyB: number;
+  hemiGroundR: number;
+  hemiGroundG: number;
+  hemiGroundB: number;
+  ambientR?: number;
+  ambientG?: number;
+  ambientB?: number;
+  viewDirX: number;
+  viewDirY: number;
+  viewDirZ: number;
+  nightBlend: number;
+  fogMode?: TreeFogMode;
+  fogR?: number;
+  fogG?: number;
+  fogB?: number;
+  fogNear?: number;
+  fogFar?: number;
+  fogDensity?: number;
+  fogDepth?: number;
+}): [number, number, number] {
+  const ndl = Math.max(0, params.normalX * params.sunDirX + params.normalY * params.sunDirY + params.normalZ * params.sunDirZ);
+  const hemiT = params.normalY * 0.5 + 0.5;
+  const hR = params.hemiGroundR + (params.hemiSkyR - params.hemiGroundR) * hemiT;
+  const hG = params.hemiGroundG + (params.hemiSkyG - params.hemiGroundG) * hemiT;
+  const hB = params.hemiGroundB + (params.hemiSkyB - params.hemiGroundB) * hemiT;
+  const ambR = params.ambientR ?? 0;
+  const ambG = params.ambientG ?? 0;
+  const ambB = params.ambientB ?? 0;
+
+  const vDotS = Math.max(0, params.viewDirX * params.sunDirX + params.viewDirY * params.sunDirY + params.viewDirZ * params.sunDirZ);
+  const backLight = Math.pow(vDotS, 3) * TREE_BACKLIGHT_STRENGTH * (1 - params.nightBlend);
+  const sunScale = (ndl + backLight) * TREE_RECIPROCAL_PI;
+
+  let outR = params.albedoR * (params.sunR * sunScale + (hR + ambR) * TREE_RECIPROCAL_PI);
+  let outG = params.albedoG * (params.sunG * sunScale + (hG + ambG) * TREE_RECIPROCAL_PI);
+  let outB = params.albedoB * (params.sunB * sunScale + (hB + ambB) * TREE_RECIPROCAL_PI);
+
+  const fogMode = params.fogMode ?? 0;
+  const fogDepth = params.fogDepth ?? 0;
+  let fogFactor = 0;
+  if (fogMode === 2) {
+    const d = params.fogDensity ?? 0;
+    fogFactor = 1 - Math.exp(-d * d * fogDepth * fogDepth);
+  } else if (fogMode === 1) {
+    fogFactor = treeSmoothstep(params.fogNear ?? 0, params.fogFar ?? 1, fogDepth);
+  }
+  if (fogFactor > 0) {
+    outR = outR + ((params.fogR ?? 0) - outR) * fogFactor;
+    outG = outG + ((params.fogG ?? 0) - outG) * fogFactor;
+    outB = outB + ((params.fogB ?? 0) - outB) * fogFactor;
+  }
+  return [outR, outG, outB];
 }
 
 const WIND_GLSL_COMMON = /* glsl */ `
@@ -87,29 +253,17 @@ const WORLD_POS_GLSL_PROJECT = /* glsl */ `
 #endif
 `;
 
-const BAYER_DITHER_GLSL = /* glsl */ `
-float treeBayer4x4(vec2 fragCoord) {
-  int x = int(mod(fragCoord.x, 4.0));
-  int y = int(mod(fragCoord.y, 4.0));
-  int idx = x + y * 4;
-  float val = 0.0;
-  if (idx == 0) val = 0.0;
-  else if (idx == 1) val = 8.0;
-  else if (idx == 2) val = 2.0;
-  else if (idx == 3) val = 10.0;
-  else if (idx == 4) val = 12.0;
-  else if (idx == 5) val = 4.0;
-  else if (idx == 6) val = 14.0;
-  else if (idx == 7) val = 6.0;
-  else if (idx == 8) val = 3.0;
-  else if (idx == 9) val = 11.0;
-  else if (idx == 10) val = 1.0;
-  else if (idx == 11) val = 9.0;
-  else if (idx == 12) val = 15.0;
-  else if (idx == 13) val = 7.0;
-  else if (idx == 14) val = 13.0;
-  else val = 5.0;
-  return (val + 0.5) / 16.0;
+const COMPLEMENTARY_DITHER_GLSL = /* glsl */ `
+float treeInterleavedGradientNoise(vec2 fragCoord) {
+  return fract(52.9829189 * fract(dot(fragCoord, vec2(0.06711056, 0.00583715))));
+}
+
+float treeOriginHash(vec3 origin) {
+  return fract(sin(dot(origin, vec3(12.9898, 78.233, 37.719))) * 43758.5453123);
+}
+
+float treeLodThreshold(vec2 fragCoord, vec3 origin) {
+  return fract(treeInterleavedGradientNoise(fragCoord) + treeOriginHash(origin));
 }
 `;
 
@@ -124,17 +278,26 @@ export function createTreeMaterialSet(
     uSunColor: { value: new THREE.Color(0xfff1d6) },
     uHemiSkyColor: { value: new THREE.Color(0x9bc7f0) },
     uHemiGroundColor: { value: new THREE.Color(0x4a5038) },
+    uAmbientColor: { value: new THREE.Color(0x000000) },
     uFogColor: { value: new THREE.Color(0xbfd4e8) },
     uFogNear: { value: 520 },
     uFogFar: { value: 2450 },
+    uFogDensity: { value: 0.00045 },
+    uFogMode: { value: 2 },
+    uLod0FadeStart: { value: TREE_LOD0_FADE_START_M },
     uLod0Dist: { value: TREE_LOD0_DIST_M },
+    uLod1FadeStart: { value: TREE_LOD1_FADE_START_M },
     uLod1Dist: { value: TREE_LOD1_DIST_M },
+    uMaxFadeStart: { value: TREE_MAX_FADE_START_M },
     uMaxPropDist: { value: TREE_MAX_PROP_DIST_M },
+    uClassifyMargin: { value: TREE_CLASSIFY_MARGIN_M },
     uNightBlend: { value: 0 },
     uCameraPos: { value: new THREE.Vector3() },
+    uDebugLodColors: { value: 0 },
   };
 
   const makeLodMaterial = (lodMode: 0 | 1): THREE.MeshLambertMaterial => {
+    const debugColorGlsl = lodMode === 0 ? 'vec3(0.95, 0.14, 0.14)' : 'vec3(0.98, 0.85, 0.12)';
     const mat = new THREE.MeshLambertMaterial({
       map: foliageAtlas,
       vertexColors: true,
@@ -143,17 +306,21 @@ export function createTreeMaterialSet(
       side: THREE.DoubleSide,
       fog: true,
     });
-    mat.customProgramCacheKey = () => `aburra_tree_lambert_lod${lodMode}_${enableAlphaToCoverage ? 'a2c' : 'cut'}`;
+    mat.customProgramCacheKey = () =>
+      `aburra_tree_lambert_v2_lod${lodMode}_${enableAlphaToCoverage ? 'a2c' : 'cut'}`;
 
     mat.onBeforeCompile = (shader) => {
       shader.uniforms.uTreeTime = uniforms.uTreeTime;
       shader.uniforms.uWindStrength = uniforms.uWindStrength;
       shader.uniforms.uSunDir = uniforms.uSunDir;
       shader.uniforms.uSunColor = uniforms.uSunColor;
+      shader.uniforms.uLod0FadeStart = uniforms.uLod0FadeStart;
       shader.uniforms.uLod0Dist = uniforms.uLod0Dist;
+      shader.uniforms.uLod1FadeStart = uniforms.uLod1FadeStart;
       shader.uniforms.uLod1Dist = uniforms.uLod1Dist;
       shader.uniforms.uNightBlend = uniforms.uNightBlend;
       shader.uniforms.uCameraPos = uniforms.uCameraPos;
+      shader.uniforms.uDebugLodColors = uniforms.uDebugLodColors;
 
       shader.vertexShader = shader.vertexShader
         .replace('#include <common>', `#include <common>\n${WIND_GLSL_COMMON}`)
@@ -166,29 +333,31 @@ export function createTreeMaterialSet(
           `#include <common>
 uniform vec3 uSunDir;
 uniform vec3 uSunColor;
+uniform float uLod0FadeStart;
 uniform float uLod0Dist;
+uniform float uLod1FadeStart;
 uniform float uLod1Dist;
 uniform float uNightBlend;
 uniform vec3 uCameraPos;
+uniform float uDebugLodColors;
 varying float vIsLeaf;
 varying vec3 vTreeWorldPos;
 varying vec3 vTreeOrigin;
-${BAYER_DITHER_GLSL}`
+${COMPLEMENTARY_DITHER_GLSL}`
         )
         .replace(
           '#include <alphatest_fragment>',
           /* glsl */ `
-          // Bayer screen-space dithered LOD transition (zero popping)
+          // Complementary IGN screen-space dithered LOD crossfade (zero holes, zero double draw)
           float lodCamDist = length(vTreeOrigin.xz - uCameraPos.xz);
-          float bayer = treeBayer4x4(gl_FragCoord.xy);
+          float lodU = treeLodThreshold(gl_FragCoord.xy, vTreeOrigin);
           ${
             lodMode === 0
-              ? `float lodFade = 1.0 - smoothstep(uLod0Dist - 8.0, uLod0Dist, lodCamDist);
-                 if (lodFade < bayer) discard;`
-              : `float fadeIn = smoothstep(uLod0Dist - 8.0, uLod0Dist, lodCamDist);
-                 float fadeOut = 1.0 - smoothstep(uLod1Dist - 16.0, uLod1Dist, lodCamDist);
-                 // Keep visible inside Vivero preview (distance < 0.0 handled via uLod0Dist = -100 toggle when needed)
-                 if (fadeIn * fadeOut < bayer) discard;`
+              ? `float lodF0 = smoothstep(uLod0FadeStart, uLod0Dist, lodCamDist);
+                 if (lodU < lodF0) discard;`
+              : `float lodF0 = smoothstep(uLod0FadeStart, uLod0Dist, lodCamDist);
+                 float lodF1 = smoothstep(uLod1FadeStart, uLod1Dist, lodCamDist);
+                 if (lodU >= lodF0 || lodU < lodF1) discard;`
           }
           if (vIsLeaf > 0.5) {
             #include <alphatest_fragment>
@@ -199,12 +368,16 @@ ${BAYER_DITHER_GLSL}`
           '#include <lights_fragment_end>',
           /* glsl */ `
           #include <lights_fragment_end>
-          // Cheap backlit translucency when sun is behind canopy relative to camera
+          // Identical backlit translucency factor to impostor shader (0.65 * dayFactor * RECIPROCAL_PI)
           if (vIsLeaf > 0.5) {
             vec3 treeViewDir = normalize(vTreeWorldPos - uCameraPos);
             float backLight = pow(max(dot(treeViewDir, uSunDir), 0.0), 3.0);
             float dayFactor = 1.0 - uNightBlend;
-            reflectedLight.directDiffuse += diffuseColor.rgb * uSunColor * (backLight * 0.65 * dayFactor);
+            reflectedLight.directDiffuse += diffuseColor.rgb * uSunColor * (backLight * 0.65 * dayFactor * RECIPROCAL_PI);
+          }
+          if (uDebugLodColors > 0.5) {
+            reflectedLight.directDiffuse = ${debugColorGlsl} * 0.65;
+            reflectedLight.indirectDiffuse = ${debugColorGlsl} * 0.35;
           }
           `
         );
@@ -232,35 +405,55 @@ ${BAYER_DITHER_GLSL}`
       .replace('#include <project_vertex>', WORLD_POS_GLSL_PROJECT);
   };
 
+  const shadowOnlyMaterial = new THREE.MeshBasicMaterial({
+    colorWrite: false,
+    depthWrite: false,
+    fog: false,
+    side: THREE.DoubleSide,
+  });
+
   const impostorMaterials: THREE.ShaderMaterial[] = [];
 
   const createImpostorMaterial = (
     colorAtlas: THREE.Texture,
     normalAtlas: THREE.Texture,
-    cols: number,
-    rows: number,
-    viewsPerModel: number
+    layout: ImpostorAtlasLayout
   ): THREE.ShaderMaterial => {
     const mat = new THREE.ShaderMaterial({
       uniforms: {
         uColorAtlas: { value: colorAtlas },
         uNormalAtlas: { value: normalAtlas },
-        uCols: { value: cols },
-        uRows: { value: rows },
-        uViewsPerModel: { value: viewsPerModel },
+        uColorCols: { value: layout.colorCols },
+        uColorRows: { value: layout.colorRows },
+        uNormalCols: { value: layout.normalCols },
+        uNormalRows: { value: layout.normalRows },
+        uHorizViews: { value: layout.horizViews },
+        uViewsPerModel: { value: layout.viewsPerModel },
+        uColorVScale: { value: layout.colorVScale },
+        uNormalVOffset: { value: layout.normalVOffset },
+        uNormalVScale: { value: layout.normalVScale },
+        uColorPadU: { value: 0.5 / Math.max(1, layout.atlasW) },
+        uColorPadV: { value: 0.5 / Math.max(1, layout.atlasH) },
         uTreeTime: uniforms.uTreeTime,
         uWindStrength: uniforms.uWindStrength,
         uSunDir: uniforms.uSunDir,
         uSunColor: uniforms.uSunColor,
         uHemiSkyColor: uniforms.uHemiSkyColor,
         uHemiGroundColor: uniforms.uHemiGroundColor,
+        uAmbientColor: uniforms.uAmbientColor,
         uFogColor: uniforms.uFogColor,
         uFogNear: uniforms.uFogNear,
         uFogFar: uniforms.uFogFar,
+        uFogDensity: uniforms.uFogDensity,
+        uFogMode: uniforms.uFogMode,
+        uLod1FadeStart: uniforms.uLod1FadeStart,
         uLod1Dist: uniforms.uLod1Dist,
+        uMaxFadeStart: uniforms.uMaxFadeStart,
         uMaxPropDist: uniforms.uMaxPropDist,
+        uClassifyMargin: uniforms.uClassifyMargin,
         uNightBlend: uniforms.uNightBlend,
         uCameraPos: uniforms.uCameraPos,
+        uDebugLodColors: uniforms.uDebugLodColors,
       },
       side: THREE.DoubleSide,
       transparent: false,
@@ -274,17 +467,60 @@ ${BAYER_DITHER_GLSL}`
 
         uniform float uTreeTime;
         uniform float uWindStrength;
-        uniform float uCols;
-        uniform float uRows;
+        uniform float uColorCols;
+        uniform float uColorRows;
+        uniform float uNormalCols;
+        uniform float uNormalRows;
+        uniform float uHorizViews;
         uniform float uViewsPerModel;
+        uniform float uColorVScale;
+        uniform float uNormalVOffset;
+        uniform float uNormalVScale;
+        uniform float uColorPadU;
+        uniform float uColorPadV;
+        uniform float uLod1FadeStart;
+        uniform float uMaxPropDist;
+        uniform float uClassifyMargin;
         uniform vec3 uCameraPos;
 
-        varying vec2 vAtlasUv;
+        varying vec2 vColorUvA;
+        varying vec2 vColorUvB;
+        varying vec2 vColorUvTop;
+        varying vec2 vNormalUvA;
+        varying vec2 vNormalUvB;
+        varying vec2 vNormalUvTop;
+        varying float vViewBlend;
+        varying float vTopBlend;
+        varying float vViewYawA;
+        varying float vViewYawB;
+        varying float vTreeRotY;
         varying vec3 vWorldPos;
         varying vec3 vOrigin;
         varying vec3 vTint;
         varying float vNoFade;
-        varying float vViewYaw;
+        varying float vFogDepth;
+
+        vec2 impostorColorCellUv(float slotIdx, vec2 localUv) {
+          float col = mod(slotIdx, uColorCols);
+          float rowFromTop = floor(slotIdx / uColorCols);
+          float rowUv = (uColorRows - 1.0) - rowFromTop;
+          float cw = 1.0 / uColorCols;
+          float ch = uColorVScale / uColorRows;
+          vec2 cMin = vec2(col * cw + uColorPadU, rowUv * ch + uColorPadV);
+          vec2 cMax = vec2((col + 1.0) * cw - uColorPadU, (rowUv + 1.0) * ch - uColorPadV);
+          return mix(cMin, cMax, localUv);
+        }
+
+        vec2 impostorNormalCellUv(float slotIdx, vec2 localUv) {
+          float col = mod(slotIdx, uNormalCols);
+          float rowFromTop = floor(slotIdx / uNormalCols);
+          float rowUv = (uNormalRows - 1.0) - rowFromTop;
+          float cw = 1.0 / uNormalCols;
+          float ch = uNormalVScale / uNormalRows;
+          vec2 cMin = vec2(col * cw + uColorPadU, uNormalVOffset + rowUv * ch + uColorPadV);
+          vec2 cMax = vec2((col + 1.0) * cw - uColorPadU, uNormalVOffset + (rowUv + 1.0) * ch - uColorPadV);
+          return mix(cMin, cMax, localUv);
+        }
 
         void main() {
           vec3 instOrigin = vec3(0.0);
@@ -294,107 +530,196 @@ ${BAYER_DITHER_GLSL}`
             instScale = length(instanceMatrix[0].xyz);
           #endif
 
-          // Cylindrical billboard facing camera on XZ plane
-          vec2 toCam = uCameraPos.xz - instOrigin.xz;
-          float distXZ = max(length(toCam), 0.001);
-          vec2 fwd = toCam / distXZ;
-          vec2 right = vec2(fwd.y, -fwd.x);
+          vec2 toCamXZ = uCameraPos.xz - instOrigin.xz;
+          float distXZ = length(toCamXZ);
 
+          // Static impostor culling in vertex shader: collapse quad outside clip space when too close, too far, or freed
+          float cullMin = uLod1FadeStart - uClassifyMargin;
+          float cullMax = uMaxPropDist + uClassifyMargin;
+          if (aImpostorSize.x <= 0.0 || (aNoFade < 0.5 && (distXZ < cullMin || distXZ > cullMax))) {
+            gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+            return;
+          }
+
+          float safeDistXZ = max(distXZ, 0.001);
+          vec2 fwd2 = toCamXZ / safeDistXZ;
+          vec3 fwdXZ = vec3(fwd2.x, 0.0, fwd2.y);
+          vec3 cardRight = vec3(fwd2.y, 0.0, -fwd2.x);
+
+          // Camera elevation angle: tilt card & blend to zenith view from 25 deg (0.4363 rad) to 70 deg (1.2217 rad)
+          vec3 toCam3 = uCameraPos - instOrigin;
+          float dist3 = max(length(toCam3), 0.001);
+          float elevRad = asin(clamp(toCam3.y / dist3, -1.0, 1.0));
+          float topBlend = smoothstep(0.4363323, 1.2217305, elevRad);
+
+          vec3 cardUp = normalize(mix(vec3(0.0, 1.0, 0.0), -fwdXZ, topBlend));
           float width = aImpostorSize.x * instScale;
           float height = aImpostorSize.y * instScale;
+          float cardH = mix(height, width, topBlend);
+          float localY = mix(position.y, position.y - 0.5, topBlend);
 
           // Subtle top sway synced to global windStrength
           float phase = fract(sin(dot(instOrigin.xz, vec2(12.9898, 78.233))) * 43758.5453) * 6.2831853;
           float topMask = clamp(position.y, 0.0, 1.0);
           float sway = sin(uTreeTime * 1.2 + phase) * 0.14 * uWindStrength * topMask;
 
-          vec3 worldPos = instOrigin;
-          worldPos.xz += right * (position.x * width + sway);
-          worldPos.y += position.y * height;
+          vec3 pivot = instOrigin + vec3(0.0, height * 0.55 * topBlend, 0.0);
+          vec3 worldPos = pivot + cardRight * (position.x * width + sway) + cardUp * (localY * cardH);
 
-          // Pick closest horizontal angle out of 8 views relative to instance yaw
-          float camAz = atan(fwd.x, fwd.y);
+          // Pick 2 closest horizontal azimuth views for smooth blending around the tree
+          float camAz = atan(fwd2.x, fwd2.y);
           float relAz = camAz - aTreeRotY;
           float normAz = fract(relAz / 6.2831853 + 1.0);
-          float viewIdx = floor(normAz * uViewsPerModel + 0.5);
-          if (viewIdx >= uViewsPerModel) viewIdx = 0.0;
+          float azFrac = normAz * uHorizViews;
+          float v0 = floor(azFrac);
+          float vBlend = azFrac - v0;
+          float viewA = mod(v0, uHorizViews);
+          float viewB = mod(v0 + 1.0, uHorizViews);
 
-          float slotIdx = aModelId * uViewsPerModel + viewIdx;
-          float col = mod(slotIdx, uCols);
-          float rowFromTop = floor(slotIdx / uCols);
-          float rowUv = (uRows - 1.0) - rowFromTop;
+          float baseSlot = aModelId * uViewsPerModel;
+          float slotA = baseSlot + viewA;
+          float slotB = baseSlot + viewB;
+          float slotTop = baseSlot + uHorizViews; // index 8 = zenith view
 
-          vec2 cellSize = vec2(1.0 / uCols, 1.0 / uRows);
-          vec2 pad = cellSize * 0.015;
-          vec2 cellMin = vec2(col, rowUv) * cellSize + pad;
-          vec2 cellMax = vec2(col + 1.0, rowUv + 1.0) * cellSize - pad;
-          vAtlasUv = mix(cellMin, cellMax, uv);
+          // Rotate zenith UV to keep world-space canopy orientation fixed as camera orbits
+          float topRot = camAz - aTreeRotY;
+          vec2 cuv = uv - 0.5;
+          float ctr = cos(topRot);
+          float str = sin(topRot);
+          vec2 topUv = clamp(vec2(cuv.x * ctr - cuv.y * str, cuv.x * str + cuv.y * ctr) + 0.5, 0.0, 1.0);
 
+          vColorUvA = impostorColorCellUv(slotA, uv);
+          vColorUvB = impostorColorCellUv(slotB, uv);
+          vColorUvTop = impostorColorCellUv(slotTop, topUv);
+          vNormalUvA = impostorNormalCellUv(slotA, uv);
+          vNormalUvB = impostorNormalCellUv(slotB, uv);
+          vNormalUvTop = impostorNormalCellUv(slotTop, topUv);
+
+          vViewBlend = vBlend;
+          vTopBlend = topBlend;
+          vViewYawA = (viewA / uHorizViews) * 6.2831853 + aTreeRotY;
+          vViewYawB = (viewB / uHorizViews) * 6.2831853 + aTreeRotY;
+          vTreeRotY = aTreeRotY;
           vWorldPos = worldPos;
           vOrigin = instOrigin;
           vTint = aTintColor;
           vNoFade = aNoFade;
-          vViewYaw = (viewIdx / uViewsPerModel) * 6.2831853 + aTreeRotY;
 
-          gl_Position = projectionMatrix * viewMatrix * vec4(worldPos, 1.0);
+          vec4 mvPosition = viewMatrix * vec4(worldPos, 1.0);
+          vFogDepth = -mvPosition.z;
+          gl_Position = projectionMatrix * mvPosition;
         }
       `,
       fragmentShader: /* glsl */ `
+        #define TREE_RECIPROCAL_PI 0.3183098861837907
+
         uniform sampler2D uColorAtlas;
         uniform sampler2D uNormalAtlas;
         uniform vec3 uSunDir;
         uniform vec3 uSunColor;
         uniform vec3 uHemiSkyColor;
         uniform vec3 uHemiGroundColor;
+        uniform vec3 uAmbientColor;
         uniform vec3 uFogColor;
         uniform float uFogNear;
         uniform float uFogFar;
+        uniform float uFogDensity;
+        uniform float uFogMode;
+        uniform float uLod1FadeStart;
         uniform float uLod1Dist;
+        uniform float uMaxFadeStart;
         uniform float uMaxPropDist;
         uniform float uNightBlend;
         uniform vec3 uCameraPos;
+        uniform float uDebugLodColors;
 
-        varying vec2 vAtlasUv;
+        varying vec2 vColorUvA;
+        varying vec2 vColorUvB;
+        varying vec2 vColorUvTop;
+        varying vec2 vNormalUvA;
+        varying vec2 vNormalUvB;
+        varying vec2 vNormalUvTop;
+        varying float vViewBlend;
+        varying float vTopBlend;
+        varying float vViewYawA;
+        varying float vViewYawB;
+        varying float vTreeRotY;
         varying vec3 vWorldPos;
         varying vec3 vOrigin;
         varying vec3 vTint;
         varying float vNoFade;
-        varying float vViewYaw;
+        varying float vFogDepth;
 
-        ${BAYER_DITHER_GLSL}
+        ${COMPLEMENTARY_DITHER_GLSL}
 
-        void main() {
-          vec4 albedoSample = texture2D(uColorAtlas, vAtlasUv);
-          if (albedoSample.a < 0.48) discard;
-
-          if (vNoFade < 0.5) {
-            float camDist = length(vOrigin.xz - uCameraPos.xz);
-            float bayer = treeBayer4x4(gl_FragCoord.xy);
-            float fadeIn = smoothstep(uLod1Dist - 16.0, uLod1Dist, camDist);
-            float fadeOut = 1.0 - smoothstep(uMaxPropDist - 180.0, uMaxPropDist, camDist);
-            if (fadeIn * fadeOut < bayer) discard;
-          }
-
-          vec3 encN = texture2D(uNormalAtlas, vAtlasUv).rgb * 2.0 - 1.0;
-          // Rotate baked model-space normal by instance azimuth
-          float cy = cos(vViewYaw);
-          float sy = sin(vViewYaw);
-          vec3 N = normalize(vec3(
+        vec3 decodeRotatedNormal(vec2 nUv, float yaw) {
+          vec3 encN = texture2D(uNormalAtlas, nUv).rgb * 2.0 - 1.0;
+          float cy = cos(yaw);
+          float sy = sin(yaw);
+          return normalize(vec3(
             encN.x * cy + encN.z * sy,
             max(encN.y, -0.35),
             -encN.x * sy + encN.z * cy
           ));
+        }
 
+        void main() {
+          // Complementary IGN dither matches LOD1 exactly (LOD2 draws iff u < f1 && u >= fMax)
+          if (vNoFade < 0.5) {
+            float camDist = length(vOrigin.xz - uCameraPos.xz);
+            float lodU = treeLodThreshold(gl_FragCoord.xy, vOrigin);
+            float f1 = smoothstep(uLod1FadeStart, uLod1Dist, camDist);
+            float fMax = smoothstep(uMaxFadeStart, uMaxPropDist, camDist);
+            if (lodU >= f1 || lodU < fMax) discard;
+          }
+
+          vec4 colA = texture2D(uColorAtlas, vColorUvA);
+          vec4 colB = texture2D(uColorAtlas, vColorUvB);
+          vec4 horizCol = mix(colA, colB, vViewBlend);
+          vec4 finalSample = horizCol;
+          if (vTopBlend > 0.001) {
+            vec4 topCol = texture2D(uColorAtlas, vColorUvTop);
+            finalSample = mix(horizCol, topCol, vTopBlend);
+          }
+          if (finalSample.a < 0.5) discard;
+
+          vec3 nA = decodeRotatedNormal(vNormalUvA, vViewYawA);
+          vec3 nB = decodeRotatedNormal(vNormalUvB, vViewYawB);
+          vec3 N = normalize(mix(nA, nB, vViewBlend));
+          if (vTopBlend > 0.001) {
+            vec3 nTop = decodeRotatedNormal(vNormalUvTop, vTreeRotY);
+            N = normalize(mix(N, nTop, vTopBlend));
+          }
+
+          vec3 albedoRgb = finalSample.rgb * vTint;
+
+          // Exact Three.js r155+ MeshLambertMaterial equation + identical translucency
           float ndl = max(dot(N, uSunDir), 0.0);
+          vec3 hemiIrradiance = mix(uHemiGroundColor, uHemiSkyColor, N.y * 0.5 + 0.5);
           vec3 viewDir = normalize(vWorldPos - uCameraPos);
-          float backLight = pow(max(dot(viewDir, uSunDir), 0.0), 3.0) * (1.0 - uNightBlend) * 0.45;
-          vec3 hemi = mix(uHemiGroundColor, uHemiSkyColor, N.y * 0.5 + 0.5);
-          vec3 lit = albedoSample.rgb * vTint * (hemi * 0.95 + uSunColor * (ndl * 0.85 + backLight));
+          float backLight = pow(max(dot(viewDir, uSunDir), 0.0), 3.0);
+          float dayFactor = 1.0 - uNightBlend;
 
-          float fragDist = length(vWorldPos - uCameraPos);
-          float fogFactor = smoothstep(uFogNear, uFogFar, fragDist);
-          vec3 finalCol = mix(lit, uFogColor, fogFactor);
-          gl_FragColor = vec4(finalCol, 1.0);
+          vec3 directDiffuse = albedoRgb * uSunColor * ((ndl + backLight * 0.65 * dayFactor) * TREE_RECIPROCAL_PI);
+          vec3 indirectDiffuse = albedoRgb * (hemiIrradiance + uAmbientColor) * TREE_RECIPROCAL_PI;
+          vec3 outgoingLight = directDiffuse + indirectDiffuse;
+
+          if (uDebugLodColors > 0.5) {
+            outgoingLight = vec3(0.18, 0.48, 0.98) * (0.65 + 0.35 * ndl);
+          }
+
+          gl_FragColor = vec4(outgoingLight, 1.0);
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
+
+          // Exact Three.js Fog / FogExp2 using view-space depth (-mvPosition.z)
+          if (uFogMode > 1.5) {
+            float fogFactor = 1.0 - exp(-uFogDensity * uFogDensity * vFogDepth * vFogDepth);
+            gl_FragColor.rgb = mix(gl_FragColor.rgb, uFogColor, fogFactor);
+          } else if (uFogMode > 0.5) {
+            float fogFactor = smoothstep(uFogNear, uFogFar, vFogDepth);
+            gl_FragColor.rgb = mix(gl_FragColor.rgb, uFogColor, fogFactor);
+          }
         }
       `,
     });
@@ -407,17 +732,33 @@ ${BAYER_DITHER_GLSL}`
     lod0Material,
     lod1Material,
     depthMaterial,
+    shadowOnlyMaterial,
     createImpostorMaterial,
+    setDebugLodColors(enabled: boolean) {
+      uniforms.uDebugLodColors.value = enabled ? 1.0 : 0.0;
+    },
+    getDebugLodColors() {
+      return uniforms.uDebugLodColors.value > 0.5;
+    },
     updateEnvironment(params) {
       uniforms.uTreeTime.value = params.timeSec;
       uniforms.uWindStrength.value = params.windStrength;
       uniforms.uSunDir.value.copy(params.sunDir).normalize();
-      uniforms.uSunColor.value.copy(params.sunColor);
-      uniforms.uHemiSkyColor.value.copy(params.hemiSkyColor);
-      uniforms.uHemiGroundColor.value.copy(params.hemiGroundColor);
+      const sunInt = params.sunIntensity ?? 1.0;
+      uniforms.uSunColor.value.copy(params.sunColor).multiplyScalar(sunInt);
+      const hemiInt = params.hemiIntensity ?? 1.0;
+      uniforms.uHemiSkyColor.value.copy(params.hemiSkyColor).multiplyScalar(hemiInt);
+      uniforms.uHemiGroundColor.value.copy(params.hemiGroundColor).multiplyScalar(hemiInt);
+      if (params.ambientColor) {
+        uniforms.uAmbientColor.value.copy(params.ambientColor).multiplyScalar(params.ambientIntensity ?? 1.0);
+      } else {
+        uniforms.uAmbientColor.value.setRGB(0, 0, 0);
+      }
       uniforms.uFogColor.value.copy(params.fogColor);
       uniforms.uFogNear.value = params.fogNear;
       uniforms.uFogFar.value = params.fogFar;
+      uniforms.uFogDensity.value = params.fogDensity ?? 0.0;
+      uniforms.uFogMode.value = params.fogMode ?? 1;
       uniforms.uNightBlend.value = params.nightBlend;
       uniforms.uCameraPos.value.copy(params.cameraPos);
     },
@@ -425,6 +766,7 @@ ${BAYER_DITHER_GLSL}`
       lod0Material.dispose();
       lod1Material.dispose();
       depthMaterial.dispose();
+      shadowOnlyMaterial.dispose();
       for (const m of impostorMaterials) m.dispose();
     },
   };

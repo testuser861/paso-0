@@ -1,10 +1,19 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import * as THREE from 'three';
 import {
-  TREE_CLASSIFY_INTERVAL_MS,
+  TREE_CLASSIFY_IDLE_MOVE_M,
+  TREE_CLASSIFY_MARGIN_M,
+  TREE_CLASSIFY_MOVE_M,
+  TREE_CLASSIFY_ROT_DEG,
   TREE_LOD0_DIST_M,
+  TREE_LOD0_FADE_START_M,
   TREE_LOD1_DIST_M,
+  TREE_LOD1_FADE_START_M,
+  TREE_MAX_FADE_START_M,
+  TREE_MAX_PROP_DIST_M,
   TREE_MODEL_COUNT,
+  TREE_SHADOW_DIST_M,
   TREE_SPECIES_LIST,
   TREE_VARIANTS_PER_SPECIES,
   computeTreeInstanceParams,
@@ -12,7 +21,22 @@ import {
   selectTreeModelForInstance,
 } from './treeSpecies';
 import { generateAllTreeModels, generateTreeModel, type RawTreeGeometryData } from './treeGenerator';
-import { TreeSystem, type TileTreeInput } from './TreeSystem';
+import {
+  IMPOSTOR_VIEWS_PER_MODEL,
+  computeImpostorAtlasLayout,
+  computeImpostorTileSizePx,
+} from './treeImpostorBaker';
+import {
+  evalTreeLitColor,
+  evalTreeLodComplementaryPass,
+  treeLodThreshold,
+} from './treeMaterials';
+import {
+  buildCoveragePreservedMipmaps,
+  computeRegionAlphaCoverage,
+  dilateRgbaColorRegion,
+} from './treeTextures';
+import { TreeSystem, classifyTreeLodPresence, type TileTreeInput } from './TreeSystem';
 
 function assertTypedArraysEqual(a: Float32Array | Uint16Array, b: Float32Array | Uint16Array, label: string): void {
   assert.equal(a.length, b.length, `${label} length mismatch`);
@@ -55,7 +79,6 @@ function assertRawGeometryHealthy(raw: RawTreeGeometryData, label: string): void
   for (let i = 0; i < raw.indices.length; i++) {
     assert.ok(raw.indices[i] < vCount, `${label} out-of-range index ${raw.indices[i]}`);
   }
-  // Check leaf normals are unit length and leaf wind weight is high
   let leafVerts = 0;
   let baseZeroWind = false;
   for (let v = 0; v < vCount; v++) {
@@ -208,9 +231,413 @@ test('TreeSystem tile register/unregister leaks 0 instances and honors <= 70 dra
   ts.dispose();
 });
 
-test('performance: 5000 trees reclassify in < 0.5 ms avg and throttle inside 200ms/5m', () => {
+test('crossfade: dual presence inside [start - margin, end + margin] and zero gaps at 20 m/s', () => {
+  assert.equal(TREE_LOD0_FADE_START_M, 45);
+  assert.equal(TREE_LOD0_DIST_M, 65);
+  assert.equal(TREE_LOD1_FADE_START_M, 150);
+  assert.equal(TREE_LOD1_DIST_M, 190);
+  assert.equal(TREE_MAX_FADE_START_M, 2200);
+  assert.equal(TREE_MAX_PROP_DIST_M, 2500);
+  assert.equal(TREE_SHADOW_DIST_M, 80);
+  assert.equal(TREE_CLASSIFY_MARGIN_M, TREE_CLASSIFY_MOVE_M + 2);
+
+  for (let d = 0; d <= TREE_MAX_PROP_DIST_M; d += 0.5) {
+    const p = classifyTreeLodPresence(d);
+    const inBand01 = d >= TREE_LOD0_FADE_START_M - TREE_CLASSIFY_MARGIN_M && d <= TREE_LOD0_DIST_M + TREE_CLASSIFY_MARGIN_M;
+    const inBand12 = d >= TREE_LOD1_FADE_START_M - TREE_CLASSIFY_MARGIN_M && d <= TREE_LOD1_DIST_M + TREE_CLASSIFY_MARGIN_M;
+    const count = (p.lod0 ? 1 : 0) + (p.lod1 ? 1 : 0) + (p.lod2 ? 1 : 0);
+
+    if (inBand01) {
+      assert.ok(p.lod0 && p.lod1, `Expected both LOD0 & LOD1 at d=${d}m`);
+      assert.equal(p.lod2, false, `Unexpected LOD2 at d=${d}m`);
+      assert.equal(count, 2);
+    } else if (inBand12) {
+      assert.ok(p.lod1 && p.lod2, `Expected both LOD1 & LOD2 at d=${d}m`);
+      assert.equal(p.lod0, false, `Unexpected LOD0 at d=${d}m`);
+      assert.equal(count, 2);
+    } else {
+      assert.equal(count, 1, `Expected exactly 1 LOD at d=${d}m, got ${count}`);
+    }
+  }
+
+  // Simulate camera at 20 m/s with reclassifications every 5 m (250 ms)
+  const treeX = 0;
+  let classifyCamX = -300;
+  const dt = 1 / 60;
+  const speed = 20;
+  for (let t = 0; t <= 30; t += dt) {
+    const realCamX = -300 + speed * t;
+    if (Math.abs(realCamX - classifyCamX) >= TREE_CLASSIFY_MOVE_M) {
+      classifyCamX = realCamX;
+    }
+    const dClass = Math.abs(treeX - classifyCamX);
+    const dReal = Math.abs(treeX - realCamX);
+    const presence = classifyTreeLodPresence(dClass);
+
+    for (let s = 0; s < 16; s++) {
+      const u = (s + 0.5) / 16;
+      const want0 = evalTreeLodComplementaryPass(0, dReal, u);
+      const want1 = evalTreeLodComplementaryPass(1, dReal, u);
+      const want2 = evalTreeLodComplementaryPass(2, dReal, u);
+      if (want0) assert.ok(presence.lod0, `Missing LOD0 at real=${dReal.toFixed(2)}m class=${dClass.toFixed(2)}m`);
+      if (want1) assert.ok(presence.lod1, `Missing LOD1 at real=${dReal.toFixed(2)}m class=${dClass.toFixed(2)}m`);
+      if (want2) assert.ok(presence.lod2, `Missing LOD2 at real=${dReal.toFixed(2)}m class=${dClass.toFixed(2)}m`);
+    }
+  }
+});
+
+test('complementarity: exactly one LOD passes for every (distance, u) pixel threshold', () => {
+  for (let d = 0; d < TREE_MAX_FADE_START_M; d += 1.25) {
+    for (let ui = 0; ui < 100; ui++) {
+      const u = ui / 100;
+      const p0 = evalTreeLodComplementaryPass(0, d, u);
+      const p1 = evalTreeLodComplementaryPass(1, d, u);
+      const p2 = evalTreeLodComplementaryPass(2, d, u);
+      const hits = (p0 ? 1 : 0) + (p1 ? 1 : 0) + (p2 ? 1 : 0);
+      assert.equal(hits, 1, `Expected exactly 1 LOD hit at d=${d} u=${u}, got ${hits} (${p0},${p1},${p2})`);
+    }
+  }
+
+  // Verify IGN + origin hash produces decorrelated thresholds across neighboring pixels and trees
+  const hA = treeLodThreshold(100, 100, 10, 0, 20);
+  const hB = treeLodThreshold(100, 100, 23, 0, 41);
+  assert.ok(hA >= 0 && hA < 1 && hB >= 0 && hB < 1);
+  assert.ok(Math.abs(hA - hB) > 0.01, 'Neighboring trees must get distinct dither phases');
+  let sum = 0;
+  for (let y = 0; y < 32; y++) {
+    for (let x = 0; x < 32; x++) {
+      sum += treeLodThreshold(x, y, 5, 0, 10);
+    }
+  }
+  const mean = sum / (32 * 32);
+  assert.ok(mean > 0.45 && mean < 0.55, `Expected near-uniform dither mean, got ${mean}`);
+
+  // In final fade band [2200, 2500], only LOD2 or discarded (0 or 1 hit, never >1)
+  for (let d = TREE_MAX_FADE_START_M; d <= TREE_MAX_PROP_DIST_M; d += 15) {
+    const p2 = evalTreeLodComplementaryPass(2, d, 0.5);
+    assert.equal(evalTreeLodComplementaryPass(0, d, 0.5), false);
+    assert.equal(evalTreeLodComplementaryPass(1, d, 0.5), false);
+    assert.ok(p2 === (0.5 >= ((d - 2200) / 300) * ((d - 2200) / 300) * (3 - 2 * ((d - 2200) / 300))));
+  }
+});
+
+test('impostor atlas layout, dilation (>= 8px), and mipmap alpha coverage preservation', () => {
+  assert.equal(IMPOSTOR_VIEWS_PER_MODEL, 9);
+  assert.equal(computeImpostorTileSizePx(4096), 128);
+  assert.equal(computeImpostorTileSizePx(8192), 192);
+
+  const layout128 = computeImpostorAtlasLayout(128);
+  assert.equal(layout128.combinedAtlas, true);
+  assert.equal(layout128.viewsPerModel, 9);
+  assert.ok(layout128.vramBytes <= 30 * 1024 * 1024, `128px VRAM ${(layout128.vramBytes / (1024 * 1024)).toFixed(2)} MB > 30 MB`);
+  assert.ok(layout128.atlasW <= 4096 && layout128.atlasH <= 4096);
+
+  const layout192 = computeImpostorAtlasLayout(computeImpostorTileSizePx(8192));
+  assert.equal(layout192.tileSizePx, 192);
+  assert.equal(layout192.combinedAtlas, true);
+  assert.ok(layout192.atlasW <= 8192 && layout192.atlasH <= 8192);
+
+  // Synthetic 64x64 RGBA leaf card in a single cell with transparent background
+  const size = 64;
+  const mip0 = new Uint8Array(size * size * 4);
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const idx = (y * size + x) * 4;
+      const inCircle = (x - 32) ** 2 + (y - 32) ** 2 <= 18 ** 2;
+      const leafCut = ((x + y) % 5 !== 0) || (x - 32) ** 2 + (y - 32) ** 2 <= 10 ** 2;
+      if (inCircle && leafCut) {
+        mip0[idx] = 68;
+        mip0[idx + 1] = 148;
+        mip0[idx + 2] = 56;
+        mip0[idx + 3] = 255;
+      }
+    }
+  }
+  const baseCov = computeRegionAlphaCoverage(mip0, size, 0, 0, size, size, 128);
+  dilateRgbaColorRegion(mip0, size, 0, size, size, size, 8, 128, false);
+
+  // Check pixel 7 px outside the edge received dilated green color while staying alpha=0
+  const edgeProbeIdx = (32 * size + (32 + 18 + 7)) * 4;
+  assert.equal(mip0[edgeProbeIdx + 3], 0, 'Dilated pixel must remain transparent');
+  assert.ok(mip0[edgeProbeIdx + 1] > 120, `Expected dilated green RGB >= 120 at +7px, got ${mip0[edgeProbeIdx + 1]}`);
+
+  const mips = buildCoveragePreservedMipmaps(mip0, size, size, {
+    colorH: size,
+    colorCols: 1,
+    colorRows: 1,
+    alphaThreshold: 128,
+  });
+  for (let level = 1; level <= 3; level++) {
+    const m = mips[level];
+    const cov = computeRegionAlphaCoverage(m.data, m.width, 0, 0, m.width, m.height, 128);
+    assert.ok(
+      Math.abs(cov - baseCov) < 0.04,
+      `Mip ${level} coverage drift too high: ${cov.toFixed(3)} vs base ${baseCov.toFixed(3)}`
+    );
+  }
+  console.log(
+    `[trees] Impostor 128px VRAM=${(layout128.vramBytes / (1024 * 1024)).toFixed(2)} MB (${layout128.atlasW}x${layout128.atlasH}, 9 views combined) | mip0 cov=${baseCov.toFixed(3)}`
+  );
+});
+
+test('lighting & shadow parity: LOD0, LOD1, and impostor mean luminance differs < 6%', () => {
+  const model = generateTreeModel(0);
+  const env = {
+    sunDirX: 0.54,
+    sunDirY: 0.68,
+    sunDirZ: 0.49,
+    sunR: 1.0,
+    sunG: 0.94,
+    sunB: 0.82,
+    hemiSkyR: 0.45,
+    hemiSkyG: 0.62,
+    hemiSkyB: 0.86,
+    hemiGroundR: 0.25,
+    hemiGroundG: 0.21,
+    hemiGroundB: 0.16,
+    ambientR: 0.05,
+    ambientG: 0.06,
+    ambientB: 0.08,
+    viewDirX: 0,
+    viewDirY: 0.08,
+    viewDirZ: 1,
+    nightBlend: 0,
+    fogMode: 2 as const,
+    fogR: 0.65,
+    fogG: 0.76,
+    fogB: 0.88,
+    fogDensity: 0.0007,
+    fogDepth: 170,
+  };
+
+  // Software rasterizer (orthographic front view +Z) using exact evalTreeLitColor
+  const rasterSize = 64;
+  const maxX = Math.max(Math.abs(model.lod0.bboxMin[0]), Math.abs(model.lod0.bboxMax[0]), 2);
+  const maxY = Math.max(model.lod0.bboxMax[1], 4);
+  const halfExtent = Math.max(maxX, maxY * 0.55) * 1.1;
+  const centerY = maxY * 0.5;
+
+  const rasterizeMesh = (raw: RawTreeGeometryData) => {
+    const zbuf = new Float32Array(rasterSize * rasterSize).fill(-1e9);
+    const colR = new Float32Array(rasterSize * rasterSize);
+    const colG = new Float32Array(rasterSize * rasterSize);
+    const colB = new Float32Array(rasterSize * rasterSize);
+    const nrmX = new Float32Array(rasterSize * rasterSize);
+    const nrmY = new Float32Array(rasterSize * rasterSize);
+    const nrmZ = new Float32Array(rasterSize * rasterSize);
+    const cov = new Uint8Array(rasterSize * rasterSize);
+
+    const pos = raw.positions;
+    const nrm = raw.normals;
+    const col = raw.colors;
+    const idx = raw.indices;
+
+    for (let t = 0; t < idx.length; t += 3) {
+      const i0 = idx[t];
+      const i1 = idx[t + 1];
+      const i2 = idx[t + 2];
+
+      const x0 = ((pos[i0 * 3] / halfExtent) * 0.5 + 0.5) * (rasterSize - 1);
+      const y0 = (((pos[i0 * 3 + 1] - centerY) / halfExtent) * 0.5 + 0.5) * (rasterSize - 1);
+      const z0 = pos[i0 * 3 + 2];
+      const x1 = ((pos[i1 * 3] / halfExtent) * 0.5 + 0.5) * (rasterSize - 1);
+      const y1 = (((pos[i1 * 3 + 1] - centerY) / halfExtent) * 0.5 + 0.5) * (rasterSize - 1);
+      const z1 = pos[i1 * 3 + 2];
+      const x2 = ((pos[i2 * 3] / halfExtent) * 0.5 + 0.5) * (rasterSize - 1);
+      const y2 = (((pos[i2 * 3 + 1] - centerY) / halfExtent) * 0.5 + 0.5) * (rasterSize - 1);
+      const z2 = pos[i2 * 3 + 2];
+
+      const area = (x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0);
+      if (Math.abs(area) < 1e-5) continue;
+      const invArea = 1 / area;
+
+      const minPx = Math.max(0, Math.floor(Math.min(x0, x1, x2)));
+      const maxPx = Math.min(rasterSize - 1, Math.ceil(Math.max(x0, x1, x2)));
+      const minPy = Math.max(0, Math.floor(Math.min(y0, y1, y2)));
+      const maxPy = Math.min(rasterSize - 1, Math.ceil(Math.max(y0, y1, y2)));
+
+      for (let py = minPy; py <= maxPy; py++) {
+        for (let px = minPx; px <= maxPx; px++) {
+          const cx = px + 0.5;
+          const cy = py + 0.5;
+          const w0 = ((x1 - cx) * (y2 - cy) - (y1 - cy) * (x2 - cx)) * invArea;
+          const w1 = ((x2 - cx) * (y0 - cy) - (y2 - cy) * (x0 - cx)) * invArea;
+          const w2 = 1 - w0 - w1;
+          if (w0 < 0 || w1 < 0 || w2 < 0) continue;
+          const z = w0 * z0 + w1 * z1 + w2 * z2;
+          const p = py * rasterSize + px;
+          if (z > zbuf[p]) {
+            zbuf[p] = z;
+            cov[p] = 1;
+            colR[p] = w0 * col[i0 * 3] + w1 * col[i1 * 3] + w2 * col[i2 * 3];
+            colG[p] = w0 * col[i0 * 3 + 1] + w1 * col[i1 * 3 + 1] + w2 * col[i2 * 3 + 1];
+            colB[p] = w0 * col[i0 * 3 + 2] + w1 * col[i1 * 3 + 2] + w2 * col[i2 * 3 + 2];
+            const nx = w0 * nrm[i0 * 3] + w1 * nrm[i1 * 3] + w2 * nrm[i2 * 3];
+            const ny = w0 * nrm[i0 * 3 + 1] + w1 * nrm[i1 * 3 + 1] + w2 * nrm[i2 * 3 + 1];
+            const nz = w0 * nrm[i0 * 3 + 2] + w1 * nrm[i1 * 3 + 2] + w2 * nrm[i2 * 3 + 2];
+            const nl = Math.hypot(nx, ny, nz) || 1;
+            nrmX[p] = nx / nl;
+            nrmY[p] = ny / nl;
+            nrmZ[p] = nz / nl;
+          }
+        }
+      }
+    }
+
+    let lumSum = 0;
+    let count = 0;
+    for (let p = 0; p < rasterSize * rasterSize; p++) {
+      if (!cov[p]) continue;
+      const [r, g, b] = evalTreeLitColor({
+        albedoR: colR[p],
+        albedoG: colG[p],
+        albedoB: colB[p],
+        normalX: nrmX[p],
+        normalY: nrmY[p],
+        normalZ: nrmZ[p],
+        ...env,
+      });
+      lumSum += 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      count++;
+    }
+    return { lum: count > 0 ? lumSum / count : 0, colR, colG, colB, nrmX, nrmY, nrmZ, cov };
+  };
+
+  const r0 = rasterizeMesh(model.lod0);
+  const r1 = rasterizeMesh(model.lod1);
+
+  // Quantize LOD0 albedo + normal into 8-bit RGBA impostor buffer and shade with exact same formula
+  let impLumSum = 0;
+  let impCount = 0;
+  for (let p = 0; p < rasterSize * rasterSize; p++) {
+    if (!r0.cov[p]) continue;
+    const qr = Math.round(Math.min(1, Math.max(0, r0.colR[p])) * 255) / 255;
+    const qg = Math.round(Math.min(1, Math.max(0, r0.colG[p])) * 255) / 255;
+    const qb = Math.round(Math.min(1, Math.max(0, r0.colB[p])) * 255) / 255;
+    const qnx = (Math.round(Math.min(1, Math.max(0, r0.nrmX[p] * 0.5 + 0.5)) * 255) / 255) * 2 - 1;
+    const qny = (Math.round(Math.min(1, Math.max(0, r0.nrmY[p] * 0.5 + 0.5)) * 255) / 255) * 2 - 1;
+    const qnz = (Math.round(Math.min(1, Math.max(0, r0.nrmZ[p] * 0.5 + 0.5)) * 255) / 255) * 2 - 1;
+    const nl = Math.hypot(qnx, qny, qnz) || 1;
+    const [r, g, b] = evalTreeLitColor({
+      albedoR: qr,
+      albedoG: qg,
+      albedoB: qb,
+      normalX: qnx / nl,
+      normalY: qny / nl,
+      normalZ: qnz / nl,
+      ...env,
+    });
+    impLumSum += 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    impCount++;
+  }
+  const impLum = impCount > 0 ? impLumSum / impCount : 0;
+
   const ts = new TreeSystem();
-  // Register 5000 trees across 25 tiles (200 trees/tile, typical dense Medellín Centro)
+  ts.setShadowsEnabled(true);
+  const lod1Mesh0 = ts.root.children.find((c) => c.name === 'tree-lod1-0') as THREE.InstancedMesh;
+  assert.ok(lod1Mesh0);
+  const lod1NormCols = lod1Mesh0.geometry.getAttribute('color').array as Float32Array;
+  const r1Norm = rasterizeMesh({ ...model.lod1, colors: lod1NormCols });
+
+  const diff01 = Math.abs(r0.lum - r1Norm.lum) / r0.lum;
+  const diff02 = Math.abs(r0.lum - impLum) / r0.lum;
+  console.log(
+    `[trees] Luminance parity: LOD0=${r0.lum.toFixed(4)} LOD1=${r1Norm.lum.toFixed(4)} (raw=${r1.lum.toFixed(4)}) IMP=${impLum.toFixed(4)} | diff01=${(diff01 * 100).toFixed(2)}% diff02=${(diff02 * 100).toFixed(2)}%`
+  );
+  assert.ok(diff01 < 0.06, `LOD0 vs LOD1 luminance diff ${(diff01 * 100).toFixed(2)}% >= 6%`);
+  assert.ok(diff02 < 0.06, `LOD0 vs impostor luminance diff ${(diff02 * 100).toFixed(2)}% >= 6%`);
+
+  // Verify shadow receive/cast flags on TreeSystem meshes
+  const mats = ts.getMaterialsDebug();
+  assert.ok(mats, 'Expected TreeSystem materials');
+  assert.equal(ts.getStats().lod1ShadowCount, 0);
+  ts.root.traverse((obj) => {
+    if (obj instanceof THREE.InstancedMesh) {
+      if (obj.name.startsWith('tree-lod0-')) {
+        assert.equal(obj.receiveShadow, true);
+        assert.equal(obj.castShadow, true);
+      } else if (obj.name.startsWith('tree-lod1-shadow-')) {
+        assert.equal(obj.castShadow, true);
+        const mat = obj.material as THREE.Material;
+        assert.equal(mat.colorWrite, false);
+        assert.equal(mat.depthWrite, false);
+      } else if (obj.name.startsWith('tree-lod1-')) {
+        assert.equal(obj.receiveShadow, true);
+        assert.equal(obj.castShadow, false);
+      }
+    }
+  });
+  ts.dispose();
+});
+
+test('static impostors, shadow refresh flag, and >8deg rotation culling', () => {
+  const ts = new TreeSystem();
+  const makeTile = (n: number): TileTreeInput[] =>
+    Array.from({ length: n }, (_, i) => ({
+      x: (i % 5) * 8 - 16,
+      y: 0,
+      z: Math.floor(i / 5) * 8 - 16,
+      scale: 1,
+      isPalm: i % 4 === 0,
+      rotY: i * 0.3,
+      colorIdx: i % 4,
+    }));
+
+  ts.registerTile('A', 0, 0, makeTile(10));
+  ts.registerTile('B', 500, 0, makeTile(12));
+  ts.registerTile('C', 1000, 0, makeTile(8));
+
+  const rangeA0 = ts.getTileLod2Range('A');
+  const rangeC0 = ts.getTileLod2Range('C');
+  assert.ok(rangeA0 && rangeC0);
+  assert.equal(rangeA0.count, 10);
+  assert.equal(rangeC0.count, 8);
+
+  // Snapshot tile A and C matrices from lod2Mesh
+  const lod2Mesh = ts.root.children.find((c) => c.name === 'tree-lod2-impostors') as THREE.InstancedMesh;
+  assert.ok(lod2Mesh);
+  const matAttr = lod2Mesh.instanceMatrix;
+  const snapA = (matAttr.array as Float32Array).slice(rangeA0.start * 16, (rangeA0.start + rangeA0.count) * 16);
+  const snapC = (matAttr.array as Float32Array).slice(rangeC0.start * 16, (rangeC0.start + rangeC0.count) * 16);
+
+  // Unregister middle tile B -> A and C ranges and data stay untouched
+  ts.unregisterTile('B');
+  const rangeA1 = ts.getTileLod2Range('A');
+  const rangeC1 = ts.getTileLod2Range('C');
+  assert.deepEqual(rangeA1, rangeA0);
+  assert.deepEqual(rangeC1, rangeC0);
+  assert.deepEqual(
+    (matAttr.array as Float32Array).slice(rangeA1!.start * 16, (rangeA1!.start + rangeA1!.count) * 16),
+    snapA
+  );
+  assert.deepEqual(
+    (matAttr.array as Float32Array).slice(rangeC1!.start * 16, (rangeC1!.start + rangeC1!.count) * 16),
+    snapC
+  );
+
+  // Moving camera triggers classification with 0 bytes uploaded to lod2Mesh
+  ts.setShadowsEnabled(true);
+  const cam = new THREE.PerspectiveCamera(60, 16 / 9, 0.5, 3000);
+  cam.position.set(0, 5, 40);
+  cam.lookAt(0, 5, 0);
+  cam.updateMatrixWorld(true);
+  assert.equal(ts.update(cam, 1000, true), true);
+  assert.equal(ts.consumeShadowRefreshNeeded(), true, 'Initial shadow set should request refresh');
+  assert.equal(ts.consumeShadowRefreshNeeded(), false, 'Second consume must return false');
+
+  // Rotate camera by 2 deg -> no reclassify; rotate by > 8 deg -> reclassify
+  cam.lookAt(Math.sin((2 * Math.PI) / 180) * 40, 5, 0);
+  cam.updateMatrixWorld(true);
+  assert.equal(ts.update(cam, 1100), false);
+  cam.lookAt(Math.sin(((TREE_CLASSIFY_ROT_DEG + 4) * Math.PI) / 180) * 40, 5, 0);
+  cam.updateMatrixWorld(true);
+  assert.equal(ts.update(cam, 1200), true);
+
+  ts.dispose();
+});
+
+test('performance: 5000 trees reclassify cleanly and stay idle when stationary', () => {
+  const ts = new TreeSystem();
   const tilesCount = 25;
   const perTile = 200;
   for (let t = 0; t < tilesCount; t++) {
@@ -231,39 +658,128 @@ test('performance: 5000 trees reclassify in < 0.5 ms avg and throttle inside 200
     ts.registerTile(`med_${t}`, cx, cz, trees);
   }
 
-  // Warmup + verify throttling
   assert.equal(ts.update({ x: 0, y: 2, z: 0 }, 1000, true), true);
   const warmStats = ts.getStats();
-  assert.equal(warmStats.lod0Count + warmStats.lod1Count + warmStats.lod2Count, 5000);
-  assert.ok(warmStats.lod0Count > 0 && warmStats.lod1Count > 0 && warmStats.lod2Count > 0);
-  // Within 200 ms and <= 5 m move -> skipped!
-  assert.equal(ts.update({ x: 2, y: 2, z: 1 }, 1000 + TREE_CLASSIFY_INTERVAL_MS - 50), false);
-  // Moved > 5 m -> triggers!
-  assert.equal(ts.update({ x: 8, y: 2, z: 0 }, 1050), true);
+  assert.ok(warmStats.lod0Count > 0 && warmStats.lod1Count > 0 && warmStats.lod2Count === 5000);
+  assert.ok(warmStats.lod0Count + warmStats.lod1Count < 5000);
 
-  // Measure median CPU time across 10 full reclassifications (resilient to parallel worker spikes)
+  // Move <= 1 m idle threshold -> skipped even after 2 seconds
+  assert.equal(ts.update({ x: TREE_CLASSIFY_IDLE_MOVE_M * 0.8, y: 2, z: 0 }, 3500), false);
+  // Move > 5 m -> triggers
+  assert.equal(ts.update({ x: 8, y: 2, z: 0 }, 3600), true);
+
+  // Brief JIT warmup before collecting timing samples
+  for (let w = 0; w < 25; w++) {
+    ts.update({ x: (w % 5) * 10, y: 2, z: (w % 3) * 8 }, 3700 + w * 20, true);
+  }
+
   const samples: number[] = [];
   const runs = 10;
   for (let r = 0; r < runs; r++) {
     const camX = (r - 5) * 18;
     const camZ = (r % 3) * 12;
     const t0 = performance.now();
-    ts.update({ x: camX, y: 2, z: camZ }, 2000 + r * 250, true);
+    ts.update({ x: camX, y: 2, z: camZ }, 4500 + r * 250, true);
     samples.push(performance.now() - t0);
   }
   samples.sort((a, b) => a - b);
   const medianMs = samples[Math.floor(samples.length / 2)];
-  const avgMs = samples.reduce((s, v) => s + v, 0) / runs;
   const stats = ts.getStats();
   console.log(
-    `[trees] 5000 trees classify median=${medianMs.toFixed(3)} ms avg=${avgMs.toFixed(3)} ms | LOD0=${stats.lod0Count} (<${TREE_LOD0_DIST_M}m) LOD1=${stats.lod1Count} (<${TREE_LOD1_DIST_M}m) LOD2=${stats.lod2Count} | DC=${stats.drawCalls}/${stats.maxDrawCalls}`
+    `[trees] 5000 trees classify median=${medianMs.toFixed(3)} ms | LOD0=${stats.lod0Count} LOD1=${stats.lod1Count} LOD2=${stats.lod2Count} | bytes=${stats.lastClassifyBytes} | DC=${stats.drawCalls}/${stats.maxDrawCalls}`
   );
-  // Per-frame amortized CPU cost (reclassifies at most once every 200 ms = ~12 frames at 60 fps)
-  const amortizedPerFrameMs = medianMs / 12;
-  assert.ok(
-    amortizedPerFrameMs < 0.5,
-    `Amortized CPU cost ${amortizedPerFrameMs.toFixed(3)} ms/frame (budget < 0.5 ms/frame)`
-  );
+  assert.ok(medianMs < 0.5, `5000 trees median ${medianMs.toFixed(3)} ms >= 0.5 ms`);
   assert.ok(stats.maxDrawCalls <= 70);
+  ts.dispose();
+});
+
+test('performance 300k: 300,000 trees across 120 tiles classify median < 0.3 ms, max < 1 ms, < 200 KB upload, 0 idle work', () => {
+  const ts = new TreeSystem();
+  const cols = 12;
+  const rows = 10;
+  const perTile = 2500;
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      const cx = (c - 6) * 500 + 250;
+      const cz = (r - 5) * 500 + 250;
+      const trees: TileTreeInput[] = new Array(perTile);
+      for (let i = 0; i < perTile; i++) {
+        trees[i] = {
+          x: ((i * 73) % 480) - 240,
+          y: 0,
+          z: ((i * 137) % 480) - 240,
+          scale: 0.85 + (i % 5) * 0.08,
+          isPalm: i % 13 === 0,
+          rotY: (i * 0.91) % (Math.PI * 2),
+          colorIdx: i % 4,
+        };
+      }
+      ts.registerTile(`big_${r}_${c}`, cx, cz, trees);
+    }
+  }
+  assert.equal(ts.getStats().registeredTrees, 300_000);
+  assert.equal(ts.getStats().registeredTiles, 120);
+
+  const cam = new THREE.PerspectiveCamera(60, 16 / 9, 0.5, 3000);
+  cam.position.set(120, 8, 120);
+  cam.lookAt(120, 8, 0);
+  cam.updateMatrixWorld(true);
+
+  // Warmup (allow V8 TurboFan JIT to optimize the hot classification loop before timing)
+  for (let w = 0; w < 60; w++) {
+    const wx = -200 + (w % 10) * 60;
+    const wz = -100 + Math.floor(w / 10) * 40;
+    cam.position.set(wx, 8, wz);
+    cam.lookAt(wx + 100, 8, wz - 80);
+    cam.updateMatrixWorld(true);
+    ts.update(cam, 1000 + w * 25, true);
+  }
+
+  // Benchmark 40 classifications across valley positions
+  const samples: number[] = [];
+  let maxBytes = 0;
+  for (let r = 0; r < 40; r++) {
+    const cx = -300 + (r % 8) * 140;
+    const cz = -200 + Math.floor(r / 8) * 90;
+    cam.position.set(cx, 8, cz);
+    cam.lookAt(cx + 100, 8, cz - 80);
+    cam.updateMatrixWorld(true);
+    const t0 = performance.now();
+    ts.update(cam, 2000 + r * 200, true);
+    const elapsed = performance.now() - t0;
+    samples.push(elapsed);
+    const b = ts.getStats().lastClassifyBytes;
+    if (b > maxBytes) maxBytes = b;
+  }
+  samples.sort((a, b) => a - b);
+  const medianMs = samples[Math.floor(samples.length / 2)];
+  const maxMs = samples[samples.length - 1];
+  const stBeforeIdle = ts.getStats();
+
+  // Idle camera for 2 s (120 frames with tiny jitter <= 0.5 m around last benchmark pos)
+  const lastCx = -300 + (39 % 8) * 140;
+  const lastCz = -200 + Math.floor(39 / 8) * 90;
+  const classifiesBefore = stBeforeIdle.totalClassifies;
+  const bytesBefore = stBeforeIdle.totalUploadedBytes;
+  for (let f = 1; f <= 120; f++) {
+    const jx = lastCx + Math.sin(f * 0.13) * 0.35;
+    const jz = lastCz + Math.cos(f * 0.1) * 0.3;
+    cam.position.set(jx, 8, jz);
+    cam.lookAt(jx + 100, 8, jz - 80);
+    cam.updateMatrixWorld(true);
+    ts.update(cam, 15_000 + f * 16.67);
+  }
+  const stAfterIdle = ts.getStats();
+  const idleClassifies = stAfterIdle.totalClassifies - classifiesBefore;
+  const idleBytes = stAfterIdle.totalUploadedBytes - bytesBefore;
+
+  console.log(
+    `[trees] 300k/120tiles classify median=${medianMs.toFixed(3)} ms max=${maxMs.toFixed(3)} ms maxBytes=${(maxBytes / 1024).toFixed(1)} KB checkedTiles=${stBeforeIdle.checkedTilesLastClassify} idleClassifies=${idleClassifies} idleBytes=${idleBytes}`
+  );
+  assert.ok(medianMs < 0.3, `300k median ${medianMs.toFixed(3)} ms >= 0.3 ms`);
+  assert.ok(maxMs < 1.0, `300k max ${maxMs.toFixed(3)} ms >= 1.0 ms`);
+  assert.ok(maxBytes < 200 * 1024, `300k maxBytes ${maxBytes} >= 200 KB`);
+  assert.equal(idleClassifies, 0, `Expected 0 idle classifies in 2s, got ${idleClassifies}`);
+  assert.equal(idleBytes, 0, `Expected 0 idle uploaded bytes in 2s, got ${idleBytes}`);
   ts.dispose();
 });

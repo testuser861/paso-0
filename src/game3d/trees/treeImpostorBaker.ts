@@ -1,10 +1,15 @@
 import * as THREE from 'three';
 import { buildTreeBufferGeometry, type GeneratedTreeModel } from './treeGenerator';
 import { TREE_MODEL_COUNT } from './treeSpecies';
+import { buildCoveragePreservedMipmaps, dilateRgbaColorRegion } from './treeTextures';
 
-export const IMPOSTOR_VIEWS_PER_MODEL = 8;
-export const IMPOSTOR_ATLAS_COLS = 16;
-export const IMPOSTOR_ATLAS_ROWS = 12; // 16 * 12 = 192 == 24 models * 8 views
+export const IMPOSTOR_HORIZ_VIEWS = 8;
+export const IMPOSTOR_TOP_VIEW_INDEX = 8;
+export const IMPOSTOR_VIEWS_PER_MODEL = 9; // 8 horizontal azimuths + 1 zenith (top-down)
+export const IMPOSTOR_ATLAS_COLS = 18;
+export const IMPOSTOR_ATLAS_ROWS = 12; // 18 * 12 = 216 == 24 models * 9 views
+export const IMPOSTOR_NORMAL_COLS = 36;
+export const IMPOSTOR_NORMAL_ROWS = 6; // 36 * 6 = 216 == 24 models * 9 views at half tile resolution
 
 export interface ImpostorModelMetric {
   width: number;
@@ -13,16 +18,83 @@ export interface ImpostorModelMetric {
   centerZ: number;
 }
 
+export interface ImpostorAtlasLayout {
+  colorCols: number;
+  colorRows: number;
+  normalCols: number;
+  normalRows: number;
+  horizViews: number;
+  viewsPerModel: number;
+  tileSizePx: number;
+  normalTileSizePx: number;
+  atlasW: number;
+  atlasH: number;
+  colorH: number;
+  normalH: number;
+  combinedAtlas: boolean;
+  /** Fraction of total atlas height occupied by color region (v in [0, colorVScale]). */
+  colorVScale: number;
+  /** V offset where normal region starts (v in [normalVOffset, normalVOffset + normalVScale]). */
+  normalVOffset: number;
+  normalVScale: number;
+  vramBytes: number;
+}
+
 export interface BakedTreeImpostorAtlas {
   colorTexture: THREE.Texture;
   normalTexture: THREE.Texture;
   metrics: ImpostorModelMetric[];
+  layout: ImpostorAtlasLayout;
   cols: number;
   rows: number;
   viewsPerModel: number;
+  horizViews: number;
   tileSizePx: number;
+  combinedAtlas: boolean;
+  vramBytes: number;
   bakeMs: number;
   dispose: () => void;
+}
+
+export function computeImpostorTileSizePx(maxTextureSize: number): number {
+  return maxTextureSize >= 8192 ? 192 : 128;
+}
+
+export function computeImpostorAtlasLayout(tileSizePx: number): ImpostorAtlasLayout {
+  const normalTileSizePx = Math.max(1, tileSizePx >> 1);
+  const atlasW = IMPOSTOR_ATLAS_COLS * tileSizePx;
+  const colorH = IMPOSTOR_ATLAS_ROWS * tileSizePx;
+  const normalH = IMPOSTOR_NORMAL_ROWS * normalTileSizePx;
+  const atlasH = colorH + normalH;
+  // Exact RGBA8 bytes including full mipmap chain (~4/3)
+  let vramBytes = 0;
+  let mw = atlasW;
+  let mh = atlasH;
+  for (;;) {
+    vramBytes += mw * mh * 4;
+    if (mw === 1 && mh === 1) break;
+    mw = Math.max(1, mw >> 1);
+    mh = Math.max(1, mh >> 1);
+  }
+  return {
+    colorCols: IMPOSTOR_ATLAS_COLS,
+    colorRows: IMPOSTOR_ATLAS_ROWS,
+    normalCols: IMPOSTOR_NORMAL_COLS,
+    normalRows: IMPOSTOR_NORMAL_ROWS,
+    horizViews: IMPOSTOR_HORIZ_VIEWS,
+    viewsPerModel: IMPOSTOR_VIEWS_PER_MODEL,
+    tileSizePx,
+    normalTileSizePx,
+    atlasW,
+    atlasH,
+    colorH,
+    normalH,
+    combinedAtlas: true,
+    colorVScale: colorH / atlasH,
+    normalVOffset: colorH / atlasH,
+    normalVScale: normalH / atlasH,
+    vramBytes,
+  };
 }
 
 function computeModelImpostorMetrics(models: ReadonlyArray<GeneratedTreeModel>): ImpostorModelMetric[] {
@@ -43,8 +115,12 @@ function computeModelImpostorMetrics(models: ReadonlyArray<GeneratedTreeModel>):
 }
 
 /**
- * Bakes all 24 tree models from 8 horizontal azimuths into shared Color and Normal atlases
- * at 256 px per view (4096x3072) when supported by GPU, else 128 px per view (2048x1536).
+ * Bakes all 24 tree models from 8 horizontal azimuths + 1 zenith view into a single
+ * combined linear RGBA atlas:
+ * - Color region: 18x12 grid of 128px (2304x1536) — or 192px when maxTextureSize >= 8192
+ * - Normal region: 36x6 grid of 64px (2304x384) packed beneath color
+ * Total at 128px = 2304x1920 = 17.7 MB base / 23.6 MB with full mipmaps (<= 30 MB).
+ * Color is dilated >= 8 px into transparent pixels and mipmaps preserve alpha coverage per cell.
  */
 export function bakeTreeImpostorAtlas(
   renderer: THREE.WebGLRenderer,
@@ -53,12 +129,11 @@ export function bakeTreeImpostorAtlas(
 ): BakedTreeImpostorAtlas {
   const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
   const maxTexSize = renderer.capabilities?.maxTextureSize ?? 2048;
-  const tileSizePx = maxTexSize >= 4096 ? 256 : 128;
-  const atlasW = IMPOSTOR_ATLAS_COLS * tileSizePx;
-  const atlasH = IMPOSTOR_ATLAS_ROWS * tileSizePx;
+  const tileSizePx = computeImpostorTileSizePx(maxTexSize);
+  const layout = computeImpostorAtlasLayout(tileSizePx);
   const metrics = computeModelImpostorMetrics(models);
 
-  const colorRT = new THREE.WebGLRenderTarget(atlasW, atlasH, {
+  const colorRT = new THREE.WebGLRenderTarget(layout.atlasW, layout.colorH, {
     minFilter: THREE.LinearFilter,
     magFilter: THREE.LinearFilter,
     format: THREE.RGBAFormat,
@@ -66,9 +141,9 @@ export function bakeTreeImpostorAtlas(
     depthBuffer: true,
     stencilBuffer: false,
   });
-  colorRT.texture.colorSpace = THREE.SRGBColorSpace;
+  colorRT.texture.colorSpace = THREE.NoColorSpace;
 
-  const normalRT = new THREE.WebGLRenderTarget(atlasW, atlasH, {
+  const normalRT = new THREE.WebGLRenderTarget(layout.atlasW, layout.normalH, {
     minFilter: THREE.LinearFilter,
     magFilter: THREE.LinearFilter,
     format: THREE.RGBAFormat,
@@ -78,6 +153,7 @@ export function bakeTreeImpostorAtlas(
   });
   normalRT.texture.colorSpace = THREE.NoColorSpace;
 
+  // Bake linear RGB albedo directly into colorRT (matches NoColorSpace combined atlas with zero sRGB double-decode)
   const albedoMat = new THREE.ShaderMaterial({
     uniforms: { uMap: { value: foliageAtlas } },
     side: THREE.DoubleSide,
@@ -161,7 +237,16 @@ export function bakeTreeImpostorAtlas(
     builtGeos.push(buildTreeBufferGeometry(models[mIdx].lod0));
   }
 
-  const renderPass = (rt: THREE.WebGLRenderTarget, mat: THREE.ShaderMaterial, clearR: number, clearG: number, clearB: number): void => {
+  const renderPass = (
+    rt: THREE.WebGLRenderTarget,
+    mat: THREE.ShaderMaterial,
+    cols: number,
+    rows: number,
+    cellPx: number,
+    clearR: number,
+    clearG: number,
+    clearB: number
+  ): void => {
     renderer.setRenderTarget(rt);
     renderer.setScissorTest(false);
     renderer.setClearColor(new THREE.Color(clearR, clearG, clearB), 0.0);
@@ -175,23 +260,27 @@ export function bakeTreeImpostorAtlas(
       const halfW = metric.width * 0.5;
       const halfH = metric.height * 0.5;
       const midY = models[mIdx].lod0.bboxMin[1] + metric.height * 0.48;
+      const camDist = Math.max(24, metric.width * 2.2);
+
+      camera.near = 0.5;
+      camera.far = Math.max(80, metric.width * 4 + metric.height * 2 + camDist);
+
+      // 8 horizontal azimuth views
       camera.left = -halfW;
       camera.right = halfW;
       camera.top = halfH;
       camera.bottom = -halfH;
-      camera.near = 0.5;
-      camera.far = Math.max(80, metric.width * 4 + metric.height * 2);
+      camera.up.set(0, 1, 0);
       camera.updateProjectionMatrix();
 
-      const camDist = Math.max(24, metric.width * 2.2);
-      for (let v = 0; v < IMPOSTOR_VIEWS_PER_MODEL; v++) {
+      for (let v = 0; v < IMPOSTOR_HORIZ_VIEWS; v++) {
         const slotIdx = mIdx * IMPOSTOR_VIEWS_PER_MODEL + v;
-        const col = slotIdx % IMPOSTOR_ATLAS_COLS;
-        const rowFromTop = Math.floor(slotIdx / IMPOSTOR_ATLAS_COLS);
-        const vpX = col * tileSizePx;
-        const vpY = (IMPOSTOR_ATLAS_ROWS - 1 - rowFromTop) * tileSizePx;
+        const col = slotIdx % cols;
+        const rowFromTop = Math.floor(slotIdx / cols);
+        const vpX = col * cellPx;
+        const vpY = (rows - 1 - rowFromTop) * cellPx;
 
-        const az = (v / IMPOSTOR_VIEWS_PER_MODEL) * Math.PI * 2;
+        const az = (v / IMPOSTOR_HORIZ_VIEWS) * Math.PI * 2;
         camera.position.set(
           metric.centerX + Math.sin(az) * camDist,
           midY + metric.height * 0.06,
@@ -199,17 +288,78 @@ export function bakeTreeImpostorAtlas(
         );
         camera.lookAt(metric.centerX, midY, metric.centerZ);
 
-        renderer.setViewport(vpX, vpY, tileSizePx, tileSizePx);
-        renderer.setScissor(vpX, vpY, tileSizePx, tileSizePx);
+        renderer.setViewport(vpX, vpY, cellPx, cellPx);
+        renderer.setScissor(vpX, vpY, cellPx, cellPx);
         renderer.clearDepth();
         renderer.render(bakeScene, camera);
       }
+
+      // View 8: zenith (top-down) view using square crown bounds
+      const topSlotIdx = mIdx * IMPOSTOR_VIEWS_PER_MODEL + IMPOSTOR_TOP_VIEW_INDEX;
+      const tCol = topSlotIdx % cols;
+      const tRowFromTop = Math.floor(topSlotIdx / cols);
+      const tvpX = tCol * cellPx;
+      const tvpY = (rows - 1 - tRowFromTop) * cellPx;
+
+      camera.left = -halfW;
+      camera.right = halfW;
+      camera.top = halfW;
+      camera.bottom = -halfW;
+      camera.up.set(0, 0, -1);
+      camera.updateProjectionMatrix();
+      camera.position.set(metric.centerX, midY + camDist, metric.centerZ);
+      camera.lookAt(metric.centerX, midY, metric.centerZ);
+
+      renderer.setViewport(tvpX, tvpY, cellPx, cellPx);
+      renderer.setScissor(tvpX, tvpY, cellPx, cellPx);
+      renderer.clearDepth();
+      renderer.render(bakeScene, camera);
     }
+    camera.up.set(0, 1, 0);
   };
 
+  let combinedData: Uint8Array;
   try {
-    renderPass(colorRT, albedoMat, 0.2, 0.35, 0.18);
-    renderPass(normalRT, normalMat, 0.5, 0.85, 0.5);
+    renderPass(
+      colorRT,
+      albedoMat,
+      layout.colorCols,
+      layout.colorRows,
+      layout.tileSizePx,
+      0.2,
+      0.35,
+      0.18
+    );
+    renderPass(
+      normalRT,
+      normalMat,
+      layout.normalCols,
+      layout.normalRows,
+      layout.normalTileSizePx,
+      0.5,
+      0.85,
+      0.5
+    );
+
+    const colorBytes = layout.atlasW * layout.colorH * 4;
+    const normalBytes = layout.atlasW * layout.normalH * 4;
+    combinedData = new Uint8Array(colorBytes + normalBytes);
+    renderer.readRenderTargetPixels(
+      colorRT,
+      0,
+      0,
+      layout.atlasW,
+      layout.colorH,
+      combinedData.subarray(0, colorBytes)
+    );
+    renderer.readRenderTargetPixels(
+      normalRT,
+      0,
+      0,
+      layout.atlasW,
+      layout.normalH,
+      combinedData.subarray(colorBytes, colorBytes + normalBytes)
+    );
   } finally {
     renderer.setRenderTarget(prevTarget);
     renderer.autoClear = prevAutoClear;
@@ -218,24 +368,79 @@ export function bakeTreeImpostorAtlas(
     renderer.setScissor(prevScissor);
     renderer.setScissorTest(prevScissorTest);
     renderer.toneMapping = prevToneMapping;
+    colorRT.dispose();
+    normalRT.dispose();
     for (const g of builtGeos) g.dispose();
     albedoMat.dispose();
     normalMat.dispose();
   }
 
+  // Dilate color (>= 8 px) and normal (>= 6 px) into transparent pixels per cell
+  dilateRgbaColorRegion(
+    combinedData,
+    layout.atlasW,
+    0,
+    layout.colorH,
+    layout.tileSizePx,
+    layout.tileSizePx,
+    8,
+    128,
+    false
+  );
+  dilateRgbaColorRegion(
+    combinedData,
+    layout.atlasW,
+    layout.colorH,
+    layout.normalH,
+    layout.normalTileSizePx,
+    layout.normalTileSizePx,
+    6,
+    128,
+    true
+  );
+
+  // Build full mipmap chain with per-cell alpha coverage preservation on color and renormalized normals
+  const mipmaps = buildCoveragePreservedMipmaps(combinedData, layout.atlasW, layout.atlasH, {
+    colorH: layout.colorH,
+    colorCols: layout.colorCols,
+    colorRows: layout.colorRows,
+    normalH: layout.normalH,
+    alphaThreshold: 128,
+  });
+
+  const combinedTexture = new THREE.DataTexture(
+    mipmaps[0].data,
+    layout.atlasW,
+    layout.atlasH,
+    THREE.RGBAFormat
+  );
+  combinedTexture.mipmaps = mipmaps as unknown as THREE.DataTexture['mipmaps'];
+  combinedTexture.colorSpace = THREE.NoColorSpace;
+  combinedTexture.flipY = false;
+  combinedTexture.unpackAlignment = 1;
+  combinedTexture.generateMipmaps = false;
+  combinedTexture.minFilter = THREE.LinearMipmapLinearFilter;
+  combinedTexture.magFilter = THREE.LinearFilter;
+  combinedTexture.wrapS = THREE.ClampToEdgeWrapping;
+  combinedTexture.wrapT = THREE.ClampToEdgeWrapping;
+  combinedTexture.needsUpdate = true;
+
   const bakeMs = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0;
   return {
-    colorTexture: colorRT.texture,
-    normalTexture: normalRT.texture,
+    colorTexture: combinedTexture,
+    normalTexture: combinedTexture,
     metrics,
-    cols: IMPOSTOR_ATLAS_COLS,
-    rows: IMPOSTOR_ATLAS_ROWS,
+    layout,
+    cols: layout.colorCols,
+    rows: layout.colorRows,
     viewsPerModel: IMPOSTOR_VIEWS_PER_MODEL,
+    horizViews: IMPOSTOR_HORIZ_VIEWS,
     tileSizePx,
+    combinedAtlas: true,
+    vramBytes: layout.vramBytes,
     bakeMs,
     dispose() {
-      colorRT.dispose();
-      normalRT.dispose();
+      combinedTexture.dispose();
     },
   };
 }
@@ -243,26 +448,50 @@ export function bakeTreeImpostorAtlas(
 /** Headless/no-WebGL fallback atlas (keeps TreeSystem testable & safe in Node). */
 export function createFallbackImpostorAtlas(models: ReadonlyArray<GeneratedTreeModel>): BakedTreeImpostorAtlas {
   const metrics = computeModelImpostorMetrics(models);
-  const colorData = new Uint8Array([92, 138, 72, 255]);
-  const normalData = new Uint8Array([128, 225, 128, 255]);
-  const colorTexture = new THREE.DataTexture(colorData, 1, 1, THREE.RGBAFormat);
-  colorTexture.colorSpace = THREE.SRGBColorSpace;
-  colorTexture.needsUpdate = true;
-  const normalTexture = new THREE.DataTexture(normalData, 1, 1, THREE.RGBAFormat);
-  normalTexture.colorSpace = THREE.NoColorSpace;
-  normalTexture.needsUpdate = true;
-  return {
-    colorTexture,
-    normalTexture,
-    metrics,
-    cols: IMPOSTOR_ATLAS_COLS,
-    rows: IMPOSTOR_ATLAS_ROWS,
+  const layout: ImpostorAtlasLayout = {
+    colorCols: IMPOSTOR_ATLAS_COLS,
+    colorRows: IMPOSTOR_ATLAS_ROWS,
+    normalCols: IMPOSTOR_NORMAL_COLS,
+    normalRows: IMPOSTOR_NORMAL_ROWS,
+    horizViews: IMPOSTOR_HORIZ_VIEWS,
     viewsPerModel: IMPOSTOR_VIEWS_PER_MODEL,
     tileSizePx: 1,
+    normalTileSizePx: 1,
+    atlasW: 1,
+    atlasH: 2,
+    colorH: 1,
+    normalH: 1,
+    combinedAtlas: true,
+    colorVScale: 0.5,
+    normalVOffset: 0.5,
+    normalVScale: 0.5,
+    vramBytes: 8,
+  };
+  // Bottom pixel = color (greenish linear), top pixel = normal (mostly +Y)
+  const combinedData = new Uint8Array([
+    42, 86, 28, 255,
+    128, 232, 128, 255,
+  ]);
+  const combinedTexture = new THREE.DataTexture(combinedData, 1, 2, THREE.RGBAFormat);
+  combinedTexture.colorSpace = THREE.NoColorSpace;
+  combinedTexture.flipY = false;
+  combinedTexture.unpackAlignment = 1;
+  combinedTexture.needsUpdate = true;
+  return {
+    colorTexture: combinedTexture,
+    normalTexture: combinedTexture,
+    metrics,
+    layout,
+    cols: layout.colorCols,
+    rows: layout.colorRows,
+    viewsPerModel: IMPOSTOR_VIEWS_PER_MODEL,
+    horizViews: IMPOSTOR_HORIZ_VIEWS,
+    tileSizePx: 1,
+    combinedAtlas: true,
+    vramBytes: 8,
     bakeMs: 0,
     dispose() {
-      colorTexture.dispose();
-      normalTexture.dispose();
+      combinedTexture.dispose();
     },
   };
 }

@@ -9,14 +9,23 @@ import {
   createFallbackImpostorAtlas,
   type BakedTreeImpostorAtlas,
 } from './treeImpostorBaker';
-import { createTreeMaterialSet, type TreeMaterialSet } from './treeMaterials';
 import {
-  TREE_CLASSIFY_INTERVAL_MS,
-  TREE_CLASSIFY_MOVE_M,
+  createTreeMaterialSet,
+  type TreeEnvironmentParams,
+  type TreeMaterialSet,
+} from './treeMaterials';
+import {
+  TREE_CLASSIFY_IDLE_MOVE_M,
+  TREE_CLASSIFY_MARGIN_M,
+  TREE_CLASSIFY_ROT_DEG,
+  TREE_FRUSTUM_PAD_M,
   TREE_LOD0_DIST_M,
+  TREE_LOD0_FADE_START_M,
   TREE_LOD1_DIST_M,
+  TREE_LOD1_FADE_START_M,
   TREE_MAX_PROP_DIST_M,
   TREE_MODEL_COUNT,
+  TREE_SHADOW_DIST_M,
   TREE_SPECIES_LIST,
   TREE_VARIANTS_PER_SPECIES,
   computeTreeInstanceParams,
@@ -47,23 +56,81 @@ export interface TreeNurseryModelInfo {
 export interface TreeSystemStats {
   catalogBuildMs: number;
   impostorBakeMs: number;
+  impostorVramMb: number;
+  impostorCombinedAtlas: boolean;
   registeredTrees: number;
   registeredTiles: number;
+  checkedTilesLastClassify: number;
   lod0Count: number;
   lod1Count: number;
+  lod1ShadowCount: number;
   lod2Count: number;
+  lod2BufferSlots: number;
+  lod2FreeSlots: number;
   drawCalls: number;
   maxDrawCalls: number;
+  shadowOnlyDrawCalls: number;
   lastClassifyMs: number;
+  lastClassifyBytes: number;
+  totalClassifies: number;
+  totalUploadedBytes: number;
+  classifiesPerSec: number;
+  uploadKbPerSec: number;
   capacityTotal: number;
   speciesCount: number;
   modelCount: number;
   impostorTileSizePx: number;
+  debugLodColors: boolean;
+}
+
+export interface TreeLodPresence {
+  lod0: boolean;
+  lod1: boolean;
+  lod2: boolean;
+  lod1Shadow: boolean;
+}
+
+/**
+ * Pure distance classification rule shared by `TreeSystem.update` and tests.
+ * Inside each fade band `[start - margin, end + margin]`, the tree exists in BOTH neighboring LODs.
+ */
+export function classifyTreeLodPresence(
+  distXZ: number,
+  lod0FadeStart = TREE_LOD0_FADE_START_M,
+  lod0End = TREE_LOD0_DIST_M,
+  lod1FadeStart = TREE_LOD1_FADE_START_M,
+  lod1End = TREE_LOD1_DIST_M,
+  maxDist = TREE_MAX_PROP_DIST_M,
+  shadowDist = TREE_SHADOW_DIST_M,
+  margin = TREE_CLASSIFY_MARGIN_M
+): TreeLodPresence {
+  const lod0 = distXZ <= lod0End + margin;
+  const lod1 = distXZ >= lod0FadeStart - margin && distXZ <= lod1End + margin;
+  const lod2 = distXZ >= lod1FadeStart - margin && distXZ <= maxDist + margin;
+  const lod1Shadow = distXZ > lod0End + margin && distXZ <= shadowDist + margin;
+  return { lod0, lod1, lod2, lod1Shadow };
+}
+
+interface FreeRange {
+  start: number;
+  length: number;
 }
 
 interface StoredTileRecord {
   key: string;
+  keyHash: number;
   count: number;
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+  minZ: number;
+  maxZ: number;
+  maxTreeHeight: number;
+  lod2Start: number;
+  lod2Count: number;
+  lastVisitStamp: number;
+  gridCells: number[];
   modelIds: Uint8Array;
   posX: Float32Array;
   posY: Float32Array;
@@ -75,6 +142,14 @@ interface StoredTileRecord {
   tintR: Float32Array;
   tintG: Float32Array;
   tintB: Float32Array;
+  /** Compact 4x4 spatial sub-cells within the tile so 197m classify skips distant quarters of 500m tiles */
+  subCellCount: number;
+  subCellStart: Int32Array;
+  subCellLen: Int32Array;
+  subCellMinX: Float32Array;
+  subCellMaxX: Float32Array;
+  subCellMinZ: Float32Array;
+  subCellMaxZ: Float32Array;
 }
 
 interface PoolGrowthState {
@@ -82,14 +157,89 @@ interface PoolGrowthState {
   count: number;
 }
 
+const TILE_GRID_CELL_M = 500;
+const TILE_GRID_OFFSET = 32768;
+const TILE_GRID_STRIDE = 65536;
 const POOL_BLOCK_SIZE = 128;
-const LOD2_MAX_BLOCK = 512;
+const LOD2_MIN_GROW_BLOCK = 1024;
 const INITIAL_LOD0_CAP = 64;
 const INITIAL_LOD1_CAP = 128;
-const INITIAL_LOD2_CAP = 512;
+const INITIAL_LOD1_SHADOW_CAP = 64;
+const INITIAL_LOD2_CAP = 1024;
+const TILE_SUB_GRID = 4;
+const TILE_SUB_CELLS = TILE_SUB_GRID * TILE_SUB_GRID;
+const COS_ROT_TRIGGER = Math.cos((TREE_CLASSIFY_ROT_DEG * Math.PI) / 180);
+const STAT_WINDOW_MS = 1000;
+const STAT_HISTORY_CAP = 128;
+
+/**
+ * Normalizes LOD1 vertex color luminance against LOD0 (separately for leaves vs wood)
+ * directly on the GPU BufferGeometry without modifying treeGenerator.ts.
+ */
+function matchLod1LuminanceToLod0(
+  lod0: GeneratedTreeModel['lod0'],
+  lod1: GeneratedTreeModel['lod1'],
+  lod1Geo: THREE.BufferGeometry
+): void {
+  const calc = (raw: GeneratedTreeModel['lod0']) => {
+    let lSum = 0;
+    let lCnt = 0;
+    let wSum = 0;
+    let wCnt = 0;
+    const cols = raw.colors;
+    const isLeaf = raw.isLeaf;
+    const count = isLeaf.length;
+    for (let i = 0; i < count; i++) {
+      const o = i * 3;
+      const lum = 0.2126 * cols[o] + 0.7152 * cols[o + 1] + 0.0722 * cols[o + 2];
+      if (isLeaf[i] > 0.5) {
+        lSum += lum;
+        lCnt++;
+      } else {
+        wSum += lum;
+        wCnt++;
+      }
+    }
+    return {
+      leaf: lCnt > 0 ? lSum / lCnt : 0,
+      wood: wCnt > 0 ? wSum / wCnt : 0,
+    };
+  };
+  const a0 = calc(lod0);
+  const a1 = calc(lod1);
+  const leafScale = a0.leaf > 1e-4 && a1.leaf > 1e-4 ? Math.max(0.75, Math.min(1.25, a0.leaf / a1.leaf)) : 1;
+  const woodScale = a0.wood > 1e-4 && a1.wood > 1e-4 ? Math.max(0.75, Math.min(1.25, a0.wood / a1.wood)) : 1;
+  if (Math.abs(leafScale - 1) < 0.01 && Math.abs(woodScale - 1) < 0.01) return;
+
+  const colAttr = lod1Geo.getAttribute('color') as THREE.BufferAttribute | undefined;
+  if (!colAttr) return;
+  const arr = colAttr.array as Float32Array;
+  const isLeaf = lod1.isLeaf;
+  for (let i = 0; i < isLeaf.length; i++) {
+    const s = isLeaf[i] > 0.5 ? leafScale : woodScale;
+    const o = i * 3;
+    arr[o] = Math.min(1, arr[o] * s);
+    arr[o + 1] = Math.min(1, arr[o + 1] * s);
+    arr[o + 2] = Math.min(1, arr[o + 2] * s);
+  }
+  colAttr.needsUpdate = true;
+}
 
 function roundUpBlock(needed: number, block: number): number {
   return Math.max(block, Math.ceil(needed / block) * block);
+}
+
+function hashString32(s: string): number {
+  let h = 2166136261 >>> 0;
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  return h >>> 0;
+}
+
+function gridCellKey(cx: number, cz: number): number {
+  return (cx + TILE_GRID_OFFSET) * TILE_GRID_STRIDE + (cz + TILE_GRID_OFFSET);
 }
 
 function createImpostorQuadGeometry(): THREE.BufferGeometry {
@@ -116,14 +266,14 @@ function computeRotMat9(
 
   const o = idx * 9;
   out[o] = (cy * cz + sy * sx * sz) * scale;
-  out[o + 1] = (cx * sz) * scale;
+  out[o + 1] = cx * sz * scale;
   out[o + 2] = (-sy * cz + cy * sx * sz) * scale;
   out[o + 3] = (-cy * sz + sy * sx * cz) * scale;
-  out[o + 4] = (cx * cz) * scale;
+  out[o + 4] = cx * cz * scale;
   out[o + 5] = (sy * sz + cy * sx * cz) * scale;
-  out[o + 6] = (sy * cx) * scale;
+  out[o + 6] = sy * cx * scale;
   out[o + 7] = -sx * scale;
-  out[o + 8] = (cy * cx) * scale;
+  out[o + 8] = cy * cx * scale;
 }
 
 function setInstanceMatrixFromRot9(
@@ -182,6 +332,16 @@ function setInstanceMatrixScaleOnly(
   arr[o + 15] = 1;
 }
 
+function markAttrRange(attr: THREE.BufferAttribute | THREE.InterleavedBufferAttribute, startElem: number, countElem: number): void {
+  if (countElem <= 0) return;
+  const anyAttr = attr as THREE.BufferAttribute;
+  if (typeof anyAttr.clearUpdateRanges === 'function') {
+    anyAttr.clearUpdateRanges();
+    anyAttr.addUpdateRange(startElem, countElem);
+  }
+  attr.needsUpdate = true;
+}
+
 export class TreeSystem {
   readonly root = new THREE.Group();
   readonly models: GeneratedTreeModel[];
@@ -195,14 +355,21 @@ export class TreeSystem {
 
   private readonly lod0Geos: THREE.BufferGeometry[] = [];
   private readonly lod1Geos: THREE.BufferGeometry[] = [];
+  private readonly modelHeights = new Float32Array(TREE_MODEL_COUNT);
   private readonly impostorBaseGeo: THREE.BufferGeometry;
 
   private readonly lod0Meshes: THREE.InstancedMesh[] = [];
   private readonly lod1Meshes: THREE.InstancedMesh[] = [];
+  private readonly lod1ShadowMeshes: THREE.InstancedMesh[] = [];
   private readonly lod0PoolState: PoolGrowthState[] = [];
   private readonly lod1PoolState: PoolGrowthState[] = [];
+  private readonly lod1ShadowPoolState: PoolGrowthState[] = [];
+
   private lod2Mesh: THREE.InstancedMesh;
   private lod2PoolState: PoolGrowthState = { capacity: INITIAL_LOD2_CAP, count: 0 };
+  private lod2FreeList: FreeRange[] = [];
+  private lod2HighWater = 0;
+  private lod2FreeSlotTotal = 0;
   private lod2ModelIdAttr!: THREE.InstancedBufferAttribute;
   private lod2RotYAttr!: THREE.InstancedBufferAttribute;
   private lod2SizeAttr!: THREE.InstancedBufferAttribute;
@@ -210,30 +377,62 @@ export class TreeSystem {
   private lod2NoFadeAttr!: THREE.InstancedBufferAttribute;
 
   private readonly tiles = new Map<string, StoredTileRecord>();
+  private readonly tileGrid = new Map<number, StoredTileRecord[]>();
+  private visitStamp = 1;
   private totalRegisteredTrees = 0;
   private dirty = true;
+  private hasClassifiedOnce = false;
+
   private lastClassifyMs = 0;
-  private lastClassifyTimeMs = -Infinity;
+  private lastClassifyBytes = 0;
+  private checkedTilesLastClassify = 0;
   private lastCamX = Infinity;
+  private lastCamY = Infinity;
   private lastCamZ = Infinity;
+  private lastCamFwdX = 0;
+  private lastCamFwdY = 0;
+  private lastCamFwdZ = -1;
+  private hasLastCamFwd = false;
   private lastLod0Count = 0;
   private lastLod1Count = 0;
-  private lastLod2Count = 0;
+  private lastLod1ShadowCount = 0;
+  private totalClassifies = 0;
+  private totalUploadedBytes = 0;
+
+  // Rolling 1-second stats ring buffer
+  private readonly statTimes = new Float64Array(STAT_HISTORY_CAP);
+  private readonly statBytes = new Float64Array(STAT_HISTORY_CAP);
+  private statWrite = 0;
+  private statCount = 0;
+  private lastStatsNowMs = 0;
+
+  // Shadow state & change detection
+  private shadowsEnabled = true;
+  private lastShadowSetHash = 0;
+  private lastShadowSetCount = -1;
+  private shadowRefreshNeeded = false;
+  private sunDirX = 0.45;
+  private sunDirY = 0.78;
+  private sunDirZ = 0.42;
 
   // Nursery ("Vivero") inspection row group
   private nurseryGroup: THREE.Group | null = null;
   private readonly nurseryMats: THREE.Material[] = [];
-  private shadowsEnabled = true;
 
   // Reusable scratch buffers for zero-GC classification
-  private readonly lod0Desired = new Int32Array(TREE_MODEL_COUNT);
-  private readonly lod1Desired = new Int32Array(TREE_MODEL_COUNT);
   private readonly lod0Write = new Int32Array(TREE_MODEL_COUNT);
   private readonly lod1Write = new Int32Array(TREE_MODEL_COUNT);
+  private readonly lod1ShadowWrite = new Int32Array(TREE_MODEL_COUNT);
   private readonly lod0MatArrs: Array<Float32Array | null> = new Array(TREE_MODEL_COUNT).fill(null);
   private readonly lod1MatArrs: Array<Float32Array | null> = new Array(TREE_MODEL_COUNT).fill(null);
+  private readonly lod1ShadowMatArrs: Array<Float32Array | null> = new Array(TREE_MODEL_COUNT).fill(null);
   private readonly lod0ColArrs: Array<Float32Array | null> = new Array(TREE_MODEL_COUNT).fill(null);
   private readonly lod1ColArrs: Array<Float32Array | null> = new Array(TREE_MODEL_COUNT).fill(null);
+  private readonly frustumPlanes = new Float32Array(24);
+  private readonly _projScreenMatrix = new THREE.Matrix4();
+  private readonly _frustum = new THREE.Frustum();
+  private readonly _camPosScratch = new THREE.Vector3();
+  private readonly _camFwdScratch = new THREE.Vector3();
 
   constructor(options: {
     renderer?: THREE.WebGLRenderer | null;
@@ -266,31 +465,50 @@ export class TreeSystem {
     this.impostorMaterial = this.materials.createImpostorMaterial(
       this.impostorAtlas.colorTexture,
       this.impostorAtlas.normalTexture,
-      this.impostorAtlas.cols,
-      this.impostorAtlas.rows,
-      this.impostorAtlas.viewsPerModel
+      this.impostorAtlas.layout
     );
 
     this.impostorBaseGeo = createImpostorQuadGeometry();
 
-    // 24 LOD0 + 24 LOD1 InstancedMeshes
+    // 24 LOD0 + 24 LOD1 + 24 LOD1 shadow-only InstancedMeshes
     for (let m = 0; m < TREE_MODEL_COUNT; m++) {
       const g0 = buildTreeBufferGeometry(this.models[m].lod0);
       const g1 = buildTreeBufferGeometry(this.models[m].lod1);
+      matchLod1LuminanceToLod0(this.models[m].lod0, this.models[m].lod1, g1);
       this.lod0Geos.push(g0);
       this.lod1Geos.push(g1);
+      this.modelHeights[m] = Math.max(1.0, this.models[m].lod0.bboxMax[1] - this.models[m].lod0.bboxMin[1]);
 
-      const m0 = this.createStandardPoolMesh(g0, this.materials.lod0Material, INITIAL_LOD0_CAP, true, `tree-lod0-${m}`);
-      const m1 = this.createStandardPoolMesh(g1, this.materials.lod1Material, INITIAL_LOD1_CAP, false, `tree-lod1-${m}`);
+      const m0 = this.createStandardPoolMesh(
+        g0,
+        this.materials.lod0Material,
+        INITIAL_LOD0_CAP,
+        true,
+        true,
+        `tree-lod0-${m}`
+      );
+      const m1 = this.createStandardPoolMesh(
+        g1,
+        this.materials.lod1Material,
+        INITIAL_LOD1_CAP,
+        false,
+        true,
+        `tree-lod1-${m}`
+      );
+      const ms = this.createShadowOnlyPoolMesh(g1, INITIAL_LOD1_SHADOW_CAP, `tree-lod1-shadow-${m}`);
+
       this.lod0Meshes.push(m0);
       this.lod1Meshes.push(m1);
+      this.lod1ShadowMeshes.push(ms);
       this.lod0PoolState.push({ capacity: INITIAL_LOD0_CAP, count: 0 });
       this.lod1PoolState.push({ capacity: INITIAL_LOD1_CAP, count: 0 });
+      this.lod1ShadowPoolState.push({ capacity: INITIAL_LOD1_SHADOW_CAP, count: 0 });
       this.root.add(m0);
       this.root.add(m1);
+      this.root.add(ms);
     }
 
-    // 1 shared LOD2 cylindrical impostor InstancedMesh -> total max draw calls = 49 (<= 70)
+    // 1 shared static LOD2 impostor InstancedMesh -> 49 main-pass draw calls max (<= 70)
     this.lod2Mesh = this.createImpostorPoolMesh(INITIAL_LOD2_CAP);
     this.root.add(this.lod2Mesh);
   }
@@ -300,16 +518,16 @@ export class TreeSystem {
     mat: THREE.MeshLambertMaterial,
     capacity: number,
     castShadow: boolean,
+    receiveShadow: boolean,
     name: string
   ): THREE.InstancedMesh {
     const mesh = new THREE.InstancedMesh(geo, mat, capacity);
     mesh.name = name;
     mesh.count = 0;
     mesh.castShadow = castShadow;
-    mesh.receiveShadow = castShadow;
+    mesh.receiveShadow = receiveShadow;
     mesh.frustumCulled = false;
     mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-    // Allocate instanceColor buffer upfront filled with neutral white
     const colArr = new Float32Array(capacity * 3);
     colArr.fill(1.0);
     const colAttr = new THREE.InstancedBufferAttribute(colArr, 3);
@@ -318,6 +536,22 @@ export class TreeSystem {
     if (castShadow) {
       mesh.customDepthMaterial = this.materials.depthMaterial;
     }
+    return mesh;
+  }
+
+  private createShadowOnlyPoolMesh(
+    geo: THREE.BufferGeometry,
+    capacity: number,
+    name: string
+  ): THREE.InstancedMesh {
+    const mesh = new THREE.InstancedMesh(geo, this.materials.shadowOnlyMaterial, capacity);
+    mesh.name = name;
+    mesh.count = 0;
+    mesh.castShadow = this.shadowsEnabled;
+    mesh.receiveShadow = false;
+    mesh.frustumCulled = false;
+    mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    mesh.customDepthMaterial = this.materials.depthMaterial;
     return mesh;
   }
 
@@ -336,11 +570,11 @@ export class TreeSystem {
     this.lod2TintAttr = new THREE.InstancedBufferAttribute(tintArr, 3);
     this.lod2NoFadeAttr = new THREE.InstancedBufferAttribute(noFadeArr, 1);
 
-    this.lod2ModelIdAttr.setUsage(THREE.DynamicDrawUsage);
-    this.lod2RotYAttr.setUsage(THREE.DynamicDrawUsage);
-    this.lod2SizeAttr.setUsage(THREE.DynamicDrawUsage);
-    this.lod2TintAttr.setUsage(THREE.DynamicDrawUsage);
-    this.lod2NoFadeAttr.setUsage(THREE.DynamicDrawUsage);
+    this.lod2ModelIdAttr.setUsage(THREE.StaticDrawUsage);
+    this.lod2RotYAttr.setUsage(THREE.StaticDrawUsage);
+    this.lod2SizeAttr.setUsage(THREE.StaticDrawUsage);
+    this.lod2TintAttr.setUsage(THREE.StaticDrawUsage);
+    this.lod2NoFadeAttr.setUsage(THREE.StaticDrawUsage);
 
     geo.setAttribute('aModelId', this.lod2ModelIdAttr);
     geo.setAttribute('aTreeRotY', this.lod2RotYAttr);
@@ -354,15 +588,15 @@ export class TreeSystem {
     mesh.castShadow = false;
     mesh.receiveShadow = false;
     mesh.frustumCulled = false;
-    mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    mesh.instanceMatrix.setUsage(THREE.StaticDrawUsage);
     return mesh;
   }
 
-  private ensureLodPoolCapacity(lod: 0 | 1, modelIdx: number, needed: number): void {
+  private growStandardPoolCopy(lod: 0 | 1, modelIdx: number, needed: number, written: number): void {
     const state = lod === 0 ? this.lod0PoolState[modelIdx] : this.lod1PoolState[modelIdx];
     if (needed <= state.capacity) return;
 
-    const newCap = roundUpBlock(needed, POOL_BLOCK_SIZE);
+    const newCap = roundUpBlock(Math.max(needed, state.capacity * 2), POOL_BLOCK_SIZE);
     const oldMesh = lod === 0 ? this.lod0Meshes[modelIdx] : this.lod1Meshes[modelIdx];
     const geo = lod === 0 ? this.lod0Geos[modelIdx] : this.lod1Geos[modelIdx];
     const mat = lod === 0 ? this.materials.lod0Material : this.materials.lod1Material;
@@ -371,37 +605,235 @@ export class TreeSystem {
       mat,
       newCap,
       lod === 0 && this.shadowsEnabled,
+      true,
       oldMesh.name
     );
+    if (written > 0) {
+      const oldMat = oldMesh.instanceMatrix.array as Float32Array;
+      const newMat = newMesh.instanceMatrix.array as Float32Array;
+      newMat.set(oldMat.subarray(0, written * 16));
+      const oldCol = oldMesh.instanceColor!.array as Float32Array;
+      const newCol = newMesh.instanceColor!.array as Float32Array;
+      newCol.set(oldCol.subarray(0, written * 3));
+    }
     if (lod === 0) {
       newMesh.customDepthMaterial = this.materials.depthMaterial;
+      this.lod0Meshes[modelIdx] = newMesh;
+      this.lod0MatArrs[modelIdx] = newMesh.instanceMatrix.array as Float32Array;
+      this.lod0ColArrs[modelIdx] = newMesh.instanceColor!.array as Float32Array;
+    } else {
+      this.lod1Meshes[modelIdx] = newMesh;
+      this.lod1MatArrs[modelIdx] = newMesh.instanceMatrix.array as Float32Array;
+      this.lod1ColArrs[modelIdx] = newMesh.instanceColor!.array as Float32Array;
     }
     this.root.remove(oldMesh);
     oldMesh.dispose();
     this.root.add(newMesh);
-    if (lod === 0) {
-      this.lod0Meshes[modelIdx] = newMesh;
-    } else {
-      this.lod1Meshes[modelIdx] = newMesh;
-    }
     state.capacity = newCap;
   }
 
-  private ensureLod2Capacity(needed: number): void {
+  private growShadowPoolCopy(modelIdx: number, needed: number, written: number): void {
+    const state = this.lod1ShadowPoolState[modelIdx];
+    if (needed <= state.capacity) return;
+
+    const newCap = roundUpBlock(Math.max(needed, state.capacity * 2), POOL_BLOCK_SIZE);
+    const oldMesh = this.lod1ShadowMeshes[modelIdx];
+    const newMesh = this.createShadowOnlyPoolMesh(this.lod1Geos[modelIdx], newCap, oldMesh.name);
+    if (written > 0) {
+      const oldMat = oldMesh.instanceMatrix.array as Float32Array;
+      const newMat = newMesh.instanceMatrix.array as Float32Array;
+      newMat.set(oldMat.subarray(0, written * 16));
+    }
+    this.lod1ShadowMeshes[modelIdx] = newMesh;
+    this.lod1ShadowMatArrs[modelIdx] = newMesh.instanceMatrix.array as Float32Array;
+    this.root.remove(oldMesh);
+    oldMesh.dispose();
+    this.root.add(newMesh);
+    state.capacity = newCap;
+  }
+
+  private ensureLod2CapacityPreserve(needed: number): void {
     if (needed <= this.lod2PoolState.capacity) return;
-    const newCap = roundUpBlock(needed, LOD2_MAX_BLOCK);
+    const newCap = roundUpBlock(Math.max(needed, this.lod2PoolState.capacity * 2), LOD2_MIN_GROW_BLOCK);
+
     const oldMesh = this.lod2Mesh;
     const oldGeo = oldMesh.geometry;
+    const oldMatArr = oldMesh.instanceMatrix.array as Float32Array;
+    const oldMidArr = this.lod2ModelIdAttr.array as Float32Array;
+    const oldRotArr = this.lod2RotYAttr.array as Float32Array;
+    const oldSizeArr = this.lod2SizeAttr.array as Float32Array;
+    const oldTintArr = this.lod2TintAttr.array as Float32Array;
+    const oldNoFadeArr = this.lod2NoFadeAttr.array as Float32Array;
+    const copyCount = this.lod2HighWater;
+
+    const newMesh = this.createImpostorPoolMesh(newCap);
+    if (copyCount > 0) {
+      (newMesh.instanceMatrix.array as Float32Array).set(oldMatArr.subarray(0, copyCount * 16));
+      (this.lod2ModelIdAttr.array as Float32Array).set(oldMidArr.subarray(0, copyCount));
+      (this.lod2RotYAttr.array as Float32Array).set(oldRotArr.subarray(0, copyCount));
+      (this.lod2SizeAttr.array as Float32Array).set(oldSizeArr.subarray(0, copyCount * 2));
+      (this.lod2TintAttr.array as Float32Array).set(oldTintArr.subarray(0, copyCount * 3));
+      (this.lod2NoFadeAttr.array as Float32Array).set(oldNoFadeArr.subarray(0, copyCount));
+      markAttrRange(newMesh.instanceMatrix, 0, copyCount * 16);
+      markAttrRange(this.lod2ModelIdAttr, 0, copyCount);
+      markAttrRange(this.lod2RotYAttr, 0, copyCount);
+      markAttrRange(this.lod2SizeAttr, 0, copyCount * 2);
+      markAttrRange(this.lod2TintAttr, 0, copyCount * 3);
+      markAttrRange(this.lod2NoFadeAttr, 0, copyCount);
+    }
+    newMesh.count = this.lod2HighWater;
+
     this.root.remove(oldMesh);
     oldMesh.dispose();
     oldGeo.dispose();
-    this.lod2Mesh = this.createImpostorPoolMesh(newCap);
-    this.root.add(this.lod2Mesh);
+    this.lod2Mesh = newMesh;
+    this.root.add(newMesh);
     this.lod2PoolState.capacity = newCap;
+  }
+
+  private allocLod2Range(count: number): number {
+    for (let i = 0; i < this.lod2FreeList.length; i++) {
+      const slot = this.lod2FreeList[i];
+      if (slot.length >= count) {
+        const start = slot.start;
+        if (slot.length === count) {
+          this.lod2FreeList.splice(i, 1);
+        } else {
+          slot.start += count;
+          slot.length -= count;
+        }
+        this.lod2FreeSlotTotal -= count;
+        return start;
+      }
+    }
+    const start = this.lod2HighWater;
+    this.ensureLod2CapacityPreserve(start + count);
+    this.lod2HighWater = start + count;
+    return start;
+  }
+
+  private freeLod2Range(start: number, count: number): void {
+    if (count <= 0) return;
+    // Zero size & scale strictly inside the freed range so shader collapses those slots immediately
+    const sizeArr = this.lod2SizeAttr.array as Float32Array;
+    const matArr = this.lod2Mesh.instanceMatrix.array as Float32Array;
+    sizeArr.fill(0, start * 2, (start + count) * 2);
+    for (let i = 0; i < count; i++) {
+      const o = (start + i) * 16;
+      matArr[o] = 0;
+      matArr[o + 5] = 0;
+      matArr[o + 10] = 0;
+    }
+    markAttrRange(this.lod2SizeAttr, start * 2, count * 2);
+    markAttrRange(this.lod2Mesh.instanceMatrix, start * 16, count * 16);
+
+    // Insert into sorted free list & coalesce adjacent ranges
+    let insertIdx = this.lod2FreeList.length;
+    for (let i = 0; i < this.lod2FreeList.length; i++) {
+      if (this.lod2FreeList[i].start > start) {
+        insertIdx = i;
+        break;
+      }
+    }
+    this.lod2FreeList.splice(insertIdx, 0, { start, length: count });
+    this.lod2FreeSlotTotal += count;
+
+    if (insertIdx > 0) {
+      const prev = this.lod2FreeList[insertIdx - 1];
+      const cur = this.lod2FreeList[insertIdx];
+      if (prev.start + prev.length === cur.start) {
+        prev.length += cur.length;
+        this.lod2FreeList.splice(insertIdx, 1);
+        insertIdx--;
+      }
+    }
+    if (insertIdx + 1 < this.lod2FreeList.length) {
+      const cur = this.lod2FreeList[insertIdx];
+      const next = this.lod2FreeList[insertIdx + 1];
+      if (cur.start + cur.length === next.start) {
+        cur.length += next.length;
+        this.lod2FreeList.splice(insertIdx + 1, 1);
+      }
+    }
+
+    // Shrink high-water mark if the tail range is free
+    while (this.lod2FreeList.length > 0) {
+      const last = this.lod2FreeList[this.lod2FreeList.length - 1];
+      if (last.start + last.length >= this.lod2HighWater) {
+        this.lod2HighWater = last.start;
+        this.lod2FreeSlotTotal -= last.length;
+        this.lod2FreeList.pop();
+      } else {
+        break;
+      }
+    }
+    this.lod2Mesh.count = this.lod2HighWater;
+    this.lod2PoolState.count = this.totalRegisteredTrees;
+  }
+
+  /**
+   * Optional deferred compaction of the static LOD2 impostor buffer during idle time.
+   * Never invoked automatically during register/unregister so other tiles' ranges stay untouched.
+   */
+  compactLod2IfIdle(): boolean {
+    if (this.lod2FreeList.length === 0 || this.lod2HighWater === 0) return false;
+    if (this.lod2FreeSlotTotal * 2 < this.lod2HighWater) return false;
+
+    const matArr = this.lod2Mesh.instanceMatrix.array as Float32Array;
+    const midArr = this.lod2ModelIdAttr.array as Float32Array;
+    const rotArr = this.lod2RotYAttr.array as Float32Array;
+    const sizeArr = this.lod2SizeAttr.array as Float32Array;
+    const tintArr = this.lod2TintAttr.array as Float32Array;
+    const noFadeArr = this.lod2NoFadeAttr.array as Float32Array;
+
+    let write = 0;
+    for (const tile of this.tiles.values()) {
+      const src = tile.lod2Start;
+      const len = tile.lod2Count;
+      if (src !== write) {
+        matArr.copyWithin(write * 16, src * 16, (src + len) * 16);
+        midArr.copyWithin(write, src, src + len);
+        rotArr.copyWithin(write, src, src + len);
+        sizeArr.copyWithin(write * 2, src * 2, (src + len) * 2);
+        tintArr.copyWithin(write * 3, src * 3, (src + len) * 3);
+        noFadeArr.copyWithin(write, src, src + len);
+        tile.lod2Start = write;
+      }
+      write += len;
+    }
+
+    this.lod2FreeList.length = 0;
+    this.lod2FreeSlotTotal = 0;
+    this.lod2HighWater = write;
+    this.lod2Mesh.count = write;
+    if (write > 0) {
+      markAttrRange(this.lod2Mesh.instanceMatrix, 0, write * 16);
+      markAttrRange(this.lod2ModelIdAttr, 0, write);
+      markAttrRange(this.lod2RotYAttr, 0, write);
+      markAttrRange(this.lod2SizeAttr, 0, write * 2);
+      markAttrRange(this.lod2TintAttr, 0, write * 3);
+      markAttrRange(this.lod2NoFadeAttr, 0, write);
+    }
+    return true;
+  }
+
+  getTileLod2Range(tileKey: string): { start: number; count: number } | null {
+    const rec = this.tiles.get(tileKey);
+    if (!rec) return null;
+    return { start: rec.lod2Start, count: rec.lod2Count };
+  }
+
+  private tileIntersectsClassifyCircle(rec: StoredTileRecord, camX: number, camZ: number, radius: number): boolean {
+    const nearX = camX < rec.minX ? rec.minX : camX > rec.maxX ? rec.maxX : camX;
+    const nearZ = camZ < rec.minZ ? rec.minZ : camZ > rec.maxZ ? rec.maxZ : camZ;
+    const dx = camX - nearX;
+    const dz = camZ - nearZ;
+    return dx * dx + dz * dz <= radius * radius;
   }
 
   /**
    * Registers all tree instances for a loaded streaming tile (local coords offset by tile center).
+   * Writes the tile's static LOD2 impostors ONCE into a dedicated range from the free-list.
    */
   registerTile(
     tileKey: string,
@@ -427,6 +859,23 @@ export class TreeSystem {
     const tintG = new Float32Array(n);
     const tintB = new Float32Array(n);
 
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minY = Infinity;
+    let maxY = -Infinity;
+    let minZ = Infinity;
+    let maxZ = -Infinity;
+    let maxTreeHeight = 1.0;
+
+    const lod2Start = this.allocLod2Range(n);
+    const l2MatArr = this.lod2Mesh.instanceMatrix.array as Float32Array;
+    const l2MidArr = this.lod2ModelIdAttr.array as Float32Array;
+    const l2RotArr = this.lod2RotYAttr.array as Float32Array;
+    const l2SizeArr = this.lod2SizeAttr.array as Float32Array;
+    const l2TintArr = this.lod2TintAttr.array as Float32Array;
+    const l2NoFadeArr = this.lod2NoFadeAttr.array as Float32Array;
+    const metrics = this.impostorAtlas.metrics;
+
     for (let i = 0; i < n; i++) {
       const t = trees[i];
       const wx = centerX + t.x;
@@ -445,33 +894,247 @@ export class TreeSystem {
       tintR[i] = p.tintR;
       tintG[i] = p.tintG;
       tintB[i] = p.tintB;
+
+      const h = this.modelHeights[modelIdx] * p.scale;
+      if (wx < minX) minX = wx;
+      if (wx > maxX) maxX = wx;
+      if (t.y < minY) minY = t.y;
+      if (t.y + h > maxY) maxY = t.y + h;
+      if (wz < minZ) minZ = wz;
+      if (wz > maxZ) maxZ = wz;
+      if (h > maxTreeHeight) maxTreeHeight = h;
+
+      // Write static LOD2 impostor ONCE for this tile
+      const w = lod2Start + i;
+      setInstanceMatrixScaleOnly(l2MatArr, w, wx, t.y, wz, p.scale);
+      l2MidArr[w] = modelIdx;
+      l2RotArr[w] = p.rotY;
+      const met = metrics[modelIdx];
+      l2SizeArr[w * 2] = met.width;
+      l2SizeArr[w * 2 + 1] = met.height;
+      const co = w * 3;
+      l2TintArr[co] = p.tintR;
+      l2TintArr[co + 1] = p.tintG;
+      l2TintArr[co + 2] = p.tintB;
+      l2NoFadeArr[w] = 0.0;
     }
 
-    this.tiles.set(tileKey, {
+    this.lod2Mesh.count = this.lod2HighWater;
+    markAttrRange(this.lod2Mesh.instanceMatrix, lod2Start * 16, n * 16);
+    markAttrRange(this.lod2ModelIdAttr, lod2Start, n);
+    markAttrRange(this.lod2RotYAttr, lod2Start, n);
+    markAttrRange(this.lod2SizeAttr, lod2Start * 2, n * 2);
+    markAttrRange(this.lod2TintAttr, lod2Start * 3, n * 3);
+    markAttrRange(this.lod2NoFadeAttr, lod2Start, n);
+
+    // Group trees into compact 4x4 sub-cells so update() only scans quarters intersecting 197 m
+    let finalModelIds = modelIds;
+    let finalPosX = posX;
+    let finalPosY = posY;
+    let finalPosZ = posZ;
+    let finalScale = scale;
+    let finalRotY = rotY;
+    let finalRotMat9 = rotMat9;
+    let finalTintR = tintR;
+    let finalTintG = tintG;
+    let finalTintB = tintB;
+    let subCellCount = 1;
+    let subCellStart = new Int32Array([0]);
+    let subCellLen = new Int32Array([n]);
+    let subCellMinX = new Float32Array([minX]);
+    let subCellMaxX = new Float32Array([maxX]);
+    let subCellMinZ = new Float32Array([minZ]);
+    let subCellMaxZ = new Float32Array([maxZ]);
+
+    const spanX = maxX - minX;
+    const spanZ = maxZ - minZ;
+    if (n >= 64 && (spanX > 120 || spanZ > 120)) {
+      const invW = spanX > 1e-3 ? TILE_SUB_GRID / spanX : 0;
+      const invH = spanZ > 1e-3 ? TILE_SUB_GRID / spanZ : 0;
+      const counts = new Int32Array(TILE_SUB_CELLS);
+      const buckets = new Uint8Array(n);
+      for (let i = 0; i < n; i++) {
+        let bx = Math.floor((posX[i] - minX) * invW);
+        let bz = Math.floor((posZ[i] - minZ) * invH);
+        if (bx < 0) bx = 0;
+        else if (bx >= TILE_SUB_GRID) bx = TILE_SUB_GRID - 1;
+        if (bz < 0) bz = 0;
+        else if (bz >= TILE_SUB_GRID) bz = TILE_SUB_GRID - 1;
+        const b = bz * TILE_SUB_GRID + bx;
+        buckets[i] = b;
+        counts[b]++;
+      }
+
+      const offsets = new Int32Array(TILE_SUB_CELLS);
+      let acc = 0;
+      let nonEmpty = 0;
+      for (let b = 0; b < TILE_SUB_CELLS; b++) {
+        offsets[b] = acc;
+        acc += counts[b];
+        if (counts[b] > 0) nonEmpty++;
+      }
+
+      finalModelIds = new Uint8Array(n);
+      finalPosX = new Float32Array(n);
+      finalPosY = new Float32Array(n);
+      finalPosZ = new Float32Array(n);
+      finalScale = new Float32Array(n);
+      finalRotY = new Float32Array(n);
+      finalRotMat9 = new Float32Array(n * 9);
+      finalTintR = new Float32Array(n);
+      finalTintG = new Float32Array(n);
+      finalTintB = new Float32Array(n);
+
+      const writePos = new Int32Array(offsets);
+      for (let i = 0; i < n; i++) {
+        const b = buckets[i];
+        const d = writePos[b]++;
+        finalModelIds[d] = modelIds[i];
+        finalPosX[d] = posX[i];
+        finalPosY[d] = posY[i];
+        finalPosZ[d] = posZ[i];
+        finalScale[d] = scale[i];
+        finalRotY[d] = rotY[i];
+        finalTintR[d] = tintR[i];
+        finalTintG[d] = tintG[i];
+        finalTintB[d] = tintB[i];
+        const s9 = i * 9;
+        const d9 = d * 9;
+        finalRotMat9[d9] = rotMat9[s9];
+        finalRotMat9[d9 + 1] = rotMat9[s9 + 1];
+        finalRotMat9[d9 + 2] = rotMat9[s9 + 2];
+        finalRotMat9[d9 + 3] = rotMat9[s9 + 3];
+        finalRotMat9[d9 + 4] = rotMat9[s9 + 4];
+        finalRotMat9[d9 + 5] = rotMat9[s9 + 5];
+        finalRotMat9[d9 + 6] = rotMat9[s9 + 6];
+        finalRotMat9[d9 + 7] = rotMat9[s9 + 7];
+        finalRotMat9[d9 + 8] = rotMat9[s9 + 8];
+      }
+
+      subCellCount = nonEmpty;
+      subCellStart = new Int32Array(nonEmpty);
+      subCellLen = new Int32Array(nonEmpty);
+      subCellMinX = new Float32Array(nonEmpty);
+      subCellMaxX = new Float32Array(nonEmpty);
+      subCellMinZ = new Float32Array(nonEmpty);
+      subCellMaxZ = new Float32Array(nonEmpty);
+      let sIdx = 0;
+      for (let b = 0; b < TILE_SUB_CELLS; b++) {
+        const cnt = counts[b];
+        if (cnt === 0) continue;
+        const st = offsets[b];
+        let bx0 = Infinity;
+        let bx1 = -Infinity;
+        let bz0 = Infinity;
+        let bz1 = -Infinity;
+        for (let k = st; k < st + cnt; k++) {
+          const xk = finalPosX[k];
+          const zk = finalPosZ[k];
+          if (xk < bx0) bx0 = xk;
+          if (xk > bx1) bx1 = xk;
+          if (zk < bz0) bz0 = zk;
+          if (zk > bz1) bz1 = zk;
+        }
+        subCellStart[sIdx] = st;
+        subCellLen[sIdx] = cnt;
+        subCellMinX[sIdx] = bx0;
+        subCellMaxX[sIdx] = bx1;
+        subCellMinZ[sIdx] = bz0;
+        subCellMaxZ[sIdx] = bz1;
+        sIdx++;
+      }
+    }
+
+    const gridCells: number[] = [];
+    const rec: StoredTileRecord = {
       key: tileKey,
+      keyHash: hashString32(tileKey),
       count: n,
-      modelIds,
-      posX,
-      posY,
-      posZ,
-      scale,
-      rotY,
-      rotMat9,
-      tintR,
-      tintG,
-      tintB,
-    });
+      minX,
+      maxX,
+      minY,
+      maxY,
+      minZ,
+      maxZ,
+      maxTreeHeight,
+      lod2Start,
+      lod2Count: n,
+      lastVisitStamp: 0,
+      gridCells,
+      modelIds: finalModelIds,
+      posX: finalPosX,
+      posY: finalPosY,
+      posZ: finalPosZ,
+      scale: finalScale,
+      rotY: finalRotY,
+      rotMat9: finalRotMat9,
+      tintR: finalTintR,
+      tintG: finalTintG,
+      tintB: finalTintB,
+      subCellCount,
+      subCellStart,
+      subCellLen,
+      subCellMinX,
+      subCellMaxX,
+      subCellMinZ,
+      subCellMaxZ,
+    };
+
+    const gMinX = Math.floor(minX / TILE_GRID_CELL_M);
+    const gMaxX = Math.floor(maxX / TILE_GRID_CELL_M);
+    const gMinZ = Math.floor(minZ / TILE_GRID_CELL_M);
+    const gMaxZ = Math.floor(maxZ / TILE_GRID_CELL_M);
+    for (let gz = gMinZ; gz <= gMaxZ; gz++) {
+      for (let gx = gMinX; gx <= gMaxX; gx++) {
+        const ck = gridCellKey(gx, gz);
+        let bucket = this.tileGrid.get(ck);
+        if (!bucket) {
+          bucket = [];
+          this.tileGrid.set(ck, bucket);
+        }
+        bucket.push(rec);
+        gridCells.push(ck);
+      }
+    }
+
+    this.tiles.set(tileKey, rec);
     this.totalRegisteredTrees += n;
-    this.dirty = true;
+    this.lod2PoolState.count = this.totalRegisteredTrees;
+
+    const classifyR = TREE_LOD1_DIST_M + TREE_CLASSIFY_MARGIN_M;
+    if (!this.hasClassifiedOnce || this.tileIntersectsClassifyCircle(rec, this.lastCamX, this.lastCamZ, classifyR)) {
+      this.dirty = true;
+    }
   }
 
-  /** Unregisters a tile and guarantees zero leaked tree instances. */
+  /** Unregisters a tile, frees only its LOD2 impostor range, and never rewrites other tiles. */
   unregisterTile(tileKey: string): void {
     const rec = this.tiles.get(tileKey);
     if (!rec) return;
+
+    // Remove from spatial grid buckets
+    for (let i = 0; i < rec.gridCells.length; i++) {
+      const ck = rec.gridCells[i];
+      const bucket = this.tileGrid.get(ck);
+      if (!bucket) continue;
+      const idx = bucket.indexOf(rec);
+      if (idx >= 0) {
+        const last = bucket.pop()!;
+        if (idx < bucket.length) bucket[idx] = last;
+      }
+      if (bucket.length === 0) {
+        this.tileGrid.delete(ck);
+      }
+    }
+
     this.totalRegisteredTrees -= rec.count;
     this.tiles.delete(tileKey);
-    this.dirty = true;
+    this.freeLod2Range(rec.lod2Start, rec.lod2Count);
+
+    const classifyR = TREE_LOD1_DIST_M + TREE_CLASSIFY_MARGIN_M;
+    if (!this.hasClassifiedOnce || this.tileIntersectsClassifyCircle(rec, this.lastCamX, this.lastCamZ, classifyR)) {
+      this.dirty = true;
+    }
     if (this.tiles.size === 0) {
       this.clearAllCounts();
     }
@@ -481,214 +1144,413 @@ export class TreeSystem {
     for (let m = 0; m < TREE_MODEL_COUNT; m++) {
       this.lod0Meshes[m].count = 0;
       this.lod1Meshes[m].count = 0;
+      this.lod1ShadowMeshes[m].count = 0;
       this.lod0PoolState[m].count = 0;
       this.lod1PoolState[m].count = 0;
+      this.lod1ShadowPoolState[m].count = 0;
     }
     this.lod2Mesh.count = 0;
+    this.lod2HighWater = 0;
+    this.lod2FreeList.length = 0;
+    this.lod2FreeSlotTotal = 0;
     this.lod2PoolState.count = 0;
     this.lastLod0Count = 0;
     this.lastLod1Count = 0;
-    this.lastLod2Count = 0;
+    this.lastLod1ShadowCount = 0;
+    if (this.lastShadowSetCount > 0) {
+      this.lastShadowSetHash = 0;
+      this.lastShadowSetCount = 0;
+      this.shadowRefreshNeeded = true;
+    }
+  }
+
+  private extractFrustumPlanes(camera: THREE.Camera): void {
+    this._projScreenMatrix.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+    this._frustum.setFromProjectionMatrix(this._projScreenMatrix);
+    const planes = this._frustum.planes;
+    for (let i = 0; i < 6; i++) {
+      const p = planes[i];
+      const o = i * 4;
+      this.frustumPlanes[o] = p.normal.x;
+      this.frustumPlanes[o + 1] = p.normal.y;
+      this.frustumPlanes[o + 2] = p.normal.z;
+      this.frustumPlanes[o + 3] = p.constant;
+    }
+  }
+
+  private sphereInExpandedFrustum(cx: number, cy: number, cz: number, radius: number): boolean {
+    const fp = this.frustumPlanes;
+    const negR = -radius;
+    for (let i = 0; i < 24; i += 4) {
+      if (fp[i] * cx + fp[i + 1] * cy + fp[i + 2] * cz + fp[i + 3] < negR) {
+        return false;
+      }
+    }
+    return true;
   }
 
   /**
-   * Reclassifies instances into LOD0 / LOD1 / LOD2 ONLY when dirty, every 200 ms,
-   * OR when camera moved > 5 m (zero work on intermediate frames).
+   * Reclassifies LOD0, LOD1, and LOD1-shadow-only instances ONLY when dirty, forced,
+   * camera moved > 1 m, or camera rotated > 8°.
+   * Static LOD2 impostors are NEVER rewritten during camera movement.
    */
-  update(cameraPos: { x: number; y: number; z: number }, nowMs: number, force = false): boolean {
-    const moveSq =
-      (cameraPos.x - this.lastCamX) * (cameraPos.x - this.lastCamX) +
-      (cameraPos.z - this.lastCamZ) * (cameraPos.z - this.lastCamZ);
+  update(
+    cameraOrPos: THREE.Camera | { x: number; y: number; z: number },
+    nowMs: number,
+    force = false,
+    explicitForward?: { x: number; y: number; z: number }
+  ): boolean {
+    this.lastStatsNowMs = nowMs;
+
+    const isCameraObj = typeof (cameraOrPos as THREE.Camera).isCamera === 'boolean' && (cameraOrPos as THREE.Camera).isCamera;
+    let camX: number;
+    let camY: number;
+    let camZ: number;
+    let hasFwd = false;
+    let fwdX = 0;
+    let fwdY = 0;
+    let fwdZ = -1;
+
+    if (isCameraObj) {
+      const cam = cameraOrPos as THREE.Camera;
+      cam.getWorldPosition(this._camPosScratch);
+      camX = this._camPosScratch.x;
+      camY = this._camPosScratch.y;
+      camZ = this._camPosScratch.z;
+      cam.getWorldDirection(this._camFwdScratch);
+      fwdX = this._camFwdScratch.x;
+      fwdY = this._camFwdScratch.y;
+      fwdZ = this._camFwdScratch.z;
+      hasFwd = true;
+    } else {
+      const p = cameraOrPos as { x: number; y: number; z: number };
+      camX = p.x;
+      camY = p.y;
+      camZ = p.z;
+      if (explicitForward) {
+        const fl = Math.hypot(explicitForward.x, explicitForward.y, explicitForward.z);
+        if (fl > 1e-5) {
+          fwdX = explicitForward.x / fl;
+          fwdY = explicitForward.y / fl;
+          fwdZ = explicitForward.z / fl;
+          hasFwd = true;
+        }
+      }
+    }
+
+    const dxCam = camX - this.lastCamX;
+    const dyCam = camY - this.lastCamY;
+    const dzCam = camZ - this.lastCamZ;
+    const moveSq = dxCam * dxCam + dyCam * dyCam + dzCam * dzCam;
+    const rotatedOverThreshold =
+      hasFwd &&
+      this.hasLastCamFwd &&
+      fwdX * this.lastCamFwdX + fwdY * this.lastCamFwdY + fwdZ * this.lastCamFwdZ < COS_ROT_TRIGGER;
+
     const shouldClassify =
       force ||
       this.dirty ||
-      nowMs - this.lastClassifyTimeMs >= TREE_CLASSIFY_INTERVAL_MS ||
-      moveSq > TREE_CLASSIFY_MOVE_M * TREE_CLASSIFY_MOVE_M;
+      moveSq > TREE_CLASSIFY_IDLE_MOVE_M * TREE_CLASSIFY_IDLE_MOVE_M ||
+      rotatedOverThreshold;
 
     if (!shouldClassify) {
       return false;
     }
 
     const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
-    this.lastClassifyTimeMs = nowMs;
-    this.lastCamX = cameraPos.x;
-    this.lastCamZ = cameraPos.z;
+    this.lastCamX = camX;
+    this.lastCamY = camY;
+    this.lastCamZ = camZ;
+    if (hasFwd) {
+      this.lastCamFwdX = fwdX;
+      this.lastCamFwdY = fwdY;
+      this.lastCamFwdZ = fwdZ;
+      this.hasLastCamFwd = true;
+    }
     this.dirty = false;
+    this.hasClassifiedOnce = true;
 
-    const lod0DistSq = TREE_LOD0_DIST_M * TREE_LOD0_DIST_M;
-    const lod1DistSq = TREE_LOD1_DIST_M * TREE_LOD1_DIST_M;
-    const maxDistSq = TREE_MAX_PROP_DIST_M * TREE_MAX_PROP_DIST_M;
-
-    this.lod0Desired.fill(0);
-    this.lod1Desired.fill(0);
-    let lod2Desired = 0;
-
-    // Pass 1: count needed slots per model & LOD
-    for (const tile of this.tiles.values()) {
-      const n = tile.count;
-      const px = tile.posX;
-      const pz = tile.posZ;
-      const mIds = tile.modelIds;
-      for (let i = 0; i < n; i++) {
-        const dx = px[i] - cameraPos.x;
-        const dz = pz[i] - cameraPos.z;
-        const dSq = dx * dx + dz * dz;
-        if (dSq > maxDistSq) continue;
-        if (dSq <= lod0DistSq) {
-          this.lod0Desired[mIds[i]]++;
-        } else if (dSq <= lod1DistSq) {
-          this.lod1Desired[mIds[i]]++;
-        } else {
-          lod2Desired++;
-        }
-      }
+    if (isCameraObj) {
+      this.extractFrustumPlanes(cameraOrPos as THREE.Camera);
     }
 
-    // Grow pools in blocks only if capacity exceeded
-    for (let m = 0; m < TREE_MODEL_COUNT; m++) {
-      if (this.lod0Desired[m] > this.lod0PoolState[m].capacity) {
-        this.ensureLodPoolCapacity(0, m, this.lod0Desired[m]);
-      }
-      if (this.lod1Desired[m] > this.lod1PoolState[m].capacity) {
-        this.ensureLodPoolCapacity(1, m, this.lod1Desired[m]);
-      }
-    }
-    if (lod2Desired > this.lod2PoolState.capacity) {
-      this.ensureLod2Capacity(lod2Desired);
-    }
+    const margin = TREE_CLASSIFY_MARGIN_M;
+    const lod0End = TREE_LOD0_DIST_M + margin; // 72 m
+    const lod1Start = Math.max(0, TREE_LOD0_FADE_START_M - margin); // 38 m
+    const lod1End = TREE_LOD1_DIST_M + margin; // 197 m
+    const shadowEnd = TREE_SHADOW_DIST_M + margin; // 87 m
 
-    // Pass 2: populate matrices & colors with zero heap allocation
+    const lod0EndSq = lod0End * lod0End;
+    const lod1StartSq = lod1Start * lod1Start;
+    const lod1EndSq = lod1End * lod1End;
+    const shadowEndSq = shadowEnd * shadowEnd;
+    const maxClassifySq = Math.max(lod1EndSq, shadowEndSq);
+    const classifyR = Math.max(lod1End, shadowEnd);
+
     this.lod0Write.fill(0);
     this.lod1Write.fill(0);
-    let lod2Write = 0;
+    this.lod1ShadowWrite.fill(0);
 
-    const l2MatArr = this.lod2Mesh.instanceMatrix.array as Float32Array;
-    const l2MidArr = this.lod2ModelIdAttr.array as Float32Array;
-    const l2RotArr = this.lod2RotYAttr.array as Float32Array;
-    const l2SizeArr = this.lod2SizeAttr.array as Float32Array;
-    const l2TintArr = this.lod2TintAttr.array as Float32Array;
-    const l2NoFadeArr = this.lod2NoFadeAttr.array as Float32Array;
-    const metrics = this.impostorAtlas.metrics;
     const l0MatArrs = this.lod0MatArrs;
     const l1MatArrs = this.lod1MatArrs;
+    const lsMatArrs = this.lod1ShadowMatArrs;
     const l0ColArrs = this.lod0ColArrs;
     const l1ColArrs = this.lod1ColArrs;
+    const l0Caps = this.lod0PoolState;
+    const l1Caps = this.lod1PoolState;
+    const lsCaps = this.lod1ShadowPoolState;
     for (let m = 0; m < TREE_MODEL_COUNT; m++) {
       l0MatArrs[m] = this.lod0Meshes[m].instanceMatrix.array as Float32Array;
       l1MatArrs[m] = this.lod1Meshes[m].instanceMatrix.array as Float32Array;
+      lsMatArrs[m] = this.lod1ShadowMeshes[m].instanceMatrix.array as Float32Array;
       l0ColArrs[m] = this.lod0Meshes[m].instanceColor!.array as Float32Array;
       l1ColArrs[m] = this.lod1Meshes[m].instanceColor!.array as Float32Array;
     }
 
-    for (const tile of this.tiles.values()) {
-      const n = tile.count;
-      const mIds = tile.modelIds;
-      const px = tile.posX;
-      const py = tile.posY;
-      const pz = tile.posZ;
-      const sc = tile.scale;
-      const ry = tile.rotY;
-      const rm9 = tile.rotMat9;
-      const tr = tile.tintR;
-      const tg = tile.tintG;
-      const tb = tile.tintB;
+    const shadowsOn = this.shadowsEnabled;
+    const useFrustum = isCameraObj;
+    const sDirX = this.sunDirX;
+    const sDirZ = this.sunDirZ;
+    const mHeights = this.modelHeights;
+    const padM = TREE_FRUSTUM_PAD_M;
 
-      for (let i = 0; i < n; i++) {
-        const x = px[i];
-        const z = pz[i];
-        const dx = x - cameraPos.x;
-        const dz = z - cameraPos.z;
-        const dSq = dx * dx + dz * dz;
-        if (dSq > maxDistSq) continue;
+    let shadowHash = 0;
+    let shadowCount = 0;
+    let checkedTiles = 0;
 
-        const mIdx = mIds[i];
-        if (dSq <= lod0DistSq) {
-          const w = this.lod0Write[mIdx]++;
-          setInstanceMatrixFromRot9(l0MatArrs[mIdx]!, w, x, py[i], z, rm9, i);
-          const colArr = l0ColArrs[mIdx]!;
-          const co = w * 3;
-          colArr[co] = tr[i];
-          colArr[co + 1] = tg[i];
-          colArr[co + 2] = tb[i];
-        } else if (dSq <= lod1DistSq) {
-          const w = this.lod1Write[mIdx]++;
-          setInstanceMatrixFromRot9(l1MatArrs[mIdx]!, w, x, py[i], z, rm9, i);
-          const colArr = l1ColArrs[mIdx]!;
-          const co = w * 3;
-          colArr[co] = tr[i];
-          colArr[co + 1] = tg[i];
-          colArr[co + 2] = tb[i];
-        } else {
-          const w = lod2Write++;
-          setInstanceMatrixScaleOnly(l2MatArr, w, x, py[i], z, sc[i]);
-          l2MidArr[w] = mIdx;
-          l2RotArr[w] = ry[i];
-          const met = metrics[mIdx];
-          l2SizeArr[w * 2] = met.width;
-          l2SizeArr[w * 2 + 1] = met.height;
-          const co = w * 3;
-          l2TintArr[co] = tr[i];
-          l2TintArr[co + 1] = tg[i];
-          l2TintArr[co + 2] = tb[i];
-          l2NoFadeArr[w] = 0.0;
+    // Single-pass spatial-grid traversal: only tiles intersecting the 197 m circle around camera
+    const stamp = ++this.visitStamp;
+    if (this.visitStamp >= 0x7ffffff0) {
+      for (const rec of this.tiles.values()) rec.lastVisitStamp = 0;
+      this.visitStamp = 1;
+    }
+
+    const gMinX = Math.floor((camX - classifyR) / TILE_GRID_CELL_M);
+    const gMaxX = Math.floor((camX + classifyR) / TILE_GRID_CELL_M);
+    const gMinZ = Math.floor((camZ - classifyR) / TILE_GRID_CELL_M);
+    const gMaxZ = Math.floor((camZ + classifyR) / TILE_GRID_CELL_M);
+
+    const fp = this.frustumPlanes;
+    const p0x = fp[0], p0y = fp[1], p0z = fp[2], p0w = fp[3];
+    const p1x = fp[4], p1y = fp[5], p1z = fp[6], p1w = fp[7];
+    const p2x = fp[8], p2y = fp[9], p2z = fp[10], p2w = fp[11];
+    const p3x = fp[12], p3y = fp[13], p3z = fp[14], p3w = fp[15];
+    const p4x = fp[16], p4y = fp[17], p4z = fp[18], p4w = fp[19];
+    const p5x = fp[20], p5y = fp[21], p5z = fp[22], p5w = fp[23];
+    const classifyRSq = classifyR * classifyR;
+
+    for (let gz = gMinZ; gz <= gMaxZ; gz++) {
+      for (let gx = gMinX; gx <= gMaxX; gx++) {
+        const bucket = this.tileGrid.get(gridCellKey(gx, gz));
+        if (!bucket) continue;
+        for (let bi = 0; bi < bucket.length; bi++) {
+          const tile = bucket[bi];
+          if (tile.lastVisitStamp === stamp) continue;
+          tile.lastVisitStamp = stamp;
+          if (!this.tileIntersectsClassifyCircle(tile, camX, camZ, classifyR)) continue;
+          checkedTiles++;
+
+          const mIds = tile.modelIds;
+          const px = tile.posX;
+          const py = tile.posY;
+          const pz = tile.posZ;
+          const sc = tile.scale;
+          const rm9 = tile.rotMat9;
+          const tr = tile.tintR;
+          const tg = tile.tintG;
+          const tb = tile.tintB;
+          const keyHash = tile.keyHash;
+
+          const sCnt = tile.subCellCount;
+          const sStarts = tile.subCellStart;
+          const sLens = tile.subCellLen;
+          const sMinX = tile.subCellMinX;
+          const sMaxX = tile.subCellMaxX;
+          const sMinZ = tile.subCellMinZ;
+          const sMaxZ = tile.subCellMaxZ;
+
+          for (let sb = 0; sb < sCnt; sb++) {
+            const x0 = sMinX[sb];
+            const x1 = sMaxX[sb];
+            const z0 = sMinZ[sb];
+            const z1 = sMaxZ[sb];
+            const nx = camX < x0 ? x0 : camX > x1 ? x1 : camX;
+            const nz = camZ < z0 ? z0 : camZ > z1 ? z1 : camZ;
+            const cdx = camX - nx;
+            const cdz = camZ - nz;
+            if (cdx * cdx + cdz * cdz > classifyRSq) continue;
+
+            const startI = sStarts[sb];
+            const endI = startI + sLens[sb];
+            for (let i = startI; i < endI; i++) {
+              const x = px[i];
+              const z = pz[i];
+              const dx = x - camX;
+              const dz = z - camZ;
+              const dSq = dx * dx + dz * dz;
+              if (dSq > maxClassifySq) continue;
+
+              const mIdx = mIds[i];
+              const y = py[i];
+              const needLod0 = dSq <= lod0EndSq;
+              const needLod1 = dSq >= lod1StartSq && dSq <= lod1EndSq;
+              const needShadowOnly = shadowsOn && dSq > lod0EndSq && dSq <= shadowEndSq;
+
+              let inFrustum = true;
+              let shadowVisible = true;
+              if (useFrustum) {
+                const h = mHeights[mIdx] * sc[i];
+                const cy = y + h * 0.5;
+                const negR = -(h + padM);
+                inFrustum =
+                  p0x * x + p0y * cy + p0z * z + p0w >= negR &&
+                  p1x * x + p1y * cy + p1z * z + p1w >= negR &&
+                  p2x * x + p2y * cy + p2z * z + p2w >= negR &&
+                  p3x * x + p3y * cy + p3z * z + p3w >= negR &&
+                  p4x * x + p4y * cy + p4z * z + p4w >= negR &&
+                  p5x * x + p5y * cy + p5z * z + p5w >= negR;
+                if (!inFrustum && shadowsOn && dSq <= shadowEndSq) {
+                  const sx = x - sDirX * h;
+                  const sz = z - sDirZ * h;
+                  const sNegR = -(h * 2 + padM);
+                  shadowVisible =
+                    p0x * sx + p0y * cy + p0z * sz + p0w >= sNegR &&
+                    p1x * sx + p1y * cy + p1z * sz + p1w >= sNegR &&
+                    p2x * sx + p2y * cy + p2z * sz + p2w >= sNegR &&
+                    p3x * sx + p3y * cy + p3z * sz + p3w >= sNegR &&
+                    p4x * sx + p4y * cy + p4z * sz + p4w >= sNegR &&
+                    p5x * sx + p5y * cy + p5z * sz + p5w >= sNegR;
+                } else {
+                  shadowVisible = inFrustum;
+                }
+              }
+
+              if (needLod0 && (inFrustum || (shadowsOn && shadowVisible))) {
+                const w = this.lod0Write[mIdx];
+                if (w >= l0Caps[mIdx].capacity) {
+                  this.growStandardPoolCopy(0, mIdx, w + 1, w);
+                }
+                this.lod0Write[mIdx] = w + 1;
+                setInstanceMatrixFromRot9(l0MatArrs[mIdx]!, w, x, y, z, rm9, i);
+                const colArr = l0ColArrs[mIdx]!;
+                const co = w * 3;
+                colArr[co] = tr[i];
+                colArr[co + 1] = tg[i];
+                colArr[co + 2] = tb[i];
+                if (shadowsOn) {
+                  shadowHash ^= Math.imul(keyHash ^ Math.imul(i + 1, 2654435761), 40503) >>> 0;
+                  shadowCount++;
+                }
+              }
+
+              if (needLod1 && inFrustum) {
+                const w = this.lod1Write[mIdx];
+                if (w >= l1Caps[mIdx].capacity) {
+                  this.growStandardPoolCopy(1, mIdx, w + 1, w);
+                }
+                this.lod1Write[mIdx] = w + 1;
+                setInstanceMatrixFromRot9(l1MatArrs[mIdx]!, w, x, y, z, rm9, i);
+                const colArr = l1ColArrs[mIdx]!;
+                const co = w * 3;
+                colArr[co] = tr[i];
+                colArr[co + 1] = tg[i];
+                colArr[co + 2] = tb[i];
+              }
+
+              if (needShadowOnly && shadowVisible) {
+                const w = this.lod1ShadowWrite[mIdx];
+                if (w >= lsCaps[mIdx].capacity) {
+                  this.growShadowPoolCopy(mIdx, w + 1, w);
+                }
+                this.lod1ShadowWrite[mIdx] = w + 1;
+                setInstanceMatrixFromRot9(lsMatArrs[mIdx]!, w, x, y, z, rm9, i);
+                shadowHash ^= Math.imul(keyHash ^ Math.imul(i + 1, 2246822519) ^ 0x9e3779b9, 1597334677) >>> 0;
+                shadowCount++;
+              }
+            }
+          }
         }
       }
     }
 
+    // Apply counts and strict partial upload ranges (NEVER upload full capacity!)
     let total0 = 0;
     let total1 = 0;
+    let totalShadow1 = 0;
+    let uploadBytes = 0;
+
     for (let m = 0; m < TREE_MODEL_COUNT; m++) {
       const c0 = this.lod0Write[m];
       const c1 = this.lod1Write[m];
+      const cs = this.lod1ShadowWrite[m];
       const m0 = this.lod0Meshes[m];
       const m1 = this.lod1Meshes[m];
+      const ms = this.lod1ShadowMeshes[m];
+
       m0.count = c0;
       m1.count = c1;
+      ms.count = cs;
       this.lod0PoolState[m].count = c0;
       this.lod1PoolState[m].count = c1;
+      this.lod1ShadowPoolState[m].count = cs;
+
       if (c0 > 0) {
-        m0.instanceMatrix.needsUpdate = true;
-        m0.instanceColor!.needsUpdate = true;
+        markAttrRange(m0.instanceMatrix, 0, c0 * 16);
+        markAttrRange(m0.instanceColor!, 0, c0 * 3);
+        uploadBytes += c0 * (16 + 3) * 4;
       }
       if (c1 > 0) {
-        m1.instanceMatrix.needsUpdate = true;
-        m1.instanceColor!.needsUpdate = true;
+        markAttrRange(m1.instanceMatrix, 0, c1 * 16);
+        markAttrRange(m1.instanceColor!, 0, c1 * 3);
+        uploadBytes += c1 * (16 + 3) * 4;
+      }
+      if (cs > 0) {
+        markAttrRange(ms.instanceMatrix, 0, cs * 16);
+        uploadBytes += cs * 16 * 4;
       }
       total0 += c0;
       total1 += c1;
+      totalShadow1 += cs;
     }
 
-    this.lod2Mesh.count = lod2Write;
-    this.lod2PoolState.count = lod2Write;
-    if (lod2Write > 0) {
-      this.lod2Mesh.instanceMatrix.needsUpdate = true;
-      this.lod2ModelIdAttr.needsUpdate = true;
-      this.lod2RotYAttr.needsUpdate = true;
-      this.lod2SizeAttr.needsUpdate = true;
-      this.lod2TintAttr.needsUpdate = true;
-      this.lod2NoFadeAttr.needsUpdate = true;
+    if (shadowCount !== this.lastShadowSetCount || shadowHash !== this.lastShadowSetHash) {
+      this.lastShadowSetCount = shadowCount;
+      this.lastShadowSetHash = shadowHash;
+      this.shadowRefreshNeeded = true;
     }
 
     this.lastLod0Count = total0;
     this.lastLod1Count = total1;
-    this.lastLod2Count = lod2Write;
+    this.lastLod1ShadowCount = totalShadow1;
+    this.checkedTilesLastClassify = checkedTiles;
+    this.lastClassifyBytes = uploadBytes;
+    this.totalClassifies++;
+    this.totalUploadedBytes += uploadBytes;
+
+    // Record rolling 1s telemetry
+    this.statTimes[this.statWrite] = nowMs;
+    this.statBytes[this.statWrite] = uploadBytes;
+    this.statWrite = (this.statWrite + 1) % STAT_HISTORY_CAP;
+    if (this.statCount < STAT_HISTORY_CAP) this.statCount++;
+
     this.lastClassifyMs = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0;
     return true;
   }
 
-  updateEnvironment(params: {
-    timeSec: number;
-    windStrength: number;
-    sunDir: THREE.Vector3;
-    sunColor: THREE.Color;
-    hemiSkyColor: THREE.Color;
-    hemiGroundColor: THREE.Color;
-    fogColor: THREE.Color;
-    fogNear: number;
-    fogFar: number;
-    nightBlend: number;
-    cameraPos: THREE.Vector3;
-  }): void {
+  /** Returns true once when the set of shadow-casting trees changed since the last check. */
+  consumeShadowRefreshNeeded(): boolean {
+    if (!this.shadowRefreshNeeded) return false;
+    this.shadowRefreshNeeded = false;
+    return true;
+  }
+
+  updateEnvironment(params: TreeEnvironmentParams): void {
+    const len = params.sunDir.length();
+    if (len > 1e-5) {
+      this.sunDirX = params.sunDir.x / len;
+      this.sunDirY = params.sunDir.y / len;
+      this.sunDirZ = params.sunDir.z / len;
+    }
     this.materials.updateEnvironment(params);
   }
 
@@ -697,11 +1559,47 @@ export class TreeSystem {
     this.shadowsEnabled = enabled;
     for (let m = 0; m < TREE_MODEL_COUNT; m++) {
       this.lod0Meshes[m].castShadow = enabled;
+      this.lod1ShadowMeshes[m].castShadow = enabled;
     }
+    this.dirty = true;
+    this.shadowRefreshNeeded = true;
   }
 
   getShadowsEnabled(): boolean {
     return this.shadowsEnabled;
+  }
+
+  setDebugLodColors(enabled: boolean): void {
+    this.materials.setDebugLodColors(enabled);
+  }
+
+  getDebugLodColors(): boolean {
+    return this.materials.getDebugLodColors();
+  }
+
+  /** Exposes compiled shader sources & material flags for verification tests. */
+  getMaterialsDebug(): {
+    lod0Material: THREE.MeshLambertMaterial;
+    lod1Material: THREE.MeshLambertMaterial;
+    shadowOnlyMaterial: THREE.MeshBasicMaterial;
+    impostorMaterial: THREE.ShaderMaterial;
+    lod0MeshReceiveShadow: boolean;
+    lod1MeshReceiveShadow: boolean;
+    lod1ShadowMeshCastShadow: boolean;
+    lod1ShadowMeshCount: number;
+    impostorLayout: BakedTreeImpostorAtlas['layout'];
+  } {
+    return {
+      lod0Material: this.materials.lod0Material,
+      lod1Material: this.materials.lod1Material,
+      shadowOnlyMaterial: this.materials.shadowOnlyMaterial,
+      impostorMaterial: this.impostorMaterial,
+      lod0MeshReceiveShadow: this.lod0Meshes[0].receiveShadow,
+      lod1MeshReceiveShadow: this.lod1Meshes[0].receiveShadow,
+      lod1ShadowMeshCastShadow: this.lod1ShadowMeshes[0].castShadow,
+      lod1ShadowMeshCount: this.lod1ShadowMeshes.length,
+      impostorLayout: this.impostorAtlas.layout,
+    };
   }
 
   getNurseryInfo(): TreeNurseryModelInfo[] {
@@ -746,7 +1644,6 @@ export class TreeSystem {
     const group = new THREE.Group();
     group.name = 'aburra-tree-nursery';
 
-    // Non-fading preview material so all 3 LODs remain visible regardless of camera distance
     const previewMat = new THREE.MeshLambertMaterial({
       map: this.foliageAtlas,
       vertexColors: true,
@@ -755,7 +1652,6 @@ export class TreeSystem {
     });
     this.nurseryMats.push(previewMat);
 
-    // Subtle ground pad beneath Vivero
     const padGeo = new THREE.PlaneGeometry(118, 128);
     padGeo.rotateX(-Math.PI / 2);
     const padMat = new THREE.MeshBasicMaterial({ color: 0x3b4d34, side: THREE.DoubleSide });
@@ -764,7 +1660,6 @@ export class TreeSystem {
     group.add(pad);
     this.nurseryMats.push(padMat);
 
-    // Shared impostor preview mesh for all 24 models
     const impGeo = this.impostorBaseGeo.clone();
     const impModelIds = new Float32Array(TREE_MODEL_COUNT);
     const impRotY = new Float32Array(TREE_MODEL_COUNT);
@@ -790,19 +1685,16 @@ export class TreeSystem {
         const mIdx = s * TREE_VARIANTS_PER_SPECIES + v;
         const xBase = v * 36;
 
-        // LOD0
         const mesh0 = new THREE.Mesh(this.lod0Geos[mIdx], previewMat);
         mesh0.position.set(xBase, 0.1, zRow);
         mesh0.castShadow = true;
         mesh0.customDepthMaterial = this.materials.depthMaterial;
         group.add(mesh0);
 
-        // LOD1
         const mesh1 = new THREE.Mesh(this.lod1Geos[mIdx], previewMat);
         mesh1.position.set(xBase + 10.5, 0.1, zRow);
         group.add(mesh1);
 
-        // LOD2 impostor
         setInstanceMatrixScaleOnly(impMatArr, mIdx, xBase + 21.0, 0.1, zRow, 1);
         impModelIds[mIdx] = mIdx;
         impRotY[mIdx] = 0;
@@ -815,37 +1707,73 @@ export class TreeSystem {
     return group;
   }
 
-  getStats(): TreeSystemStats {
-    let activeDrawCalls = this.lod2PoolState.count > 0 ? 1 : 0;
+  getStats(nowMs = this.lastStatsNowMs): TreeSystemStats {
+    let activeDrawCalls = this.lod2HighWater > 0 ? 1 : 0;
+    let shadowOnlyDrawCalls = 0;
     let totalCap = this.lod2PoolState.capacity;
     for (let m = 0; m < TREE_MODEL_COUNT; m++) {
       if (this.lod0PoolState[m].count > 0) activeDrawCalls++;
       if (this.lod1PoolState[m].count > 0) activeDrawCalls++;
-      totalCap += this.lod0PoolState[m].capacity + this.lod1PoolState[m].capacity;
+      if (this.lod1ShadowPoolState[m].count > 0) shadowOnlyDrawCalls++;
+      totalCap +=
+        this.lod0PoolState[m].capacity +
+        this.lod1PoolState[m].capacity +
+        this.lod1ShadowPoolState[m].capacity;
     }
+
+    let classifiesPerSec = 0;
+    let bytesLastSec = 0;
+    const cutoff = nowMs - STAT_WINDOW_MS;
+    for (let i = 0; i < this.statCount; i++) {
+      const idx = (this.statWrite - 1 - i + STAT_HISTORY_CAP) % STAT_HISTORY_CAP;
+      const t = this.statTimes[idx];
+      if (t >= cutoff && t <= nowMs + 1) {
+        classifiesPerSec++;
+        bytesLastSec += this.statBytes[idx];
+      }
+    }
+
     return {
       catalogBuildMs: this.catalogBuildMs,
       impostorBakeMs: this.impostorBakeMs,
+      impostorVramMb: this.impostorAtlas.vramBytes / (1024 * 1024),
+      impostorCombinedAtlas: this.impostorAtlas.combinedAtlas,
       registeredTrees: this.totalRegisteredTrees,
       registeredTiles: this.tiles.size,
+      checkedTilesLastClassify: this.checkedTilesLastClassify,
       lod0Count: this.lastLod0Count,
       lod1Count: this.lastLod1Count,
-      lod2Count: this.lastLod2Count,
+      lod1ShadowCount: this.lastLod1ShadowCount,
+      lod2Count: this.totalRegisteredTrees,
+      lod2BufferSlots: this.lod2HighWater,
+      lod2FreeSlots: this.lod2FreeSlotTotal,
       drawCalls: activeDrawCalls,
-      maxDrawCalls: TREE_MODEL_COUNT * 2 + 1, // 49 <= 70
+      maxDrawCalls: TREE_MODEL_COUNT * 2 + 1, // 49 main-pass draw calls (<= 70)
+      shadowOnlyDrawCalls,
       lastClassifyMs: this.lastClassifyMs,
+      lastClassifyBytes: this.lastClassifyBytes,
+      totalClassifies: this.totalClassifies,
+      totalUploadedBytes: this.totalUploadedBytes,
+      classifiesPerSec,
+      uploadKbPerSec: bytesLastSec / 1024,
       capacityTotal: totalCap,
       speciesCount: TREE_SPECIES_LIST.length,
       modelCount: TREE_MODEL_COUNT,
       impostorTileSizePx: this.impostorAtlas.tileSizePx,
+      debugLodColors: this.materials.getDebugLodColors(),
     };
   }
 
   dispose(): void {
     this.tiles.clear();
+    this.tileGrid.clear();
+    this.lod2FreeList.length = 0;
+    this.lod2FreeSlotTotal = 0;
+    this.lod2HighWater = 0;
     this.totalRegisteredTrees = 0;
     for (const m of this.lod0Meshes) m.dispose();
     for (const m of this.lod1Meshes) m.dispose();
+    for (const m of this.lod1ShadowMeshes) m.dispose();
     this.lod2Mesh.dispose();
     this.lod2Mesh.geometry.dispose();
     for (const g of this.lod0Geos) g.dispose();
