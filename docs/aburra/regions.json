@@ -272,9 +272,16 @@
         "Bello"
       ],
       "dentroDe": null,
-      "horneada": null,
+      "horneada": {
+        "fecha": "2026-12-22",
+        "tiles": 443,
+        "adminLevel": 6
+      },
       "integrada": null,
-      "teletransporte": null,
+      "teletransporte": {
+        "lat": 6.334997,
+        "lng": -75.5582665
+      },
       "notas": "Última región."
     }
   ]
