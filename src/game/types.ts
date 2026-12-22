@@ -145,7 +145,7 @@ export interface CaldasPlace {
 
 export type WantedState = 'none' | 'active' | 'passive';
 
-export type WeaponId = 'unarmed' | 'pistol' | 'molotov' | 'grenade';
+export type WeaponId = 'unarmed' | 'pistol' | 'molotov' | 'grenade' | 'binoculars';
 
 export type EuphoriaPhase = 'none' | 'stumble' | 'airborne' | 'tumble' | 'settled' | 'getup';
 
@@ -861,6 +861,7 @@ export interface HudSnapshot {
   grenadeMaxAmmo?: number;
   isReloading?: boolean;
   isAiming?: boolean;
+  binocularZoom01?: number;
   zTargetActive?: boolean;
   zTargetGuarding?: boolean;
   zTargetHistory?: Array<'good' | 'bad'>;

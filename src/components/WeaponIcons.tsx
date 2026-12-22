@@ -54,6 +54,19 @@ export const UnarmedIcon: React.FC<{ className?: string }> = ({ className = 'w-6
   </svg>
 );
 
+export const BinocularsIcon: React.FC<{ className?: string }> = ({ className = 'w-6 h-6' }) => (
+  <svg viewBox="0 0 48 48" className={className} aria-hidden="true">
+    <path
+      fill="currentColor"
+      d="M11 11h8v5h-8zM29 11h8v5h-8zM9.5 18h11v13.5a5.5 5.5 0 0 1-11 0V18zm18 0h11v13.5a5.5 5.5 0 0 1-11 0V18zM20.5 21h7v5h-7z"
+    />
+    <circle cx="15" cy="31.5" r="3" fill="rgba(9,13,19,0.58)" />
+    <circle cx="33" cy="31.5" r="3" fill="rgba(9,13,19,0.58)" />
+    <circle cx="14.2" cy="30.6" r="1" fill="rgba(186,230,253,0.75)" />
+    <circle cx="32.2" cy="30.6" r="1" fill="rgba(186,230,253,0.75)" />
+  </svg>
+);
+
 export function renderWeaponIcon(weapon: WeaponId, className?: string): React.ReactNode {
   switch (weapon) {
     case 'pistol':
@@ -62,6 +75,8 @@ export function renderWeaponIcon(weapon: WeaponId, className?: string): React.Re
       return <MolotovIcon className={className ?? 'w-5 h-5 text-orange-300'} />;
     case 'grenade':
       return <GrenadeIcon className={className ?? 'w-5 h-5 text-lime-400'} />;
+    case 'binoculars':
+      return <BinocularsIcon className={className ?? 'w-5 h-5 text-sky-300'} />;
     default:
       return <UnarmedIcon className={className ?? 'w-5 h-5 text-[#f4f1ea]/85'} />;
   }

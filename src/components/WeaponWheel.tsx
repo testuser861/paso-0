@@ -3,7 +3,7 @@ import { getGamepadLabels, type GamepadProfile } from '../game/gamepad';
 import { GRENADE_MAX_AMMO, MOLOTOV_MAX_AMMO } from '../game/molotov';
 import type { WeaponId } from '../game/types';
 import { getWeaponSlotMeta } from '../game/weapons';
-import { GrenadeIcon, MolotovIcon, PistolIcon, UnarmedIcon } from './WeaponIcons';
+import { BinocularsIcon, GrenadeIcon, MolotovIcon, PistolIcon, UnarmedIcon } from './WeaponIcons';
 
 interface WeaponWheelProps {
   open: boolean;
@@ -56,9 +56,10 @@ function buildRingSectorPath(
   return `M ${x1O.toFixed(1)} ${y1O.toFixed(1)} A ${rOuter} ${rOuter} 0 ${largeArc} 1 ${x2O.toFixed(1)} ${y2O.toFixed(1)} L ${x2I.toFixed(1)} ${y2I.toFixed(1)} A ${rInner} ${rInner} 0 ${largeArc} 0 ${x1I.toFixed(1)} ${y1I.toFixed(1)} Z`;
 }
 
-const SECTOR_TOP_PATH = buildRingSectorPath(160, 160, 56, 138, -150, -30, 2.5);
-const SECTOR_RIGHT_PATH = buildRingSectorPath(160, 160, 56, 138, -30, 90, 2.5);
-const SECTOR_LEFT_PATH = buildRingSectorPath(160, 160, 56, 138, 90, 210, 2.5);
+const SECTOR_TOP_PATH = buildRingSectorPath(160, 160, 56, 138, -135, -45, 2.5);
+const SECTOR_RIGHT_PATH = buildRingSectorPath(160, 160, 56, 138, -45, 45, 2.5);
+const SECTOR_BOTTOM_PATH = buildRingSectorPath(160, 160, 56, 138, 45, 135, 2.5);
+const SECTOR_LEFT_PATH = buildRingSectorPath(160, 160, 56, 138, 135, 225, 2.5);
 
 export const WeaponWheel: React.FC<WeaponWheelProps> = React.memo(({
   open,
@@ -91,6 +92,7 @@ export const WeaponWheel: React.FC<WeaponWheelProps> = React.memo(({
   const leftSelected = selectedWeapon === 'unarmed';
   const topSelected = selectedWeapon === 'molotov' || selectedWeapon === 'grenade';
   const rightSelected = selectedWeapon === 'pistol';
+  const bottomSelected = selectedWeapon === 'binoculars';
   const isGrenadeActive = topSlotWeapon === 'grenade';
 
   const resolvedGpLabel =
@@ -114,6 +116,8 @@ export const WeaponWheel: React.FC<WeaponWheelProps> = React.memo(({
     ? isGrenadeActive
       ? 'rgba(163, 230, 53, 0.72)'
       : 'rgba(251, 146, 60, 0.7)'
+    : bottomSelected
+    ? 'rgba(56, 189, 248, 0.72)'
     : 'rgba(245, 158, 11, 0.55)';
 
   return (
@@ -135,7 +139,7 @@ export const WeaponWheel: React.FC<WeaponWheelProps> = React.memo(({
             strokeWidth="1.5"
           />
 
-          {/* Top Sector: Throwables (Molotov / Grenade) (-150° to -30°) */}
+          {/* Top Sector: Throwables (Molotov / Grenade) (-135° to -45°) */}
           <path
             d={SECTOR_TOP_PATH}
             fill={topFill}
@@ -143,7 +147,7 @@ export const WeaponWheel: React.FC<WeaponWheelProps> = React.memo(({
             strokeWidth={topSelected ? '3' : '1.5'}
           />
 
-          {/* Bottom-Right / East Sector: Pistol 9mm (-30° to +90°) */}
+          {/* Right / East Sector: Pistol 9mm (-45° to +45°) */}
           <path
             d={SECTOR_RIGHT_PATH}
             fill={rightSelected ? 'rgba(245, 158, 11, 0.24)' : 'rgba(18, 25, 36, 0.92)'}
@@ -151,7 +155,15 @@ export const WeaponWheel: React.FC<WeaponWheelProps> = React.memo(({
             strokeWidth={rightSelected ? '3' : '1.5'}
           />
 
-          {/* Bottom-Left / West Sector: Unarmed (+90° to +210°) */}
+          {/* Bottom / South Sector: Binoculars (+45° to +135°) */}
+          <path
+            d={SECTOR_BOTTOM_PATH}
+            fill={bottomSelected ? 'rgba(14, 165, 233, 0.26)' : 'rgba(18, 25, 36, 0.92)'}
+            stroke={bottomSelected ? '#38bdf8' : 'rgba(255, 255, 255, 0.16)'}
+            strokeWidth={bottomSelected ? '3' : '1.5'}
+          />
+
+          {/* Left / West Sector: Unarmed (+135° to +225°) */}
           <path
             d={SECTOR_LEFT_PATH}
             fill={leftSelected ? 'rgba(245, 158, 11, 0.24)' : 'rgba(18, 25, 36, 0.92)'}
@@ -174,7 +186,15 @@ export const WeaponWheel: React.FC<WeaponWheelProps> = React.memo(({
               cx={160 + dotX}
               cy={160 + dotY}
               r="5.5"
-              fill={topSelected ? (isGrenadeActive ? '#a3e635' : '#fb923c') : '#fbbf24'}
+              fill={
+                topSelected
+                  ? isGrenadeActive
+                    ? '#a3e635'
+                    : '#fb923c'
+                  : bottomSelected
+                  ? '#38bdf8'
+                  : '#fbbf24'
+              }
               stroke="#080c12"
               strokeWidth="2"
             />
@@ -287,21 +307,35 @@ export const WeaponWheel: React.FC<WeaponWheelProps> = React.memo(({
         </div>
 
         {/* Left slot icon & label (Unarmed) */}
-        <div className="absolute left-7 bottom-[74px] w-[94px] flex flex-col items-center text-center gap-1">
+        <div className="absolute left-[18px] top-1/2 -translate-y-1/2 w-[90px] flex flex-col items-center text-center gap-1">
           <UnarmedIcon className={`w-9 h-9 ${leftSelected ? 'text-amber-400' : 'text-[#f4f1ea]/80'}`} />
-          <span className={`text-[11px] font-extrabold uppercase tracking-wider ${leftSelected ? 'text-amber-300' : 'text-[#f4f1ea]/80'}`}>
+          <span className={`text-[10px] font-extrabold uppercase tracking-wider leading-tight ${leftSelected ? 'text-amber-300' : 'text-[#f4f1ea]/80'}`}>
             Sin arma
           </span>
         </div>
 
         {/* Right slot icon & label (Pistol 9mm) */}
-        <div className="absolute right-7 bottom-[70px] w-[94px] flex flex-col items-center text-center gap-1">
-          <PistolIcon className={`w-11 h-7 ${rightSelected ? 'text-amber-400' : 'text-[#f4f1ea]/85'}`} />
-          <span className={`text-[11px] font-extrabold uppercase tracking-wider ${rightSelected ? 'text-amber-300' : 'text-[#f4f1ea]/85'}`}>
+        <div className="absolute right-[18px] top-1/2 -translate-y-1/2 w-[90px] flex flex-col items-center text-center gap-1">
+          <PistolIcon className={`w-10 h-6 ${rightSelected ? 'text-amber-400' : 'text-[#f4f1ea]/85'}`} />
+          <span className={`text-[10px] font-extrabold uppercase tracking-wider leading-tight ${rightSelected ? 'text-amber-300' : 'text-[#f4f1ea]/85'}`}>
             Pistola 9mm
           </span>
           <span className="font-mono-num text-[10px] font-bold text-amber-200/80 leading-none">
             {pistolAmmo}/{pistolMagSize}
+          </span>
+        </div>
+
+        {/* Bottom slot icon & label (Binoculares) */}
+        <div
+          data-testid="weapon-wheel-binoculars-slot"
+          className="absolute left-1/2 -translate-x-1/2 bottom-5 w-[104px] flex flex-col items-center text-center gap-0.5"
+        >
+          <BinocularsIcon className={`w-9 h-9 ${bottomSelected ? 'text-sky-300' : 'text-[#f4f1ea]/85'}`} />
+          <span className={`text-[10px] font-extrabold uppercase tracking-wider leading-tight ${bottomSelected ? 'text-sky-300' : 'text-[#f4f1ea]/85'}`}>
+            Binoculares
+          </span>
+          <span className={`font-mono-num text-[9px] font-bold leading-none ${bottomSelected ? 'text-sky-200/90' : 'text-[#f4f1ea]/55'}`}>
+            2×–12×
           </span>
         </div>
 
@@ -313,6 +347,8 @@ export const WeaponWheel: React.FC<WeaponWheelProps> = React.memo(({
                 ? isGrenadeActive
                   ? 'text-lime-400'
                   : 'text-orange-400'
+                : bottomSelected
+                ? 'text-sky-300'
                 : 'text-amber-400'
             }`}
           >
@@ -325,6 +361,8 @@ export const WeaponWheel: React.FC<WeaponWheelProps> = React.memo(({
               ? `${molotovAmmo}/${molotovMaxAmmo} botellas`
               : activeMeta.id === 'grenade'
               ? `${grenadeAmmo}/${grenadeMaxAmmo} granadas`
+              : activeMeta.id === 'binoculars'
+              ? 'Zoom 2×–12×'
               : 'Manos libres'}
           </div>
           <div className="mt-1 text-[8px] font-bold uppercase tracking-widest text-amber-300/75">

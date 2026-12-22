@@ -47,8 +47,15 @@ import { stepTrafficAI } from './physics';
 import type { Pedestrian, Vehicle } from './types';
 import {
   AVAILABLE_WEAPONS,
+  BINOCULARS_BASE_FOV,
+  BINOCULARS_MAX_ZOOM_X,
+  BINOCULARS_MIN_FOV,
+  BINOCULARS_MIN_ZOOM_X,
+  binocularZoom01ToFov,
+  binocularZoom01ToMagnification,
   cycleNextWeapon,
   selectWeaponFromWheelVector,
+  stepBinocularZoom,
   toggleThrowableWeapon,
 } from './weapons';
 import { createInitialPlayer, createInitialVehicles } from './worldInit';
@@ -183,23 +190,113 @@ test('Molotov and Grenade share top weapon wheel slot and integrate into arsenal
   assert.equal(p.molotovMaxAmmo, MOLOTOV_MAX_AMMO);
   assert.equal(p.grenadeAmmo, GRENADE_INITIAL_AMMO);
   assert.equal(p.grenadeMaxAmmo, GRENADE_MAX_AMMO);
-  assert.deepEqual(AVAILABLE_WEAPONS, ['unarmed', 'pistol', 'molotov', 'grenade']);
+  assert.deepEqual(AVAILABLE_WEAPONS, ['unarmed', 'pistol', 'molotov', 'grenade', 'binoculars']);
 
   assert.equal(cycleNextWeapon('unarmed'), 'pistol');
   assert.equal(cycleNextWeapon('pistol'), 'molotov');
   assert.equal(cycleNextWeapon('molotov'), 'grenade');
-  assert.equal(cycleNextWeapon('grenade'), 'unarmed');
+  assert.equal(cycleNextWeapon('grenade'), 'binoculars');
+  assert.equal(cycleNextWeapon('binoculars'), 'unarmed');
 
   assert.equal(toggleThrowableWeapon('molotov'), 'grenade');
   assert.equal(toggleThrowableWeapon('grenade'), 'molotov');
 
-  // Top sector -> active explosive (Molotov or Grenade); Right sector -> Pistol; Left sector -> Unarmed
+  // Top -> active explosive; Right -> Pistol; Bottom -> Binoculars; Left -> Unarmed
   assert.equal(selectWeaponFromWheelVector(0, -1, 'unarmed', 0.22, 'molotov'), 'molotov');
   assert.equal(selectWeaponFromWheelVector(0, -1, 'unarmed', 0.22, 'grenade'), 'grenade');
   assert.equal(selectWeaponFromWheelVector(1, 0, 'unarmed', 0.22, 'grenade'), 'pistol');
+  assert.equal(selectWeaponFromWheelVector(0, 1, 'unarmed', 0.22, 'grenade'), 'binoculars');
   assert.equal(selectWeaponFromWheelVector(-1, 0, 'pistol', 0.22, 'grenade'), 'unarmed');
+  // Diagonal near boundaries inside bottom sector
+  assert.equal(selectWeaponFromWheelVector(0.3, 0.9, 'pistol', 0.22, 'molotov'), 'binoculars');
+  assert.equal(selectWeaponFromWheelVector(-0.3, 0.9, 'pistol', 0.22, 'molotov'), 'binoculars');
   // Deadzone keeps current selection
   assert.equal(selectWeaponFromWheelVector(0.05, 0.05, 'grenade', 0.22, 'grenade'), 'grenade');
+});
+
+test('Binoculars optical zoom tracks left-stick vertical axis and camera switches to eye-level zero-shake FOV', () => {
+  assert.equal(binocularZoom01ToMagnification(0), BINOCULARS_MIN_ZOOM_X);
+  assert.equal(binocularZoom01ToMagnification(1), BINOCULARS_MAX_ZOOM_X);
+  assert.equal(binocularZoom01ToFov(0), BINOCULARS_BASE_FOV);
+  assert.equal(binocularZoom01ToFov(1), BINOCULARS_MIN_FOV);
+
+  // Pushing left stick up (+1) increases zoom smoothly
+  let z = 0;
+  for (let i = 0; i < 30; i++) {
+    z = stepBinocularZoom(z, 1.0, 1 / 60);
+  }
+  assert.ok(z > 0.45 && z < 0.7, `Expected mid zoom after 0.5s stick up, got ${z}`);
+
+  // Releasing stick to center (0 or within deadzone) holds current zoom level
+  const heldZoom = z;
+  for (let i = 0; i < 60; i++) {
+    z = stepBinocularZoom(z, 0.08, 1 / 60);
+  }
+  assert.equal(z, heldZoom, 'Centered stick must hold binocular zoom steady');
+
+  // Holding stick up reaches 12x (1.0)
+  for (let i = 0; i < 90; i++) {
+    z = stepBinocularZoom(z, 1.0, 1 / 60);
+  }
+  assert.equal(z, 1, `Expected full zoom 1.0, got ${z}`);
+
+  // Pulling stick down (-1) zooms back out to 2x (0.0)
+  for (let i = 0; i < 90; i++) {
+    z = stepBinocularZoom(z, -1.0, 1 / 60);
+  }
+  assert.equal(z, 0, `Expected base zoom 0.0 after pulling stick down, got ${z}`);
+
+  // Chase camera enters eye-level FOV without shake when binocularMode is active
+  const camState = createChaseCameraState(0);
+  let out = stepChaseCamera(camState, {
+    targetX: 0,
+    targetY: 0,
+    targetZ: 0,
+    heading: 0,
+    speed: 0,
+    lateralSpeed: 0,
+    inVehicle: false,
+    isMoto: false,
+    preset: 'chase',
+    userOrbitOffset: 0,
+    cameraPitch: 0,
+    draggingLook: false,
+    trauma: 0.9,
+    timeSec: 1.2,
+    dt: 1 / 60,
+    groundHeightFn: () => 0,
+    disableWallCollision: true,
+    isAiming: true,
+    binocularMode: true,
+    binocularFov: binocularZoom01ToFov(1),
+  });
+  for (let i = 0; i < 120; i++) {
+    out = stepChaseCamera(camState, {
+      targetX: 0,
+      targetY: 0,
+      targetZ: 0,
+      heading: 0,
+      speed: 0,
+      lateralSpeed: 0,
+      inVehicle: false,
+      isMoto: false,
+      preset: 'chase',
+      userOrbitOffset: 0,
+      cameraPitch: 0,
+      draggingLook: false,
+      trauma: 0.9,
+      timeSec: 1.2 + i * (1 / 60),
+      dt: 1 / 60,
+      groundHeightFn: () => 0,
+      disableWallCollision: true,
+      isAiming: true,
+      binocularMode: true,
+      binocularFov: binocularZoom01ToFov(1),
+    });
+  }
+  assert.ok(out.fov < 6.0, `Expected tight zoomed FOV near 5 deg, got ${out.fov}`);
+  assert.equal(out.rollRad, 0, 'Binoculars view must suppress roll/shake');
+  assert.ok(Math.abs(out.camY - 1.62) < 0.08, `Expected eye-level camera height, got ${out.camY}`);
 });
 
 test('Molotov trajectory preview and projectile flight detonate into temporary fire zone and ignite vehicles', () => {

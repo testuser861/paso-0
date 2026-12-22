@@ -210,12 +210,14 @@ import {
   QUICK_WEAPON_BADGE_SEC,
   applyUnarmedMeleeAttack,
   applyWeaponShotImpact,
+  binocularZoom01ToFov,
   castWeaponRay,
   computeGameplayTimeScale,
   cycleNextWeapon,
   isThrowableWeapon,
   resolveHipFireShot,
   selectWeaponFromWheelVector,
+  stepBinocularZoom,
   toggleThrowableWeapon,
   type ScreenCameraBasis,
 } from '../game/weapons';
@@ -597,6 +599,7 @@ export interface GameEngineCallbacks {
   actionsRef: MutableRef<any>;
   onProgress?: (progress: number, label: string) => void;
   selectedMapId?: MapId;
+  onFrameRendered?: (canvas: HTMLCanvasElement) => void;
 }
 
 interface EngineMutableState {
@@ -633,6 +636,7 @@ interface EngineMutableState {
   hitMarkerTimer: number;
   hitMarkerKill: boolean;
   isAimingNow: boolean;
+  binocularZoom01: number;
   unarmedZTargetNow: boolean;
   onFootMoveFwdNow: number;
   zTargetWorldX: number;
@@ -976,6 +980,7 @@ export class GameEngine {
       hitMarkerTimer: 0,
       hitMarkerKill: false,
       isAimingNow: false,
+      binocularZoom01: 0,
       unarmedZTargetNow: false,
       onFootMoveFwdNow: 0,
       zTargetWorldX: 0,
@@ -2535,11 +2540,15 @@ export class GameEngine {
         (Math.abs(f.gp.lookX) > 0.02 || Math.abs(f.gp.lookY) > 0.02);
       if (f.gpUsingLook) {
         const gpYSign = gpCtrl.invertY ? -1 : 1;
+        const binoLookScale =
+          (f.player.equippedWeapon ?? 'unarmed') === 'binoculars' && st.isAimingNow
+            ? Math.max(0.14, Math.min(1, camera.fov / 58))
+            : 1;
         userOrbitOffsetRef.current = normalizeAngle(
-          userOrbitOffsetRef.current + f.gp.lookX * 2.65 * gpCtrl.lookSensitivity * dt
+          userOrbitOffsetRef.current + f.gp.lookX * 2.65 * gpCtrl.lookSensitivity * binoLookScale * dt
         );
         cameraPitchRef.current = THREE.MathUtils.clamp(
-          cameraPitchRef.current + f.gp.lookY * 1.55 * gpCtrl.lookSensitivity * gpYSign * dt,
+          cameraPitchRef.current + f.gp.lookY * 1.55 * gpCtrl.lookSensitivity * binoLookScale * gpYSign * dt,
           -0.65,
           0.85
         );
@@ -2567,8 +2576,8 @@ export class GameEngine {
           }
           const topActive = topThrowableRef.current;
           const isTop = isThrowableWeapon(curW);
-          const initDx = isTop ? 0 : curW === 'pistol' ? 46 : -46;
-          const initDy = isTop ? -52 : 24;
+          const initDx = isTop ? 0 : curW === 'pistol' ? 46 : curW === 'binoculars' ? 0 : -46;
+          const initDy = isTop ? -52 : curW === 'binoculars' ? 52 : 24;
           weaponWheelRef.current = {
             open: true,
             selected: curW,
@@ -3211,8 +3220,13 @@ export class GameEngine {
             !isUnarmedOnFootNow &&
             (isPcActionHeld('aim') ||
               (!menuSuppressesGameplay && gp.connected && isGamepadInputHeld(gp, gpB.onFootAim)));
+          const binocularsAimOnFootNow =
+            aimHeldOnFoot && (player.equippedWeapon ?? 'unarmed') === 'binoculars';
+          if (binocularsAimOnFootNow) {
+            st.onFootMoveFwdNow = 0;
+          }
           let aimMovingBackwardNow = false;
-          if (aimHeldOnFoot && !player.swimming && hasMoveInputNow) {
+          if (aimHeldOnFoot && !binocularsAimOnFootNow && !player.swimming && hasMoveInputNow) {
             const moveStrafeInNow =
               digitalStrafeNow !== 0 ? digitalStrafeNow : menuSuppressesGameplay ? 0 : gp.moveX;
             const aimCamYawNow = normalizeAngle(
@@ -3229,17 +3243,18 @@ export class GameEngine {
           }
 
           const l3SprintHeld = Boolean(
+            !binocularsAimOnFootNow &&
             !menuSuppressesGameplay && gp.connected && gp.buttons.l3
           );
           stepPaceHoldTransition(_playerPaceTransition, {
             dt: simDt,
-            paceBtnHeld,
+            paceBtnHeld: binocularsAimOnFootNow ? false : paceBtnHeld,
             l3SprintHeld,
-            hasMoveInput: hasMoveInputNow,
+            hasMoveInput: binocularsAimOnFootNow ? false : hasMoveInputNow,
             inVehicle: inVehicleNow,
             suppressed: menuSuppressesGameplay,
             currentSpeed: player.speed,
-            allowAccelerate: !aimMovingBackwardNow,
+            allowAccelerate: !aimMovingBackwardNow && !binocularsAimOnFootNow,
           });
 
           const sprintHeld = _playerPaceTransition.sprintEngaged;
@@ -3252,12 +3267,12 @@ export class GameEngine {
                   : !suppressGpJumpForZTarget && isGamepadInputHeld(gp, gpB.jumpOrHandbrake)))
           );
           const input: InputSnapshot = {
-            up: pcMoveUp,
-            down: pcMoveDown,
-            left: pcMoveLeft,
-            right: pcMoveRight,
-            analogMoveX: menuSuppressesGameplay ? 0 : gp.moveX,
-            analogMoveY: menuSuppressesGameplay ? 0 : gp.moveY,
+            up: binocularsAimOnFootNow ? false : pcMoveUp,
+            down: binocularsAimOnFootNow ? false : pcMoveDown,
+            left: binocularsAimOnFootNow ? false : pcMoveLeft,
+            right: binocularsAimOnFootNow ? false : pcMoveRight,
+            analogMoveX: menuSuppressesGameplay || binocularsAimOnFootNow ? 0 : gp.moveX,
+            analogMoveY: menuSuppressesGameplay || binocularsAimOnFootNow ? 0 : gp.moveY,
             sprintOrBrake: sprintHeld || handbrakeHeld,
             sprint: sprintHeld,
             sprintRamp01: _playerPaceTransition.paceRamp01,
@@ -4358,6 +4373,8 @@ export class GameEngine {
               ? (player.equippedWeapon as ThrowableKind)
               : null;
           const hasMolotov = equippedThrowable !== null;
+          const hasBinoculars =
+            weaponActionEligible && (player.equippedWeapon ?? 'unarmed') === 'binoculars';
           const gpFireBinding = playerVeh ? gpB.vehicleFire : gpB.onFootFire;
           const gpAimBinding = playerVeh ? gpB.vehicleAim : gpB.onFootAim;
           const gpFireNow =
@@ -4453,10 +4470,19 @@ export class GameEngine {
 
           st.aimedPedIdNow = null;
           st.isAimingNow =
-            (hasPistol || hasMolotov) &&
+            (hasPistol || hasMolotov || hasBinoculars) &&
             !menuSuppressesGameplay &&
             !weaponWheelRef.current.open &&
             (pcAimHeldForAction || gpAimHeldForAction);
+
+          if (hasBinoculars && st.isAimingNow && !menuSuppressesGameplay && !weaponWheelRef.current.open) {
+            const pcZoomAxis = (pcMoveUp ? 1 : 0) - (pcMoveDown ? 1 : 0);
+            const gpZoomAxis = gp.connected ? -gp.moveY : 0; // Left stick up (moveY < 0) zooms in
+            const binoZoomAxis = Math.abs(gpZoomAxis) > Math.abs(pcZoomAxis) ? gpZoomAxis : pcZoomAxis;
+            st.binocularZoom01 = stepBinocularZoom(st.binocularZoom01, binoZoomAxis, simDt);
+          } else if (st.binocularZoom01 > 0) {
+            st.binocularZoom01 = Math.max(0, st.binocularZoom01 - Math.max(simDt, 0.016) * 3.2);
+          }
 
           if (hasPistol && (st.isAimingNow || st.aimHoldTimer > 0 || fireTriggered)) {
             const pxPre = lngToX(playerVeh ? playerVeh.lng : player.lng);
@@ -5712,7 +5738,10 @@ export class GameEngine {
           (activeVeh && cameraPresetRef.current !== 'hood'
             ? -chaseCamStateRef.current.smoothSlopePitch * 0.45
             : 0);
-        const aimOrZTargetNow = phase === 'playing' && (st.isAimingNow || st.unarmedZTargetNow);
+        const binocularsAimingNow =
+          (player.equippedWeapon ?? 'unarmed') === 'binoculars' && st.isAimingNow;
+        const aimOrZTargetNow =
+          phase === 'playing' && ((st.isAimingNow && !binocularsAimingNow) || st.unarmedZTargetNow);
         const autoAimOut = stepAutoAim(autoAimState, {
           isAiming: aimOrZTargetNow,
           eligibleDevice:
@@ -5866,6 +5895,8 @@ export class GameEngine {
           groundHeightFn: noclipActiveNow ? () => -100 : surfaceHeightAtXZ,
           disableWallCollision: noclipActiveNow,
           isAiming: st.isAimingNow,
+          binocularMode: binocularsAimingNow,
+          binocularFov: binocularsAimingNow ? binocularZoom01ToFov(st.binocularZoom01) : undefined,
           zTargetActive: zTargetLockActive,
           zTargetShoulderOverride: zTargetLockActive ? _zTargetCamState.smoothShoulderM : undefined,
           zTargetHeightBoost: zTargetLockActive ? _zTargetCamState.smoothLiftM : 0,
@@ -6519,6 +6550,7 @@ export class GameEngine {
       outVp.dpr,
       this.lastAtmosphere
     );
+    this.cb.onFrameRendered?.(this.renderer.domElement);
   }
 
   private publishHud(dt: number): void {
@@ -7147,6 +7179,8 @@ export class GameEngine {
       const nextNearbyVehName = nearbyVehicle ? nearbyVehicle.name : null;
       if (
         st.isAimingNow !== Boolean(st.lastCommittedHud.isAiming) ||
+        Math.round(st.binocularZoom01 * 50) !==
+          Math.round((st.lastCommittedHud.binocularZoom01 ?? 0) * 50) ||
         st.zTargetLockedNow !== Boolean(st.lastCommittedHud.zTargetActive) ||
         Boolean(_meleeCombatState.isGuarding) !== Boolean(st.lastCommittedHud.zTargetGuarding) ||
         nextZClosed !== Boolean(st.lastCommittedHud.zTargetClosed) ||
@@ -7254,6 +7288,7 @@ export class GameEngine {
           grenadeMaxAmmo: player.grenadeMaxAmmo ?? GRENADE_MAX_AMMO,
           isReloading: st.reloadTimer > 0,
           isAiming: st.isAimingNow,
+          binocularZoom01: st.binocularZoom01,
           zTargetActive: st.zTargetLockedNow,
           zTargetGuarding: Boolean(_meleeCombatState.isGuarding),
           zTargetHistory: nextZHistory.length > 0 ? [...nextZHistory] : [],

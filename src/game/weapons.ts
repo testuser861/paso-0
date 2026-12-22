@@ -76,6 +76,12 @@ export const WEAPON_WHEEL_SLOTS: ReadonlyArray<WeaponSlotMeta> = [
     subtitle: 'Semi-automática · 12 balas',
     angleRad: 0, // East / Right
   },
+  {
+    id: 'binoculars',
+    name: 'Binoculares',
+    subtitle: 'Óptica 2×–12× · Zoom Stick Izq',
+    angleRad: Math.PI / 2, // South / Bottom
+  },
 ];
 
 export const GRENADE_SLOT_META: WeaponSlotMeta = {
@@ -125,11 +131,44 @@ export function computeGameplayTimeScale(opts: {
   return opts.radioWheelOpen || opts.weaponWheelOpen ? 0.16 : 1.0;
 }
 
+export const BINOCULARS_MIN_ZOOM_X = 2.0;
+export const BINOCULARS_MAX_ZOOM_X = 12.0;
+export const BINOCULARS_BASE_FOV = 30;
+export const BINOCULARS_MIN_FOV = 5;
+export const BINOCULARS_ZOOM_RATE_PER_SEC = 1.1;
+
+/**
+ * Steps normalized binocular zoom (0 = 2x, 1 = 12x) from a signed axis in [-1, 1]
+ * (left stick up = +1 zoom in, down = -1 zoom out, centered = hold current zoom).
+ */
+export function stepBinocularZoom(current01: number, zoomAxisSigned: number, dt: number): number {
+  const cur = Number.isFinite(current01) ? Math.max(0, Math.min(1, current01)) : 0;
+  if (dt <= 0) return cur;
+  const raw = Number.isFinite(zoomAxisSigned) ? Math.max(-1, Math.min(1, zoomAxisSigned)) : 0;
+  const deadzone = 0.14;
+  if (Math.abs(raw) <= deadzone) return cur;
+  const scaled = (Math.abs(raw) - deadzone) / (1 - deadzone);
+  const dir = raw > 0 ? 1 : -1;
+  return Math.max(0, Math.min(1, cur + dir * scaled * BINOCULARS_ZOOM_RATE_PER_SEC * dt));
+}
+
+export function binocularZoom01ToMagnification(zoom01: number): number {
+  const z = Number.isFinite(zoom01) ? Math.max(0, Math.min(1, zoom01)) : 0;
+  return BINOCULARS_MIN_ZOOM_X + (BINOCULARS_MAX_ZOOM_X - BINOCULARS_MIN_ZOOM_X) * z;
+}
+
+export function binocularZoom01ToFov(zoom01: number): number {
+  const mag = binocularZoom01ToMagnification(zoom01);
+  const baseReferenceFov = BINOCULARS_BASE_FOV * BINOCULARS_MIN_ZOOM_X;
+  return Math.max(BINOCULARS_MIN_FOV, Math.min(BINOCULARS_BASE_FOV, baseReferenceFov / mag));
+}
+
 export const AVAILABLE_WEAPONS: ReadonlyArray<WeaponId> = [
   'unarmed',
   'pistol',
   'molotov',
   'grenade',
+  'binoculars',
 ];
 
 export function cycleNextWeapon(current: WeaponId): WeaponId {
@@ -169,12 +208,15 @@ export function selectWeaponFromWheelVector(
 ): WeaponId {
   const mag = Math.hypot(dx, dy);
   if (mag < deadzone) return currentWeapon;
-  const ang = Math.atan2(dy, dx); // -PI..PI, -PI/2 is North/Up
-  if (ang >= (-Math.PI * 5) / 6 && ang <= -Math.PI / 6) {
+  const ang = Math.atan2(dy, dx); // -PI..PI, -PI/2 is North/Up, +PI/2 is South/Down
+  if (ang >= (-Math.PI * 3) / 4 && ang < -Math.PI / 4) {
     return topSlotWeapon;
   }
-  if (ang > -Math.PI / 6 && ang <= Math.PI / 2) {
+  if (ang >= -Math.PI / 4 && ang < Math.PI / 4) {
     return 'pistol';
+  }
+  if (ang >= Math.PI / 4 && ang < (Math.PI * 3) / 4) {
+    return 'binoculars';
   }
   return 'unarmed';
 }

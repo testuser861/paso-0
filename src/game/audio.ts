@@ -106,6 +106,7 @@ export class GameAudio {
   private skidNoiseBuf: AudioBuffer | null = null;
   private radioStaticSource: AudioBufferSourceNode | null = null;
   private radioStaticGain: GainNode | null = null;
+  private recordingDest: MediaStreamAudioDestinationNode | null = null;
   private sirenPhase = 0;
 
   private ensureBuses(): void {
@@ -123,7 +124,25 @@ export class GameAudio {
     this.uiGain.connect(this.masterGain);
     this.radioStaticBusGain.connect(this.masterGain);
     this.masterGain.connect(this.ctx.destination);
+    if (this.recordingDest) {
+      this.masterGain.connect(this.recordingDest);
+    }
     this.syncBusGains();
+  }
+
+  getRecordingAudioStream(): MediaStream | null {
+    if (!this.ctx || !this.masterGain) return null;
+    if (typeof this.ctx.createMediaStreamDestination !== 'function') return null;
+    if (!this.recordingDest) {
+      try {
+        this.recordingDest = this.ctx.createMediaStreamDestination();
+        this.masterGain.connect(this.recordingDest);
+      } catch {
+        this.recordingDest = null;
+        return null;
+      }
+    }
+    return this.recordingDest.stream;
   }
 
   private syncBusGains(): void {

@@ -23,7 +23,9 @@ import {
   resolveZTargetCombatButtons,
   type MeleeActionButtonDescriptor,
 } from '../game/meleeCombat';
+import { BinocularsOverlay } from './BinocularsOverlay';
 import {
+  BinocularsIcon,
   GrenadeIcon,
   MolotovIcon,
   PistolIcon,
@@ -258,6 +260,15 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
         />
       )}
 
+      {hud.phase === 'playing' &&
+        hud.equippedWeapon === 'binoculars' &&
+        Boolean(hud.isAiming) && (
+          <BinocularsOverlay
+            zoom01={hud.binocularZoom01 ?? 0}
+            zoomHint={gpLabels ? 'Stick Izq ↑↓ Zoom' : 'W/S Zoom'}
+          />
+        )}
+
       {/* CENTER: 3rd-Person Weapon Crosshair (Aiming Only) + Independent Hitmarker */}
       {showCrosshair && (
         <div
@@ -315,6 +326,8 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
               ? 'Molotov'
               : badge.weapon === 'grenade'
               ? 'Granada'
+              : badge.weapon === 'binoculars'
+              ? 'Binoculares'
               : 'Sin arma'
           }`}
         >
@@ -324,6 +337,8 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
             <MolotovIcon className="w-5 h-5 text-orange-300 drop-shadow-[0_2px_4px_rgba(0,0,0,0.9)]" />
           ) : badge.weapon === 'grenade' ? (
             <GrenadeIcon className="w-5 h-5 text-lime-400 drop-shadow-[0_2px_4px_rgba(0,0,0,0.9)]" />
+          ) : badge.weapon === 'binoculars' ? (
+            <BinocularsIcon className="w-5 h-5 text-sky-300 drop-shadow-[0_2px_4px_rgba(0,0,0,0.9)]" />
           ) : (
             <UnarmedIcon className="w-5 h-5 text-[#f4f1ea]/90 drop-shadow-[0_2px_4px_rgba(0,0,0,0.9)]" />
           )}
@@ -334,6 +349,8 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
               ? 'Molotov'
               : badge.weapon === 'grenade'
               ? 'Granada'
+              : badge.weapon === 'binoculars'
+              ? 'Binoculares'
               : 'Sin arma'}
           </span>
         </div>
@@ -741,6 +758,8 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
                       ? 'text-orange-300'
                       : hud.equippedWeapon === 'grenade'
                       ? 'text-lime-300'
+                      : hud.equippedWeapon === 'binoculars'
+                      ? 'text-sky-300'
                       : hud.equippedWeapon === 'pistol'
                       ? 'text-amber-300'
                       : ''
@@ -748,12 +767,15 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
                 >
                   {hud.equippedWeapon === 'molotov' && <MolotovIcon className="w-3 h-3 shrink-0" />}
                   {hud.equippedWeapon === 'grenade' && <GrenadeIcon className="w-3 h-3 shrink-0" />}
+                  {hud.equippedWeapon === 'binoculars' && <BinocularsIcon className="w-3 h-3 shrink-0" />}
                   {hud.equippedWeapon === 'pistol'
                     ? `9mm ${hud.pistolAmmo ?? 12}/${hud.pistolMagSize ?? 12}`
                     : hud.equippedWeapon === 'molotov'
                     ? `Molotov ${hud.molotovAmmo ?? 6}/${hud.molotovMaxAmmo ?? 8}`
                     : hud.equippedWeapon === 'grenade'
                     ? `Granada ${hud.grenadeAmmo ?? 4}/${hud.grenadeMaxAmmo ?? 6}`
+                    : hud.equippedWeapon === 'binoculars'
+                    ? 'Binoculares'
                     : hud.isMoto
                     ? gpLabels
                       ? 'Stick ↓↑ Caballito/Aero'

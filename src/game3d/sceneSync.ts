@@ -1814,7 +1814,9 @@ export function syncEntitiesToScene(
     }
     setCharacterLodAndShadow(playerRig, 0, shadowsEnabled && !ctx.useHeroShadow);
     resetCharacterStandingPose(playerRig);
-    playerRig.root.visible = true;
+    const hidingForBinoculars =
+      (player.equippedWeapon ?? 'unarmed') === 'binoculars' && wVis.activelyAiming;
+    playerRig.root.visible = !hidingForBinoculars;
 
     const px = lngToX(player.lng);
     const pz = latToZ(player.lat);

@@ -60,6 +60,7 @@ export const INITIAL_HUD: HudSnapshot = {
   grenadeMaxAmmo: GRENADE_MAX_AMMO,
   isReloading: false,
   isAiming: false,
+  binocularZoom01: 0,
   zTargetActive: false,
   zTargetHistory: [],
   zTargetClosed: false,
@@ -127,6 +128,7 @@ export function hudSnapshotsEqual(a: HudSnapshot, b: HudSnapshot): boolean {
     (a.grenadeAmmo ?? GRENADE_INITIAL_AMMO) !== (b.grenadeAmmo ?? GRENADE_INITIAL_AMMO) ||
     Boolean(a.isReloading) !== Boolean(b.isReloading) ||
     Boolean(a.isAiming) !== Boolean(b.isAiming) ||
+    Math.round((a.binocularZoom01 ?? 0) * 50) !== Math.round((b.binocularZoom01 ?? 0) * 50) ||
     Boolean(a.zTargetActive) !== Boolean(b.zTargetActive) ||
     Boolean(a.zTargetClosed) !== Boolean(b.zTargetClosed) ||
     (a.zTargetHistory?.join(',') ?? '') !== (b.zTargetHistory?.join(',') ?? '') ||

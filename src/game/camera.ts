@@ -133,6 +133,8 @@ export interface ChaseCameraInput {
   groundHeightFn: (x: number, z: number) => number;
   disableWallCollision?: boolean;
   isAiming?: boolean;
+  binocularMode?: boolean;
+  binocularFov?: number;
   zTargetActive?: boolean;
   /** Optional signed shoulder offset (m) driven by Z-target occlusion solver. */
   zTargetShoulderOverride?: number;
@@ -495,7 +497,23 @@ export function stepChaseCamera(
     desiredShoulder = 0;
   }
 
-  if (isAiming && !lookBehind) {
+  const {
+    binocularMode = false,
+    binocularFov,
+  } = input;
+  const activeBinoculars = binocularMode && !lookBehind;
+
+  if (activeBinoculars) {
+    desiredDist = inVehicle ? (isMoto ? -0.15 : -0.25) : -0.18;
+    desiredH = inVehicle ? (isMoto ? 1.72 : 1.98) : 1.62;
+    desiredLookAhead = 35.0;
+    desiredLookY = inVehicle ? (isMoto ? 1.72 : 1.98) : 1.62;
+    desiredFov =
+      binocularFov !== undefined && Number.isFinite(binocularFov)
+        ? Math.max(4, Math.min(45, binocularFov))
+        : 30;
+    desiredShoulder = 0;
+  } else if (isAiming && !lookBehind) {
     if (inVehicle) {
       if (preset === 'hood') {
         desiredDist = isMoto ? -0.1 : -0.35;
@@ -552,12 +570,12 @@ export function stepChaseCamera(
   }
 
   const zMode = zTargetActive && !inVehicle && !lookBehind && preset !== 'hood';
-  const distLambda = zMode ? 3.2 : 7.2;
-  const heightLambda = zMode ? (zTargetHeightBoost > 0.05 ? 4.8 : 3.6) : 8.2;
-  const lookAheadLambda = zMode ? 3.2 : 7.6;
-  const lookYLambda = zMode ? 3.6 : 9.2;
-  const fovLambda = zMode ? 3.0 : 6.2;
-  const shoulderLambda = zMode ? 4.6 : 7.2;
+  const distLambda = activeBinoculars ? 14.0 : zMode ? 3.2 : 7.2;
+  const heightLambda = activeBinoculars ? 14.0 : zMode ? (zTargetHeightBoost > 0.05 ? 4.8 : 3.6) : 8.2;
+  const lookAheadLambda = activeBinoculars ? 14.0 : zMode ? 3.2 : 7.6;
+  const lookYLambda = activeBinoculars ? 14.0 : zMode ? 3.6 : 9.2;
+  const fovLambda = activeBinoculars ? 12.0 : zMode ? 3.0 : 6.2;
+  const shoulderLambda = activeBinoculars ? 14.0 : zMode ? 4.6 : 7.2;
 
   state.dist = expDamp(state.dist, desiredDist, distLambda, dt);
   state.height = expDamp(state.height, desiredH, heightLambda, dt);
@@ -566,7 +584,8 @@ export function stepChaseCamera(
   state.fov = expDamp(state.fov, desiredFov, fovLambda, dt);
   state.shoulderOffset = expDamp(state.shoulderOffset, desiredShoulder, shoulderLambda, dt);
   state.smoothSlopePitch = expDamp(state.smoothSlopePitch, slopePitch, 5.5, dt);
-  const targetAimBlend = isAiming && inVehicle && !lookBehind && preset !== 'hood' ? 1 : 0;
+  const targetAimBlend =
+    isAiming && !activeBinoculars && inVehicle && !lookBehind && preset !== 'hood' ? 1 : 0;
   state.aimBlend = expDamp(state.aimBlend, targetAimBlend, 9.0, dt);
 
   // Gentle vertical terrain smoothing bounded within 0.75m of ground
@@ -617,12 +636,14 @@ export function stepChaseCamera(
       ? Math.min(0.009, speedHigh * 0.0045 + surfBuzz * Math.min(1, speed / 22))
       : 0;
   const expShake = explosionFeedback ? explosionFeedback.shake * explosionFeedback.shake * 0.36 : 0;
-  const shakeMag = (trauma > 0.001 ? trauma * trauma * 0.45 : 0) + expShake + speedBuzz;
+  const shakeMag = activeBinoculars
+    ? 0
+    : (trauma > 0.001 ? trauma * trauma * 0.45 : 0) + expShake + speedBuzz;
   const shakeX = shakeMag > 0 ? Math.sin(timeSec * 47.3) * shakeMag : 0;
   const shakeY = shakeMag > 0 ? Math.cos(timeSec * 53.1) * shakeMag * 0.75 : 0;
   const shakeZ = shakeMag > 0 ? Math.sin(timeSec * 41.7 + 1.4) * shakeMag : 0;
   const leanBank =
-    inVehicle && isMoto && preset !== 'hood' && !lookBehind
+    !activeBinoculars && inVehicle && isMoto && preset !== 'hood' && !lookBehind
       ? Math.max(-0.045, Math.min(0.045, -motoLeanRad * 0.085))
       : 0;
   const rollRad = leanBank + (shakeMag > 0 ? Math.sin(timeSec * 39.1 + 0.7) * shakeMag * 0.16 : 0);
@@ -632,7 +653,7 @@ export function stepChaseCamera(
 
   // Raycast spring-arm pull-in against real Caldas building colliders
   let targetSpringDist = state.dist;
-  if (!disableWallCollision && preset !== 'hood' && state.dist > 0.8) {
+  if (!disableWallCollision && !activeBinoculars && preset !== 'hood' && state.dist > 0.8) {
     const rawCamX = targetX - viewX * state.dist + rightX * sideOffset;
     const rawCamZ = targetZ - viewZ * state.dist + rightZ * sideOffset;
     const rawCamY = pivotY - viewY * state.dist;
@@ -697,7 +718,7 @@ export function stepChaseCamera(
   // Project look target directly along the spherical view ray so vertical pitch
   // rotates smoothly in 1:1 sync with mouse/stick both on foot and in vehicles.
   const lookSideOffset =
-    preset === 'chase' && !lookBehind
+    !activeBinoculars && preset === 'chase' && !lookBehind
       ? isAiming
         ? state.shoulderOffset * 0.96
         : !inVehicle

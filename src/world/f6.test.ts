@@ -108,6 +108,11 @@ test('F6: ABURRA_ENGINE_READY, credits, VALLE_MAP descriptor, and regions.json i
       (tp) => tp.id === 'medellin-noroccidente' && tp.nombre === 'Medellín: Noroccidente'
     )
   );
+  assert.ok(
+    teleports.some(
+      (tp) => tp.id === 'medellin-nororiente' && tp.nombre === 'Medellín: Nororiente'
+    )
+  );
   const integratedNames = getIntegratedAburraRegionNames();
   assert.ok(integratedNames.includes('Caldas'));
   assert.ok(integratedNames.includes('La Estrella'));
@@ -119,6 +124,7 @@ test('F6: ABURRA_ENGINE_READY, credits, VALLE_MAP descriptor, and regions.json i
   assert.ok(integratedNames.includes('Medellín: Centro y occidente'));
   assert.ok(integratedNames.includes('Medellín: Villa Hermosa y Buenos Aires'));
   assert.ok(integratedNames.includes('Medellín: Noroccidente'));
+  assert.ok(integratedNames.includes('Medellín: Nororiente'));
 
   const manifestSummary = {
     regions: [
@@ -132,12 +138,13 @@ test('F6: ABURRA_ENGINE_READY, credits, VALLE_MAP descriptor, and regions.json i
       { id: 'medellin-centro', nombre: 'Medellín: Centro y occidente' },
       { id: 'medellin-oriente', nombre: 'Medellín: Villa Hermosa y Buenos Aires' },
       { id: 'medellin-noroccidente', nombre: 'Medellín: Noroccidente' },
+      { id: 'medellin-nororiente', nombre: 'Medellín: Nororiente' },
     ],
   };
   assert.equal(isAburraSelectable(ABURRA_ENGINE_READY, manifestSummary), true);
   assert.equal(
     getAburraCardStatusText(ABURRA_ENGINE_READY, manifestSummary, integratedNames),
-    'Disponible: Caldas, La Estrella, Sabaneta, Itagüí, Envigado, Medellín: Belén y Guayabal, Medellín: El Poblado, Medellín: Centro y occidente, Medellín: Villa Hermosa y Buenos Aires, Medellín: Noroccidente'
+    'Disponible: Caldas, La Estrella, Sabaneta, Itagüí, Envigado, Medellín: Belén y Guayabal, Medellín: El Poblado, Medellín: Centro y occidente, Medellín: Villa Hermosa y Buenos Aires, Medellín: Noroccidente, Medellín: Nororiente'
   );
 
   const places = buildVallePlaces();
@@ -1744,6 +1751,217 @@ test('Section 9: medellin-noroccidente baked region integrates cleanly with Metr
       [estrellaRegion.teletransporte!, noroccRegion.teletransporte!, 20],
       [noroccRegion.teletransporte!, caldasRegion.teletransporte!, 20],
       [caldasRegion.teletransporte!, noroccRegion.teletransporte!, 20],
+    ] as const) {
+      const tRoute = performance.now();
+      const route = routeOnAburraGraph(graph, manifest.heightBase, manifest.origin, from, to);
+      const routeMs = performance.now() - tRoute;
+      assert.ok(route.length >= minPts, `Expected route >= ${minPts} pts, got ${route.length}`);
+      assert.ok(routeMs < 50, `Cross-region A* route took ${routeMs.toFixed(1)}ms (> 50ms budget)`);
+    }
+
+    world.dispose();
+    streamer.dispose();
+    assert.equal(world.getStats().activeGeometries, 0, 'dispose must free all geometries');
+  } finally {
+    setActiveMap(CALDAS_MAP);
+  }
+});
+
+test('Section 9: medellin-nororiente baked region integrates cleanly with Metrocable L/K, Popular/Universidad/Hospital, dense hillside tiles, street lamps, and bidirectional routing', async () => {
+  const bakedRoot = path.resolve(process.cwd(), 'public/maps/aburra');
+  const scene = new THREE.Scene();
+  const props = createAburraPropGeometries();
+  const baseMat = new THREE.MeshStandardMaterial({ color: 0xffffff, vertexColors: true });
+  const materials: AburraMaterialBundle = {
+    terrain: baseMat,
+    baseTerrain: baseMat,
+    roads: baseMat,
+    sidewalks: baseMat,
+    bridges: baseMat,
+    tunnelPortals: baseMat,
+    water: baseMat,
+    green: baseMat,
+    plazas: baseMat,
+    rail: baseMat,
+    walls: baseMat,
+    trim: baseMat,
+    roofs: baseMat,
+    windows: baseMat,
+    buildingsSimple: baseMat,
+    lodVolumes: baseMat,
+    treeTrunk: baseMat,
+    treeCrown: baseMat,
+    iron: baseMat,
+    lampBulb: baseMat,
+    signalTrim: baseMat,
+    signalLens: baseMat,
+    props,
+    dispose() {
+      baseMat.dispose();
+      props.dispose();
+    },
+  };
+  const streamer = new TileStreamer({
+    baseUrl: '/maps/aburra',
+    preset: 'medium',
+    fetchBytes: makeDiskFetchBytes(bakedRoot),
+  });
+  const world = new AburraStreamingWorld({
+    scene,
+    streamer,
+    materials,
+    syncPopulationSegments: false,
+    regions: ABURRA_REGIONS,
+    ownsMaterials: true,
+  });
+
+  try {
+    await streamer.init();
+    const manifest = streamer.getManifest();
+    assert.ok(manifest, 'manifest must load from disk');
+    const regEntry = manifest.regions.find((r) => r.id === 'medellin-nororiente');
+    assert.ok(regEntry, 'manifest must include medellin-nororiente');
+    assert.equal(regEntry.tiles.length, 61, 'medellin-nororiente must have all 61 tiles');
+    for (const id of regEntry.tiles) {
+      assert.ok(manifest.tiles[id], `medellin-nororiente tile ${id} must exist in manifest.tiles`);
+    }
+
+    const mapDef = createValleMapDefinition(streamer, world, manifest);
+    setActiveMap(mapDef);
+
+    const caldasRegion = ABURRA_REGIONS.find((r) => r.id === 'caldas')!;
+    const estrellaRegion = ABURRA_REGIONS.find((r) => r.id === 'la-estrella')!;
+    const sabanetaRegion = ABURRA_REGIONS.find((r) => r.id === 'sabaneta')!;
+    const itaguiRegion = ABURRA_REGIONS.find((r) => r.id === 'itagui')!;
+    const envigadoRegion = ABURRA_REGIONS.find((r) => r.id === 'envigado')!;
+    const belenRegion = ABURRA_REGIONS.find((r) => r.id === 'medellin-belen-guayabal')!;
+    const pobladoRegion = ABURRA_REGIONS.find((r) => r.id === 'medellin-poblado')!;
+    const centroRegion = ABURRA_REGIONS.find((r) => r.id === 'medellin-centro')!;
+    const orienteRegion = ABURRA_REGIONS.find((r) => r.id === 'medellin-oriente')!;
+    const noroccRegion = ABURRA_REGIONS.find((r) => r.id === 'medellin-noroccidente')!;
+    const noroRegion = ABURRA_REGIONS.find((r) => r.id === 'medellin-nororiente')!;
+    assert.ok(noroRegion.horneada !== null, 'medellin-nororiente must be horneada');
+    assert.ok(noroRegion.integrada !== null, 'medellin-nororiente must be integrada');
+
+    const tp = noroRegion.teletransporte!;
+    const mPerDegLng = 111320 * Math.cos((manifest.origin.lat * Math.PI) / 180);
+    const tx = (tp.lng - manifest.origin.lng) * mPerDegLng;
+    const tz = -(tp.lat - manifest.origin.lat) * METERS_PER_DEG_LAT;
+
+    streamer.update(tx, tz, 0, 0, false);
+    await streamer.waitForIdle();
+    world.syncFromStreamer();
+    let guard = 0;
+    while (world.getStats().queuedBuilds > 0 && guard < 120) {
+      world.flushBuildQueue(1, 16);
+      guard++;
+    }
+
+    // Playable boundary & solid ground at teleport (Comuna 3 - Manrique, tile 29_23)
+    const evalPt = evaluatePlayableArea(streamer, tx, tz, ABURRA_REGIONS);
+    assert.equal(evalPt.isInside, true, 'Nororiente teleport must lie inside baked union');
+    assert.equal(evalPt.tileReady, true, 'Nororiente teleport tile must be loaded');
+    assert.equal(evalPt.shouldFreezePlayer, false);
+
+    const groundY = world.heightAt(tx, tz);
+    assert.ok(groundY !== null && Number.isFinite(groundY), 'heightAt must return finite ground');
+    const hudAlt = elevationMetersAtXZ(tx, tz);
+    assert.ok(
+      hudAlt > 1720 && hudAlt < 1820,
+      `Expected Nororiente teleport altitude ~1769m, got ${hudAlt.toFixed(1)}m`
+    );
+
+    const sector = world.sectorNameAt(tx, tz);
+    assert.match(sector, /Manrique/);
+    assert.match(sector, /Medellín/);
+
+    // Verify all 3 Metro/Metrocable stations mount platforms + labels in near ring
+    for (const [tileId, expectedName, expectRail] of [
+      ['29_18', 'Popular', true],
+      ['25_24', 'Universidad', false],
+      ['25_25', 'Hospital', false],
+    ] as const) {
+      const [ix, iz] = tileId.split('_').map(Number);
+      const cx = manifest.gridOriginXZ.minX + (ix + 0.5) * manifest.tileSize;
+      const cz = manifest.gridOriginXZ.minZ + (iz + 0.5) * manifest.tileSize;
+      streamer.update(cx, cz, 0, 0, false);
+      await streamer.waitForIdle();
+      assert.equal(world.mountTile(tileId, 'near'), true, `Tile ${tileId} must mount in near ring`);
+      const nearGrp = world.rootGroup.children.find((c) => c.name === `aburra-tile-${tileId}-near`);
+      if (expectRail) {
+        assert.ok(nearGrp?.children.find((c) => c.name === 'rail'), `Tile ${tileId} must mount rail`);
+      }
+      assert.ok(
+        nearGrp?.children.find((c) => c.name === 'metro-stations'),
+        `Real station tile ${tileId} must mount metro-stations mesh`
+      );
+      const labelNode = nearGrp?.children.find((c) => c.name.startsWith('metro-station-label-'));
+      assert.ok(labelNode, `Real station tile ${tileId} must mount station label`);
+      assert.equal(labelNode.userData.label, expectedName);
+    }
+
+    // Verify landmark tiles: Plazoleta Central (24_24), layer=2 bridges (25_24),
+    // pedestrian tunnel (30_24), street lamps (31_21), Metrocable Línea L (31_19)
+    for (const [tid, expectedChild] of [
+      ['24_24', 'plazas'],
+      ['25_24', 'bridges'],
+      ['30_24', 'tunnel-portals'],
+      ['31_21', 'street-lamps'],
+      ['31_19', 'rail'],
+    ] as const) {
+      const [ix, iz] = tid.split('_').map(Number);
+      const cx = manifest.gridOriginXZ.minX + (ix + 0.5) * manifest.tileSize;
+      const cz = manifest.gridOriginXZ.minZ + (iz + 0.5) * manifest.tileSize;
+      streamer.update(cx, cz, 0, 0, false);
+      await streamer.waitForIdle();
+      assert.equal(world.mountTile(tid, 'near'), true, `Tile ${tid} must mount in near ring`);
+      const grp = world.rootGroup.children.find((c) => c.name === `aburra-tile-${tid}-near`);
+      assert.ok(grp?.children.find((c) => c.name === expectedChild), `Tile ${tid} must mount ${expectedChild}`);
+    }
+
+    // Verify trim budget on 24_24, 26_19, and densest tile 30_20 (1651 buildings)
+    for (const tid of ['24_24', '26_19', '30_20'] as const) {
+      const [ix, iz] = tid.split('_').map(Number);
+      const cx = manifest.gridOriginXZ.minX + (ix + 0.5) * manifest.tileSize;
+      const cz = manifest.gridOriginXZ.minZ + (iz + 0.5) * manifest.tileSize;
+      streamer.update(cx, cz, 0, 0, false);
+      await streamer.waitForIdle();
+      assert.equal(world.mountTile(tid, 'near'), true, `Tile ${tid} must mount in near ring`);
+      const grp = world.rootGroup.children.find((c) => c.name === `aburra-tile-${tid}-near`);
+      const trimMesh = grp?.children.find((c) => c.name === 'buildings-trim') as THREE.Mesh | undefined;
+      const trimVerts = trimMesh ? trimMesh.geometry.attributes.position.count : 0;
+      assert.ok(
+        trimVerts > 0 && trimVerts < 30_000,
+        `Expected tile ${tid} trim verts in (0, 30k) under MAX_TILE_TRIM_VERTS budget, got ${trimVerts}`
+      );
+    }
+
+    // Bidirectional cross-region A* routing involving Medellín: Nororiente (< 50 ms warm each)
+    const graph = streamer.getGraph();
+    assert.ok(graph && graph.nodeCount > 220_000, 'merged graph must cover caldas..medellin-nororiente');
+    // Warm up reusable GraphAStarScratch buffer
+    routeOnAburraGraph(graph, manifest.heightBase, manifest.origin, noroRegion.teletransporte!, caldasRegion.teletransporte!);
+    for (const [from, to, minPts] of [
+      [noroRegion.teletransporte!, noroccRegion.teletransporte!, 20],
+      [noroccRegion.teletransporte!, noroRegion.teletransporte!, 20],
+      [noroRegion.teletransporte!, orienteRegion.teletransporte!, 20],
+      [orienteRegion.teletransporte!, noroRegion.teletransporte!, 20],
+      [noroRegion.teletransporte!, centroRegion.teletransporte!, 20],
+      [centroRegion.teletransporte!, noroRegion.teletransporte!, 20],
+      [noroRegion.teletransporte!, pobladoRegion.teletransporte!, 20],
+      [pobladoRegion.teletransporte!, noroRegion.teletransporte!, 20],
+      [noroRegion.teletransporte!, belenRegion.teletransporte!, 20],
+      [belenRegion.teletransporte!, noroRegion.teletransporte!, 20],
+      [noroRegion.teletransporte!, envigadoRegion.teletransporte!, 20],
+      [envigadoRegion.teletransporte!, noroRegion.teletransporte!, 20],
+      [noroRegion.teletransporte!, itaguiRegion.teletransporte!, 20],
+      [itaguiRegion.teletransporte!, noroRegion.teletransporte!, 20],
+      [noroRegion.teletransporte!, sabanetaRegion.teletransporte!, 20],
+      [sabanetaRegion.teletransporte!, noroRegion.teletransporte!, 20],
+      [noroRegion.teletransporte!, estrellaRegion.teletransporte!, 20],
+      [estrellaRegion.teletransporte!, noroRegion.teletransporte!, 20],
+      [noroRegion.teletransporte!, caldasRegion.teletransporte!, 20],
+      [caldasRegion.teletransporte!, noroRegion.teletransporte!, 20],
     ] as const) {
       const tRoute = performance.now();
       const route = routeOnAburraGraph(graph, manifest.heightBase, manifest.origin, from, to);

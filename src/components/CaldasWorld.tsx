@@ -377,6 +377,7 @@ import { WeaponWheel } from './WeaponWheel';
 import type { CaldasrottenMinimapLiveState } from './CaldasrottenMinimap';
 import { RadioWheel } from './RadioWheel';
 import type { DeveloperMenuStateSnapshot } from './DeveloperMenuModal';
+import { GameRecorder720p, formatRecordingDuration } from '../game/gameRecorder';
 import {
   ABURRA_CALDAS_SPAWN,
   getAburraRegionTeleports,
@@ -666,6 +667,9 @@ export const CaldasWorld: React.FC<CaldasWorldProps> = ({
   });
   const weatherRef = useRef<WeatherState>(createInitialWeather());
   const audioRef = useRef<GameAudio>(new GameAudio());
+  const gameRecorderRef = useRef<GameRecorder720p>(new GameRecorder720p());
+  const [isRecording, setIsRecording] = useState(false);
+  const [recordingElapsedSec, setRecordingElapsedSec] = useState(0);
   const [radioPlayerInstance] = useState<RadioPlayer>(() => new RadioPlayer());
   const radioPlayerRef = useRef<RadioPlayer>(radioPlayerInstance);
 
@@ -1647,7 +1651,67 @@ export const CaldasWorld: React.FC<CaldasWorldProps> = ({
 
   const handleChangeGamepadControls = useCallback((next: GamepadControlsSettings) => {
     setGamepadControls(next);
+    gamepadControlsRef.current = next;
     saveGamepadControls(next);
+    if (!next.vibration && typeof navigator !== 'undefined' && navigator.getGamepads) {
+      try {
+        const pads = navigator.getGamepads();
+        for (let i = 0; i < pads.length; i++) {
+          if (pads[i]?.connected) triggerGamepadRumble(i, 30, 0, 0);
+        }
+      } catch {
+        // Ignore browsers blocking gamepad enumeration
+      }
+    }
+  }, []);
+
+  const handleDevToggleVibration = useCallback(() => {
+    const current = gamepadControlsRef.current;
+    const nextEnabled = !current.vibration;
+    handleChangeGamepadControls({ ...current, vibration: nextEnabled });
+    showToast(nextEnabled ? 'Vibración activada' : 'Vibración desactivada', 1.6);
+  }, [handleChangeGamepadControls, showToast]);
+
+  const handleDevToggleRecording = useCallback(() => {
+    const rec = gameRecorderRef.current;
+    if (rec.isRecording()) {
+      setIsRecording(false);
+      setRecordingElapsedSec(0);
+      void rec.stop().then((result) => {
+        if (result.saved) {
+          showToast('Grabación 720p guardada', 2.4);
+        } else {
+          showToast('No se capturó vídeo', 2.2);
+        }
+      });
+      return;
+    }
+
+    audioRef.current.unlock();
+    const audioStream = audioRef.current.getRecordingAudioStream();
+    const res = rec.start(audioStream);
+    if (!res.ok) {
+      showToast(res.error ?? 'No se pudo iniciar la grabación', 2.6);
+      return;
+    }
+    setRecordingElapsedSec(0);
+    setIsRecording(true);
+    showToast('Grabando en 720p…', 1.8);
+  }, [showToast]);
+
+  useEffect(() => {
+    if (!isRecording) return;
+    const timer = window.setInterval(() => {
+      setRecordingElapsedSec(gameRecorderRef.current.getElapsedSec());
+    }, 500);
+    return () => window.clearInterval(timer);
+  }, [isRecording]);
+
+  useEffect(() => {
+    const rec = gameRecorderRef.current;
+    return () => {
+      rec.dispose();
+    };
   }, []);
 
   const handleResetOptionsTab = useCallback(
@@ -2066,6 +2130,10 @@ export const CaldasWorld: React.FC<CaldasWorldProps> = ({
         gamepadLabel: status.label,
       }));
     },
+    getLookSensitivityScale: () =>
+      playerRef.current.equippedWeapon === 'binoculars' && weaponVisualStateRef.current.activelyAiming
+        ? Math.max(0.14, Math.min(1, chaseCamStateRef.current.fov / 58))
+        : 1,
   };
   if (inputControllerRef.current === null) {
     inputControllerRef.current = new InputController(inputHooks);
@@ -2301,6 +2369,9 @@ export const CaldasWorld: React.FC<CaldasWorldProps> = ({
       switchTopThrowable,
       inputControllerRef,
       actionsRef,
+      onFrameRendered: (renderedCanvas) => {
+        gameRecorderRef.current.captureFrame(renderedCanvas);
+      },
     });
       if (cancelled) {
         engine.dispose();
@@ -2871,9 +2942,28 @@ export const CaldasWorld: React.FC<CaldasWorldProps> = ({
               onTeleportRegion={handleDevTeleportRegion}
               streamingOverlayOpen={streamingOverlayOpen}
               onToggleStreamingOverlay={() => setStreamingOverlayOpen((prev) => !prev)}
+              vibrationEnabled={gamepadControls.vibration}
+              onToggleVibration={handleDevToggleVibration}
+              isRecording={isRecording}
+              recordingElapsedSec={recordingElapsedSec}
+              onToggleRecording={handleDevToggleRecording}
             />
           )}
         </Suspense>
+
+        {isRecording && (
+          <button
+            type="button"
+            data-testid="recording-indicator"
+            onClick={handleDevToggleRecording}
+            className="fixed top-3 right-3 z-[55] flex items-center gap-1.5 px-2.5 py-1 rounded border border-rose-400/75 text-[11px] font-mono-num font-bold text-rose-100 shadow-lg cursor-pointer hover:bg-rose-950/90 transition-colors"
+            style={{ backgroundColor: 'rgba(24, 9, 14, 0.9)' }}
+            title="Detener grabación y guardar vídeo 720p"
+          >
+            <span className="w-2 h-2 rounded-full bg-rose-500 animate-pulse" />
+            <span>REC {formatRecordingDuration(recordingElapsedSec)} · 720p</span>
+          </button>
+        )}
 
         {streamingOverlayOpen && (
           <div

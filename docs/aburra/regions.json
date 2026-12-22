@@ -233,12 +233,14 @@
         "tiles": 61,
         "adminLevel": 8
       },
-      "integrada": null,
+      "integrada": {
+        "fecha": "2026-12-22"
+      },
       "teletransporte": {
         "lat": 6.273084260280376,
         "lng": -75.54517640314619
       },
-      "notas": "Comunas 1 a 4."
+      "notas": "Comunas 1 a 4: 61 tiles (1417.8–2256.9 m), 48670 edificios (pico 1651 en 30_20), 6014 tramos viales, 212 cuerpos de agua, 1132 zonas verdes, 12 plazas (Plazoleta Central/Ingeniería/de las Artes en 24_24, Plazoleta Biblioteca en 30_18, Plazoleta Colegio en 31_18), 728 árboles, 288 postes street_lamp (récord, pico 70 en 31_21), 74 semáforos, 674 cruces, 120 puentes (4 layer=2 y 2 layer=0 peatonales en 25_24/25_25/31_22), 1 túnel peatonal (30_24), 3 bus_station, 16 tramos ferroviarios (primera aparición de Metrocable Línea L en 30_19/31_19 + Línea K con 8 gondola, más 8 subway de Metro Línea A con 2 sin nombre en 24_23/24_24), 3 estaciones (Popular en 29_18 con rail en su tile; Universidad en 25_24 y Hospital en 25_25 con rail en vecinos) y 0 diferencias en bordes/esquinas (123 aristas, 124 esquinas)."
     },
     {
       "id": "medellin-corregimientos",

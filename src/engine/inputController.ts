@@ -128,6 +128,7 @@ export interface InputControllerHooks {
   unlockAudio: () => void;
   silenceAudioLoops: () => void;
   playWeaponSwitch: () => void;
+  getLookSensitivityScale?: () => number;
 
   // Action callbacks
   onToggleFullscreen: () => void;
@@ -422,8 +423,8 @@ export class InputController {
         }
         const topActive = h.topThrowableRef.current;
         const isTop = isThrowableWeapon(curW);
-        const initDx = isTop ? 0 : curW === 'pistol' ? 46 : -46;
-        const initDy = isTop ? -52 : 24;
+        const initDx = isTop ? 0 : curW === 'pistol' ? 46 : curW === 'binoculars' ? 0 : -46;
+        const initDy = isTop ? -52 : curW === 'binoculars' ? 52 : 24;
         h.wheelLastPointerRef.current.active = false;
         h.weaponWheelRef.current = {
           open: true,
@@ -717,7 +718,8 @@ export class InputController {
       return;
     }
     const pcCtrl = h.pcControlsRef.current;
-    const sens = pcCtrl.mouseSensitivity;
+    const zoomScale = h.getLookSensitivityScale ? h.getLookSensitivityScale() : 1;
+    const sens = pcCtrl.mouseSensitivity * zoomScale;
     const ySign = pcCtrl.invertY ? -1 : 1;
     if (canvasEl && document.pointerLockElement === canvasEl) {
       const nowLockMs = performance.now();

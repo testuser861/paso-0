@@ -6,11 +6,16 @@ import {
   Feather,
   Moon,
   Shield,
+  Square,
   Sun,
   Users,
+  Vibrate,
+  VibrateOff,
+  Video,
   Wrench,
   X,
 } from 'lucide-react';
+import { formatRecordingDuration } from '../game/gameRecorder';
 import {
   ALL_DEV_VEHICLE_OPTIONS,
   DEV_MENU_TABS,
@@ -88,6 +93,11 @@ interface DeveloperMenuModalProps {
   onTeleportRegion?: (region: { id: string; nombre: string; lat: number; lng: number }) => void;
   streamingOverlayOpen?: boolean;
   onToggleStreamingOverlay?: () => void;
+  vibrationEnabled?: boolean;
+  onToggleVibration?: () => void;
+  isRecording?: boolean;
+  recordingElapsedSec?: number;
+  onToggleRecording?: () => void;
 }
 
 const WEATHER_TRANSITION_MODES: ReadonlyArray<{
@@ -161,6 +171,11 @@ export const DeveloperMenuModal: React.FC<DeveloperMenuModalProps> = ({
   onTeleportRegion,
   streamingOverlayOpen = false,
   onToggleStreamingOverlay,
+  vibrationEnabled = true,
+  onToggleVibration,
+  isRecording = false,
+  recordingElapsedSec = 0,
+  onToggleRecording,
 }) => {
   const [activeTab, setActiveTab] = useState<DevMenuTabId>('player');
   const [selectedVehicle, setSelectedVehicle] = useState<VehicleKind>('wolverine');
@@ -379,6 +394,55 @@ export const DeveloperMenuModal: React.FC<DeveloperMenuModalProps> = ({
                 +1★ ({state.wantedLevel}/5)
               </button>
             </div>
+
+            {onToggleVibration && (
+              <button
+                type="button"
+                data-testid="dev-toggle-vibration"
+                aria-pressed={vibrationEnabled}
+                onClick={onToggleVibration}
+                className={`w-full flex items-center justify-center gap-1.5 px-2 py-1.5 rounded border text-[11px] font-bold transition-colors cursor-pointer ${
+                  vibrationEnabled
+                    ? 'border-emerald-400/60 bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-200'
+                    : 'border-white/15 bg-white/5 hover:bg-white/12 text-[#f4f1ea]/75'
+                }`}
+              >
+                {vibrationEnabled ? (
+                  <Vibrate className="w-3.5 h-3.5 shrink-0" />
+                ) : (
+                  <VibrateOff className="w-3.5 h-3.5 shrink-0" />
+                )}
+                <span>{vibrationEnabled ? 'Vibración: ON' : 'Vibración: OFF'}</span>
+              </button>
+            )}
+
+            {onToggleRecording && (
+              <button
+                type="button"
+                data-testid="dev-toggle-recording"
+                aria-pressed={isRecording}
+                onClick={onToggleRecording}
+                className={`w-full flex items-center justify-center gap-1.5 px-2 py-1.5 rounded border text-[11px] font-bold transition-colors cursor-pointer ${
+                  isRecording
+                    ? 'border-rose-400/80 bg-rose-500/25 hover:bg-rose-500/35 text-rose-100'
+                    : 'border-white/15 bg-white/5 hover:bg-white/12 text-[#f4f1ea]'
+                }`}
+              >
+                {isRecording ? (
+                  <>
+                    <Square className="w-3 h-3 fill-rose-400 text-rose-400 shrink-0" />
+                    <span className="font-mono-num">
+                      Detener y guardar ({formatRecordingDuration(recordingElapsedSec)})
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <Video className="w-3.5 h-3.5 text-rose-300 shrink-0" />
+                    <span>Grabar juego (720p)</span>
+                  </>
+                )}
+              </button>
+            )}
           </>
         )}
 
