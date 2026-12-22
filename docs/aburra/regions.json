@@ -256,12 +256,14 @@
         "tiles": 461,
         "adminLevel": 7
       },
-      "integrada": null,
+      "integrada": {
+        "fecha": "2026-12-22"
+      },
       "teletransporte": {
         "lat": 6.291145490790243,
         "lng": -75.64085724746646
       },
-      "notas": "Solo la parte dentro del rectángulo global. Mayormente montaña."
+      "notas": "Corregimientos (San Antonio de Prado, AltaVista, San Cristóbal, adminLevel 7): 461 tiles (1554.8–3135.9 m), 29035 edificios (pico 1048 en 20_17), 7106 tramos viales, 1102 cuerpos de agua, 622 zonas verdes, 7 plazas (Parque Principal San Antonio de Prado en 5_42/5_43), 290 árboles, 34 postes street_lamp (pico 29 en 10_24), 0 semáforos, 123 cruces, 198 puentes (1 layer=2 peatonal Puente Camino del Cristo en 9_23, 3 layer=0), 23 túneles (primer túnel vial grande: Tunel Fernando Gómez Martínez y Túnel de Occidente en 2_15–5_18 con portales en 5_18), 1 tramo gondola Metrocable Línea J (14_21), 0 estaciones Metro/bus_station, 0 diferencias en bordes/esquinas (932 aristas, 921 esquinas). Grafo global 281732 nodos / 562915 aristas (98.08% conectado). Optimización A* (hole-sifting, findNearestGraphNodePair y WEIGHTED_H_SCALE=0.98 en aburraGraph.ts/aburraRouting.ts): corr<->caldas 60.5/55.1 -> 26.4/38.2 ms (frío 49.6 ms)."
     },
     {
       "id": "bello",

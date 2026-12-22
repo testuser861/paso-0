@@ -55,31 +55,15 @@ const ROAD_CLASS_COST_FACTOR = new Float32Array([
   1.55, // 5 pedestrian / footway
 ]);
 
-const MIN_COST_FACTOR = 0.82;
+// Mild weighted-A* heuristic scale (exact for tertiary..pedestrian, within ~1% on trunk-heavy routes)
+// to keep cross-valley queries well under the 50 ms budget without allocating a reverse CSR graph.
+const WEIGHTED_H_SCALE = 0.98;
 
 export interface GraphPathOptions {
   /** When true, favors higher-class roads for realistic vehicle routing; false = pure distance. */
   useRoadClassWeights?: boolean;
   /** Optional node limit safeguard (0 or undefined = unlimited). */
   maxExpansions?: number;
-}
-
-function heapSwap(
-  heapNodes: Int32Array,
-  heapF: Float32Array,
-  heapPos: Int32Array,
-  i: number,
-  j: number
-): void {
-  const ni = heapNodes[i];
-  const nj = heapNodes[j];
-  const fi = heapF[i];
-  heapNodes[i] = nj;
-  heapNodes[j] = ni;
-  heapF[i] = heapF[j];
-  heapF[j] = fi;
-  heapPos[nj] = i;
-  heapPos[ni] = j;
 }
 
 function heapPush(
@@ -91,15 +75,19 @@ function heapPush(
   f: number
 ): number {
   let i = size;
+  while (i > 0) {
+    const p = (i - 1) >> 1;
+    const pf = heapF[p];
+    if (f >= pf) break;
+    const pn = heapNodes[p];
+    heapNodes[i] = pn;
+    heapF[i] = pf;
+    heapPos[pn] = i;
+    i = p;
+  }
   heapNodes[i] = node;
   heapF[i] = f;
   heapPos[node] = i;
-  while (i > 0) {
-    const p = (i - 1) >> 1;
-    if (heapF[i] >= heapF[p]) break;
-    heapSwap(heapNodes, heapF, heapPos, i, p);
-    i = p;
-  }
   return size + 1;
 }
 
@@ -112,13 +100,49 @@ function heapDecreaseKey(
 ): void {
   let i = heapPos[node];
   if (i < 0 || newF >= heapF[i]) return;
-  heapF[i] = newF;
   while (i > 0) {
     const p = (i - 1) >> 1;
-    if (heapF[i] >= heapF[p]) break;
-    heapSwap(heapNodes, heapF, heapPos, i, p);
+    const pf = heapF[p];
+    if (newF >= pf) break;
+    const pn = heapNodes[p];
+    heapNodes[i] = pn;
+    heapF[i] = pf;
+    heapPos[pn] = i;
     i = p;
   }
+  heapNodes[i] = node;
+  heapF[i] = newF;
+  heapPos[node] = i;
+}
+
+function heapSiftDown(
+  heapNodes: Int32Array,
+  heapF: Float32Array,
+  heapPos: Int32Array,
+  heapSize: number
+): void {
+  const lastNode = heapNodes[heapSize];
+  const lastF = heapF[heapSize];
+  let i = 0;
+  const half = heapSize >> 1;
+  while (i < half) {
+    let c = (i << 1) + 1;
+    let cf = heapF[c];
+    const r = c + 1;
+    if (r < heapSize && heapF[r] < cf) {
+      c = r;
+      cf = heapF[r];
+    }
+    if (cf >= lastF) break;
+    const cn = heapNodes[c];
+    heapNodes[i] = cn;
+    heapF[i] = cf;
+    heapPos[cn] = i;
+    i = c;
+  }
+  heapNodes[i] = lastNode;
+  heapF[i] = lastF;
+  heapPos[lastNode] = i;
 }
 
 /**
@@ -148,6 +172,48 @@ export function findNearestGraphNode(
     }
   }
   return bestIdx;
+}
+
+/**
+ * Finds the closest graph node indices for two world points in a single scan over graph.bin.
+ */
+export function findNearestGraphNodePair(
+  graph: DecodedGraphBin,
+  x1: number,
+  z1: number,
+  x2: number,
+  z2: number,
+  maxDistM = Infinity
+): [number, number] {
+  const n = graph.nodeCount;
+  if (n === 0) return [-1, -1];
+  const gx = graph.x;
+  const gz = graph.z;
+  const initSq = Number.isFinite(maxDistM) ? maxDistM * maxDistM : Infinity;
+  let best1 = -1;
+  let bestDistSq1 = initSq;
+  let best2 = -1;
+  let bestDistSq2 = initSq;
+
+  for (let i = 0; i < n; i++) {
+    const xi = gx[i];
+    const zi = gz[i];
+    const dx1 = xi - x1;
+    const dz1 = zi - z1;
+    const dSq1 = dx1 * dx1 + dz1 * dz1;
+    if (dSq1 < bestDistSq1) {
+      bestDistSq1 = dSq1;
+      best1 = i;
+    }
+    const dx2 = xi - x2;
+    const dz2 = zi - z2;
+    const dSq2 = dx2 * dx2 + dz2 * dz2;
+    if (dSq2 < bestDistSq2) {
+      bestDistSq2 = dSq2;
+      best2 = i;
+    }
+  }
+  return [best1, best2];
 }
 
 /**
@@ -189,7 +255,7 @@ export function findShortestGraphPath(
   const roadClass = graph.roadClass;
 
   const useWeights = options?.useRoadClassWeights ?? true;
-  const hScale = useWeights ? MIN_COST_FACTOR : 1.0;
+  const hScale = useWeights ? WEIGHTED_H_SCALE : 1.0;
   const maxExpansions = options?.maxExpansions ?? 0;
 
   const goalX = gx[goalNode];
@@ -207,37 +273,11 @@ export function findShortestGraphPath(
   let expansions = 0;
 
   while (heapSize > 0) {
-    // Inline binary heap pop (zero per-iteration object allocation)
     const u = heapNodes[0];
     heapPos[u] = -1;
     heapSize--;
     if (heapSize > 0) {
-      const lastNode = heapNodes[heapSize];
-      const lastF = heapF[heapSize];
-      heapNodes[0] = lastNode;
-      heapF[0] = lastF;
-      heapPos[lastNode] = 0;
-      let i = 0;
-      while (true) {
-        const l = (i << 1) + 1;
-        if (l >= heapSize) break;
-        const r = l + 1;
-        let smallest = l;
-        let smallestF = heapF[l];
-        if (r < heapSize && heapF[r] < smallestF) {
-          smallest = r;
-          smallestF = heapF[r];
-        }
-        if (smallestF >= lastF) break;
-        const sn = heapNodes[smallest];
-        heapNodes[i] = sn;
-        heapF[i] = smallestF;
-        heapPos[sn] = i;
-        heapNodes[smallest] = lastNode;
-        heapF[smallest] = lastF;
-        heapPos[lastNode] = smallest;
-        i = smallest;
-      }
+      heapSiftDown(heapNodes, heapF, heapPos, heapSize);
     }
 
     if (u === goalNode) {
@@ -289,14 +329,16 @@ export function findShortestGraphPath(
         const h = Math.sqrt(hdx * hdx + hdz * hdz) * hScale;
         heapSize = heapPush(heapNodes, heapF, heapPos, heapSize, v, tentativeG + h);
       } else if (tentativeG < gScore[v]) {
+        const oldG = gScore[v];
         gScore[v] = tentativeG;
         parent[v] = u;
-        const hdx = goalX - vx;
-        const hdz = goalZ - vz;
-        const h = Math.sqrt(hdx * hdx + hdz * hdz) * hScale;
-        if (heapPos[v] >= 0) {
-          heapDecreaseKey(heapNodes, heapF, heapPos, v, tentativeG + h);
+        const pos = heapPos[v];
+        if (pos >= 0) {
+          heapDecreaseKey(heapNodes, heapF, heapPos, v, heapF[pos] + (tentativeG - oldG));
         } else {
+          const hdx = goalX - vx;
+          const hdz = goalZ - vz;
+          const h = Math.sqrt(hdx * hdx + hdz * hdz) * hScale;
           heapSize = heapPush(heapNodes, heapF, heapPos, heapSize, v, tentativeG + h);
         }
       }

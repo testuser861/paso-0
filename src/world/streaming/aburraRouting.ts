@@ -1,6 +1,6 @@
 import {
   createGraphAStarScratch,
-  findNearestGraphNode,
+  findNearestGraphNodePair,
   findShortestGraphPath,
   type GraphAStarScratch,
 } from './aburraGraph';
@@ -61,8 +61,7 @@ export function routeOnAburraGraph(
   const goalX = (goal.lng - origin.lng) * metersPerDegLng;
   const goalZ = -(goal.lat - origin.lat) * METERS_PER_DEG_LAT;
 
-  const startNode = findNearestGraphNode(graph, startX, startZ);
-  const goalNode = findNearestGraphNode(graph, goalX, goalZ);
+  const [startNode, goalNode] = findNearestGraphNodePair(graph, startX, startZ, goalX, goalZ);
   if (startNode < 0 || goalNode < 0) return [];
 
   const pathIndices = findShortestGraphPath(
