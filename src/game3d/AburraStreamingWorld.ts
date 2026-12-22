@@ -68,6 +68,10 @@ const NEIGHBOR_N = 1;
 const NEIGHBOR_S = 2;
 const NEIGHBOR_W = 4;
 const NEIGHBOR_E = 8;
+const NEIGHBOR_NW = 16;
+const NEIGHBOR_NE = 32;
+const NEIGHBOR_SW = 64;
+const NEIGHBOR_SE = 128;
 
 interface TileRig {
   key: string;
@@ -771,12 +775,20 @@ export class AburraStreamingWorld {
     const south = this.streamer.getHeightGrid(`${ix}_${iz + 1}`);
     const west = this.streamer.getHeightGrid(`${ix - 1}_${iz}`);
     const east = this.streamer.getHeightGrid(`${ix + 1}_${iz}`);
+    const nw = this.streamer.getHeightGrid(`${ix - 1}_${iz - 1}`);
+    const ne = this.streamer.getHeightGrid(`${ix + 1}_${iz - 1}`);
+    const sw = this.streamer.getHeightGrid(`${ix - 1}_${iz + 1}`);
+    const se = this.streamer.getHeightGrid(`${ix + 1}_${iz + 1}`);
     let mask = 0;
     if (north) mask |= NEIGHBOR_N;
     if (south) mask |= NEIGHBOR_S;
     if (west) mask |= NEIGHBOR_W;
     if (east) mask |= NEIGHBOR_E;
-    return { grids: { north, south, west, east }, mask };
+    if (nw) mask |= NEIGHBOR_NW;
+    if (ne) mask |= NEIGHBOR_NE;
+    if (sw) mask |= NEIGHBOR_SW;
+    if (se) mask |= NEIGHBOR_SE;
+    return { grids: { north, south, west, east, nw, ne, sw, se }, mask };
   }
 
   private notifyNeighborsOfHeight(ix: number, iz: number): void {

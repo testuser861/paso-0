@@ -287,7 +287,7 @@ function assertJunctionInvariants(
       const slope = Math.hypot(j.planeSlopeX, j.planeSlopeZ);
       assert.ok(
         slope <= JUNCTION_MAX_PLANE_SLOPE + 1e-6,
-        `${label}: junction ${j.id} plane slope ${(slope * 100).toFixed(2)}% exceeds 12%`
+        `${label}: junction ${j.id} plane slope ${(slope * 100).toFixed(2)}% exceeds ${(JUNCTION_MAX_PLANE_SLOPE * 100).toFixed(0)}%`
       );
       for (const leg of j.legs) {
         let matched = 0;

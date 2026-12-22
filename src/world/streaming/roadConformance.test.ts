@@ -103,9 +103,10 @@ test('Convex hill road subdivides densely, depresses terrain roadbed, and keeps 
   assert.ok(Math.abs(prof.xs[0] - -250) < 0.01);
   assert.ok(Math.abs(prof.xs[prof.count - 1] - 250) < 0.01);
 
-  // Check peak height tracks the hill smoothly (never flat chord tunneling through the hill!)
+  // Check peak height tracks the Gaussian-smoothed hill (sigma=18 m for roadClass 1 -> ~184.3 m peak,
+  // never flat chord tunneling at 180 m).
   const midIdx = Math.floor(prof.count / 2);
-  assert.ok(prof.ys[midIdx] > 185.0, `road midpoint must climb convex hill, got ${prof.ys[midIdx]}`);
+  assert.ok(prof.ys[midIdx] > 184.0, `road midpoint must climb convex hill, got ${prof.ys[midIdx]}`);
 
   // Verify terrain grading depresses every interior terrain vertex under the roadbed below roadY - clearance
   const graded = gradeTerrainHeightsUnderRoads(grid.heightsY, N, tileSize, spacing, [prof], false);

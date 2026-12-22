@@ -141,6 +141,7 @@ function AppContent() {
   );
   const [aburraManifest, setAburraManifest] = useState<AburraManifestSummary | null>(null);
   const [titleModal, setTitleModal] = useState<'none' | 'map' | 'settings'>('none');
+  const [titleSettingsCapturing, setTitleSettingsCapturing] = useState<boolean>(false);
   const [titleWaypoint, setTitleWaypoint] = useState<CustomWaypoint | null>(null);
   const [titleGpStatus, setTitleGpStatus] = useState<{
     connected: boolean;
@@ -198,15 +199,21 @@ function AppContent() {
   }, []);
 
   useEffect(() => {
+    if (titleModal !== 'settings') {
+      setTitleSettingsCapturing(false);
+    }
+  }, [titleModal]);
+
+  useEffect(() => {
     if (flow.screen !== 'title' || titleModal !== 'settings') return;
     const onKeyDown = (ev: KeyboardEvent) => {
-      if (ev.code === 'Escape') {
+      if (ev.code === 'Escape' && !titleSettingsCapturing) {
         setTitleModal('none');
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [flow.screen, titleModal]);
+  }, [flow.screen, titleModal, titleSettingsCapturing]);
 
   const handleSelectMap = useCallback((mapId: MapId) => {
     dispatch({ type: 'SELECT_MAP', mapId });
@@ -252,6 +259,18 @@ function AppContent() {
       document.documentElement?.requestFullscreen?.().catch(() => undefined);
     }
   }, []);
+
+  useEffect(() => {
+    if (flow.screen !== 'title') return;
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.code !== 'F11' || ev.repeat) return;
+      if (titleModal === 'settings' && titleSettingsCapturing) return;
+      ev.preventDefault();
+      handleToggleFullscreen();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [flow.screen, titleModal, titleSettingsCapturing, handleToggleFullscreen]);
 
   const handleChangeGraphics = useCallback((next: GraphicsSettings) => {
     setGraphicsSettings(next);
@@ -402,6 +421,7 @@ function AppContent() {
               onTestAudio={handleTestAudio}
               onToggleFullscreen={handleToggleFullscreen}
               onResetDefault={handleResetTitleOptionsTab}
+              onCapturingChange={setTitleSettingsCapturing}
               onClose={() => setTitleModal('none')}
             />
           </ModalErrorBoundary>

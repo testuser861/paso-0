@@ -24,13 +24,13 @@ export const JUNCTION_MAX_TRIM_M = 30.0;
 export const JUNCTION_MAX_EDGE_TRIM_FRAC = 0.45;
 export const JUNCTION_CURVE_SAMPLE_STEP_M = 1.5;
 export const JUNCTION_COLLINEAR_DEG = 20;
-export const JUNCTION_TRANSITION_MIN_M = 10.0;
+export const JUNCTION_TRANSITION_MIN_M = 12.0;
 export const JUNCTION_TRANSITION_MAX_M = 30.0;
 export const JUNCTION_MAX_SLOPE = 0.08; // 8% max longitudinal slope in transition
-export const JUNCTION_MAX_PLANE_SLOPE = 0.12; // 12% max fitted plane slope for sloped junctions
+export const JUNCTION_MAX_PLANE_SLOPE = 0.30; // 30% max fitted plane slope for steep Valle de Aburra junctions
 export const JUNCTION_TERRAIN_SINK_M = 0.02; // 2 cm under junction polygon
 export const JUNCTION_TERRAIN_BLEND_M = 4.0; // 4 m smooth blend outside polygon
-export const MAX_TERRAIN_GRADE_DELTA_M = 2.5; // Max vertical terrain cut/fill before emitting retaining walls
+export const MAX_TERRAIN_GRADE_DELTA_M = 6.0; // Max vertical terrain talud cut/fill before emitting retaining walls
 export const JUNCTION_SIGNAL_RADIUS_M = 25.0;
 export const JUNCTION_CROSSING_RADIUS_M = 15.0;
 
@@ -1512,7 +1512,7 @@ export function computeTileJunctionNetwork(
   yOffsetM = ROAD_UNIFIED_Y_OFFSET_M,
   trafficSignals?: ReadonlyArray<TilePropPoint>,
   crossings?: ReadonlyArray<TileCrossing>,
-  heightSampleFn?: (lx: number, lz: number) => number
+  heightSampleFn?: (lx: number, lz: number, roadClass?: number) => number
 ): TileJunctionNetwork {
   const topo = getGlobalGraphTopology(globalGraph);
   const halfTile = tileSizeM * 0.5;
@@ -1879,7 +1879,7 @@ export function computeTileJunctionNetwork(
       if (polyZ[i] > maxZ) maxZ = polyZ[i];
     }
 
-    // Sloped least-squares junction plane fit to leg cut-point heights (max slope <= 12%).
+    // Sloped least-squares junction plane fit to leg cut-point heights (max slope <= 30%).
     const legPtsX: number[] = new Array(legs.length);
     const legPtsZ: number[] = new Array(legs.length);
     const legPtsY: number[] = new Array(legs.length);
@@ -1887,7 +1887,7 @@ export function computeTileJunctionNetwork(
     for (let i = 0; i < legs.length; i++) {
       legPtsX[i] = legs[i].cutX;
       legPtsZ[i] = legs[i].cutZ;
-      legPtsY[i] = sampleH(legs[i].cutX, legs[i].cutZ);
+      legPtsY[i] = sampleH(legs[i].cutX, legs[i].cutZ, legs[i].roadClass);
       legWeights[i] = legs[i].widthM;
     }
     const fitted = fitJunctionPlane(
@@ -1900,10 +1900,10 @@ export function computeTileJunctionNetwork(
       JUNCTION_MAX_PLANE_SLOPE
     );
 
-    let polyMinH = sampleH(centerX, centerZ);
+    let polyMinH = sampleH(centerX, centerZ, minRoadClass);
     let polyMaxH = polyMinH;
     for (let i = 0; i < polyX.length; i++) {
-      const hp = sampleH(polyX[i], polyZ[i]);
+      const hp = sampleH(polyX[i], polyZ[i], minRoadClass);
       if (hp < polyMinH) polyMinH = hp;
       if (hp > polyMaxH) polyMaxH = hp;
     }

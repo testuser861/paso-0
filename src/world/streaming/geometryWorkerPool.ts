@@ -154,6 +154,26 @@ function cloneNeighborsForTransfer(neighbors: NeighborHeightGrids): {
     out.east = c.grid;
     transfer.push(...c.transfer);
   }
+  if (neighbors.nw) {
+    const c = cloneHeightGridForTransfer(neighbors.nw);
+    out.nw = c.grid;
+    transfer.push(...c.transfer);
+  }
+  if (neighbors.ne) {
+    const c = cloneHeightGridForTransfer(neighbors.ne);
+    out.ne = c.grid;
+    transfer.push(...c.transfer);
+  }
+  if (neighbors.sw) {
+    const c = cloneHeightGridForTransfer(neighbors.sw);
+    out.sw = c.grid;
+    transfer.push(...c.transfer);
+  }
+  if (neighbors.se) {
+    const c = cloneHeightGridForTransfer(neighbors.se);
+    out.se = c.grid;
+    transfer.push(...c.transfer);
+  }
   return { neighbors: out, transfer };
 }
 

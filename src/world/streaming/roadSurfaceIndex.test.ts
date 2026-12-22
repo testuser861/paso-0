@@ -166,6 +166,22 @@ test('weldRoadJunctions eliminates intersection height steps across differing ro
   const rD = makeRoad([[0, 0], [0, 80]], { osmId: 4, roadClass: 3, widthM: 7 });
 
   const profiles = buildAllConformedRoadProfiles([rA, rB, rC, rD], grid, tileSize, false);
+  const initialEndYs = [
+    profiles[0].ys[profiles[0].count - 1],
+    profiles[1].ys[0],
+    profiles[2].ys[profiles[2].count - 1],
+    profiles[3].ys[0],
+  ];
+  const initialSpread = Math.max(...initialEndYs) - Math.min(...initialEndYs);
+  assert.ok(
+    initialSpread < 0.002,
+    `expected unified height field spread < 2mm on linear ramp, got ${initialSpread.toFixed(4)} m`
+  );
+
+  // Inject an endpoint height step and confirm weldRoadJunctions eliminates it.
+  profiles[0].ys[profiles[0].count - 1] += 0.35;
+  profiles[0].leftYs[profiles[0].count - 1] += 0.35;
+  profiles[0].rightYs[profiles[0].count - 1] += 0.35;
   const welded = weldRoadJunctions(profiles);
   assert.ok(welded >= 1);
 
