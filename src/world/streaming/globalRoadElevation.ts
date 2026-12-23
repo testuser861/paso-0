@@ -1,3 +1,9 @@
+import type {
+  BridgeGroupInfo,
+  SolvedBridgeGroup,
+  SolvedGroupEdge,
+  UnderpassDepression,
+} from './bridgeSolver';
 import type { DecodedGraphBin } from './types';
 
 /**
@@ -69,9 +75,9 @@ export interface GlobalRoadElevationField {
 const DEFAULT_OPTS: Required<GlobalRoadElevationOptions> = {
   passes: 64,
   maxGlobalGrade: 0.25,
-  groundPullDown: 0.16,
-  groundPullUp: 0.10,
-  corridorWeight: 0.28,
+  groundPullDown: 0.22,
+  groundPullUp: 0.22,
+  corridorWeight: 0.22,
   cellSizeM: 32.0,
 };
 
@@ -334,35 +340,39 @@ export function solveGlobalRoadElevations(
     const p20 = sampleBuf[p20Idx];
     const med = sampleBuf[medIdx];
 
-    // If rawY spikes above local median or low quantile, anchor down toward the low road ground
-    if (ry > p20 + 1.2) {
-      // Blend toward p20 more aggressively for large spikes (roofs/trees are strictly upward outliers)
-      const excess = ry - p20;
-      const target = excess > 4.0 ? p20 + 0.4 : p20 + Math.min(0.8, (med - p20) * 0.35);
+    // Suppress true upward DSM spikes (roofs/trees sticking sharply above local median),
+    // without slamming legitimate hillside streets down to their lowest downhill neighbor.
+    if (ry > med + 1.5) {
+      const excess = ry - med;
+      const target = excess > 4.0 ? med + 0.4 : med + Math.min(0.6, (med - p20) * 0.2);
       anchorY[i] = target;
       roofSpikesSuppressed++;
     } else {
-      // Keep genuine valleys close to ground without dipping artificially
-      anchorY[i] = Math.max(p20 - 0.15, ry);
+      anchorY[i] = ry;
     }
   }
 
-  // Secondary roof-block check: propagate lower anchor across short spans (<= 25 m)
-  // so a whole elevated DSM roof patch pulls smoothly toward adjacent ground nodes
+  // Secondary roof-patch check: only pull a node down when it sits ABOVE all nearby
+  // connected neighbors beyond grade (true isolated elevated roof/tree patch, never a slope).
   const anchorPass = new Float32Array(anchorY);
-  for (let pass = 0; pass < 3; pass++) {
+  for (let pass = 0; pass < 2; pass++) {
     for (let i = 0; i < n; i++) {
       const s = uOffsets[i];
       const e = uOffsets[i + 1];
-      let minAllowed = anchorPass[i];
+      if (e - s < 2) continue;
+      let maxAllowed = -Infinity;
+      let hasValid = false;
       for (let k = s; k < e; k++) {
         const nb = uNbr[k];
         const l = uLen[k];
         if (l > 40.0) continue;
-        const allowed = anchorPass[nb] + maxGradeForClass(uCls[k], opts.maxGlobalGrade) * l + 0.35;
-        if (allowed < minAllowed) minAllowed = allowed;
+        hasValid = true;
+        const allowed = anchorPass[nb] + maxGradeForClass(uCls[k], opts.maxGlobalGrade) * l + 0.5;
+        if (allowed > maxAllowed) maxAllowed = allowed;
       }
-      anchorPass[i] = minAllowed;
+      if (hasValid && anchorPass[i] > maxAllowed) {
+        anchorPass[i] = maxAllowed;
+      }
     }
   }
   for (let i = 0; i < n; i++) {
@@ -545,7 +555,7 @@ export function solveGlobalRoadElevations(
       const diff = target - yLin;
       if (diff > maxDev) target = yLin + maxDev + (diff - maxDev) * 0.08;
       else if (diff < -maxDev) target = yLin - maxDev + (diff + maxDev) * 0.08;
-      // Smooth toward linear trend so vertical curves stay gentle (stronger for arterials)
+      // Smooth toward linear trend so vertical curves stay gentle without drifting off ground
       const smoothW = nodeMinClass[i] <= 2 ? 0.28 : 0.20;
       target += (yLin - target) * smoothW;
     }
@@ -840,8 +850,10 @@ export function sampleGlobalRoadElevationY(
     }
   }
 
-  // Exact class match right under the centerline (within 4 m) keeps longitudinal profiles crisp (I6)
-  if (bestExactClsY !== null && bestExactClsDist2 <= 16.0) {
+  // Exact class match under the roadway (within 7 m, covering half of a 14 m highway)
+  // keeps longitudinal profiles crisp (I6) and prevents wide-road corners from snapping to
+  // adjacent ramps or overpasses near tile seams (I7).
+  if (bestExactClsY !== null && bestExactClsDist2 <= 49.0) {
     return bestExactClsY;
   }
   if (wantCls >= 0 && (exactW > 0 || nearW > 0)) {
@@ -895,3 +907,240 @@ export function sampleGlobalSmoothBorderY(
   if (d !== undefined) { const w = tx * tz; sum += d * w; wSum += w; }
   return wSum > 0 ? sum / wSum : null;
 }
+
+/**
+ * Per-field dedicated cache of solved hybrid bridge groups so classic and hybrid
+ * road modes never share or contaminate each other's cached SolvedBridgeGroup entries.
+ */
+const hybridBridgeGroupCacheByField = new WeakMap<
+  GlobalRoadElevationField,
+  Map<string, SolvedBridgeGroup>
+>();
+const fallbackHybridBridgeGroupCache = new Map<string, SolvedBridgeGroup>();
+
+export function getHybridBridgeGroupCache(
+  field: GlobalRoadElevationField | null | undefined
+): Map<string, SolvedBridgeGroup> {
+  if (!field) return fallbackHybridBridgeGroupCache;
+  let cache = hybridBridgeGroupCacheByField.get(field);
+  if (!cache) {
+    cache = new Map();
+    hybridBridgeGroupCacheByField.set(field, cache);
+  }
+  return cache;
+}
+
+export interface GlobalBridgeElevationOverlay {
+  readonly solvedGroups: ReadonlyMap<string, SolvedBridgeGroup>;
+  readonly bridgeGroupByOsmId: ReadonlyMap<number, BridgeGroupInfo>;
+  readonly bridgeEdgesByOsmId: ReadonlyMap<number, SolvedGroupEdge[]>;
+  readonly accessEdgesByOsmId: ReadonlyMap<number, SolvedGroupEdge[]>;
+  readonly underpassDepsByOsmId: ReadonlyMap<number, UnderpassDepression[]>;
+  /** Exact world-space solved bridge deck surface Y (already includes road lift), or null if not a solved bridge. */
+  sampleBridgeY(worldX: number, worldZ: number, osmId: number, maxDistM?: number): number | null;
+  /** Exact world-space solved bridge approach ramp surface Y (already includes road lift), or null if not on an approach. */
+  sampleAccessY(worldX: number, worldZ: number, osmId: number, maxDistM?: number): number | null;
+  /** Underpass depression depth in meters (>= 0) applied beneath a lower crossing. */
+  sampleUnderpassDropM(worldX: number, worldZ: number, osmId: number): number;
+  /** Checks whether world point (worldX, worldZ) sits within tolM of any solved bridge abutment. */
+  sampleNearestAbutmentY(worldX: number, worldZ: number, tolM?: number): number | null;
+  /** Returns true if any solved bridge deck edge passes within radiusM of (worldX, worldZ). */
+  hasBridgeEdgeNear(worldX: number, worldZ: number, radiusM?: number): boolean;
+}
+
+function projectOntoSolvedEdges(
+  wx: number,
+  wz: number,
+  edges: ReadonlyArray<SolvedGroupEdge> | undefined,
+  maxDistM: number
+): number | null {
+  if (!edges || edges.length === 0) return null;
+  let bestDist = maxDistM;
+  let bestY: number | null = null;
+  for (let ei = 0; ei < edges.length; ei++) {
+    const e = edges[ei];
+    const xs = e.xs;
+    const zs = e.zs;
+    const ys = e.ys;
+    const n = xs.length;
+    for (let k = 0; k < n - 1; k++) {
+      const ax = xs[k];
+      const az = zs[k];
+      const vx = xs[k + 1] - ax;
+      const vz = zs[k + 1] - az;
+      const l2 = vx * vx + vz * vz;
+      let t = l2 > 1e-10 ? ((wx - ax) * vx + (wz - az) * vz) / l2 : 0;
+      if (t < 0) t = 0;
+      else if (t > 1) t = 1;
+      const qx = ax + vx * t;
+      const qz = az + vz * t;
+      const dist = Math.hypot(wx - qx, wz - qz);
+      if (dist <= bestDist) {
+        bestDist = dist;
+        bestY = ys[k] * (1 - t) + ys[k + 1] * t;
+      }
+    }
+  }
+  return bestY;
+}
+
+function projectHighestOntoSolvedEdges(
+  wx: number,
+  wz: number,
+  edges: ReadonlyArray<SolvedGroupEdge> | undefined,
+  maxDistM: number
+): number | null {
+  if (!edges || edges.length === 0) return null;
+  let bestY: number | null = null;
+  for (let ei = 0; ei < edges.length; ei++) {
+    const e = edges[ei];
+    const xs = e.xs;
+    const zs = e.zs;
+    const ys = e.ys;
+    const n = xs.length;
+    for (let k = 0; k < n - 1; k++) {
+      const ax = xs[k];
+      const az = zs[k];
+      const vx = xs[k + 1] - ax;
+      const vz = zs[k + 1] - az;
+      const l2 = vx * vx + vz * vz;
+      let t = l2 > 1e-10 ? ((wx - ax) * vx + (wz - az) * vz) / l2 : 0;
+      if (t < 0) t = 0;
+      else if (t > 1) t = 1;
+      const qx = ax + vx * t;
+      const qz = az + vz * t;
+      const dist = Math.hypot(wx - qx, wz - qz);
+      if (dist <= maxDistM) {
+        const y = ys[k] * (1 - t) + ys[k + 1] * t;
+        if (bestY === null || y > bestY) bestY = y;
+      }
+    }
+  }
+  return bestY;
+}
+
+/**
+ * Wraps the world-space solved bridge groups produced by classic `bridgeSolver`
+ * (fed with the common global road elevation field) into a fast query overlay.
+ */
+export function buildGlobalBridgeElevationOverlay(
+  solvedGroups: ReadonlyMap<string, SolvedBridgeGroup>
+): GlobalBridgeElevationOverlay {
+  const bridgeGroupByOsmId = new Map<number, BridgeGroupInfo>();
+  const bridgeEdgesByOsmId = new Map<number, SolvedGroupEdge[]>();
+  const accessEdgesByOsmId = new Map<number, SolvedGroupEdge[]>();
+  const underpassDepsByOsmId = new Map<number, UnderpassDepression[]>();
+  const bridgeEdgesFlat: SolvedGroupEdge[] = [];
+
+  solvedGroups.forEach((sg) => {
+    for (let i = 0; i < sg.info.osmIds.length; i++) {
+      bridgeGroupByOsmId.set(sg.info.osmIds[i], sg.info);
+    }
+    for (let i = 0; i < sg.bridgeEdges.length; i++) {
+      const be = sg.bridgeEdges[i];
+      bridgeEdgesFlat.push(be);
+      let list = bridgeEdgesByOsmId.get(be.osmId);
+      if (!list) {
+        list = [];
+        bridgeEdgesByOsmId.set(be.osmId, list);
+      }
+      list.push(be);
+    }
+    for (let i = 0; i < sg.accessEdges.length; i++) {
+      const ae = sg.accessEdges[i];
+      let list = accessEdgesByOsmId.get(ae.osmId);
+      if (!list) {
+        list = [];
+        accessEdgesByOsmId.set(ae.osmId, list);
+      }
+      list.push(ae);
+    }
+    if (sg.underpassDepressions) {
+      for (let i = 0; i < sg.underpassDepressions.length; i++) {
+        const dep = sg.underpassDepressions[i];
+        let list = underpassDepsByOsmId.get(dep.osmId);
+        if (!list) {
+          list = [];
+          underpassDepsByOsmId.set(dep.osmId, list);
+        }
+        list.push(dep);
+      }
+    }
+  });
+
+  return {
+    solvedGroups,
+    bridgeGroupByOsmId,
+    bridgeEdgesByOsmId,
+    accessEdgesByOsmId,
+    underpassDepsByOsmId,
+    sampleBridgeY(worldX: number, worldZ: number, osmId: number, maxDistM = 3.0): number | null {
+      return projectOntoSolvedEdges(worldX, worldZ, bridgeEdgesByOsmId.get(osmId), maxDistM);
+    },
+    sampleAccessY(worldX: number, worldZ: number, osmId: number, maxDistM = 1.8): number | null {
+      return projectHighestOntoSolvedEdges(worldX, worldZ, accessEdgesByOsmId.get(osmId), maxDistM);
+    },
+    sampleUnderpassDropM(worldX: number, worldZ: number, osmId: number): number {
+      const deps = underpassDepsByOsmId.get(osmId);
+      if (!deps || deps.length === 0) return 0;
+      let maxDrop = 0;
+      for (let i = 0; i < deps.length; i++) {
+        const dep = deps[i];
+        const dist = Math.hypot(worldX - dep.wx, worldZ - dep.wz);
+        const flatHalf = 10.0;
+        if (dist <= flatHalf) {
+          if (dep.depressM > maxDrop) maxDrop = dep.depressM;
+        } else if (dist < flatHalf + dep.rampLenM) {
+          const u = (dist - flatHalf) / dep.rampLenM;
+          const drop = dep.depressM * 0.5 * (1 + Math.cos(Math.PI * u));
+          if (drop > maxDrop) maxDrop = drop;
+        }
+      }
+      return maxDrop;
+    },
+    sampleNearestAbutmentY(worldX: number, worldZ: number, tolM = 1.5): number | null {
+      let bestDist = tolM;
+      let bestY: number | null = null;
+      for (let i = 0; i < bridgeEdgesFlat.length; i++) {
+        const e = bridgeEdgesFlat[i];
+        const last = e.xs.length - 1;
+        if (last < 0) continue;
+        const d0 = Math.hypot(worldX - e.xs[0], worldZ - e.zs[0]);
+        if (d0 <= bestDist) {
+          bestDist = d0;
+          bestY = e.ys[0];
+        }
+        const d1 = Math.hypot(worldX - e.xs[last], worldZ - e.zs[last]);
+        if (d1 <= bestDist) {
+          bestDist = d1;
+          bestY = e.ys[last];
+        }
+      }
+      return bestY;
+    },
+    hasBridgeEdgeNear(worldX: number, worldZ: number, radiusM = 20.0): boolean {
+      const rSq = radiusM * radiusM;
+      for (let i = 0; i < bridgeEdgesFlat.length; i++) {
+        const e = bridgeEdgesFlat[i];
+        const xs = e.xs;
+        const zs = e.zs;
+        const n = xs.length;
+        for (let k = 0; k < n - 1; k++) {
+          const ax = xs[k];
+          const az = zs[k];
+          const vx = xs[k + 1] - ax;
+          const vz = zs[k + 1] - az;
+          const l2 = vx * vx + vz * vz;
+          let t = l2 > 1e-10 ? ((worldX - ax) * vx + (worldZ - az) * vz) / l2 : 0;
+          if (t < 0) t = 0;
+          else if (t > 1) t = 1;
+          const dx = worldX - (ax + vx * t);
+          const dz = worldZ - (az + vz * t);
+          if (dx * dx + dz * dz <= rSq) return true;
+        }
+      }
+      return false;
+    },
+  };
+}
+

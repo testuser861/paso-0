@@ -7,14 +7,19 @@ import {
   type JunctionCornerCurve,
   type JunctionDebugData,
   type JunctionLeg,
+  type ProfileEndpointBinding,
 } from './roadJunctions';
+import type { GlobalBridgeElevationOverlay } from './globalRoadElevation';
 import type {
   DecodedHeightGrid,
   RenderRoad,
   TileCrossing,
   TilePropPoint,
 } from './types';
-import type { RawNonIndexedGeometryData } from './aburraGeometry';
+import type {
+  ConformedRoadProfile,
+  RawNonIndexedGeometryData,
+} from './aburraGeometry';
 
 export type RoadNetworkMode = 'clasico' | 'skylines' | 'hibrido';
 
@@ -2077,6 +2082,10 @@ export interface SkylinesRoadNetworkBundle {
   collisionTris: Float32Array;
   collisionMeta: Uint8Array;
   collisionTriCount: number;
+  /** Optional exported road profiles matching emitted geometry (populated when options.exportProfiles is true). */
+  profiles?: ConformedRoadProfile[];
+  /** Optional endpoint bindings corresponding 1:1 to `profiles`. */
+  bindings?: ProfileEndpointBinding[];
   stats: {
     nodeCount: number;
     segmentCount: number;
@@ -2216,6 +2225,18 @@ export interface SkylinesRoadNetworkOptions {
    * on the exact-class global graph field (I6).
    */
   sampleBorderY?: (lx: number, lz: number) => number;
+  /**
+   * Optional world-space solved bridge/ramp/underpass overlay from classic `bridgeSolver`
+   * fed with the common global road elevation source (used by 'hibrido' mode).
+   */
+  hybridBridgeOverlay?: GlobalBridgeElevationOverlay | null;
+  /** Tile world-space center X/Z used to query `hybridBridgeOverlay` in world coordinates. */
+  tileCenterX?: number;
+  tileCenterZ?: number;
+  /** When true ('hibrido' mode), trim facing lateral edges of overlapping parallel carriageways / twin bridges (I4). */
+  trimOverlappingCarriageways?: boolean;
+  /** When true ('hibrido' mode), export ConformedRoadProfile[] + bindings matching the emitted surface for classic terrain/wall modules. */
+  exportProfiles?: boolean;
 }
 
 export function buildSkylinesRoadNetworkBundle(
@@ -2232,7 +2253,13 @@ export function buildSkylinesRoadNetworkBundle(
   void grid;
   const globalBorderSafe = Boolean(options?.useGlobalBorderSafeHeights);
   const sampleBorderY = options?.sampleBorderY;
+  const bridgeOverlay = options?.hybridBridgeOverlay ?? null;
+  const tileCenterX = options?.tileCenterX ?? 0;
+  const tileCenterZ = options?.tileCenterZ ?? 0;
+  const doTrimOverlaps = Boolean(options?.trimOverlappingCarriageways);
+  const doExportProfiles = Boolean(options?.exportProfiles);
   const tileHalf = tileSizeM * 0.5;
+  const bridgeLiftedNodeIds = new Set<number>();
   // Shared border-safe height blender for 'hibrido' mode so junction decks, corner fillets,
   // markings, and locked leg mouths evaluate identical world heights near tile seams.
   const blendWithGlobalBorder = (
@@ -2245,15 +2272,26 @@ export function buildSkylinesRoadNetworkBundle(
     if (!globalBorderSafe) return baseY + extraY;
     const distEdge = Math.min(tileHalf - Math.abs(px), tileHalf - Math.abs(pz));
     if (distEdge >= 8.0) return baseY + extraY;
-    const globalPtY =
-      (sampleBorderY ? sampleBorderY(px, pz) : sampleHeightY(px, pz, rc)) +
-      ROAD_UNIFIED_Y_OFFSET_M;
+    const classGlobalY = sampleHeightY(px, pz, rc) + ROAD_UNIFIED_Y_OFFSET_M;
+    let globalPtY = sampleBorderY ? sampleBorderY(px, pz) + ROAD_UNIFIED_Y_OFFSET_M : classGlobalY;
+    // Near grade-separated bridges, the 16 m smooth border surface can average overhead
+    // deck nodes into the ground road beneath them (pulling underpasses up into the deck).
+    if (
+      bridgeOverlay &&
+      Math.abs(globalPtY - classGlobalY) > 0.25 &&
+      bridgeOverlay.hasBridgeEdgeNear(tileCenterX + px, tileCenterZ + pz, 22.0)
+    ) {
+      globalPtY = classGlobalY;
+    }
     if (distEdge <= 2.5) return globalPtY + extraY;
     const bf = (distEdge - 2.5) / 5.5;
     const w = 1 - bf * bf * (3 - 2 * bf);
     return baseY * (1 - w) + globalPtY * w + extraY;
   };
   const evalNodeHybridY = (node: SkylinesNode, px: number, pz: number, extraY = 0): number => {
+    if (bridgeLiftedNodeIds.has(node.id)) {
+      return evalNodeY(node, px, pz) + extraY;
+    }
     let minCls = 3;
     for (let li = 0; li < node.legs.length; li++) {
       if (node.legs[li].roadClass < minCls) minCls = node.legs[li].roadClass;
@@ -2262,6 +2300,63 @@ export function buildSkylinesRoadNetworkBundle(
   };
   const graph = buildSkylinesGraph(renderRoads, tileSizeM, trafficSignals, crossings);
   solveSkylinesNodes(graph, tileSizeM, sampleHeightY, trafficSignals, crossings);
+
+  // When classic bridgeSolver overlay is provided ('hibrido' mode), lift any ground-layer
+  // junction sitting at a bridge abutment or along a bridge-lifted approach ramp (cap <= 9 m,
+  // matching classic MAX_ABUTMENT_JUNC_LIFT_M) so decks and ramps never dip into ground nodes.
+  if (bridgeOverlay) {
+    const MAX_ABUTMENT_JUNC_LIFT_M = 9.0;
+    for (let ni = 0; ni < graph.nodes.length; ni++) {
+      const node = graph.nodes[ni];
+      if (node.layerKey !== 0 || node.triIndices.length === 0) continue;
+      let bestDelta = 0;
+      const wnx = tileCenterX + node.x;
+      const wnz = tileCenterZ + node.z;
+      // Only consider abutments if at least one leg actually belongs to a solved bridge or
+      // its access chain, so unrelated lower roads passing right under an abutment in 2D
+      // (e.g. ground highway under a footway bridge near a tile border) are never lifted.
+      let nodeConnectsToBridge = false;
+      let hasUnrelatedGroundLeg = false;
+      for (let li = 0; li < node.legs.length; li++) {
+        const leg = node.legs[li];
+        const legSeg = graph.segments[leg.segId];
+        if (!legSeg) continue;
+        const isBridgeOrAccess =
+          legSeg.bridge ||
+          bridgeOverlay.bridgeGroupByOsmId.has(legSeg.osmId) ||
+          bridgeOverlay.accessEdgesByOsmId.has(legSeg.osmId);
+        if (isBridgeOrAccess) {
+          nodeConnectsToBridge = true;
+        } else if (!legSeg.spec.isFootpath) {
+          hasUnrelatedGroundLeg = true;
+        }
+        if (legSeg.bridge) continue;
+        const wlx = tileCenterX + leg.cutX;
+        const wlz = tileCenterZ + leg.cutZ;
+        const accY = bridgeOverlay.sampleAccessY(wlx, wlz, legSeg.osmId, 1.8);
+        if (accY !== null) {
+          const d = accY - evalNodeY(node, leg.cutX, leg.cutZ);
+          if (d > 0.05 && d > bestDelta) bestDelta = d;
+        }
+      }
+      // Never lift a ground intersection carrying an unrelated through-road directly beneath
+      // a solved bridge deck (e.g., clustered abutment node in 19_31 under bridge 972130365).
+      if (hasUnrelatedGroundLeg && bridgeOverlay.hasBridgeEdgeNear(wnx, wnz, 6.0)) {
+        continue;
+      }
+      if (nodeConnectsToBridge) {
+        const abutY = bridgeOverlay.sampleNearestAbutmentY(wnx, wnz, 1.5);
+        if (abutY !== null) {
+          const d = abutY - evalNodeY(node, node.x, node.z);
+          if (d > 0.05 && d <= MAX_ABUTMENT_JUNC_LIFT_M && d > bestDelta) bestDelta = d;
+        }
+      }
+      if (bestDelta > 0.05) {
+        node.surfaceY += bestDelta;
+        bridgeLiftedNodeIds.add(node.id);
+      }
+    }
+  }
 
   const roadBuf = makeBuf();
   const footpathBuf = makeBuf();
@@ -2306,11 +2401,13 @@ export function buildSkylinesRoadNetworkBundle(
 
   // ---- Emit Node Polygons, Rounded Sidewalk Corners & Markings ----
   const computedJunctions: ComputedJunction[] = [];
+  const computedJuncByNodeId = new Map<number, ComputedJunction>();
   for (let ni = 0; ni < graph.nodes.length; ni++) {
     const node = graph.nodes[ni];
     if (node.layerKey !== 0 || node.triIndices.length === 0) continue;
     const cj = toComputedJunction(node);
     computedJunctions.push(cj);
+    computedJuncByNodeId.set(node.id, cj);
     if (!node.ownedByTile) continue;
 
     const minCls = cj.minRoadClass;
@@ -2493,7 +2590,34 @@ export function buildSkylinesRoadNetworkBundle(
     return null;
   };
 
-  // ---- Extrude Unified Cross-Section Profiles Along Every Bézier Segment ----
+  // ---- Precompute Station Arrays for Every Non-Internal Segment ----
+  interface PreparedSegment {
+    seg: SkylinesSegment;
+    legA: SkylinesNodeLeg | null;
+    legB: SkylinesNodeLeg | null;
+    nodeA: SkylinesNode;
+    nodeB: SkylinesNode;
+    sStart: number;
+    sEnd: number;
+    apronA: number;
+    apronB: number;
+    stationCount: number;
+    stX: Float64Array;
+    stZ: Float64Array;
+    stTx: Float64Array;
+    stTz: Float64Array;
+    stY: Float64Array;
+    stS: Float64Array;
+    stBridgeControlled: Uint8Array;
+    maxLeftOffM: Float32Array;
+    maxRightOffM: Float32Array;
+    minX: number;
+    maxX: number;
+    minZ: number;
+    maxZ: number;
+  }
+
+  const prepared: PreparedSegment[] = [];
   for (let si = 0; si < graph.segments.length; si++) {
     const seg = graph.segments[si];
     if (seg.internal) continue;
@@ -2535,6 +2659,17 @@ export function buildSkylinesRoadNetworkBundle(
     const stTz = new Float64Array(stationCount);
     const stY = new Float64Array(stationCount);
     const stS = new Float64Array(stationCount);
+    const stBridgeControlled = new Uint8Array(stationCount);
+    const halfW = seg.widthM * 0.5;
+    const maxLeftOffM = new Float32Array(stationCount);
+    const maxRightOffM = new Float32Array(stationCount);
+    maxLeftOffM.fill(halfW);
+    maxRightOffM.fill(halfW);
+
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minZ = Infinity;
+    let maxZ = -Infinity;
 
     const blendLen = Math.min(14.0, Math.max(0.5, midLen * 0.45));
     for (let k = 0; k < stationCount; k++) {
@@ -2545,12 +2680,27 @@ export function buildSkylinesRoadNetworkBundle(
       stTx[k] = ev.tx;
       stTz[k] = ev.tz;
       stS[k] = s;
+      if (ev.x < minX) minX = ev.x;
+      if (ev.x > maxX) maxX = ev.x;
+      if (ev.z < minZ) minZ = ev.z;
+      if (ev.z > maxZ) maxZ = ev.z;
 
       let y: number;
       if (seg.bridge) {
-        y = globalBorderSafe
-          ? sampleHeightY(ev.x, ev.z, seg.roadClass) + ROAD_UNIFIED_Y_OFFSET_M
-          : sampleBridgeHeightY(seg, s, sampleHeightY);
+        if (bridgeOverlay) {
+          const solvedY = bridgeOverlay.sampleBridgeY(tileCenterX + ev.x, tileCenterZ + ev.z, seg.osmId);
+          if (solvedY !== null) {
+            y = solvedY;
+            stBridgeControlled[k] = 1;
+          } else {
+            y = sampleHeightY(ev.x, ev.z, seg.roadClass) + ROAD_UNIFIED_Y_OFFSET_M;
+            stBridgeControlled[k] = 1;
+          }
+        } else {
+          y = globalBorderSafe
+            ? sampleHeightY(ev.x, ev.z, seg.roadClass) + ROAD_UNIFIED_Y_OFFSET_M
+            : sampleBridgeHeightY(seg, s, sampleHeightY);
+        }
       } else if (seg.spec.isFootpath) {
         y = sampleRawTerrainY(ev.x, ev.z) + PEDESTRIAN_Y_OFFSET_M;
       } else {
@@ -2570,89 +2720,285 @@ export function buildSkylinesRoadNetworkBundle(
         }
         if (legA && apronA > 0 && dA <= apronA + 1e-4) {
           y = evalNodeY(nodeA, ev.x, ev.z);
+          if (bridgeLiftedNodeIds.has(nodeA.id)) stBridgeControlled[k] = 1;
         } else if (legB && apronB > 0 && dB <= apronB + 1e-4) {
           y = evalNodeY(nodeB, ev.x, ev.z);
+          if (bridgeLiftedNodeIds.has(nodeB.id)) stBridgeControlled[k] = 1;
         } else {
           const baseH = sampleHeightY(ev.x, ev.z, seg.roadClass) + ROAD_UNIFIED_Y_OFFSET_M;
           y = baseH;
+          if (bridgeOverlay) {
+            const wx = tileCenterX + ev.x;
+            const wz = tileCenterZ + ev.z;
+            const accY = bridgeOverlay.sampleAccessY(wx, wz, seg.osmId, 1.8);
+            if (accY !== null && accY > y + 0.005) {
+              y = accY;
+              stBridgeControlled[k] = 1;
+            }
+            const drop = bridgeOverlay.sampleUnderpassDropM(wx, wz, seg.osmId);
+            if (drop > 0.005) {
+              y -= drop;
+              stBridgeControlled[k] = 1;
+            }
+          }
           const bA = dA - apronA;
           const bB = dB - apronB;
           if (legA && bA < blendLen && blendLen > 0.1) {
             const u = Math.max(0, Math.min(1, bA / blendLen));
-            const w = (1 - u * u * (3 - 2 * u)) * borderPlaneFade;
+            const w = (1 - u * u * (3 - 2 * u)) * (bridgeLiftedNodeIds.has(nodeA.id) ? 1.0 : borderPlaneFade);
             const planeYA = evalNodeY(nodeA, ev.x, ev.z);
             y = y * (1 - w) + planeYA * w;
+            if (bridgeLiftedNodeIds.has(nodeA.id) && w > 0.01) stBridgeControlled[k] = 1;
           }
           if (legB && bB < blendLen && blendLen > 0.1) {
             const u = Math.max(0, Math.min(1, bB / blendLen));
-            const w = (1 - u * u * (3 - 2 * u)) * borderPlaneFade;
+            const w = (1 - u * u * (3 - 2 * u)) * (bridgeLiftedNodeIds.has(nodeB.id) ? 1.0 : borderPlaneFade);
             const planeYB = evalNodeY(nodeB, ev.x, ev.z);
             y = y * (1 - w) + planeYB * w;
+            if (bridgeLiftedNodeIds.has(nodeB.id) && w > 0.01) stBridgeControlled[k] = 1;
           }
         }
       }
       stY[k] = y;
     }
 
-    // Check left/right sidewalk slice definitions once for the segment
-    const slices = buildCrossSectionSlices(
-      seg.spec,
-      seg.widthM,
-      seg.oneway,
-      seg.spec.sidewalkWidthM,
-      seg.spec.sidewalkWidthM
-    );
+    // Exact seam locking at non-junction bridge abutments (I8 <= 1 cm vertical, <= 2 cm horiz gap).
+    // Restricted to segments actually in a solved bridge group or its access chain so unrelated
+    // ground roads passing near a footway bridge abutment in 2D are never pulled up into the deck.
+    if (
+      bridgeOverlay &&
+      !seg.bridge &&
+      !seg.spec.isFootpath &&
+      (bridgeOverlay.bridgeGroupByOsmId.has(seg.osmId) ||
+        bridgeOverlay.accessEdgesByOsmId.has(seg.osmId))
+    ) {
+      if (!legA) {
+        const abutA = bridgeOverlay.sampleNearestAbutmentY(tileCenterX + stX[0], tileCenterZ + stZ[0], 1.5);
+        if (abutA !== null) {
+          const dy = abutA - stY[0];
+          stY[0] = abutA;
+          stBridgeControlled[0] = 1;
+          if (Math.abs(dy) > 0.05 && stationCount > 2) {
+            for (let k = 1; k < stationCount - 1; k++) {
+              const dist = stS[k] - sStart;
+              if (dy > 0) {
+                const floorY = abutA - dist * 0.12;
+                if (stY[k] < floorY) {
+                  stY[k] = floorY;
+                  stBridgeControlled[k] = 1;
+                } else {
+                  break;
+                }
+              }
+            }
+          }
+        }
+      }
+      const last = stationCount - 1;
+      if (!legB) {
+        const abutB = bridgeOverlay.sampleNearestAbutmentY(tileCenterX + stX[last], tileCenterZ + stZ[last], 1.5);
+        if (abutB !== null) {
+          const dy = abutB - stY[last];
+          stY[last] = abutB;
+          stBridgeControlled[last] = 1;
+          if (Math.abs(dy) > 0.05 && stationCount > 2) {
+            for (let k = last - 1; k > 0; k--) {
+              const dist = sEnd - stS[k];
+              if (dy > 0) {
+                const floorY = abutB - dist * 0.12;
+                if (stY[k] < floorY) {
+                  stY[k] = floorY;
+                  stBridgeControlled[k] = 1;
+                } else {
+                  break;
+                }
+              }
+            }
+          }
+        }
+      }
+    }
 
+    prepared.push({
+      seg,
+      legA,
+      legB,
+      nodeA,
+      nodeB,
+      sStart,
+      sEnd,
+      apronA,
+      apronB,
+      stationCount,
+      stX,
+      stZ,
+      stTx,
+      stTz,
+      stY,
+      stS,
+      stBridgeControlled,
+      maxLeftOffM,
+      maxRightOffM,
+      minX,
+      maxX,
+      minZ,
+      maxZ,
+    });
+  }
+
+  // ---- Optional same-layer carriageway overlap trimming ('hibrido' I4) ----
+  // Trims facing lateral edges of parallel / low-angle converging vehicular carriageways
+  // (both ground roads and twin bridges) to their proportional shared boundary plane.
+  if (doTrimOverlaps && prepared.length >= 2) {
+    const minDot = 0.50;
+    const minHalfM = 0.15;
+    const trimOneWay = (pi: PreparedSegment, pj: PreparedSegment, sharesNode: boolean) => {
+      const hi = pi.seg.widthM * 0.5;
+      const hj = pj.seg.widthM * 0.5;
+      const ratio = hi / Math.max(0.5, hi + hj);
+      const last = pi.stationCount - 1;
+      const sharedNodeId = sharesNode
+        ? pi.seg.nodeA === pj.seg.nodeA || pi.seg.nodeA === pj.seg.nodeB
+          ? pi.seg.nodeA
+          : pi.seg.nodeB
+        : -1;
+      const sharedX =
+        sharedNodeId >= 0 ? (pi.seg.nodeA === sharedNodeId ? pi.nodeA.x : pi.nodeB.x) : 0;
+      const sharedZ =
+        sharedNodeId >= 0 ? (pi.seg.nodeA === sharedNodeId ? pi.nodeA.z : pi.nodeB.z) : 0;
+      for (let k = 0; k < pi.stationCount; k++) {
+        // Keep exact locked junction mouth widths untouched
+        if ((k === 0 && pi.legA) || (k === last && pi.legB)) continue;
+        const px = pi.stX[k];
+        const pz = pi.stZ[k];
+        // Leave immediate mouth around shared node untouched (handled by junction polygon)
+        if (sharedNodeId >= 0 && Math.hypot(px - sharedX, pz - sharedZ) < 2.0) continue;
+        const py = pi.stY[k];
+        const tx = pi.stTx[k];
+        const tz = pi.stTz[k];
+        const rx = rightX(tx, tz);
+        const rz = rightZ(tx, tz);
+
+        for (let s = 0; s < pj.stationCount - 1; s++) {
+          const ax = pj.stX[s];
+          const az = pj.stZ[s];
+          const bx = pj.stX[s + 1];
+          const bz = pj.stZ[s + 1];
+          const vx = bx - ax;
+          const vz = bz - az;
+          const olen = Math.hypot(vx, vz);
+          if (olen < 0.05) continue;
+          const odx = vx / olen;
+          const odz = vz / olen;
+          if (Math.abs(tx * odx + tz * odz) < minDot) continue;
+          const t = ((px - ax) * odx + (pz - az) * odz) / olen;
+          if (t < -0.05 || t > 1.05) continue;
+          const tc = t < 0 ? 0 : t > 1 ? 1 : t;
+          const qx = ax + vx * tc;
+          const qz = az + vz * tc;
+          const qy = pj.stY[s] + (pj.stY[s + 1] - pj.stY[s]) * tc;
+          if (Math.abs(py - qy) >= 1.55) continue;
+          const dx = qx - px;
+          const dz = qz - pz;
+          const dist = Math.hypot(dx, dz);
+          if (dist >= hi + hj) continue;
+          // Project onto right vector of pi (left = negative offset, right = positive offset)
+          const lat = dx * rx + dz * rz;
+          if (Math.abs(lat) < 0.08) continue;
+          const allowed = Math.max(minHalfM, dist * ratio);
+          if (lat > 0) {
+            if (allowed < pi.maxRightOffM[k]) pi.maxRightOffM[k] = allowed;
+          } else {
+            if (allowed < pi.maxLeftOffM[k]) pi.maxLeftOffM[k] = allowed;
+          }
+        }
+      }
+    };
+
+    for (let i = 0; i < prepared.length; i++) {
+      const pi = prepared[i];
+      if (pi.seg.spec.isFootpath || pi.seg.roadClass > MAX_VEHICULAR_ROAD_CLASS) continue;
+      const hi = pi.seg.widthM * 0.5;
+      for (let j = i + 1; j < prepared.length; j++) {
+        const pj = prepared[j];
+        if (pj.seg.spec.isFootpath || pj.seg.roadClass > MAX_VEHICULAR_ROAD_CLASS) continue;
+        if (pi.seg.bridge !== pj.seg.bridge) continue;
+        if (pi.seg.osmId === pj.seg.osmId) continue;
+        const sharesNode =
+          pi.seg.nodeA === pj.seg.nodeA ||
+          pi.seg.nodeA === pj.seg.nodeB ||
+          pi.seg.nodeB === pj.seg.nodeA ||
+          pi.seg.nodeB === pj.seg.nodeB;
+        const pad = hi + pj.seg.widthM * 0.5 + 0.5;
+        if (
+          pi.maxX + pad < pj.minX ||
+          pi.minX - pad > pj.maxX ||
+          pi.maxZ + pad < pj.minZ ||
+          pi.minZ - pad > pj.maxZ
+        ) {
+          continue;
+        }
+        trimOneWay(pi, pj, sharesNode);
+        trimOneWay(pj, pi, sharesNode);
+      }
+    }
+  }
+
+  // ---- Extrude Unified Cross-Section Profiles Along Every Prepared Segment ----
+  const exportedProfiles: ConformedRoadProfile[] = [];
+  const exportedBindings: ProfileEndpointBinding[] = [];
+
+  for (let piIdx = 0; piIdx < prepared.length; piIdx++) {
+    const prep = prepared[piIdx];
+    const {
+      seg,
+      legA,
+      legB,
+      nodeA,
+      nodeB,
+      sStart,
+      sEnd,
+      apronA,
+      apronB,
+      stationCount,
+      stX,
+      stZ,
+      stTx,
+      stTz,
+      stY,
+      stS,
+      stBridgeControlled,
+      maxLeftOffM,
+      maxRightOffM,
+    } = prep;
+
+    // Check left/right sidewalk slice definitions once for the segment
     const hw = seg.widthM * 0.5;
     const isBridge = seg.bridge;
     const isFootpath = seg.spec.isFootpath;
 
-    // Extrude cross-section station-by-station as ONE unified piece
+    const effectiveSwW = doTrimOverlaps && isBridge ? 0.0 : seg.spec.sidewalkWidthM;
+
+    // Precompute sidewalk skip flags per span so exported profiles (for classic
+    // retaining walls) match the exact rendered outer edge of every road/sidewalk.
+    const skipLeftSwBySpan = new Uint8Array(Math.max(0, stationCount - 1));
+    const skipRightSwBySpan = new Uint8Array(Math.max(0, stationCount - 1));
     for (let k = 0; k < stationCount - 1; k++) {
-      const x0 = stX[k], z0 = stZ[k], y0 = stY[k];
-      const x1 = stX[k + 1], z1 = stZ[k + 1], y1 = stY[k + 1];
-      const rx0 = rightX(stTx[k], stTz[k]), rz0 = rightZ(stTx[k], stTz[k]);
-      const rx1 = rightX(stTx[k + 1], stTz[k + 1]), rz1 = rightZ(stTx[k + 1], stTz[k + 1]);
-      const v0 = stS[k] * 0.1;
-      const v1 = stS[k + 1] * 0.1;
-
-      const atStartLock = apronA > 0 && legA !== null && stS[k] - sStart <= apronA + 1e-4;
-      const atEndLock = apronB > 0 && legB !== null && sEnd - stS[k + 1] <= apronB + 1e-4;
-
-      // Helper computes EXACT vertex coords at station (stationIdx, slice)
-      // Locking endpoints and the short apron to legA/legB guarantees exact shared vertices & plane flushness (I5 = 0!)
-      const evalSlicePt = (
-        isEnd: boolean,
-        slice: ProfileSlice
-      ): { x: number; y: number; z: number } => {
-        const cx = isEnd ? x1 : x0;
-        const cz = isEnd ? z1 : z0;
-        const cy = isEnd ? y1 : y0;
-        const rx = isEnd ? rx1 : rx0;
-        const rz = isEnd ? rz1 : rz0;
-        const px = cx + rx * slice.offsetM;
-        const pz = cz + rz * slice.offsetM;
-        let py = cy + slice.yM;
-
-        if (atStartLock && legA && (!isEnd || stS[k + 1] - sStart <= apronA + 1e-4)) {
-          py = evalNodeHybridY(nodeA, px, pz, slice.yM);
-        } else if (atEndLock && legB && (isEnd || sEnd - stS[k] <= apronB + 1e-4)) {
-          py = evalNodeHybridY(nodeB, px, pz, slice.yM);
-        } else if (globalBorderSafe && !isFootpath) {
-          py = blendWithGlobalBorder(cy, px, pz, seg.roadClass, slice.yM);
-        }
-        return { x: px, y: py, z: pz };
-      };
-
-      // Pre-check whether left/right sidewalks on this span would touch another roadway
-      let skipLeftSw = false;
-      let skipRightSw = false;
-      if (!isBridge && !isFootpath && seg.spec.sidewalkWidthM > 0.15) {
-        const swW = seg.spec.sidewalkWidthM;
+      const trimmedLeftHere =
+        doTrimOverlaps && (maxLeftOffM[k] < hw - 0.05 || maxLeftOffM[k + 1] < hw - 0.05);
+      const trimmedRightHere =
+        doTrimOverlaps && (maxRightOffM[k] < hw - 0.05 || maxRightOffM[k + 1] < hw - 0.05);
+      let sL = trimmedLeftHere || effectiveSwW <= 0.15;
+      let sR = trimmedRightHere || effectiveSwW <= 0.15;
+      if (!isBridge && !isFootpath && effectiveSwW > 0.15) {
+        const x0 = stX[k], z0 = stZ[k], y0 = stY[k];
+        const x1 = stX[k + 1], z1 = stZ[k + 1], y1 = stY[k + 1];
+        const rx0 = rightX(stTx[k], stTz[k]), rz0 = rightZ(stTx[k], stTz[k]);
+        const rx1 = rightX(stTx[k + 1], stTz[k + 1]), rz1 = rightZ(stTx[k + 1], stTz[k + 1]);
         const testSide = (sideSign: number): boolean => {
           const inLat = sideSign * (hw + 0.05);
-          const midLat = sideSign * (hw + swW * 0.5);
-          const outLat = sideSign * (hw + swW);
+          const midLat = sideSign * (hw + effectiveSwW * 0.5);
+          const outLat = sideSign * (hw + effectiveSwW);
           const p0iX = x0 + rx0 * inLat, p0iZ = z0 + rz0 * inLat;
           const p1iX = x1 + rx1 * inLat, p1iZ = z1 + rz1 * inLat;
           const p0mX = x0 + rx0 * midLat, p0mZ = z0 + rz0 * midLat;
@@ -2679,9 +3025,210 @@ export function buildSkylinesRoadNetworkBundle(
             )
           );
         };
-        skipLeftSw = testSide(-1);
-        skipRightSw = testSide(1);
+        if (!sL) sL = testSide(-1);
+        if (!sR) sR = testSide(1);
       }
+      skipLeftSwBySpan[k] = sL ? 1 : 0;
+      skipRightSwBySpan[k] = sR ? 1 : 0;
+    }
+
+    // Export matching ConformedRoadProfile for classic terrain/wall modules ('hibrido' Stage 4)
+    if (doExportProfiles && stationCount >= 2) {
+      const xs = new Float32Array(stationCount);
+      const zs = new Float32Array(stationCount);
+      const ys = new Float32Array(stationCount);
+      const leftYs = new Float32Array(stationCount);
+      const rightYs = new Float32Array(stationCount);
+      const perpX = new Float32Array(stationCount);
+      const perpZ = new Float32Array(stationCount);
+      const lOffX = new Float32Array(stationCount);
+      const lOffZ = new Float32Array(stationCount);
+      const rOffX = new Float32Array(stationCount);
+      const rOffZ = new Float32Array(stationCount);
+      const dists = new Float32Array(stationCount);
+      const nxs = new Float32Array(stationCount);
+      const nys = new Float32Array(stationCount);
+      const nzs = new Float32Array(stationCount);
+      // Classic extractRetainingWallPolylines adds +2.0 m for roadClass 1..3 and +0 otherwise.
+      // Subtract classicOutPad and add the exact emitted sidewalk width so walls always sit
+      // flush on the true rendered outer edge (0 m drift on trimmed roads, class 0, and class 3).
+      const classicOutPad = !isBridge && !isFootpath && seg.roadClass >= 1 && seg.roadClass <= 3 ? 2.0 : 0.0;
+      for (let k = 0; k < stationCount; k++) {
+        const rx = rightX(stTx[k], stTz[k]);
+        const rz = rightZ(stTx[k], stTz[k]);
+        // Classic convention: perp points LEFT (leftX = -rx, rightX = +rx)
+        const pxL = -rx;
+        const pzL = -rz;
+        const leftSwHere =
+          !isBridge &&
+          !isFootpath &&
+          ((k > 0 && skipLeftSwBySpan[k - 1] === 0) ||
+            (k < stationCount - 1 && skipLeftSwBySpan[k] === 0));
+        const rightSwHere =
+          !isBridge &&
+          !isFootpath &&
+          ((k > 0 && skipRightSwBySpan[k - 1] === 0) ||
+            (k < stationCount - 1 && skipRightSwBySpan[k] === 0));
+        const lMag = maxLeftOffM[k] + (leftSwHere ? effectiveSwW : 0) - classicOutPad;
+        const rMag = maxRightOffM[k] + (rightSwHere ? effectiveSwW : 0) - classicOutPad;
+        const cx = stX[k];
+        const cz = stZ[k];
+        const cy = stY[k];
+        xs[k] = cx;
+        zs[k] = cz;
+        ys[k] = cy;
+        let ly = cy;
+        let ry = cy;
+        if (!isFootpath && !stBridgeControlled[k] && globalBorderSafe) {
+          ly = blendWithGlobalBorder(cy, cx + pxL * maxLeftOffM[k], cz + pzL * maxLeftOffM[k], seg.roadClass, 0);
+          ry = blendWithGlobalBorder(cy, cx + rx * maxRightOffM[k], cz + rz * maxRightOffM[k], seg.roadClass, 0);
+        }
+        leftYs[k] = ly;
+        rightYs[k] = ry;
+        perpX[k] = pxL;
+        perpZ[k] = pzL;
+        lOffX[k] = pxL * lMag;
+        lOffZ[k] = pzL * lMag;
+        rOffX[k] = rx * rMag;
+        rOffZ[k] = rz * rMag;
+        dists[k] = stS[k] - sStart;
+      }
+      for (let k = 0; k < stationCount; k++) {
+        const i0 = k > 0 ? k - 1 : k;
+        const i1 = k < stationCount - 1 ? k + 1 : k;
+        const fx = xs[i1] - xs[i0];
+        const fy = ys[i1] - ys[i0];
+        const fz = zs[i1] - zs[i0];
+        const rdx = rOffX[k] - lOffX[k];
+        const rdy = rightYs[k] - leftYs[k];
+        const rdz = rOffZ[k] - lOffZ[k];
+        let nx = fy * rdz - fz * rdy;
+        let ny = fz * rdx - fx * rdz;
+        let nz = fx * rdy - fy * rdx;
+        if (ny < 0) {
+          nx = -nx;
+          ny = -ny;
+          nz = -nz;
+        }
+        const len = Math.hypot(nx, ny, nz);
+        if (len > 1e-5) {
+          nxs[k] = nx / len;
+          nys[k] = ny / len;
+          nzs[k] = nz / len;
+        } else {
+          nxs[k] = 0;
+          nys[k] = 1;
+          nzs[k] = 0;
+        }
+      }
+      const startJunc = legA ? computedJuncByNodeId.get(nodeA.id) ?? null : null;
+      const endJunc = legB ? computedJuncByNodeId.get(nodeB.id) ?? null : null;
+      const findComputedLeg = (j: ComputedJunction | null, segId: number): ComputedJunction['legs'][number] | null => {
+        if (!j) return null;
+        for (let li = 0; li < j.legs.length; li++) {
+          if (j.legs[li].toNode === segId) return j.legs[li];
+        }
+        return null;
+      };
+      exportedProfiles.push({
+        road: {
+          osmId: seg.osmId,
+          ptsDm: [],
+          widthM: seg.widthM,
+          roadClass: seg.roadClass,
+          layer: seg.layerKey,
+          bridge: seg.bridge,
+          tunnel: seg.tunnel,
+          oneway: seg.oneway,
+          name: seg.name,
+        },
+        count: stationCount,
+        xs,
+        zs,
+        ys,
+        leftYs,
+        rightYs,
+        perpX,
+        perpZ,
+        lOffX,
+        lOffZ,
+        rOffX,
+        rOffZ,
+        nxs,
+        nys,
+        nzs,
+        dists,
+        halfW: hw,
+        isBridge,
+        yOff: isFootpath ? PEDESTRIAN_Y_OFFSET_M : ROAD_UNIFIED_Y_OFFSET_M,
+      });
+      exportedBindings.push({
+        startJunction: startJunc,
+        startLeg: findComputedLeg(startJunc, seg.id),
+        endJunction: endJunc,
+        endLeg: findComputedLeg(endJunc, seg.id),
+      });
+    }
+
+    const slices = buildCrossSectionSlices(
+      seg.spec,
+      seg.widthM,
+      seg.oneway,
+      effectiveSwW,
+      effectiveSwW
+    );
+
+    // Extrude cross-section station-by-station as ONE unified piece
+    for (let k = 0; k < stationCount - 1; k++) {
+      const x0 = stX[k], z0 = stZ[k], y0 = stY[k];
+      const x1 = stX[k + 1], z1 = stZ[k + 1], y1 = stY[k + 1];
+      const rx0 = rightX(stTx[k], stTz[k]), rz0 = rightZ(stTx[k], stTz[k]);
+      const rx1 = rightX(stTx[k + 1], stTz[k + 1]), rz1 = rightZ(stTx[k + 1], stTz[k + 1]);
+      const v0 = stS[k] * 0.1;
+      const v1 = stS[k + 1] * 0.1;
+
+      const atStartLock = apronA > 0 && legA !== null && stS[k] - sStart <= apronA + 1e-4;
+      const atEndLock = apronB > 0 && legB !== null && sEnd - stS[k + 1] <= apronB + 1e-4;
+
+      // Helper computes EXACT vertex coords at station (stationIdx, slice)
+      // Locking endpoints and the short apron to legA/legB guarantees exact shared vertices & plane flushness (I5 = 0!)
+      const evalSlicePt = (
+        isEnd: boolean,
+        slice: ProfileSlice
+      ): { x: number; y: number; z: number } => {
+        const cx = isEnd ? x1 : x0;
+        const cz = isEnd ? z1 : z0;
+        const cy = isEnd ? y1 : y0;
+        const rx = isEnd ? rx1 : rx0;
+        const rz = isEnd ? rz1 : rz0;
+        const idx = isEnd ? k + 1 : k;
+        let latOff = slice.offsetM;
+        if (doTrimOverlaps && !isFootpath) {
+          if (slice.offsetM < -hw - 0.01) {
+            if (maxLeftOffM[idx] < hw - 0.05 && latOff < -maxLeftOffM[idx]) latOff = -maxLeftOffM[idx];
+          } else if (slice.offsetM > hw + 0.01) {
+            if (maxRightOffM[idx] < hw - 0.05 && latOff > maxRightOffM[idx]) latOff = maxRightOffM[idx];
+          } else {
+            if (latOff < -maxLeftOffM[idx]) latOff = -maxLeftOffM[idx];
+            else if (latOff > maxRightOffM[idx]) latOff = maxRightOffM[idx];
+          }
+        }
+        const px = cx + rx * latOff;
+        const pz = cz + rz * latOff;
+        let py = cy + slice.yM;
+
+        if (atStartLock && legA && (!isEnd || stS[k + 1] - sStart <= apronA + 1e-4)) {
+          py = evalNodeHybridY(nodeA, px, pz, slice.yM);
+        } else if (atEndLock && legB && (isEnd || sEnd - stS[k] <= apronB + 1e-4)) {
+          py = evalNodeHybridY(nodeB, px, pz, slice.yM);
+        } else if (globalBorderSafe && !isFootpath && !stBridgeControlled[idx]) {
+          py = blendWithGlobalBorder(cy, px, pz, seg.roadClass, slice.yM);
+        }
+        return { x: px, y: py, z: pz };
+      };
+
+      const skipLeftSw = skipLeftSwBySpan[k] === 1;
+      const skipRightSw = skipRightSwBySpan[k] === 1;
 
       // Emit each transverse slice strip
       for (let m = 1; m < slices.length; m++) {
@@ -2692,6 +3239,26 @@ export function buildSkylinesRoadNetworkBundle(
         const isLeftSw = sCurr.offsetM < -hw + 0.01 && sPrev.offsetM < -hw + 0.01 && sCurr.role === 'sidewalk';
         const isRightSw = sCurr.offsetM > hw - 0.01 && sPrev.offsetM > hw - 0.01 && sCurr.role === 'sidewalk';
         if ((isLeftSw && skipLeftSw) || (isRightSw && skipRightSw)) continue;
+        if (
+          doTrimOverlaps &&
+          sCurr.role === 'curb_riser' &&
+          ((sCurr.offsetM < 0 && skipLeftSw) || (sCurr.offsetM > 0 && skipRightSw))
+        ) {
+          continue;
+        }
+        if (
+          doTrimOverlaps &&
+          (sCurr.role === 'roadway' || sCurr.role === 'median' || sCurr.role === 'median_curb')
+        ) {
+          // Skip slices completely collapsed by overlap trimming
+          const collapsed0 =
+            Math.max(-maxLeftOffM[k], Math.min(maxRightOffM[k], sCurr.offsetM)) -
+            Math.max(-maxLeftOffM[k], Math.min(maxRightOffM[k], sPrev.offsetM));
+          const collapsed1 =
+            Math.max(-maxLeftOffM[k + 1], Math.min(maxRightOffM[k + 1], sCurr.offsetM)) -
+            Math.max(-maxLeftOffM[k + 1], Math.min(maxRightOffM[k + 1], sPrev.offsetM));
+          if (Math.abs(collapsed0) < 0.01 && Math.abs(collapsed1) < 0.01) continue;
+        }
         if (!isBridge && sCurr.role === 'median') {
           const midOff = 0.5 * (sPrev.offsetM + sCurr.offsetM);
           const m0x = x0 + rx0 * midOff, m0z = z0 + rz0 * midOff;
@@ -2773,14 +3340,17 @@ export function buildSkylinesRoadNetworkBundle(
 
       // Bridge underside soffit and parapet railings (part of the unified bridge deck piece!)
       if (isBridge) {
-        const halfTot = hw + seg.spec.sidewalkWidthM;
+        const lHalf0 = maxLeftOffM[k] + (skipLeftSw ? 0 : seg.spec.sidewalkWidthM);
+        const lHalf1 = maxLeftOffM[k + 1] + (skipLeftSw ? 0 : seg.spec.sidewalkWidthM);
+        const rHalf0 = maxRightOffM[k] + (skipRightSw ? 0 : seg.spec.sidewalkWidthM);
+        const rHalf1 = maxRightOffM[k + 1] + (skipRightSw ? 0 : seg.spec.sidewalkWidthM);
         const thick = seg.spec.deckThicknessM;
         const railH = seg.spec.parapetHeightM;
 
-        const l0x = x0 - rx0 * halfTot, l0z = z0 - rz0 * halfTot;
-        const l1x = x1 - rx1 * halfTot, l1z = z1 - rz1 * halfTot;
-        const r0x = x0 + rx0 * halfTot, r0z = z0 + rz0 * halfTot;
-        const r1x = x1 + rx1 * halfTot, r1z = z1 + rz1 * halfTot;
+        const l0x = x0 - rx0 * lHalf0, l0z = z0 - rz0 * lHalf0;
+        const l1x = x1 - rx1 * lHalf1, l1z = z1 - rz1 * lHalf1;
+        const r0x = x0 + rx0 * rHalf0, r0z = z0 + rz0 * rHalf0;
+        const r1x = x1 + rx1 * rHalf1, r1z = z1 + rz1 * rHalf1;
 
         // Soffit (facing downward -Y, intentionally allowed on bundle.bridges in I14)
         pushWallTri(bridgeBuf, r0x, y0 - thick, r0z, 0, v0, r1x, y1 - thick, r1z, 0, v1, l1x, y1 - thick, l1z, 1, v1, 0, -1, 0, 0.56, 0.58, 0.60);
@@ -2812,6 +3382,7 @@ export function buildSkylinesRoadNetworkBundle(
     collisionTris: new Float32Array(colTris),
     collisionMeta: new Uint8Array(colMeta),
     collisionTriCount: colMeta.length,
+    ...(doExportProfiles ? { profiles: exportedProfiles, bindings: exportedBindings } : {}),
     stats: {
       nodeCount: graph.nodes.length,
       segmentCount: graph.segments.length,

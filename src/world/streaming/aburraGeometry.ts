@@ -72,6 +72,11 @@ import {
   buildSkylinesRoadNetworkBundle,
   type RoadNetworkMode,
 } from './skylinesRoadNetwork';
+import {
+  getHybridBridgeGroupCache,
+  getOrBuildGlobalRoadElevation,
+  sampleGlobalRoadElevationY,
+} from './globalRoadElevation';
 import { buildHybridRoadStages } from './hybridRoadPipeline';
 export type { RoadNetworkMode };
 import {
@@ -7737,6 +7742,48 @@ export function buildTileNearGeometryBundle(
       sampleRoadHeightFieldY(roadFields, roadClass ?? 2, lx, lz);
     const sampleRawTerrainY = (lx: number, lz: number): number =>
       sampleLocalTileHeightY(grid, tileSizeM, lx, lz);
+    const waterProfiles = buildTileWaterProfiles(tile.water, grid, tileSizeM);
+    const elevationField =
+      globalGraph && globalGraph.nodeCount > 0
+        ? getOrBuildGlobalRoadElevation(globalGraph, grid.heightBase)
+        : null;
+    const baseBridgeCtx = buildBridgeWorldContextForTile(
+      tile,
+      grid,
+      tileSizeM,
+      heightSpacingM,
+      neighbors,
+      neighborTiles,
+      waterProfiles,
+      roadFields,
+      globalGraph,
+      extraBridgeContext
+    );
+    const hybridBridgeTiles = new Map<string, BridgeWorldTileEntry>();
+    baseBridgeCtx.tiles.forEach((entry, key) => {
+      const origSample = entry.sampleFieldY;
+      const isSelf = entry.key === (tile.id || `${tile.ix}_${tile.iz}`);
+      hybridBridgeTiles.set(key, {
+        ...entry,
+        waterProfiles: isSelf ? waterProfiles : entry.waterProfiles,
+        sampleFieldY: (wx: number, wz: number, roadClass: number): number => {
+          if (elevationField) {
+            const gY = sampleGlobalRoadElevationY(elevationField, wx, wz, roadClass);
+            if (gY !== null) return gY;
+          }
+          if (origSample) return origSample(wx, wz, roadClass);
+          if (isSelf) {
+            return fallbackSampleSmoothedH(wx - tile.centerX, wz - tile.centerZ, roadClass);
+          }
+          return sampleLocalTileHeightY(entry.grid, tileSizeM, wx - entry.centerX, wz - entry.centerZ);
+        },
+      });
+    });
+    const hybridBridgeCtx: BridgeWorldContext = {
+      ...baseBridgeCtx,
+      tiles: hybridBridgeTiles,
+      groupCache: getHybridBridgeGroupCache(elevationField),
+    };
     const hybrid = buildHybridRoadStages(
       tile,
       grid,
@@ -7745,9 +7792,26 @@ export function buildTileNearGeometryBundle(
       fallbackSampleSmoothedH,
       sampleRawTerrainY,
       globalGraph,
-      true
+      true,
+      {
+        bridgeWorldContext: hybridBridgeCtx,
+        waterProfiles,
+        neighborTiles,
+        isMidRing: false,
+        includeRetainingWalls: true,
+        terrainCallbacks: {
+          buildWaterProtectionData,
+          buildTaludObstacleIndex,
+          extractRetainingWallPolylines,
+          clipWallPolylinesAgainstSurfaces,
+          gradeTerrainHeightsUnderRoads,
+          buildRetainingWallsMeshFromPolylines,
+        },
+      }
     );
     const { sky, gradedHeightsY } = hybrid;
+    const gradedGrid: DecodedHeightGrid =
+      gradedHeightsY === grid.heightsY ? grid : { ...grid, heightsY: gradedHeightsY };
     const terrain = buildTileTerrainGeometryDataCore(
       grid,
       gradedHeightsY,
@@ -7770,10 +7834,9 @@ export function buildTileNearGeometryBundle(
       sky.collisionMeta,
       sky.collisionTriCount
     );
-    const waterProfiles = buildTileWaterProfiles(tile.water, grid, tileSizeM);
-    const water = buildWaterGeometryData(tile.water, grid, tileSizeM, grid, waterProfiles);
-    const green = buildGreenGeometryData(tile.green, grid, tileSizeM, 4.0, null, 6);
-    const plazas = buildPlazasGeometryData(tile.plazas ?? [], tile.green, grid, tileSizeM, 16.0, null);
+    const water = buildWaterGeometryData(tile.water, grid, tileSizeM, gradedGrid, waterProfiles);
+    const green = buildGreenGeometryData(tile.green, gradedGrid, tileSizeM, 4.0, null, 6);
+    const plazas = buildPlazasGeometryData(tile.plazas ?? [], tile.green, gradedGrid, tileSizeM, 16.0, null);
     const rail = buildRailGeometryData(tile.rail, grid, tileSizeM);
     const { metroStationPlatforms, metroStations } = buildMetroStationsData(
       tile.pois,
@@ -7795,7 +7858,7 @@ export function buildTileNearGeometryBundle(
       else if (clipped[i].isBridgeBuilding) bridgeBuildingCount++;
       else if (clipped[i].wasClipped) clippedBuildingCount++;
     }
-    const props = buildTilePropPlacements(tile, grid, tileSizeM);
+    const props = buildTilePropPlacements(tile, gradedGrid, tileSizeM);
     return {
       terrain,
       roads: sky.roads,
@@ -7805,9 +7868,9 @@ export function buildTileNearGeometryBundle(
       sidewalks: sky.sidewalks,
       bridges: sky.bridges,
       tunnelPortals: sky.tunnelPortals,
-      retainingWalls: null,
-      retainingWallSegments: [],
-      retainingWallPolylines: [],
+      retainingWalls: hybrid.retainingWalls,
+      retainingWallSegments: hybrid.retainingWallSegments,
+      retainingWallPolylines: hybrid.retainingWallPolylines,
       water,
       green,
       plazas,
@@ -7824,16 +7887,16 @@ export function buildTileNearGeometryBundle(
       junctionDebug: sky.junctionDebug,
       junctions: sky.junctions,
       corridorPairCount: hybrid.elevationField?.stats.corridorPairsLinked ?? 0,
-      bridgeGroups: [],
-      bridgeGroupInfoByOsmId: {},
+      bridgeGroups: hybrid.bridgeGroups,
+      bridgeGroupInfoByOsmId: hybrid.bridgeGroupInfoByOsmId,
       diagnostics: {
-        unjustifiedHighBridgeCount: 0,
-        bridgeCount: 0,
+        unjustifiedHighBridgeCount: hybrid.unjustifiedHighBridgeCount,
+        bridgeCount: hybrid.bridgeCount,
         freeEndSnapCount: sky.stats.snappedFreeEndCount,
         omittedBuildingCount,
         clippedBuildingCount,
         bridgeBuildingCount,
-        impossibleBridges: [],
+        impossibleBridges: hybrid.impossibleBridges,
       },
     };
   }
@@ -8357,6 +8420,48 @@ export function buildTileMidGeometryBundle(
       sampleRoadHeightFieldY(roadFields, roadClass ?? 2, lx, lz);
     const sampleRawTerrainY = (lx: number, lz: number): number =>
       sampleLocalTileHeightY(grid, tileSizeM, lx, lz);
+    const waterProfiles = buildTileWaterProfiles(tile.water, grid, tileSizeM);
+    const elevationField =
+      globalGraph && globalGraph.nodeCount > 0
+        ? getOrBuildGlobalRoadElevation(globalGraph, grid.heightBase)
+        : null;
+    const baseBridgeCtx = buildBridgeWorldContextForTile(
+      tile,
+      grid,
+      tileSizeM,
+      heightSpacingM,
+      neighbors,
+      neighborTiles,
+      waterProfiles,
+      roadFields,
+      globalGraph,
+      extraBridgeContext
+    );
+    const hybridBridgeTiles = new Map<string, BridgeWorldTileEntry>();
+    baseBridgeCtx.tiles.forEach((entry, key) => {
+      const origSample = entry.sampleFieldY;
+      const isSelf = entry.key === (tile.id || `${tile.ix}_${tile.iz}`);
+      hybridBridgeTiles.set(key, {
+        ...entry,
+        waterProfiles: isSelf ? waterProfiles : entry.waterProfiles,
+        sampleFieldY: (wx: number, wz: number, roadClass: number): number => {
+          if (elevationField) {
+            const gY = sampleGlobalRoadElevationY(elevationField, wx, wz, roadClass);
+            if (gY !== null) return gY;
+          }
+          if (origSample) return origSample(wx, wz, roadClass);
+          if (isSelf) {
+            return fallbackSampleSmoothedH(wx - tile.centerX, wz - tile.centerZ, roadClass);
+          }
+          return sampleLocalTileHeightY(entry.grid, tileSizeM, wx - entry.centerX, wz - entry.centerZ);
+        },
+      });
+    });
+    const hybridBridgeCtx: BridgeWorldContext = {
+      ...baseBridgeCtx,
+      tiles: hybridBridgeTiles,
+      groupCache: getHybridBridgeGroupCache(elevationField),
+    };
     const hybrid = buildHybridRoadStages(
       tile,
       grid,
@@ -8365,9 +8470,25 @@ export function buildTileMidGeometryBundle(
       fallbackSampleSmoothedH,
       sampleRawTerrainY,
       globalGraph,
-      false
+      false,
+      {
+        bridgeWorldContext: hybridBridgeCtx,
+        waterProfiles,
+        neighborTiles,
+        isMidRing: true,
+        includeRetainingWalls: false,
+        terrainCallbacks: {
+          buildWaterProtectionData,
+          buildTaludObstacleIndex,
+          extractRetainingWallPolylines,
+          clipWallPolylinesAgainstSurfaces,
+          gradeTerrainHeightsUnderRoads,
+        },
+      }
     );
     const { sky, gradedHeightsY } = hybrid;
+    const gradedGrid: DecodedHeightGrid =
+      gradedHeightsY === grid.heightsY ? grid : { ...grid, heightsY: gradedHeightsY };
     const terrain = buildTileTerrainGeometryDataCore(
       grid,
       gradedHeightsY,
@@ -8377,13 +8498,12 @@ export function buildTileMidGeometryBundle(
       hasUrban,
       TERRAIN_MID_SAMPLE_STEP
     );
-    const waterProfiles = buildTileWaterProfiles(tile.water, grid, tileSizeM);
-    const water = buildWaterGeometryData(tile.water, grid, tileSizeM, grid, waterProfiles);
-    const green = buildGreenGeometryData(tile.green, grid, tileSizeM, 28.0, null, 2);
-    const plazas = buildPlazasGeometryData(tile.plazas ?? [], tile.green, grid, tileSizeM, 28.0, null);
+    const water = buildWaterGeometryData(tile.water, grid, tileSizeM, gradedGrid, waterProfiles);
+    const green = buildGreenGeometryData(tile.green, gradedGrid, tileSizeM, 28.0, null, 2);
+    const plazas = buildPlazasGeometryData(tile.plazas ?? [], tile.green, gradedGrid, tileSizeM, 28.0, null);
     const rail = buildRailGeometryData(tile.rail, grid, tileSizeM);
     const buildingsSimple = buildBuildingsMidSimpleData(tile.buildings, [], sky.junctions, tileSizeM);
-    const props = buildTilePropPlacements(tile, grid, tileSizeM);
+    const props = buildTilePropPlacements(tile, gradedGrid, tileSizeM);
     return {
       terrain,
       roads: sky.roads,
