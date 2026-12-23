@@ -25,12 +25,17 @@ import {
   getTileAndNeighborKeys,
   loadAllLabDraftsFromIdb,
   parseTileKey,
+  type ExportedTileFileEntry,
   type LabStoreChangeDetail,
   type LabTerrainCellEdit,
   type LabWorldPoint,
   type RoadClassId,
   type TileEditFile,
 } from '../world/streaming/roadEdits';
+import {
+  computeSmartBridgePillars,
+  type SmartPillarRoadObstacle,
+} from '../world/streaming/bridgeSolver';
 import {
   applyConstantSlope,
   closestPointOnSegmentXZ,
@@ -39,6 +44,7 @@ import {
   findModularSegmentAtPoint,
   findRoadCrossingSplitPoints,
   getRoadPreset,
+  interpolateFloatingDeckPoints,
   projectCutPointOnRoad,
   sampleQuadraticBezier,
   simplifyAndSmoothFreehand,
@@ -47,7 +53,9 @@ import {
   tileKeyToCenterWorld,
   validateRoadDraft,
   worldToTileCoords,
+  type LabDemolishScope,
   type LabDrawMode,
+  type LabElevationMode,
   type LabSnapResult,
   type LabTerrainBrushMode,
   type LabToolId,
@@ -57,6 +65,7 @@ import {
   type ModularRoadSegment,
   type WorldBuildingFootprint,
 } from '../world/streaming/labTools';
+import type { TileRail, TileWater } from '../world/streaming/types';
 import type { InvariantId } from '../world/streaming/redVialAudit';
 
 export interface LabUiSnapshot {
@@ -70,6 +79,13 @@ export interface LabUiSnapshot {
   roadClass: RoadClassId;
   drawMode: LabDrawMode;
   elevationOffsetM: number;
+  buildCustomWidthM: number | null;
+  buildEffectiveWidthM: number;
+  buildSidewalkLeft: boolean;
+  buildSidewalkRight: boolean;
+  buildOneway: -1 | 0 | 1;
+  buildElevationMode: LabElevationMode;
+  demolishScope: LabDemolishScope;
   snapToRoads: boolean;
   snapAngles15: boolean;
   snapGuides: boolean;
@@ -129,6 +145,12 @@ export class LabModeController {
   private roadClass: RoadClassId = 2;
   private drawMode: LabDrawMode = 'straight';
   private elevationOffsetM = 0;
+  private buildCustomWidthM: number | null = null;
+  private buildSidewalkLeft = true;
+  private buildSidewalkRight = true;
+  private buildOneway: -1 | 0 | 1 = 0;
+  private buildElevationMode: LabElevationMode = 'auto';
+  private demolishScope: LabDemolishScope = 'segment';
   private snapToRoads = true;
   private snapAngles15 = false;
   private snapGuides = true;
@@ -262,6 +284,18 @@ export class LabModeController {
     transparent: true,
     opacity: 0.88,
     side: THREE.DoubleSide,
+  });
+  private readonly matPreviewPillarClear = new THREE.MeshBasicMaterial({
+    color: 0x38bdf8,
+    transparent: true,
+    opacity: 0.72,
+    depthWrite: false,
+  });
+  private readonly matPreviewPillarShifted = new THREE.MeshBasicMaterial({
+    color: 0xf59e0b,
+    transparent: true,
+    opacity: 0.84,
+    depthWrite: false,
   });
 
   private readonly unsubscribeStore: () => void;
@@ -818,11 +852,61 @@ export class LabModeController {
 
   setRoadClass(cls: RoadClassId): void {
     this.roadClass = cls;
+    const preset = getRoadPreset(cls);
+    this.buildCustomWidthM = null;
+    this.buildSidewalkLeft = preset.sidewalkDefault;
+    this.buildSidewalkRight = preset.sidewalkDefault;
     if (this.tool !== 'build') {
       this.tool = 'build';
     }
     this.updateGhostPreview();
     this.emitSnapshot(true);
+  }
+
+  getBuildEffectiveWidthM(): number {
+    return this.buildCustomWidthM ?? getRoadPreset(this.roadClass).widthM;
+  }
+
+  setBuildCustomWidth(widthM: number | null): void {
+    if (widthM === null) {
+      this.buildCustomWidthM = null;
+    } else {
+      this.buildCustomWidthM = Math.max(2.5, Math.min(24, Math.round(widthM * 2) / 2));
+    }
+    this.updateGhostPreview();
+    this.emitSnapshot(true);
+  }
+
+  setBuildSidewalkLeft(val: boolean): void {
+    this.buildSidewalkLeft = val;
+    this.emitSnapshot(true);
+  }
+
+  setBuildSidewalkRight(val: boolean): void {
+    this.buildSidewalkRight = val;
+    this.emitSnapshot(true);
+  }
+
+  setBuildOneway(val: -1 | 0 | 1): void {
+    this.buildOneway = val;
+    this.emitSnapshot(true);
+  }
+
+  setBuildElevationMode(mode: LabElevationMode): void {
+    this.buildElevationMode = mode;
+    this.updateGhostPreview();
+    this.emitSnapshot(true);
+  }
+
+  setDemolishScope(scope: LabDemolishScope): void {
+    this.demolishScope = scope;
+    this.hoveredSegment = null;
+    this.rebuildHighlightsAndHandles();
+    this.emitSnapshot(true);
+  }
+
+  exportAllTileFiles(): ExportedTileFileEntry[] {
+    return this.editStore.exportAllTileFiles();
   }
 
   setDrawMode(mode: LabDrawMode): void {
@@ -836,7 +920,7 @@ export class LabModeController {
   }
 
   adjustElevationOffset(deltaM: number): void {
-    this.elevationOffsetM = Math.max(-20, Math.min(40, Math.round(this.elevationOffsetM + deltaM)));
+    this.elevationOffsetM = Math.max(0, Math.min(40, Math.round(this.elevationOffsetM + deltaM)));
     this.updateGhostPreview();
     this.emitSnapshot(true);
   }
@@ -1049,7 +1133,6 @@ export class LabModeController {
     if (patch.sidewalkLeft !== undefined) parts.push(`andén izq=${patch.sidewalkLeft ? 'sí' : 'no'}`);
     if (patch.sidewalkRight !== undefined) parts.push(`andén der=${patch.sidewalkRight ? 'sí' : 'no'}`);
     if (patch.bridge !== undefined) parts.push(`puente=${patch.bridge ? 'sí' : 'no'}`);
-    if (patch.tunnel !== undefined) parts.push(`túnel=${patch.tunnel ? 'sí' : 'no'}`);
 
     const seg = this.getActiveSelectedSegment(road);
     if (seg) {
@@ -1064,16 +1147,16 @@ export class LabModeController {
         oneway: road.oneway,
         name: road.name,
         bridge: road.bridge,
-        tunnel: road.tunnel,
-        layer: road.layer,
+        tunnel: false,
+        layer: road.layer < 0 ? 0 : road.layer,
         sidewalkLeft: road.sidewalkLeft,
         sidewalkRight: road.sidewalkRight,
       };
       const patchedProps = {
         ...baseProps,
         ...patch,
-        layer:
-          patch.bridge === true ? 1 : patch.tunnel === true ? -1 : patch.bridge === false || patch.tunnel === false ? 0 : baseProps.layer,
+        tunnel: false,
+        layer: patch.bridge === true ? 1 : patch.bridge === false ? 0 : baseProps.layer,
       };
       const summary = `Tramo de ${road.label}: ${parts.join(', ')}`;
       if (seg.before && seg.after) {
@@ -1199,8 +1282,8 @@ export class LabModeController {
       sidewalkRight: r.sidewalkRight,
     };
     if (!seg.before && !seg.after) {
-      this.editStore.deleteRoad(r.tileKey, r.osmId, r.label, `Vía ${r.label} borrada`);
-      this.setStatus(`Calle ${r.label} borrada.`);
+      this.editStore.deleteRoad(r.tileKey, r.osmId, r.label, `Vía ${r.label} borrada por completo`);
+      this.setStatus(`Calle ${r.label} borrada por completo (las vías vecinas no fueron afectadas).`);
     } else if (seg.before && !seg.after) {
       this.editStore.commitTileOps(
         r.tileKey,
@@ -1570,7 +1653,9 @@ export class LabModeController {
       const nextHover = this.findClosestRoad(worldHit.x, worldHit.z);
       const nextSeg =
         nextHover && (this.tool === 'demolish' || this.tool === 'upgrade' || this.tool === 'select')
-          ? findModularSegmentAtPoint(nextHover, worldHit.x, worldHit.z, this.cachedRoads, { wholeRoad: e.shiftKey })
+          ? findModularSegmentAtPoint(nextHover, worldHit.x, worldHit.z, this.cachedRoads, {
+              wholeRoad: (this.tool === 'demolish' && this.demolishScope === 'whole') || e.shiftKey,
+            })
           : null;
       const nextHandle =
         this.tool === 'move' ? this.findClosestHandleOnSelected(worldHit.x, worldHit.z) : null;
@@ -1717,8 +1802,9 @@ export class LabModeController {
     if (this.tool === 'demolish') {
       const picked = this.findClosestRoad(worldHit.x, worldHit.z);
       if (picked) {
+        const whole = this.demolishScope === 'whole' || e.shiftKey;
         const seg = findModularSegmentAtPoint(picked, worldHit.x, worldHit.z, this.cachedRoads, {
-          wholeRoad: e.shiftKey,
+          wholeRoad: whole,
         });
         this.deleteModularSegment(seg);
         this.hoveredRoad = null;
@@ -1996,36 +2082,125 @@ export class LabModeController {
   // Road Creation & Geometry Rendering Helpers
   // ---------------------------------------------------------------------------
 
+  private buildWorldPillarObstacles(): {
+    roads: SmartPillarRoadObstacle[];
+    rail: TileRail[];
+    water: TileWater[];
+  } {
+    const roads: SmartPillarRoadObstacle[] = this.cachedRoads.map((r) => ({
+      osmId: r.osmId,
+      isBridge: r.bridge,
+      tunnel: r.tunnel,
+      roadClass: r.roadClass,
+      halfW: Math.max(1.5, r.widthM * 0.5),
+      sidewalkLeft: r.sidewalkLeft,
+      sidewalkRight: r.sidewalkRight,
+      points: r.points.map((p) => ({
+        x: p.x,
+        z: p.z,
+        y: p.y ?? this.sampleTerrainY(p.x, p.z),
+      })),
+    }));
+
+    const rail: TileRail[] = [];
+    const water: TileWater[] = [];
+    const keys = getTileAndNeighborKeys(this.activeTileKey);
+    for (const key of keys) {
+      const tile = this.adapter.streamer.getTile(key);
+      if (!tile) continue;
+      const cxDm = Math.round(tile.centerX * 10);
+      const czDm = Math.round(tile.centerZ * 10);
+      for (const rr of tile.rail) {
+        const ptsDm = rr.ptsDm.slice();
+        for (let i = 0; i < ptsDm.length - 1; i += 2) {
+          ptsDm[i] += cxDm;
+          ptsDm[i + 1] += czDm;
+        }
+        rail.push({ ...rr, ptsDm });
+      }
+      for (const ww of tile.water) {
+        const ptsDm = ww.ptsDm.slice();
+        for (let i = 0; i < ptsDm.length - 1; i += 2) {
+          ptsDm[i] += cxDm;
+          ptsDm[i + 1] += czDm;
+        }
+        water.push({ ...ww, ptsDm });
+      }
+    }
+    return { roads, rail, water };
+  }
+
+  private resolveDraftPointsAndPillars(points: ReadonlyArray<LabWorldPoint>, effectiveWidthM: number) {
+    const deckPts =
+      this.buildElevationMode === 'ground'
+        ? points.map((p) => {
+            const ty = this.sampleTerrainY(p.x, p.z);
+            return { ...p, y: Math.max(ty, p.y ?? ty + this.elevationOffsetM) };
+          })
+        : interpolateFloatingDeckPoints(points, (x, z) => this.sampleTerrainY(x, z), this.elevationOffsetM, {
+            forceBridge: this.buildElevationMode === 'bridge',
+            minDipM: 5.5,
+          });
+    const metrics = validateRoadDraft(
+      deckPts,
+      effectiveWidthM,
+      this.elevationOffsetM,
+      (x, z) => this.sampleTerrainY(x, z),
+      this.cachedRoads,
+      this.cachedBuildings,
+      { elevationMode: this.buildElevationMode }
+    );
+    let pillarRes: ReturnType<typeof computeSmartBridgePillars> | null = null;
+    if (metrics.autoBridge && deckPts.length >= 2) {
+      const obs = this.buildWorldPillarObstacles();
+      pillarRes = computeSmartBridgePillars(
+        deckPts.map((p) => ({ x: p.x, z: p.z, y: p.y ?? this.sampleTerrainY(p.x, p.z) + this.elevationOffsetM })),
+        Math.max(1.5, effectiveWidthM * 0.5),
+        -999999999,
+        (x, z) => this.sampleTerrainY(x, z),
+        obs,
+        { allowShortFloatingSpan: true, minHeightM: 2.5 }
+      );
+      metrics.pillarCount = pillarRes.pillars.length;
+      metrics.pillarShiftedCount = pillarRes.shiftedCount;
+      metrics.pillarSkippedCount = pillarRes.skippedCount;
+    }
+    return { deckPts, metrics, pillarRes };
+  }
+
   private commitNewRoadFromPoints(points: LabWorldPoint[]): boolean {
     const manifest = this.adapter.streamer.getManifest();
     if (!manifest) return false;
     const preset = getRoadPreset(this.roadClass);
-    const metrics = validateRoadDraft(
-      points,
-      preset.widthM,
-      this.elevationOffsetM,
-      (x, z) => this.sampleTerrainY(x, z),
-      this.cachedRoads,
-      this.cachedBuildings
-    );
+    const effectiveWidthM = this.getBuildEffectiveWidthM();
+    const { deckPts, metrics } = this.resolveDraftPointsAndPillars(points, effectiveWidthM);
     if (!metrics.valid) {
       this.setError(metrics.reasons[0] ?? 'Trazo inválido.');
       return false;
     }
-    const ownerTileKey = worldToTileCoords(points[0].x, points[0].z, manifest).key;
-    const roundedPts: LabWorldPoint[] = points.map((p) => ({
-      x: Math.round(p.x * 10) / 10,
-      z: Math.round(p.z * 10) / 10,
-      y: p.y !== undefined ? Math.round(p.y * 10) / 10 : Math.round((this.sampleTerrainY(p.x, p.z) + this.elevationOffsetM) * 10) / 10,
-    }));
-    const flags = metrics.autoBridge ? ' [puente]' : metrics.autoTunnel ? ' [túnel]' : '';
-    const summary = `Nueva ${preset.label.toLowerCase()} (${preset.widthM.toFixed(1)} m, ${metrics.lengthM.toFixed(0)} m)${flags}`;
+    const ownerTileKey = worldToTileCoords(deckPts[0].x, deckPts[0].z, manifest).key;
+    const roundedPts: LabWorldPoint[] = deckPts.map((p) => {
+      const ty = this.sampleTerrainY(p.x, p.z);
+      const safeY = Math.max(ty, p.y ?? ty + this.elevationOffsetM);
+      return {
+        x: Math.round(p.x * 10) / 10,
+        z: Math.round(p.z * 10) / 10,
+        y: Math.round(safeY * 10) / 10,
+      };
+    });
+    const pillarNote =
+      metrics.autoBridge && (metrics.pillarCount ?? 0) > 0
+        ? ` · ${metrics.pillarCount} col.`
+        : '';
+    const flags = metrics.autoBridge ? ` [puente${pillarNote}]` : '';
+    const onewayNote = this.buildOneway !== 0 ? ' · 1 sentido' : '';
+    const summary = `Nueva ${preset.label.toLowerCase()} (${effectiveWidthM.toFixed(1)} m, ${metrics.lengthM.toFixed(0)} m)${onewayNote}${flags}`;
 
     // Auto-split crossed/T-junction surface roads so future edits & demolishes are immediately modular!
-    const splitTargets =
-      !metrics.autoBridge && !metrics.autoTunnel
-        ? findRoadCrossingSplitPoints(roundedPts, this.cachedRoads, (x, z) => this.sampleTerrainY(x, z), this.elevationOffsetM)
-        : [];
+    // Never split roads underneath an elevated bridge.
+    const splitTargets = !metrics.autoBridge
+      ? findRoadCrossingSplitPoints(roundedPts, this.cachedRoads, (x, z) => this.sampleTerrainY(x, z), this.elevationOffsetM)
+      : [];
     const ownerOps: Array<
       | { kind: 'add'; road: Parameters<TileEditStore['addNewRoad']>[1] }
       | { kind: 'modify'; osmId: number; label: string; changes: { points: LabWorldPoint[] }; summary: string }
@@ -2034,14 +2209,14 @@ export class LabModeController {
         kind: 'add',
         road: {
           roadClass: this.roadClass,
-          widthM: preset.widthM,
-          oneway: 0,
+          widthM: effectiveWidthM,
+          oneway: this.buildOneway,
           name: '',
           bridge: metrics.autoBridge,
-          tunnel: metrics.autoTunnel,
-          layer: metrics.autoBridge ? 1 : metrics.autoTunnel ? -1 : 0,
-          sidewalkLeft: preset.sidewalkDefault,
-          sidewalkRight: preset.sidewalkDefault,
+          tunnel: false,
+          layer: metrics.autoBridge ? 1 : 0,
+          sidewalkLeft: this.buildSidewalkLeft,
+          sidewalkRight: this.buildSidewalkRight,
           points: roundedPts,
           elevationOffsetM: this.elevationOffsetM || undefined,
           summary,
@@ -2128,7 +2303,6 @@ export class LabModeController {
   private updateGhostPreview(): void {
     this.clearGroup(this.ghostGroup);
     this.clearGroup(this.guideGroup);
-    const preset = getRoadPreset(this.roadClass);
 
     let pts: LabWorldPoint[] = [];
     if (this.tool === 'connect' && this.connectStartPoint && this.cursorWorld) {
@@ -2150,19 +2324,27 @@ export class LabModeController {
       return;
     }
 
-    const metrics = validateRoadDraft(
-      pts,
-      preset.widthM,
-      this.elevationOffsetM,
-      (x, z) => this.sampleTerrainY(x, z),
-      this.cachedRoads,
-      this.cachedBuildings
-    );
+    const effectiveWidthM = this.getBuildEffectiveWidthM();
+    const { deckPts, metrics, pillarRes } = this.resolveDraftPointsAndPillars(pts, effectiveWidthM);
     this.lastMetrics = metrics;
 
-    const geo = this.buildRibbonGeometry(pts, preset.widthM, 0.45);
+    const geo = this.buildRibbonGeometry(deckPts, effectiveWidthM, 0.45);
     if (geo) {
       this.ghostGroup.add(new THREE.Mesh(geo, metrics.valid ? this.matValidGhost : this.matInvalidGhost));
+    }
+
+    // Live 3D preview of automatic Cities: Skylines-style bridge columns
+    if (pillarRes && pillarRes.pillars.length > 0) {
+      for (const pl of pillarRes.pillars) {
+        const colH = Math.max(1.2, pl.deckY - pl.groundY + 0.5);
+        const colGeo = new THREE.BoxGeometry(pl.halfW * 2, colH, pl.halfW * 2);
+        const colMesh = new THREE.Mesh(
+          colGeo,
+          pl.shifted ? this.matPreviewPillarShifted : this.matPreviewPillarClear
+        );
+        colMesh.position.set(pl.x, pl.groundY - 0.5 + colH * 0.5, pl.z);
+        this.ghostGroup.add(colMesh);
+      }
     }
 
     if (this.lastSnap.guideSegment) {
@@ -2317,6 +2499,13 @@ export class LabModeController {
       roadClass: this.roadClass,
       drawMode: this.drawMode,
       elevationOffsetM: this.elevationOffsetM,
+      buildCustomWidthM: this.buildCustomWidthM,
+      buildEffectiveWidthM: this.getBuildEffectiveWidthM(),
+      buildSidewalkLeft: this.buildSidewalkLeft,
+      buildSidewalkRight: this.buildSidewalkRight,
+      buildOneway: this.buildOneway,
+      buildElevationMode: this.buildElevationMode,
+      demolishScope: this.demolishScope,
       snapToRoads: this.snapToRoads,
       snapAngles15: this.snapAngles15,
       snapGuides: this.snapGuides,
@@ -2375,6 +2564,8 @@ export class LabModeController {
     this.matTileBorderNbr.dispose();
     this.matOptimisticRoad.dispose();
     this.matOptimisticErase.dispose();
+    this.matPreviewPillarClear.dispose();
+    this.matPreviewPillarShifted.dispose();
     this.scene.remove(this.overlayGroup);
   }
 }

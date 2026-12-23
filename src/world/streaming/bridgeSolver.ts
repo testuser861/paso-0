@@ -68,6 +68,25 @@ export interface BridgePillarSpec {
   deckY: number;
   groundY: number;
   halfW: number;
+  /** True when the pillar was shifted laterally or longitudinally to avoid a road, rail, or waterway below. */
+  shifted?: boolean;
+}
+
+export interface SmartPillarRoadObstacle {
+  osmId: number;
+  isBridge: boolean;
+  tunnel: boolean;
+  roadClass: number;
+  halfW: number;
+  sidewalkLeft?: boolean;
+  sidewalkRight?: boolean;
+  points: ReadonlyArray<{ x: number; z: number; y: number }>;
+}
+
+export interface SmartBridgePillarsResult {
+  pillars: BridgePillarSpec[];
+  shiftedCount: number;
+  skippedCount: number;
 }
 
 export type AccessChainStopReason =
@@ -2478,28 +2497,58 @@ export function solveBridgeGroupsInWorld(ctx: BridgeWorldContext): Map<string, S
 // Pillar obstacle checking (never on road, sidewalk, rail, or waterway)
 // ============================================================================
 
-function isPillarSpotBlocked(
+interface PillarBlockHit {
+  blocked: boolean;
+  /** Minimum lateral clearance distance required from the closest blocking road centerline, if hit by a road. */
+  straddleHalfDist?: number;
+}
+
+function checkPillarSpotBlocked(
   px: number,
   pz: number,
   pHalfW: number,
+  deckY: number,
   selfOsm: number,
-  allProfiles: ReadonlyArray<ConformedRoadProfile>,
+  roadObstacles: ReadonlyArray<SmartPillarRoadObstacle>,
   rail: ReadonlyArray<TileRail>,
   water: ReadonlyArray<TileWater>
-): boolean {
-  const pad = pHalfW + 0.5;
-  for (let i = 0; i < allProfiles.length; i++) {
-    const o = allProfiles[i];
-    if (o.isBridge || o.road.tunnel || o.road.roadClass > MAX_VEHICULAR_ROAD_CLASS || o.count < 2) continue;
-    if (o.road.osmId === selfOsm) continue;
-    const swW = o.road.roadClass >= 1 && o.road.roadClass <= 3 ? BRIDGE_SIDEWALK_WIDTH_M : 0;
+): PillarBlockHit {
+  const pad = pHalfW + 0.55;
+  let maxStraddleDist: number | undefined;
+  let hitRoad = false;
+
+  for (let i = 0; i < roadObstacles.length; i++) {
+    const o = roadObstacles[i];
+    if (o.tunnel || o.roadClass > MAX_VEHICULAR_ROAD_CLASS || o.points.length < 2) continue;
+    if (o.osmId === selfOsm) continue;
+    const defaultSw = o.roadClass >= 0 && o.roadClass <= 3 ? BRIDGE_SIDEWALK_WIDTH_M : 0;
+    const swLeft = o.sidewalkLeft === false ? 0 : o.sidewalkLeft === true ? BRIDGE_SIDEWALK_WIDTH_M : defaultSw;
+    const swRight = o.sidewalkRight === false ? 0 : o.sidewalkRight === true ? BRIDGE_SIDEWALK_WIDTH_M : defaultSw;
+    const swW = Math.max(swLeft, swRight);
     const thresh = o.halfW + swW + pad;
-    for (let k = 0; k < o.count - 1; k++) {
-      if (pointToSegDistXZ(px, pz, o.xs[k], o.zs[k], o.xs[k + 1], o.zs[k + 1]).dist <= thresh) {
-        return true;
+
+    for (let k = 0; k < o.points.length - 1; k++) {
+      const p0 = o.points[k];
+      const p1 = o.points[k + 1];
+      const seg = pointToSegDistXZ(px, pz, p0.x, p0.z, p1.x, p1.z);
+      if (seg.dist > thresh) continue;
+      // Never drop a column through or onto a LOWER bridge deck underneath us.
+      // Only ignore another bridge if it is at roughly the same height or strictly above our deck.
+      if (o.isBridge) {
+        const otherDeckY = p0.y * (1 - seg.t) + p1.y * seg.t;
+        if (otherDeckY >= deckY - 1.5) continue;
+      }
+      hitRoad = true;
+      const needed = thresh - seg.dist + 0.6;
+      if (maxStraddleDist === undefined || needed > maxStraddleDist) {
+        maxStraddleDist = needed;
       }
     }
   }
+  if (hitRoad) {
+    return { blocked: true, straddleHalfDist: maxStraddleDist };
+  }
+
   for (let i = 0; i < rail.length; i++) {
     const r = rail[i];
     if (r.tunnel) continue;
@@ -2507,7 +2556,7 @@ function isPillarSpotBlocked(
     const n = Math.floor(pts.length / 2);
     for (let k = 0; k < n - 1; k++) {
       if (pointToSegDistXZ(px, pz, pts[k * 2] * 0.1, pts[k * 2 + 1] * 0.1, pts[(k + 1) * 2] * 0.1, pts[(k + 1) * 2 + 1] * 0.1).dist <= pad + 1.8) {
-        return true;
+        return { blocked: true, straddleHalfDist: pad + 3.0 };
       }
     }
   }
@@ -2515,7 +2564,7 @@ function isPillarSpotBlocked(
   for (let i = 0; i < water.length; i++) {
     const w = water[i];
     if (w.isPolygon) {
-      if (pointInWaterPolyXZ(px, pz, w.ptsDm, 0, 0)) return true;
+      if (pointInWaterPolyXZ(px, pz, w.ptsDm, 0, 0)) return { blocked: true };
       continue;
     }
     const widthM = Math.max(2.4, w.widthDm * 0.1);
@@ -2523,11 +2572,196 @@ function isPillarSpotBlocked(
     const n = Math.floor(pts.length / 2);
     for (let k = 0; k < n - 1; k++) {
       if (pointToSegDistXZ(px, pz, pts[k * 2] * 0.1, pts[k * 2 + 1] * 0.1, pts[(k + 1) * 2] * 0.1, pts[(k + 1) * 2 + 1] * 0.1).dist <= widthM * 0.5 + pad) {
-        return true;
+        return { blocked: true, straddleHalfDist: widthM * 0.5 + pad + 1.2 };
       }
     }
   }
-  return false;
+  return { blocked: false };
+}
+
+/**
+ * Pure, deterministic bridge pillar placement solver inspired by Cities: Skylines.
+ * Calculates support columns that reach down to the terrain underneath floating spans
+ * while guaranteeing no column is ever placed on top of ground roads, sidewalks,
+ * lower bridges, railways, or waterways.
+ */
+export function computeSmartBridgePillars(
+  points: ReadonlyArray<{ x: number; z: number; y: number }>,
+  halfW: number,
+  selfOsmId: number,
+  sampleTerrainY: (x: number, z: number) => number,
+  obstacles: {
+    roads: ReadonlyArray<SmartPillarRoadObstacle>;
+    rail?: ReadonlyArray<TileRail>;
+    water?: ReadonlyArray<TileWater>;
+  },
+  options?: {
+    minSpanM?: number;
+    minHeightM?: number;
+    spacingM?: number;
+    spacingMinM?: number;
+    spacingMaxM?: number;
+    allowShortFloatingSpan?: boolean;
+    effectiveSpanM?: number;
+  }
+): SmartBridgePillarsResult {
+  const pillars: BridgePillarSpec[] = [];
+  if (points.length < 2) return { pillars, shiftedCount: 0, skippedCount: 0 };
+
+  const dists = new Float32Array(points.length);
+  for (let i = 1; i < points.length; i++) {
+    dists[i] = dists[i - 1] + Math.hypot(points[i].x - points[i - 1].x, points[i].z - points[i - 1].z);
+  }
+  const totalSpan = dists[points.length - 1];
+  const minSpanM = options?.minSpanM ?? BRIDGE_PILLAR_MIN_SPAN_M;
+  const minHeightM = options?.minHeightM ?? BRIDGE_PILLAR_MIN_HEIGHT_M;
+  const spacingM = options?.spacingM ?? BRIDGE_PILLAR_SPACING_M;
+  const spacingMinM = options?.spacingMinM ?? BRIDGE_PILLAR_SPACING_MIN_M;
+  const spacingMaxM = options?.spacingMaxM ?? BRIDGE_PILLAR_SPACING_MAX_M;
+  const allowShort = options?.allowShortFloatingSpan ?? false;
+  const effectiveSpan = Math.max(totalSpan, options?.effectiveSpanM ?? totalSpan);
+
+  const rail = obstacles.rail ?? [];
+  const water = obstacles.water ?? [];
+  const pHalfW = Math.min(1.4, Math.max(0.55, halfW * 0.35));
+
+  if (totalSpan < 4.0) return { pillars, shiftedCount: 0, skippedCount: 0 };
+  if (!allowShort && effectiveSpan <= minSpanM) return { pillars, shiftedCount: 0, skippedCount: 0 };
+  if (allowShort && effectiveSpan < 8.0) return { pillars, shiftedCount: 0, skippedCount: 0 };
+
+  // Build candidate station arc-lengths
+  const targets: number[] = [];
+  if (totalSpan <= spacingMinM * 1.15) {
+    // Short floating viaduct (8-23 m): place a centered support (or 2 supports if >= 18 m)
+    if (allowShort) {
+      if (totalSpan >= 18.0) {
+        targets.push(totalSpan * 0.33, totalSpan * 0.67);
+      } else {
+        targets.push(totalSpan * 0.5);
+      }
+    } else {
+      const pillarCount = Math.max(1, Math.floor(totalSpan / spacingM));
+      const stepDist = Math.max(spacingMinM, Math.min(spacingMaxM, totalSpan / (pillarCount + 1)));
+      for (let s = stepDist; s <= totalSpan - 8.0; s += stepDist) {
+        targets.push(s);
+      }
+    }
+  } else {
+    const pillarCount = Math.max(1, Math.floor(totalSpan / spacingM) - (totalSpan < 30 ? 0 : 1));
+    const stepDist = Math.max(spacingMinM, Math.min(spacingMaxM, totalSpan / (pillarCount + 1)));
+    const endMargin = allowShort ? Math.min(7.5, totalSpan * 0.16) : 8.0;
+    for (let s = stepDist; s <= totalSpan - endMargin; s += stepDist) {
+      targets.push(s);
+    }
+  }
+
+  if (targets.length === 0) return { pillars, shiftedCount: 0, skippedCount: 0 };
+
+  const sampleAtDist = (s: number) => {
+    const clamped = Math.max(0, Math.min(totalSpan, s));
+    let segK = 0;
+    while (segK < points.length - 2 && dists[segK + 1] < clamped) segK++;
+    const s0 = dists[segK];
+    const s1 = dists[segK + 1];
+    const t = s1 > s0 + 1e-5 ? (clamped - s0) / (s1 - s0) : 0;
+    const p0 = points[segK];
+    const p1 = points[segK + 1];
+    const cx = p0.x * (1 - t) + p1.x * t;
+    const cz = p0.z * (1 - t) + p1.z * t;
+    const deckY = p0.y * (1 - t) + p1.y * t;
+    const dx = p1.x - p0.x;
+    const dz = p1.z - p0.z;
+    const segLen = Math.hypot(dx, dz) || 1;
+    return { cx, cz, deckY, tx: dx / segLen, tz: dz / segLen, perpX: -dz / segLen, perpZ: dx / segLen };
+  };
+
+  const tooCloseToExisting = (px: number, pz: number, minGapM = 8.0): boolean => {
+    for (let i = 0; i < pillars.length; i++) {
+      if (Math.hypot(pillars[i].x - px, pillars[i].z - pz) < minGapM) return true;
+    }
+    return false;
+  };
+
+  let shiftedCount = 0;
+  let skippedCount = 0;
+
+  for (let ti = 0; ti < targets.length; ti++) {
+    const targetS = targets[ti];
+    const st = sampleAtDist(targetS);
+    const centerGroundY = sampleTerrainY(st.cx, st.cz);
+    if (st.deckY - centerGroundY <= minHeightM) {
+      // Deck sits close to terrain here — no pillar needed
+      continue;
+    }
+
+    const centerHit = checkPillarSpotBlocked(st.cx, st.cz, pHalfW, st.deckY, selfOsmId, obstacles.roads, rail, water);
+    if (!centerHit.blocked) {
+      pillars.push({ x: st.cx, z: st.cz, deckY: st.deckY, groundY: centerGroundY, halfW: pHalfW, shifted: false });
+      continue;
+    }
+
+    let placed = false;
+    // Build dynamic lateral offsets including exact straddling clearance outside the blocking road/waterway
+    const latOffsets: number[] = [halfW * 0.85, -halfW * 0.85, halfW * 1.15, -halfW * 1.15];
+    if (centerHit.straddleHalfDist !== undefined && centerHit.straddleHalfDist > halfW * 1.15) {
+      const sDist = Math.min(halfW + 6.5, centerHit.straddleHalfDist);
+      latOffsets.push(sDist, -sDist);
+    }
+
+    for (let oi = 0; oi < latOffsets.length; oi++) {
+      const px = st.cx + st.perpX * latOffsets[oi];
+      const pz = st.cz + st.perpZ * latOffsets[oi];
+      if (tooCloseToExisting(px, pz)) continue;
+      const groundY = sampleTerrainY(px, pz);
+      if (st.deckY - groundY <= minHeightM) continue;
+      if (!checkPillarSpotBlocked(px, pz, pHalfW, st.deckY, selfOsmId, obstacles.roads, rail, water).blocked) {
+        pillars.push({ x: px, z: pz, deckY: st.deckY, groundY, halfW: pHalfW, shifted: true });
+        shiftedCount++;
+        placed = true;
+        break;
+      }
+    }
+
+    // Try wider longitudinal shifts along the span while respecting abutment & neighbor-pillar spacing
+    if (!placed) {
+      const longMargin = allowShort ? 2.5 : 5.0;
+      const shifts = [-3.0, 3.0, -6.0, 6.0, -9.0, 9.0, -12.0, 12.0];
+      for (const ls of shifts) {
+        const sCand = targetS + ls;
+        if (sCand < longMargin || sCand > totalSpan - longMargin) continue;
+        const sc = sampleAtDist(sCand);
+        if (tooCloseToExisting(sc.cx, sc.cz)) continue;
+        const groundY = sampleTerrainY(sc.cx, sc.cz);
+        if (sc.deckY - groundY <= minHeightM) continue;
+        const hit = checkPillarSpotBlocked(sc.cx, sc.cz, pHalfW, sc.deckY, selfOsmId, obstacles.roads, rail, water);
+        if (!hit.blocked) {
+          pillars.push({ x: sc.cx, z: sc.cz, deckY: sc.deckY, groundY, halfW: pHalfW, shifted: true });
+          shiftedCount++;
+          placed = true;
+          break;
+        }
+        // Combined longitudinal + lateral offset for wide diagonal crossings
+        for (const lo of [halfW * 1.1, -halfW * 1.1]) {
+          const px = sc.cx + sc.perpX * lo;
+          const pz = sc.cz + sc.perpZ * lo;
+          if (tooCloseToExisting(px, pz)) continue;
+          const gy = sampleTerrainY(px, pz);
+          if (sc.deckY - gy <= minHeightM) continue;
+          if (!checkPillarSpotBlocked(px, pz, pHalfW, sc.deckY, selfOsmId, obstacles.roads, rail, water).blocked) {
+            pillars.push({ x: px, z: pz, deckY: sc.deckY, groundY: gy, halfW: pHalfW, shifted: true });
+            shiftedCount++;
+            placed = true;
+            break;
+          }
+        }
+        if (placed) break;
+      }
+    }
+
+    if (!placed) skippedCount++;
+  }
+
+  return { pillars, shiftedCount, skippedCount };
 }
 
 // ============================================================================
@@ -2627,7 +2861,35 @@ export function relockBridgeAbutmentSeams(
         const bpz = bp.perpZ[endIdx];
         const apx = ap.perpX[ae];
         const apz = ap.perpZ[ae];
-        const sign = bpx * apx + bpz * apz >= 0 ? 1 : -1;
+        const dotPerp = bpx * apx + bpz * apz;
+        const absDotPerp = Math.abs(dotPerp);
+        const sign = dotPerp >= 0 ? 1 : -1;
+        const isCollinearJoin = absDotPerp >= 0.85;
+        // Never twist a ground road's end ribbon sideways onto an angled bridge or yank it into a vertical cliff.
+        if (!isCollinearJoin) {
+          const apBind = bindings[acc.idx];
+          const apBoundToJunc = ae === 0 ? Boolean(apBind?.startJunction && apBind?.startLeg) : Boolean(apBind?.endJunction && apBind?.endLeg);
+          const dy = seamY - ap.ys[ae];
+          if (!apBoundToJunc && Math.abs(dy) > 0.02 && Math.abs(dy) <= 3.5) {
+            const blendLen = 12.0;
+            const endDist = ap.dists[ae];
+            const isApStart = ae === 0;
+            const apLast = ap.count - 1;
+            for (let k = 0; k <= apLast; k++) {
+              const sIdx = isApStart ? k : apLast - k;
+              const distFromEnd = Math.abs(ap.dists[sIdx] - endDist);
+              if (distFromEnd > blendLen) break;
+              const t = 1 - distFromEnd / blendLen;
+              const w = t * t * (3 - 2 * t);
+              const delta = dy * w;
+              ap.ys[sIdx] += delta;
+              ap.leftYs[sIdx] += delta;
+              ap.rightYs[sIdx] += delta;
+            }
+            recomputeNormals(ap);
+          }
+          return;
+        }
         const alignedPx = bpx * sign;
         const alignedPz = bpz * sign;
         const useExactOffsets = Math.abs(ap.halfW - bp.halfW) <= 0.15;
@@ -2968,11 +3230,63 @@ export function solveBridgeProfilesFromApproaches(
     return best;
   };
 
+  // Precompute road obstacles once so pillars never land on ground roads OR lower bridges
+  const smartRoadObstacles: SmartPillarRoadObstacle[] = [];
+  for (let oi = 0; oi < profiles.length; oi++) {
+    const o = profiles[oi];
+    if (o.road.tunnel || o.road.roadClass > MAX_VEHICULAR_ROAD_CLASS || o.count < 2) continue;
+    const pts: Array<{ x: number; z: number; y: number }> = new Array(o.count);
+    for (let k = 0; k < o.count; k++) {
+      pts[k] = { x: o.xs[k], z: o.zs[k], y: o.ys[k] };
+    }
+    smartRoadObstacles.push({
+      osmId: o.road.osmId,
+      isBridge: o.isBridge,
+      tunnel: Boolean(o.road.tunnel),
+      roadClass: o.road.roadClass,
+      halfW: o.halfW,
+      points: pts,
+    });
+  }
+
   // 2. Apply solved bridge group deck heights to every bridge profile in this tile
   for (let i = 0; i < profiles.length; i++) {
     const bp = profiles[i];
     if (!bp.isBridge || bp.count < 2) continue;
+    const isLabExplicitBridge = bp.road.osmId < 0 && Boolean(bp.road.yDm && bp.road.yDm.length >= 2);
     const sg = bridgeGroupByOsm.get(bp.road.osmId);
+
+    if (isLabExplicitBridge) {
+      // Preserve explicit user-authored deck heights from Lab Mode instead of overwriting via solved field!
+      let elevatedOverTerrain = false;
+      const bpPts: Array<{ x: number; z: number; y: number }> = new Array(bp.count);
+      for (let k = 0; k < bp.count; k++) {
+        const gy = sampleTerrainY(bp.xs[k], bp.zs[k]);
+        if (bp.ys[k] - gy > 2.5) elevatedOverTerrain = true;
+        bpPts[k] = { x: bp.xs[k], z: bp.zs[k], y: bp.ys[k] };
+      }
+      if (elevatedOverTerrain || (sg && sg.info.hasObstacle)) {
+        justifiedHighBridge.add(i);
+      }
+      recomputeNormals(bp);
+      const { pillars } = computeSmartBridgePillars(
+        bpPts,
+        bp.halfW,
+        bp.road.osmId,
+        sampleTerrainY,
+        { roads: smartRoadObstacles, rail, water },
+        {
+          allowShortFloatingSpan: true,
+          minHeightM: 2.5,
+          effectiveSpanM: sg ? Math.max(bp.dists[bp.count - 1], sg.info.spanM) : bp.dists[bp.count - 1],
+        }
+      );
+      if (pillars.length > 0) {
+        pillarsByProfile.set(i, pillars);
+      }
+      continue;
+    }
+
     if (!sg) continue;
 
     groupInfoByOsmId.set(bp.road.osmId, sg.info);
@@ -3078,65 +3392,26 @@ export function solveBridgeProfilesFromApproaches(
     lockEnd(last);
     recomputeNormals(bp);
 
-    // 3. Emit pillars every 20-30 m ONLY if group span > 20 m and deck > 3 m above ground.
-    //    Never place on road, sidewalk, rail, or waterway; try lateral/longitudinal shifts first.
-    const totalSpan = bp.dists[last];
-    const effectiveSpan = Math.max(totalSpan, sg.info.spanM);
-    if (effectiveSpan > BRIDGE_PILLAR_MIN_SPAN_M && totalSpan > 4.0) {
-      const pillarList: BridgePillarSpec[] = [];
-      const pillarCount = Math.max(1, Math.floor(totalSpan / BRIDGE_PILLAR_SPACING_M) - (totalSpan < 30 ? 0 : 1));
-      const stepDist = Math.max(
-        BRIDGE_PILLAR_SPACING_MIN_M,
-        Math.min(BRIDGE_PILLAR_SPACING_MAX_M, totalSpan / (pillarCount + 1))
-      );
-      const pHalfW = Math.min(1.4, bp.halfW * 0.35);
-
-      for (let targetS = stepDist; targetS <= totalSpan - 8.0; targetS += stepDist) {
-        let segK = 0;
-        while (segK < last - 1 && bp.dists[segK + 1] < targetS) segK++;
-        const s0 = bp.dists[segK];
-        const s1 = bp.dists[segK + 1];
-        const t = s1 > s0 + 1e-5 ? (targetS - s0) / (s1 - s0) : 0;
-        const cx = bp.xs[segK] * (1 - t) + bp.xs[segK + 1] * t;
-        const cz = bp.zs[segK] * (1 - t) + bp.zs[segK + 1] * t;
-        const deckY = bp.ys[segK] * (1 - t) + bp.ys[segK + 1] * t;
-        const dx = bp.xs[segK + 1] - bp.xs[segK];
-        const dz = bp.zs[segK + 1] - bp.zs[segK];
-        const segLen = Math.hypot(dx, dz) || 1;
-        const perpX = -dz / segLen;
-        const perpZ = dx / segLen;
-
-        // Candidate lateral shifts: center first, then deck edge / median
-        const latOffsets = [0, bp.halfW * 0.85, -bp.halfW * 0.85, bp.halfW * 1.15, -bp.halfW * 1.15];
-        let placed = false;
-        for (let oi = 0; oi < latOffsets.length; oi++) {
-          const px = cx + perpX * latOffsets[oi];
-          const pz = cz + perpZ * latOffsets[oi];
-          const groundY = sampleTerrainY(px, pz);
-          if (deckY - groundY <= BRIDGE_PILLAR_MIN_HEIGHT_M) continue;
-          if (isPillarSpotBlocked(px, pz, pHalfW, bp.road.osmId, profiles, rail, water)) continue;
-          pillarList.push({ x: px, z: pz, deckY, groundY, halfW: pHalfW });
-          placed = true;
-          break;
-        }
-        // If blocked laterally, try small longitudinal shifts (±3 m)
-        if (!placed) {
-          const tx = dx / segLen;
-          const tz = dz / segLen;
-          for (const ls of [-3.0, 3.0, -5.0, 5.0]) {
-            const px = cx + tx * ls;
-            const pz = cz + tz * ls;
-            const groundY = sampleTerrainY(px, pz);
-            if (deckY - groundY <= BRIDGE_PILLAR_MIN_HEIGHT_M) continue;
-            if (isPillarSpotBlocked(px, pz, pHalfW, bp.road.osmId, profiles, rail, water)) continue;
-            pillarList.push({ x: px, z: pz, deckY, groundY, halfW: pHalfW });
-            break;
-          }
-        }
+    // 3. Emit smart pillars avoiding ground roads, sidewalks, lower bridges, rails, and waterways.
+    const bpPts: Array<{ x: number; z: number; y: number }> = new Array(bp.count);
+    for (let k = 0; k < bp.count; k++) {
+      bpPts[k] = { x: bp.xs[k], z: bp.zs[k], y: bp.ys[k] };
+    }
+    const { pillars } = computeSmartBridgePillars(
+      bpPts,
+      bp.halfW,
+      bp.road.osmId,
+      sampleTerrainY,
+      { roads: smartRoadObstacles, rail, water },
+      {
+        allowShortFloatingSpan: false,
+        minSpanM: BRIDGE_PILLAR_MIN_SPAN_M,
+        minHeightM: BRIDGE_PILLAR_MIN_HEIGHT_M,
+        effectiveSpanM: Math.max(bp.dists[last], sg.info.spanM),
       }
-      if (pillarList.length > 0) {
-        pillarsByProfile.set(i, pillarList);
-      }
+    );
+    if (pillars.length > 0) {
+      pillarsByProfile.set(i, pillars);
     }
   }
 

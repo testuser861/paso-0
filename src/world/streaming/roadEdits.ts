@@ -106,6 +106,22 @@ export interface ApplyEditsResult {
   editedOsmIds: Set<number>;
 }
 
+export interface TileChangeCounts {
+  newRoads: number;
+  modifiedRoads: number;
+  deletedRoads: number;
+  terrainEdits: number;
+  total: number;
+}
+
+export interface ExportedTileFileEntry {
+  tileId: string;
+  fileName: string;
+  json: string;
+  counts: TileChangeCounts;
+  dirty: boolean;
+}
+
 export function parseTileKey(key: string): { ix: number; iz: number } | null {
   const m = /^(-?\d+)_(-?\d+)$/.exec(key.trim());
   if (!m) return null;
@@ -539,6 +555,13 @@ export function applyEditsToTileData(
     }
   }
 
+  // Tile rect with a small 0.25m overlap margin to avoid floating point dropouts right on tile edges.
+  const half = tileSizeM * 0.5;
+  const minX = tile.centerX - half - 0.25;
+  const maxX = tile.centerX + half + 0.25;
+  const minZ = tile.centerZ - half - 0.25;
+  const maxZ = tile.centerZ + half + 0.25;
+
   // Filter and patch existing roads in this tile
   const nextRoads: RenderRoad[] = [];
   let changedRoads = false;
@@ -567,18 +590,19 @@ export function applyEditsToTileData(
       layer: patch.layer ?? r.layer,
     };
     if (patch.points && patch.points.length >= 2) {
-      const rebuilt = worldPointsToRenderRoad(
-        updated.osmId,
-        updated,
-        patch.points,
-        tile.centerX,
-        tile.centerZ,
-        grid.heightBase
-      );
-      if (rebuilt) {
-        updated.ptsDm = rebuilt.ptsDm;
-        updated.yDm = rebuilt.yDm;
+      const runs = clipWorldPolylineToRect(patch.points, minX, maxX, minZ, maxZ);
+      for (const run of runs) {
+        const rebuilt = worldPointsToRenderRoad(
+          updated.osmId,
+          updated,
+          run,
+          tile.centerX,
+          tile.centerZ,
+          grid.heightBase
+        );
+        if (rebuilt) nextRoads.push(rebuilt);
       }
+      continue;
     } else if (patch.nodeOverrides) {
       const count = updated.ptsDm.length >> 1;
       for (const [idxStr, wp] of Object.entries(patch.nodeOverrides)) {
@@ -598,12 +622,6 @@ export function applyEditsToTileData(
   }
 
   // Inject new roads from own tile AND any of the 8 neighbors intersecting this tile's rect
-  // Use a small 0.25m overlap margin to avoid floating point dropouts right on tile edges.
-  const half = tileSizeM * 0.5;
-  const minX = tile.centerX - half - 0.25;
-  const maxX = tile.centerX + half + 0.25;
-  const minZ = tile.centerZ - half - 0.25;
-  const maxZ = tile.centerZ + half + 0.25;
 
   for (const file of relevantFiles) {
     for (const nr of file.newRoads) {
@@ -1053,7 +1071,9 @@ export class TileEditStore {
 
   deleteRoad(tileId: string, osmId: number, label: string, summary: string): void {
     this.commit(tileId, (draft) => {
-      // If it's a new road in this same tile, mark it removed directly or add deleted entry
+      // Remove any stale modification patches for this road when deleting it completely
+      draft.modifiedRoads = draft.modifiedRoads.filter((m) => m.osmId !== osmId);
+      // If it's a new road in this same tile, remove it directly
       const newIdx = draft.newRoads.findIndex((r) => r.numericId === osmId);
       if (newIdx >= 0) {
         draft.newRoads.splice(newIdx, 1);
@@ -1141,6 +1161,7 @@ export class TileEditStore {
           draft.newRoads.push({ ...op.road, id, numericId, enabled: true });
           createdIds.push({ id, numericId });
         } else if (op.kind === 'delete') {
+          draft.modifiedRoads = draft.modifiedRoads.filter((m) => m.osmId !== op.osmId);
           const newIdx = draft.newRoads.findIndex((r) => r.numericId === op.osmId);
           if (newIdx >= 0) {
             draft.newRoads.splice(newIdx, 1);
@@ -1276,11 +1297,44 @@ export class TileEditStore {
     return entry.label;
   }
 
+  getTileChangeCounts(tileId: string): TileChangeCounts {
+    const file = this.files.get(tileId);
+    if (!file) {
+      return { newRoads: 0, modifiedRoads: 0, deletedRoads: 0, terrainEdits: 0, total: 0 };
+    }
+    const newRoads = file.newRoads.length;
+    const modifiedRoads = file.modifiedRoads.length;
+    const deletedRoads = file.deletedRoadIds.length;
+    const terrainEdits = file.terrainEdits.length;
+    return {
+      newRoads,
+      modifiedRoads,
+      deletedRoads,
+      terrainEdits,
+      total: newRoads + modifiedRoads + deletedRoads + terrainEdits,
+    };
+  }
+
   exportTileFileJson(tileId: string): string | null {
     const file = this.files.get(tileId);
     if (!file) return null;
     const clean = rebuildEditFileSummaries(cloneTileEditFile(file));
     return JSON.stringify(clean, null, 2);
+  }
+
+  exportAllTileFiles(): ExportedTileFileEntry[] {
+    const entries: ExportedTileFileEntry[] = [];
+    for (const file of this.getAllFiles()) {
+      const clean = rebuildEditFileSummaries(cloneTileEditFile(file));
+      entries.push({
+        tileId: clean.tileId,
+        fileName: `${clean.tileId}.json`,
+        json: JSON.stringify(clean, null, 2),
+        counts: this.getTileChangeCounts(clean.tileId),
+        dirty: this.undownloadedTiles.has(clean.tileId),
+      });
+    }
+    return entries;
   }
 
   clearAll(): string[] {

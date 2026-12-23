@@ -636,6 +636,28 @@ async function startServer() {
       return true;
     };
 
+    app.get('/api/aburra/edits-index', (_req, res) => {
+      const publicEditsDir = path.join(__dirname, 'public', 'maps', 'aburra', 'edits');
+      const distEditsDir = path.join(distDir, 'maps', 'aburra', 'edits');
+      const editsDir = fs.existsSync(publicEditsDir)
+        ? publicEditsDir
+        : fs.existsSync(distEditsDir)
+          ? distEditsDir
+          : null;
+      let files: string[] = [];
+      if (editsDir) {
+        try {
+          files = fs
+            .readdirSync(editsDir)
+            .filter((f) => f.endsWith('.json') && !f.startsWith('.'))
+            .sort();
+        } catch {
+          files = [];
+        }
+      }
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ files });
+    });
     app.use('/api', (_req, res) => {
       res.status(404).json({ error: 'Ruta de API no encontrada.' });
     });
@@ -694,28 +716,6 @@ async function startServer() {
     app.get('/favicon.ico', (_req, res) => {
       res.setHeader('Cache-Control', 'public, max-age=86400');
       res.status(204).end();
-    });
-    app.get('/api/aburra/edits-index', (_req, res) => {
-      const publicEditsDir = path.join(__dirname, 'public', 'maps', 'aburra', 'edits');
-      const distEditsDir = path.join(distDir, 'maps', 'aburra', 'edits');
-      const editsDir = fs.existsSync(publicEditsDir)
-        ? publicEditsDir
-        : fs.existsSync(distEditsDir)
-          ? distEditsDir
-          : null;
-      let files: string[] = [];
-      if (editsDir) {
-        try {
-          files = fs
-            .readdirSync(editsDir)
-            .filter((f) => f.endsWith('.json') && !f.startsWith('.'))
-            .sort();
-        } catch {
-          files = [];
-        }
-      }
-      res.setHeader('Cache-Control', 'no-store');
-      res.json({ files });
     });
     app.get('*', (req, res) => {
       const indexPath = path.join(distDir, 'index.html');

@@ -31,6 +31,8 @@ export type LabToolId =
 
 export type LabDrawMode = 'straight' | 'curve' | 'free';
 export type LabTerrainBrushMode = 'raise' | 'lower' | 'flatten' | 'smooth';
+export type LabElevationMode = 'auto' | 'ground' | 'bridge';
+export type LabDemolishScope = 'segment' | 'whole';
 
 export interface LabWorldRoad {
   osmId: number;
@@ -77,6 +79,12 @@ export interface LabValidationMetrics {
   autoBridge: boolean;
   autoTunnel: boolean;
   crossingRoadIds: number[];
+  maxGroundClearanceM?: number;
+  maxDepthBelowTerrainM?: number;
+  autoBridgeReason?: string;
+  pillarCount?: number;
+  pillarShiftedCount?: number;
+  pillarSkippedCount?: number;
 }
 
 export function getRoadPreset(roadClass: number): LabRoadTypePreset {
@@ -395,14 +403,111 @@ export function computePolylineLengthM(points: ReadonlyArray<LabWorldPoint>): nu
   return total;
 }
 
+/**
+ * Linearly interpolates intermediate deck stations between endpoints whenever the chord
+ * passes above a valley/dip or lower road, keeping the road floating like a Cities: Skylines bridge.
+ * Returns the original points (with resolved y) when terrain stays close to the line.
+ */
+export function interpolateFloatingDeckPoints(
+  points: ReadonlyArray<LabWorldPoint>,
+  sampleTerrainY: (x: number, z: number) => number,
+  elevationOffsetM: number,
+  opts?: { forceBridge?: boolean; minDipM?: number }
+): LabWorldPoint[] {
+  if (points.length < 2) return points.map((p) => ({ ...p }));
+  const first = points[0];
+  const last = points[points.length - 1];
+  const y0 = first.y ?? sampleTerrainY(first.x, first.z) + elevationOffsetM;
+  const y1 = last.y ?? sampleTerrainY(last.x, last.z) + elevationOffsetM;
+
+  // Measure arc length so multi-point curves also interpolate smoothly
+  const cumLen: number[] = [0];
+  for (let i = 1; i < points.length; i++) {
+    cumLen.push(cumLen[i - 1] + Math.hypot(points[i].x - points[i - 1].x, points[i].z - points[i - 1].z));
+  }
+  const totalLen = cumLen[cumLen.length - 1];
+  if (totalLen < 2.0) {
+    return points.map((p) => ({ ...p, y: p.y ?? sampleTerrainY(p.x, p.z) + elevationOffsetM }));
+  }
+
+  const minDipM = opts?.minDipM ?? 5.5;
+  const minSpanForAutoBridgeM = opts?.forceBridge ? 2.0 : 18.0;
+  let maxGap = -Infinity;
+  let minGap = Infinity;
+  const stepSamples = Math.max(2, Math.ceil(totalLen / 3.0));
+  for (let s = 1; s < stepSamples; s++) {
+    const target = (s / stepSamples) * totalLen;
+    let seg = 0;
+    while (seg < points.length - 2 && cumLen[seg + 1] < target) seg++;
+    const d0 = cumLen[seg];
+    const d1 = cumLen[seg + 1];
+    const t = d1 > d0 + 1e-5 ? (target - d0) / (d1 - d0) : 0;
+    const px = points[seg].x * (1 - t) + points[seg + 1].x * t;
+    const pz = points[seg].z * (1 - t) + points[seg + 1].z * t;
+    const chordY = y0 + (y1 - y0) * (target / totalLen);
+    const gap = chordY - sampleTerrainY(px, pz);
+    if (gap > maxGap) maxGap = gap;
+    if (gap < minGap) minGap = gap;
+  }
+
+  // Never auto-convert a road into a straight bridge chord that dives underground through a hill bump.
+  if (!opts?.forceBridge && (totalLen < minSpanForAutoBridgeM || maxGap < minDipM || minGap < -1.2)) {
+    return points.map((p) => {
+      const ty = sampleTerrainY(p.x, p.z);
+      return { ...p, y: Math.max(ty, p.y ?? ty + Math.max(0, elevationOffsetM)) };
+    });
+  }
+
+  // Subdivide long 2-point chords every ~10 m so bridge deck heights and pillars align cleanly
+  if (points.length === 2 && totalLen > 12.0) {
+    const segs = Math.max(2, Math.ceil(totalLen / 10.0));
+    const out: LabWorldPoint[] = [];
+    for (let i = 0; i <= segs; i++) {
+      const f = i / segs;
+      const px = first.x + (last.x - first.x) * f;
+      const pz = first.z + (last.z - first.z) * f;
+      const ty = sampleTerrainY(px, pz);
+      let py = y0 + (y1 - y0) * f;
+      if (opts?.forceBridge && i > 0 && i < segs) {
+        py = Math.max(py, ty + 1.2);
+      } else {
+        py = Math.max(py, ty);
+      }
+      out.push({
+        x: Math.round(px * 10) / 10,
+        z: Math.round(pz * 10) / 10,
+        y: Math.round(py * 10) / 10,
+      });
+    }
+    return out;
+  }
+
+  return points.map((p, i) => {
+    const ty = sampleTerrainY(p.x, p.z);
+    let py = y0 + (y1 - y0) * (cumLen[i] / totalLen);
+    if (opts?.forceBridge && i > 0 && i < points.length - 1) {
+      py = Math.max(py, ty + 1.2);
+    } else {
+      py = Math.max(py, ty);
+    }
+    return {
+      x: p.x,
+      z: p.z,
+      y: Math.round(py * 10) / 10,
+    };
+  });
+}
+
 export function validateRoadDraft(
   points: ReadonlyArray<LabWorldPoint>,
   widthM: number,
   elevationOffsetM: number,
   sampleTerrainY: (x: number, z: number) => number,
   existingRoads: ReadonlyArray<LabWorldRoad>,
-  buildings: ReadonlyArray<WorldBuildingFootprint>
+  buildings: ReadonlyArray<WorldBuildingFootprint>,
+  options?: { elevationMode?: LabElevationMode }
 ): LabValidationMetrics {
+  const elevationMode = options?.elevationMode ?? 'auto';
   const reasons: string[] = [];
   if (points.length < 2) {
     return {
@@ -415,6 +520,8 @@ export function validateRoadDraft(
       autoBridge: false,
       autoTunnel: false,
       crossingRoadIds: [],
+      maxGroundClearanceM: 0,
+      maxDepthBelowTerrainM: 0,
     };
   }
 
@@ -425,15 +532,15 @@ export function validateRoadDraft(
 
   let maxSlopePct = 0;
   let totalRise = 0;
-  let minClearanceToTerrain = Infinity;
-  let maxDepthBelowTerrain = -Infinity;
+  let maxGroundClearanceM = -Infinity;
+  let maxDepthBelowTerrainM = -Infinity;
 
   for (let i = 0; i < points.length; i++) {
     const ty = sampleTerrainY(points[i].x, points[i].z);
     const py = points[i].y ?? ty + elevationOffsetM;
     const diff = py - ty;
-    if (diff < minClearanceToTerrain) minClearanceToTerrain = diff;
-    if (-diff > maxDepthBelowTerrain) maxDepthBelowTerrain = -diff;
+    if (diff > maxGroundClearanceM) maxGroundClearanceM = diff;
+    if (-diff > maxDepthBelowTerrainM) maxDepthBelowTerrainM = -diff;
     if (i > 0) {
       const segLen = Math.hypot(points[i].x - points[i - 1].x, points[i].z - points[i - 1].z);
       if (segLen > 0.25) {
@@ -442,8 +549,24 @@ export function validateRoadDraft(
         if (slope > maxSlopePct) maxSlopePct = slope;
         totalRise += Math.abs(py - prevY);
       }
+      // Sample intermediate span stations (~every 3 m) to catch floating sections over valleys/dips
+      const spanSamples = Math.max(2, Math.ceil(segLen / 3.0));
+      const yA = points[i - 1].y ?? sampleTerrainY(points[i - 1].x, points[i - 1].z) + elevationOffsetM;
+      for (let s = 1; s < spanSamples; s++) {
+        const t = s / spanSamples;
+        const sx = points[i - 1].x + (points[i].x - points[i - 1].x) * t;
+        const sz = points[i - 1].z + (points[i].z - points[i - 1].z) * t;
+        const deckY = yA + (py - yA) * t;
+        const stY = sampleTerrainY(sx, sz);
+        const clearance = deckY - stY;
+        if (clearance > maxGroundClearanceM) maxGroundClearanceM = clearance;
+        if (-clearance > maxDepthBelowTerrainM) maxDepthBelowTerrainM = -clearance;
+      }
     }
   }
+  if (!Number.isFinite(maxGroundClearanceM)) maxGroundClearanceM = 0;
+  if (!Number.isFinite(maxDepthBelowTerrainM)) maxDepthBelowTerrainM = 0;
+
   const avgSlopePct = lengthM > 0.25 ? (totalRise / lengthM) * 100 : 0;
   const angleDeg =
     ((Math.atan2(points[points.length - 1].z - points[0].z, points[points.length - 1].x - points[0].x) * 180) /
@@ -473,9 +596,11 @@ export function validateRoadDraft(
     }
   }
 
-  const autoTunnel = elevationOffsetM <= -2.5 || maxDepthBelowTerrain >= 2.5;
+  let autoTunnel = false;
   let autoBridge = false;
+  let autoBridgeReason: string | undefined;
   const crossingRoadIds: number[] = [];
+  let crossingOverRoad = false;
 
   for (let i = 0; i < points.length - 1; i++) {
     const a = points[i];
@@ -493,17 +618,33 @@ export function validateRoadDraft(
           (r.points[j].y ?? sampleTerrainY(r.points[j].x, r.points[j].z)) * (1 - hit.u) +
           (r.points[j + 1].y ?? sampleTerrainY(r.points[j + 1].x, r.points[j + 1].z)) * hit.u;
         if (myY - otherY >= 4.2) {
-          autoBridge = true;
+          crossingOverRoad = true;
         }
       }
     }
   }
-  if (elevationOffsetM >= 4.5 && !autoTunnel) {
-    autoBridge = true;
-  }
 
-  // Building collision check only when on surface (bridges above or tunnels below pass freely)
-  if (!autoBridge && !autoTunnel && buildings.length > 0) {
+  if (elevationMode === 'bridge') {
+    autoBridge = true;
+    autoBridgeReason = 'Modo puente';
+  } else if (elevationMode === 'ground') {
+    autoBridge = false;
+  } else {
+    if (crossingOverRoad) {
+      autoBridge = true;
+      autoBridgeReason = 'Cruce sobre vía';
+    } else if (elevationOffsetM >= 4.5) {
+      autoBridge = true;
+      autoBridgeReason = 'Elevación manual';
+    } else if (lengthM >= 18.0 && maxGroundClearanceM >= 5.5) {
+      autoBridge = true;
+      autoBridgeReason = 'Tramo elevado sobre terreno';
+    }
+  }
+  autoTunnel = false;
+
+  // Building collision check only when on surface (bridges above pass freely)
+  if (!autoBridge && buildings.length > 0) {
     const halfW = Math.max(1.0, widthM * 0.42);
     let collided = false;
     for (let i = 0; i < points.length - 1 && !collided; i++) {
@@ -546,6 +687,9 @@ export function validateRoadDraft(
     autoBridge,
     autoTunnel,
     crossingRoadIds,
+    maxGroundClearanceM: Math.max(0, maxGroundClearanceM),
+    maxDepthBelowTerrainM: Math.max(0, maxDepthBelowTerrainM),
+    autoBridgeReason,
   };
 }
 

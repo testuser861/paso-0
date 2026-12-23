@@ -41,6 +41,7 @@ import {
   LAB_ROAD_TYPES,
   getRoadPreset,
   type LabDrawMode,
+  type LabElevationMode,
   type LabTerrainBrushMode,
   type LabToolId,
 } from '../world/streaming/labTools';
@@ -55,14 +56,20 @@ interface LabModeOverlayProps {
   onExit: () => void;
 }
 
+const ELEVATION_MODES: ReadonlyArray<{ id: LabElevationMode; label: string }> = [
+  { id: 'auto', label: 'Auto' },
+  { id: 'ground', label: 'Suelo' },
+  { id: 'bridge', label: 'Puente' },
+];
+
 const TOOL_TIP: Record<LabToolId, string> = {
   build: 'Haz clic para encadenar calles · Clic derecho termina · Re Pág / Av Pág sube o baja',
   select: 'Toca un tramo para editarlo (Shift = calle entera) · WASD mueve · Rueda gira y acerca',
   move: 'Arrastra bolitas (mueven esquinas unidas) · Shift+arrastrar altura · Supr borra el punto',
-  upgrade: 'Toca un tramo para cambiar tipo, ancho, andenes, puente o túnel (Shift = toda)',
+  upgrade: 'Toca un tramo para cambiar tipo, ancho, andenes o puente (Shift = toda)',
   connect: 'Toca una punta suelta y luego otra calle para unirlas en cruce',
   split: 'Mueve el anillo y haz clic donde quieras partir la calle en dos',
-  demolish: 'Toca un tramo rojo para quitar solo esa cuadra (Shift = calle entera)',
+  demolish: 'Toca un tramo rojo para borrarlo · Usa "Vía completa" o Shift para borrar la vía aislada',
   terrain: 'Arrastra sobre el suelo para moldear montañas y huecos',
 };
 
@@ -105,8 +112,10 @@ export const LabModeOverlay: React.FC<LabModeOverlayProps> = ({
   const [tileInput, setTileInput] = useState(snapshot.activeTileKey);
   const [openMenu, setOpenMenu] = useState<'none' | 'map' | 'view' | 'changes'>('none');
   const [showSnapOptions, setShowSnapOptions] = useState(false);
+  const [showBuildCustom, setShowBuildCustom] = useState(false);
   const [showHeightsPanel, setShowHeightsPanel] = useState(false);
   const [importError, setImportError] = useState<string | null>(null);
+  const [downloadFeedback, setDownloadFeedback] = useState<string | null>(null);
   const minimapCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -184,19 +193,40 @@ export const LabModeOverlay: React.FC<LabModeOverlayProps> = ({
     }
   };
 
-  const handleDownloadTile = (tileId: string) => {
-    const json = controller.editStore.exportTileFileJson(tileId);
-    if (!json) return;
+  const triggerJsonDownload = (fileName: string, json: string) => {
     const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `${tileId}.json`;
+    a.download = fileName;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
     URL.revokeObjectURL(url);
+  };
+
+  const handleDownloadTile = (tileId: string) => {
+    const json = controller.editStore.exportTileFileJson(tileId);
+    if (!json) return;
+    triggerJsonDownload(`${tileId}.json`, json);
     controller.editStore.markTileDownloaded(tileId);
+    setDownloadFeedback(`Descargado ${tileId}.json`);
+    window.setTimeout(() => setDownloadFeedback(null), 2600);
+  };
+
+  const handleDownloadBatch = (onlyDirty: boolean) => {
+    const entries = controller
+      .exportAllTileFiles()
+      .filter((entry) => (!onlyDirty ? true : entry.dirty));
+    if (entries.length === 0) return;
+    entries.forEach((entry, idx) => {
+      window.setTimeout(() => {
+        triggerJsonDownload(entry.fileName, entry.json);
+        controller.editStore.markTileDownloaded(entry.tileId);
+      }, idx * 180);
+    });
+    setDownloadFeedback(`Descargando ${entries.length} tile${entries.length === 1 ? '' : 's'} por separado…`);
+    window.setTimeout(() => setDownloadFeedback(null), Math.max(2800, entries.length * 220 + 1000));
   };
 
   const handleImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -587,7 +617,7 @@ export const LabModeOverlay: React.FC<LabModeOverlayProps> = ({
           </div>
 
           <p className="text-xs text-slate-300 leading-relaxed">
-            Descarga el archivo de tu zona para guardarlo en el mapa. Tus calles se guardan en{' '}
+            Los cambios se guardan separados por tile. Descarga cada archivo en{' '}
             <span className="text-amber-200 font-semibold">public/maps/aburra/edits/</span>.
           </p>
 
@@ -599,7 +629,7 @@ export const LabModeOverlay: React.FC<LabModeOverlayProps> = ({
               className="flex-1 flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl bg-sky-500 hover:bg-sky-400 disabled:opacity-40 text-xs font-semibold text-white transition-colors cursor-pointer whitespace-nowrap"
             >
               <Download className="w-4 h-4 shrink-0" />
-              <span>Guardar {snapshot.activeTileKey}</span>
+              <span>Descargar {snapshot.activeTileKey}</span>
             </button>
             <button
               type="button"
@@ -618,6 +648,30 @@ export const LabModeOverlay: React.FC<LabModeOverlayProps> = ({
             />
           </div>
 
+          {snapshot.editFiles.length > 0 && (
+            <div className="flex items-center gap-2">
+              {snapshot.undownloadedTiles.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => handleDownloadBatch(true)}
+                  className="flex-1 flex items-center justify-center gap-1.5 py-2 px-2.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/45 text-[11px] font-semibold text-amber-100 transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <Download className="w-3.5 h-3.5 shrink-0" />
+                  <span>Pendientes ({snapshot.undownloadedTiles.length})</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => handleDownloadBatch(false)}
+                className="flex-1 flex items-center justify-center gap-1.5 py-2 px-2.5 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/45 text-[11px] font-semibold text-emerald-100 transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <Download className="w-3.5 h-3.5 shrink-0" />
+                <span>Todos los tiles ({snapshot.editFiles.length})</span>
+              </button>
+            </div>
+          )}
+
+          {downloadFeedback && <p className="text-[11px] text-emerald-300 font-medium">{downloadFeedback}</p>}
           {importError && <p className="text-xs text-rose-300">{importError}</p>}
 
           <div className="flex-1 overflow-y-auto space-y-3 pr-1">
@@ -628,8 +682,12 @@ export const LabModeOverlay: React.FC<LabModeOverlayProps> = ({
             ) : (
               snapshot.editFiles.map((file) => {
                 const dirty = undownloadedSet.has(file.tileId);
+                const cNew = file.newRoads.length;
+                const cMod = file.modifiedRoads.length;
+                const cDel = file.deletedRoadIds.length;
+                const cTer = file.terrainEdits.length;
                 return (
-                  <div key={file.tileId} className="pt-2 border-t border-white/10 space-y-2">
+                  <div key={file.tileId} className="pt-2.5 border-t border-white/10 space-y-2">
                     <div className="flex items-center justify-between gap-2 text-xs">
                       <button
                         type="button"
@@ -637,21 +695,28 @@ export const LabModeOverlay: React.FC<LabModeOverlayProps> = ({
                           void controller.jumpToTile(file.tileId);
                           setOpenMenu('none');
                         }}
-                        className="font-semibold text-sky-300 hover:underline cursor-pointer flex items-center gap-1.5"
+                        className="font-semibold text-sky-300 hover:underline cursor-pointer flex items-center gap-1.5 min-w-0 truncate"
                       >
-                        <span>Zona {file.tileId}</span>
+                        <span className="truncate">Tile {file.tileId}</span>
                         {dirty && (
-                          <span className="text-[11px] font-normal text-amber-300">· sin descargar</span>
+                          <span className="text-[10px] font-semibold text-amber-300 shrink-0">· sin guardar</span>
                         )}
                       </button>
                       <button
                         type="button"
                         onClick={() => handleDownloadTile(file.tileId)}
-                        className="flex items-center gap-1 text-slate-300 hover:text-white cursor-pointer"
+                        className="flex items-center gap-1 px-2 py-1 rounded-lg bg-sky-500/20 hover:bg-sky-500/35 border border-sky-400/40 text-[11px] font-semibold text-sky-100 cursor-pointer shrink-0 whitespace-nowrap"
+                        title={`Descargar ${file.tileId}.json`}
                       >
-                        <Download className="w-3.5 h-3.5" />
-                        <span>.json</span>
+                        <Download className="w-3 h-3" />
+                        <span>{file.tileId}.json</span>
                       </button>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 text-[10px] text-slate-300 tabular-nums">
+                      {cNew > 0 && <span className="text-emerald-300">+{cNew} nueva{cNew === 1 ? '' : 's'}</span>}
+                      {cMod > 0 && <span className="text-sky-300">~{cMod} edit.</span>}
+                      {cDel > 0 && <span className="text-rose-300">-{cDel} borr.</span>}
+                      {cTer > 0 && <span className="text-amber-300">{cTer} terreno</span>}
                     </div>
 
                     <div className="space-y-1.5 text-[11px] text-slate-200">
@@ -780,7 +845,7 @@ export const LabModeOverlay: React.FC<LabModeOverlayProps> = ({
               </h3>
               <p className="text-[11px] text-slate-300 mt-0.5 tabular-nums">
                 {selectedRoad.label} · {selectedRoad.widthM.toFixed(1)} m · Zona {selectedRoad.tileKey}
-                {selectedRoad.bridge ? ' · Puente' : selectedRoad.tunnel ? ' · Túnel' : ''}
+                {selectedRoad.bridge ? ' · Puente' : ''}
               </p>
             </div>
             <button
@@ -885,29 +950,13 @@ export const LabModeOverlay: React.FC<LabModeOverlayProps> = ({
                     tunnel: false,
                   })
                 }
-                className={`py-2 px-3 rounded-xl border text-xs font-semibold transition-all cursor-pointer ${
+                className={`col-span-2 py-2 px-3 rounded-xl border text-xs font-semibold transition-all cursor-pointer ${
                   selectedRoad.bridge
                     ? 'bg-amber-500/25 border-amber-400/60 text-amber-100'
                     : 'bg-white/5 border-white/10 text-slate-400 hover:bg-white/10'
                 }`}
               >
                 Puente
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  controller.upgradeSelectedRoad({
-                    tunnel: !selectedRoad.tunnel,
-                    bridge: false,
-                  })
-                }
-                className={`py-2 px-3 rounded-xl border text-xs font-semibold transition-all cursor-pointer ${
-                  selectedRoad.tunnel
-                    ? 'bg-amber-500/25 border-amber-400/60 text-amber-100'
-                    : 'bg-white/5 border-white/10 text-slate-400 hover:bg-white/10'
-                }`}
-              >
-                Túnel
               </button>
             </div>
 
@@ -1038,11 +1087,32 @@ export const LabModeOverlay: React.FC<LabModeOverlayProps> = ({
             <span>{snapshot.previewMetrics.maxSlopePct.toFixed(0)}% subida</span>
             <span aria-hidden="true" className="opacity-40">·</span>
             <span>{Math.round(snapshot.previewMetrics.angleDeg)}°</span>
-            {(snapshot.previewMetrics.autoBridge || snapshot.previewMetrics.autoTunnel) && (
+            {snapshot.previewMetrics.autoBridge && (
               <>
                 <span aria-hidden="true" className="opacity-40">·</span>
                 <span className="text-sky-200">
-                  {snapshot.previewMetrics.autoBridge ? 'Puente' : 'Túnel'}
+                  {snapshot.previewMetrics.autoBridgeReason
+                    ? `Puente (${snapshot.previewMetrics.autoBridgeReason})`
+                    : 'Puente'}
+                </span>
+              </>
+            )}
+            {snapshot.previewMetrics.autoBridge && (snapshot.previewMetrics.pillarCount ?? 0) > 0 && (
+              <>
+                <span aria-hidden="true" className="opacity-40">·</span>
+                <span className="text-cyan-200">
+                  {snapshot.previewMetrics.pillarCount} col.
+                  {(snapshot.previewMetrics.pillarShiftedCount ?? 0) > 0
+                    ? ` (${snapshot.previewMetrics.pillarShiftedCount} mov.)`
+                    : ''}
+                </span>
+              </>
+            )}
+            {snapshot.previewMetrics.autoBridge && (snapshot.previewMetrics.pillarSkippedCount ?? 0) > 0 && (
+              <>
+                <span aria-hidden="true" className="opacity-40">·</span>
+                <span className="text-amber-300">
+                  {snapshot.previewMetrics.pillarSkippedCount} omit.
                 </span>
               </>
             )}
@@ -1105,8 +1175,67 @@ export const LabModeOverlay: React.FC<LabModeOverlayProps> = ({
               </div>
             )}
 
-            {/* Draw Modes + Height + Snap Button */}
-            <div className="flex items-center gap-2 px-2.5 py-1.5 rounded-2xl bg-[#0f172a]/85 backdrop-blur-md border border-white/15 shadow-xl">
+            {/* Optional Customizable Road Panel */}
+            {showBuildCustom && (
+              <div className="flex flex-wrap items-center gap-3 px-3.5 py-2 rounded-2xl bg-[#0f172a]/92 backdrop-blur-md border border-white/15 shadow-xl text-xs">
+                <label className="flex items-center gap-2 text-slate-200 whitespace-nowrap">
+                  <span className="font-semibold text-slate-300">Ancho</span>
+                  <input
+                    type="range"
+                    min={2.5}
+                    max={24}
+                    step={0.5}
+                    value={snapshot.buildEffectiveWidthM}
+                    onChange={(e) => controller.setBuildCustomWidth(Number(e.target.value))}
+                    className="w-24 accent-sky-400"
+                  />
+                  <span className="tabular-nums font-bold text-white w-11">
+                    {snapshot.buildEffectiveWidthM.toFixed(1)} m
+                  </span>
+                </label>
+
+                <span aria-hidden="true" className="w-px h-5 bg-white/15" />
+
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => controller.setBuildSidewalkLeft(!snapshot.buildSidewalkLeft)}
+                    className={`px-2.5 py-1 rounded-xl border text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                      snapshot.buildSidewalkLeft
+                        ? 'bg-sky-500/25 border-sky-400/60 text-white'
+                        : 'bg-white/5 border-white/10 text-slate-400 hover:bg-white/10'
+                    }`}
+                  >
+                    Andén izq.
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => controller.setBuildSidewalkRight(!snapshot.buildSidewalkRight)}
+                    className={`px-2.5 py-1 rounded-xl border text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                      snapshot.buildSidewalkRight
+                        ? 'bg-sky-500/25 border-sky-400/60 text-white'
+                        : 'bg-white/5 border-white/10 text-slate-400 hover:bg-white/10'
+                    }`}
+                  >
+                    Andén der.
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => controller.setBuildOneway(snapshot.buildOneway === 0 ? 1 : 0)}
+                    className={`px-2.5 py-1 rounded-xl border text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                      snapshot.buildOneway !== 0
+                        ? 'bg-amber-500/25 border-amber-400/60 text-amber-100'
+                        : 'bg-white/5 border-white/10 text-slate-400 hover:bg-white/10'
+                    }`}
+                  >
+                    {snapshot.buildOneway !== 0 ? '1 sentido' : '2 sentidos'}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Draw Modes + Elevation Mode + Height + Customize + Snap Button */}
+            <div className="flex flex-wrap items-center justify-center gap-2 px-2.5 py-1.5 rounded-2xl bg-[#0f172a]/85 backdrop-blur-md border border-white/15 shadow-xl">
               <div className="flex items-center gap-1">
                 {DRAW_MODES.map((dm) => {
                   const Icon = dm.icon;
@@ -1122,6 +1251,26 @@ export const LabModeOverlay: React.FC<LabModeOverlayProps> = ({
                     >
                       <Icon className="w-3.5 h-3.5" />
                       <span>{dm.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <span aria-hidden="true" className="w-px h-5 bg-white/15" />
+
+              <div className="flex items-center gap-0.5">
+                {ELEVATION_MODES.map((em) => {
+                  const active = snapshot.buildElevationMode === em.id;
+                  return (
+                    <button
+                      key={em.id}
+                      type="button"
+                      onClick={() => controller.setBuildElevationMode(em.id)}
+                      className={`px-2 py-1.5 rounded-xl text-[11px] font-semibold transition-all cursor-pointer whitespace-nowrap ${
+                        active ? 'bg-sky-500/85 text-white shadow-sm' : 'text-slate-300 hover:bg-white/10'
+                      }`}
+                    >
+                      {em.label}
                     </button>
                   );
                 })}
@@ -1154,6 +1303,18 @@ export const LabModeOverlay: React.FC<LabModeOverlayProps> = ({
               </div>
 
               <span aria-hidden="true" className="w-px h-5 bg-white/15" />
+
+              <button
+                type="button"
+                onClick={() => setShowBuildCustom((v) => !v)}
+                className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                  showBuildCustom ? 'bg-sky-500/30 text-sky-100' : 'text-slate-300 hover:bg-white/10'
+                }`}
+                title="Personalizar ancho, andenes y sentido"
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5" />
+                <span>Ajustar</span>
+              </button>
 
               <button
                 type="button"
@@ -1198,6 +1359,34 @@ export const LabModeOverlay: React.FC<LabModeOverlayProps> = ({
                 );
               })}
             </div>
+          </div>
+        )}
+
+        {/* Contextual Sub-Bar: Demolish Scope */}
+        {snapshot.tool === 'demolish' && (
+          <div className="flex items-center gap-1.5 p-1.5 rounded-2xl bg-[#0f172a]/85 backdrop-blur-md border border-rose-400/35 shadow-xl">
+            <button
+              type="button"
+              onClick={() => controller.setDemolishScope('segment')}
+              className={`px-3.5 py-1.5 rounded-xl text-xs font-semibold transition-all cursor-pointer whitespace-nowrap ${
+                snapshot.demolishScope === 'segment'
+                  ? 'bg-rose-500/90 text-white shadow-sm'
+                  : 'text-slate-300 hover:bg-white/10'
+              }`}
+            >
+              Solo tramo
+            </button>
+            <button
+              type="button"
+              onClick={() => controller.setDemolishScope('whole')}
+              className={`px-3.5 py-1.5 rounded-xl text-xs font-semibold transition-all cursor-pointer whitespace-nowrap ${
+                snapshot.demolishScope === 'whole'
+                  ? 'bg-rose-600 text-white shadow-sm'
+                  : 'text-slate-300 hover:bg-white/10'
+              }`}
+            >
+              Vía completa (aislada)
+            </button>
           </div>
         )}
 
