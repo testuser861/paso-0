@@ -55,6 +55,7 @@ export type GeometryWorkerRequest =
       tileSize: number;
       heightSpacing: number;
       roadMode?: RoadNetworkMode;
+      hasLabEdits?: boolean;
     }
   | {
       type: 'encodeCache';
@@ -153,7 +154,8 @@ export function handleGeometryBuildRequest(
               globalGraph,
               req.neighborTiles,
               extraBridgeContext,
-              req.roadMode ?? 'clasico'
+              req.roadMode ?? 'clasico',
+              req.hasLabEdits ?? false
             )
           )
         : toSerializableMidBundle(
@@ -166,7 +168,8 @@ export function handleGeometryBuildRequest(
               globalGraph,
               req.neighborTiles,
               extraBridgeContext,
-              req.roadMode ?? 'clasico'
+              req.roadMode ?? 'clasico',
+              req.hasLabEdits ?? false
             )
           );
     const byteLength = estimateSerializedBundleBytes(bundle);

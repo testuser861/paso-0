@@ -7627,7 +7627,8 @@ export function buildTileNearGeometryBundle(
   globalGraph?: DecodedGraphBin | null,
   neighborTiles?: NeighborTileData,
   extraBridgeContext?: BridgeWorldContext | null,
-  roadMode: RoadNetworkMode = 'clasico'
+  roadMode: RoadNetworkMode = 'clasico',
+  hasLabEdits = false
 ): TileNearGeometryBundle {
   const hasUrban = tile.buildings.length > 0 || tile.renderRoads.length > 0;
   if (roadMode === 'skylines') {
@@ -7900,7 +7901,7 @@ export function buildTileNearGeometryBundle(
       },
     };
   }
-  const hasGlobalGraph = Boolean(globalGraph && globalGraph.nodeCount > 0);
+  const hasGlobalGraph = !hasLabEdits && Boolean(globalGraph && globalGraph.nodeCount > 0);
   const snappedFreeEnds = extendFreeVehicularEnds(tile.renderRoads, tileSizeM, 8.0);
   const baseRoads = snappedFreeEnds.roads;
   const effectiveRoads = hasGlobalGraph
@@ -8360,7 +8361,8 @@ export function buildTileMidGeometryBundle(
   globalGraph?: DecodedGraphBin | null,
   neighborTiles?: NeighborTileData,
   extraBridgeContext?: BridgeWorldContext | null,
-  roadMode: RoadNetworkMode = 'clasico'
+  roadMode: RoadNetworkMode = 'clasico',
+  hasLabEdits = false
 ): TileMidGeometryBundle {
   const hasUrban = tile.buildings.length > 0 || tile.renderRoads.length > 0;
   if (roadMode === 'skylines') {
@@ -8522,7 +8524,7 @@ export function buildTileMidGeometryBundle(
       gradedHeightsY,
     };
   }
-  const hasGlobalGraph = Boolean(globalGraph && globalGraph.nodeCount > 0);
+  const hasGlobalGraph = !hasLabEdits && Boolean(globalGraph && globalGraph.nodeCount > 0);
   const snappedFreeEnds = extendFreeVehicularEnds(tile.renderRoads, tileSizeM, 8.0);
   const baseRoads = snappedFreeEnds.roads;
   const effectiveRoads = hasGlobalGraph

@@ -7,6 +7,8 @@ import { createOutdoorEnvironmentCubemaps } from '../game3d/environmentCubemap3d
 import { GameAudio, computeSirenSpatialMix } from '../game/audio';
 import { getActiveMap } from '../game/activeMap';
 import type { RoadInspectorHit } from '../game3d/AburraStreamingWorld';
+import { LabModeController, type LabUiSnapshot } from '../game3d/LabModeController';
+import { LabModeOverlay } from './LabModeOverlay';
 import { INVARIANT_COLORS, type InvariantId } from '../world/streaming/redVialAudit';
 import {
   elevationMetersAtXZ,
@@ -428,6 +430,7 @@ const CAMERA_LABELS: Record<CameraPreset, string> = {
 
 export interface CaldasWorldProps {
   selectedMapId?: MapId;
+  onOpenStandaloneLab?: () => void;
   onLoadProgress?: (progress: number, label: string) => void;
   onEngineReady?: () => void;
   onEngineError?: (message: string) => void;
@@ -436,6 +439,7 @@ export interface CaldasWorldProps {
 
 export const CaldasWorld: React.FC<CaldasWorldProps> = ({
   selectedMapId = 'caldas',
+  onOpenStandaloneLab,
   onLoadProgress,
   onEngineReady,
   onEngineError,
@@ -558,6 +562,9 @@ export const CaldasWorld: React.FC<CaldasWorldProps> = ({
   const [showInvariantColors, setShowInvariantColors] = useState(false);
   const [useDtm, setUseDtm] = useState(true);
   const [roadMode, setRoadMode] = useState<'clasico' | 'skylines' | 'hibrido'>('clasico');
+  const [labModeOpen, setLabModeOpen] = useState(false);
+  const [labUiSnapshot, setLabUiSnapshot] = useState<LabUiSnapshot | null>(null);
+  const labControllerRef = useRef<LabModeController | null>(null);
   const [invariantSummary, setInvariantSummary] = useState<{
     tileKey: string | null;
     counts: Partial<Record<InvariantId, number>>;
@@ -572,6 +579,10 @@ export const CaldasWorld: React.FC<CaldasWorldProps> = ({
   settingsModalOpenRef.current = settingsModalOpen;
   const devMenuOpenRef = useRef(false);
   devMenuOpenRef.current = devMenuOpen;
+  const labModeOpenRef = useRef(false);
+  labModeOpenRef.current = labModeOpen;
+  const onOpenStandaloneLabRef = useRef(onOpenStandaloneLab);
+  onOpenStandaloneLabRef.current = onOpenStandaloneLab;
   const devComboBoxRef = useRef<HTMLDivElement | null>(null);
   const devComboBarRef = useRef<HTMLDivElement | null>(null);
   const devComboLabelRef = useRef<HTMLSpanElement | null>(null);
@@ -1659,6 +1670,67 @@ export const CaldasWorld: React.FC<CaldasWorldProps> = ({
     });
   }, []);
 
+  const handleOpenLabMode = useCallback(() => {
+    try {
+      document.exitPointerLock?.();
+    } catch {
+      // Ignore pointer lock exit errors
+    }
+    setDevMenuOpen(false);
+    if (onOpenStandaloneLabRef.current) {
+      onOpenStandaloneLabRef.current();
+    }
+  }, []);
+
+  const handleExitLabMode = useCallback(() => {
+    const engine = engineRef.current;
+    const adapter = engine?.getValleAdapter();
+    labControllerRef.current?.exit();
+    engine?.setLabModeController(null);
+    adapter?.notifyPausedState(false);
+    labModeOpenRef.current = false;
+    setLabModeOpen(false);
+  }, []);
+
+  useEffect(() => {
+    if (!labModeOpen) return;
+    const ctrl = labControllerRef.current;
+    if (!ctrl) return;
+    const onPointerDown = (e: PointerEvent) => ctrl.handlePointerDown(e);
+    const onPointerMove = (e: PointerEvent) => ctrl.handlePointerMove(e);
+    const onPointerUp = (e: PointerEvent) => ctrl.handlePointerUp(e);
+    const onWheel = (e: WheelEvent) => ctrl.handleWheel(e);
+    const onKeyDown = (e: KeyboardEvent) => ctrl.handleKeyDown(e);
+    const onKeyUp = (e: KeyboardEvent) => ctrl.handleKeyUp(e);
+    const onContextMenu = (e: MouseEvent) => e.preventDefault();
+    window.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('wheel', onWheel, { passive: true });
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('contextmenu', onContextMenu);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('wheel', onWheel);
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('contextmenu', onContextMenu);
+    };
+  }, [labModeOpen]);
+
+  useEffect(() => {
+    return () => {
+      if (labControllerRef.current) {
+        engineRef.current?.setLabModeController(null);
+        labControllerRef.current.dispose();
+        labControllerRef.current = null;
+      }
+    };
+  }, []);
+
   useEffect(() => {
     if (!showRoadInspector || selectedMapId !== 'aburra') return;
     let lastMs = 0;
@@ -2328,6 +2400,7 @@ export const CaldasWorld: React.FC<CaldasWorldProps> = ({
     settingsModalOpenRef,
     settingsCapturingRef,
     devMenuOpenRef,
+    labModeOpenRef,
     zTargetActiveRef,
     policeArrestSeqRef,
     arrestQteBounceRef,
@@ -3302,6 +3375,7 @@ export const CaldasWorld: React.FC<CaldasWorldProps> = ({
               onToggleUseDtm={handleDevToggleUseDtm}
               roadMode={roadMode}
               onToggleRoadMode={handleDevToggleRoadMode}
+              onOpenLabMode={handleOpenLabMode}
               onClearTreeCache={handleDevClearTreeCache}
               onClearGeometryCache={handleDevClearGeometryCache}
               vibrationEnabled={gamepadControls.vibration}
@@ -3611,6 +3685,15 @@ export const CaldasWorld: React.FC<CaldasWorldProps> = ({
               </div>
             )}
           </div>
+        )}
+
+        {labModeOpen && labControllerRef.current && labUiSnapshot && (
+          <LabModeOverlay
+            controller={labControllerRef.current}
+            snapshot={labUiSnapshot}
+            manifest={engineRef.current?.getValleAdapter()?.streamer.getManifest() ?? null}
+            onExit={handleExitLabMode}
+          />
         )}
       </>
     </div>

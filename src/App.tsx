@@ -1,5 +1,6 @@
 import React, { Suspense, lazy, useCallback, useEffect, useRef, useState, useReducer } from 'react';
 import { CaldasWorld } from './components/CaldasWorld';
+import { LabWorldView } from './components/LabWorldView';
 import { TitleScreen } from './components/TitleScreen';
 import { LoadingScreen } from './components/LoadingScreen';
 import { GraphicsSettingsModal, type OptionsTabId } from './components/GraphicsSettingsModal';
@@ -141,6 +142,7 @@ function AppContent() {
   );
   const [aburraManifest, setAburraManifest] = useState<AburraManifestSummary | null>(null);
   const [titleModal, setTitleModal] = useState<'none' | 'map' | 'settings'>('none');
+  const [labStandaloneOpen, setLabStandaloneOpen] = useState<boolean>(false);
   const [titleSettingsCapturing, setTitleSettingsCapturing] = useState<boolean>(false);
   const [titleWaypoint, setTitleWaypoint] = useState<CustomWaypoint | null>(null);
   const [titleGpStatus, setTitleGpStatus] = useState<{
@@ -226,7 +228,13 @@ function AppContent() {
 
   const handleStartGame = useCallback(() => {
     setTitleModal('none');
+    setLabStandaloneOpen(false);
     dispatch({ type: 'START_GAME' });
+  }, []);
+
+  const handleOpenLabModeFromTitle = useCallback(() => {
+    setTitleModal('none');
+    setLabStandaloneOpen(true);
   }, []);
 
   const handleLoadProgress = useCallback((progress: number, label: string) => {
@@ -243,6 +251,7 @@ function AppContent() {
 
   const handleReturnToTitle = useCallback(() => {
     setTitleModal('none');
+    setLabStandaloneOpen(false);
     setDisplaySettings(loadDisplaySettings());
     setGraphicsSettings(loadGraphicsSettings(false));
     setAudioSettings(loadAudioSettings());
@@ -362,6 +371,18 @@ function AppContent() {
     [flow.selectedMapId]
   );
 
+  if (labStandaloneOpen) {
+    return (
+      <LabWorldView
+        initialTileKey="9_63"
+        onExit={() => {
+          setLabStandaloneOpen(false);
+          dispatch({ type: 'RETURN_TO_TITLE' });
+        }}
+      />
+    );
+  }
+
   if (flow.screen === 'title') {
     return (
       <>
@@ -372,6 +393,7 @@ function AppContent() {
           activeModal={titleModal}
           onSelectMap={handleSelectMap}
           onStart={handleStartGame}
+          onOpenLabMode={handleOpenLabModeFromTitle}
           onOpenMap={() => setTitleModal('map')}
           onOpenSettings={() => setTitleModal('settings')}
           onCloseModal={() => setTitleModal('none')}
@@ -435,6 +457,7 @@ function AppContent() {
       <CaldasWorld
         key={flow.engineSessionId}
         selectedMapId={flow.activeMapId ?? 'caldas'}
+        onOpenStandaloneLab={() => setLabStandaloneOpen(true)}
         onLoadProgress={handleLoadProgress}
         onEngineReady={handleEngineReady}
         onEngineError={handleEngineError}

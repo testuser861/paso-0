@@ -16,6 +16,24 @@ export default defineConfig(() => {
         name: 'maps-no-cache',
         configureServer(server) {
           server.middlewares.use((req, res, next) => {
+            if (req.url && req.url.startsWith('/api/aburra/edits-index')) {
+              const editsDir = path.resolve(ROOT_DIR, 'public/maps/aburra/edits');
+              let files: string[] = [];
+              try {
+                if (fs.existsSync(editsDir)) {
+                  files = fs
+                    .readdirSync(editsDir)
+                    .filter((f) => f.endsWith('.json') && !f.startsWith('.'))
+                    .sort();
+                }
+              } catch {
+                files = [];
+              }
+              res.setHeader('Content-Type', 'application/json; charset=utf-8');
+              res.setHeader('Cache-Control', 'no-store');
+              res.end(JSON.stringify({ files }));
+              return;
+            }
             if (req.url && req.url.startsWith('/maps/')) {
               res.setHeader('Cache-Control', 'no-cache');
             }
@@ -24,6 +42,24 @@ export default defineConfig(() => {
         },
         configurePreviewServer(server) {
           server.middlewares.use((req, res, next) => {
+            if (req.url && req.url.startsWith('/api/aburra/edits-index')) {
+              const editsDir = path.resolve(ROOT_DIR, 'public/maps/aburra/edits');
+              let files: string[] = [];
+              try {
+                if (fs.existsSync(editsDir)) {
+                  files = fs
+                    .readdirSync(editsDir)
+                    .filter((f) => f.endsWith('.json') && !f.startsWith('.'))
+                    .sort();
+                }
+              } catch {
+                files = [];
+              }
+              res.setHeader('Content-Type', 'application/json; charset=utf-8');
+              res.setHeader('Cache-Control', 'no-store');
+              res.end(JSON.stringify({ files }));
+              return;
+            }
             if (req.url && req.url.startsWith('/maps/')) {
               res.setHeader('Cache-Control', 'no-cache');
             }

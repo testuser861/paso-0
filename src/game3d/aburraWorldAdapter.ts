@@ -129,6 +129,16 @@ export interface ValleWorldProps3D extends WorldProps3D {
   notifyPausedState: (paused: boolean) => void;
   recordZoneEntryFrameMs: (frameMs: number) => void;
   getStartupMetrics: () => ValleStartupMetrics;
+  setBuildingsVisible: (visible: boolean) => void;
+  setTreesVisible: (visible: boolean) => void;
+  rebuildAffectedTiles: (
+    tileKeys: ReadonlyArray<string>,
+    options?: { syncKeys?: ReadonlyArray<string>; priorityKey?: string }
+  ) => void;
+  onTileMounted: (listener: (tileKey: string) => void) => () => void;
+  auditTileForLab: (tileKey: string) => { tileKey: string; counts: Partial<Record<InvariantId, number>>; total: number };
+  focusAndLoadTileWithNeighbors: (tileKey: string) => Promise<{ centerX: number; centerY: number; centerZ: number } | null>;
+  getActiveCamera: () => THREE.Camera | null;
 }
 
 export interface ValleAdapterOptions {
@@ -1197,6 +1207,38 @@ export function createValleWorldProps3D(
           recent: startupMetrics.zoneTimings.recent.slice(),
         },
       };
+    },
+    setBuildingsVisible(visible: boolean) {
+      world.setBuildingsVisible(visible);
+    },
+    setTreesVisible(visible: boolean) {
+      world.setTreesVisible(visible);
+    },
+    rebuildAffectedTiles(
+      tileKeys: ReadonlyArray<string>,
+      options?: { syncKeys?: ReadonlyArray<string>; priorityKey?: string }
+    ) {
+      world.rebuildAffectedTiles(tileKeys, options);
+    },
+    onTileMounted(listener: (tileKey: string) => void) {
+      return world.onTileMounted(listener);
+    },
+    auditTileForLab(tileKey: string) {
+      return world.auditTileForLab(tileKey);
+    },
+    focusAndLoadTileWithNeighbors(tileKey: string) {
+      teleportFocusLock = { x: lastFocusX, z: lastFocusZ, untilMs: performance.now() + 4000 };
+      return world.focusAndLoadTileWithNeighbors(tileKey).then((res) => {
+        if (res) {
+          lastFocusX = res.centerX;
+          lastFocusZ = res.centerZ;
+          teleportFocusLock = { x: res.centerX, z: res.centerZ, untilMs: performance.now() + 1500 };
+        }
+        return res;
+      });
+    },
+    getActiveCamera() {
+      return mainCamera ?? camera ?? null;
     },
     dispose() {
       disposed = true;

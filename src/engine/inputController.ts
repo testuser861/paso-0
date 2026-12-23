@@ -62,6 +62,7 @@ export interface InputControllerHooks {
   settingsModalOpenRef: { current: boolean };
   settingsCapturingRef: { current: boolean };
   devMenuOpenRef: { current: boolean };
+  labModeOpenRef?: { current: boolean };
   zTargetActiveRef: { current: boolean };
   policeArrestSeqRef: { current: PoliceArrestSequenceState | null };
   arrestQteBounceRef: { current: number };
@@ -309,6 +310,10 @@ export class InputController {
       }
     }
 
+    if (h.labModeOpenRef?.current) {
+      return;
+    }
+
     if (h.devMenuOpenRef.current) {
       if (code === 'Escape') {
         e.preventDefault();
@@ -536,7 +541,8 @@ export class InputController {
       h.phaseRef.current !== 'playing' ||
       h.mapModalOpenRef.current ||
       h.settingsModalOpenRef.current ||
-      h.devMenuOpenRef.current
+      h.devMenuOpenRef.current ||
+      h.labModeOpenRef?.current
     ) {
       return;
     }
@@ -565,7 +571,8 @@ export class InputController {
       h.phaseRef.current !== 'playing' ||
       h.mapModalOpenRef.current ||
       h.settingsModalOpenRef.current ||
-      h.devMenuOpenRef.current
+      h.devMenuOpenRef.current ||
+      h.labModeOpenRef?.current
     ) {
       return;
     }
@@ -599,7 +606,8 @@ export class InputController {
       h.phaseRef.current !== 'playing' ||
       h.mapModalOpenRef.current ||
       h.settingsModalOpenRef.current ||
-      h.devMenuOpenRef.current
+      h.devMenuOpenRef.current ||
+      h.labModeOpenRef?.current
     ) {
       return;
     }
@@ -778,6 +786,7 @@ export class InputController {
       !h.mapModalOpenRef.current &&
       !h.settingsModalOpenRef.current &&
       !h.devMenuOpenRef.current &&
+      !h.labModeOpenRef?.current &&
       document.pointerLockElement !== canvasEl
     ) {
       try {
@@ -798,7 +807,8 @@ export class InputController {
       h.phaseRef.current !== 'playing' ||
       h.mapModalOpenRef.current ||
       h.settingsModalOpenRef.current ||
-      h.devMenuOpenRef.current
+      h.devMenuOpenRef.current ||
+      h.labModeOpenRef?.current
     ) {
       return;
     }

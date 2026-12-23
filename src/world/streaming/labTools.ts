@@ -1,0 +1,631 @@
+import type { LabWorldPoint, RoadClassId } from './roadEdits';
+import type { AburraManifest, TileBuilding } from './types';
+
+export interface LabRoadTypePreset {
+  roadClass: RoadClassId;
+  hotkey: string;
+  label: string;
+  widthM: number;
+  color: string;
+  sidewalkDefault: boolean;
+}
+
+export const LAB_ROAD_TYPES: ReadonlyArray<LabRoadTypePreset> = [
+  { roadClass: 0, hotkey: '1', label: 'Troncal', widthM: 11.0, color: '#ef4444', sidewalkDefault: true },
+  { roadClass: 1, hotkey: '2', label: 'Primaria', widthM: 9.0, color: '#f97316', sidewalkDefault: true },
+  { roadClass: 2, hotkey: '3', label: 'Secundaria', widthM: 7.5, color: '#eab308', sidewalkDefault: true },
+  { roadClass: 3, hotkey: '4', label: 'Residencial', widthM: 6.0, color: '#94a3b8', sidewalkDefault: true },
+  { roadClass: 4, hotkey: '5', label: 'Servicio', widthM: 4.0, color: '#64748b', sidewalkDefault: false },
+  { roadClass: 5, hotkey: '6', label: 'Sendero', widthM: 3.5, color: '#22c55e', sidewalkDefault: false },
+];
+
+export type LabToolId =
+  | 'select'
+  | 'build'
+  | 'move'
+  | 'upgrade'
+  | 'connect'
+  | 'split'
+  | 'demolish'
+  | 'terrain';
+
+export type LabDrawMode = 'straight' | 'curve' | 'free';
+export type LabTerrainBrushMode = 'raise' | 'lower' | 'flatten' | 'smooth';
+
+export interface LabWorldRoad {
+  osmId: number;
+  label: string;
+  tileKey: string;
+  isLabNew: boolean;
+  roadClass: RoadClassId;
+  widthM: number;
+  oneway: -1 | 0 | 1;
+  name: string;
+  bridge: boolean;
+  tunnel: boolean;
+  layer: number;
+  sidewalkLeft: boolean;
+  sidewalkRight: boolean;
+  points: LabWorldPoint[];
+}
+
+export interface LabSnapOptions {
+  snapToRoads: boolean;
+  snapAngles15: boolean;
+  snapGuides: boolean;
+  snapRadiusM?: number;
+}
+
+export interface LabSnapResult {
+  x: number;
+  z: number;
+  y?: number;
+  kind: 'none' | 'node' | 'road' | 'angle' | 'parallel' | 'perpendicular';
+  roadOsmId?: number;
+  nodeIndex?: number;
+  guideSegment?: [LabWorldPoint, LabWorldPoint];
+  label?: string;
+}
+
+export interface LabValidationMetrics {
+  valid: boolean;
+  reasons: string[];
+  lengthM: number;
+  maxSlopePct: number;
+  avgSlopePct: number;
+  angleDeg: number;
+  autoBridge: boolean;
+  autoTunnel: boolean;
+  crossingRoadIds: number[];
+}
+
+export function getRoadPreset(roadClass: number): LabRoadTypePreset {
+  const idx = Math.max(0, Math.min(LAB_ROAD_TYPES.length - 1, Math.round(roadClass)));
+  return LAB_ROAD_TYPES[idx];
+}
+
+export function worldToTileCoords(
+  x: number,
+  z: number,
+  manifest: Pick<AburraManifest, 'tileSize' | 'gridOriginXZ'>
+): { ix: number; iz: number; key: string; centerX: number; centerZ: number } {
+  const ix = Math.floor((x - manifest.gridOriginXZ.minX) / manifest.tileSize);
+  const iz = Math.floor((z - manifest.gridOriginXZ.minZ) / manifest.tileSize);
+  const centerX = manifest.gridOriginXZ.minX + (ix + 0.5) * manifest.tileSize;
+  const centerZ = manifest.gridOriginXZ.minZ + (iz + 0.5) * manifest.tileSize;
+  return { ix, iz, key: `${ix}_${iz}`, centerX, centerZ };
+}
+
+export function tileKeyToCenterWorld(
+  key: string,
+  manifest: Pick<AburraManifest, 'tileSize' | 'gridOriginXZ'>
+): { ix: number; iz: number; centerX: number; centerZ: number } | null {
+  const m = /^(-?\d+)_(-?\d+)$/.exec(key.trim());
+  if (!m) return null;
+  const ix = Number(m[1]);
+  const iz = Number(m[2]);
+  return {
+    ix,
+    iz,
+    centerX: manifest.gridOriginXZ.minX + (ix + 0.5) * manifest.tileSize,
+    centerZ: manifest.gridOriginXZ.minZ + (iz + 0.5) * manifest.tileSize,
+  };
+}
+
+/** Samples a quadratic Bezier curve from start -> control -> end. */
+export function sampleQuadraticBezier(
+  start: LabWorldPoint,
+  control: LabWorldPoint,
+  end: LabWorldPoint,
+  segments = 16
+): LabWorldPoint[] {
+  const pts: LabWorldPoint[] = [];
+  const n = Math.max(4, segments);
+  for (let i = 0; i <= n; i++) {
+    const t = i / n;
+    const it = 1 - t;
+    const x = it * it * start.x + 2 * it * t * control.x + t * t * end.x;
+    const z = it * it * start.z + 2 * it * t * control.z + t * t * end.z;
+    let y: number | undefined;
+    if (start.y !== undefined && end.y !== undefined) {
+      const cy = control.y !== undefined ? control.y : (start.y + end.y) * 0.5;
+      y = it * it * start.y + 2 * it * t * cy + t * t * end.y;
+    }
+    pts.push({ x, z, y });
+  }
+  return pts;
+}
+
+/** Simplifies and lightly smooths a freehand drag polyline. */
+export function simplifyAndSmoothFreehand(raw: ReadonlyArray<LabWorldPoint>, minSpacingM = 4.5): LabWorldPoint[] {
+  if (raw.length < 2) return raw.map((p) => ({ ...p }));
+  const filtered: LabWorldPoint[] = [{ ...raw[0] }];
+  for (let i = 1; i < raw.length - 1; i++) {
+    const prev = filtered[filtered.length - 1];
+    if (Math.hypot(raw[i].x - prev.x, raw[i].z - prev.z) >= minSpacingM) {
+      filtered.push({ ...raw[i] });
+    }
+  }
+  filtered.push({ ...raw[raw.length - 1] });
+  if (filtered.length <= 2) return filtered;
+  // Single Chaikin-style midpoint Laplacian pass preserving endpoints
+  const out: LabWorldPoint[] = [filtered[0]];
+  for (let i = 1; i < filtered.length - 1; i++) {
+    const a = filtered[i - 1];
+    const b = filtered[i];
+    const c = filtered[i + 1];
+    out.push({
+      x: a.x * 0.25 + b.x * 0.5 + c.x * 0.25,
+      z: a.z * 0.25 + b.z * 0.5 + c.z * 0.25,
+      y: b.y,
+    });
+  }
+  out.push(filtered[filtered.length - 1]);
+  return out;
+}
+
+export function closestPointOnSegmentXZ(
+  px: number,
+  pz: number,
+  ax: number,
+  az: number,
+  bx: number,
+  bz: number
+): { x: number; z: number; t: number; dist: number } {
+  const dx = bx - ax;
+  const dz = bz - az;
+  const lenSq = dx * dx + dz * dz;
+  if (lenSq < 1e-8) {
+    return { x: ax, z: az, t: 0, dist: Math.hypot(px - ax, pz - az) };
+  }
+  const t = Math.max(0, Math.min(1, ((px - ax) * dx + (pz - az) * dz) / lenSq));
+  const cx = ax + dx * t;
+  const cz = az + dz * t;
+  return { x: cx, z: cz, t, dist: Math.hypot(px - cx, pz - cz) };
+}
+
+export function segmentIntersectionXZ(
+  a: LabWorldPoint,
+  b: LabWorldPoint,
+  c: LabWorldPoint,
+  d: LabWorldPoint
+): { x: number; z: number; t: number; u: number } | null {
+  const rX = b.x - a.x;
+  const rZ = b.z - a.z;
+  const sX = d.x - c.x;
+  const sZ = d.z - c.z;
+  const denom = rX * sZ - rZ * sX;
+  if (Math.abs(denom) < 1e-7) return null;
+  const qpx = c.x - a.x;
+  const qpz = c.z - a.z;
+  const t = (qpx * sZ - qpz * sX) / denom;
+  const u = (qpx * rZ - qpz * rX) / denom;
+  if (t > 0.01 && t < 0.99 && u > 0.01 && u < 0.99) {
+    return { x: a.x + t * rX, z: a.z + t * rZ, t, u };
+  }
+  return null;
+}
+
+export function computeSnapPoint(
+  worldX: number,
+  worldZ: number,
+  roads: ReadonlyArray<LabWorldRoad>,
+  anchor: LabWorldPoint | null,
+  options: LabSnapOptions,
+  excludeOsmId?: number
+): LabSnapResult {
+  const snapR = options.snapRadiusM ?? 10.0;
+
+  if (options.snapToRoads) {
+    // 1. Node snapping takes priority
+    let bestNodeDist = snapR;
+    let bestNode: LabSnapResult | null = null;
+    for (let i = 0; i < roads.length; i++) {
+      const r = roads[i];
+      if (excludeOsmId !== undefined && r.osmId === excludeOsmId) continue;
+      for (let j = 0; j < r.points.length; j++) {
+        const p = r.points[j];
+        const d = Math.hypot(p.x - worldX, p.z - worldZ);
+        if (d < bestNodeDist) {
+          bestNodeDist = d;
+          bestNode = {
+            x: p.x,
+            z: p.z,
+            y: p.y,
+            kind: 'node',
+            roadOsmId: r.osmId,
+            nodeIndex: j,
+            label: `Nodo ${j} (${r.label})`,
+          };
+        }
+      }
+    }
+    if (bestNode) return bestNode;
+
+    // 2. Segment snapping
+    let bestSegDist = snapR * 0.85;
+    let bestSeg: LabSnapResult | null = null;
+    for (let i = 0; i < roads.length; i++) {
+      const r = roads[i];
+      if (excludeOsmId !== undefined && r.osmId === excludeOsmId) continue;
+      for (let j = 0; j < r.points.length - 1; j++) {
+        const a = r.points[j];
+        const b = r.points[j + 1];
+        const hit = closestPointOnSegmentXZ(worldX, worldZ, a.x, a.z, b.x, b.z);
+        if (hit.dist < bestSegDist) {
+          bestSegDist = hit.dist;
+          const y = a.y !== undefined && b.y !== undefined ? a.y + (b.y - a.y) * hit.t : undefined;
+          bestSeg = {
+            x: hit.x,
+            z: hit.z,
+            y,
+            kind: 'road',
+            roadOsmId: r.osmId,
+            label: `Sobre ${r.label}`,
+          };
+        }
+      }
+    }
+    if (bestSeg) return bestSeg;
+  }
+
+  let rx = worldX;
+  let rz = worldZ;
+
+  // 3. Parallel / perpendicular guide snapping against nearest road near anchor
+  if (anchor && options.snapGuides) {
+    const dx = worldX - anchor.x;
+    const dz = worldZ - anchor.z;
+    const len = Math.hypot(dx, dz);
+    if (len >= 3.0) {
+      const curAngle = Math.atan2(dz, dx);
+      let bestAngleDiff = (6.5 * Math.PI) / 180;
+      let snappedAngle: number | null = null;
+      let kind: 'parallel' | 'perpendicular' = 'parallel';
+      let guideSeg: [LabWorldPoint, LabWorldPoint] | undefined;
+
+      for (let i = 0; i < roads.length; i++) {
+        const r = roads[i];
+        for (let j = 0; j < r.points.length - 1; j++) {
+          const a = r.points[j];
+          const b = r.points[j + 1];
+          const midDist = Math.hypot((a.x + b.x) * 0.5 - anchor.x, (a.z + b.z) * 0.5 - anchor.z);
+          if (midDist > 120) continue;
+          const segAngle = Math.atan2(b.z - a.z, b.x - a.x);
+          const candidates: Array<{ ang: number; k: 'parallel' | 'perpendicular' }> = [
+            { ang: segAngle, k: 'parallel' },
+            { ang: segAngle + Math.PI, k: 'parallel' },
+            { ang: segAngle + Math.PI * 0.5, k: 'perpendicular' },
+            { ang: segAngle - Math.PI * 0.5, k: 'perpendicular' },
+          ];
+          for (const c of candidates) {
+            let diff = c.ang - curAngle;
+            while (diff > Math.PI) diff -= Math.PI * 2;
+            while (diff < -Math.PI) diff += Math.PI * 2;
+            const ad = Math.abs(diff);
+            if (ad < bestAngleDiff) {
+              bestAngleDiff = ad;
+              snappedAngle = c.ang;
+              kind = c.k;
+              guideSeg = [anchor, { x: anchor.x + Math.cos(c.ang) * len, z: anchor.z + Math.sin(c.ang) * len }];
+            }
+          }
+        }
+      }
+
+      if (snappedAngle !== null) {
+        rx = anchor.x + Math.cos(snappedAngle) * len;
+        rz = anchor.z + Math.sin(snappedAngle) * len;
+        return {
+          x: rx,
+          z: rz,
+          kind,
+          guideSegment: guideSeg,
+          label: kind === 'parallel' ? 'Paralelo' : 'Perpendicular',
+        };
+      }
+    }
+  }
+
+  // 4. 15° angle snapping relative to anchor
+  if (anchor && options.snapAngles15) {
+    const dx = worldX - anchor.x;
+    const dz = worldZ - anchor.z;
+    const len = Math.hypot(dx, dz);
+    if (len >= 2.0) {
+      const step = (15 * Math.PI) / 180;
+      const ang = Math.round(Math.atan2(dz, dx) / step) * step;
+      rx = anchor.x + Math.cos(ang) * len;
+      rz = anchor.z + Math.sin(ang) * len;
+      return {
+        x: rx,
+        z: rz,
+        kind: 'angle',
+        guideSegment: [anchor, { x: rx, z: rz }],
+        label: `${Math.round(((ang * 180) / Math.PI + 360) % 360)}°`,
+      };
+    }
+  }
+
+  return { x: rx, z: rz, kind: 'none' };
+}
+
+function pointInPolygonXZ(px: number, pz: number, polyWorld: ReadonlyArray<[number, number]>): boolean {
+  let inside = false;
+  for (let i = 0, j = polyWorld.length - 1; i < polyWorld.length; j = i++) {
+    const xi = polyWorld[i][0];
+    const zi = polyWorld[i][1];
+    const xj = polyWorld[j][0];
+    const zj = polyWorld[j][1];
+    const intersect = zi > pz !== zj > pz && px < ((xj - xi) * (pz - zi)) / (zj - zi + 1e-12) + xi;
+    if (intersect) inside = !inside;
+  }
+  return inside;
+}
+
+export interface WorldBuildingFootprint {
+  osmId: number;
+  polyWorld: Array<[number, number]>;
+}
+
+export function tileBuildingsToWorld(
+  buildings: ReadonlyArray<TileBuilding>,
+  centerX: number,
+  centerZ: number
+): WorldBuildingFootprint[] {
+  const out: WorldBuildingFootprint[] = [];
+  for (let i = 0; i < buildings.length; i++) {
+    const b = buildings[i];
+    const n = b.polyDm.length >> 1;
+    if (n < 3) continue;
+    const polyWorld: Array<[number, number]> = [];
+    for (let j = 0; j < n; j++) {
+      polyWorld.push([centerX + b.polyDm[j * 2] * 0.1, centerZ + b.polyDm[j * 2 + 1] * 0.1]);
+    }
+    out.push({ osmId: b.osmId, polyWorld });
+  }
+  return out;
+}
+
+export function computePolylineLengthM(points: ReadonlyArray<LabWorldPoint>): number {
+  let total = 0;
+  for (let i = 0; i < points.length - 1; i++) {
+    total += Math.hypot(points[i + 1].x - points[i].x, points[i + 1].z - points[i].z);
+  }
+  return total;
+}
+
+export function validateRoadDraft(
+  points: ReadonlyArray<LabWorldPoint>,
+  widthM: number,
+  elevationOffsetM: number,
+  sampleTerrainY: (x: number, z: number) => number,
+  existingRoads: ReadonlyArray<LabWorldRoad>,
+  buildings: ReadonlyArray<WorldBuildingFootprint>
+): LabValidationMetrics {
+  const reasons: string[] = [];
+  if (points.length < 2) {
+    return {
+      valid: false,
+      reasons: ['Selecciona al menos 2 puntos.'],
+      lengthM: 0,
+      maxSlopePct: 0,
+      avgSlopePct: 0,
+      angleDeg: 0,
+      autoBridge: false,
+      autoTunnel: false,
+      crossingRoadIds: [],
+    };
+  }
+
+  const lengthM = computePolylineLengthM(points);
+  if (lengthM < 2.0) {
+    reasons.push('Longitud demasiado corta (mínimo 2 m).');
+  }
+
+  let maxSlopePct = 0;
+  let totalRise = 0;
+  let minClearanceToTerrain = Infinity;
+  let maxDepthBelowTerrain = -Infinity;
+
+  for (let i = 0; i < points.length; i++) {
+    const ty = sampleTerrainY(points[i].x, points[i].z);
+    const py = points[i].y ?? ty + elevationOffsetM;
+    const diff = py - ty;
+    if (diff < minClearanceToTerrain) minClearanceToTerrain = diff;
+    if (-diff > maxDepthBelowTerrain) maxDepthBelowTerrain = -diff;
+    if (i > 0) {
+      const segLen = Math.hypot(points[i].x - points[i - 1].x, points[i].z - points[i - 1].z);
+      if (segLen > 0.25) {
+        const prevY = points[i - 1].y ?? sampleTerrainY(points[i - 1].x, points[i - 1].z) + elevationOffsetM;
+        const slope = (Math.abs(py - prevY) / segLen) * 100;
+        if (slope > maxSlopePct) maxSlopePct = slope;
+        totalRise += Math.abs(py - prevY);
+      }
+    }
+  }
+  const avgSlopePct = lengthM > 0.25 ? (totalRise / lengthM) * 100 : 0;
+  const angleDeg =
+    ((Math.atan2(points[points.length - 1].z - points[0].z, points[points.length - 1].x - points[0].x) * 180) /
+      Math.PI +
+      360) %
+    360;
+
+  if (maxSlopePct > 35) {
+    reasons.push(`Pendiente excesiva (${maxSlopePct.toFixed(1)}%, máx. 35%).`);
+  }
+
+  // Check impossible sharp hairpin turns
+  for (let i = 1; i < points.length - 1; i++) {
+    const ax = points[i].x - points[i - 1].x;
+    const az = points[i].z - points[i - 1].z;
+    const bx = points[i + 1].x - points[i].x;
+    const bz = points[i + 1].z - points[i].z;
+    const la = Math.hypot(ax, az);
+    const lb = Math.hypot(bx, bz);
+    if (la > 0.5 && lb > 0.5) {
+      const cos = Math.max(-1, Math.min(1, (ax * bx + az * bz) / (la * lb)));
+      const turnDeg = (Math.acos(cos) * 180) / Math.PI;
+      if (turnDeg > 125) {
+        reasons.push(`Curva imposible (${Math.round(turnDeg)}°).`);
+        break;
+      }
+    }
+  }
+
+  const autoTunnel = elevationOffsetM <= -2.5 || maxDepthBelowTerrain >= 2.5;
+  let autoBridge = false;
+  const crossingRoadIds: number[] = [];
+
+  for (let i = 0; i < points.length - 1; i++) {
+    const a = points[i];
+    const b = points[i + 1];
+    for (let rIdx = 0; rIdx < existingRoads.length; rIdx++) {
+      const r = existingRoads[rIdx];
+      for (let j = 0; j < r.points.length - 1; j++) {
+        const hit = segmentIntersectionXZ(a, b, r.points[j], r.points[j + 1]);
+        if (!hit) continue;
+        if (!crossingRoadIds.includes(r.osmId)) crossingRoadIds.push(r.osmId);
+        const myY =
+          (a.y ?? sampleTerrainY(a.x, a.z) + elevationOffsetM) * (1 - hit.t) +
+          (b.y ?? sampleTerrainY(b.x, b.z) + elevationOffsetM) * hit.t;
+        const otherY =
+          (r.points[j].y ?? sampleTerrainY(r.points[j].x, r.points[j].z)) * (1 - hit.u) +
+          (r.points[j + 1].y ?? sampleTerrainY(r.points[j + 1].x, r.points[j + 1].z)) * hit.u;
+        if (myY - otherY >= 4.2) {
+          autoBridge = true;
+        }
+      }
+    }
+  }
+  if (elevationOffsetM >= 4.5 && !autoTunnel) {
+    autoBridge = true;
+  }
+
+  // Building collision check only when on surface (bridges above or tunnels below pass freely)
+  if (!autoBridge && !autoTunnel && buildings.length > 0) {
+    const halfW = Math.max(1.0, widthM * 0.42);
+    let collided = false;
+    for (let i = 0; i < points.length - 1 && !collided; i++) {
+      const a = points[i];
+      const b = points[i + 1];
+      const segLen = Math.hypot(b.x - a.x, b.z - a.z);
+      const samples = Math.max(2, Math.ceil(segLen / 3.0));
+      for (let s = 1; s < samples && !collided; s++) {
+        const t = s / samples;
+        const px = a.x + (b.x - a.x) * t;
+        const pz = a.z + (b.z - a.z) * t;
+        for (let bi = 0; bi < buildings.length; bi++) {
+          const poly = buildings[bi].polyWorld;
+          if (pointInPolygonXZ(px, pz, poly)) {
+            reasons.push('Colisión con un edificio. Eleva la vía o rodéalo.');
+            collided = true;
+            break;
+          }
+          // Light margin check against vertices
+          for (let vi = 0; vi < poly.length; vi++) {
+            if (Math.hypot(px - poly[vi][0], pz - poly[vi][1]) < halfW * 0.55) {
+              reasons.push('Muy cerca de un edificio. Ajusta el trazo o eleva la vía.');
+              collided = true;
+              break;
+            }
+          }
+          if (collided) break;
+        }
+      }
+    }
+  }
+
+  return {
+    valid: reasons.length === 0,
+    reasons,
+    lengthM,
+    maxSlopePct,
+    avgSlopePct,
+    angleDeg,
+    autoBridge,
+    autoTunnel,
+    crossingRoadIds,
+  };
+}
+
+/** Smooths elevations along a polyline while preserving endpoints. */
+export function smoothRoadHeights(points: ReadonlyArray<LabWorldPoint>, sampleTerrainY: (x: number, z: number) => number, passes = 2): LabWorldPoint[] {
+  const out = points.map((p) => ({
+    ...p,
+    y: p.y ?? sampleTerrainY(p.x, p.z),
+  }));
+  if (out.length <= 2) return out;
+  for (let pass = 0; pass < passes; pass++) {
+    const nextY = out.map((p) => p.y!);
+    for (let i = 1; i < out.length - 1; i++) {
+      nextY[i] = out[i - 1].y! * 0.25 + out[i].y! * 0.5 + out[i + 1].y! * 0.25;
+    }
+    for (let i = 1; i < out.length - 1; i++) {
+      out[i].y = Math.round(nextY[i] * 10) / 10;
+    }
+  }
+  return out;
+}
+
+/** Sets constant linear slope by distance between index A and index B. */
+export function applyConstantSlope(
+  points: ReadonlyArray<LabWorldPoint>,
+  sampleTerrainY: (x: number, z: number) => number,
+  idxA = 0,
+  idxB = points.length - 1
+): LabWorldPoint[] {
+  const out = points.map((p) => ({ ...p, y: p.y ?? sampleTerrainY(p.x, p.z) }));
+  const lo = Math.max(0, Math.min(idxA, idxB));
+  const hi = Math.min(out.length - 1, Math.max(idxA, idxB));
+  if (hi <= lo) return out;
+  const dists = [0];
+  for (let i = lo + 1; i <= hi; i++) {
+    dists.push(dists[dists.length - 1] + Math.hypot(out[i].x - out[i - 1].x, out[i].z - out[i - 1].z));
+  }
+  const total = dists[dists.length - 1] || 1;
+  const y0 = out[lo].y!;
+  const y1 = out[hi].y!;
+  for (let i = lo; i <= hi; i++) {
+    out[i].y = Math.round((y0 + (y1 - y0) * (dists[i - lo] / total)) * 10) / 10;
+  }
+  return out;
+}
+
+/** Splits a road polyline into two halves at the closest point to (wx, wz). */
+export function splitPolylineAtPoint(
+  points: ReadonlyArray<LabWorldPoint>,
+  wx: number,
+  wz: number,
+  sampleTerrainY: (x: number, z: number) => number
+): { first: LabWorldPoint[]; second: LabWorldPoint[]; splitPoint: LabWorldPoint } | null {
+  if (points.length < 2) return null;
+  let bestDist = Infinity;
+  let bestIdx = 0;
+  let bestT = 0.5;
+  let bestX = wx;
+  let bestZ = wz;
+  for (let i = 0; i < points.length - 1; i++) {
+    const hit = closestPointOnSegmentXZ(wx, wz, points[i].x, points[i].z, points[i + 1].x, points[i + 1].z);
+    if (hit.dist < bestDist) {
+      bestDist = hit.dist;
+      bestIdx = i;
+      bestT = hit.t;
+      bestX = hit.x;
+      bestZ = hit.z;
+    }
+  }
+  const a = points[bestIdx];
+  const b = points[bestIdx + 1];
+  const y =
+    a.y !== undefined && b.y !== undefined
+      ? Math.round((a.y + (b.y - a.y) * bestT) * 10) / 10
+      : Math.round(sampleTerrainY(bestX, bestZ) * 10) / 10;
+  const splitPoint: LabWorldPoint = { x: bestX, z: bestZ, y };
+  const first: LabWorldPoint[] = points.slice(0, bestIdx + 1).map((p) => ({ ...p }));
+  first.push({ ...splitPoint });
+  const second: LabWorldPoint[] = [{ ...splitPoint }];
+  for (let i = bestIdx + 1; i < points.length; i++) second.push({ ...points[i] });
+  if (first.length < 2 || second.length < 2) return null;
+  return { first, second, splitPoint };
+}

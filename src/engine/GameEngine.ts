@@ -5,6 +5,7 @@ import { InputController } from './inputController';
 import { createOutdoorEnvironmentCubemaps } from '../game3d/environmentCubemap3d';
 import { GameAudio, computeSirenSpatialMix } from '../game/audio';
 import { getActiveMap } from '../game/activeMap';
+import type { LabModeController } from '../game3d/LabModeController';
 import {
   elevationMetersAtXZ,
   findNearestRoadNode,
@@ -844,6 +845,7 @@ export class GameEngine {
   private readonly weatherRig!: Weather3DRig;
   private readonly worldProps!: WorldProps3D;
   private readonly valleAdapter: ValleWorldProps3D | null = null;
+  private labModeController: LabModeController | null = null;
   private lastSafeValleX: number | null = null;
   private lastSafeValleZ: number | null = null;
   private lastValleZoneWarning: string | null = null;
@@ -2101,6 +2103,18 @@ export class GameEngine {
     return this.valleAdapter;
   }
 
+  public getScene(): THREE.Scene {
+    return this.scene;
+  }
+
+  public setLabModeController(controller: LabModeController | null): void {
+    this.labModeController = controller;
+  }
+
+  public getLabModeController(): LabModeController | null {
+    return this.labModeController;
+  }
+
   public requestDebugScreenshot(mapId = 'caldas'): Promise<DebugScreenshotResult> {
     if (this.pendingDebugScreenshot) {
       window.clearTimeout(this.pendingDebugScreenshot.timer);
@@ -2711,6 +2725,7 @@ export class GameEngine {
         settingsModalOpenRef.current ||
         mapModalOpenRef.current ||
         devMenuOpenRef.current ||
+        Boolean(this.labModeController?.isActive()) ||
         f.phase === 'title' ||
         f.phase === 'paused' ||
         f.phase === 'gameover';
@@ -3198,6 +3213,7 @@ export class GameEngine {
   }
 
   private updateSimulation(dt: number): void {
+    if (this.labModeController?.isActive()) return;
     const f = this.frame;
     const st = this.st;
     const {
@@ -5808,6 +5824,10 @@ export class GameEngine {
   }
 
   private updateCamera(dt: number): void {
+    if (this.labModeController?.isActive()) {
+      this.labModeController.updateCamera(this.camera, dt);
+      return;
+    }
     const f = this.frame;
     const st = this.st;
     const {

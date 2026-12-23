@@ -1,0 +1,1256 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Activity,
+  ArrowDown,
+  ArrowUp,
+  Building2,
+  ChevronDown,
+  ChevronUp,
+  Compass,
+  Download,
+  Eraser,
+  Eye,
+  EyeOff,
+  FolderOpen,
+  Grid,
+  Link2,
+  Magnet,
+  Map as MapIcon,
+  Mountain,
+  MousePointer2,
+  Move,
+  PencilRuler,
+  Plus,
+  Minus,
+  Redo2,
+  Route,
+  Ruler,
+  Scissors,
+  SlidersHorizontal,
+  Sparkles,
+  Spline,
+  Trash2,
+  Trees,
+  Undo2,
+  Upload,
+  Waves,
+  X,
+} from 'lucide-react';
+import type { LabModeController, LabUiSnapshot } from '../game3d/LabModeController';
+import {
+  LAB_ROAD_TYPES,
+  getRoadPreset,
+  type LabDrawMode,
+  type LabTerrainBrushMode,
+  type LabToolId,
+} from '../world/streaming/labTools';
+import { parseTileEditFileJson, type RoadClassId } from '../world/streaming/roadEdits';
+import type { AburraManifest } from '../world/streaming/types';
+import { INVARIANT_COLORS, type InvariantId } from '../world/streaming/redVialAudit';
+
+interface LabModeOverlayProps {
+  controller: LabModeController;
+  snapshot: LabUiSnapshot;
+  manifest: AburraManifest | null;
+  onExit: () => void;
+}
+
+const TOOL_TIP: Record<LabToolId, string> = {
+  build: 'Haz clic para trazar una calle · Clic derecho cancela · Re Pág / Av Pág sube o baja',
+  select: 'Toca cualquier calle para verla o editarla · WASD mueve · Rueda gira y acerca',
+  move: 'Toca una calle y arrastra sus bolitas azules (Shift para altura) o cuadros para curvar',
+  upgrade: 'Toca una calle para cambiar su tipo, ancho, andenes, puente o túnel',
+  connect: 'Toca una punta suelta y luego otra calle para unirlas',
+  split: 'Toca cualquier punto de una calle para partirla en dos',
+  demolish: 'Toca una calle en rojo para quitarla (puedes deshacer)',
+  terrain: 'Arrastra sobre el suelo para moldear montañas y huecos',
+};
+
+const DRAW_MODES: ReadonlyArray<{ id: LabDrawMode; label: string; icon: React.ComponentType<{ className?: string }> }> = [
+  { id: 'straight', label: 'Recto', icon: Minus },
+  { id: 'curve', label: 'Curvo', icon: Spline },
+  { id: 'free', label: 'Libre', icon: Waves },
+];
+
+const TERRAIN_MODES: ReadonlyArray<{ id: LabTerrainBrushMode; label: string }> = [
+  { id: 'raise', label: 'Subir' },
+  { id: 'lower', label: 'Bajar' },
+  { id: 'flatten', label: 'Aplanar' },
+  { id: 'smooth', label: 'Suavizar' },
+];
+
+const DOCK_TOOLS: ReadonlyArray<{
+  id: LabToolId;
+  icon: React.ComponentType<{ className?: string }>;
+  label: string;
+  hotkey: string;
+  danger?: boolean;
+}> = [
+  { id: 'build', icon: Route, label: 'Calles', hotkey: '1–6' },
+  { id: 'select', icon: MousePointer2, label: 'Ver', hotkey: 'Esc' },
+  { id: 'move', icon: Move, label: 'Mover', hotkey: 'M' },
+  { id: 'upgrade', icon: SlidersHorizontal, label: 'Editar', hotkey: 'U' },
+  { id: 'connect', icon: Link2, label: 'Unir', hotkey: 'C' },
+  { id: 'split', icon: Scissors, label: 'Partir', hotkey: 'X' },
+  { id: 'terrain', icon: Mountain, label: 'Terreno', hotkey: 'G' },
+  { id: 'demolish', icon: Eraser, label: 'Borrar', hotkey: 'B', danger: true },
+];
+
+export const LabModeOverlay: React.FC<LabModeOverlayProps> = ({
+  controller,
+  snapshot,
+  manifest,
+  onExit,
+}) => {
+  const [tileInput, setTileInput] = useState(snapshot.activeTileKey);
+  const [openMenu, setOpenMenu] = useState<'none' | 'map' | 'view' | 'changes'>('none');
+  const [showSnapOptions, setShowSnapOptions] = useState(false);
+  const [showHeightsPanel, setShowHeightsPanel] = useState(false);
+  const [importError, setImportError] = useState<string | null>(null);
+  const minimapCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    setTileInput(snapshot.activeTileKey);
+  }, [snapshot.activeTileKey]);
+
+  const editedTileSet = useMemo(() => new Set(snapshot.editFiles.map((f) => f.tileId)), [snapshot.editFiles]);
+  const undownloadedSet = useMemo(() => new Set(snapshot.undownloadedTiles), [snapshot.undownloadedTiles]);
+
+  const totalChangesCount = useMemo(() => {
+    let total = 0;
+    for (const f of snapshot.editFiles) {
+      total += f.newRoads.length + f.modifiedRoads.length + f.deletedRoadIds.length + f.terrainEdits.length;
+    }
+    return total;
+  }, [snapshot.editFiles]);
+
+  // Draw interactive tile minimap when the Map popover is open
+  useEffect(() => {
+    if (openMenu !== 'map' || !manifest || !minimapCanvasRef.current) return;
+    const canvas = minimapCanvasRef.current;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    const cols = manifest.cols;
+    const rows = manifest.rows;
+    const cellW = canvas.width / cols;
+    const cellH = canvas.height / rows;
+    ctx.fillStyle = '#0f172a';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    for (const [key] of Object.entries(manifest.tiles)) {
+      const m = /^(-?\d+)_(-?\d+)$/.exec(key);
+      if (!m) continue;
+      const ix = Number(m[1]);
+      const iz = Number(m[2]);
+      if (ix < 0 || ix >= cols || iz < 0 || iz >= rows) continue;
+      if (key === snapshot.activeTileKey) {
+        ctx.fillStyle = '#38bdf8';
+      } else if (editedTileSet.has(key)) {
+        ctx.fillStyle = '#fbbf24';
+      } else {
+        ctx.fillStyle = '#243b5a';
+      }
+      ctx.fillRect(ix * cellW + 0.5, iz * cellH + 0.5, Math.max(1, cellW - 1), Math.max(1, cellH - 1));
+    }
+
+    ctx.strokeStyle = 'rgba(255,255,255,0.08)';
+    ctx.lineWidth = 0.5;
+    for (let c = 0; c <= cols; c += 5) {
+      ctx.beginPath();
+      ctx.moveTo(c * cellW, 0);
+      ctx.lineTo(c * cellW, canvas.height);
+      ctx.stroke();
+    }
+    for (let r = 0; r <= rows; r += 5) {
+      ctx.beginPath();
+      ctx.moveTo(0, r * cellH);
+      ctx.lineTo(canvas.width, r * cellH);
+      ctx.stroke();
+    }
+  }, [openMenu, manifest, snapshot.activeTileKey, editedTileSet]);
+
+  const handleMinimapClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    if (!manifest || !minimapCanvasRef.current) return;
+    const rect = minimapCanvasRef.current.getBoundingClientRect();
+    const u = (e.clientX - rect.left) / rect.width;
+    const v = (e.clientY - rect.top) / rect.height;
+    const ix = Math.floor(u * manifest.cols);
+    const iz = Math.floor(v * manifest.rows);
+    const key = `${ix}_${iz}`;
+    if (manifest.tiles[key]) {
+      void controller.jumpToTile(key);
+      setOpenMenu('none');
+    }
+  };
+
+  const handleDownloadTile = (tileId: string) => {
+    const json = controller.editStore.exportTileFileJson(tileId);
+    if (!json) return;
+    const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${tileId}.json`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    controller.editStore.markTileDownloaded(tileId);
+  };
+
+  const handleImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const raw = JSON.parse(text);
+      const parsed = parseTileEditFileJson(raw);
+      if (!parsed.ok) {
+        setImportError(parsed.error);
+        return;
+      }
+      setImportError(null);
+      controller.editStore.importTileFile(parsed.file);
+      void controller.jumpToTile(parsed.file.tileId);
+    } catch {
+      setImportError('No se pudo leer el archivo JSON seleccionado.');
+    }
+  };
+
+  const selectedRoad = snapshot.selectedRoad;
+  const adjacentSlopes = useMemo(() => {
+    if (!selectedRoad || snapshot.selectedNodeIndex === null) return null;
+    const idx = snapshot.selectedNodeIndex;
+    const p = selectedRoad.points[idx];
+    if (!p) return null;
+    const py = p.y ?? 0;
+    const prev = idx > 0 ? selectedRoad.points[idx - 1] : null;
+    const next = idx < selectedRoad.points.length - 1 ? selectedRoad.points[idx + 1] : null;
+    const slopePct = (a: { x: number; z: number; y?: number }) => {
+      const d = Math.hypot(a.x - p.x, a.z - p.z);
+      if (d < 0.1 || a.y === undefined || p.y === undefined) return null;
+      return ((Math.abs(a.y - py) / d) * 100).toFixed(1);
+    };
+    return {
+      prev: prev ? slopePct(prev) : null,
+      next: next ? slopePct(next) : null,
+    };
+  }, [selectedRoad, snapshot.selectedNodeIndex]);
+
+  const stopProp = (e: React.SyntheticEvent) => {
+    e.stopPropagation();
+  };
+
+  const toggleMenu = (target: 'map' | 'view' | 'changes') => {
+    setOpenMenu((cur) => (cur === target ? 'none' : target));
+  };
+
+  const panelClass =
+    'pointer-events-auto bg-[#0f172a]/85 backdrop-blur-md border border-white/15 shadow-2xl rounded-2xl text-slate-100';
+
+  const activeSnapCount =
+    (snapshot.snapToRoads ? 1 : 0) + (snapshot.snapAngles15 ? 1 : 0) + (snapshot.snapGuides ? 1 : 0);
+
+  return (
+    <div
+      data-testid="lab-mode-overlay"
+      className="fixed inset-0 z-[70] pointer-events-none select-none font-sans text-slate-100"
+    >
+      {/* Top-Left Floating Zone: Map Location + Undo / Redo */}
+      <div
+        className="pointer-events-auto fixed top-4 left-4 flex items-center gap-2"
+        onPointerDown={stopProp}
+        onWheel={stopProp}
+      >
+        <button
+          type="button"
+          onClick={() => toggleMenu('map')}
+          className={`flex items-center gap-2 px-3.5 py-2 rounded-2xl border backdrop-blur-md shadow-lg text-sm font-semibold transition-all cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 ${
+            openMenu === 'map'
+              ? 'bg-sky-500/90 border-sky-300/70 text-white'
+              : 'bg-[#0f172a]/80 border-white/15 hover:bg-[#1e293b]/90 text-slate-100'
+          }`}
+        >
+          <MapIcon className="w-4 h-4 shrink-0" />
+          <span>Zona {snapshot.activeTileKey}</span>
+        </button>
+
+        <div className="flex items-center gap-1 p-1 rounded-2xl bg-[#0f172a]/80 backdrop-blur-md border border-white/15 shadow-lg">
+          <button
+            type="button"
+            disabled={!snapshot.canUndo}
+            onClick={() => controller.undo()}
+            className="p-2 rounded-xl text-slate-100 hover:bg-white/10 disabled:opacity-30 disabled:hover:bg-transparent transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
+            title="Deshacer (Ctrl+Z)"
+            aria-label="Deshacer"
+          >
+            <Undo2 className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
+            disabled={!snapshot.canRedo}
+            onClick={() => controller.redo()}
+            className="p-2 rounded-xl text-slate-100 hover:bg-white/10 disabled:opacity-30 disabled:hover:bg-transparent transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
+            title="Rehacer (Ctrl+Y)"
+            aria-label="Rehacer"
+          >
+            <Redo2 className="w-4 h-4" />
+          </button>
+        </div>
+      </div>
+
+      {/* Top-Right Floating Zone: Vista + Cambios + Salir */}
+      <div
+        className="pointer-events-auto fixed top-4 right-4 flex items-center gap-2"
+        onPointerDown={stopProp}
+        onWheel={stopProp}
+      >
+        <button
+          type="button"
+          onClick={() => toggleMenu('view')}
+          className={`flex items-center gap-2 px-3.5 py-2 rounded-2xl border backdrop-blur-md shadow-lg text-sm font-semibold transition-all cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 ${
+            openMenu === 'view'
+              ? 'bg-sky-500/90 border-sky-300/70 text-white'
+              : 'bg-[#0f172a]/80 border-white/15 hover:bg-[#1e293b]/90 text-slate-100'
+          }`}
+        >
+          <Eye className="w-4 h-4 shrink-0" />
+          <span>Vista</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => toggleMenu('changes')}
+          className={`flex items-center gap-2 px-3.5 py-2 rounded-2xl border backdrop-blur-md shadow-lg text-sm font-semibold transition-all cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300 ${
+            openMenu === 'changes'
+              ? 'bg-amber-500/90 border-amber-300/70 text-slate-950'
+              : 'bg-[#0f172a]/80 border-white/15 hover:bg-[#1e293b]/90 text-slate-100'
+          }`}
+        >
+          <FolderOpen className="w-4 h-4 shrink-0" />
+          <span>Cambios</span>
+          {totalChangesCount > 0 && (
+            <span
+              className={`tabular-nums text-xs font-bold ${
+                openMenu === 'changes' ? 'text-slate-950/80' : 'text-amber-300'
+              }`}
+            >
+              {totalChangesCount}
+            </span>
+          )}
+        </button>
+
+        <button
+          type="button"
+          onClick={onExit}
+          className="flex items-center gap-1.5 px-3.5 py-2 rounded-2xl bg-[#0f172a]/80 hover:bg-rose-600/90 backdrop-blur-md border border-white/15 hover:border-rose-400/70 shadow-lg text-sm font-semibold text-slate-100 transition-all cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-400"
+        >
+          <X className="w-4 h-4 shrink-0" />
+          <span>Salir</span>
+        </button>
+      </div>
+
+      {/* Status / Error Toast (brief floating feedback) */}
+      {(snapshot.errorMessage || snapshot.statusMessage) && (
+        <div
+          className={`fixed top-18 left-1/2 -translate-x-1/2 px-4 py-2 rounded-2xl border backdrop-blur-md text-xs font-semibold shadow-2xl transition-opacity ${
+            snapshot.errorMessage
+              ? 'bg-rose-950/90 border-rose-400/60 text-rose-100'
+              : 'bg-[#0f172a]/90 border-sky-400/50 text-sky-100'
+          }`}
+        >
+          {snapshot.errorMessage ?? snapshot.statusMessage}
+        </div>
+      )}
+
+      {/* Map / Jump Popover */}
+      {openMenu === 'map' && (
+        <div
+          className={`fixed top-18 left-4 w-72 p-4 space-y-3 ${panelClass}`}
+          onPointerDown={stopProp}
+          onWheel={stopProp}
+        >
+          <div className="flex items-center justify-between">
+            <h3 className="text-sm font-bold text-white">Ir a una zona</h3>
+            <button
+              type="button"
+              onClick={() => setOpenMenu('none')}
+              className="p-1 rounded-lg hover:bg-white/10 text-slate-300 cursor-pointer"
+              aria-label="Cerrar mapa"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          <form
+            className="flex items-center gap-2"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void controller.jumpToTile(tileInput);
+              setOpenMenu('none');
+            }}
+          >
+            <input
+              type="text"
+              value={tileInput}
+              onChange={(e) => setTileInput(e.target.value)}
+              placeholder="Ej. 22_40"
+              className="flex-1 min-w-0 px-3 py-2 rounded-xl bg-black/40 border border-white/15 text-sm text-white placeholder:text-slate-400 tabular-nums focus:border-sky-400 outline-none"
+              aria-label="Número de zona"
+            />
+            <button
+              type="submit"
+              disabled={snapshot.loadingTile}
+              className="px-4 py-2 rounded-xl bg-sky-500 hover:bg-sky-400 text-sm font-semibold text-white transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              {snapshot.loadingTile ? '…' : 'Ir'}
+            </button>
+          </form>
+
+          <canvas
+            ref={minimapCanvasRef}
+            width={240}
+            height={300}
+            onClick={handleMinimapClick}
+            className="w-full h-auto rounded-xl border border-white/15 cursor-crosshair block"
+          />
+          <div className="flex items-center justify-center gap-4 text-[11px] text-slate-300">
+            <span className="flex items-center gap-1.5">
+              <span className="w-2.5 h-2.5 rounded-sm bg-sky-400 inline-block" /> Actual
+            </span>
+            <span className="flex items-center gap-1.5">
+              <span className="w-2.5 h-2.5 rounded-sm bg-amber-400 inline-block" /> Editada
+            </span>
+            <span className="flex items-center gap-1.5">
+              <span className="w-2.5 h-2.5 rounded-sm bg-[#243b5a] inline-block" /> Mapa
+            </span>
+          </div>
+        </div>
+      )}
+
+      {/* View Options Popover */}
+      {openMenu === 'view' && (
+        <div
+          className={`fixed top-18 right-4 w-72 p-4 space-y-3 ${panelClass}`}
+          onPointerDown={stopProp}
+          onWheel={stopProp}
+        >
+          <div className="flex items-center justify-between">
+            <h3 className="text-sm font-bold text-white">Qué ver en el mapa</h3>
+            <button
+              type="button"
+              onClick={() => setOpenMenu('none')}
+              className="p-1 rounded-lg hover:bg-white/10 text-slate-300 cursor-pointer"
+              aria-label="Cerrar vista"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={() => controller.toggleBuildingsVisible()}
+              className={`flex flex-col items-center gap-1.5 py-3 px-2 rounded-xl border text-xs font-semibold transition-all cursor-pointer ${
+                snapshot.buildingsVisible
+                  ? 'bg-sky-500/20 border-sky-400/60 text-white'
+                  : 'bg-white/5 border-white/10 text-slate-400 hover:bg-white/10'
+              }`}
+            >
+              <Building2 className="w-4 h-4" />
+              <span>Edificios</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => controller.toggleTreesVisible()}
+              className={`flex flex-col items-center gap-1.5 py-3 px-2 rounded-xl border text-xs font-semibold transition-all cursor-pointer ${
+                snapshot.treesVisible
+                  ? 'bg-sky-500/20 border-sky-400/60 text-white'
+                  : 'bg-white/5 border-white/10 text-slate-400 hover:bg-white/10'
+              }`}
+            >
+              <Trees className="w-4 h-4" />
+              <span>Árboles</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => controller.toggleTileBorders()}
+              className={`flex flex-col items-center gap-1.5 py-3 px-2 rounded-xl border text-xs font-semibold transition-all cursor-pointer ${
+                snapshot.showTileBorders
+                  ? 'bg-sky-500/20 border-sky-400/60 text-white'
+                  : 'bg-white/5 border-white/10 text-slate-400 hover:bg-white/10'
+              }`}
+            >
+              <Grid className="w-4 h-4" />
+              <span>Bordes</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => controller.toggleSlopeColors()}
+              className={`flex flex-col items-center gap-1.5 py-3 px-2 rounded-xl border text-xs font-semibold transition-all cursor-pointer ${
+                snapshot.showSlopeColors
+                  ? 'bg-emerald-500/20 border-emerald-400/60 text-emerald-100'
+                  : 'bg-white/5 border-white/10 text-slate-400 hover:bg-white/10'
+              }`}
+            >
+              <Activity className="w-4 h-4" />
+              <span>Pendiente</span>
+            </button>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => controller.toggleTopDown()}
+            className={`w-full flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl border text-xs font-semibold transition-all cursor-pointer ${
+              snapshot.topDown
+                ? 'bg-sky-500/25 border-sky-400/70 text-white'
+                : 'bg-white/5 border-white/15 text-slate-200 hover:bg-white/10'
+            }`}
+          >
+            <Compass className="w-4 h-4" />
+            <span>{snapshot.topDown ? 'Volver a vista normal (T)' : 'Mirar desde arriba (T)'}</span>
+          </button>
+
+          <div className="pt-2 border-t border-white/10 space-y-2">
+            <button
+              type="button"
+              onClick={() => controller.auditCurrentTile()}
+              className="w-full flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-fuchsia-500/20 hover:bg-fuchsia-500/30 border border-fuchsia-400/40 text-xs font-semibold text-fuchsia-100 transition-colors cursor-pointer"
+            >
+              <Sparkles className="w-4 h-4" />
+              <span>Buscar fallos en esta zona</span>
+            </button>
+
+            {snapshot.auditSummary && (
+              <div className="pt-1 space-y-1.5 text-xs">
+                <div className="flex items-center justify-between text-slate-300">
+                  <span className="font-semibold">Zona {snapshot.auditSummary.tileKey}</span>
+                  <button
+                    type="button"
+                    onClick={() => controller.clearAuditOverlay()}
+                    className="text-sky-300 hover:text-sky-200 cursor-pointer"
+                  >
+                    Ocultar marcas
+                  </button>
+                </div>
+                {snapshot.auditSummary.total === 0 ? (
+                  <p className="text-emerald-300">Todo se ve bien en esta zona.</p>
+                ) : (
+                  <div className="grid grid-cols-2 gap-1 text-[11px] text-slate-200">
+                    {(Object.entries(snapshot.auditSummary.counts) as Array<[InvariantId, number]>).map(([id, cnt]) => {
+                      const [r, g, b] = INVARIANT_COLORS[id];
+                      return (
+                        <div key={id} className="flex items-center justify-between gap-1.5">
+                          <span className="flex items-center gap-1.5 truncate">
+                            <span
+                              className="w-2 h-2 rounded-full shrink-0"
+                              style={{
+                                backgroundColor: `rgb(${Math.round(r * 255)},${Math.round(g * 255)},${Math.round(b * 255)})`,
+                              }}
+                            />
+                            {id}
+                          </span>
+                          <span className="tabular-nums font-semibold">{cnt}</span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Changes / Save Popover */}
+      {openMenu === 'changes' && (
+        <div
+          className={`fixed top-18 right-4 w-80 max-h-[65vh] flex flex-col p-4 space-y-3 ${panelClass}`}
+          onPointerDown={stopProp}
+          onWheel={stopProp}
+        >
+          <div className="flex items-center justify-between">
+            <h3 className="text-sm font-bold text-white">Mis cambios</h3>
+            <button
+              type="button"
+              onClick={() => setOpenMenu('none')}
+              className="p-1 rounded-lg hover:bg-white/10 text-slate-300 cursor-pointer"
+              aria-label="Cerrar cambios"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          <p className="text-xs text-slate-300 leading-relaxed">
+            Descarga el archivo de tu zona para guardarlo en el mapa. Tus calles se guardan en{' '}
+            <span className="text-amber-200 font-semibold">public/maps/aburra/edits/</span>.
+          </p>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={!snapshot.editFiles.some((f) => f.tileId === snapshot.activeTileKey)}
+              onClick={() => handleDownloadTile(snapshot.activeTileKey)}
+              className="flex-1 flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl bg-sky-500 hover:bg-sky-400 disabled:opacity-40 text-xs font-semibold text-white transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <Download className="w-4 h-4 shrink-0" />
+              <span>Guardar {snapshot.activeTileKey}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              className="flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-xs font-semibold text-white transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <Upload className="w-4 h-4 shrink-0" />
+              <span>Cargar</span>
+            </button>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".json,application/json"
+              onChange={handleImportFile}
+              className="hidden"
+            />
+          </div>
+
+          {importError && <p className="text-xs text-rose-300">{importError}</p>}
+
+          <div className="flex-1 overflow-y-auto space-y-3 pr-1">
+            {snapshot.editFiles.length === 0 ? (
+              <p className="text-xs text-slate-400 text-center py-6">
+                Todavía no has cambiado nada. Dibuja una calle para empezar.
+              </p>
+            ) : (
+              snapshot.editFiles.map((file) => {
+                const dirty = undownloadedSet.has(file.tileId);
+                return (
+                  <div key={file.tileId} className="pt-2 border-t border-white/10 space-y-2">
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void controller.jumpToTile(file.tileId);
+                          setOpenMenu('none');
+                        }}
+                        className="font-semibold text-sky-300 hover:underline cursor-pointer flex items-center gap-1.5"
+                      >
+                        <span>Zona {file.tileId}</span>
+                        {dirty && (
+                          <span className="text-[11px] font-normal text-amber-300">· sin descargar</span>
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDownloadTile(file.tileId)}
+                        className="flex items-center gap-1 text-slate-300 hover:text-white cursor-pointer"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        <span>.json</span>
+                      </button>
+                    </div>
+
+                    <div className="space-y-1.5 text-[11px] text-slate-200">
+                      {file.newRoads.map((r) => (
+                        <div key={r.id} className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => controller.editStore.toggleItemEnabled(file.tileId, 'new', r.id, !r.enabled)}
+                            className="text-slate-300 hover:text-white cursor-pointer shrink-0"
+                            title={r.enabled ? 'Ocultar cambio' : 'Mostrar cambio'}
+                          >
+                            {r.enabled ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5 opacity-45" />}
+                          </button>
+                          <span className={`flex-1 truncate ${r.enabled ? '' : 'line-through opacity-45'}`}>
+                            {r.summary}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => controller.editStore.removeItem(file.tileId, 'new', r.id)}
+                            className="text-rose-400 hover:text-rose-200 cursor-pointer shrink-0"
+                            title="Quitar este cambio"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      ))}
+                      {file.modifiedRoads.map((m) => (
+                        <div key={m.osmId} className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              controller.editStore.toggleItemEnabled(file.tileId, 'modified', m.osmId, !m.enabled)
+                            }
+                            className="text-slate-300 hover:text-white cursor-pointer shrink-0"
+                          >
+                            {m.enabled ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5 opacity-45" />}
+                          </button>
+                          <span className={`flex-1 truncate ${m.enabled ? '' : 'line-through opacity-45'}`}>
+                            {m.summary}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => controller.editStore.removeItem(file.tileId, 'modified', m.osmId)}
+                            className="text-rose-400 hover:text-rose-200 cursor-pointer shrink-0"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      ))}
+                      {file.deletedRoadIds.map((d) => (
+                        <div key={d.osmId} className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              controller.editStore.toggleItemEnabled(file.tileId, 'deleted', d.osmId, !d.enabled)
+                            }
+                            className="text-slate-300 hover:text-white cursor-pointer shrink-0"
+                          >
+                            {d.enabled ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5 opacity-45" />}
+                          </button>
+                          <span className={`flex-1 truncate ${d.enabled ? '' : 'line-through opacity-45'}`}>
+                            {d.summary}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => controller.editStore.removeItem(file.tileId, 'deleted', d.osmId)}
+                            className="text-rose-400 hover:text-rose-200 cursor-pointer shrink-0"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      ))}
+                      {file.terrainEdits.map((t) => (
+                        <div key={t.id} className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              controller.editStore.toggleItemEnabled(file.tileId, 'terrain', t.id, !t.enabled)
+                            }
+                            className="text-slate-300 hover:text-white cursor-pointer shrink-0"
+                          >
+                            {t.enabled ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5 opacity-45" />}
+                          </button>
+                          <span className={`flex-1 truncate ${t.enabled ? '' : 'line-through opacity-45'}`}>
+                            {t.summary}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => controller.editStore.removeItem(file.tileId, 'terrain', t.id)}
+                            className="text-rose-400 hover:text-rose-200 cursor-pointer shrink-0"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
+
+          {snapshot.editFiles.length > 0 && (
+            <button
+              type="button"
+              onClick={() => controller.clearAllDrafts()}
+              className="w-full py-2 px-3 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-400/35 text-xs font-semibold text-rose-200 transition-colors cursor-pointer"
+            >
+              Reiniciar y borrar borradores locales
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Contextual Floating Road Card (ONLY visible when a road is selected & side menu closed) */}
+      {selectedRoad && openMenu === 'none' && (
+        <div
+          className={`fixed top-18 right-4 w-76 max-h-[68vh] flex flex-col p-4 space-y-3 ${panelClass}`}
+          onPointerDown={stopProp}
+          onWheel={stopProp}
+        >
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-bold text-white leading-tight">
+                {getRoadPreset(selectedRoad.roadClass).label}
+              </h3>
+              <p className="text-[11px] text-slate-300 mt-0.5 tabular-nums">
+                {selectedRoad.label} · {selectedRoad.widthM.toFixed(1)} m · Zona {selectedRoad.tileKey}
+                {selectedRoad.bridge ? ' · Puente' : selectedRoad.tunnel ? ' · Túnel' : ''}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => controller.selectRoadById(null)}
+              className="p-1 rounded-lg hover:bg-white/10 text-slate-300 cursor-pointer"
+              aria-label="Cerrar tarjeta de calle"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          <div className="flex-1 overflow-y-auto space-y-3 pr-1">
+            {/* Road Type Selector */}
+            <div className="space-y-1.5">
+              <label className="text-[11px] font-semibold text-slate-300 block">Tipo de calle</label>
+              <select
+                value={selectedRoad.roadClass}
+                onChange={(e) => {
+                  const cls = Number(e.target.value) as RoadClassId;
+                  controller.upgradeSelectedRoad({ roadClass: cls, widthM: getRoadPreset(cls).widthM });
+                }}
+                className="w-full px-3 py-2 rounded-xl bg-black/40 border border-white/15 text-xs text-white focus:border-sky-400 outline-none"
+              >
+                {LAB_ROAD_TYPES.map((t) => (
+                  <option key={t.roadClass} value={t.roadClass}>
+                    {t.label} ({t.widthM.toFixed(1)} m)
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {/* Width Slider */}
+            <label className="block space-y-1">
+              <span className="flex items-center justify-between text-[11px] text-slate-300">
+                <span className="font-semibold">Ancho</span>
+                <span className="tabular-nums text-white font-semibold">{selectedRoad.widthM.toFixed(1)} m</span>
+              </span>
+              <input
+                type="range"
+                min={2.5}
+                max={20}
+                step={0.5}
+                value={selectedRoad.widthM}
+                onChange={(e) => controller.upgradeSelectedRoad({ widthM: Number(e.target.value) })}
+                className="w-full accent-sky-400"
+              />
+            </label>
+
+            {/* Big Friendly Toggles for Sidewalks, Bridge, Tunnel */}
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => controller.upgradeSelectedRoad({ sidewalkLeft: !selectedRoad.sidewalkLeft })}
+                className={`py-2 px-3 rounded-xl border text-xs font-semibold transition-all cursor-pointer ${
+                  selectedRoad.sidewalkLeft
+                    ? 'bg-sky-500/25 border-sky-400/60 text-white'
+                    : 'bg-white/5 border-white/10 text-slate-400 hover:bg-white/10'
+                }`}
+              >
+                Andén izq.
+              </button>
+              <button
+                type="button"
+                onClick={() => controller.upgradeSelectedRoad({ sidewalkRight: !selectedRoad.sidewalkRight })}
+                className={`py-2 px-3 rounded-xl border text-xs font-semibold transition-all cursor-pointer ${
+                  selectedRoad.sidewalkRight
+                    ? 'bg-sky-500/25 border-sky-400/60 text-white'
+                    : 'bg-white/5 border-white/10 text-slate-400 hover:bg-white/10'
+                }`}
+              >
+                Andén der.
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  controller.upgradeSelectedRoad({
+                    bridge: !selectedRoad.bridge,
+                    tunnel: false,
+                  })
+                }
+                className={`py-2 px-3 rounded-xl border text-xs font-semibold transition-all cursor-pointer ${
+                  selectedRoad.bridge
+                    ? 'bg-amber-500/25 border-amber-400/60 text-amber-100'
+                    : 'bg-white/5 border-white/10 text-slate-400 hover:bg-white/10'
+                }`}
+              >
+                Puente
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  controller.upgradeSelectedRoad({
+                    tunnel: !selectedRoad.tunnel,
+                    bridge: false,
+                  })
+                }
+                className={`py-2 px-3 rounded-xl border text-xs font-semibold transition-all cursor-pointer ${
+                  selectedRoad.tunnel
+                    ? 'bg-amber-500/25 border-amber-400/60 text-amber-100'
+                    : 'bg-white/5 border-white/10 text-slate-400 hover:bg-white/10'
+                }`}
+              >
+                Túnel
+              </button>
+            </div>
+
+            {/* Collapsible Height Tools (keeps card simple while preserving every control) */}
+            <div className="pt-2 border-t border-white/10">
+              <button
+                type="button"
+                onClick={() => setShowHeightsPanel((v) => !v)}
+                className="w-full flex items-center justify-between py-1 text-xs font-semibold text-slate-200 hover:text-white cursor-pointer"
+              >
+                <span className="flex items-center gap-1.5">
+                  <Ruler className="w-3.5 h-3.5 text-sky-300" />
+                  Alturas y nodos ({selectedRoad.points.length})
+                </span>
+                {showHeightsPanel ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+              </button>
+
+              {showHeightsPanel && (
+                <div className="mt-2.5 space-y-2.5">
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => controller.smoothSelectedRoadHeights()}
+                      className="py-1.5 px-2 rounded-xl bg-white/10 hover:bg-white/15 border border-white/10 text-[11px] font-semibold cursor-pointer"
+                    >
+                      Suavizar
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => controller.applyConstantSlopeToSelectedRoad()}
+                      className="py-1.5 px-2 rounded-xl bg-white/10 hover:bg-white/15 border border-white/10 text-[11px] font-semibold cursor-pointer"
+                    >
+                      Pendiente recta
+                    </button>
+                  </div>
+
+                  {snapshot.selectedNodeIndex !== null && (
+                    <button
+                      type="button"
+                      onClick={() => controller.levelSelectedNodeJunction()}
+                      className="w-full py-1.5 px-3 rounded-xl bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/40 text-[11px] font-semibold text-sky-100 cursor-pointer"
+                    >
+                      Nivelar cruce en nodo {snapshot.selectedNodeIndex}
+                    </button>
+                  )}
+
+                  {adjacentSlopes && (adjacentSlopes.prev || adjacentSlopes.next) && (
+                    <p className="text-[11px] text-amber-200 tabular-nums">
+                      Pendientes vecinas: {adjacentSlopes.prev ?? '—'}% / {adjacentSlopes.next ?? '—'}%
+                    </p>
+                  )}
+
+                  <div className="max-h-32 overflow-y-auto space-y-1.5 pr-1">
+                    {selectedRoad.points.map((pt, idx) => (
+                      <div key={idx} className="flex items-center justify-between gap-2 text-xs tabular-nums">
+                        <span
+                          className={
+                            idx === snapshot.selectedNodeIndex ? 'text-amber-300 font-bold' : 'text-slate-400'
+                          }
+                        >
+                          Punto {idx + 1}
+                        </span>
+                        <div className="flex items-center gap-1">
+                          <input
+                            type="number"
+                            step={0.5}
+                            value={pt.y !== undefined ? Number(pt.y.toFixed(1)) : ''}
+                            placeholder="suelo"
+                            onChange={(e) => {
+                              const val = Number(e.target.value);
+                              if (Number.isFinite(val)) controller.setSelectedNodeHeight(idx, val);
+                            }}
+                            className="w-20 px-2 py-1 rounded-lg bg-black/40 border border-white/15 text-right text-white"
+                          />
+                          <span className="text-slate-400 text-[11px]">m</span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => controller.deleteSelectedRoad()}
+            className="w-full py-2.5 px-4 rounded-xl bg-rose-500/85 hover:bg-rose-500 text-xs font-bold text-white flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+          >
+            <Trash2 className="w-4 h-4" />
+            <span>Quitar esta calle</span>
+          </button>
+        </div>
+      )}
+
+      {/* Bottom Floating Game Dock */}
+      <div
+        className="pointer-events-auto fixed bottom-4 left-1/2 -translate-x-1/2 flex flex-col items-center gap-2 max-w-[96vw]"
+        onPointerDown={stopProp}
+        onWheel={stopProp}
+      >
+        {/* Live Preview Metrics (ONLY while actually drawing a road) */}
+        {snapshot.previewMetrics && (
+          <div
+            className={`px-4 py-1.5 rounded-2xl border backdrop-blur-md shadow-xl text-xs font-semibold flex items-center gap-3 tabular-nums ${
+              snapshot.previewMetrics.valid
+                ? 'bg-emerald-950/85 border-emerald-400/50 text-emerald-100'
+                : 'bg-rose-950/90 border-rose-400/60 text-rose-100'
+            }`}
+          >
+            <span>{snapshot.previewMetrics.valid ? 'Bien' : 'No cabe aquí'}</span>
+            <span aria-hidden="true" className="opacity-40">·</span>
+            <span>{snapshot.previewMetrics.lengthM.toFixed(0)} m</span>
+            <span aria-hidden="true" className="opacity-40">·</span>
+            <span>{snapshot.previewMetrics.maxSlopePct.toFixed(0)}% subida</span>
+            <span aria-hidden="true" className="opacity-40">·</span>
+            <span>{Math.round(snapshot.previewMetrics.angleDeg)}°</span>
+            {(snapshot.previewMetrics.autoBridge || snapshot.previewMetrics.autoTunnel) && (
+              <>
+                <span aria-hidden="true" className="opacity-40">·</span>
+                <span className="text-sky-200">
+                  {snapshot.previewMetrics.autoBridge ? 'Puente' : 'Túnel'}
+                </span>
+              </>
+            )}
+            {snapshot.snapLabel && (
+              <>
+                <span aria-hidden="true" className="opacity-40">·</span>
+                <span className="text-amber-200">{snapshot.snapLabel}</span>
+              </>
+            )}
+            {snapshot.previewMetrics.reasons.length > 0 && (
+              <>
+                <span aria-hidden="true" className="opacity-40">·</span>
+                <span className="text-rose-200">{snapshot.previewMetrics.reasons[0]}</span>
+              </>
+            )}
+          </div>
+        )}
+
+        {/* Quiet Hover Road Preview (when no road is selected) */}
+        {!selectedRoad && !snapshot.previewMetrics && snapshot.hoveredRoad && (
+          <div className="px-3.5 py-1 rounded-xl bg-[#0f172a]/75 backdrop-blur-md border border-white/10 text-xs text-slate-200 tabular-nums">
+            {getRoadPreset(snapshot.hoveredRoad.roadClass).label} · {snapshot.hoveredRoad.widthM.toFixed(1)} m · {snapshot.hoveredRoad.label}
+          </div>
+        )}
+
+        {/* Contextual Sub-Bar: Build Road Picker */}
+        {snapshot.tool === 'build' && (
+          <div className="relative flex flex-col items-center gap-2">
+            {/* Optional Alignment Popover (Imán, 15°, Guías) */}
+            {showSnapOptions && (
+              <div className="flex items-center gap-1.5 p-1.5 rounded-2xl bg-[#0f172a]/90 backdrop-blur-md border border-white/15 shadow-xl">
+                <button
+                  type="button"
+                  onClick={() => controller.toggleSnapToRoads()}
+                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                    snapshot.snapToRoads ? 'bg-amber-400/25 text-amber-200' : 'text-slate-400 hover:bg-white/10'
+                  }`}
+                >
+                  <Magnet className="w-3.5 h-3.5" />
+                  <span>Pegar a calles</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => controller.toggleSnapAngles15()}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                    snapshot.snapAngles15 ? 'bg-fuchsia-400/25 text-fuchsia-200' : 'text-slate-400 hover:bg-white/10'
+                  }`}
+                >
+                  Ángulos 15°
+                </button>
+                <button
+                  type="button"
+                  onClick={() => controller.toggleSnapGuides()}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                    snapshot.snapGuides ? 'bg-sky-400/25 text-sky-200' : 'text-slate-400 hover:bg-white/10'
+                  }`}
+                >
+                  Guías rectas
+                </button>
+              </div>
+            )}
+
+            {/* Draw Modes + Height + Snap Button */}
+            <div className="flex items-center gap-2 px-2.5 py-1.5 rounded-2xl bg-[#0f172a]/85 backdrop-blur-md border border-white/15 shadow-xl">
+              <div className="flex items-center gap-1">
+                {DRAW_MODES.map((dm) => {
+                  const Icon = dm.icon;
+                  const active = snapshot.drawMode === dm.id;
+                  return (
+                    <button
+                      key={dm.id}
+                      type="button"
+                      onClick={() => controller.setDrawMode(dm.id)}
+                      className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold transition-all cursor-pointer whitespace-nowrap ${
+                        active ? 'bg-emerald-500/85 text-white shadow-sm' : 'text-slate-300 hover:bg-white/10'
+                      }`}
+                    >
+                      <Icon className="w-3.5 h-3.5" />
+                      <span>{dm.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <span aria-hidden="true" className="w-px h-5 bg-white/15" />
+
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => controller.adjustElevationOffset(-1)}
+                  className="p-1.5 rounded-xl hover:bg-white/10 text-slate-200 cursor-pointer"
+                  title="Bajar 1 metro (Av Pág)"
+                  aria-label="Bajar altura"
+                >
+                  <ArrowDown className="w-3.5 h-3.5" />
+                </button>
+                <span className="min-w-[42px] text-center text-xs font-bold tabular-nums text-amber-300">
+                  {snapshot.elevationOffsetM > 0 ? `+${snapshot.elevationOffsetM}` : snapshot.elevationOffsetM} m
+                </span>
+                <button
+                  type="button"
+                  onClick={() => controller.adjustElevationOffset(1)}
+                  className="p-1.5 rounded-xl hover:bg-white/10 text-slate-200 cursor-pointer"
+                  title="Subir 1 metro (Re Pág)"
+                  aria-label="Subir altura"
+                >
+                  <ArrowUp className="w-3.5 h-3.5" />
+                </button>
+              </div>
+
+              <span aria-hidden="true" className="w-px h-5 bg-white/15" />
+
+              <button
+                type="button"
+                onClick={() => setShowSnapOptions((v) => !v)}
+                className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                  showSnapOptions ? 'bg-sky-500/30 text-sky-100' : 'text-slate-300 hover:bg-white/10'
+                }`}
+                title="Ayudas de alineación"
+              >
+                <Magnet className="w-3.5 h-3.5" />
+                <span>Ayudas ({activeSnapCount})</span>
+              </button>
+            </div>
+
+            {/* 6 Road Type Cards */}
+            <div className="flex items-center gap-1.5 p-1.5 rounded-2xl bg-[#0f172a]/85 backdrop-blur-md border border-white/15 shadow-xl overflow-x-auto max-w-[94vw]">
+              {LAB_ROAD_TYPES.map((rt) => {
+                const active = snapshot.roadClass === rt.roadClass;
+                return (
+                  <button
+                    key={rt.roadClass}
+                    type="button"
+                    onClick={() => controller.setRoadClass(rt.roadClass)}
+                    className={`flex items-center gap-2 px-3 py-2 rounded-xl border text-left transition-all cursor-pointer whitespace-nowrap shrink-0 ${
+                      active
+                        ? 'bg-sky-500/25 border-sky-400/75 text-white shadow-sm'
+                        : 'bg-white/5 border-transparent text-slate-300 hover:bg-white/10'
+                    }`}
+                  >
+                    <span
+                      className="w-3 h-7 rounded-full shrink-0"
+                      style={{ backgroundColor: rt.color }}
+                      aria-hidden="true"
+                    />
+                    <span className="flex flex-col leading-tight">
+                      <span className="text-xs font-bold">{rt.label}</span>
+                      <span className="text-[10px] text-slate-400 tabular-nums">
+                        {rt.widthM.toFixed(0)} m · Tecla {rt.hotkey}
+                      </span>
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* Contextual Sub-Bar: Terrain Brush */}
+        {snapshot.tool === 'terrain' && (
+          <div className="flex flex-wrap items-center gap-3 px-4 py-2.5 rounded-2xl bg-[#0f172a]/85 backdrop-blur-md border border-white/15 shadow-xl">
+            <div className="flex items-center gap-1">
+              {TERRAIN_MODES.map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={() => controller.setTerrainBrushMode(m.id)}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition-all cursor-pointer whitespace-nowrap ${
+                    snapshot.terrainBrushMode === m.id
+                      ? 'bg-emerald-500/85 text-white'
+                      : 'text-slate-300 hover:bg-white/10'
+                  }`}
+                >
+                  {m.label}
+                </button>
+              ))}
+            </div>
+
+            <span aria-hidden="true" className="w-px h-5 bg-white/15" />
+
+            <label className="flex items-center gap-2 text-xs text-slate-300 whitespace-nowrap">
+              <PencilRuler className="w-3.5 h-3.5" />
+              <span>Tamaño</span>
+              <input
+                type="range"
+                min={8}
+                max={80}
+                value={snapshot.terrainBrushRadiusM}
+                onChange={(e) => controller.setTerrainBrushRadius(Number(e.target.value))}
+                className="w-24 accent-emerald-400"
+              />
+              <span className="tabular-nums text-white font-semibold w-9">{snapshot.terrainBrushRadiusM} m</span>
+            </label>
+
+            <label className="flex items-center gap-2 text-xs text-slate-300 whitespace-nowrap">
+              <Plus className="w-3.5 h-3.5" />
+              <span>Fuerza</span>
+              <input
+                type="range"
+                min={0.4}
+                max={5}
+                step={0.2}
+                value={snapshot.terrainBrushStrength}
+                onChange={(e) => controller.setTerrainBrushStrength(Number(e.target.value))}
+                className="w-20 accent-emerald-400"
+              />
+              <span className="tabular-nums text-white font-semibold w-7">
+                {snapshot.terrainBrushStrength.toFixed(1)}
+              </span>
+            </label>
+          </div>
+        )}
+
+        {/* Primary Game Tool Dock */}
+        <div className="flex items-center gap-1 p-1.5 rounded-2xl bg-[#0f172a]/85 backdrop-blur-md border border-white/15 shadow-2xl overflow-x-auto max-w-[96vw]">
+          {DOCK_TOOLS.map((t) => {
+            const Icon = t.icon;
+            const active = snapshot.tool === t.id;
+            return (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => controller.setTool(t.id)}
+                title={`${t.label} (${t.hotkey})`}
+                className={`flex flex-col items-center justify-center gap-1 min-w-[66px] px-3 py-2 rounded-xl transition-all cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 ${
+                  active
+                    ? t.danger
+                      ? 'bg-rose-500/90 text-white shadow-md'
+                      : 'bg-sky-500/90 text-white shadow-md'
+                    : 'text-slate-300 hover:bg-white/10 hover:text-white'
+                }`}
+              >
+                <Icon className="w-5 h-5" />
+                <span className="text-[11px] font-semibold leading-none">{t.label}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Quiet One-Line Friendly Tip */}
+        <p className="text-[11px] text-white/85 drop-shadow-[0_1px_2px_rgba(0,0,0,0.85)] text-center px-2">
+          {TOOL_TIP[snapshot.tool]}
+        </p>
+      </div>
+    </div>
+  );
+};

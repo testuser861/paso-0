@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Gamepad2, Lock, Map as MapIcon, Sliders } from 'lucide-react';
+import { Gamepad2, Lock, Map as MapIcon, Sliders, Wrench } from 'lucide-react';
 import {
   createGamepadEdgeTracker,
   decodeGamepad,
@@ -35,6 +35,7 @@ interface TitleScreenProps {
   activeModal: 'none' | 'map' | 'settings';
   onSelectMap: (mapId: MapId) => void;
   onStart: () => void;
+  onOpenLabMode?: () => void;
   onOpenMap: () => void;
   onOpenSettings: () => void;
   onCloseModal: () => void;
@@ -52,6 +53,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   activeModal,
   onSelectMap,
   onStart,
+  onOpenLabMode,
   onOpenMap,
   onOpenSettings,
   onCloseModal,
@@ -486,6 +488,21 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
             <Sliders className="w-4 h-4 text-amber-400" />
             Opciones
           </button>
+
+          {aburraAvailable && onOpenLabMode && (
+            <button
+              type="button"
+              data-testid="title-open-lab-mode"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onOpenLabMode();
+              }}
+              className="px-5 py-3.5 border border-cyan-400/70 hover:border-cyan-300 bg-cyan-600/25 hover:bg-cyan-500/35 text-cyan-100 font-display text-lg font-bold uppercase tracking-wider rounded-sm transition-colors cursor-pointer flex items-center gap-2 whitespace-nowrap"
+            >
+              <Wrench className="w-4 h-4 text-cyan-300" />
+              Modo Laboratorio
+            </button>
+          )}
         </div>
 
         <div className="mt-3 text-[11px] text-[#f4f1ea]/62">

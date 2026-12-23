@@ -111,6 +111,7 @@ interface DeveloperMenuModalProps {
   onToggleUseDtm?: () => void;
   roadMode?: 'clasico' | 'skylines' | 'hibrido';
   onToggleRoadMode?: () => void;
+  onOpenLabMode?: () => void;
   onClearTreeCache?: () => void;
   onClearGeometryCache?: () => void;
   vibrationEnabled?: boolean;
@@ -208,6 +209,7 @@ export const DeveloperMenuModal: React.FC<DeveloperMenuModalProps> = ({
   onToggleUseDtm,
   roadMode = 'clasico',
   onToggleRoadMode,
+  onOpenLabMode,
   onClearTreeCache,
   onClearGeometryCache,
   vibrationEnabled = true,
@@ -1051,6 +1053,18 @@ export const DeveloperMenuModal: React.FC<DeveloperMenuModalProps> = ({
                   : roadMode === 'hibrido'
                   ? 'Vías: Híbrido'
                   : 'Vías: Clásico'}
+              </button>
+            )}
+
+            {isValleMap && onOpenLabMode && (
+              <button
+                type="button"
+                data-testid="dev-open-lab-mode"
+                onClick={onOpenLabMode}
+                className="w-full px-2.5 py-2 rounded border border-cyan-400/75 bg-cyan-600/25 hover:bg-cyan-500/35 text-cyan-100 text-[11px] font-extrabold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+              >
+                <Wrench className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
+                <span>Modo Laboratorio</span>
               </button>
             )}
 

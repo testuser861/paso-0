@@ -1,0 +1,266 @@
+import React, { useEffect, useRef, useState } from 'react';
+import * as THREE from 'three';
+import { createAburraWorldMaterials } from '../game3d/aburraWorldMaterials';
+import { AburraStreamingWorld } from '../game3d/AburraStreamingWorld';
+import { LabModeController, type LabHostAdapter, type LabUiSnapshot } from '../game3d/LabModeController';
+import { LabModeOverlay } from './LabModeOverlay';
+import { TileStreamer } from '../world/streaming/TileStreamer';
+import { ABURRA_REGIONS } from '../world/aburraConfig';
+import type { AburraManifest } from '../world/streaming/types';
+import { tileKeyToCenterWorld } from '../world/streaming/labTools';
+
+interface LabWorldViewProps {
+  initialTileKey?: string;
+  onExit: () => void;
+}
+
+const DEFAULT_LAB_TILE = '9_63';
+
+/**
+ * Lightweight standalone Modo Laboratorio viewport.
+ * Renders ONLY terrain/roads/buildings tiles for Valle de Aburrá (tile + 8 neighbors)
+ * with ZERO GameEngine, NPCs, traffic vehicles, physics, audio, or pointer lock.
+ */
+export const LabWorldView: React.FC<LabWorldViewProps> = ({
+  initialTileKey = DEFAULT_LAB_TILE,
+  onExit,
+}) => {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const controllerRef = useRef<LabModeController | null>(null);
+  const [snapshot, setSnapshot] = useState<LabUiSnapshot | null>(null);
+  const [manifest, setManifest] = useState<AburraManifest | null>(null);
+  const [loadingLabel, setLoadingLabel] = useState<string>('Iniciando entorno de laboratorio…');
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container) return;
+
+    // Guarantee cursor is unlocked and visible
+    try {
+      document.exitPointerLock?.();
+    } catch {
+      // Ignore
+    }
+
+    let disposed = false;
+    let rafId = 0;
+
+    const width = container.clientWidth || window.innerWidth;
+    const height = container.clientHeight || window.innerHeight;
+
+    const renderer = new THREE.WebGLRenderer({
+      antialias: true,
+      powerPreference: 'high-performance',
+    });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.setSize(width, height);
+    renderer.shadowMap.enabled = false;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.05;
+    renderer.domElement.style.display = 'block';
+    renderer.domElement.style.width = '100%';
+    renderer.domElement.style.height = '100%';
+    renderer.domElement.style.cursor = 'default';
+    container.appendChild(renderer.domElement);
+
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x9bc4e8);
+    scene.fog = new THREE.Fog(0xb9d6ee, 650, 2200);
+
+    const hemi = new THREE.HemisphereLight(0xdff0ff, 0x4b5548, 0.95);
+    const sun = new THREE.DirectionalLight(0xfff4e0, 1.45);
+    sun.position.set(180, 320, 140);
+    scene.add(hemi, sun);
+
+    const camera = new THREE.PerspectiveCamera(52, width / height, 0.5, 3500);
+
+    const maxAniso = Math.min(4, renderer.capabilities.getMaxAnisotropy?.() || 1);
+    const materials = createAburraWorldMaterials(maxAniso, { s3tc: false, s3tcSrgb: false });
+
+    const streamer = new TileStreamer({
+      baseUrl: '/maps/aburra',
+      preset: 'medium',
+    });
+
+    const world = new AburraStreamingWorld({
+      scene,
+      streamer,
+      materials,
+      syncPopulationSegments: false,
+      regions: ABURRA_REGIONS,
+      ownsMaterials: true,
+      useGeometryWorkers: true,
+    });
+
+    const hostAdapter: LabHostAdapter = {
+      streamer,
+      world,
+      getRoadMode: () => world.getRoadMode(),
+      setRoadMode: (mode) => world.setRoadMode(mode),
+      setBuildingsVisible: (v) => world.setBuildingsVisible(v),
+      setTreesVisible: (v) => world.setTreesVisible(v),
+      rebuildAffectedTiles: (keys, options) => world.rebuildAffectedTiles(keys, options),
+      onTileMounted: (listener) => world.onTileMounted(listener),
+      auditTileForLab: (key) => world.auditTileForLab(key),
+      setShowInvariantColors: (show) => world.setShowInvariantColors(show),
+      focusAndLoadTileWithNeighbors: (key) => world.focusAndLoadTileWithNeighbors(key),
+      getActiveCamera: () => camera,
+    };
+
+    const controller = new LabModeController(scene, hostAdapter, (snap) => {
+      if (!disposed) setSnapshot(snap);
+    });
+    controllerRef.current = controller;
+
+    // Input wiring directly on window (zero pointer lock, zero GameEngine)
+    const onPointerDown = (e: PointerEvent) => controller.handlePointerDown(e);
+    const onPointerMove = (e: PointerEvent) => controller.handlePointerMove(e);
+    const onPointerUp = (e: PointerEvent) => controller.handlePointerUp(e);
+    const onMouseDown = (e: MouseEvent) => {
+      if (e.button === 1) e.preventDefault();
+    };
+    const onWheel = (e: WheelEvent) => controller.handleWheel(e);
+    const onKeyDown = (e: KeyboardEvent) => controller.handleKeyDown(e);
+    const onKeyUp = (e: KeyboardEvent) => controller.handleKeyUp(e);
+    const onContextMenu = (e: MouseEvent) => e.preventDefault();
+    const onResize = () => {
+      const w = container.clientWidth || window.innerWidth;
+      const h = container.clientHeight || window.innerHeight;
+      camera.aspect = w / h;
+      camera.updateProjectionMatrix();
+      renderer.setSize(w, h);
+    };
+
+    window.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('mousedown', onMouseDown);
+    window.addEventListener('wheel', onWheel, { passive: true });
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('contextmenu', onContextMenu);
+    window.addEventListener('resize', onResize);
+
+    // Boot ONLY manifest + graph + focused tile & 8 neighbors
+    void (async () => {
+      try {
+        setLoadingLabel('Cargando manifiesto del mapa…');
+        const loadedManifest = await streamer.loadManifest();
+        if (disposed) return;
+        setManifest(loadedManifest);
+
+        setLoadingLabel('Cargando grafo vial…');
+        const graph = await streamer.loadGraph();
+        if (disposed) return;
+        world.setGeometryGraph(graph);
+
+        const targetKey = loadedManifest.tiles[initialTileKey]
+          ? initialTileKey
+          : Object.keys(loadedManifest.tiles)[0] ?? DEFAULT_LAB_TILE;
+        const center = tileKeyToCenterWorld(targetKey, loadedManifest) ?? { centerX: 0, centerZ: 0 };
+
+        setLoadingLabel(`Cargando tile ${targetKey} y sus 8 vecinos…`);
+        streamer.update(center.centerX, center.centerZ, 0, 0, false);
+        await streamer.waitForIdle();
+        if (disposed) return;
+
+        world.syncFromStreamer(center.centerX, center.centerZ);
+        for (let i = 0; i < 24; i++) {
+          const built = world.flushBuildQueue(2, 20);
+          if (world.getStats().queuedBuilds === 0 && built === 0) break;
+          await new Promise<void>((r) => requestAnimationFrame(() => r()));
+          if (disposed) return;
+        }
+
+        await controller.enter(center.centerX, center.centerZ);
+        if (!disposed) setLoadingLabel('');
+      } catch (err) {
+        if (!disposed) {
+          setErrorMsg(err instanceof Error ? err.message : 'No se pudo cargar el Modo Laboratorio.');
+          setLoadingLabel('');
+        }
+      }
+    })();
+
+    let lastTime = performance.now();
+    const tick = () => {
+      if (disposed) return;
+      rafId = requestAnimationFrame(tick);
+      const now = performance.now();
+      const dt = Math.min(0.08, Math.max(0.001, (now - lastTime) * 0.001));
+      lastTime = now;
+
+      controller.updateCamera(camera, dt);
+      const target = controller.getCameraTarget();
+      if (streamer.getManifest()) {
+        streamer.update(target.x, target.z, 0, 0, false);
+        world.syncFromStreamer(target.x, target.z);
+        world.flushBuildQueue(9, 24);
+      }
+      renderer.render(scene, camera);
+    };
+    rafId = requestAnimationFrame(tick);
+
+    return () => {
+      disposed = true;
+      cancelAnimationFrame(rafId);
+      window.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('mousedown', onMouseDown);
+      window.removeEventListener('wheel', onWheel);
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('contextmenu', onContextMenu);
+      window.removeEventListener('resize', onResize);
+      controller.dispose();
+      controllerRef.current = null;
+      world.dispose();
+      streamer.dispose();
+      renderer.dispose();
+      if (renderer.domElement.parentNode === container) {
+        container.removeChild(renderer.domElement);
+      }
+    };
+  }, [initialTileKey]);
+
+  return (
+    <div
+      ref={containerRef}
+      data-testid="lab-world-standalone"
+      className="fixed inset-0 w-screen h-screen overflow-hidden bg-[#0a0f18]"
+      style={{ cursor: 'default' }}
+    >
+      {loadingLabel && (
+        <div className="fixed inset-0 z-[80] flex flex-col items-center justify-center bg-[#080d16]/90 text-[#f4f1ea] gap-3">
+          <div className="w-8 h-8 border-2 border-cyan-400 border-t-transparent rounded-full animate-spin" />
+          <div className="text-sm font-bold text-cyan-200">{loadingLabel}</div>
+          <div className="text-[11px] text-white/60">Entorno ligero de desarrollo · Sin NPCs, vehículos ni física</div>
+        </div>
+      )}
+
+      {errorMsg && (
+        <div className="fixed inset-0 z-[85] flex flex-col items-center justify-center bg-[#080d16]/95 text-[#f4f1ea] gap-3 p-6">
+          <div className="text-sm font-bold text-rose-300">{errorMsg}</div>
+          <button
+            type="button"
+            onClick={onExit}
+            className="px-4 py-2 rounded bg-cyan-600 hover:bg-cyan-500 text-xs font-bold cursor-pointer"
+          >
+            Volver al menú
+          </button>
+        </div>
+      )}
+
+      {!loadingLabel && controllerRef.current && snapshot && (
+        <LabModeOverlay
+          controller={controllerRef.current}
+          snapshot={snapshot}
+          manifest={manifest}
+          onExit={onExit}
+        />
+      )}
+    </div>
+  );
+};

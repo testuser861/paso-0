@@ -52,8 +52,18 @@ import {
   auditTileBundle,
   type InvariantId,
 } from '../world/streaming/redVialAudit';
+import {
+  applyEditsToTileData,
+  computeTileEditHash,
+  type TileEditStore,
+} from '../world/streaming/roadEdits';
+import {
+  tileBuildingsToWorld,
+  type LabWorldRoad,
+  type WorldBuildingFootprint,
+} from '../world/streaming/labTools';
 import { sampleHeightGridBilinear } from '../world/streaming/aburraReaders';
-import type { AburraLatLng, DecodedGraphBin, SupertileRing, TileRing } from '../world/streaming/types';
+import type { AburraLatLng, DecodedGraphBin, DecodedHeightGrid, SupertileRing, TileData, TileRing } from '../world/streaming/types';
 import type { AburraMaterialBundle } from './aburraWorldMaterials';
 import type { TileTreeInput, TreeNurseryModelInfo, TreeSystem, TreeSystemStats } from './trees/TreeSystem';
 
@@ -464,6 +474,7 @@ export class AburraStreamingWorld {
       cacheActive: boolean;
       cacheTimerId: ReturnType<typeof setTimeout> | null;
       slowWarned: boolean;
+      forceReplace: boolean;
     }
   >();
   private readonly readyToUploadQueue: Array<{
@@ -472,6 +483,7 @@ export class AburraStreamingWorld {
     bundle: SerializableTileBundle;
     neighborMask: number;
     priority: number;
+    forceReplace: boolean;
   }> = [];
   private readonly readyToUploadKeys = new Set<string>();
   private readonly deferredCacheWriteQueue: Array<{
@@ -514,6 +526,10 @@ export class AburraStreamingWorld {
   private showJunctions = false;
   private showInvariantColors = false;
   private roadMode: RoadNetworkMode = 'clasico';
+  private editStore: TileEditStore | null = null;
+  private readonly tileMountedListeners = new Set<(tileKey: string) => void>();
+  private labBuildingsVisible = true;
+  private labTreesVisible = true;
   private invariantOverlayTileKey: string | null = null;
   private invariantOverlayCounts: Partial<Record<InvariantId, number>> = {};
   private readonly raycastScratch = new THREE.Raycaster();
@@ -1124,12 +1140,21 @@ export class AburraStreamingWorld {
     }
 
     const manifest = this.streamer.getManifest();
-    const tile = this.streamer.getTile(key);
-    const grid = this.streamer.getHeightGrid(key);
-    if (!manifest || !tile || !grid) return;
+    const rawTile = this.streamer.getTile(key);
+    const rawGrid = this.streamer.getHeightGrid(key);
+    if (!manifest || !rawTile || !rawGrid) return;
 
     this.ensureGraphSynced();
-    const { grids: neighbors, mask: neighborMask } = this.computeNeighborGrids(tile.ix, tile.iz);
+    const editMap = this.editStore ? this.editStore.files : null;
+    const editHash = editMap ? computeTileEditHash(key, editMap) : '';
+    const patched = editMap
+      ? applyEditsToTileData(rawTile, rawGrid, manifest.tileSize, editMap)
+      : { tile: rawTile, grid: rawGrid, hasEdits: false, sidewalkOverrides: new Map(), editedOsmIds: new Set<number>() };
+    const tile = patched.tile;
+    const grid = patched.grid;
+
+    const { grids: rawNeighbors, mask: neighborMask } = this.computeNeighborGrids(tile.ix, tile.iz);
+    const neighbors = editMap ? this.applyEditsToNeighborGrids(tile.ix, tile.iz, rawNeighbors, manifest.tileSize) : rawNeighbors;
     const sourceHash =
       typeof this.streamer.getTileSourceHash === 'function'
         ? this.streamer.getTileSourceHash(key)
@@ -1140,9 +1165,10 @@ export class AburraStreamingWorld {
       sourceHash,
       GEOMETRY_GENERATOR_VERSION,
       neighborMask,
-      this.roadMode
+      this.roadMode,
+      editHash
     );
-    const useCache = !bypassCache && Boolean(sourceHash) && this.isCacheEligible(key);
+    const useCache = !bypassCache && !patched.hasEdits && Boolean(sourceHash) && this.isCacheEligible(key);
 
     const record = {
       ring,
@@ -1153,6 +1179,7 @@ export class AburraStreamingWorld {
       cacheActive: useCache,
       cacheTimerId: null as ReturnType<typeof setTimeout> | null,
       slowWarned: false,
+      forceReplace: bypassCache,
     };
     this.pendingAsyncBuilds.set(key, record);
 
@@ -1167,15 +1194,25 @@ export class AburraStreamingWorld {
       this.pendingAsyncBuilds.delete(key);
       const desired = this.desiredTileRings.get(key);
       if (desired !== ring) return;
-      if (this.tileRigs.get(key)?.ring === ring) return;
+      if (!record.forceReplace && this.tileRigs.get(key)?.ring === ring) return;
       if (!this.readyToUploadKeys.has(key)) {
         this.readyToUploadKeys.add(key);
-        this.readyToUploadQueue.push({ key, ring, bundle, neighborMask, priority });
+        this.readyToUploadQueue.push({
+          key,
+          ring,
+          bundle,
+          neighborMask,
+          priority,
+          forceReplace: record.forceReplace,
+        });
       }
     };
 
     // 1) ALWAYS dispatch to worker pool immediately — NEVER block on IndexedDB!
-    const neighborTiles = this.computeNeighborTiles(tile.ix, tile.iz);
+    const rawNeighborTiles = this.computeNeighborTiles(tile.ix, tile.iz);
+    const neighborTiles = editMap
+      ? this.applyEditsToNeighborTiles(tile.ix, tile.iz, rawNeighborTiles, manifest.tileSize)
+      : rawNeighborTiles;
     const pool = this.geometryPool;
     const job = pool.enqueue({
       tileKey: key,
@@ -1188,6 +1225,7 @@ export class AburraStreamingWorld {
       heightSpacing: manifest.heightSpacing,
       priority,
       roadMode: this.roadMode,
+      hasLabEdits: patched.hasEdits,
     });
     record.requestId = job.requestId;
 
@@ -1425,7 +1463,7 @@ export class AburraStreamingWorld {
         this.readyToUploadKeys.delete(ready.key);
         const desired = this.desiredTileRings.get(ready.key);
         if (desired !== ready.ring) continue;
-        if (this.tileRigs.get(ready.key)?.ring === ready.ring) continue;
+        if (!ready.forceReplace && this.tileRigs.get(ready.key)?.ring === ready.ring) continue;
 
         const upT0 = this.nowMs();
         const mounted = this.mountTileFromBundle(
@@ -1492,12 +1530,23 @@ export class AburraStreamingWorld {
    */
   mountTile(key: string, ring: 'near' | 'mid'): boolean {
     const manifest = this.streamer.getManifest();
-    const tile = this.streamer.getTile(key);
-    const grid = this.streamer.getHeightGrid(key);
-    if (!manifest || !tile || !grid) return false;
+    const rawTile = this.streamer.getTile(key);
+    const rawGrid = this.streamer.getHeightGrid(key);
+    if (!manifest || !rawTile || !rawGrid) return false;
 
-    const { grids: neighbors, mask: neighborMask } = this.computeNeighborGrids(tile.ix, tile.iz);
-    const neighborTiles = this.computeNeighborTiles(tile.ix, tile.iz);
+    const editMap = this.editStore ? this.editStore.files : null;
+    const patched = editMap
+      ? applyEditsToTileData(rawTile, rawGrid, manifest.tileSize, editMap)
+      : { tile: rawTile, grid: rawGrid, hasEdits: false, sidewalkOverrides: new Map(), editedOsmIds: new Set<number>() };
+    const tile = patched.tile;
+    const grid = patched.grid;
+
+    const { grids: rawNeighbors, mask: neighborMask } = this.computeNeighborGrids(tile.ix, tile.iz);
+    const neighbors = editMap ? this.applyEditsToNeighborGrids(tile.ix, tile.iz, rawNeighbors, manifest.tileSize) : rawNeighbors;
+    const rawNeighborTiles = this.computeNeighborTiles(tile.ix, tile.iz);
+    const neighborTiles = editMap
+      ? this.applyEditsToNeighborTiles(tile.ix, tile.iz, rawNeighborTiles, manifest.tileSize)
+      : rawNeighborTiles;
     const globalGraph = this.streamer.getGraph();
     const bundle: SerializableTileBundle =
       ring === 'near'
@@ -1511,7 +1560,8 @@ export class AburraStreamingWorld {
               globalGraph,
               neighborTiles,
               undefined,
-              this.roadMode
+              this.roadMode,
+              patched.hasEdits
             )
           )
         : toSerializableMidBundle(
@@ -1524,7 +1574,8 @@ export class AburraStreamingWorld {
               globalGraph,
               neighborTiles,
               undefined,
-              this.roadMode
+              this.roadMode,
+              patched.hasEdits
             )
           );
     return this.mountTileFromBundle(key, ring, bundle, neighborMask);
@@ -1841,10 +1892,12 @@ export class AburraStreamingWorld {
       this.attachJunctionDebug(rig);
     }
     this.tileRigs.set(key, rig);
+    this.applyLabVisibilityToRig(rig);
     this.tileDesiredSinceMs.delete(key);
 
     this.refreshBaseCutoutForTile(tile.ix, tile.iz);
     this.notifyNeighborsOfHeight(tile.ix, tile.iz);
+    this.tileMountedListeners.forEach((cb) => cb(key));
     return true;
   }
 
@@ -2166,13 +2219,24 @@ export class AburraStreamingWorld {
   private buildInvariantOverlayForTile(key: string): void {
     const rig = this.tileRigs.get(key);
     const manifest = this.streamer.getManifest();
-    const tile = this.streamer.getTile(key);
-    const grid = this.streamer.getHeightGrid(key);
-    if (!rig || !manifest || !tile || !grid || rig.ring !== 'near') return;
+    const rawTile = this.streamer.getTile(key);
+    const rawGrid = this.streamer.getHeightGrid(key);
+    if (!rig || !manifest || !rawTile || !rawGrid || rig.ring !== 'near') return;
+
+    const editMap = this.editStore ? this.editStore.files : null;
+    const patched = editMap
+      ? applyEditsToTileData(rawTile, rawGrid, manifest.tileSize, editMap)
+      : { tile: rawTile, grid: rawGrid, hasEdits: false, sidewalkOverrides: new Map(), editedOsmIds: new Set<number>() };
+    const tile = patched.tile;
+    const grid = patched.grid;
 
     this.clearAllInvariantOverlays();
-    const { grids: neighbors } = this.computeNeighborGrids(tile.ix, tile.iz);
-    const neighborTiles = this.computeNeighborTiles(tile.ix, tile.iz);
+    const { grids: rawNeighbors } = this.computeNeighborGrids(tile.ix, tile.iz);
+    const neighbors = editMap ? this.applyEditsToNeighborGrids(tile.ix, tile.iz, rawNeighbors, manifest.tileSize) : rawNeighbors;
+    const rawNeighborTiles = this.computeNeighborTiles(tile.ix, tile.iz);
+    const neighborTiles = editMap
+      ? this.applyEditsToNeighborTiles(tile.ix, tile.iz, rawNeighborTiles, manifest.tileSize)
+      : rawNeighborTiles;
     const bundle = buildTileNearGeometryBundle(
       tile,
       grid,
@@ -2182,7 +2246,8 @@ export class AburraStreamingWorld {
       this.streamer.getGraph(),
       neighborTiles,
       undefined,
-      this.roadMode
+      this.roadMode,
+      patched.hasEdits
     );
     const result = auditTileBundle(tile, grid, bundle, manifest.tileSize, manifest.heightSpacing, neighbors, {
       maxMarkers: 6000,
@@ -2321,6 +2386,325 @@ export class AburraStreamingWorld {
 
   getRoadMode(): RoadNetworkMode {
     return this.roadMode;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Modo Laboratorio: Edit Store, Targeted Rebuilds & View Toggles
+  // ---------------------------------------------------------------------------
+
+  private applyEditsToNeighborGrids(
+    ix: number,
+    iz: number,
+    raw: NeighborHeightGrids,
+    tileSizeM: number
+  ): NeighborHeightGrids {
+    if (!this.editStore || this.editStore.files.size === 0) return raw;
+    const patchOne = (
+      grid: DecodedHeightGrid | null | undefined,
+      key: string
+    ): DecodedHeightGrid | null | undefined => {
+      if (!grid) return grid;
+      const t = this.streamer.getTile(key);
+      if (!t) return grid;
+      return applyEditsToTileData(t, grid, tileSizeM, this.editStore!.files).grid;
+    };
+    return {
+      north: patchOne(raw.north, `${ix}_${iz - 1}`),
+      south: patchOne(raw.south, `${ix}_${iz + 1}`),
+      west: patchOne(raw.west, `${ix - 1}_${iz}`),
+      east: patchOne(raw.east, `${ix + 1}_${iz}`),
+      nw: patchOne(raw.nw, `${ix - 1}_${iz - 1}`),
+      ne: patchOne(raw.ne, `${ix + 1}_${iz - 1}`),
+      sw: patchOne(raw.sw, `${ix - 1}_${iz + 1}`),
+      se: patchOne(raw.se, `${ix + 1}_${iz + 1}`),
+    };
+  }
+
+  private applyEditsToNeighborTiles(
+    ix: number,
+    iz: number,
+    raw: {
+      north?: TileData | null;
+      south?: TileData | null;
+      west?: TileData | null;
+      east?: TileData | null;
+      nw?: TileData | null;
+      ne?: TileData | null;
+      sw?: TileData | null;
+      se?: TileData | null;
+    },
+    tileSizeM: number
+  ) {
+    if (!this.editStore || this.editStore.files.size === 0) return raw;
+    const patchOne = (tile: TileData | null | undefined, key: string): TileData | null | undefined => {
+      if (!tile) return tile;
+      const g = this.streamer.getHeightGrid(key);
+      if (!g) return tile;
+      return applyEditsToTileData(tile, g, tileSizeM, this.editStore!.files).tile;
+    };
+    return {
+      north: patchOne(raw.north, `${ix}_${iz - 1}`),
+      south: patchOne(raw.south, `${ix}_${iz + 1}`),
+      west: patchOne(raw.west, `${ix - 1}_${iz}`),
+      east: patchOne(raw.east, `${ix + 1}_${iz}`),
+      nw: patchOne(raw.nw, `${ix - 1}_${iz - 1}`),
+      ne: patchOne(raw.ne, `${ix + 1}_${iz - 1}`),
+      sw: patchOne(raw.sw, `${ix - 1}_${iz + 1}`),
+      se: patchOne(raw.se, `${ix + 1}_${iz + 1}`),
+    };
+  }
+
+  private applyLabVisibilityToRig(rig: TileRig): void {
+    rig.group.traverse((obj) => {
+      if (
+        obj.name === 'buildings-walls' ||
+        obj.name === 'buildings-trim' ||
+        obj.name === 'buildings-roofs' ||
+        obj.name === 'buildings-windows' ||
+        obj.name === 'buildings-simple'
+      ) {
+        obj.visible = this.labBuildingsVisible;
+      }
+    });
+  }
+
+  setEditStore(store: TileEditStore | null): void {
+    this.editStore = store;
+  }
+
+  getEditStore(): TileEditStore | null {
+    return this.editStore;
+  }
+
+  setBuildingsVisible(visible: boolean): void {
+    this.labBuildingsVisible = visible;
+    this.tileRigs.forEach((rig) => this.applyLabVisibilityToRig(rig));
+  }
+
+  getBuildingsVisible(): boolean {
+    return this.labBuildingsVisible;
+  }
+
+  setTreesVisible(visible: boolean): void {
+    this.labTreesVisible = visible;
+    if (this.treeSystem) {
+      this.treeSystem.root.visible = visible;
+    }
+  }
+
+  getTreesVisible(): boolean {
+    return this.labTreesVisible;
+  }
+
+  onTileMounted(listener: (tileKey: string) => void): () => void {
+    this.tileMountedListeners.add(listener);
+    return () => {
+      this.tileMountedListeners.delete(listener);
+    };
+  }
+
+  /**
+   * Rebuilds only the specified tiles seamlessly without unloading live geometry beforehand.
+   * Tiles listed in `options.syncKeys` swap synchronously in the same frame for instant city-builder feedback;
+   * remaining affected tiles rebuild asynchronously at high priority and replace atomically when ready.
+   */
+  rebuildAffectedTiles(
+    tileKeys: ReadonlyArray<string>,
+    options?: { syncKeys?: ReadonlyArray<string>; priorityKey?: string }
+  ): void {
+    if (this.disposed || tileKeys.length === 0) return;
+    const unique = new Set(tileKeys);
+    const syncSet = new Set(options?.syncKeys ?? []);
+    const priorityKey = options?.priorityKey ?? null;
+
+    unique.forEach((key) => {
+      this.cancelPendingAsyncBuild(key);
+      for (let i = this.buildQueue.length - 1; i >= 0; i--) {
+        const job = this.buildQueue[i];
+        if (job.kind === 'tile' && job.key === key) {
+          this.queuedJobKeys.delete(`${job.kind}:${job.key}`);
+          this.buildQueue.splice(i, 1);
+        }
+      }
+      const existing = this.tileRigs.get(key);
+      if (!existing) return;
+      const ring = existing.ring;
+      // Keep the current live rig visible until replacement swaps in atomically inside mountTileFromBundle.
+      if (syncSet.has(key) || !this.useAsyncTileBuilds || !this.geometryPool) {
+        this.mountTile(key, ring);
+      } else {
+        const priority = key === priorityKey ? -1000 : -500;
+        this.scheduleAsyncTileBuild(key, ring, priority, true);
+      }
+    });
+    if (this.showInvariantColors && this.invariantOverlayTileKey && unique.has(this.invariantOverlayTileKey)) {
+      this.buildInvariantOverlayForTile(this.invariantOverlayTileKey);
+    }
+  }
+
+  /** Runs the read-only road audit on a specific tile and displays its markers in 3D. */
+  auditTileForLab(tileKey: string): { tileKey: string; counts: Partial<Record<InvariantId, number>>; total: number } {
+    const rig = this.tileRigs.get(tileKey);
+    if (!rig || rig.ring !== 'near') {
+      return { tileKey, counts: {}, total: 0 };
+    }
+    this.showInvariantColors = true;
+    this.buildInvariantOverlayForTile(tileKey);
+    const counts = { ...this.invariantOverlayCounts };
+    const total = Object.values(counts).reduce((acc, v) => acc + (v ?? 0), 0);
+    return { tileKey, counts, total };
+  }
+
+  /** Returns patched world-space roads and buildings for mounted near tiles (used by Lab Mode picking/snapping/validation). */
+  getLabSceneSnapshot(): {
+    roads: LabWorldRoad[];
+    buildings: WorldBuildingFootprint[];
+    nearTileKeys: string[];
+  } {
+    const manifest = this.streamer.getManifest();
+    const roads: LabWorldRoad[] = [];
+    const buildings: WorldBuildingFootprint[] = [];
+    const nearTileKeys: string[] = [];
+    if (!manifest) return { roads, buildings, nearTileKeys };
+
+    const editMap = this.editStore ? this.editStore.files : null;
+    const seenLabNew = new Set<number>();
+
+    this.tileRigs.forEach((rig, key) => {
+      if (rig.ring !== 'near') return;
+      nearTileKeys.push(key);
+      const rawTile = this.streamer.getTile(key);
+      const rawGrid = this.streamer.getHeightGrid(key);
+      if (!rawTile || !rawGrid) return;
+      const patched = editMap
+        ? applyEditsToTileData(rawTile, rawGrid, manifest.tileSize, editMap)
+        : { tile: rawTile, grid: rawGrid, hasEdits: false, sidewalkOverrides: new Map(), editedOsmIds: new Set<number>() };
+      const tile = patched.tile;
+      for (let i = 0; i < tile.renderRoads.length; i++) {
+        const rr = tile.renderRoads[i];
+        const isLabNew = rr.osmId < 0;
+        if (isLabNew && seenLabNew.has(rr.osmId)) continue;
+        // For lab-new roads spanning tiles, prefer the unclipped source from the edit store
+        if (isLabNew && editMap) {
+          let foundRaw = false;
+          editMap.forEach((file) => {
+            if (foundRaw) return;
+            const match = file.newRoads.find((nr) => nr.enabled && nr.numericId === rr.osmId);
+            if (match) {
+              seenLabNew.add(rr.osmId);
+              roads.push({
+                osmId: match.numericId,
+                label: match.id,
+                tileKey: file.tileId,
+                isLabNew: true,
+                roadClass: match.roadClass,
+                widthM: match.widthM,
+                oneway: match.oneway,
+                name: match.name,
+                bridge: match.bridge,
+                tunnel: match.tunnel,
+                layer: match.layer,
+                sidewalkLeft: match.sidewalkLeft,
+                sidewalkRight: match.sidewalkRight,
+                points: match.points.map((p) => ({ ...p })),
+              });
+              foundRaw = true;
+            }
+          });
+          if (foundRaw) continue;
+        }
+        const nPts = rr.ptsDm.length >> 1;
+        if (nPts < 2) continue;
+        const pts: Array<{ x: number; z: number; y?: number }> = [];
+        for (let j = 0; j < nPts; j++) {
+          const x = tile.centerX + rr.ptsDm[j * 2] * 0.1;
+          const z = tile.centerZ + rr.ptsDm[j * 2 + 1] * 0.1;
+          const y = rr.yDm && rr.yDm[j] !== undefined ? rr.yDm[j] * 0.1 : undefined;
+          pts.push({ x, z, y });
+        }
+        const sw = patched.sidewalkOverrides.get(rr.osmId);
+        roads.push({
+          osmId: rr.osmId,
+          label: isLabNew ? `lab_${Math.abs(rr.osmId)}` : String(rr.osmId),
+          tileKey: key,
+          isLabNew,
+          roadClass: Math.max(0, Math.min(5, rr.roadClass)) as 0 | 1 | 2 | 3 | 4 | 5,
+          widthM: rr.widthM,
+          oneway: rr.oneway,
+          name: rr.name,
+          bridge: rr.bridge,
+          tunnel: rr.tunnel,
+          layer: rr.layer,
+          sidewalkLeft: sw?.left ?? rr.roadClass <= 3,
+          sidewalkRight: sw?.right ?? rr.roadClass <= 3,
+          points: pts,
+        });
+      }
+      const bWorld = tileBuildingsToWorld(tile.buildings, tile.centerX, tile.centerZ);
+      for (let i = 0; i < bWorld.length; i++) buildings.push(bWorld[i]);
+    });
+
+    return { roads, buildings, nearTileKeys };
+  }
+
+  /** Samples raw/edited terrain height (gameY relative to heightBase) at world (x, z). */
+  sampleRawTerrainHeightAt(x: number, z: number): number | null {
+    const manifest = this.streamer.getManifest();
+    if (!manifest) return null;
+    const ix = Math.floor((x - manifest.gridOriginXZ.minX) / manifest.tileSize);
+    const iz = Math.floor((z - manifest.gridOriginXZ.minZ) / manifest.tileSize);
+    const key = `${ix}_${iz}`;
+    const rawGrid = this.streamer.getHeightGrid(key);
+    const rawTile = this.streamer.getTile(key);
+    if (!rawGrid || !rawTile) return this.heightAt(x, z);
+    const grid =
+      this.editStore && this.editStore.files.size > 0
+        ? applyEditsToTileData(rawTile, rawGrid, manifest.tileSize, this.editStore.files).grid
+        : rawGrid;
+    const lx = x - rawTile.centerX;
+    const lz = z - rawTile.centerZ;
+    const half = manifest.tileSize * 0.5;
+    const n = grid.samplesPerSide;
+    const spacingM = manifest.tileSize / Math.max(1, n - 1);
+    return sampleHeightGridBilinear(grid.heightsY, -half, -half, n, n, spacingM, lx, lz);
+  }
+
+  /** Raycasts mounted tile terrain/roads for Lab Mode pointer interactions. */
+  pickWorldPointAtRay(raycaster: THREE.Raycaster): { x: number; y: number; z: number } | null {
+    const targets: THREE.Object3D[] = [];
+    this.tileRigs.forEach((rig) => {
+      if (rig.ring !== 'near') return;
+      rig.group.traverse((obj) => {
+        if (
+          obj instanceof THREE.Mesh &&
+          (obj.name === 'terrain' || obj.name === 'roads' || obj.name === 'intersections' || obj.name === 'bridges')
+        ) {
+          targets.push(obj);
+        }
+      });
+    });
+    if (targets.length === 0) return null;
+    const hits = raycaster.intersectObjects(targets, false);
+    if (hits.length === 0) return null;
+    const p = hits[0].point;
+    return { x: p.x, y: p.y, z: p.z };
+  }
+
+  /** Ensures a tile and its 8 neighbors are requested, loaded, and queued for near-ring mount. */
+  async focusAndLoadTileWithNeighbors(tileKey: string): Promise<{ centerX: number; centerY: number; centerZ: number } | null> {
+    const manifest = this.streamer.getManifest();
+    if (!manifest) return null;
+    const m = /^(-?\d+)_(-?\d+)$/.exec(tileKey.trim());
+    if (!m) return null;
+    const ix = Number(m[1]);
+    const iz = Number(m[2]);
+    const cx = manifest.gridOriginXZ.minX + (ix + 0.5) * manifest.tileSize;
+    const cz = manifest.gridOriginXZ.minZ + (iz + 0.5) * manifest.tileSize;
+    this.streamer.update(cx, cz, 0, 0, false);
+    await this.streamer.waitForIdle();
+    this.syncFromStreamer(cx, cz);
+    const cy = this.heightAt(cx, cz) ?? this.sampleRawTerrainHeightAt(cx, cz) ?? 0;
+    return { centerX: cx, centerY: cy, centerZ: cz };
   }
 
   hasDtmAvailable(): boolean {
