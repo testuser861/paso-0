@@ -220,13 +220,7 @@ export interface NetIndex {
   };
   hashEntrada: string;
   parametros: Record<string, unknown>;
-  /**
-   * Per-tile signed integer offset in centimeters relative to heightBase.
-   * When omitted or 0, stored Int16 cm values are directly relative to heightBase.
-   * Formula: cmAboveHeightBase = (tileOffsetsCm[key] ?? 0) + rawInt16Cm.
-   */
-  tileOffsetsCm: Record<string, number>;
-  /** Sorted list of tile keys ("ix_iz") that have a d_ grid inside net/n_{sx}_{sz}.bin */
+  /** Sorted list of tile keys ("ix_iz") that have a b_ drop grid (Uint16 cm) inside net/n_{sx}_{sz}.bin */
   tiles: string[];
 }
 
@@ -287,7 +281,7 @@ export interface StreamingBudgets {
   vehicleMaxLookaheadM: number;
 }
 
-export type StreamResourceKind = 'manifest' | 'baseIndex' | 'netIndex' | 'tile' | 'height' | 'dtm' | 'lod' | 'base' | 'graph';
+export type StreamResourceKind = 'manifest' | 'baseIndex' | 'netIndex' | 'tile' | 'height' | 'dtmDrop' | 'lod' | 'base' | 'graph';
 
 export type WorkerRequestMessage =
   | { type: 'load'; requestId: number; kind: 'manifest'; url: string }
@@ -306,12 +300,10 @@ export type WorkerRequestMessage =
   | {
       type: 'load';
       requestId: number;
-      kind: 'dtm';
+      kind: 'dtmDrop';
       key: string;
       url: string;
       samplesPerSide: number;
-      heightBase: number;
-      offsetCm: number;
     }
   | { type: 'load'; requestId: number; kind: 'lod'; key: string; url: string }
   | {
@@ -343,9 +335,9 @@ export type WorkerResponseMessage =
   | {
       type: 'ok';
       requestId: number;
-      kind: 'dtm';
+      kind: 'dtmDrop';
       key: string;
-      grid: DecodedHeightGrid;
+      dropsCm: Uint16Array;
       byteLength: number;
       sourceHash?: string;
     }

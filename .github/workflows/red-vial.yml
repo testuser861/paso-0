@@ -42,7 +42,7 @@ jobs:
       - name: Validate DTM output
         env:
           NODE_OPTIONS: '--max-old-space-size=8192'
-        run: npx tsx tools/red-vial/dtm.ts --validar
+        run: npx tsx tools/red-vial/dtm.ts --validar --max-mb=8
 
       - name: Upload DTM report artifact
         if: always()

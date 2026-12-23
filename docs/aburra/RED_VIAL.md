@@ -74,11 +74,13 @@ Cada fase termina con una **puerta**: el auditor corre, ESTADO.md registra las c
 Herramienta offline `tools/red-vial/dtm.ts`, ejecutada en el workflow `red-vial.yml`.
 
 1. Une todas las cuadrículas de alturas en un **mosaico global** (40×72 tiles, 4 m por celda), con bordes idénticos.
-2. **Máscara de objetos elevados:** huellas de edificios dilatadas 6 m, más cada vía férrea o vía con `bridge` (el viaducto del Metro y los puentes) dilatada 12 m. Se suman las zonas urbanas: densidad de edificios suavizada con sigma 30 m y peso = smoothstep(0.05, 0.25).
-3. **Apertura morfológica** en todo el mosaico: erosión seguida de dilatación con un disco de 28 m, y después un desenfoque gaussiano de 8 m. DTM = mezcla(DSM, abierto, peso). Dentro de la máscara de objetos elevados, el peso es 1. Restricciones: solo baja el terreno (nunca lo sube), como máximo 15 m.
-4. **Cauces:** los ríos y quebradas (polígonos y líneas) toman un perfil de agua monótono aguas abajo, con percentil 10 del DTM en ventanas de 100 m. El cauce baja 0.5 m bajo el agua, con taludes de 1:1.5.
-5. Salida: entrada `d_{ix}_{iz}` (Int16, en cm respecto a heightBase) en los packs de `net/`.
-- **Puerta F1:** I16 cumple; los bordes del DTM son idénticos entre tiles; fuera de la ciudad el terreno no cambia (0 cm); no hay ninguna subida.
+2. **Máscara de objetos `M`:** huellas de edificios dilatadas 4 m; vías con `bridge=true` y todo `rail` con `bridge` o `layer>0` (viaducto del Metro), dilatados medio ancho + 8 m. Nada más (sin peso urbano ni densidad).
+3. **Relleno armónico (Laplace) desde el suelo:** dentro de `M`, se resuelve la ecuación de Laplace (`∇²u = 0`) con condición de borde `u = DSM` en las celdas válidas fuera de `M` que tocan a `M`, mediante SOR determinista en orden fijo y tolerancia de 1 cm. `DTM = min(DSM, relleno)` (nunca sube).
+4. **Tope por objeto:** la bajada en una celda no supera la altura del objeto que la cubre más 2 m (edificio: `heightDm/10`, o `floors*3` si no hay altura; puente o viaducto: 15 m). Fuera de `M`, la bajada es 0 exacto (salvo suavizado de borde y cauces).
+5. **Suavizado del borde:** la bajada (`DSM - DTM`) se suaviza con un gaussiano de σ = 4 m solo hacia afuera de `M`, hasta 8 m de `M`, siempre limitada a la bajada original máxima del vecino.
+6. **Cauces:** perfil del agua como mínimo acumulado aguas abajo del DSM a lo largo de la línea o eje mayor con suavizado de 10 m; profundidad máxima de corte 1.5 m en líneas y 3 m en polígonos (sumada al corte bajo puentes ya incluidos en `M`); taludes `1:1.5` solo dentro de 6 m de la orilla.
+7. Salida: entrada `b_{ix}_{iz}` (`Uint16Array` 126×126 en cm de bajada `DSM - DTM`, con gzip) en los packs de `net/`, sin `tileOffsetsCm`; el juego calcula `DTM = h_ - b_/100`. Meta: `net/` ≤ 8 MB.
+- **Puerta F1:** I16 cumple; los bordes coinciden exactamente entre tiles; fuera de `M` (y del borde/cauces) la bajada es 0 cm; nunca sube; en `0_21` (sin edificios) la bajada fuera de cauces es 0; `net/` ≤ 8 MB.
 
 ### Fase 2 — Topología global
 

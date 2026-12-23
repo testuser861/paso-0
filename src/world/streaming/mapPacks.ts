@@ -49,7 +49,7 @@ export interface PackAwareFetchOptions {
 const TILE_PATH_RE = /^(.*\/)?(tiles\/(?:t_(\d+)_(\d+)\.json\.gz|h_(\d+)_(\d+)\.bin\.gz))$/;
 const LOD_PATH_RE = /^(.*\/)?(lod\/l_(\d+)_(\d+)\.json\.gz)$/;
 const BASE_PATH_RE = /^(.*\/)?(base\/b_(\d+)_(\d+)\.bin\.gz)$/;
-const NET_DTM_PATH_RE = /^(.*\/)?net\/(d_(\d+)_(\d+))$/;
+const NET_DTM_PATH_RE = /^(.*\/)?net\/(b_(\d+)_(\d+))$/;
 
 function compareNamesDeterministic(a: string, b: string): number {
   if (a < b) return -1;

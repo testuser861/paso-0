@@ -1,5 +1,5 @@
 import type { GraphicsPreset } from '../../game/graphicsSettings';
-import { resolveSectorNameFromTile, sampleHeightGridBilinear } from './aburraReaders';
+import { applyDropToHeightGrid, resolveSectorNameFromTile, sampleHeightGridBilinear } from './aburraReaders';
 import { createPackAwareFetchBytes } from './mapPacks';
 import { defaultFetchBytes, handleWorkerLoadRequest, type FetchBytesFn } from './tileWorker';
 import type {
@@ -705,28 +705,31 @@ export class TileStreamer {
   }
 
   /**
-   * Loads the Phase 1 DTM (d_) height grid for a tile when net/index.json lists it.
+   * Loads the Phase 1 DTM grid for a tile by combining raw DSM (h_) with the Uint16
+   * drop grid (b_) from net/n_{sx}_{sz}.bin: DTM = h_ - b_ / 100.
    */
   async loadDtmGrid(key: string): Promise<DecodedHeightGrid | null> {
     const cached = this.dtmCache.get(key);
     if (cached) return cached.grid;
     if (!this.manifest || !this.netIndex || !this.netTileSet.has(key)) return null;
+    const dsmGrid = await this.loadDsmGrid(key);
+    if (!dsmGrid) return null;
     const samplesPerSide = Math.round(this.manifest.tileSize / this.manifest.heightSpacing) + 1;
-    const offsetCm = this.netIndex.tileOffsetsCm[key] ?? 0;
     const reqId = this.nextRequestId++;
     const res = await this.dispatchLoad({
       type: 'load',
       requestId: reqId,
-      kind: 'dtm',
+      kind: 'dtmDrop',
       key,
-      url: `${this.baseUrl}/net/d_${key}`,
+      url: `${this.baseUrl}/net/b_${key}`,
       samplesPerSide,
-      heightBase: this.manifest.heightBase,
-      offsetCm,
     });
-    if (res.type === 'error' || res.kind !== 'dtm') return null;
-    this.dtmCache.set(key, { grid: res.grid, sourceHash: res.sourceHash ?? '' });
-    return res.grid;
+    if (res.type === 'error' || res.kind !== 'dtmDrop') return null;
+    const dtmGrid = applyDropToHeightGrid(dsmGrid, res.dropsCm);
+    const dsmHash = this.dsmCache.get(key)?.sourceHash ?? '';
+    const combinedHash = `${dsmHash}:${res.sourceHash ?? ''}`;
+    this.dtmCache.set(key, { grid: dtmGrid, sourceHash: combinedHash });
+    return dtmGrid;
   }
 
   async loadGraph(): Promise<DecodedGraphBin> {
@@ -1059,29 +1062,15 @@ export class TileStreamer {
     } else if (resourceKind === 'height') {
       if (!this.manifest) return;
       const samplesPerSide = Math.round(this.manifest.tileSize / this.manifest.heightSpacing) + 1;
-      if (this.shouldUseDtmForTile(key)) {
-        const offsetCm = this.netIndex?.tileOffsetsCm[key] ?? 0;
-        request = {
-          type: 'load',
-          requestId: 0,
-          kind: 'dtm',
-          key,
-          url: `${this.baseUrl}/net/d_${key}`,
-          samplesPerSide,
-          heightBase: this.manifest.heightBase,
-          offsetCm,
-        };
-      } else {
-        request = {
-          type: 'load',
-          requestId: 0,
-          kind: 'height',
-          key,
-          url: `${this.baseUrl}/tiles/h_${key}.bin.gz`,
-          samplesPerSide,
-          heightBase: this.manifest.heightBase,
-        };
-      }
+      request = {
+        type: 'load',
+        requestId: 0,
+        kind: 'height',
+        key,
+        url: `${this.baseUrl}/tiles/h_${key}.bin.gz`,
+        samplesPerSide,
+        heightBase: this.manifest.heightBase,
+      };
     } else if (resourceKind === 'lod') {
       request = {
         type: 'load',
@@ -1130,51 +1119,16 @@ export class TileStreamer {
       this.inFlightByTask.set(task.taskKey, inFlight);
       this.inFlightById.set(requestId, inFlight);
 
-      inFlight.promise = this.dispatchLoad(task.request).then((res) => {
-        this.inFlightByTask.delete(task.taskKey);
-        this.inFlightById.delete(requestId);
-        if (this.disposed) return;
+      inFlight.promise = this.dispatchLoad(task.request).then(async (res) => {
+        if (this.disposed) {
+          this.inFlightByTask.delete(task.taskKey);
+          this.inFlightById.delete(requestId);
+          return;
+        }
 
         if (res.type === 'error') {
-          // Transparently fall back to raw DSM (h_) when an optional DTM entry is unavailable.
-          if (task.request.kind === 'dtm' && !res.aborted && this.manifest) {
-            this.dtmFailedTiles.add(task.key);
-            const samplesPerSide = Math.round(this.manifest.tileSize / this.manifest.heightSpacing) + 1;
-            const fallbackReq: Extract<WorkerRequestMessage, { type: 'load' }> = {
-              type: 'load',
-              requestId: this.nextRequestId++,
-              kind: 'height',
-              key: task.key,
-              url: `${this.baseUrl}/tiles/h_${task.key}.bin.gz`,
-              samplesPerSide,
-              heightBase: this.manifest.heightBase,
-            };
-            const fbInFlight: InFlightRequest = {
-              requestId: fallbackReq.requestId,
-              taskKey: task.taskKey,
-              resourceKind: 'height',
-              key: task.key,
-            };
-            this.inFlightByTask.set(task.taskKey, fbInFlight);
-            this.inFlightById.set(fallbackReq.requestId, fbInFlight);
-            fbInFlight.promise = this.dispatchLoad(fallbackReq).then((fbRes) => {
-              this.inFlightByTask.delete(task.taskKey);
-              this.inFlightById.delete(fallbackReq.requestId);
-              if (this.disposed) return;
-              if (fbRes.type === 'error') {
-                if (!fbRes.aborted) {
-                  this.errorCount++;
-                  this.callbacks.onError?.(task.taskKey, fbRes.message);
-                }
-              } else {
-                this.storeLoadedResponse(fbRes);
-                this.loadCount++;
-                this.enforceCacheBudget();
-              }
-              this.pumpQueue();
-            });
-            return;
-          }
+          this.inFlightByTask.delete(task.taskKey);
+          this.inFlightById.delete(requestId);
           if (!res.aborted) {
             this.errorCount++;
             this.callbacks.onError?.(task.taskKey, res.message);
@@ -1183,6 +1137,54 @@ export class TileStreamer {
           return;
         }
 
+        // When height (h_) arrives for a tile with Phase 1 DTM (b_), fetch b_ and compute DTM = h_ - b_/100.
+        if (res.kind === 'height' && this.shouldUseDtmForTile(res.key) && this.manifest) {
+          this.dsmCache.set(res.key, { grid: res.grid, sourceHash: res.sourceHash ?? '' });
+          const dropReqId = this.nextRequestId++;
+          const dropRes = await this.dispatchLoad({
+            type: 'load',
+            requestId: dropReqId,
+            kind: 'dtmDrop',
+            key: res.key,
+            url: `${this.baseUrl}/net/b_${res.key}`,
+            samplesPerSide: res.grid.samplesPerSide,
+          });
+          this.inFlightByTask.delete(task.taskKey);
+          this.inFlightById.delete(requestId);
+          if (this.disposed) return;
+
+          if (dropRes.type === 'ok' && dropRes.kind === 'dtmDrop') {
+            const dtmGrid = applyDropToHeightGrid(res.grid, dropRes.dropsCm);
+            const combinedHash = `${res.sourceHash ?? ''}:${dropRes.sourceHash ?? ''}`;
+            this.dtmCache.set(res.key, { grid: dtmGrid, sourceHash: combinedHash });
+            const seq = ++this.accessSeq;
+            if (this.shouldUseDtmForTile(res.key)) {
+              this.setCacheEntry(this.heightCache, res.key, dtmGrid, estimateHeightGridBytes(dtmGrid), seq);
+              this.heightSourceHashes.set(res.key, `dtm:${combinedHash}`);
+              this.callbacks.onHeightLoaded?.(res.key, dtmGrid);
+            } else {
+              this.setCacheEntry(this.heightCache, res.key, res.grid, estimateHeightGridBytes(res.grid), seq);
+              if (res.sourceHash) this.heightSourceHashes.set(res.key, res.sourceHash);
+              this.callbacks.onHeightLoaded?.(res.key, res.grid);
+            }
+            this.notifyTileWaiters();
+          } else {
+            // Transparent fallback to raw DSM (h_) when optional b_ entry is unavailable.
+            this.dtmFailedTiles.add(res.key);
+            const seq = ++this.accessSeq;
+            this.setCacheEntry(this.heightCache, res.key, res.grid, estimateHeightGridBytes(res.grid), seq);
+            if (res.sourceHash) this.heightSourceHashes.set(res.key, res.sourceHash);
+            this.callbacks.onHeightLoaded?.(res.key, res.grid);
+            this.notifyTileWaiters();
+          }
+          this.loadCount++;
+          this.enforceCacheBudget();
+          this.pumpQueue();
+          return;
+        }
+
+        this.inFlightByTask.delete(task.taskKey);
+        this.inFlightById.delete(requestId);
         this.storeLoadedResponse(res);
         this.loadCount++;
         this.enforceCacheBudget();
@@ -1222,24 +1224,11 @@ export class TileStreamer {
       }
       case 'height': {
         this.dsmCache.set(res.key, { grid: res.grid, sourceHash: res.sourceHash ?? '' });
-        if (!this.shouldUseDtmForTile(res.key)) {
-          const bytes = estimateHeightGridBytes(res.grid);
-          this.setCacheEntry(this.heightCache, res.key, res.grid, bytes, seq);
-          if (res.sourceHash) this.heightSourceHashes.set(res.key, res.sourceHash);
-          this.callbacks.onHeightLoaded?.(res.key, res.grid);
-          this.notifyTileWaiters();
-        }
-        break;
-      }
-      case 'dtm': {
-        this.dtmCache.set(res.key, { grid: res.grid, sourceHash: res.sourceHash ?? '' });
-        if (this.shouldUseDtmForTile(res.key)) {
-          const bytes = estimateHeightGridBytes(res.grid);
-          this.setCacheEntry(this.heightCache, res.key, res.grid, bytes, seq);
-          if (res.sourceHash) this.heightSourceHashes.set(res.key, `dtm:${res.sourceHash}`);
-          this.callbacks.onHeightLoaded?.(res.key, res.grid);
-          this.notifyTileWaiters();
-        }
+        const bytes = estimateHeightGridBytes(res.grid);
+        this.setCacheEntry(this.heightCache, res.key, res.grid, bytes, seq);
+        if (res.sourceHash) this.heightSourceHashes.set(res.key, res.sourceHash);
+        this.callbacks.onHeightLoaded?.(res.key, res.grid);
+        this.notifyTileWaiters();
         break;
       }
       case 'lod': {

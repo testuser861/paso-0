@@ -1,5 +1,5 @@
 import {
-  decodeDtmBytes,
+  decodeDropBytes,
   decodeGraphBytes,
   decodeHeightBytes,
   decodeLodBytes,
@@ -96,12 +96,12 @@ export async function handleWorkerLoadRequest(
           transferables,
         };
       }
-      case 'dtm': {
+      case 'dtmDrop': {
         const sourceHash = fastBytesHashHex(raw);
-        const grid = await decodeDtmBytes(raw, req.samplesPerSide, req.heightBase, req.offsetCm);
-        const transferables = collectUniqueBuffers([grid.heightsDm.buffer, grid.heightsY.buffer]);
+        const dropsCm = await decodeDropBytes(raw, req.samplesPerSide);
+        const transferables = collectUniqueBuffers([dropsCm.buffer]);
         return {
-          response: { type: 'ok', requestId: req.requestId, kind: 'dtm', key: req.key, grid, byteLength, sourceHash },
+          response: { type: 'ok', requestId: req.requestId, kind: 'dtmDrop', key: req.key, dropsCm, byteLength, sourceHash },
           transferables,
         };
       }

@@ -103,16 +103,6 @@ export function parseNetIndex(input: string | unknown): NetIndex {
   if (!Array.isArray(obj.tiles)) {
     throw new Error('netIndex.tiles inválido: se esperaba un arreglo.');
   }
-  const tileOffsetsRaw =
-    obj.tileOffsetsCm && typeof obj.tileOffsetsCm === 'object' && !Array.isArray(obj.tileOffsetsCm)
-      ? (obj.tileOffsetsCm as Record<string, unknown>)
-      : {};
-  const tileOffsetsCm: Record<string, number> = {};
-  for (const [k, v] of Object.entries(tileOffsetsRaw)) {
-    if (typeof v === 'number' && Number.isFinite(v)) {
-      tileOffsetsCm[k] = v;
-    }
-  }
   const parametros =
     obj.parametros && typeof obj.parametros === 'object' && !Array.isArray(obj.parametros)
       ? (obj.parametros as Record<string, unknown>)
@@ -129,7 +119,6 @@ export function parseNetIndex(input: string | unknown): NetIndex {
     },
     hashEntrada: typeof obj.hashEntrada === 'string' ? obj.hashEntrada : '',
     parametros,
-    tileOffsetsCm,
     tiles: (obj.tiles as unknown[]).filter((t): t is string => typeof t === 'string'),
   };
 }
@@ -252,38 +241,50 @@ export function decodeHeightGrid(
 }
 
 /**
- * Decodes an uncompressed Int16 little-endian DTM grid (centimeters relative to heightBase + offsetCm)
- * into the same DecodedHeightGrid interface as h_. Exact 1 cm precision is preserved in heightsY.
+ * Decodes an uncompressed Uint16 little-endian drop grid (b_ in net/n_*.bin: DSM - DTM in cm).
  */
-export function decodeDtmGrid(
+export function decodeDropGrid(
   rawBytes: Uint8Array,
-  expectedSamplesPerSide: number,
-  heightBase: number,
-  offsetCm = 0
-): DecodedHeightGrid {
+  expectedSamplesPerSide: number
+): Uint16Array {
   const expectedCount = expectedSamplesPerSide * expectedSamplesPerSide;
   const expectedBytes = expectedCount * 2;
   if (rawBytes.byteLength !== expectedBytes) {
     throw new Error(
-      `Tamaño de grilla DTM inválido: se esperaban ${expectedBytes} bytes, se recibieron ${rawBytes.byteLength}.`
+      `Tamaño de grilla b_ (bajada DTM) inválido: se esperaban ${expectedBytes} bytes, se recibieron ${rawBytes.byteLength}.`
     );
   }
-
-  const heightsDm = new Int16Array(expectedCount);
-  const heightsY = new Float32Array(expectedCount);
+  const dropsCm = new Uint16Array(expectedCount);
   const view = new DataView(rawBytes.buffer, rawBytes.byteOffset, rawBytes.byteLength);
+  for (let i = 0; i < expectedCount; i++) {
+    dropsCm[i] = view.getUint16(i * 2, true);
+  }
+  return dropsCm;
+}
 
+/**
+ * Applies a Uint16 centimeter drop grid (b_) onto a raw DSM grid (h_):
+ *   DTM = h_ - b_ / 100
+ */
+export function applyDropToHeightGrid(
+  dsmGrid: DecodedHeightGrid,
+  dropsCm: Uint16Array
+): DecodedHeightGrid {
+  const count = dsmGrid.heightsY.length;
+  if (dropsCm.length !== count) {
+    throw new Error(
+      `Tamaño incompatible entre h_ (${count}) y b_ (${dropsCm.length}).`
+    );
+  }
+  const heightsDm = new Int16Array(count);
+  const heightsY = new Float32Array(count);
   let minGameY = Infinity;
   let maxGameY = -Infinity;
 
-  for (let i = 0; i < expectedCount; i++) {
-    const cm = offsetCm + view.getInt16(i * 2, true);
-    const gameY = cm * 0.01;
-    if (!Number.isFinite(gameY)) {
-      throw new Error(`Valor DTM no finito en índice ${i}.`);
-    }
-    heightsDm[i] = Math.round(cm * 0.1);
+  for (let i = 0; i < count; i++) {
+    const gameY = dsmGrid.heightsY[i] - dropsCm[i] * 0.01;
     heightsY[i] = gameY;
+    heightsDm[i] = Math.round(gameY * 10);
     if (gameY < minGameY) minGameY = gameY;
     if (gameY > maxGameY) maxGameY = gameY;
   }
@@ -291,8 +292,8 @@ export function decodeDtmGrid(
   return {
     heightsDm,
     heightsY,
-    samplesPerSide: expectedSamplesPerSide,
-    heightBase,
+    samplesPerSide: dsmGrid.samplesPerSide,
+    heightBase: dsmGrid.heightBase,
     minGameY,
     maxGameY,
     isDtm: true,
@@ -414,14 +415,12 @@ export async function decodeHeightBytes(
   return decodeHeightGrid(raw, expectedSamplesPerSide, heightBase);
 }
 
-export async function decodeDtmBytes(
+export async function decodeDropBytes(
   bytes: Uint8Array,
-  expectedSamplesPerSide: number,
-  heightBase: number,
-  offsetCm = 0
-): Promise<DecodedHeightGrid> {
+  expectedSamplesPerSide: number
+): Promise<Uint16Array> {
   const raw = await decompressIfGzip(bytes);
-  return decodeDtmGrid(raw, expectedSamplesPerSide, heightBase, offsetCm);
+  return decodeDropGrid(raw, expectedSamplesPerSide);
 }
 
 export async function decodeLodBytes(bytes: Uint8Array): Promise<LodSupertileData> {
