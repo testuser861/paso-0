@@ -2385,6 +2385,10 @@ export interface ProfileEndpointBinding {
   startLeg: JunctionLeg | null;
   endJunction: ComputedJunction | null;
   endLeg: JunctionLeg | null;
+  /** > 0 when this start endpoint is on a tile border continuing a junction leg owned by an adjacent tile. */
+  startVirtualDistM?: number;
+  /** > 0 when this end endpoint is on a tile border continuing a junction leg owned by an adjacent tile. */
+  endVirtualDistM?: number;
 }
 
 interface MinimalRoadProfile {
@@ -2402,20 +2406,120 @@ interface MinimalRoadProfile {
   perpZ?: Float32Array;
   dists: Float32Array;
   halfW: number;
+  yOff?: number;
+  isBridge?: boolean;
   road: RenderRoad;
 }
 
 /**
+ * Binds unbound road endpoints that lie on a tile border to any nearby junction leg across the
+ * border (within `JUNCTION_TRANSITION_MAX_M`), so both tiles apply the exact same smoothstep
+ * transition curve at the shared border vertex (eliminating cross-tile road steps).
+ */
+export function bindCrossBorderJunctionLegs(
+  profiles: ReadonlyArray<MinimalRoadProfile>,
+  bindings: ProfileEndpointBinding[],
+  junctions: ReadonlyArray<ComputedJunction>,
+  tileSizeM: number
+): number {
+  if (junctions.length === 0) return 0;
+  const half = tileSizeM * 0.5;
+  const borderTol = 1.5;
+  let boundCount = 0;
+
+  const findCrossBorderLeg = (
+    ex: number,
+    ez: number,
+    dirX: number,
+    dirZ: number,
+    road: RenderRoad
+  ): { junction: ComputedJunction; leg: JunctionLeg; distAlong: number } | null => {
+    if (Math.abs(ex) < half - borderTol && Math.abs(ez) < half - borderTol) return null;
+    let best: { junction: ComputedJunction; leg: JunctionLeg; distAlong: number } | null = null;
+    for (let ji = 0; ji < junctions.length; ji++) {
+      const j = junctions[ji];
+      // Quick distance reject
+      const dj = Math.hypot(ex - j.centerX, ez - j.centerZ);
+      if (dj > JUNCTION_TRANSITION_MAX_M + 35.0) continue;
+      for (let li = 0; li < j.legs.length; li++) {
+        const leg = j.legs[li];
+        const rx = ex - leg.cutX;
+        const rz = ez - leg.cutZ;
+        const along = rx * leg.dirX + rz * leg.dirZ;
+        if (along <= 0.05 || along > JUNCTION_TRANSITION_MAX_M) continue;
+        const perpDist = Math.abs(-rx * leg.dirZ + rz * leg.dirX);
+        const maxPerp = Math.max(1.5, leg.halfW * 0.65);
+        if (perpDist > maxPerp) continue;
+        // Direction must align (either leaving junction along +leg.dir or entering along -leg.dir)
+        const cosAlign = Math.abs(dirX * leg.dirX + dirZ * leg.dirZ);
+        if (cosAlign < 0.85 && leg.osmId !== road.osmId) continue;
+        if (cosAlign < 0.55) continue;
+        if (!best || along < best.distAlong) {
+          best = { junction: j, leg, distAlong: along };
+        }
+      }
+    }
+    return best;
+  };
+
+  for (let i = 0; i < profiles.length; i++) {
+    const p = profiles[i];
+    const bind = bindings[i];
+    if (!bind || p.count < 2 || p.road.tunnel || p.road.roadClass > MAX_VEHICULAR_ROAD_CLASS) continue;
+    if (p.isBridge) continue;
+
+    if (!bind.startJunction) {
+      const dx = p.xs[1] - p.xs[0];
+      const dz = p.zs[1] - p.zs[0];
+      const l = Math.hypot(dx, dz) || 1;
+      const match = findCrossBorderLeg(p.xs[0], p.zs[0], dx / l, dz / l, p.road);
+      if (match) {
+        bind.startJunction = match.junction;
+        bind.startLeg = match.leg;
+        bind.startVirtualDistM = match.distAlong;
+        boundCount++;
+      }
+    }
+
+    if (!bind.endJunction) {
+      const last = p.count - 1;
+      const dx = p.xs[last] - p.xs[last - 1];
+      const dz = p.zs[last] - p.zs[last - 1];
+      const l = Math.hypot(dx, dz) || 1;
+      const match = findCrossBorderLeg(p.xs[last], p.zs[last], dx / l, dz / l, p.road);
+      if (match) {
+        bind.endJunction = match.junction;
+        bind.endLeg = match.leg;
+        bind.endVirtualDistM = match.distAlong;
+        boundCount++;
+      }
+    }
+  }
+  return boundCount;
+}
+
+/**
  * Transitions each leg profile smoothly to its junction's single flat surface height
- * over L = max(10 m, 2 * width) (lengthened up to 30 m if needed to keep slope <= 8%),
+ * over L = max(12 m, 2 * width) (lengthened up to 30 m if needed to keep slope <= 8%),
  * fades banking to 0 at the cut point, and locks exact coincident vertex coordinates
  * between the leg's end and the junction polygon edge.
+ *
+ * When a binding is virtual (`startVirtualDistM > 0` or `endVirtualDistM > 0`) because
+ * the junction sits across a tile border, coordinates stay on the border and the exact
+ * same world-space blend curve `smoothstep01(1 - (s0 + d) / L)` is evaluated so both
+ * tiles meet with 0.000 m step.
  */
 export function applyJunctionTransitionsToProfiles(
   profiles: ReadonlyArray<MinimalRoadProfile>,
   bindings: ReadonlyArray<ProfileEndpointBinding>,
-  recomputeNormals: (prof: MinimalRoadProfile) => void
+  recomputeNormals: (prof: MinimalRoadProfile) => void,
+  sampleFieldY?: (lx: number, lz: number, roadClass: number) => number,
+  tileSizeM?: number
 ): void {
+  const half = tileSizeM ? tileSizeM * 0.5 : Infinity;
+  const nearBorder = (x: number, z: number): boolean =>
+    tileSizeM !== undefined && (Math.abs(x) >= half - 1.5 || Math.abs(z) >= half - 1.5);
+
   for (let i = 0; i < profiles.length; i++) {
     const prof = profiles[i];
     const bind = bindings[i];
@@ -2423,12 +2527,17 @@ export function applyJunctionTransitionsToProfiles(
 
     const { count, xs, zs, ys, leftYs, rightYs, lOffX, lOffZ, rOffX, rOffZ, perpX, perpZ, dists } = prof;
     const totalLen = dists[count - 1];
+    const startV = bind.startVirtualDistM ?? 0;
+    const endV = bind.endVirtualDistM ?? 0;
     const hasStart = bind.startJunction !== null && bind.startLeg !== null;
     const hasEnd = bind.endJunction !== null && bind.endLeg !== null;
     if (!hasStart && !hasEnd) continue;
 
-    // 1. Lock exact XZ coordinates at junction-facing endpoints (zero gaps, matching aburraGeometry perp = (-dirZ, dirX)!)
-    if (hasStart) {
+    const isStartVirtual = hasStart && startV > 0;
+    const isEndVirtual = hasEnd && endV > 0;
+
+    // 1. Lock exact XZ coordinates at junction-facing interior endpoints (never pull border vertices off the border!)
+    if (hasStart && !isStartVirtual) {
       const leg = bind.startLeg!;
       xs[0] = leg.cutX;
       zs[0] = leg.cutZ;
@@ -2442,7 +2551,7 @@ export function applyJunctionTransitionsToProfiles(
         perpZ[0] = leg.dirX;
       }
     }
-    if (hasEnd) {
+    if (hasEnd && !isEndVirtual) {
       const last = count - 1;
       const leg = bind.endLeg!;
       xs[last] = leg.cutX;
@@ -2459,81 +2568,101 @@ export function applyJunctionTransitionsToProfiles(
     }
 
     // 2. Smoothstep elevation & banking transitions (max slope <= 8%)
+    // Only cap L to halfCap when BOTH ends are real interior junctions; if the far end sits
+    // on a tile border, use the FULL L so the adjacent tile reproduces the exact same height!
+    const last = count - 1;
+    const startTouchesBorder = nearBorder(xs[0], zs[0]);
+    const endTouchesBorder = nearBorder(xs[last], zs[last]);
     const halfCap = hasStart && hasEnd ? totalLen * 0.5 : totalLen;
+    const yOff = prof.yOff ?? ROAD_UNIFIED_Y_OFFSET_M;
 
     if (hasStart) {
       const sj = bind.startJunction!;
-      const targetCenterY = evalJunctionSurfaceY(sj, xs[0], zs[0]);
-      const targetLeftY = evalJunctionSurfaceY(sj, xs[0] + lOffX[0], zs[0] + lOffZ[0]);
-      const targetRightY = evalJunctionSurfaceY(sj, xs[0] + rOffX[0], zs[0] + rOffZ[0]);
-      const dy = targetCenterY - ys[0];
-      const dLeft = targetLeftY - leftYs[0];
-      const dRight = targetRightY - rightYs[0];
-      // smoothstep peak derivative is 1.5 -> L >= 1.5 * |dy| / 0.08 guarantees slope <= 8%
+      const leg = bind.startLeg!;
+      const targetCenterY = evalJunctionSurfaceY(sj, leg.cutX, leg.cutZ);
+      const targetLeftY = evalJunctionSurfaceY(sj, leg.rightX, leg.rightZ);
+      const targetRightY = evalJunctionSurfaceY(sj, leg.leftX, leg.leftZ);
+      const useWorldBase = sampleFieldY !== undefined && (isStartVirtual || endTouchesBorder);
+      const baseC = useWorldBase ? sampleFieldY(leg.cutX, leg.cutZ, prof.road.roadClass) + yOff : ys[0];
+      const baseL = useWorldBase ? sampleFieldY(leg.rightX, leg.rightZ, prof.road.roadClass) + yOff : leftYs[0];
+      const baseR = useWorldBase ? sampleFieldY(leg.leftX, leg.leftZ, prof.road.roadClass) + yOff : rightYs[0];
+      const dy = targetCenterY - baseC;
+      const dLeft = targetLeftY - baseL;
+      const dRight = targetRightY - baseR;
       const minL = Math.max(JUNCTION_TRANSITION_MIN_M, 2.0 * prof.road.widthM);
       const slopeL = (1.5 * Math.abs(dy)) / JUNCTION_MAX_SLOPE;
-      const L = Math.min(halfCap, Math.max(minL, Math.min(JUNCTION_TRANSITION_MAX_M, slopeL)));
+      const rawL = Math.max(minL, Math.min(JUNCTION_TRANSITION_MAX_M, slopeL));
+      const L = isStartVirtual || endTouchesBorder ? rawL : Math.min(halfCap, rawL);
       for (let k = 0; k < count; k++) {
-        const d = dists[k];
+        const d = startV + dists[k];
         if (d > L) break;
         const w = L > 1e-4 ? smoothstep01(1 - d / L) : 1;
         ys[k] = ys[k] + dy * w;
         leftYs[k] = leftYs[k] + dLeft * w;
         rightYs[k] = rightYs[k] + dRight * w;
       }
-      ys[0] = targetCenterY;
-      leftYs[0] = targetLeftY;
-      rightYs[0] = targetRightY;
-      if (count > 2) {
-        if (Math.hypot(xs[1] + lOffX[1] - (xs[0] + lOffX[0]), zs[1] + lOffZ[1] - (zs[0] + lOffZ[0])) < 0.05) {
-          leftYs[1] = targetLeftY;
-        }
-        if (Math.hypot(xs[1] + rOffX[1] - (xs[0] + rOffX[0]), zs[1] + rOffZ[1] - (zs[0] + rOffZ[0])) < 0.05) {
-          rightYs[1] = targetRightY;
+      if (!isStartVirtual) {
+        ys[0] = targetCenterY;
+        leftYs[0] = targetLeftY;
+        rightYs[0] = targetRightY;
+        if (count > 2) {
+          if (Math.hypot(xs[1] + lOffX[1] - (xs[0] + lOffX[0]), zs[1] + lOffZ[1] - (zs[0] + lOffZ[0])) < 0.05) {
+            leftYs[1] = targetLeftY;
+          }
+          if (Math.hypot(xs[1] + rOffX[1] - (xs[0] + rOffX[0]), zs[1] + rOffZ[1] - (zs[0] + rOffZ[0])) < 0.05) {
+            rightYs[1] = targetRightY;
+          }
         }
       }
     }
 
     if (hasEnd) {
-      const last = count - 1;
       const ej = bind.endJunction!;
-      const targetCenterY = evalJunctionSurfaceY(ej, xs[last], zs[last]);
-      const targetLeftY = evalJunctionSurfaceY(ej, xs[last] + lOffX[last], zs[last] + lOffZ[last]);
-      const targetRightY = evalJunctionSurfaceY(ej, xs[last] + rOffX[last], zs[last] + rOffZ[last]);
-      const dy = targetCenterY - ys[last];
-      const dLeft = targetLeftY - leftYs[last];
-      const dRight = targetRightY - rightYs[last];
+      const leg = bind.endLeg!;
+      const targetCenterY = evalJunctionSurfaceY(ej, leg.cutX, leg.cutZ);
+      const targetLeftY = evalJunctionSurfaceY(ej, leg.leftX, leg.leftZ);
+      const targetRightY = evalJunctionSurfaceY(ej, leg.rightX, leg.rightZ);
+      const useWorldBase = sampleFieldY !== undefined && (isEndVirtual || startTouchesBorder);
+      const baseC = useWorldBase ? sampleFieldY(leg.cutX, leg.cutZ, prof.road.roadClass) + yOff : ys[last];
+      const baseL = useWorldBase ? sampleFieldY(leg.leftX, leg.leftZ, prof.road.roadClass) + yOff : leftYs[last];
+      const baseR = useWorldBase ? sampleFieldY(leg.rightX, leg.rightZ, prof.road.roadClass) + yOff : rightYs[last];
+      const dy = targetCenterY - baseC;
+      const dLeft = targetLeftY - baseL;
+      const dRight = targetRightY - baseR;
       const minL = Math.max(JUNCTION_TRANSITION_MIN_M, 2.0 * prof.road.widthM);
       const slopeL = (1.5 * Math.abs(dy)) / JUNCTION_MAX_SLOPE;
-      const L = Math.min(halfCap, Math.max(minL, Math.min(JUNCTION_TRANSITION_MAX_M, slopeL)));
+      const rawL = Math.max(minL, Math.min(JUNCTION_TRANSITION_MAX_M, slopeL));
+      const L = isEndVirtual || startTouchesBorder ? rawL : Math.min(halfCap, rawL);
       for (let k = last; k >= 0; k--) {
-        const d = totalLen - dists[k];
+        const d = endV + (totalLen - dists[k]);
         if (d > L) break;
         const w = L > 1e-4 ? smoothstep01(1 - d / L) : 1;
         ys[k] = ys[k] + dy * w;
         leftYs[k] = leftYs[k] + dLeft * w;
         rightYs[k] = rightYs[k] + dRight * w;
       }
-      ys[last] = targetCenterY;
-      leftYs[last] = targetLeftY;
-      rightYs[last] = targetRightY;
-      if (count > 2) {
-        const prev = last - 1;
-        if (
-          Math.hypot(
-            xs[prev] + lOffX[prev] - (xs[last] + lOffX[last]),
-            zs[prev] + lOffZ[prev] - (zs[last] + lOffZ[last])
-          ) < 0.05
-        ) {
-          leftYs[prev] = targetLeftY;
-        }
-        if (
-          Math.hypot(
-            xs[prev] + rOffX[prev] - (xs[last] + rOffX[last]),
-            zs[prev] + rOffZ[prev] - (zs[last] + rOffZ[last])
-          ) < 0.05
-        ) {
-          rightYs[prev] = targetRightY;
+      if (!isEndVirtual) {
+        ys[last] = targetCenterY;
+        leftYs[last] = targetLeftY;
+        rightYs[last] = targetRightY;
+        if (count > 2) {
+          const prev = last - 1;
+          if (
+            Math.hypot(
+              xs[prev] + lOffX[prev] - (xs[last] + lOffX[last]),
+              zs[prev] + lOffZ[prev] - (zs[last] + lOffZ[last])
+            ) < 0.05
+          ) {
+            leftYs[prev] = targetLeftY;
+          }
+          if (
+            Math.hypot(
+              xs[prev] + rOffX[prev] - (xs[last] + rOffX[last]),
+              zs[prev] + rOffZ[prev] - (zs[last] + rOffZ[last])
+            ) < 0.05
+          ) {
+            rightYs[prev] = targetRightY;
+          }
         }
       }
     }
