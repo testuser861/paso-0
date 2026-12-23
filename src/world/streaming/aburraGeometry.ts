@@ -51,6 +51,8 @@ import {
 import {
   BRIDGE_DECK_THICKNESS_M,
   BRIDGE_GROUP_CACHE_MAX_ENTRIES,
+  BRIDGE_TILE_MARGIN_M,
+  hasBridgeInTileRectPlusMargin,
   solveBridgeProfilesFromApproaches,
   type BridgeGroupInfo,
   type BridgeImpossibleEntry,
@@ -7536,7 +7538,29 @@ function buildBridgeWorldContextForTile(
   void roadFields;
   void waterProfiles;
   addEntry(tile, grid);
+  const nbrEntries: Array<{ tile: TileData; centerX: number; centerZ: number }> = [];
   if (neighborTiles && neighbors) {
+    const dirs: Array<keyof NeighborTileData & keyof NeighborHeightGrids> = [
+      'north', 'south', 'west', 'east', 'nw', 'ne', 'sw', 'se',
+    ];
+    for (let i = 0; i < dirs.length; i++) {
+      const nt = neighborTiles[dirs[i]];
+      if (nt && neighbors[dirs[i]]) {
+        nbrEntries.push({ tile: nt, centerX: nt.centerX, centerZ: nt.centerZ });
+      }
+    }
+  }
+  const hasRelevantBridge =
+    (extraContext && extraContext.tiles.size > 1) ||
+    hasBridgeInTileRectPlusMargin(
+      tile,
+      tile.centerX,
+      tile.centerZ,
+      tileSizeM,
+      BRIDGE_TILE_MARGIN_M,
+      nbrEntries
+    );
+  if (hasRelevantBridge && neighborTiles && neighbors) {
     const dirs: Array<keyof NeighborTileData & keyof NeighborHeightGrids> = [
       'north', 'south', 'west', 'east', 'nw', 'ne', 'sw', 'se',
     ];
@@ -7557,6 +7581,7 @@ function buildBridgeWorldContextForTile(
     heightSpacingM,
     globalGraph: globalGraph ?? extraContext?.globalGraph ?? null,
     groupCache,
+    outNewlySolved: extraContext?.outNewlySolved,
   };
 }
 

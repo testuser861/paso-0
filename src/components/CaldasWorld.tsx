@@ -3407,14 +3407,58 @@ export const CaldasWorld: React.FC<CaldasWorldProps> = ({
                   <span className="text-right font-semibold">
                     {`${streamingTelemetry.startupMetrics.maxZoneEntryFrameMs.toFixed(1)} ms`}
                   </span>
+                  {streamingTelemetry.startupMetrics.zoneTimings &&
+                    streamingTelemetry.startupMetrics.zoneTimings.sampleCount > 0 && (
+                      <>
+                        <span className="col-span-2 mt-1 border-t border-white/10 pt-1 text-[9px] font-bold uppercase tracking-wider text-emerald-300">
+                          {`Zonas (últimas ${streamingTelemetry.startupMetrics.zoneTimings.sampleCount}) · Med / P95`}
+                        </span>
+                        <span className="text-[#f4f1ea]/65">Fila</span>
+                        <span className="text-right font-semibold">
+                          {`${Math.round(streamingTelemetry.startupMetrics.zoneTimings.medianQueueWaitMs)} / ${Math.round(streamingTelemetry.startupMetrics.zoneTimings.p95QueueWaitMs)} ms`}
+                        </span>
+                        <span className="text-[#f4f1ea]/65">Worker</span>
+                        <span className="text-right font-semibold">
+                          {`${Math.round(streamingTelemetry.startupMetrics.zoneTimings.medianWorkerBuildMs)} / ${Math.round(streamingTelemetry.startupMetrics.zoneTimings.p95WorkerBuildMs)} ms`}
+                        </span>
+                        <span className="text-[#f4f1ea]/65">Puentes extra</span>
+                        <span className="text-right font-semibold">
+                          {`${Math.round(streamingTelemetry.startupMetrics.zoneTimings.medianBridgeExtraLoadMs)} / ${Math.round(streamingTelemetry.startupMetrics.zoneTimings.p95BridgeExtraLoadMs)} ms`}
+                        </span>
+                        <span className="col-span-2 text-[9px] text-[#f4f1ea]/55 pt-0.5">
+                          Recientes (fila / worker / puentes)
+                        </span>
+                        {streamingTelemetry.startupMetrics.zoneTimings.recent
+                          .slice(-5)
+                          .reverse()
+                          .map((zt) => (
+                            <React.Fragment key={`${zt.key}-${zt.finishedAtMs}`}>
+                              <span className="text-[#f4f1ea]/75">{`${zt.key} (${zt.ring})`}</span>
+                              <span className="text-right font-semibold text-[#f4f1ea]/90">
+                                {`${Math.round(zt.queueWaitMs)} / ${Math.round(zt.workerBuildMs)} / ${Math.round(zt.bridgeExtraLoadMs)} ms`}
+                              </span>
+                            </React.Fragment>
+                          ))}
+                      </>
+                    )}
+                  {streamingTelemetry.startupMetrics.workerRelaunchCount > 0 && (
+                    <>
+                      <span className="text-rose-300/85">Relanzamientos worker</span>
+                      <span className="text-right font-semibold text-rose-300">
+                        {streamingTelemetry.startupMetrics.workerRelaunchCount}
+                      </span>
+                    </>
+                  )}
                   {streamingTelemetry.startupMetrics.stuckTileEvents.length > 0 && (
                     <>
                       <span className="col-span-2 mt-1 border-t border-amber-400/30 pt-1 text-[9px] font-bold uppercase tracking-wider text-amber-300">
-                        Zonas lentas (&gt;3 s)
+                        Zonas lentas (&gt;3 s, sin cancelar)
                       </span>
                       {streamingTelemetry.startupMetrics.stuckTileEvents.slice(-3).map((ev) => (
                         <React.Fragment key={ev.key}>
-                          <span className="text-amber-200/80">{`${ev.key} (${ev.stage})`}</span>
+                          <span className="text-amber-200/80">
+                            {`${ev.key} (${ev.restarted ? 'relanzado' : ev.stage})`}
+                          </span>
                           <span className="text-right font-semibold text-amber-200">
                             {`${ev.ms} ms`}
                           </span>

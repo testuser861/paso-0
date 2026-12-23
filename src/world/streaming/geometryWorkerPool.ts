@@ -10,6 +10,10 @@ import {
   type SerializableTileBundle,
 } from './geometryCache';
 import {
+  BRIDGE_GROUP_CACHE_MAX_ENTRIES,
+  type SolvedBridgeGroup,
+} from './bridgeSolver';
+import {
   handleGeometryBuildRequest,
   type GeometryWorkerRequest,
   type GeometryWorkerResponse,
@@ -35,7 +39,16 @@ export interface GeometryBuildTaskResult {
   bundle: SerializableTileBundle;
   byteLength: number;
   buildMs: number;
+  queueWaitMs: number;
+  bridgeExtraLoadMs: number;
   fromWorker: boolean;
+}
+
+export interface ActiveTaskInfo {
+  state: 'queued' | 'inFlight';
+  enqueuedAtMs: number;
+  dispatchedAtMs: number | null;
+  priority: number;
 }
 
 export interface GeometryWorkerPoolStats {
@@ -45,6 +58,8 @@ export interface GeometryWorkerPoolStats {
   inFlightCount: number;
   completedCount: number;
   totalWorkerBuildMs: number;
+  relaunchCount: number;
+  sharedBridgeGroupCount: number;
 }
 
 export interface GeometryWorkerPoolOptions {
@@ -52,11 +67,21 @@ export interface GeometryWorkerPoolOptions {
   workerCount?: number;
   /** Disable spawning real Web Workers (used by headless tests). */
   disableWorkers?: boolean;
+  /** Optional custom clock for deterministic tests. */
+  nowMs?: () => number;
+  /** Optional injectable Worker factory (for testing hung-worker replacement & cross-worker group sharing). */
+  workerFactory?: () => Worker | null;
   /** Optional custom handler replacing worker execution (for simulated delay tests). */
   customBuildHandler?: (
     req: Extract<GeometryWorkerRequest, { type: 'build' }>,
     graph: DecodedGraphBin | null
   ) => Promise<GeometryWorkerResponse> | GeometryWorkerResponse;
+}
+
+function defaultNowMs(): number {
+  return typeof performance !== 'undefined' && typeof performance.now === 'function'
+    ? performance.now()
+    : Date.now();
 }
 
 export function computeGeometryWorkerCount(hardwareConcurrency?: number): number {
@@ -184,6 +209,7 @@ interface WorkerSlot {
   graphSent: boolean;
   manifestSent: boolean;
   activeRequestId: number | null;
+  dispatchedAtMs: number | null;
 }
 
 interface QueuedTask {
@@ -192,10 +218,14 @@ interface QueuedTask {
   resolve: (result: GeometryBuildTaskResult) => void;
   reject: (err: Error) => void;
   cancelled: boolean;
+  enqueuedAtMs: number;
+  dispatchedAtMs: number | null;
+  attempt: number;
 }
 
 interface PendingCodecTask {
   kind: 'encode' | 'decode';
+  ownerSlot?: WorkerSlot;
   resolve: (val: unknown) => void;
   reject: (err: Error) => void;
 }
@@ -221,6 +251,9 @@ export class GeometryWorkerPool {
   private readonly inFlight = new Map<number, QueuedTask>();
   private readonly pendingCodec = new Map<number, PendingCodecTask>();
   private readonly customBuildHandler?: GeometryWorkerPoolOptions['customBuildHandler'];
+  private readonly nowMs: () => number;
+  private readonly workerFactory: () => Worker | null;
+  private readonly sharedBridgeGroupCache = new Map<string, SolvedBridgeGroup>();
 
   private graph: DecodedGraphBin | null = null;
   private graphUrl: string | null = null;
@@ -228,9 +261,11 @@ export class GeometryWorkerPool {
   private manifest: AburraManifest | null = null;
   private nextRequestId = 1;
   private completedCount = 0;
+  private relaunchCount = 0;
   private totalWorkerBuildMs = 0;
   private disposed = false;
   private inlineBusy = false;
+  private inlineActiveAttempt = 0;
   private codecRrIndex = 0;
 
   constructor(options: GeometryWorkerPoolOptions = {}) {
@@ -239,27 +274,100 @@ export class GeometryWorkerPool {
       Math.min(4, options.workerCount ?? computeGeometryWorkerCount())
     );
     this.customBuildHandler = options.customBuildHandler;
+    this.nowMs = options.nowMs ?? defaultNowMs;
+    this.workerFactory = options.workerFactory ?? createGeometryWorkerSafe;
 
-    if (!options.disableWorkers && !options.customBuildHandler) {
+    if (!options.disableWorkers && (!options.customBuildHandler || options.workerFactory)) {
       for (let i = 0; i < this.targetWorkerCount; i++) {
-        const w = createGeometryWorkerSafe();
-        if (!w) break;
-        const slot: WorkerSlot = {
-          worker: w,
-          busy: false,
-          graphSent: false,
-          manifestSent: false,
-          activeRequestId: null,
-        };
-        w.addEventListener('message', (ev: MessageEvent<GeometryWorkerResponse>) => {
-          this.handleWorkerMessage(slot, ev.data);
-        });
-        const failSlot = () => {
-          this.handleSlotFailure(slot);
-        };
-        w.addEventListener('error', failSlot);
-        w.addEventListener('messageerror', failSlot);
+        const slot = this.spawnWorkerSlot();
+        if (!slot) break;
         this.slots.push(slot);
+      }
+    }
+  }
+
+  private spawnWorkerSlot(): WorkerSlot | null {
+    const w = this.workerFactory();
+    if (!w) return null;
+    const slot: WorkerSlot = {
+      worker: w,
+      busy: false,
+      graphSent: false,
+      manifestSent: false,
+      activeRequestId: null,
+      dispatchedAtMs: null,
+    };
+    w.addEventListener('message', (ev: MessageEvent<GeometryWorkerResponse>) => {
+      this.handleWorkerMessage(slot, ev.data);
+    });
+    const failSlot = () => {
+      this.handleSlotFailure(slot);
+    };
+    w.addEventListener('error', failSlot);
+    w.addEventListener('messageerror', failSlot);
+    return slot;
+  }
+
+  private syncNewSlotSharedState(slot: WorkerSlot): void {
+    if (!slot.manifestSent && this.manifest && this.manifestBaseUrl) {
+      slot.manifestSent = true;
+      slot.worker.postMessage({
+        type: 'initManifest',
+        baseUrl: this.manifestBaseUrl,
+        manifest: this.manifest,
+      } satisfies GeometryWorkerRequest);
+    }
+    if (!slot.graphSent) {
+      if (this.graph) {
+        this.sendGraphToSlot(slot);
+      } else if (this.graphUrl) {
+        slot.graphSent = true;
+        slot.worker.postMessage({
+          type: 'initGraphUrl',
+          url: this.graphUrl,
+        } satisfies GeometryWorkerRequest);
+      }
+    }
+    if (this.sharedBridgeGroupCache.size > 0) {
+      slot.worker.postMessage({
+        type: 'injectBridgeGroups',
+        groups: Array.from(this.sharedBridgeGroupCache.values()),
+      } satisfies GeometryWorkerRequest);
+    }
+  }
+
+  private recordAndBroadcastBridgeGroups(sourceSlot: WorkerSlot, groups: SolvedBridgeGroup[]): void {
+    if (!groups || groups.length === 0) return;
+    const novel: SolvedBridgeGroup[] = [];
+    for (let i = 0; i < groups.length; i++) {
+      const sg = groups[i];
+      if (!sg || !sg.groupKey) continue;
+      const existing = this.sharedBridgeGroupCache.get(sg.groupKey);
+      if (existing && existing.fingerprint === sg.fingerprint) {
+        this.sharedBridgeGroupCache.delete(sg.groupKey);
+        this.sharedBridgeGroupCache.set(sg.groupKey, existing);
+        continue;
+      }
+      this.sharedBridgeGroupCache.delete(sg.groupKey);
+      this.sharedBridgeGroupCache.set(sg.groupKey, sg);
+      while (this.sharedBridgeGroupCache.size > BRIDGE_GROUP_CACHE_MAX_ENTRIES) {
+        const oldest = this.sharedBridgeGroupCache.keys().next().value;
+        if (oldest === undefined) break;
+        this.sharedBridgeGroupCache.delete(oldest);
+      }
+      novel.push(sg);
+    }
+    if (novel.length === 0) return;
+    for (let i = 0; i < this.slots.length; i++) {
+      const other = this.slots[i];
+      if (other === sourceSlot) continue;
+      try {
+        other.worker.postMessage({
+          type: 'injectBridgeGroups',
+          groups: novel,
+        } satisfies GeometryWorkerRequest);
+      } catch {
+        // Ignore broadcast failures for terminated slots
       }
     }
   }
@@ -280,6 +388,9 @@ export class GeometryWorkerPool {
 
   /** Shares the map manifest & baseUrl once with every worker for off-ring bridge-group pack reads. */
   setManifest(baseUrl: string, manifest: AburraManifest | null): void {
+    if (this.manifest !== manifest) {
+      this.sharedBridgeGroupCache.clear();
+    }
     this.manifestBaseUrl = baseUrl;
     this.manifest = manifest;
     if (this.disposed) return;
@@ -327,16 +438,128 @@ export class GeometryWorkerPool {
     promise: Promise<GeometryBuildTaskResult>;
   } {
     const requestId = this.nextRequestId++;
+    const enqueuedAtMs = this.nowMs();
     const promise = new Promise<GeometryBuildTaskResult>((resolve, reject) => {
       if (this.disposed) {
         reject(new Error('GeometryWorkerPool disposed'));
         return;
       }
-      this.queue.push({ requestId, input, resolve, reject, cancelled: false });
-      this.queue.sort((a, b) => a.input.priority - b.input.priority);
+      this.queue.push({
+        requestId,
+        input,
+        resolve,
+        reject,
+        cancelled: false,
+        enqueuedAtMs,
+        dispatchedAtMs: null,
+        attempt: 0,
+      });
+      this.sortQueue();
       this.pump();
     });
     return { requestId, promise };
+  }
+
+  private sortQueue(): void {
+    this.queue.sort((a, b) => a.input.priority - b.input.priority || a.requestId - b.requestId);
+  }
+
+  /** Reports whether a task is waiting in the queue or actively running on a worker. */
+  getActiveTaskInfo(requestId: number): ActiveTaskInfo | null {
+    const inf = this.inFlight.get(requestId);
+    if (inf) {
+      return {
+        state: 'inFlight',
+        enqueuedAtMs: inf.enqueuedAtMs,
+        dispatchedAtMs: inf.dispatchedAtMs,
+        priority: inf.input.priority,
+      };
+    }
+    for (let i = 0; i < this.queue.length; i++) {
+      const t = this.queue[i];
+      if (t.requestId === requestId) {
+        return {
+          state: 'queued',
+          enqueuedAtMs: t.enqueuedAtMs,
+          dispatchedAtMs: null,
+          priority: t.input.priority,
+        };
+      }
+    }
+    return null;
+  }
+
+  /** Updates priority of a queued (not yet dispatched) task without cancelling anything. */
+  reprioritizeQueuedTask(requestId: number, priority: number): boolean {
+    for (let i = 0; i < this.queue.length; i++) {
+      const t = this.queue[i];
+      if (t.requestId === requestId) {
+        if (t.input.priority !== priority) {
+          t.input.priority = priority;
+          this.sortQueue();
+        }
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Terminates a hung worker slot (no response past 30 s), spawns a fresh replacement worker,
+   * restores manifest/graph/shared bridge groups, and re-enqueues its active task.
+   */
+  replaceHungWorker(requestId: number): boolean {
+    if (this.disposed) return false;
+    const inf = this.inFlight.get(requestId);
+    if (!inf || inf.cancelled) return false;
+
+    if (this.slots.length > 0) {
+      const slotIdx = this.slots.findIndex((s) => s.activeRequestId === requestId);
+      if (slotIdx < 0) return false;
+      const deadSlot = this.slots[slotIdx];
+      this.slots.splice(slotIdx, 1);
+      try {
+        deadSlot.worker.terminate();
+      } catch {
+        // Ignore terminate errors
+      }
+      // Reject pending codec tasks owned by the terminated slot
+      const deadCodecIds: number[] = [];
+      this.pendingCodec.forEach((codec, id) => {
+        if (codec.ownerSlot === deadSlot) deadCodecIds.push(id);
+      });
+      for (let i = 0; i < deadCodecIds.length; i++) {
+        const id = deadCodecIds[i];
+        const codec = this.pendingCodec.get(id)!;
+        this.pendingCodec.delete(id);
+        codec.reject(new Error('Worker replaced after timeout'));
+      }
+      this.inFlight.delete(requestId);
+      inf.dispatchedAtMs = null;
+      inf.attempt++;
+      this.queue.unshift(inf);
+      this.sortQueue();
+
+      const freshSlot = this.spawnWorkerSlot();
+      if (freshSlot) {
+        this.slots.push(freshSlot);
+      }
+      this.relaunchCount++;
+      this.pump();
+      return true;
+    }
+
+    // Inline / customBuildHandler fallback (headless tests)
+    this.inFlight.delete(requestId);
+    this.inlineActiveAttempt++;
+    inf.dispatchedAtMs = null;
+    inf.attempt++;
+    this.inlineBusy = false;
+    this.queue.unshift(inf);
+    this.sortQueue();
+    this.relaunchCount++;
+    this.pump();
+    return true;
   }
 
   /**
@@ -355,6 +578,7 @@ export class GeometryWorkerPool {
     return new Promise<EncodedGeometryBundle>((resolve, reject) => {
       this.pendingCodec.set(requestId, {
         kind: 'encode',
+        ownerSlot: slot,
         resolve: resolve as (v: unknown) => void,
         reject,
       });
@@ -391,6 +615,7 @@ export class GeometryWorkerPool {
     return new Promise<SerializableTileBundle>((resolve, reject) => {
       this.pendingCodec.set(requestId, {
         kind: 'decode',
+        ownerSlot: slot,
         resolve: resolve as (v: unknown) => void,
         reject,
       });
@@ -433,6 +658,11 @@ export class GeometryWorkerPool {
   private handleWorkerMessage(slot: WorkerSlot, msg: GeometryWorkerResponse | null): void {
     if (!msg || msg.type === 'graphReady') return;
 
+    if (msg.type === 'bridgeGroupsSolved') {
+      this.recordAndBroadcastBridgeGroups(slot, msg.groups);
+      return;
+    }
+
     if (
       msg.type === 'encodeCacheOk' ||
       msg.type === 'encodeCacheError' ||
@@ -449,13 +679,18 @@ export class GeometryWorkerPool {
     }
 
     const reqId = msg.requestId;
+    // Ignore stale responses if this slot already moved on
+    if (slot.activeRequestId !== reqId) return;
     slot.busy = false;
     slot.activeRequestId = null;
+    slot.dispatchedAtMs = null;
 
     const task = this.inFlight.get(reqId);
     this.inFlight.delete(reqId);
     if (task && !task.cancelled) {
       if (msg.type === 'buildOk') {
+        const queueWaitMs =
+          task.dispatchedAtMs !== null ? Math.max(0, task.dispatchedAtMs - task.enqueuedAtMs) : 0;
         this.completedCount++;
         this.totalWorkerBuildMs += msg.buildMs;
         task.resolve({
@@ -464,6 +699,8 @@ export class GeometryWorkerPool {
           bundle: msg.bundle,
           byteLength: msg.byteLength,
           buildMs: msg.buildMs,
+          queueWaitMs,
+          bridgeExtraLoadMs: msg.bridgeExtraLoadMs ?? 0,
           fromWorker: true,
         });
       } else {
@@ -475,7 +712,8 @@ export class GeometryWorkerPool {
 
   private handleSlotFailure(slot: WorkerSlot): void {
     const idx = this.slots.indexOf(slot);
-    if (idx >= 0) this.slots.splice(idx, 1);
+    if (idx < 0) return;
+    this.slots.splice(idx, 1);
     const activeId = slot.activeRequestId;
     try {
       slot.worker.terminate();
@@ -486,7 +724,9 @@ export class GeometryWorkerPool {
       const task = this.inFlight.get(activeId);
       this.inFlight.delete(activeId);
       if (task && !task.cancelled) {
+        task.dispatchedAtMs = null;
         this.queue.unshift(task);
+        this.sortQueue();
       }
     }
     this.pump();
@@ -505,27 +745,12 @@ export class GeometryWorkerPool {
           i--;
           continue;
         }
-        if (!slot.manifestSent && this.manifest && this.manifestBaseUrl) {
-          slot.manifestSent = true;
-          slot.worker.postMessage({
-            type: 'initManifest',
-            baseUrl: this.manifestBaseUrl,
-            manifest: this.manifest,
-          } satisfies GeometryWorkerRequest);
-        }
-        if (!slot.graphSent) {
-          if (this.graph) {
-            this.sendGraphToSlot(slot);
-          } else if (this.graphUrl) {
-            slot.graphSent = true;
-            slot.worker.postMessage({
-              type: 'initGraphUrl',
-              url: this.graphUrl,
-            } satisfies GeometryWorkerRequest);
-          }
-        }
+        this.syncNewSlotSharedState(slot);
+        const dispatchNow = this.nowMs();
         slot.busy = true;
         slot.activeRequestId = task.requestId;
+        slot.dispatchedAtMs = dispatchNow;
+        task.dispatchedAtMs = dispatchNow;
         this.inFlight.set(task.requestId, task);
 
         const gClone = cloneHeightGridForTransfer(task.input.grid);
@@ -558,6 +783,10 @@ export class GeometryWorkerPool {
       this.pump();
       return;
     }
+    const dispatchNow = this.nowMs();
+    const attemptToken = task.attempt;
+    const globalAttemptToken = this.inlineActiveAttempt;
+    task.dispatchedAtMs = dispatchNow;
     this.inlineBusy = true;
     this.inFlight.set(task.requestId, task);
     const req: Extract<GeometryWorkerRequest, { type: 'build' }> = {
@@ -578,9 +807,16 @@ export class GeometryWorkerPool {
         const res = this.customBuildHandler
           ? await this.customBuildHandler(req, this.graph)
           : handleGeometryBuildRequest(req, this.graph).response;
+        if (task.attempt !== attemptToken || this.inlineActiveAttempt !== globalAttemptToken) {
+          return;
+        }
         this.inFlight.delete(task.requestId);
         if (!task.cancelled && !this.disposed) {
           if (res.type === 'buildOk') {
+            const queueWaitMs =
+              task.dispatchedAtMs !== null
+                ? Math.max(0, task.dispatchedAtMs - task.enqueuedAtMs)
+                : 0;
             this.completedCount++;
             this.totalWorkerBuildMs += res.buildMs;
             task.resolve({
@@ -589,6 +825,8 @@ export class GeometryWorkerPool {
               bundle: res.bundle,
               byteLength: res.byteLength,
               buildMs: res.buildMs,
+              queueWaitMs,
+              bridgeExtraLoadMs: res.bridgeExtraLoadMs ?? 0,
               fromWorker: false,
             });
           } else if (res.type === 'buildError') {
@@ -596,13 +834,18 @@ export class GeometryWorkerPool {
           }
         }
       } catch (err) {
+        if (task.attempt !== attemptToken || this.inlineActiveAttempt !== globalAttemptToken) {
+          return;
+        }
         this.inFlight.delete(task.requestId);
         if (!task.cancelled && !this.disposed) {
           task.reject(err instanceof Error ? err : new Error(String(err)));
         }
       } finally {
-        this.inlineBusy = false;
-        this.pump();
+        if (this.inlineActiveAttempt === globalAttemptToken) {
+          this.inlineBusy = false;
+          this.pump();
+        }
       }
     };
     void run();
@@ -616,6 +859,8 @@ export class GeometryWorkerPool {
       inFlightCount: this.inFlight.size,
       completedCount: this.completedCount,
       totalWorkerBuildMs: this.totalWorkerBuildMs,
+      relaunchCount: this.relaunchCount,
+      sharedBridgeGroupCount: this.sharedBridgeGroupCache.size,
     };
   }
 

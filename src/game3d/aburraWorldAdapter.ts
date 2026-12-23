@@ -20,6 +20,7 @@ import {
   type AburraStreamingWorldStats,
   type RoadInspectorHit,
   type StuckTileEvent,
+  type ZoneBuildTimingSummary,
 } from './AburraStreamingWorld';
 import { StartupProgressAggregator } from './startupProgress';
 import type { TextureCompressionCaps } from './textureCompression';
@@ -58,6 +59,9 @@ export interface ValleStartupMetrics {
   avgCachedBundleMb: number;
   cachedBundleCount: number;
   stuckTileEvents: StuckTileEvent[];
+  zoneTimings: ZoneBuildTimingSummary;
+  workerRelaunchCount: number;
+  workerSlowWarningCount: number;
 }
 
 export interface ValleStreamingTelemetrySnapshot {
@@ -268,6 +272,18 @@ export function createValleWorldProps3D(
     avgCachedBundleMb: 0,
     cachedBundleCount: 0,
     stuckTileEvents: [],
+    zoneTimings: {
+      sampleCount: 0,
+      medianQueueWaitMs: 0,
+      p95QueueWaitMs: 0,
+      medianWorkerBuildMs: 0,
+      p95WorkerBuildMs: 0,
+      medianBridgeExtraLoadMs: 0,
+      p95BridgeExtraLoadMs: 0,
+      recent: [],
+    },
+    workerRelaunchCount: 0,
+    workerSlowWarningCount: 0,
   };
 
   // Pre-allocated scratch vectors for zero-GC lighting & camera-stillness updates
@@ -738,6 +754,9 @@ export function createValleWorldProps3D(
     startupMetrics.avgCachedBundleMb = perf.avgCachedBundleBytes / (1024 * 1024);
     startupMetrics.cachedBundleCount = perf.cachedBundleCount;
     startupMetrics.stuckTileEvents = perf.stuckTileEvents;
+    startupMetrics.zoneTimings = perf.zoneTimings;
+    startupMetrics.workerRelaunchCount = perf.workerRelaunchCount;
+    startupMetrics.workerSlowWarningCount = perf.workerSlowWarningCount;
   };
 
   const whenReadyPromise = new Promise<void>((resolve) => {
@@ -885,7 +904,7 @@ export function createValleWorldProps3D(
       hasLastFocus = true;
 
       streamer.update(focusX, focusZ, vx, vz, movingFast);
-      world.syncFromStreamer();
+      world.syncFromStreamer(focusX, focusZ);
       world.flushBuildQueue(DEFAULT_MAX_TILES_PER_FRAME, DEFAULT_UPLOAD_BUDGET_MS);
       const frustumM = budgets?.shadowFrustumM ?? 60;
       const castDistM = (budgets?.shadowCastChunkDistM ?? frustumM + 55) * Math.max(0.5, dynamicLodScale);
@@ -979,6 +998,10 @@ export function createValleWorldProps3D(
         startupMetrics: {
           ...startupMetrics,
           stuckTileEvents: startupMetrics.stuckTileEvents.slice(),
+          zoneTimings: {
+            ...startupMetrics.zoneTimings,
+            recent: startupMetrics.zoneTimings.recent.slice(),
+          },
         },
       };
     },
@@ -1042,7 +1065,7 @@ export function createValleWorldProps3D(
       try {
         streamer.update(tx, tz, 0, 0, false);
         await streamer.waitForIdle();
-        world.syncFromStreamer();
+        world.syncFromStreamer(tx, tz);
         for (let guard = 0; guard < 36; guard++) {
           const built = world.flushBuildQueue(2, 24);
           if (world.getStats().queuedBuilds === 0 && built === 0) break;
@@ -1161,6 +1184,10 @@ export function createValleWorldProps3D(
       return {
         ...startupMetrics,
         stuckTileEvents: startupMetrics.stuckTileEvents.slice(),
+        zoneTimings: {
+          ...startupMetrics.zoneTimings,
+          recent: startupMetrics.zoneTimings.recent.slice(),
+        },
       };
     },
     dispose() {

@@ -44,6 +44,10 @@ export interface PackTarget {
 export interface PackAwareFetchOptions {
   /** Maximum total bytes retained across cached pack binaries (default 32 MB). */
   maxCacheBytes?: number;
+  /** Optional maximum number of cached packs retained (LRU eviction). */
+  maxCacheEntries?: number;
+  /** Optional callback fired once per actual pack network/inner download. */
+  onPackDownload?: (packUrl: string) => void;
 }
 
 const TILE_PATH_RE = /^(.*\/)?(tiles\/(?:t_(\d+)_(\d+)\.json\.gz|h_(\d+)_(\d+)\.bin\.gz))$/;
@@ -346,6 +350,11 @@ export function createPackAwareFetchBytes(
   options: PackAwareFetchOptions = {}
 ): PackFetchBytesFn {
   const maxCacheBytes = Math.max(0, options.maxCacheBytes ?? DEFAULT_PACK_CACHE_MAX_BYTES);
+  const maxCacheEntries =
+    options.maxCacheEntries !== undefined && options.maxCacheEntries > 0
+      ? Math.floor(options.maxCacheEntries)
+      : Infinity;
+  const onPackDownload = options.onPackDownload;
   const cache = new Map<string, ParsedMapPack>();
   const inFlight = new Map<string, Promise<ParsedMapPack | null>>();
   let cacheBytes = 0;
@@ -371,7 +380,7 @@ export function createPackAwareFetchBytes(
     cache.set(packUrl, pack);
     cacheBytes += pack.byteLength;
 
-    while (cacheBytes > maxCacheBytes && cache.size > 0) {
+    while ((cacheBytes > maxCacheBytes || cache.size > maxCacheEntries) && cache.size > 0) {
       const oldestKey = cache.keys().next().value;
       if (oldestKey === undefined) break;
       const oldest = cache.get(oldestKey);
@@ -392,6 +401,7 @@ export function createPackAwareFetchBytes(
     // Deliberately omit AbortSignal so cancelling one tile request never aborts the shared pack download.
     const promise = (async (): Promise<ParsedMapPack | null> => {
       try {
+        onPackDownload?.(packUrl);
         const bytes = await inner(packUrl);
         if (!isMapPackBytes(bytes)) {
           return null;

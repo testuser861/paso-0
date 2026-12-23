@@ -40,7 +40,13 @@ import {
 } from './geometryCache';
 import { handleGeometryBuildRequest } from './geometryWorker';
 import { GeometryWorkerPool, computeGeometryWorkerCount } from './geometryWorkerPool';
-import { parseMapPack, readMapPackEntryCopy } from './mapPacks';
+import {
+  encodeMapPack,
+  createPackAwareFetchBytes,
+  parseMapPack,
+  readMapPackEntryCopy,
+} from './mapPacks';
+import type { SolvedBridgeGroup } from './bridgeSolver';
 import type { AburraManifest, DecodedGraphBin, DecodedHeightGrid, TileData } from './types';
 import { AburraStreamingWorld } from '../../game3d/AburraStreamingWorld';
 import { createValleWorldProps3D } from '../../game3d/aburraWorldAdapter';
@@ -1143,5 +1149,460 @@ test('quantized + gzip cached bundles stay < 3 MB with identical positions, norm
       maxColErr < 1 / 255,
       `Tile ${key} max color error ${maxColErr.toFixed(5)} must be < ${(1 / 255).toFixed(5)}`
     );
+  }
+});
+
+interface FakeWorkerMessageHandler {
+  (ev: MessageEvent<unknown>): void;
+}
+
+class FakeGeometryWorker {
+  readonly received: Array<Record<string, unknown>> = [];
+  terminated = false;
+  onPost?: (msg: Record<string, unknown>, worker: FakeGeometryWorker) => void;
+  private readonly listeners = new Map<string, Set<FakeWorkerMessageHandler>>();
+
+  addEventListener(type: string, cb: FakeWorkerMessageHandler): void {
+    let set = this.listeners.get(type);
+    if (!set) {
+      set = new Set();
+      this.listeners.set(type, set);
+    }
+    set.add(cb);
+  }
+
+  removeEventListener(type: string, cb: FakeWorkerMessageHandler): void {
+    this.listeners.get(type)?.delete(cb);
+  }
+
+  postMessage(msg: Record<string, unknown>): void {
+    if (this.terminated) return;
+    this.received.push(msg);
+    this.onPost?.(msg, this);
+  }
+
+  emitMessage(data: unknown): void {
+    if (this.terminated) return;
+    const set = this.listeners.get('message');
+    if (!set) return;
+    const ev = { data } as MessageEvent<unknown>;
+    set.forEach((cb) => cb(ev));
+  }
+
+  terminate(): void {
+    this.terminated = true;
+  }
+}
+
+test('watchdog: 100 queued zones with 5s worker builds all mount in distance order with 0 cancellations and 0 relaunches', async () => {
+  let simNow = 1000;
+  const tileSize = 500;
+  const tiles = new Map<string, TileData>();
+  const grids = new Map<string, DecodedHeightGrid>();
+  const allKeys: string[] = [];
+
+  // 10x10 grid = 100 zones around camera at (5.5*500, 5.5*500)
+  const focusX = 5.5 * tileSize;
+  const focusZ = 5.5 * tileSize;
+  for (let iz = 0; iz < 10; iz++) {
+    for (let ix = 0; ix < 10; ix++) {
+      const k = `${ix}_${iz}`;
+      allKeys.push(k);
+      tiles.set(k, makeSimpleTile(ix, iz, (ix + 0.5) * tileSize, (iz + 0.5) * tileSize));
+      grids.set(k, makeFlatGrid(11));
+    }
+  }
+  // Shuffle insertion order to ensure queue order really comes from camera distance
+  const shuffledKeys = allKeys.slice().sort((a, b) => {
+    const [ax, az] = a.split('_').map(Number);
+    const [bx, bz] = b.split('_').map(Number);
+    return (bx + bz * 10) - (ax + az * 10);
+  });
+
+  // Precompute a valid tiny bundle once for instant fake-worker responses
+  const templateBundle = toSerializableNearBundle(
+    buildTileNearGeometryBundle(tiles.get('0_0')!, grids.get('0_0')!, tileSize, 50, {}, null)
+  );
+
+  const dispatchedOrder: string[] = [];
+  const inFlightJobs: Array<{
+    worker: FakeGeometryWorker;
+    requestId: number;
+    tileKey: string;
+    startedAt: number;
+  }> = [];
+  const fakeWorkers: FakeGeometryWorker[] = [];
+
+  const pool = new GeometryWorkerPool({
+    workerCount: 2,
+    nowMs: () => simNow,
+    workerFactory: () => {
+      const w = new FakeGeometryWorker();
+      fakeWorkers.push(w);
+      w.onPost = (msg) => {
+        if (msg.type === 'build') {
+          const tileKey = String(msg.tileKey);
+          dispatchedOrder.push(tileKey);
+          inFlightJobs.push({
+            worker: w,
+            requestId: Number(msg.requestId),
+            tileKey,
+            startedAt: simNow,
+          });
+        }
+      };
+      return w as unknown as Worker;
+    },
+  });
+
+  const manifest = {
+    version: 1,
+    origin: ABURRA_VALLEY_ORIGIN,
+    tileSize,
+    cols: 12,
+    rows: 12,
+    gridOriginXZ: { minX: 0, minZ: 0 },
+    heightBase: 1300,
+    heightSpacing: 50,
+    tiles: {},
+  } as unknown as AburraManifest;
+
+  const streamer = {
+    getManifest: () => manifest,
+    getBaseIndex: () => null,
+    getGraph: () => null,
+    getActiveNearKeys: () => shuffledKeys,
+    getActiveMidKeys: () => [],
+    getActiveFarKeys: () => [],
+    getTile: (k: string) => tiles.get(k) ?? null,
+    getHeightGrid: (k: string) => grids.get(k) ?? null,
+    getBaseGrid: () => null,
+    getTileSourceHash: (k: string) => `h_${k}`,
+    dispose: () => {},
+  } as unknown as TileStreamer;
+
+  const origWarn = console.warn;
+  const warnLines: string[] = [];
+  console.warn = (...args: unknown[]) => {
+    warnLines.push(args.map(String).join(' '));
+  };
+
+  const world = new AburraStreamingWorld({
+    scene: new THREE.Scene(),
+    streamer,
+    materials: makeHeadlessMaterials(),
+    geometryPool: pool,
+    geometryCache: null,
+    nowMs: () => simNow,
+    stuckTileThresholdMs: 3000,
+    workerHungTimeoutMs: 30_000,
+  });
+
+  try {
+    // Enqueue all 100 zones with camera focus at center
+    world.syncFromStreamer(focusX, focusZ);
+    assert.equal(pool.getStats().inFlightCount, 2);
+    assert.equal(pool.getStats().queuedCount, 98);
+
+    // Simulate stepping 1s at a time; each worker build takes 5000 ms (5 s)
+    let guard = 0;
+    while (dispatchedOrder.length < 100 || inFlightJobs.length > 0) {
+      guard++;
+      assert.ok(guard < 500, 'Simulation guard exceeded');
+      simNow += 1000;
+      // Trigger watchdog checks every simulated second while jobs sit in queue for up to ~250 s!
+      world.syncFromStreamer(focusX, focusZ);
+
+      // Complete any worker jobs that have run for >= 5000 ms
+      for (let i = inFlightJobs.length - 1; i >= 0; i--) {
+        const job = inFlightJobs[i];
+        if (simNow - job.startedAt >= 5000) {
+          inFlightJobs.splice(i, 1);
+          job.worker.emitMessage({
+            type: 'buildOk',
+            requestId: job.requestId,
+            tileKey: job.tileKey,
+            ring: 'near',
+            bundle: cloneSerializableBundle(templateBundle),
+            buildMs: simNow - job.startedAt,
+            bridgeExtraLoadMs: 0,
+          });
+        }
+      }
+
+      // Let promise microtasks settle and flush uploads
+      await new Promise((r) => setImmediate(r));
+      world.flushBuildQueue(10, 100);
+    }
+
+    // Flush any remaining ready uploads
+    for (let i = 0; i < 15; i++) {
+      world.flushBuildQueue(20, 200);
+    }
+
+    // All 100 zones mounted!
+    for (const k of allKeys) {
+      assert.equal(world.hasMountedTile(k, 'near'), true, `Zone ${k} must be mounted`);
+    }
+
+    // 0 cancellations, 0 relaunches!
+    assert.equal(dispatchedOrder.length, 100, 'Every zone must be dispatched exactly once (0 cancellations)');
+    assert.equal(pool.getStats().relaunchCount, 0, 'Must have 0 worker relaunches');
+    assert.equal(world.getPerfCounters().workerRelaunchCount, 0);
+    assert.equal(
+      fakeWorkers.every((w) => !w.terminated),
+      true,
+      'No healthy worker may be terminated'
+    );
+
+    // Every zone warned at most ONCE (at 3s worker run time) — never spammed with relaunch logs
+    assert.equal(
+      warnLines.filter((l) => l.includes('reemplazando')).length,
+      0,
+      'No worker replacement warnings expected'
+    );
+    assert.equal(
+      world.getPerfCounters().workerSlowWarningCount,
+      100,
+      'Each 5s zone should log slow warning exactly once'
+    );
+
+    // Dispatched strictly in ascending distance order from camera (ties allowed)
+    const distOf = (k: string) => {
+      const t = tiles.get(k)!;
+      return Math.hypot(t.centerX - focusX, t.centerZ - focusZ);
+    };
+    for (let i = 1; i < dispatchedOrder.length; i++) {
+      const dPrev = distOf(dispatchedOrder[i - 1]);
+      const dCurr = distOf(dispatchedOrder[i]);
+      assert.ok(
+        dCurr + 1e-6 >= dPrev,
+        `Dispatch order violated distance order at #${i}: ${dispatchedOrder[i - 1]} (${dPrev.toFixed(1)}m) -> ${dispatchedOrder[i]} (${dCurr.toFixed(1)}m)`
+      );
+    }
+
+    // Timing metrics summary populated with last 50 zones
+    const summary = world.getPerfCounters().zoneTimings;
+    assert.equal(summary.sampleCount, 50);
+    assert.equal(summary.medianWorkerBuildMs, 5000);
+    assert.ok(summary.medianQueueWaitMs > 0);
+  } finally {
+    console.warn = origWarn;
+    world.dispose();
+    pool.dispose();
+  }
+});
+
+test('watchdog: worker unresponsive for 30s is terminated, replaced with shared state, and completes its zone', async () => {
+  let simNow = 0;
+  const tileSize = 500;
+  const tile = makeSimpleTile(2, 2, 1250, 1250);
+  const grid = makeFlatGrid(11);
+  const templateBundle = toSerializableNearBundle(
+    buildTileNearGeometryBundle(tile, grid, tileSize, 50, {}, null)
+  );
+
+  const createdWorkers: FakeGeometryWorker[] = [];
+  const pool = new GeometryWorkerPool({
+    workerCount: 1,
+    nowMs: () => simNow,
+    workerFactory: () => {
+      const idx = createdWorkers.length;
+      const w = new FakeGeometryWorker();
+      createdWorkers.push(w);
+      w.onPost = (msg) => {
+        // Worker 0 hangs forever on build! Worker 1 (replacement) responds normally.
+        if (idx === 0) return;
+        if (msg.type === 'build') {
+          queueMicrotask(() => {
+            w.emitMessage({
+              type: 'buildOk',
+              requestId: Number(msg.requestId),
+              tileKey: String(msg.tileKey),
+              ring: 'near',
+              bundle: cloneSerializableBundle(templateBundle),
+              buildMs: 12,
+              bridgeExtraLoadMs: 0,
+            });
+          });
+        }
+      };
+      return w as unknown as Worker;
+    },
+  });
+
+  const manifest = {
+    version: 1,
+    origin: ABURRA_VALLEY_ORIGIN,
+    tileSize,
+    cols: 6,
+    rows: 6,
+    gridOriginXZ: { minX: 0, minZ: 0 },
+    heightBase: 1300,
+    heightSpacing: 50,
+    tiles: {},
+  } as unknown as AburraManifest;
+
+  const streamer = {
+    getManifest: () => manifest,
+    getBaseIndex: () => null,
+    getGraph: () => null,
+    getActiveNearKeys: () => ['2_2'],
+    getActiveMidKeys: () => [],
+    getActiveFarKeys: () => [],
+    getTile: (k: string) => (k === '2_2' ? tile : null),
+    getHeightGrid: (k: string) => (k === '2_2' ? grid : null),
+    getBaseGrid: () => null,
+    getTileSourceHash: () => 'h_2_2',
+    dispose: () => {},
+  } as unknown as TileStreamer;
+
+  const origWarn = console.warn;
+  console.warn = () => {};
+  const world = new AburraStreamingWorld({
+    scene: new THREE.Scene(),
+    streamer,
+    materials: makeHeadlessMaterials(),
+    geometryPool: pool,
+    geometryCache: null,
+    nowMs: () => simNow,
+    stuckTileThresholdMs: 3000,
+    workerHungTimeoutMs: 30_000,
+  });
+
+  try {
+    world.syncFromStreamer(1250, 1250);
+    assert.equal(createdWorkers.length, 1);
+
+    // At 29s: worker 0 must NOT be terminated yet
+    simNow = 29_000;
+    world.syncFromStreamer(1250, 1250);
+    assert.equal(createdWorkers[0].terminated, false);
+    assert.equal(pool.getStats().relaunchCount, 0);
+
+    // At 30s: worker 0 IS hung -> terminated, replaced with worker 1, manifest re-synced, task completes!
+    simNow = 30_000;
+    world.syncFromStreamer(1250, 1250);
+    assert.equal(createdWorkers[0].terminated, true, 'Hung worker 0 must be terminated');
+    assert.equal(createdWorkers.length, 2, 'Replacement worker 1 must be spawned');
+    assert.equal(pool.getStats().relaunchCount, 1);
+    assert.equal(world.getPerfCounters().workerRelaunchCount, 1);
+    assert.equal(
+      createdWorkers[1].received.some((m) => m.type === 'initManifest'),
+      true,
+      'Replacement worker must receive manifest'
+    );
+
+    await new Promise((r) => setImmediate(r));
+    world.flushBuildQueue(4, 50);
+    assert.equal(world.hasMountedTile('2_2', 'near'), true, 'Zone must finish mounting on replacement worker');
+  } finally {
+    console.warn = origWarn;
+    world.dispose();
+    pool.dispose();
+  }
+});
+
+test('pack LRU cache (24 packs) downloads a supertile pack only once when all 16 tiles request bridge data', async () => {
+  // Build one real supertile pack p_0_0.bin containing 16 tiles (t_ and h_)
+  const entries = [];
+  for (let lz = 0; lz < 4; lz++) {
+    for (let lx = 0; lx < 4; lx++) {
+      entries.push({
+        name: `tiles/t_${lx}_${lz}.json.gz`,
+        data: new Uint8Array([10, lx, lz]),
+      });
+      entries.push({
+        name: `tiles/h_${lx}_${lz}.bin.gz`,
+        data: new Uint8Array([20, lx, lz]),
+      });
+    }
+  }
+  const pack0 = encodeMapPack(entries);
+  const downloadsByUrl = new Map<string, number>();
+  const packEvents: string[] = [];
+
+  const innerFetch = async (url: string): Promise<Uint8Array> => {
+    downloadsByUrl.set(url, (downloadsByUrl.get(url) ?? 0) + 1);
+    return pack0.slice();
+  };
+
+  const fetchBytes = createPackAwareFetchBytes(innerFetch, {
+    maxCacheEntries: 24,
+    onPackDownload: (packUrl) => packEvents.push(packUrl),
+  });
+
+  // Request all 16 tiles (both t_ and h_ = 32 calls) concurrently
+  const reqs: Promise<Uint8Array>[] = [];
+  for (let lz = 0; lz < 4; lz++) {
+    for (let lx = 0; lx < 4; lx++) {
+      reqs.push(fetchBytes(`/maps/aburra/tiles/t_${lx}_${lz}.json.gz`));
+      reqs.push(fetchBytes(`/maps/aburra/tiles/h_${lx}_${lz}.bin.gz`));
+    }
+  }
+  const results = await Promise.all(reqs);
+  assert.equal(results.length, 32);
+  assert.equal(
+    downloadsByUrl.get('/maps/aburra/packs/p_0_0.bin'),
+    1,
+    'Supertile pack p_0_0.bin must be downloaded ONLY ONCE for all 16 tiles'
+  );
+  assert.equal(packEvents.length, 1);
+
+  // Loading 24 more distinct packs (total 25) must evict oldest p_0_0.bin
+  for (let sx = 1; sx <= 24; sx++) {
+    await fetchBytes(`/maps/aburra/tiles/t_${sx * 4}_0.json.gz`);
+  }
+  // Accessing p_0_0.bin again triggers a re-download because LRU capacity is 24
+  await fetchBytes('/maps/aburra/tiles/t_0_0.json.gz');
+  assert.equal(downloadsByUrl.get('/maps/aburra/packs/p_0_0.bin'), 2);
+});
+
+test('GeometryWorkerPool shares solved bridge groups across workers without echoing back to sender', () => {
+  const workers: FakeGeometryWorker[] = [];
+  const pool = new GeometryWorkerPool({
+    workerCount: 2,
+    workerFactory: () => {
+      const w = new FakeGeometryWorker();
+      workers.push(w);
+      return w as unknown as Worker;
+    },
+  });
+
+  try {
+    const fakeGroup = {
+      groupKey: 'bg_test_1',
+      fingerprint: '0_0,1_0',
+      maxBridgeLayer: 1,
+      bridgeOsmIds: [101],
+      segments: [],
+      impossible: false,
+      impossibleCause: null,
+      minClearanceM: 5.5,
+      maxRampSlopePct: 6,
+      deckElevationByOsmId: {},
+      bboxMinX: 0,
+      bboxMaxX: 100,
+      bboxMinZ: 0,
+      bboxMaxZ: 100,
+    } as unknown as SolvedBridgeGroup;
+
+    // Worker 0 emits a newly solved bridge group
+    workers[0].emitMessage({
+      type: 'bridgeGroupsSolved',
+      groups: [fakeGroup],
+    });
+
+    assert.equal(pool.getStats().sharedBridgeGroupCount, 1);
+    assert.equal(
+      workers[0].received.some((m) => m.type === 'injectBridgeGroups'),
+      false,
+      'Source worker must NOT receive its own echoed group'
+    );
+    const injected = workers[1].received.find((m) => m.type === 'injectBridgeGroups');
+    assert.ok(injected, 'Peer worker 1 must receive shared bridge group');
+    assert.equal((injected.groups as SolvedBridgeGroup[])[0].groupKey, 'bg_test_1');
+  } finally {
+    pool.dispose();
   }
 });

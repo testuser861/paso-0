@@ -113,8 +113,10 @@ export interface BridgeWorldContext {
   tileSizeM: number;
   heightSpacingM: number;
   globalGraph?: DecodedGraphBin | null;
-  /** Shared solved-group LRU cache keyed by groupKey (plus loaded tile fingerprint). */
+  /** Shared solved-group LRU cache keyed by groupKey (plus group-local tile fingerprint). */
   groupCache?: Map<string, SolvedBridgeGroup>;
+  /** Optional output collector receiving groups newly solved during this call (for cross-worker sharing). */
+  outNewlySolved?: SolvedBridgeGroup[];
   /** Exact tile-center world coordinates if calling without global tile coordinates. */
   originTileKey?: string;
 }
@@ -1493,23 +1495,30 @@ function solveSingleBridgeGroup(
     }
   }
 
-  // Distance from nearest bridge node (BFS/Dijkstra along edges)
+  // Distance from nearest bridge node (SPFA with in-queue guard along edges)
   const q: number[] = [];
+  const inQ = new Uint8Array(nodes.length);
   for (let i = 0; i < nodes.length; i++) {
     if (nodes[i].isBridge) {
       nodes[i].distFromAbutment = 0;
       q.push(i);
+      inQ[i] = 1;
     }
   }
   for (let qi = 0; qi < q.length; qi++) {
-    const u = nodes[q[qi]];
+    const uIdx = q[qi];
+    inQ[uIdx] = 0;
+    const u = nodes[uIdx];
     for (let e = 0; e < u.neighbors.length; e++) {
       const nb = u.neighbors[e];
       const v = nodes[nb.to];
       const nd = u.distFromAbutment + nb.ds;
       if (nd < v.distFromAbutment) {
         v.distFromAbutment = nd;
-        q.push(v.idx);
+        if (!inQ[v.idx]) {
+          inQ[v.idx] = 1;
+          q.push(v.idx);
+        }
       }
     }
   }
@@ -1623,7 +1632,8 @@ function solveSingleBridgeGroup(
     activeMaxSlope = relaxedMaxSlope;
     solveStatus = solveGroupNetworkHeights(nodes, edgeRefs, relaxedMaxSlope, BRIDGE_SOLVER_FIXED_ITERS);
   }
-  if (clrInfo.anyObstacle && !solveStatus.feasible) {
+  // Only relax layer clearance (5.5 -> 4.5 m) if there are actually lower-layer bridge groups
+  if (clrInfo.anyObstacle && !solveStatus.feasible && lowerGroups.length > 0) {
     relaxedClearance = true;
     clrInfo = populateClearances(BRIDGE_LAYER_CLEARANCE_RELAXED_M);
     solveStatus = solveGroupNetworkHeights(nodes, edgeRefs, relaxedMaxSlope, BRIDGE_SOLVER_FIXED_ITERS);
@@ -1756,24 +1766,85 @@ function solveSingleBridgeGroup(
 }
 
 /**
+ * Returns true if `tile` itself has any non-tunnel bridge road OR if any neighbor tile has
+ * a non-tunnel bridge segment within `marginM` (default 60 m) of `tile`'s rectangle.
+ */
+export function hasBridgeInTileRectPlusMargin(
+  tile: TileData,
+  centerX: number,
+  centerZ: number,
+  tileSizeM: number,
+  marginM = BRIDGE_TILE_MARGIN_M,
+  extraNeighbors?: ReadonlyArray<{ tile: TileData; centerX: number; centerZ: number }>
+): boolean {
+  for (let i = 0; i < tile.renderRoads.length; i++) {
+    const r = tile.renderRoads[i];
+    if (r.bridge && !r.tunnel) return true;
+  }
+  if (!extraNeighbors || extraNeighbors.length === 0) return false;
+  const half = tileSizeM * 0.5;
+  const rMinX = centerX - half - marginM;
+  const rMaxX = centerX + half + marginM;
+  const rMinZ = centerZ - half - marginM;
+  const rMaxZ = centerZ + half + marginM;
+  for (let ni = 0; ni < extraNeighbors.length; ni++) {
+    const n = extraNeighbors[ni];
+    const roads = n.tile.renderRoads;
+    for (let i = 0; i < roads.length; i++) {
+      const r = roads[i];
+      if (!r.bridge || r.tunnel) continue;
+      const pts = r.ptsDm;
+      for (let k = 0; k < pts.length - 1; k += 2) {
+        const wx = pts[k] * 0.1 + n.centerX;
+        const wz = pts[k + 1] * 0.1 + n.centerZ;
+        if (wx >= rMinX && wx <= rMaxX && wz >= rMinZ && wz <= rMaxZ) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
+/**
  * Computes the world bounding boxes (+60 m margin) for all bridge groups touching `targetTileKey`,
  * so the geometry worker can prefetch any missing off-ring tiles via packs before solving.
+ * Returns null if the tile has no bridge within its rect + 60 m.
  */
 export function computeRequiredBridgeWorldBBox(
   tile: TileData,
   centerX: number,
   centerZ: number,
   extraMarginM = BRIDGE_APPROACH_MAX_CHAIN_M + BRIDGE_TILE_MARGIN_M,
-  extraNeighbors?: ReadonlyArray<{ tile: TileData; centerX: number; centerZ: number }>
+  extraNeighbors?: ReadonlyArray<{ tile: TileData; centerX: number; centerZ: number }>,
+  tileSizeM = 500
 ): { minX: number; maxX: number; minZ: number; maxZ: number } | null {
   let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
   let found = false;
-  const expandFromTile = (t: TileData, cx: number, cz: number) => {
+  const half = tileSizeM * 0.5;
+  const rMinX = centerX - half - BRIDGE_TILE_MARGIN_M;
+  const rMaxX = centerX + half + BRIDGE_TILE_MARGIN_M;
+  const rMinZ = centerZ - half - BRIDGE_TILE_MARGIN_M;
+  const rMaxZ = centerZ + half + BRIDGE_TILE_MARGIN_M;
+
+  const expandFromTile = (t: TileData, cx: number, cz: number, filterRect: boolean) => {
     const roads = t.renderRoads;
     for (let i = 0; i < roads.length; i++) {
       const r = roads[i];
       if (!r.bridge || r.tunnel) continue;
       const pts = r.ptsDm;
+      let touches = !filterRect;
+      if (filterRect) {
+        for (let k = 0; k < pts.length - 1; k += 2) {
+          const wx = pts[k] * 0.1 + cx;
+          const wz = pts[k + 1] * 0.1 + cz;
+          if (wx >= rMinX && wx <= rMaxX && wz >= rMinZ && wz <= rMaxZ) {
+            touches = true;
+            break;
+          }
+        }
+      }
+      if (!touches) continue;
       for (let k = 0; k < pts.length - 1; k += 2) {
         const wx = pts[k] * 0.1 + cx;
         const wz = pts[k + 1] * 0.1 + cz;
@@ -1785,11 +1856,11 @@ export function computeRequiredBridgeWorldBBox(
       }
     }
   };
-  expandFromTile(tile, centerX, centerZ);
-  if (!found && extraNeighbors) {
+  expandFromTile(tile, centerX, centerZ, false);
+  if (extraNeighbors) {
     for (let i = 0; i < extraNeighbors.length; i++) {
       const n = extraNeighbors[i];
-      expandFromTile(n.tile, n.centerX, n.centerZ);
+      expandFromTile(n.tile, n.centerX, n.centerZ, true);
     }
   }
   if (!found) return null;
@@ -1799,6 +1870,45 @@ export function computeRequiredBridgeWorldBBox(
     minZ: minZ - extraMarginM,
     maxZ: maxZ + extraMarginM,
   };
+}
+
+function computeRawGroupFingerprint(
+  rg: RawBridgeGroup,
+  tileEntries: ReadonlyArray<BridgeWorldTileEntry>,
+  halfTileSizeM: number
+): string {
+  let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+  const expand = (segs: ReadonlyArray<WorldRoadSeg>) => {
+    for (let si = 0; si < segs.length; si++) {
+      const s = segs[si];
+      if (s.minX < minX) minX = s.minX;
+      if (s.maxX > maxX) maxX = s.maxX;
+      if (s.minZ < minZ) minZ = s.minZ;
+      if (s.maxZ > maxZ) maxZ = s.maxZ;
+    }
+  };
+  expand(rg.bridgeSegs);
+  expand(rg.accessSegs);
+  const pad = BRIDGE_TILE_MARGIN_M;
+  const qMinX = minX - pad;
+  const qMaxX = maxX + pad;
+  const qMinZ = minZ - pad;
+  const qMaxZ = maxZ + pad;
+  const keys: string[] = [];
+  for (let i = 0; i < tileEntries.length; i++) {
+    const te = tileEntries[i];
+    if (
+      te.centerX + halfTileSizeM >= qMinX &&
+      te.centerX - halfTileSizeM <= qMaxX &&
+      te.centerZ + halfTileSizeM >= qMinZ &&
+      te.centerZ - halfTileSizeM <= qMaxZ
+    ) {
+      keys.push(te.key);
+    }
+  }
+  if (keys.length === 0) return 'empty';
+  keys.sort();
+  return keys.join(',');
 }
 
 /**
@@ -1815,23 +1925,30 @@ export function solveBridgeGroupsInWorld(ctx: BridgeWorldContext): Map<string, S
   const rawGroups = buildBridgeGroups(bridgeRoads, endpointGrid, sampleFieldY, sampleTerrainY);
   if (rawGroups.length === 0) return result;
 
-  const fingerprint = Array.from(ctx.tiles.keys()).sort().join(',');
+  const tileEntries = Array.from(ctx.tiles.values());
+  const halfTileSizeM = ctx.tileSizeM * 0.5;
+  const groupFingerprints = new Array<string>(rawGroups.length);
+  for (let i = 0; i < rawGroups.length; i++) {
+    groupFingerprints[i] = computeRawGroupFingerprint(rawGroups[i], tileEntries, halfTileSizeM);
+  }
 
-  // Check if all groups already sit in the shared LRU cache with matching fingerprint
+  // Per-group cache lookup (shared across neighboring tiles & workers via group-local fingerprint)
   const cache = ctx.groupCache;
+  const cachedByKey = new Map<string, SolvedBridgeGroup>();
   let allCached = Boolean(cache);
   if (cache) {
     for (let i = 0; i < rawGroups.length; i++) {
       const g = cache.get(rawGroups[i].groupKey);
-      if (!g || g.fingerprint !== fingerprint) {
+      if (g && g.fingerprint === groupFingerprints[i]) {
+        cachedByKey.set(g.groupKey, g);
+      } else {
         allCached = false;
-        break;
       }
     }
   }
   if (allCached && cache) {
     for (let i = 0; i < rawGroups.length; i++) {
-      const g = cache.get(rawGroups[i].groupKey)!;
+      const g = cachedByKey.get(rawGroups[i].groupKey)!;
       // Refresh LRU position
       cache.delete(g.groupKey);
       cache.set(g.groupKey, g);
@@ -1871,6 +1988,12 @@ export function solveBridgeGroupsInWorld(ctx: BridgeWorldContext): Map<string, S
 
     for (let i = 0; i < rawGroups.length; i++) {
       const rg = rawGroups[i];
+      // Reuse any group already solved with the exact same group-local tile set (e.g. from another worker)
+      const hit = cachedByKey.get(rg.groupKey);
+      if (hit) {
+        nextList.push(hit);
+        continue;
+      }
       const lowerGroups: SolvedBridgeGroup[] = [];
       for (let j = 0; j < nextList.length; j++) {
         if (nextList[j].info.layer < rg.layer) lowerGroups.push(nextList[j]);
@@ -1883,7 +2006,7 @@ export function solveBridgeGroupsInWorld(ctx: BridgeWorldContext): Map<string, S
       }
       const solved = solveSingleBridgeGroup(
         rg,
-        fingerprint,
+        groupFingerprints[i],
         roadGrid,
         railGrid,
         waterGrid,
@@ -1909,6 +2032,7 @@ export function solveBridgeGroupsInWorld(ctx: BridgeWorldContext): Map<string, S
 
   for (let i = 0; i < solvedList.length; i++) {
     const sg = solvedList[i];
+    const wasCached = cachedByKey.has(sg.groupKey);
     result.set(sg.groupKey, sg);
     if (cache) {
       cache.delete(sg.groupKey);
@@ -1918,6 +2042,9 @@ export function solveBridgeGroupsInWorld(ctx: BridgeWorldContext): Map<string, S
         if (firstKey === undefined) break;
         cache.delete(firstKey);
       }
+    }
+    if (!wasCached && ctx.outNewlySolved) {
+      ctx.outNewlySolved.push(sg);
     }
   }
 

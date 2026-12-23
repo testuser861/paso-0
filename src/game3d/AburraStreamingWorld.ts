@@ -63,12 +63,49 @@ export const CACHE_GET_RACE_TIMEOUT_MS = 40;
 export const CACHE_WRITE_MIN_INTERVAL_MS = 1000;
 export const CACHE_WRITE_FALLBACK_DELAY_MS = 2000;
 export const STUCK_TILE_THRESHOLD_MS = 3000;
+export const WORKER_HUNG_TIMEOUT_MS = 30_000;
+export const MAX_RECENT_ZONE_TIMINGS = 50;
 
 export interface StuckTileEvent {
   key: string;
   stage: 'cache' | 'worker' | 'upload';
   ms: number;
   atMs: number;
+  restarted?: boolean;
+  warnedOnly?: boolean;
+}
+
+export interface ZoneBuildTiming {
+  key: string;
+  ring: 'near' | 'mid';
+  queueWaitMs: number;
+  workerBuildMs: number;
+  bridgeExtraLoadMs: number;
+  finishedAtMs: number;
+}
+
+export interface ZoneBuildTimingSummary {
+  sampleCount: number;
+  medianQueueWaitMs: number;
+  p95QueueWaitMs: number;
+  medianWorkerBuildMs: number;
+  p95WorkerBuildMs: number;
+  medianBridgeExtraLoadMs: number;
+  p95BridgeExtraLoadMs: number;
+  recent: ZoneBuildTiming[];
+}
+
+export function computePercentileMs(values: ReadonlyArray<number>, p: number): number {
+  if (values.length === 0) return 0;
+  const sorted = Array.from(values).sort((a, b) => a - b);
+  if (sorted.length === 1) return sorted[0];
+  const clampedP = Math.max(0, Math.min(1, p));
+  const idx = clampedP * (sorted.length - 1);
+  const lo = Math.floor(idx);
+  const hi = Math.ceil(idx);
+  if (lo === hi) return sorted[lo];
+  const frac = idx - lo;
+  return sorted[lo] * (1 - frac) + sorted[hi] * frac;
 }
 
 const NEIGHBOR_N = 1;
@@ -186,8 +223,10 @@ export interface AburraStreamingWorldOptions {
   cacheWriteMinIntervalMs?: number;
   /** Override fallback delay when requestIdleCallback is unavailable (default 2000 ms). */
   cacheWriteFallbackDelayMs?: number;
-  /** Override 3 s stuck-tile watchdog threshold (ms). */
+  /** Override 3 s stuck-tile watchdog warning threshold (ms). */
   stuckTileThresholdMs?: number;
+  /** Override 30 s unresponsive-worker termination & relaunch timeout (ms). */
+  workerHungTimeoutMs?: number;
 }
 
 export interface AburraGeometryPerfCounters {
@@ -203,6 +242,9 @@ export interface AburraGeometryPerfCounters {
   avgCachedBundleBytes: number;
   cachedBundleCount: number;
   stuckTileEvents: StuckTileEvent[];
+  zoneTimings: ZoneBuildTimingSummary;
+  workerRelaunchCount: number;
+  workerSlowWarningCount: number;
 }
 
 export interface AburraStreamingWorldStats {
@@ -403,6 +445,10 @@ export class AburraStreamingWorld {
   private readonly cacheWriteMinIntervalMs: number;
   private readonly cacheWriteFallbackDelayMs: number;
   private readonly stuckTileThresholdMs: number;
+  private readonly workerHungTimeoutMs: number;
+  private focusX = 0;
+  private focusZ = 0;
+  private hasFocus = false;
   private syncedGraphRef: DecodedGraphBin | null = null;
   private spawnCacheKeys: Set<string> | null = null;
   private startupComplete = false;
@@ -416,6 +462,7 @@ export class AburraStreamingWorld {
       settled: boolean;
       cacheActive: boolean;
       cacheTimerId: ReturnType<typeof setTimeout> | null;
+      slowWarned: boolean;
     }
   >();
   private readonly readyToUploadQueue: Array<{
@@ -441,6 +488,9 @@ export class AburraStreamingWorld {
     { firstMs: number; lastRetryMs: number }
   >();
   private readonly stuckTileEvents: StuckTileEvent[] = [];
+  private readonly recentZoneTimings: ZoneBuildTiming[] = [];
+  private workerRelaunchCount = 0;
+  private workerSlowWarningCount = 0;
   private geometryCacheHits = 0;
   private geometryCacheMisses = 0;
   private cachedBundleBytesSum = 0;
@@ -528,6 +578,7 @@ export class AburraStreamingWorld {
     this.cacheWriteFallbackDelayMs =
       options.cacheWriteFallbackDelayMs ?? CACHE_WRITE_FALLBACK_DELAY_MS;
     this.stuckTileThresholdMs = options.stuckTileThresholdMs ?? STUCK_TILE_THRESHOLD_MS;
+    this.workerHungTimeoutMs = options.workerHungTimeoutMs ?? WORKER_HUNG_TIMEOUT_MS;
 
     this.rootGroup = new THREE.Group();
     this.rootGroup.name = 'aburra-streaming-world';
@@ -717,10 +768,83 @@ export class AburraStreamingWorld {
     return written;
   }
 
-  private recordStuckTile(key: string, stage: 'cache' | 'worker' | 'upload', ms: number, atMs: number): void {
+  /** Updates the camera/player focus position used for distance-based queue prioritization. */
+  setFocusPosition(x: number, z: number): void {
+    this.focusX = x;
+    this.focusZ = z;
+    this.hasFocus = true;
+  }
+
+  private computeTileDistanceM(key: string): number {
+    if (!this.hasFocus) return 0;
+    const tile = this.streamer.getTile(key);
+    if (tile) {
+      return Math.hypot(tile.centerX - this.focusX, tile.centerZ - this.focusZ);
+    }
+    const tileSize = this.streamer.getManifest()?.tileSize ?? 500;
+    const [ix, iz] = parseGridKey(key);
+    return Math.hypot((ix + 0.5) * tileSize - this.focusX, (iz + 0.5) * tileSize - this.focusZ);
+  }
+
+  private computeTilePriority(key: string, ring: 'near' | 'mid'): number {
+    if (!this.hasFocus) return ring === 'near' ? 0 : 1;
+    const distM = this.computeTileDistanceM(key);
+    return ring === 'near' ? distM : 10_000 + distM;
+  }
+
+  private recordZoneTiming(timing: ZoneBuildTiming): void {
+    this.recentZoneTimings.push(timing);
+    if (this.recentZoneTimings.length > MAX_RECENT_ZONE_TIMINGS) {
+      this.recentZoneTimings.shift();
+    }
+  }
+
+  private buildZoneTimingSummary(): ZoneBuildTimingSummary {
+    const n = this.recentZoneTimings.length;
+    if (n === 0) {
+      return {
+        sampleCount: 0,
+        medianQueueWaitMs: 0,
+        p95QueueWaitMs: 0,
+        medianWorkerBuildMs: 0,
+        p95WorkerBuildMs: 0,
+        medianBridgeExtraLoadMs: 0,
+        p95BridgeExtraLoadMs: 0,
+        recent: [],
+      };
+    }
+    const qWaits = this.recentZoneTimings.map((t) => t.queueWaitMs);
+    const wBuilds = this.recentZoneTimings.map((t) => t.workerBuildMs);
+    const bLoads = this.recentZoneTimings.map((t) => t.bridgeExtraLoadMs);
+    return {
+      sampleCount: n,
+      medianQueueWaitMs: computePercentileMs(qWaits, 0.5),
+      p95QueueWaitMs: computePercentileMs(qWaits, 0.95),
+      medianWorkerBuildMs: computePercentileMs(wBuilds, 0.5),
+      p95WorkerBuildMs: computePercentileMs(wBuilds, 0.95),
+      medianBridgeExtraLoadMs: computePercentileMs(bLoads, 0.5),
+      p95BridgeExtraLoadMs: computePercentileMs(bLoads, 0.95),
+      recent: this.recentZoneTimings.slice(),
+    };
+  }
+
+  private recordStuckTile(
+    key: string,
+    stage: 'cache' | 'worker' | 'upload',
+    ms: number,
+    atMs: number,
+    opts?: { restarted?: boolean; warnedOnly?: boolean }
+  ): void {
     const rounded = Math.round(ms);
     const existingIdx = this.stuckTileEvents.findIndex((e) => e.key === key);
-    const ev: StuckTileEvent = { key, stage, ms: rounded, atMs };
+    const ev: StuckTileEvent = {
+      key,
+      stage,
+      ms: rounded,
+      atMs,
+      restarted: opts?.restarted,
+      warnedOnly: opts?.warnedOnly,
+    };
     if (existingIdx >= 0) {
       this.stuckTileEvents[existingIdx] = ev;
     } else {
@@ -729,7 +853,15 @@ export class AburraStreamingWorld {
         this.stuckTileEvents.shift();
       }
     }
-    console.warn(`[Valle] Zona ${key} tardó ${rounded} ms en etapa "${stage}"; relanzando.`);
+    if (opts?.restarted) {
+      console.warn(
+        `[Valle] Worker de zona ${key} no respondió en ${rounded} ms; reemplazando worker y reencolando.`
+      );
+    } else if (opts?.warnedOnly) {
+      console.warn(
+        `[Valle] Zona ${key} lleva ${rounded} ms en worker (sin cancelar).`
+      );
+    }
   }
 
   private checkStuckTiles(): void {
@@ -763,22 +895,52 @@ export class AburraStreamingWorld {
       }
 
       const ageMs = now - entry.firstMs;
-      if (ageMs < this.stuckTileThresholdMs) return;
-      if (now - entry.lastRetryMs < this.stuckTileThresholdMs) return;
-      entry.lastRetryMs = now;
+      const distM = this.computeTileDistanceM(key);
 
+      // Queued for main-thread GPU upload: boost priority by distance, never cancel
       if (this.readyToUploadKeys.has(key)) {
-        const idx = this.readyToUploadQueue.findIndex((item) => item.key === key);
-        if (idx >= 0) this.readyToUploadQueue[idx].priority = -100;
-        this.recordStuckTile(key, 'upload', ageMs, now);
+        if (ageMs >= this.stuckTileThresholdMs) {
+          const idx = this.readyToUploadQueue.findIndex((item) => item.key === key);
+          if (idx >= 0) {
+            this.readyToUploadQueue[idx].priority = -1000 + distM;
+          }
+        }
         return;
       }
 
       const pending = this.pendingAsyncBuilds.get(key);
-      const stage: 'cache' | 'worker' = pending?.cacheActive ? 'cache' : 'worker';
-      this.recordStuckTile(key, stage, ageMs, now);
-      this.cancelPendingAsyncBuild(key);
-      this.scheduleAsyncTileBuild(key, ring, -100, true);
+      if (!pending || pending.requestId === null) return;
+
+      const taskInfo = this.geometryPool.getActiveTaskInfo(pending.requestId);
+      if (!taskInfo) return;
+
+      if (taskInfo.state === 'queued') {
+        // Never cancel queued zones that are still desired; boost priority by camera distance after 3 s
+        const waitMs = now - (taskInfo.enqueuedAtMs ?? entry.firstMs);
+        if (waitMs >= this.stuckTileThresholdMs) {
+          const boostPrio = (ring === 'near' ? -50_000 : -20_000) + distM;
+          this.geometryPool.reprioritizeQueuedTask(pending.requestId, boostPrio);
+        }
+        return;
+      }
+
+      // taskInfo.state === 'inFlight': measure ONLY elapsed worker execution time from dispatch!
+      const runMs = now - (taskInfo.dispatchedAtMs ?? now);
+      if (runMs >= this.workerHungTimeoutMs) {
+        // Worker unresponsive >= 30 s: terminate hung worker, replace it, and re-enqueue task
+        entry.lastRetryMs = now;
+        pending.slowWarned = false;
+        const replaced = this.geometryPool.replaceHungWorker(pending.requestId);
+        if (replaced) {
+          this.workerRelaunchCount++;
+          this.recordStuckTile(key, 'worker', runMs, now, { restarted: true });
+        }
+      } else if (runMs >= this.stuckTileThresholdMs && !pending.slowWarned) {
+        // Warn ONCE per zone without cancelling or relaunching
+        pending.slowWarned = true;
+        this.workerSlowWarningCount++;
+        this.recordStuckTile(key, 'worker', runMs, now, { warnedOnly: true });
+      }
     });
   }
 
@@ -986,6 +1148,7 @@ export class AburraStreamingWorld {
       settled: false,
       cacheActive: useCache,
       cacheTimerId: null as ReturnType<typeof setTimeout> | null,
+      slowWarned: false,
     };
     this.pendingAsyncBuilds.set(key, record);
 
@@ -1027,6 +1190,14 @@ export class AburraStreamingWorld {
       .then((result) => {
         if (this.disposed || record.cancelled || record.settled) return;
         this.workerGeometryMsTotal += result.buildMs;
+        this.recordZoneTiming({
+          key,
+          ring,
+          queueWaitMs: result.queueWaitMs,
+          workerBuildMs: result.buildMs,
+          bridgeExtraLoadMs: result.bridgeExtraLoadMs,
+          finishedAtMs: this.nowMs(),
+        });
         if (useCache) {
           this.geometryCacheMisses++;
           this.enqueueDeferredCacheWrite(key, cacheKey, result.bundle);
@@ -1086,8 +1257,11 @@ export class AburraStreamingWorld {
    * Synchronizes desired ring sets from TileStreamer, unloads evicted/out-of-ring rigs,
    * downgrades colliders cleanly when tiles leave the `near` ring, and queues needed builds.
    */
-  syncFromStreamer(): void {
+  syncFromStreamer(focusX?: number, focusZ?: number): void {
     if (this.disposed) return;
+    if (typeof focusX === 'number' && typeof focusZ === 'number') {
+      this.setFocusPosition(focusX, focusZ);
+    }
     this.ensureGraphSynced();
 
     const nearKeys = this.streamer.getActiveNearKeys();
@@ -1159,14 +1333,15 @@ export class AburraStreamingWorld {
       }
 
       if (this.streamer.getTile(key) && this.streamer.getHeightGrid(key)) {
+        const prio = this.computeTilePriority(key, ring);
         if (this.useAsyncTileBuilds) {
-          this.scheduleAsyncTileBuild(key, ring, ring === 'near' ? 0 : 1);
+          this.scheduleAsyncTileBuild(key, ring, prio);
         } else {
           this.enqueueJob({
             kind: 'tile',
             key,
             targetRing: ring,
-            priority: ring === 'near' ? 0 : 1,
+            priority: prio,
           });
         }
       }
@@ -2497,6 +2672,9 @@ export class AburraStreamingWorld {
         this.cachedBundleCount > 0 ? this.cachedBundleBytesSum / this.cachedBundleCount : 0,
       cachedBundleCount: this.cachedBundleCount,
       stuckTileEvents: this.stuckTileEvents.slice(),
+      zoneTimings: this.buildZoneTimingSummary(),
+      workerRelaunchCount: this.workerRelaunchCount,
+      workerSlowWarningCount: this.workerSlowWarningCount,
     };
   }
 
