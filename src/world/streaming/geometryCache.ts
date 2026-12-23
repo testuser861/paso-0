@@ -154,10 +154,10 @@ export function computeGeometryCacheKey(
   sourcePackHash: string,
   generatorVersion = GEOMETRY_GENERATOR_VERSION,
   neighborMask = 0,
-  roadMode: 'clasico' | 'skylines' = 'clasico'
+  roadMode: 'clasico' | 'skylines' | 'hibrido' = 'clasico'
 ): string {
   const safeHash = sourcePackHash || 'nohash';
-  const suffix = roadMode === 'skylines' ? ':skylines' : '';
+  const suffix = roadMode === 'skylines' ? ':skylines' : roadMode === 'hibrido' ? ':hibrido' : '';
   return `${ring}:${tileKey}:${safeHash}:g${generatorVersion}:n${neighborMask}${suffix}`;
 }
 

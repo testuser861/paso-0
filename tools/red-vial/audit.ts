@@ -71,7 +71,25 @@ const rawRoadMode =
       ? args[roadModeArgIdx].slice('--modo='.length)
       : args[roadModeArgIdx + 1]
     : 'clasico';
-const roadMode: RoadNetworkMode = rawRoadMode === 'skylines' ? 'skylines' : 'clasico';
+const roadMode: RoadNetworkMode =
+  rawRoadMode === 'hibrido' ? 'hibrido' : rawRoadMode === 'skylines' ? 'skylines' : 'clasico';
+const soloArgIdx = args.findIndex((a) => a === '--solo' || a.startsWith('--solo='));
+const rawSolo =
+  soloArgIdx >= 0
+    ? args[soloArgIdx].startsWith('--solo=')
+      ? args[soloArgIdx].slice('--solo='.length)
+      : args[soloArgIdx + 1]
+    : '';
+const soloSet: Set<InvariantId> | null = rawSolo
+  ? new Set(
+      rawSolo
+        .split(',')
+        .map((s) => s.trim().toUpperCase())
+        .filter((s): s is InvariantId => /^I([1-9]|1[0-6])$/.test(s))
+    )
+  : null;
+const summaryOnly = args.includes('--resumen');
+const wantInv = (id: InvariantId): boolean => !soloSet || soloSet.has(id);
 
 const ROOT = process.cwd();
 const MAPS_ROOT = path.join(ROOT, 'public/maps/aburra');
@@ -583,7 +601,7 @@ async function main() {
 
     // I1 border continuity against E & S neighbor (first 25 tiles in muestra, all in completo)
     const [tx, tz] = parseKey(key);
-    const shouldCheckBorders = mode === 'completo' || idx < 25;
+    const shouldCheckBorders = wantInv('I1') && (mode === 'completo' || idx < 25);
     if (shouldCheckBorders) {
       for (const [nk, dir] of [
         [`${tx + 1}_${tz}`, 'east'] as const,
@@ -609,7 +627,7 @@ async function main() {
   // Evaluate control points (loading any tile not already in the sample separately so muestra metrics stay pure)
   const radioM = puntosCfg.radio_m ?? 30;
   const cpReports: ControlPointReport[] = [];
-  for (const pt of puntosCfg.puntos) {
+  for (const pt of summaryOnly ? [] : puntosCfg.puntos) {
     if (!tileViolations.has(pt.tile) && m.tiles[pt.tile]) {
       const loaded = await loadBundleForKey(streamer, pt.tile);
       if (loaded) {
@@ -882,17 +900,31 @@ async function main() {
   };
 
   fs.mkdirSync(OUT_DIR, { recursive: true });
-  const suffix = roadMode === 'skylines' ? '-skylines' : '';
+  const suffix =
+    roadMode === 'hibrido' ? '-hibrido' : roadMode === 'skylines' ? '-skylines' : '';
   const outPath = path.join(OUT_DIR, `${today}${suffix}.json`);
-  fs.writeFileSync(outPath, JSON.stringify(outReport, null, 2) + '\n', 'utf8');
+  if (!soloSet) {
+    fs.writeFileSync(outPath, JSON.stringify(outReport, null, 2) + '\n', 'utf8');
+  }
 
   console.log(`\n=== RESUMEN INVARIANTES (--${mode}, modo_vias=${roadMode}, ${selectedKeys.length} tiles, ${outReport.duracion_s} s) ===`);
   for (const id of Object.keys(metrics) as InvariantId[]) {
+    if (!wantInv(id)) continue;
     const mm = metrics[id];
     const thr = umbrales.invariantes[id];
-    console.log(
-      `${id.padEnd(3)} | ${mm.pasa ? 'PASS' : 'FAIL'} | ${String(mm.valor).padStart(9)} ${mm.unidad.padEnd(12)} | meta ${thr.operador} ${thr.umbral} | ${JSON.stringify(mm.detalle)}`
-    );
+    if (summaryOnly) {
+      console.log(
+        `${id.padEnd(3)} | ${mm.pasa ? 'PASS' : 'FAIL'} | ${String(mm.valor).padStart(9)} ${mm.unidad.padEnd(12)} | meta ${thr.operador} ${thr.umbral}`
+      );
+    } else {
+      console.log(
+        `${id.padEnd(3)} | ${mm.pasa ? 'PASS' : 'FAIL'} | ${String(mm.valor).padStart(9)} ${mm.unidad.padEnd(12)} | meta ${thr.operador} ${thr.umbral} | ${JSON.stringify(mm.detalle)}`
+      );
+    }
+  }
+
+  if (summaryOnly) {
+    return;
   }
 
   console.log(`\n=== PUENTES IMPOSIBLES (${puentesImposibles.length}) ===`);

@@ -109,7 +109,7 @@ interface DeveloperMenuModalProps {
   useDtm?: boolean;
   hasDtmAvailable?: boolean;
   onToggleUseDtm?: () => void;
-  roadMode?: 'clasico' | 'skylines';
+  roadMode?: 'clasico' | 'skylines' | 'hibrido';
   onToggleRoadMode?: () => void;
   onClearTreeCache?: () => void;
   onClearGeometryCache?: () => void;
@@ -1041,10 +1041,16 @@ export const DeveloperMenuModal: React.FC<DeveloperMenuModalProps> = ({
                 className={`w-full px-2 py-1.5 rounded border text-[11px] font-bold transition-colors cursor-pointer ${
                   roadMode === 'skylines'
                     ? 'border-violet-400/70 bg-violet-500/20 text-violet-200'
+                    : roadMode === 'hibrido'
+                    ? 'border-emerald-400/70 bg-emerald-500/20 text-emerald-200'
                     : 'border-white/15 bg-white/5 hover:bg-white/12 text-[#f4f1ea]/85'
                 }`}
               >
-                {roadMode === 'skylines' ? 'Vías estilo Skylines: ON' : 'Vías estilo Skylines: OFF'}
+                {roadMode === 'skylines'
+                  ? 'Vías: Skylines'
+                  : roadMode === 'hibrido'
+                  ? 'Vías: Híbrido'
+                  : 'Vías: Clásico'}
               </button>
             )}
 

@@ -16,7 +16,7 @@ import type {
 } from './types';
 import type { RawNonIndexedGeometryData } from './aburraGeometry';
 
-export type RoadNetworkMode = 'clasico' | 'skylines';
+export type RoadNetworkMode = 'clasico' | 'skylines' | 'hibrido';
 
 export type ProfileSliceRole =
   | 'none'
@@ -2203,6 +2203,21 @@ function sampleBridgeHeightY(
  *
  * Part 1 uses the current system's simple height lookup (`sampleHeightY`).
  */
+export interface SkylinesRoadNetworkOptions {
+  /**
+   * Used by 'hibrido' mode: query bridges directly from `sampleHeightY` (global graph field)
+   * and fade interior junction plane blends out before tile borders so neighboring tiles agree
+   * tightly across borders.
+   */
+  useGlobalBorderSafeHeights?: boolean;
+  /**
+   * Optional global smooth 2D elevation field sampled inside the 12 m border transition band
+   * so diagonal border triangles agree tightly across seams (I1) while interior profiles stay
+   * on the exact-class global graph field (I6).
+   */
+  sampleBorderY?: (lx: number, lz: number) => number;
+}
+
 export function buildSkylinesRoadNetworkBundle(
   renderRoads: ReadonlyArray<RenderRoad>,
   grid: DecodedHeightGrid,
@@ -2211,9 +2226,40 @@ export function buildSkylinesRoadNetworkBundle(
   sampleRawTerrainY: (lx: number, lz: number) => number,
   trafficSignals?: ReadonlyArray<TilePropPoint>,
   crossings?: ReadonlyArray<TileCrossing>,
-  includeDetails = true
+  includeDetails = true,
+  options?: SkylinesRoadNetworkOptions
 ): SkylinesRoadNetworkBundle {
   void grid;
+  const globalBorderSafe = Boolean(options?.useGlobalBorderSafeHeights);
+  const sampleBorderY = options?.sampleBorderY;
+  const tileHalf = tileSizeM * 0.5;
+  // Shared border-safe height blender for 'hibrido' mode so junction decks, corner fillets,
+  // markings, and locked leg mouths evaluate identical world heights near tile seams.
+  const blendWithGlobalBorder = (
+    baseY: number,
+    px: number,
+    pz: number,
+    rc: number,
+    extraY = 0
+  ): number => {
+    if (!globalBorderSafe) return baseY + extraY;
+    const distEdge = Math.min(tileHalf - Math.abs(px), tileHalf - Math.abs(pz));
+    if (distEdge >= 8.0) return baseY + extraY;
+    const globalPtY =
+      (sampleBorderY ? sampleBorderY(px, pz) : sampleHeightY(px, pz, rc)) +
+      ROAD_UNIFIED_Y_OFFSET_M;
+    if (distEdge <= 2.5) return globalPtY + extraY;
+    const bf = (distEdge - 2.5) / 5.5;
+    const w = 1 - bf * bf * (3 - 2 * bf);
+    return baseY * (1 - w) + globalPtY * w + extraY;
+  };
+  const evalNodeHybridY = (node: SkylinesNode, px: number, pz: number, extraY = 0): number => {
+    let minCls = 3;
+    for (let li = 0; li < node.legs.length; li++) {
+      if (node.legs[li].roadClass < minCls) minCls = node.legs[li].roadClass;
+    }
+    return blendWithGlobalBorder(evalNodeY(node, px, pz), px, pz, minCls, extraY);
+  };
   const graph = buildSkylinesGraph(renderRoads, tileSizeM, trafficSignals, crossings);
   solveSkylinesNodes(graph, tileSizeM, sampleHeightY, trafficSignals, crossings);
 
@@ -2275,9 +2321,9 @@ export function buildSkylinesRoadNetworkBundle(
       const ia = node.triIndices[t];
       const ib = node.triIndices[t + 1];
       const ic = node.triIndices[t + 2];
-      const ax = node.polyX[ia], az = node.polyZ[ia], ay = evalNodeY(node, ax, az);
-      const bx = node.polyX[ib], bz = node.polyZ[ib], by = evalNodeY(node, bx, bz);
-      const cx = node.polyX[ic], cz = node.polyZ[ic], cy = evalNodeY(node, cx, cz);
+      const ax = node.polyX[ia], az = node.polyZ[ia], ay = evalNodeHybridY(node, ax, az);
+      const bx = node.polyX[ib], bz = node.polyZ[ib], by = evalNodeHybridY(node, bx, bz);
+      const cx = node.polyX[ic], cz = node.polyZ[ic], cy = evalNodeHybridY(node, cx, cz);
       if (
         pushUpwardTri(
           juncBuf,
@@ -2351,10 +2397,10 @@ export function buildSkylinesRoadNetworkBundle(
           const innerVecZ = iz1 - iz0;
           if (innerLen > 0.05 && outerVecX * innerVecX + outerVecZ * innerVecZ < 0) continue;
 
-          const iy0 = evalNodeY(node, ix0, iz0);
-          const iy1 = evalNodeY(node, ix1, iz1);
-          const oy0 = evalNodeY(node, ox0, oz0) + curbH;
-          const oy1 = evalNodeY(node, ox1, oz1) + curbH;
+          const iy0 = evalNodeHybridY(node, ix0, iz0);
+          const iy1 = evalNodeHybridY(node, ix1, iz1);
+          const oy0 = evalNodeHybridY(node, ox0, oz0, curbH);
+          const oy1 = evalNodeHybridY(node, ox1, oz1, curbH);
           const sy0 = iy0 + curbH;
           const sy1 = iy1 + curbH;
 
@@ -2411,10 +2457,10 @@ export function buildSkylinesRoadNetworkBundle(
           const cz = leg.cutZ + dz * d1 + rz * l1;
           const ex = leg.cutX + dx * d0 + rx * l1;
           const ez = leg.cutZ + dz * d0 + rz * l1;
-          const ay = evalNodeY(node, ax, az) + 0.025;
-          const by = evalNodeY(node, bx, bz) + 0.025;
-          const cy = evalNodeY(node, cx, cz) + 0.025;
-          const ey = evalNodeY(node, ex, ez) + 0.025;
+          const ay = evalNodeHybridY(node, ax, az, 0.025);
+          const by = evalNodeHybridY(node, bx, bz, 0.025);
+          const cy = evalNodeHybridY(node, cx, cz, 0.025);
+          const ey = evalNodeHybridY(node, ex, ez, 0.025);
           pushUpwardTri(markBuf, ax, ay, az, 0, 0, bx, by, bz, 0, 1, cx, cy, cz, 1, 1, 0.94, 0.94, 0.92);
           pushUpwardTri(markBuf, ax, ay, az, 0, 0, cx, cy, cz, 1, 1, ex, ey, ez, 1, 0, 0.94, 0.94, 0.92);
         };
@@ -2502,12 +2548,26 @@ export function buildSkylinesRoadNetworkBundle(
 
       let y: number;
       if (seg.bridge) {
-        y = sampleBridgeHeightY(seg, s, sampleHeightY);
+        y = globalBorderSafe
+          ? sampleHeightY(ev.x, ev.z, seg.roadClass) + ROAD_UNIFIED_Y_OFFSET_M
+          : sampleBridgeHeightY(seg, s, sampleHeightY);
       } else if (seg.spec.isFootpath) {
         y = sampleRawTerrainY(ev.x, ev.z) + PEDESTRIAN_Y_OFFSET_M;
       } else {
         const dA = s - sStart;
         const dB = sEnd - s;
+        // In hybrid global-height mode, fade interior junction plane blends to 0 near tile borders
+        // so an adjacent tile that cannot see the interior junction matches identically at the seam.
+        let borderPlaneFade = 1.0;
+        if (globalBorderSafe) {
+          const distEdge = Math.min(tileHalf - Math.abs(ev.x), tileHalf - Math.abs(ev.z));
+          if (distEdge <= 1.5) {
+            borderPlaneFade = 0.0;
+          } else if (distEdge < 12.0) {
+            const bf = (distEdge - 1.5) / 10.5;
+            borderPlaneFade = bf * bf * (3 - 2 * bf);
+          }
+        }
         if (legA && apronA > 0 && dA <= apronA + 1e-4) {
           y = evalNodeY(nodeA, ev.x, ev.z);
         } else if (legB && apronB > 0 && dB <= apronB + 1e-4) {
@@ -2519,13 +2579,13 @@ export function buildSkylinesRoadNetworkBundle(
           const bB = dB - apronB;
           if (legA && bA < blendLen && blendLen > 0.1) {
             const u = Math.max(0, Math.min(1, bA / blendLen));
-            const w = 1 - u * u * (3 - 2 * u);
+            const w = (1 - u * u * (3 - 2 * u)) * borderPlaneFade;
             const planeYA = evalNodeY(nodeA, ev.x, ev.z);
             y = y * (1 - w) + planeYA * w;
           }
           if (legB && bB < blendLen && blendLen > 0.1) {
             const u = Math.max(0, Math.min(1, bB / blendLen));
-            const w = 1 - u * u * (3 - 2 * u);
+            const w = (1 - u * u * (3 - 2 * u)) * borderPlaneFade;
             const planeYB = evalNodeY(nodeB, ev.x, ev.z);
             y = y * (1 - w) + planeYB * w;
           }
@@ -2575,9 +2635,11 @@ export function buildSkylinesRoadNetworkBundle(
         let py = cy + slice.yM;
 
         if (atStartLock && legA && (!isEnd || stS[k + 1] - sStart <= apronA + 1e-4)) {
-          py = evalNodeY(nodeA, px, pz) + slice.yM;
+          py = evalNodeHybridY(nodeA, px, pz, slice.yM);
         } else if (atEndLock && legB && (isEnd || sEnd - stS[k] <= apronB + 1e-4)) {
-          py = evalNodeY(nodeB, px, pz) + slice.yM;
+          py = evalNodeHybridY(nodeB, px, pz, slice.yM);
+        } else if (globalBorderSafe && !isFootpath) {
+          py = blendWithGlobalBorder(cy, px, pz, seg.roadClass, slice.yM);
         }
         return { x: px, y: py, z: pz };
       };

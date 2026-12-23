@@ -557,7 +557,7 @@ export const CaldasWorld: React.FC<CaldasWorldProps> = ({
   const [roadInspectorHit, setRoadInspectorHit] = useState<RoadInspectorHit | null>(null);
   const [showInvariantColors, setShowInvariantColors] = useState(false);
   const [useDtm, setUseDtm] = useState(true);
-  const [roadMode, setRoadMode] = useState<'clasico' | 'skylines'>('clasico');
+  const [roadMode, setRoadMode] = useState<'clasico' | 'skylines' | 'hibrido'>('clasico');
   const [invariantSummary, setInvariantSummary] = useState<{
     tileKey: string | null;
     counts: Partial<Record<InvariantId, number>>;
@@ -1651,7 +1651,8 @@ export const CaldasWorld: React.FC<CaldasWorldProps> = ({
 
   const handleDevToggleRoadMode = useCallback(() => {
     setRoadMode((prev) => {
-      const next = prev === 'skylines' ? 'clasico' : 'skylines';
+      const next: 'clasico' | 'skylines' | 'hibrido' =
+        prev === 'clasico' ? 'skylines' : prev === 'skylines' ? 'hibrido' : 'clasico';
       const adapter = engineRef.current?.getValleAdapter();
       adapter?.setRoadMode(next);
       return next;
