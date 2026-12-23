@@ -7,8 +7,10 @@ export const WATER_MAX_SLOPE = 0.018;
 export const WATER_RIVERBED_DEPTH_M = 0.5;
 /** Bank slope ratio toward shorelines (1 vertical : 1.5 horizontal). */
 export const WATER_BANK_RUN_PER_M = 1.5;
-/** Window length along the principal axis / polyline for percentile sampling. */
+/** Window length along the principal axis for polygon percentile sampling. */
 export const WATER_PROFILE_WINDOW_M = 100.0;
+/** Tighter window length along linear mountain streams so they hug the riverbed. */
+export const WATER_LINEAR_WINDOW_M = 25.0;
 /** Subtle upward bias above riverbed/terrain so water renders cleanly without z-fighting. */
 export const WATER_SURFACE_BIAS_M = 0.05;
 
@@ -82,7 +84,8 @@ function pointInPoly(px: number, pz: number, xs: Float32Array, zs: Float32Array)
 function smoothMonotonicProfile(
   stationsS: Float32Array,
   rawP10: Float32Array,
-  maxSlope: number = WATER_MAX_SLOPE
+  maxSlope: number = WATER_MAX_SLOPE,
+  enforceMaxSlope = true
 ): Float32Array {
   const m = stationsS.length;
   if (m === 0) return new Float32Array(0);
@@ -129,18 +132,22 @@ function smoothMonotonicProfile(
     out[0] = filled[0];
     for (let i = 1; i < m; i++) {
       const ds = Math.max(0, stationsS[i] - stationsS[i - 1]);
-      // Non-increasing AND max slope <= maxSlope
+      // Non-increasing (and optionally max slope <= maxSlope for flat water polygons)
       out[i] = Math.min(out[i - 1], filled[i]);
-      const minAllowed = out[i - 1] - ds * maxSlope;
-      if (out[i] < minAllowed) out[i] = minAllowed;
+      if (enforceMaxSlope) {
+        const minAllowed = out[i - 1] - ds * maxSlope;
+        if (out[i] < minAllowed) out[i] = minAllowed;
+      }
     }
   } else {
     out[m - 1] = filled[m - 1];
     for (let i = m - 2; i >= 0; i--) {
       const ds = Math.max(0, stationsS[i + 1] - stationsS[i]);
       out[i] = Math.min(out[i + 1], filled[i]);
-      const minAllowed = out[i + 1] - ds * maxSlope;
-      if (out[i] < minAllowed) out[i] = minAllowed;
+      if (enforceMaxSlope) {
+        const minAllowed = out[i + 1] - ds * maxSlope;
+        if (out[i] < minAllowed) out[i] = minAllowed;
+      }
     }
   }
 
@@ -366,7 +373,7 @@ export function buildTileWaterProfiles(
       const totalLen = arc[n - 1];
       if (totalLen < 0.25) continue;
 
-      const binCount = Math.max(1, Math.ceil(totalLen / WATER_PROFILE_WINDOW_M));
+      const binCount = Math.max(1, Math.ceil(totalLen / WATER_LINEAR_WINDOW_M));
       const binLen = totalLen / binCount;
       const bins: number[][] = Array.from({ length: binCount }, () => []);
       const sampleStep = Math.max(4.0, spacing);
@@ -389,7 +396,10 @@ export function buildTileWaterProfiles(
         stationsS[bi] = (bi + 0.5) * binLen;
         rawP10[bi] = bins[bi].length > 0 ? percentile10(bins[bi]) : NaN;
       }
-      const waterY = smoothMonotonicProfile(stationsS, rawP10, WATER_MAX_SLOPE);
+      // Linear streams (quebradas) can descend steep mountain valleys; keep profile monotonic
+      // downhill hugging the terrain rather than anchoring at the top and floating tens of meters.
+      // Rendered stream quads in buildWaterGeometryData terrace each step to <= WATER_MAX_SLOPE.
+      const waterY = smoothMonotonicProfile(stationsS, rawP10, WATER_MAX_SLOPE, false);
       for (let bi = 0; bi < waterY.length; bi++) {
         waterY[bi] += WATER_SURFACE_BIAS_M;
       }

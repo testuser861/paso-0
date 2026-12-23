@@ -46,6 +46,7 @@ import {
 } from './waterProfile';
 import {
   detectAndHarmonizeRoadCorridors,
+  trimOverlappingSameLayerCarriageways,
   type CorridorAnalysisResult,
 } from './roadCorridors';
 import {
@@ -53,6 +54,7 @@ import {
   BRIDGE_GROUP_CACHE_MAX_ENTRIES,
   BRIDGE_TILE_MARGIN_M,
   hasBridgeInTileRectPlusMargin,
+  relockBridgeAbutmentSeams,
   solveBridgeProfilesFromApproaches,
   type BridgeGroupInfo,
   type BridgeImpossibleEntry,
@@ -3125,12 +3127,24 @@ function clampProfilesForMaxWallHeight(
 
     let changed = false;
     // Also relax interior owned junctions toward raw terrain when an attached wall exceeds 8 m.
-    // Never touch junctions within 40 m of a tile border (exact cross-border symmetry).
+    // Never touch junctions within 40 m of a tile border (exact cross-border symmetry) or
+    // junctions attached to any bridge or protected bridge-access ramp profile.
+    const protectedJunctions = new Set<ComputedJunction>();
+    const skipForTransitions = new Set<number>();
+    for (let pi = 0; pi < profiles.length; pi++) {
+      const isProt = profiles[pi].isBridge || Boolean(protectedProfiles && protectedProfiles.has(pi));
+      if (!isProt) continue;
+      skipForTransitions.add(pi);
+      const b = bindings[pi];
+      if (b?.startJunction) protectedJunctions.add(b.startJunction);
+      if (b?.endJunction) protectedJunctions.add(b.endJunction);
+    }
     const borderSafeM = halfTile - 40.0;
     let junctionChanged = false;
     for (let ji = 0; ji < junctions.length; ji++) {
       const j = junctions[ji];
       if (!j.ownedByTile) continue;
+      if (protectedJunctions.has(j)) continue;
       if (Math.abs(j.centerX) >= borderSafeM || Math.abs(j.centerZ) >= borderSafeM) continue;
       const rawJ = sampleLocalTileHeightY(rawGrid, tileSizeM, j.centerX, j.centerZ) + ROAD_UNIFIED_Y_OFFSET_M;
       const jDiff = rawJ - j.surfaceY;
@@ -3159,7 +3173,10 @@ function clampProfilesForMaxWallHeight(
       applyJunctionTransitionsToProfiles(
         profiles as ConformedRoadProfile[],
         bindings,
-        (p) => recomputeProfileNormals(p as ConformedRoadProfile)
+        (p) => recomputeProfileNormals(p as ConformedRoadProfile),
+        undefined,
+        tileSizeM,
+        skipForTransitions
       );
     }
 
@@ -4284,7 +4301,7 @@ function clipWallPolylinesAgainstSurfaces(
       for (let i = 1; i < run.length; i++) {
         len += Math.hypot(run[i].x - run[i - 1].x, run[i].z - run[i - 1].z);
       }
-      if (len >= 1.5) {
+      if (len >= RETAINING_WALL_MIN_LENGTH_M) {
         const m = run.length;
         const xs = new Float32Array(m);
         const zs = new Float32Array(m);
@@ -5424,8 +5441,10 @@ function buildWaterGeometryData(
         let y1 = segY[k + 1];
         const maxDy = len * WATER_MAX_SLOPE;
         if (Math.abs(y1 - y0) > maxDy) {
-          y1 = y0 + Math.sign(y1 - y0) * maxDy;
-          segY[k + 1] = y1;
+          const mid = 0.5 * (y0 + y1);
+          const sign = y1 >= y0 ? 1 : -1;
+          y0 = mid - sign * 0.5 * maxDy;
+          y1 = mid + sign * 0.5 * maxDy;
         }
         const v0 = vDist / 18;
         vDist += len;
@@ -7727,6 +7746,20 @@ export function buildTileNearGeometryBundle(
     tile.centerZ,
     tile
   );
+  if (bridgeSolve.raisedJunctionIds && bridgeSolve.raisedJunctionIds.size > 0) {
+    const skipBridgeAndAccess = new Set<number>(bridgeSolve.modifiedAccessProfiles);
+    for (let pi = 0; pi < roadProfiles.length; pi++) {
+      if (roadProfiles[pi].isBridge) skipBridgeAndAccess.add(pi);
+    }
+    applyJunctionTransitionsToProfiles(
+      roadProfiles,
+      bindings,
+      (p) => recomputeProfileNormals(p as ConformedRoadProfile),
+      sampleSmoothedH,
+      tileSizeM,
+      skipBridgeAndAccess
+    );
+  }
   const extraBorderSurfaceMaxY = buildExtraBorderSurfaceMaxY(
     tile,
     grid.samplesPerSide,
@@ -7780,12 +7813,17 @@ export function buildTileNearGeometryBundle(
     bindings
   );
   if (lifted > 0) {
+    const skipBridgeProfiles = new Set<number>(bridgeSolve.modifiedAccessProfiles);
+    for (let pi = 0; pi < roadProfiles.length; pi++) {
+      if (roadProfiles[pi].isBridge) skipBridgeProfiles.add(pi);
+    }
     applyJunctionTransitionsToProfiles(
       roadProfiles,
       bindings,
       (p) => recomputeProfileNormals(p as ConformedRoadProfile),
       sampleSmoothedH,
-      tileSizeM
+      tileSizeM,
+      skipBridgeProfiles
     );
     wallPolylines = clampProfilesForMaxWallHeight(
       roadProfiles,
@@ -7835,7 +7873,8 @@ export function buildTileNearGeometryBundle(
         bindings,
         (p) => recomputeProfileNormals(p as ConformedRoadProfile),
         sampleSmoothedH,
-        tileSizeM
+        tileSizeM,
+        skipBridgeProfiles
       );
     }
     bridgeSolve = solveBridgeProfilesFromApproaches(
@@ -7864,6 +7903,9 @@ export function buildTileNearGeometryBundle(
     tileSizeM,
     (p) => recomputeProfileNormals(p as ConformedRoadProfile)
   );
+  relockBridgeAbutmentSeams(roadProfiles, bindings, recomputeProfileNormals, tileSizeM);
+  trimOverlappingSameLayerCarriageways(roadProfiles, bindings, corridorInfo);
+  trimOverlappingSameLayerCarriageways(roadProfiles, bindings, corridorInfo);
   // Count any bridge decks > 12 m above raw terrain without real obstacle underneath
   let bridgeCount = 0;
   let unjustifiedHighBridgeCount = 0;
@@ -8149,6 +8191,20 @@ export function buildTileMidGeometryBundle(
     tile.centerZ,
     tile
   );
+  if (bridgeSolve.raisedJunctionIds && bridgeSolve.raisedJunctionIds.size > 0) {
+    const skipBridgeAndAccess = new Set<number>(bridgeSolve.modifiedAccessProfiles);
+    for (let pi = 0; pi < roadProfiles.length; pi++) {
+      if (roadProfiles[pi].isBridge) skipBridgeAndAccess.add(pi);
+    }
+    applyJunctionTransitionsToProfiles(
+      roadProfiles,
+      bindings,
+      (p) => recomputeProfileNormals(p as ConformedRoadProfile),
+      sampleSmoothedH,
+      tileSizeM,
+      skipBridgeAndAccess
+    );
+  }
   const extraBorderSurfaceMaxY = buildExtraBorderSurfaceMaxY(
     tile,
     grid.samplesPerSide,
@@ -8202,12 +8258,17 @@ export function buildTileMidGeometryBundle(
     bindings
   );
   if (lifted > 0) {
+    const skipBridgeProfiles = new Set<number>(bridgeSolve.modifiedAccessProfiles);
+    for (let pi = 0; pi < roadProfiles.length; pi++) {
+      if (roadProfiles[pi].isBridge) skipBridgeProfiles.add(pi);
+    }
     applyJunctionTransitionsToProfiles(
       roadProfiles,
       bindings,
       (p) => recomputeProfileNormals(p as ConformedRoadProfile),
       sampleSmoothedH,
-      tileSizeM
+      tileSizeM,
+      skipBridgeProfiles
     );
     wallPolylines = clampProfilesForMaxWallHeight(
       roadProfiles,
@@ -8257,7 +8318,8 @@ export function buildTileMidGeometryBundle(
         bindings,
         (p) => recomputeProfileNormals(p as ConformedRoadProfile),
         sampleSmoothedH,
-        tileSizeM
+        tileSizeM,
+        skipBridgeProfiles
       );
     }
     bridgeSolve = solveBridgeProfilesFromApproaches(
@@ -8286,6 +8348,7 @@ export function buildTileMidGeometryBundle(
     tileSizeM,
     (p) => recomputeProfileNormals(p as ConformedRoadProfile)
   );
+  relockBridgeAbutmentSeams(roadProfiles, bindings, recomputeProfileNormals);
   const nearWallFn = buildWallProximityChecker(wallPolylines, tileSizeM, 0.65);
   const gradedGrid: DecodedHeightGrid =
     gradedHeightsY === grid.heightsY ? grid : { ...grid, heightsY: gradedHeightsY };

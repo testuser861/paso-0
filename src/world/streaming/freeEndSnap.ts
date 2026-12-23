@@ -103,12 +103,13 @@ export function extendFreeVehicularEnds(
     const ex = ep.x;
     const ez = ep.z;
 
-    // Check if already connected to another vehicular road vertex or edge within 0.5 m
+    // Check if already connected to another vehicular road or bridge vertex/edge within 0.5 m
+    // (never treat a bridge abutment as a free dead-end and extend it past the bridge!)
     let alreadyConnected = false;
     for (let j = 0; j < out.length && !alreadyConnected; j++) {
       if (j === ep.roadIdx) continue;
       const o = out[j];
-      if (o.tunnel || o.bridge || o.roadClass > MAX_VEHICULAR_ROAD_CLASS) continue;
+      if (o.tunnel || o.roadClass > MAX_VEHICULAR_ROAD_CLASS) continue;
       const on = Math.floor(o.ptsDm.length / 2);
       for (let k = 0; k < on - 1; k++) {
         const res = pointToSegXZ(

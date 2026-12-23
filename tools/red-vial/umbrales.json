@@ -75,6 +75,7 @@
       "umbral": 0,
       "desnivel_max_m": 0.01,
       "hueco_max_m": 0.0,
+      "metodo": "Evaluar la altura de tablero y acceso exactamente en el extremo del eje del puente extrapolando el plano del triángulo más cercano de cada capa dentro de 0.05 m; exige desnivel <= 0.01 m y distancia horizontal entre bordes <= 0.02 m (mismo criterio en I5 uniones_puente).",
       "descripcion": "Desnivel <= 1 cm y hueco 0 cm entre el tablero y su acceso"
     },
     "I9": {

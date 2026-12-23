@@ -276,6 +276,50 @@ class SpatialTriGrid {
     }
     return false;
   }
+
+  samplePlaneYNearest(
+    x: number,
+    z: number,
+    maxDist = 0.05
+  ): { y: number; dist: number; tri: Tri2D } | null {
+    const c0 = Math.max(0, Math.min(this.dim - 1, Math.floor((x - maxDist + this.half) * this.inv)));
+    const c1 = Math.max(0, Math.min(this.dim - 1, Math.floor((x + maxDist + this.half) * this.inv)));
+    const r0 = Math.max(0, Math.min(this.dim - 1, Math.floor((z - maxDist + this.half) * this.inv)));
+    const r1 = Math.max(0, Math.min(this.dim - 1, Math.floor((z + maxDist + this.half) * this.inv)));
+    let best: { y: number; dist: number; tri: Tri2D } | null = null;
+    for (let r = r0; r <= r1; r++) {
+      for (let c = c0; c <= c1; c++) {
+        const b = this.buckets[r * this.dim + c];
+        if (!b) continue;
+        for (let i = 0; i < b.length; i++) {
+          const t = b[i];
+          const dist = pointToTriDistXZ(x, z, t);
+          if (dist > maxDist) continue;
+          const v0x = t.bx - t.ax;
+          const v0z = t.bz - t.az;
+          const v1x = t.cx - t.ax;
+          const v1z = t.cz - t.az;
+          const denom = v0x * v1z - v1x * v0z;
+          if (Math.abs(denom) < 1e-6) continue;
+          const v2x = x - t.ax;
+          const v2z = z - t.az;
+          const wB = (v2x * v1z - v1x * v2z) / denom;
+          const wC = (v0x * v2z - v2x * v0z) / denom;
+          const wA = 1 - wB - wC;
+          const y = wA * t.ay + wB * t.by + wC * t.cy;
+          if (!Number.isFinite(y)) continue;
+          if (
+            !best ||
+            dist < best.dist - 1e-4 ||
+            (Math.abs(dist - best.dist) <= 1e-4 && y > best.y)
+          ) {
+            best = { y, dist, tri: t };
+          }
+        }
+      }
+    }
+    return best;
+  }
 }
 
 function evalTriYIfInside(t: Tri2D, qx: number, qz: number, eps: number): number | null {
@@ -957,7 +1001,7 @@ export function auditTileBundle(
     }
   }
 
-  // --- I8: Puentes conectados (desnivel <= 1 cm y hueco 0 cm en ambos extremos) ---
+  // --- I8: Puentes conectados (desnivel <= 1 cm y hueco horizontal <= 2 cm en el extremo exacto del eje) ---
   for (let r = 0; r < tile.renderRoads.length; r++) {
     const road = tile.renderRoads[r];
     if (!road.bridge || road.roadClass > MAX_VEHICULAR_ROAD_CLASS) continue;
@@ -980,22 +1024,25 @@ export function auditTileBundle(
       const outsideBridgeY = bridgeGrid.sampleTopY(ex - ux * 0.6, ez - uz * 0.6, 0.25);
       if (outsideBridgeY !== null) continue;
       counts.i8EndpointsChecked++;
-      const deckY = bridgeGrid.sampleTopY(ex + ux * 0.3, ez + uz * 0.3, 0.35);
-      const accessY = roadAndJuncGrid.sampleTopY(ex - ux * 0.3, ez - uz * 0.3, 0.35);
-      if (deckY === null || accessY === null) {
+      const deckSample = bridgeGrid.samplePlaneYNearest(ex, ez, 0.05);
+      const accessSample = roadAndJuncGrid.samplePlaneYNearest(ex, ez, 0.05);
+      if (!deckSample || !accessSample) {
         counts.i8Violations++;
         counts.i5BridgeJoinChecks++;
         counts.i5Violations++;
-        pushViol('I8', ex, deckY ?? accessY ?? sampleTerrainSafe(rawY, gradedY, srcN, tileSizeM, heightSpacingM, ex, ez), ez, 1.0);
-        pushViol('I5', ex, deckY ?? accessY ?? 0, ez, 1.0);
+        const fallbackY = deckSample?.y ?? accessSample?.y ?? sampleTerrainSafe(rawY, gradedY, srcN, tileSizeM, heightSpacingM, ex, ez);
+        pushViol('I8', ex, fallbackY, ez, 1.0);
+        pushViol('I5', ex, deckSample?.y ?? accessSample?.y ?? 0, ez, 1.0);
       } else {
-        const diff = Math.abs(deckY - accessY);
+        const vertDiff = Math.abs(deckSample.y - accessSample.y);
+        const horizGap = deckSample.dist + accessSample.dist;
         counts.i5BridgeJoinChecks++;
-        if (diff > 0.01) {
+        if (vertDiff > 0.01 || horizGap > 0.02) {
+          const val = vertDiff > 0.01 ? vertDiff : horizGap;
           counts.i8Violations++;
           counts.i5Violations++;
-          pushViol('I8', ex, deckY, ez, diff);
-          pushViol('I5', ex, deckY, ez, diff);
+          pushViol('I8', ex, deckSample.y, ez, val);
+          pushViol('I5', ex, deckSample.y, ez, val);
         }
       }
     }

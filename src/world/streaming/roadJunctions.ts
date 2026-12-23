@@ -2279,7 +2279,33 @@ export function splitAndTrimRoadsAtJunctions(
         );
       }
       if (totalLen < 3.0) {
-        continue;
+        const sx = pts[0] * 0.1;
+        const sz = pts[1] * 0.1;
+        const ex = pts[(n - 1) * 2] * 0.1;
+        const ez = pts[(n - 1) * 2 + 1] * 0.1;
+        let touchesBridge = false;
+        for (let b = 0; b < roads.length && !touchesBridge; b++) {
+          const br = roads[b];
+          if (!br.bridge || br.tunnel) continue;
+          const bp = br.ptsDm;
+          const bn = Math.floor(bp.length / 2);
+          if (bn < 2) continue;
+          const bx0 = bp[0] * 0.1;
+          const bz0 = bp[1] * 0.1;
+          const bx1 = bp[(bn - 1) * 2] * 0.1;
+          const bz1 = bp[(bn - 1) * 2 + 1] * 0.1;
+          if (
+            Math.hypot(sx - bx0, sz - bz0) <= 1.5 ||
+            Math.hypot(sx - bx1, sz - bz1) <= 1.5 ||
+            Math.hypot(ex - bx0, ez - bz0) <= 1.5 ||
+            Math.hypot(ex - bx1, ez - bz1) <= 1.5
+          ) {
+            touchesBridge = true;
+          }
+        }
+        if (!touchesBridge) {
+          continue;
+        }
       }
       out.push({
         road: r,
@@ -2586,13 +2612,15 @@ export function applyJunctionTransitionsToProfiles(
   bindings: ReadonlyArray<ProfileEndpointBinding>,
   recomputeNormals: (prof: MinimalRoadProfile) => void,
   sampleFieldY?: (lx: number, lz: number, roadClass: number) => number,
-  tileSizeM?: number
+  tileSizeM?: number,
+  skipProfiles?: ReadonlySet<number>
 ): void {
   const half = tileSizeM ? tileSizeM * 0.5 : Infinity;
   const nearBorder = (x: number, z: number): boolean =>
     tileSizeM !== undefined && (Math.abs(x) >= half - 1.5 || Math.abs(z) >= half - 1.5);
 
   for (let i = 0; i < profiles.length; i++) {
+    if (skipProfiles && skipProfiles.has(i)) continue;
     const prof = profiles[i];
     const bind = bindings[i];
     if (!bind || prof.count < 2) continue;

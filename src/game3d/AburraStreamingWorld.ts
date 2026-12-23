@@ -865,7 +865,8 @@ export class AburraStreamingWorld {
   }
 
   private checkStuckTiles(): void {
-    if (!this.useAsyncTileBuilds || !this.geometryPool || this.disposed) return;
+    const pool = this.geometryPool;
+    if (!this.useAsyncTileBuilds || !pool || this.disposed) return;
     const now = this.nowMs();
 
     // Clear tracking for tiles no longer desired or already mounted at desired ring
@@ -911,7 +912,7 @@ export class AburraStreamingWorld {
       const pending = this.pendingAsyncBuilds.get(key);
       if (!pending || pending.requestId === null) return;
 
-      const taskInfo = this.geometryPool.getActiveTaskInfo(pending.requestId);
+      const taskInfo = pool.getActiveTaskInfo(pending.requestId);
       if (!taskInfo) return;
 
       if (taskInfo.state === 'queued') {
@@ -919,7 +920,7 @@ export class AburraStreamingWorld {
         const waitMs = now - (taskInfo.enqueuedAtMs ?? entry.firstMs);
         if (waitMs >= this.stuckTileThresholdMs) {
           const boostPrio = (ring === 'near' ? -50_000 : -20_000) + distM;
-          this.geometryPool.reprioritizeQueuedTask(pending.requestId, boostPrio);
+          pool.reprioritizeQueuedTask(pending.requestId, boostPrio);
         }
         return;
       }
@@ -930,7 +931,7 @@ export class AburraStreamingWorld {
         // Worker unresponsive >= 30 s: terminate hung worker, replace it, and re-enqueue task
         entry.lastRetryMs = now;
         pending.slowWarned = false;
-        const replaced = this.geometryPool.replaceHungWorker(pending.requestId);
+        const replaced = pool.replaceHungWorker(pending.requestId);
         if (replaced) {
           this.workerRelaunchCount++;
           this.recordStuckTile(key, 'worker', runMs, now, { restarted: true });
@@ -1312,7 +1313,9 @@ export class AburraStreamingWorld {
       }
     }
 
-    // 2. Ensure desired near/mid tiles are built or upgraded/downgraded
+    // 2. Ensure desired near/mid tiles are built or upgraded/downgraded.
+    //    Collect & sort by priority before enqueueing so the very first worker dispatches are the closest tiles.
+    const toScheduleAsync: Array<{ key: string; ring: 'near' | 'mid'; priority: number }> = [];
     this.desiredTileRings.forEach((ring, key) => {
       if (ring === 'none') return;
       const existing = this.tileRigs.get(key);
@@ -1335,7 +1338,7 @@ export class AburraStreamingWorld {
       if (this.streamer.getTile(key) && this.streamer.getHeightGrid(key)) {
         const prio = this.computeTilePriority(key, ring);
         if (this.useAsyncTileBuilds) {
-          this.scheduleAsyncTileBuild(key, ring, prio);
+          toScheduleAsync.push({ key, ring, priority: prio });
         } else {
           this.enqueueJob({
             kind: 'tile',
@@ -1346,6 +1349,13 @@ export class AburraStreamingWorld {
         }
       }
     });
+    if (toScheduleAsync.length > 1) {
+      toScheduleAsync.sort((a, b) => a.priority - b.priority || a.key.localeCompare(b.key));
+    }
+    for (let i = 0; i < toScheduleAsync.length; i++) {
+      const entry = toScheduleAsync[i];
+      this.scheduleAsyncTileBuild(entry.key, entry.ring, entry.priority);
+    }
 
     // 3. Unload base/lod supertiles outside far ring
     const baseToUnload: string[] = [];

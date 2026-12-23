@@ -888,6 +888,13 @@ async function main() {
     console.log(
       `  ${imp.groupKey} | capa=${imp.layer} | tiles=${imp.tiles.join(',')} | osm=${imp.osmIds.slice(0, 5).join(',')} | gálibo=${imp.minAchievedClearanceM.toFixed(2)}m/${imp.requiredClearanceM.toFixed(2)}m | pend=${imp.maxRampSlope.toFixed(1)}% | causa=${imp.cause}`
     );
+    if (imp.chainSides && imp.chainSides.length > 0) {
+      for (const side of imp.chainSides) {
+        console.log(
+          `    lado ${side.side}: len=${side.lengthM}m, tramos=${side.segmentsCrossed}, cruces=${side.junctionsCrossed}, fin=${side.stopReason} (${side.stopDetail})`
+        );
+      }
+    }
   }
 
   if (bajadaDtmSummary.disponible) {

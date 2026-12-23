@@ -488,3 +488,207 @@ export function detectAndHarmonizeRoadCorridors(
 
   return { leftInterior, rightInterior, medians, pairCount };
 }
+
+/**
+ * Deterministically trims the facing lateral edge of overlapping parallel or low-angle converging
+ * same-layer vehicular carriageways (both at-grade roads AND twin bridges) to their shared
+ * proportional boundary plane, eliminating same-layer asphalt overlaps (I4) while preserving
+ * exact junction mouth locking and order-independent cross-border symmetry.
+ */
+export function trimOverlappingSameLayerCarriageways(
+  profiles: ReadonlyArray<ConformedRoadProfile>,
+  bindings?: ReadonlyArray<{ startJunction: unknown | null; endJunction: unknown | null; startLeg: unknown | null; endLeg: unknown | null }>,
+  corridorInfo?: CorridorAnalysisResult | null,
+  minDot = 0.65
+): number {
+  const n = profiles.length;
+  if (n < 2) return 0;
+
+  const minX = new Float32Array(n);
+  const maxX = new Float32Array(n);
+  const minZ = new Float32Array(n);
+  const maxZ = new Float32Array(n);
+  const elig = new Uint8Array(n);
+
+  const origLMag: Array<Float32Array | null> = new Array(n).fill(null);
+  const origRMag: Array<Float32Array | null> = new Array(n).fill(null);
+  const capLMag: Array<Float32Array | null> = new Array(n).fill(null);
+  const capRMag: Array<Float32Array | null> = new Array(n).fill(null);
+
+  for (let i = 0; i < n; i++) {
+    const p = profiles[i];
+    if (p.road.tunnel || p.road.roadClass > MAX_VEHICULAR_ROAD_CLASS || p.count < 2) continue;
+    elig[i] = 1;
+    let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
+    const lm = new Float32Array(p.count);
+    const rm = new Float32Array(p.count);
+    const cl = new Float32Array(p.count);
+    const cr = new Float32Array(p.count);
+    for (let k = 0; k < p.count; k++) {
+      const x = p.xs[k];
+      const z = p.zs[k];
+      if (x < x0) x0 = x;
+      if (x > x1) x1 = x;
+      if (z < z0) z0 = z;
+      if (z > z1) z1 = z;
+      const mL = Math.hypot(p.lOffX[k], p.lOffZ[k]);
+      const mR = Math.hypot(p.rOffX[k], p.rOffZ[k]);
+      lm[k] = mL;
+      rm[k] = mR;
+      cl[k] = mL;
+      cr[k] = mR;
+    }
+    minX[i] = x0;
+    maxX[i] = x1;
+    minZ[i] = z0;
+    maxZ[i] = z1;
+    origLMag[i] = lm;
+    origRMag[i] = rm;
+    capLMag[i] = cl;
+    capRMag[i] = cr;
+  }
+
+  const trimOneWay = (i: number, j: number) => {
+    const pi = profiles[i];
+    const pj = profiles[j];
+    const bindI = bindings?.[i];
+    const hasStartJI = Boolean(bindI?.startJunction && bindI?.startLeg);
+    const hasEndJI = Boolean(bindI?.endJunction && bindI?.endLeg);
+    const oLMagI = origLMag[i]!;
+    const oRMagI = origRMag[i]!;
+    const oLMagJ = origLMag[j]!;
+    const oRMagJ = origRMag[j]!;
+    const cLMagI = capLMag[i]!;
+    const cRMagI = capRMag[i]!;
+
+    for (let k = 0; k < pi.count; k++) {
+      if ((k === 0 && hasStartJI) || (k === pi.count - 1 && hasEndJI)) continue;
+      const px = pi.xs[k];
+      const pz = pi.zs[k];
+      const py = pi.ys[k];
+      const k0 = Math.max(0, k - 1);
+      const k1 = Math.min(pi.count - 1, k + 1);
+      const [tx, tz] = unitDir(pi.xs[k1] - pi.xs[k0], pi.zs[k1] - pi.zs[k0]);
+      const pPerpX = pi.perpX[k];
+      const pPerpZ = pi.perpZ[k];
+
+      for (let s = 0; s < pj.count - 1; s++) {
+        const ax = pj.xs[s];
+        const az = pj.zs[s];
+        const bx = pj.xs[s + 1];
+        const bz = pj.zs[s + 1];
+        const [odx, odz, olen] = unitDir(bx - ax, bz - az);
+        if (olen < 0.05) continue;
+        // Only trim parallel or low-angle converging carriageways (never perpendicular crossings)
+        const dot = Math.abs(tx * odx + tz * odz);
+        if (dot < minDot) continue;
+
+        const t = ((px - ax) * odx + (pz - az) * odz) / olen;
+        if (t < -0.05 || t > 1.05) continue;
+        const tc = t < 0 ? 0 : t > 1 ? 1 : t;
+        const qx = ax + odx * olen * tc;
+        const qz = az + odz * olen * tc;
+        const qy = pj.ys[s] * (1 - tc) + pj.ys[s + 1] * tc;
+        // Same-layer vertical tolerance (matches I4's 1.5 m window with margin)
+        if (Math.abs(py - qy) > 1.8) continue;
+
+        const vx = qx - px;
+        const vz = qz - pz;
+        const cd = Math.hypot(vx, vz);
+        if (cd < 0.5) continue;
+
+        // Which side of pi faces pj?
+        const iFacesLeft = vx * pPerpX + vz * pPerpZ >= 0;
+        const iCurMag = iFacesLeft ? oLMagI[k] : oRMagI[k];
+        // Which side of pj faces pi?
+        const jPerpX = pj.perpX[s] * (1 - tc) + pj.perpX[s + 1] * tc;
+        const jPerpZ = pj.perpZ[s] * (1 - tc) + pj.perpZ[s + 1] * tc;
+        const jFacesLeft = -vx * jPerpX - vz * jPerpZ >= 0;
+        const jCurMag = jFacesLeft
+          ? oLMagJ[s] * (1 - tc) + oLMagJ[s + 1] * tc
+          : oRMagJ[s] * (1 - tc) + oRMagJ[s + 1] * tc;
+
+        const sumMag = iCurMag + jCurMag;
+        if (sumMag <= cd + 0.02) continue;
+
+        // Project onto perpendicular normal between the two parallel carriageways
+        // Proportional split avoids starving wide carriageways and is symmetric between i and j.
+        const allowedMag = Math.max(0.9, (iCurMag * cd) / sumMag - 0.06);
+        if (iFacesLeft) {
+          if (allowedMag < cLMagI[k]) {
+            cLMagI[k] = allowedMag;
+            if (corridorInfo) {
+              let mask = corridorInfo.leftInterior[i];
+              if (!mask) {
+                mask = new Uint8Array(pi.count);
+                corridorInfo.leftInterior[i] = mask;
+              }
+              mask[k] = 1;
+            }
+          }
+        } else {
+          if (allowedMag < cRMagI[k]) {
+            cRMagI[k] = allowedMag;
+            if (corridorInfo) {
+              let mask = corridorInfo.rightInterior[i];
+              if (!mask) {
+                mask = new Uint8Array(pi.count);
+                corridorInfo.rightInterior[i] = mask;
+              }
+              mask[k] = 1;
+            }
+          }
+        }
+      }
+    }
+  };
+
+  for (let i = 0; i < n; i++) {
+    if (!elig[i]) continue;
+    const pi = profiles[i];
+    const padI = pi.halfW + 1.5;
+    for (let j = i + 1; j < n; j++) {
+      if (!elig[j]) continue;
+      const pj = profiles[j];
+      if (pi.isBridge !== pj.isBridge) continue;
+      if (pi.road.osmId === pj.road.osmId) continue;
+      const pad = padI + pj.halfW;
+      if (
+        maxX[i] + pad < minX[j] ||
+        maxX[j] + pad < minX[i] ||
+        maxZ[i] + pad < minZ[j] ||
+        maxZ[j] + pad < minZ[i]
+      ) {
+        continue;
+      }
+      trimOneWay(i, j);
+      trimOneWay(j, i);
+    }
+  }
+
+  let trimmedStations = 0;
+  for (let i = 0; i < n; i++) {
+    if (!elig[i]) continue;
+    const p = profiles[i];
+    const oL = origLMag[i]!;
+    const oR = origRMag[i]!;
+    const cL = capLMag[i]!;
+    const cR = capRMag[i]!;
+    for (let k = 0; k < p.count; k++) {
+      if (cL[k] < oL[k] - 0.01 && oL[k] > 1e-4) {
+        const sc = cL[k] / oL[k];
+        p.lOffX[k] *= sc;
+        p.lOffZ[k] *= sc;
+        trimmedStations++;
+      }
+      if (cR[k] < oR[k] - 0.01 && oR[k] > 1e-4) {
+        const sc = cR[k] / oR[k];
+        p.rOffX[k] *= sc;
+        p.rOffZ[k] *= sc;
+        trimmedStations++;
+      }
+    }
+  }
+  return trimmedStations;
+}
+
