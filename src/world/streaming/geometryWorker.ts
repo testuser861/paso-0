@@ -15,8 +15,16 @@ import {
   type EncodedGeometryBundle,
   type SerializableTileBundle,
 } from './geometryCache';
-import { decodeGraphBytes } from './aburraReaders';
-import type { DecodedGraphBin, DecodedHeightGrid, TileData } from './types';
+import {
+  BRIDGE_GROUP_CACHE_MAX_ENTRIES,
+  computeRequiredBridgeWorldBBox,
+  type BridgeWorldContext,
+  type BridgeWorldTileEntry,
+  type SolvedBridgeGroup,
+} from './bridgeSolver';
+import { createPackAwareFetchBytes } from './mapPacks';
+import { decodeGraphBytes, decodeHeightBytes, decodeTileBytes } from './aburraReaders';
+import type { AburraManifest, DecodedGraphBin, DecodedHeightGrid, TileData } from './types';
 
 export type GeometryWorkerRequest =
   | {
@@ -26,6 +34,11 @@ export type GeometryWorkerRequest =
   | {
       type: 'initGraphUrl';
       url: string;
+    }
+  | {
+      type: 'initManifest';
+      baseUrl: string;
+      manifest: AburraManifest | null;
     }
   | {
       type: 'build';
@@ -106,7 +119,8 @@ function nowMs(): number {
  */
 export function handleGeometryBuildRequest(
   req: Extract<GeometryWorkerRequest, { type: 'build' }>,
-  globalGraph: DecodedGraphBin | null
+  globalGraph: DecodedGraphBin | null,
+  extraBridgeContext?: BridgeWorldContext | null
 ): { response: GeometryWorkerResponse; transfer: ArrayBuffer[] } {
   const t0 = nowMs();
   try {
@@ -120,7 +134,8 @@ export function handleGeometryBuildRequest(
               req.heightSpacing,
               req.neighbors,
               globalGraph,
-              req.neighborTiles
+              req.neighborTiles,
+              extraBridgeContext
             )
           )
         : toSerializableMidBundle(
@@ -131,7 +146,8 @@ export function handleGeometryBuildRequest(
               req.heightSpacing,
               req.neighbors,
               globalGraph,
-              req.neighborTiles
+              req.neighborTiles,
+              extraBridgeContext
             )
           );
     const byteLength = estimateSerializedBundleBytes(bundle);
@@ -179,7 +195,140 @@ function isDedicatedWorkerContext(): boolean {
 
 if (isDedicatedWorkerContext()) {
   let cachedGraph: DecodedGraphBin | null = null;
+  let cachedManifest: AburraManifest | null = null;
+  let cachedBaseUrl = '/maps/aburra';
   const cancelledIds = new Set<number>();
+
+  // LRU cache of off-ring TileData + DecodedHeightGrid for tile-independent bridge groups
+  const WORKER_TILE_LRU_MAX = 64;
+  const offRingTileLru = new Map<string, { tile: TileData; grid: DecodedHeightGrid }>();
+  const workerBridgeGroupCache = new Map<string, SolvedBridgeGroup>();
+  const packFetchBytes = createPackAwareFetchBytes(async (url, signal) => {
+    const res = await fetch(url, { signal });
+    if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`);
+    return new Uint8Array(await res.arrayBuffer());
+  });
+
+  const getOffRingTile = async (key: string): Promise<{ tile: TileData; grid: DecodedHeightGrid } | null> => {
+    const hit = offRingTileLru.get(key);
+    if (hit) {
+      offRingTileLru.delete(key);
+      offRingTileLru.set(key, hit);
+      return hit;
+    }
+    if (!cachedManifest || !cachedManifest.tiles[key]) return null;
+    try {
+      const samplesPerSide = Math.round(cachedManifest.tileSize / cachedManifest.heightSpacing) + 1;
+      const [tileRaw, heightRaw] = await Promise.all([
+        packFetchBytes(`${cachedBaseUrl}/tiles/t_${key}.json.gz`),
+        packFetchBytes(`${cachedBaseUrl}/tiles/h_${key}.bin.gz`),
+      ]);
+      const [tile, grid] = await Promise.all([
+        decodeTileBytes(tileRaw),
+        decodeHeightBytes(heightRaw, samplesPerSide, cachedManifest.heightBase),
+      ]);
+      const entry = { tile, grid };
+      offRingTileLru.set(key, entry);
+      while (offRingTileLru.size > WORKER_TILE_LRU_MAX) {
+        const oldest = offRingTileLru.keys().next().value;
+        if (oldest === undefined) break;
+        offRingTileLru.delete(oldest);
+      }
+      return entry;
+    } catch {
+      return null;
+    }
+  };
+
+  const buildBridgeContextForRequest = async (
+    req: Extract<GeometryWorkerRequest, { type: 'build' }>
+  ): Promise<BridgeWorldContext | null> => {
+    const neighborEntries: Array<{ tile: TileData; centerX: number; centerZ: number }> = [];
+    if (req.neighborTiles) {
+      const nDirs: Array<keyof NeighborTileData> = ['north', 'south', 'west', 'east', 'nw', 'ne', 'sw', 'se'];
+      for (let i = 0; i < nDirs.length; i++) {
+        const nt = req.neighborTiles[nDirs[i]];
+        if (nt) neighborEntries.push({ tile: nt, centerX: nt.centerX, centerZ: nt.centerZ });
+      }
+    }
+    const reqBbox = computeRequiredBridgeWorldBBox(req.tile, req.tile.centerX, req.tile.centerZ, undefined, neighborEntries);
+    if (!reqBbox || !cachedManifest) return null;
+    const m = cachedManifest;
+    const ts = m.tileSize;
+    const ixMin = Math.max(0, Math.floor((reqBbox.minX - m.gridOriginXZ.minX) / ts));
+    const ixMax = Math.min(m.cols - 1, Math.floor((reqBbox.maxX - m.gridOriginXZ.minX) / ts));
+    const izMin = Math.max(0, Math.floor((reqBbox.minZ - m.gridOriginXZ.minZ) / ts));
+    const izMax = Math.min(m.rows - 1, Math.floor((reqBbox.maxZ - m.gridOriginXZ.minZ) / ts));
+
+    const tilesMap = new Map<string, BridgeWorldTileEntry>();
+    tilesMap.set(req.tileKey, {
+      key: req.tileKey,
+      centerX: req.tile.centerX,
+      centerZ: req.tile.centerZ,
+      tile: req.tile,
+      grid: req.grid,
+    });
+
+    // Seed with any neighbor tiles already passed in the request
+    if (req.neighborTiles && req.neighbors) {
+      const dirs: Array<keyof NeighborTileData & keyof NeighborHeightGrids> = [
+        'north', 'south', 'west', 'east', 'nw', 'ne', 'sw', 'se',
+      ];
+      for (let i = 0; i < dirs.length; i++) {
+        const d = dirs[i];
+        const nt = req.neighborTiles[d];
+        const ng = req.neighbors[d];
+        if (!nt || !ng) continue;
+        const nk = nt.id || `${nt.ix}_${nt.iz}`;
+        tilesMap.set(nk, { key: nk, centerX: nt.centerX, centerZ: nt.centerZ, tile: nt, grid: ng });
+        // Also warm LRU
+        if (!offRingTileLru.has(nk)) {
+          offRingTileLru.set(nk, { tile: nt, grid: ng });
+          while (offRingTileLru.size > WORKER_TILE_LRU_MAX) {
+            const oldest = offRingTileLru.keys().next().value;
+            if (oldest === undefined) break;
+            offRingTileLru.delete(oldest);
+          }
+        }
+      }
+    }
+
+    const toFetch: string[] = [];
+    for (let iz = izMin; iz <= izMax; iz++) {
+      for (let ix = ixMin; ix <= ixMax; ix++) {
+        const k = `${ix}_${iz}`;
+        if (tilesMap.has(k) || !m.tiles[k]) continue;
+        toFetch.push(k);
+      }
+    }
+    if (toFetch.length > 0) {
+      const loaded = await Promise.all(toFetch.map((k) => getOffRingTile(k)));
+      for (let i = 0; i < toFetch.length; i++) {
+        const entry = loaded[i];
+        if (!entry) continue;
+        tilesMap.set(toFetch[i], {
+          key: toFetch[i],
+          centerX: entry.tile.centerX,
+          centerZ: entry.tile.centerZ,
+          tile: entry.tile,
+          grid: entry.grid,
+        });
+      }
+    }
+    while (workerBridgeGroupCache.size > BRIDGE_GROUP_CACHE_MAX_ENTRIES) {
+      const oldest = workerBridgeGroupCache.keys().next().value;
+      if (oldest === undefined) break;
+      workerBridgeGroupCache.delete(oldest);
+    }
+    return {
+      tiles: tilesMap,
+      tileSizeM: req.tileSize,
+      heightSpacingM: req.heightSpacing,
+      globalGraph: cachedGraph,
+      groupCache: workerBridgeGroupCache,
+    };
+  };
+
   type WorkerScopeLike = {
     postMessage(message: unknown, transfer?: Transferable[]): void;
     addEventListener(type: 'message', listener: (ev: MessageEvent<GeometryWorkerRequest>) => void): void;
@@ -198,6 +347,14 @@ if (isDedicatedWorkerContext()) {
       if (msg.type === 'initGraph') {
         cachedGraph = msg.graph;
         post({ type: 'graphReady', nodeCount: cachedGraph?.nodeCount ?? 0 });
+        return;
+      }
+
+      if (msg.type === 'initManifest') {
+        cachedBaseUrl = msg.baseUrl.replace(/\/+$/, '');
+        cachedManifest = msg.manifest;
+        offRingTileLru.clear();
+        workerBridgeGroupCache.clear();
         return;
       }
 
@@ -269,11 +426,30 @@ if (isDedicatedWorkerContext()) {
         if (cancelledIds.delete(msg.requestId)) {
           return;
         }
-        const { response, transfer } = handleGeometryBuildRequest(msg, cachedGraph);
-        if (cancelledIds.delete(msg.requestId)) {
+        const hasBridges = msg.tile.renderRoads.some((r) => r.bridge && !r.tunnel);
+        if (!hasBridges || !cachedManifest) {
+          const { response, transfer } = handleGeometryBuildRequest(msg, cachedGraph);
+          if (cancelledIds.delete(msg.requestId)) {
+            return;
+          }
+          post(response, transfer);
           return;
         }
-        post(response, transfer);
+        void (async () => {
+          const extraBridgeCtx = await buildBridgeContextForRequest(msg);
+          if (cancelledIds.delete(msg.requestId)) {
+            return;
+          }
+          const { response, transfer } = handleGeometryBuildRequest(
+            msg,
+            cachedGraph,
+            extraBridgeCtx
+          );
+          if (cancelledIds.delete(msg.requestId)) {
+            return;
+          }
+          post(response, transfer);
+        })();
       }
     }
   );

@@ -49,8 +49,15 @@ import {
   type CorridorAnalysisResult,
 } from './roadCorridors';
 import {
+  BRIDGE_DECK_THICKNESS_M,
+  BRIDGE_GROUP_CACHE_MAX_ENTRIES,
   solveBridgeProfilesFromApproaches,
+  type BridgeGroupInfo,
+  type BridgeImpossibleEntry,
   type BridgePillarSpec,
+  type BridgeWorldContext,
+  type BridgeWorldTileEntry,
+  type SolvedBridgeGroup,
 } from './bridgeSolver';
 import {
   clipBuildingsAgainstRoads,
@@ -281,6 +288,10 @@ export interface TileNearGeometryBundle {
   junctions?: ComputedJunction[];
   /** Number of detected parallel carriageway corridor pairs. */
   corridorPairCount?: number;
+  /** Bridge group metadata affecting this tile (for inspector HUD & diagnostics). */
+  bridgeGroups?: BridgeGroupInfo[];
+  /** Bridge group metadata indexed by road osmId (for inspector HUD). */
+  bridgeGroupInfoByOsmId?: Record<number, BridgeGroupInfo>;
   /** Optional Round-2 geometry diagnostics (omitted from serialized cache). */
   diagnostics?: {
     unjustifiedHighBridgeCount: number;
@@ -289,6 +300,7 @@ export interface TileNearGeometryBundle {
     omittedBuildingCount: number;
     clippedBuildingCount: number;
     bridgeBuildingCount: number;
+    impossibleBridges?: BridgeImpossibleEntry[];
   };
 }
 
@@ -3067,7 +3079,8 @@ function clampProfilesForMaxWallHeight(
   waterProtection: WaterProtectionData | null,
   obstacleIndex: TaludObstacleIndex | null,
   junctions: ReadonlyArray<ComputedJunction>,
-  corridorInfo: CorridorAnalysisResult | null = null
+  corridorInfo: CorridorAnalysisResult | null = null,
+  protectedProfiles: ReadonlySet<number> | null = null
 ): RetainingWallPolyline[] {
   const halfTile = tileSizeM * 0.5;
   const maxIter = 8;
@@ -3152,6 +3165,7 @@ function clampProfilesForMaxWallHeight(
     for (let pi = 0; pi < profiles.length; pi++) {
       const prof = profiles[pi];
       if (prof.isBridge || prof.road.tunnel || prof.road.roadClass > MAX_VEHICULAR_ROAD_CLASS) continue;
+      if (protectedProfiles && protectedProfiles.has(pi)) continue;
       const pts = roadHotspots.get(prof.road.osmId);
       if (!pts || pts.length === 0) continue;
       const bind = bindings[pi];
@@ -4652,13 +4666,13 @@ function appendConformedRoadRibbon(
     );
 
     if (isBridge) {
-      const deckThick = 0.85;
+      const deckThick = BRIDGE_DECK_THICKNESS_M;
       const dx = xs[i + 1] - xs[i];
       const dz = zs[i + 1] - zs[i];
       const len = Math.hypot(dx, dz) || 1;
       const pnX = -dz / len;
       const pnZ = dx / len;
-      const bridgeSwW = road.roadClass <= 3 ? 0.9 : 0.0;
+      const bridgeSwW = road.roadClass >= 1 && road.roadClass <= 3 ? 0.9 : 0.0;
       const lswX0 = lx0 + perpX[i] * bridgeSwW;
       const lswZ0 = lz0 + perpZ[i] * bridgeSwW;
       const lswX1 = lx1 + perpX[i + 1] * bridgeSwW;
@@ -7483,6 +7497,69 @@ function buildExtraBorderSurfaceMaxY(
   return out;
 }
 
+const sharedBridgeGroupCache = new Map<string, SolvedBridgeGroup>();
+
+function buildBridgeWorldContextForTile(
+  tile: TileData,
+  grid: DecodedHeightGrid,
+  tileSizeM: number,
+  heightSpacingM: number,
+  neighbors: NeighborHeightGrids | undefined,
+  neighborTiles: NeighborTileData | undefined,
+  waterProfiles: TileWaterProfiles | null,
+  roadFields: RoadHeightFields,
+  globalGraph: DecodedGraphBin | null | undefined,
+  extraContext?: BridgeWorldContext | null
+): BridgeWorldContext {
+  const tilesMap = new Map<string, BridgeWorldTileEntry>();
+  if (extraContext) {
+    extraContext.tiles.forEach((entry, key) => {
+      tilesMap.set(key, entry);
+    });
+  }
+  const addEntry = (
+    t: TileData | null | undefined,
+    g: DecodedHeightGrid | null | undefined
+  ) => {
+    if (!t || !g) return;
+    const key = t.id || `${t.ix}_${t.iz}`;
+    if (!tilesMap.has(key)) {
+      tilesMap.set(key, {
+        key,
+        centerX: t.centerX,
+        centerZ: t.centerZ,
+        tile: t,
+        grid: g,
+      });
+    }
+  };
+  void roadFields;
+  void waterProfiles;
+  addEntry(tile, grid);
+  if (neighborTiles && neighbors) {
+    const dirs: Array<keyof NeighborTileData & keyof NeighborHeightGrids> = [
+      'north', 'south', 'west', 'east', 'nw', 'ne', 'sw', 'se',
+    ];
+    for (let i = 0; i < dirs.length; i++) {
+      const d = dirs[i];
+      addEntry(neighborTiles[d], neighbors[d]);
+    }
+  }
+  const groupCache = extraContext?.groupCache ?? sharedBridgeGroupCache;
+  while (groupCache.size > BRIDGE_GROUP_CACHE_MAX_ENTRIES) {
+    const oldest = groupCache.keys().next().value;
+    if (oldest === undefined) break;
+    groupCache.delete(oldest);
+  }
+  return {
+    tiles: tilesMap,
+    tileSizeM,
+    heightSpacingM,
+    globalGraph: globalGraph ?? extraContext?.globalGraph ?? null,
+    groupCache,
+  };
+}
+
 /**
  * Builds the full detailed near-ring geometry bundle for a tile (local coordinates relative to tile center).
  */
@@ -7493,7 +7570,8 @@ export function buildTileNearGeometryBundle(
   heightSpacingM: number,
   neighbors?: NeighborHeightGrids,
   globalGraph?: DecodedGraphBin | null,
-  neighborTiles?: NeighborTileData
+  neighborTiles?: NeighborTileData,
+  extraBridgeContext?: BridgeWorldContext | null
 ): TileNearGeometryBundle {
   const hasUrban = tile.buildings.length > 0 || tile.renderRoads.length > 0;
   const hasGlobalGraph = Boolean(globalGraph && globalGraph.nodeCount > 0);
@@ -7593,6 +7671,18 @@ export function buildTileNearGeometryBundle(
       tileSizeM
     );
   }
+  const bridgeWorldCtx = buildBridgeWorldContextForTile(
+    tile,
+    grid,
+    tileSizeM,
+    heightSpacingM,
+    neighbors,
+    neighborTiles,
+    waterProfiles,
+    roadFields,
+    globalGraph,
+    extraBridgeContext
+  );
   let bridgeSolve = solveBridgeProfilesFromApproaches(
     roadProfiles,
     bindings,
@@ -7606,7 +7696,11 @@ export function buildTileNearGeometryBundle(
     (ys, leftYs, rightYs, dists, maxDelta5m, iters, lockStart, lockEnd) =>
       applyLongitudinalSlopeChangeLimiter(ys, leftYs, rightYs, dists, maxDelta5m, iters, lockStart, lockEnd),
     recomputeProfileNormals,
-    junctionNetwork.junctions
+    junctionNetwork.junctions,
+    bridgeWorldCtx,
+    tile.centerX,
+    tile.centerZ,
+    tile
   );
   const extraBorderSurfaceMaxY = buildExtraBorderSurfaceMaxY(
     tile,
@@ -7626,7 +7720,8 @@ export function buildTileNearGeometryBundle(
     waterProtection,
     obstacleIndex,
     junctionNetwork.junctions,
-    corridorInfo
+    corridorInfo,
+    bridgeSolve.modifiedAccessProfiles
   );
   let wallSurfaceClip = clipWallPolylinesAgainstSurfaces(
     wallPolylines,
@@ -7675,7 +7770,8 @@ export function buildTileNearGeometryBundle(
       waterProtection,
       obstacleIndex,
       junctionNetwork.junctions,
-      corridorInfo
+      corridorInfo,
+      bridgeSolve.modifiedAccessProfiles
     );
     wallSurfaceClip = clipWallPolylinesAgainstSurfaces(
       wallPolylines,
@@ -7730,7 +7826,11 @@ export function buildTileNearGeometryBundle(
       (ys, leftYs, rightYs, dists, maxDelta5m, iters, lockStart, lockEnd) =>
         applyLongitudinalSlopeChangeLimiter(ys, leftYs, rightYs, dists, maxDelta5m, iters, lockStart, lockEnd),
       recomputeProfileNormals,
-      junctionNetwork.junctions
+      junctionNetwork.junctions,
+      bridgeWorldCtx,
+      tile.centerX,
+      tile.centerZ,
+      tile
     );
   }
   snapBorderProfilesToUnownedJunctions(
@@ -7852,6 +7952,11 @@ export function buildTileNearGeometryBundle(
   const props = buildTilePropPlacements(tile, gradedGrid, tileSizeM);
   const junctionDebug = buildJunctionDebugData(junctionNetwork.junctions);
 
+  const bridgeGroupInfoByOsmId: Record<number, BridgeGroupInfo> = {};
+  bridgeSolve.groupInfoByOsmId.forEach((info, osmId) => {
+    bridgeGroupInfoByOsmId[osmId] = info;
+  });
+
   return {
     terrain,
     roads,
@@ -7880,6 +7985,8 @@ export function buildTileNearGeometryBundle(
     junctionDebug,
     junctions: junctionNetwork.junctions,
     corridorPairCount: corridorInfo.pairCount,
+    bridgeGroups: bridgeSolve.groups,
+    bridgeGroupInfoByOsmId,
     diagnostics: {
       unjustifiedHighBridgeCount,
       bridgeCount,
@@ -7887,6 +7994,7 @@ export function buildTileNearGeometryBundle(
       omittedBuildingCount,
       clippedBuildingCount,
       bridgeBuildingCount,
+      impossibleBridges: bridgeSolve.impossibleBridges,
     },
   };
 }
@@ -7901,7 +8009,8 @@ export function buildTileMidGeometryBundle(
   heightSpacingM: number,
   neighbors?: NeighborHeightGrids,
   globalGraph?: DecodedGraphBin | null,
-  neighborTiles?: NeighborTileData
+  neighborTiles?: NeighborTileData,
+  extraBridgeContext?: BridgeWorldContext | null
 ): TileMidGeometryBundle {
   const hasUrban = tile.buildings.length > 0 || tile.renderRoads.length > 0;
   const hasGlobalGraph = Boolean(globalGraph && globalGraph.nodeCount > 0);
@@ -7984,6 +8093,18 @@ export function buildTileMidGeometryBundle(
       tileSizeM
     );
   }
+  const bridgeWorldCtx = buildBridgeWorldContextForTile(
+    tile,
+    grid,
+    tileSizeM,
+    heightSpacingM,
+    neighbors,
+    neighborTiles,
+    waterProfiles,
+    roadFields,
+    globalGraph,
+    extraBridgeContext
+  );
   let bridgeSolve = solveBridgeProfilesFromApproaches(
     roadProfiles,
     bindings,
@@ -7997,7 +8118,11 @@ export function buildTileMidGeometryBundle(
     (ys, leftYs, rightYs, dists, maxDelta5m, iters, lockStart, lockEnd) =>
       applyLongitudinalSlopeChangeLimiter(ys, leftYs, rightYs, dists, maxDelta5m, iters, lockStart, lockEnd),
     recomputeProfileNormals,
-    junctionNetwork.junctions
+    junctionNetwork.junctions,
+    bridgeWorldCtx,
+    tile.centerX,
+    tile.centerZ,
+    tile
   );
   const extraBorderSurfaceMaxY = buildExtraBorderSurfaceMaxY(
     tile,
@@ -8017,7 +8142,8 @@ export function buildTileMidGeometryBundle(
     waterProtection,
     obstacleIndex,
     junctionNetwork.junctions,
-    corridorInfo
+    corridorInfo,
+    bridgeSolve.modifiedAccessProfiles
   );
   let wallSurfaceClip = clipWallPolylinesAgainstSurfaces(
     wallPolylines,
@@ -8066,7 +8192,8 @@ export function buildTileMidGeometryBundle(
       waterProtection,
       obstacleIndex,
       junctionNetwork.junctions,
-      corridorInfo
+      corridorInfo,
+      bridgeSolve.modifiedAccessProfiles
     );
     wallSurfaceClip = clipWallPolylinesAgainstSurfaces(
       wallPolylines,
@@ -8121,7 +8248,11 @@ export function buildTileMidGeometryBundle(
       (ys, leftYs, rightYs, dists, maxDelta5m, iters, lockStart, lockEnd) =>
         applyLongitudinalSlopeChangeLimiter(ys, leftYs, rightYs, dists, maxDelta5m, iters, lockStart, lockEnd),
       recomputeProfileNormals,
-      junctionNetwork.junctions
+      junctionNetwork.junctions,
+      bridgeWorldCtx,
+      tile.centerX,
+      tile.centerZ,
+      tile
     );
   }
   snapBorderProfilesToUnownedJunctions(

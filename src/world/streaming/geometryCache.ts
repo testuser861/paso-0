@@ -7,6 +7,7 @@ import type {
   TileNearGeometryBundle,
   TilePropPlacements,
 } from './aburraGeometry';
+import type { BridgeGroupInfo } from './bridgeSolver';
 import type { JunctionDebugData } from './roadJunctions';
 import { TileRoadSurfaceIndex } from './roadSurfaceIndex';
 
@@ -14,7 +15,7 @@ import { TileRoadSurfaceIndex } from './roadSurfaceIndex';
  * Increment whenever `aburraGeometry.ts`, `roadJunctions.ts`, or prop placement
  * changes in a way that alters generated tile geometry or props.
  */
-export const GEOMETRY_GENERATOR_VERSION = 8;
+export const GEOMETRY_GENERATOR_VERSION = 9;
 
 export const GEOMETRY_CACHE_DB_NAME = 'aburra-geometry-cache';
 export const GEOMETRY_CACHE_STORE_NAME = 'bundles';
@@ -74,6 +75,7 @@ export interface SerializableTileNearBundle {
   gradedHeightsY: Float32Array;
   surfaceIndex: SerializableSurfaceIndex;
   junctionDebug: JunctionDebugData | null;
+  bridgeGroupInfoByOsmId?: Record<number, BridgeGroupInfo> | null;
 }
 
 export interface SerializableTileMidBundle {
@@ -238,6 +240,7 @@ export function toSerializableNearBundle(bundle: TileNearGeometryBundle): Serial
     gradedHeightsY: bundle.gradedHeightsY,
     surfaceIndex: serializeSurfaceIndex(bundle.surfaceIndex),
     junctionDebug: bundle.junctionDebug ?? null,
+    bridgeGroupInfoByOsmId: bundle.bridgeGroupInfoByOsmId ?? null,
   };
 }
 
@@ -533,6 +536,9 @@ export function cloneSerializableBundle(bundle: SerializableTileBundle): Seriali
             cutPointMarkers: new Float32Array(bundle.junctionDebug.cutPointMarkers),
           }
         : null,
+      bridgeGroupInfoByOsmId: bundle.bridgeGroupInfoByOsmId
+        ? { ...bundle.bridgeGroupInfoByOsmId }
+        : null,
     };
   }
 
@@ -597,6 +603,7 @@ interface EnvelopeHeader {
     sameGraded: boolean;
   };
   hasJunctionDebug?: boolean;
+  bridgeGroupInfoByOsmId?: Record<number, BridgeGroupInfo>;
   retainingWallSegments?: RetainingWallSegment[];
   layers: Record<string, {
     indexed?: boolean;
@@ -882,6 +889,9 @@ export async function encodeGeometryBundleForCache(
       arrays.juncPolygonLines = pushView(bundle.junctionDebug.polygonLines, 'f32');
       arrays.juncCutPointMarkers = pushView(bundle.junctionDebug.cutPointMarkers, 'f32');
     }
+    if (bundle.bridgeGroupInfoByOsmId) {
+      header.bridgeGroupInfoByOsmId = bundle.bridgeGroupInfoByOsmId;
+    }
   } else {
     addLayer('buildingsSimple', bundle.buildingsSimple);
   }
@@ -1039,6 +1049,7 @@ export async function decodeGeometryBundleFromCache(
             cutPointMarkers: readChunk(header.arrays.juncCutPointMarkers) as Float32Array,
           }
         : null,
+      bridgeGroupInfoByOsmId: header.bridgeGroupInfoByOsmId ?? null,
     };
   }
 

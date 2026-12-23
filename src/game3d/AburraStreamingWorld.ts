@@ -33,6 +33,7 @@ import {
   type SerializableTileBundle,
 } from '../world/streaming/geometryCache';
 import { GeometryWorkerPool } from '../world/streaming/geometryWorkerPool';
+import type { BridgeGroupInfo } from '../world/streaming/bridgeSolver';
 import type { JunctionDebugData } from '../world/streaming/roadJunctions';
 import { AburraRoadSurfaceManager } from '../world/streaming/roadSurfaceIndex';
 import { routeOnAburraGraph, type AburraRoutePoint } from '../world/streaming/aburraRouting';
@@ -105,6 +106,7 @@ interface TileRig {
   shadowCasters: THREE.Object3D[];
   shadowsActive: boolean;
   junctionDebug?: JunctionDebugData;
+  bridgeGroupInfoByOsmId?: Record<number, BridgeGroupInfo>;
   debugGroup?: THREE.Group;
   debugGeometries?: THREE.BufferGeometry[];
   invariantGroup?: THREE.Group;
@@ -123,6 +125,12 @@ export interface RoadInspectorHit {
   tileKey: string;
   localX: number;
   localZ: number;
+  bridgeGroupKey?: string | null;
+  bridgeLayer?: number | null;
+  bridgeMinClearanceM?: number | null;
+  bridgeMaxRampSlopePct?: number | null;
+  bridgeImpossible?: boolean;
+  bridgeImpossibleCause?: string | null;
 }
 
 interface BaseSupertileRig {
@@ -774,8 +782,19 @@ export class AburraStreamingWorld {
     });
   }
 
+  private syncedManifestRef: unknown = null;
+
   private ensureGraphSynced(): void {
     if (!this.geometryPool) return;
+    const m = this.streamer.getManifest();
+    if (m && m !== this.syncedManifestRef) {
+      this.syncedManifestRef = m;
+      const baseUrl =
+        typeof this.streamer.getBaseUrl === 'function' ? this.streamer.getBaseUrl() : '/maps/aburra';
+      if (typeof this.geometryPool.setManifest === 'function') {
+        this.geometryPool.setManifest(baseUrl, m);
+      }
+    }
     const g = this.streamer.getGraph();
     if (g && g !== this.syncedGraphRef) {
       this.syncedGraphRef = g;
@@ -1479,6 +1498,7 @@ export class AburraStreamingWorld {
     const gradedHeightsY: Float32Array = bundle.gradedHeightsY;
     let hasSurfaceIndex = false;
     let junctionDebug: JunctionDebugData | undefined;
+    let bridgeGroupInfoByOsmId: Record<number, BridgeGroupInfo> | undefined;
 
     const terrainGeom = this.trackGeometry(createIndexedBufferGeometry(bundle.terrain));
     geometries.push(terrainGeom);
@@ -1493,6 +1513,7 @@ export class AburraStreamingWorld {
 
     if (ring === 'near' && bundle.ring === 'near') {
       junctionDebug = bundle.junctionDebug ?? undefined;
+      bridgeGroupInfoByOsmId = bundle.bridgeGroupInfoByOsmId ?? undefined;
       this.roadSurfaceManager.insertTile(deserializeSurfaceIndex(bundle.surfaceIndex));
       hasSurfaceIndex = true;
 
@@ -1621,6 +1642,7 @@ export class AburraStreamingWorld {
       shadowCasters,
       shadowsActive: this.lastShadowsEnabled,
       junctionDebug,
+      bridgeGroupInfoByOsmId,
     };
     if (this.showJunctions && junctionDebug) {
       this.attachJunctionDebug(rig);
@@ -2195,6 +2217,7 @@ export class AburraStreamingWorld {
       return bestDist <= 25 ? bestRoad : null;
     };
 
+    let bridgeInfo: BridgeGroupInfo | null = null;
     if (hit.object.name === 'roads' || hit.object.name === 'sidewalks' || hit.object.name === 'retaining-walls') {
       const rd = findNearestRoad(undefined, false);
       if (rd) {
@@ -2208,6 +2231,7 @@ export class AburraStreamingWorld {
         id = `osm:${rd.osmId}`;
         roadClass = rd.roadClass;
         layer = rd.layer;
+        bridgeInfo = rig.bridgeGroupInfoByOsmId?.[rd.osmId] ?? null;
       }
     } else if (hit.object.name === 'footpaths') {
       const rd = findNearestRoad(undefined, true);
@@ -2260,6 +2284,16 @@ export class AburraStreamingWorld {
       tileKey: rig.key,
       localX,
       localZ,
+      ...(bridgeInfo
+        ? {
+            bridgeGroupKey: bridgeInfo.groupKey,
+            bridgeLayer: bridgeInfo.layer,
+            bridgeMinClearanceM: bridgeInfo.minClearanceM,
+            bridgeMaxRampSlopePct: bridgeInfo.maxRampSlopePct,
+            bridgeImpossible: bridgeInfo.impossible,
+            bridgeImpossibleCause: bridgeInfo.impossibleCause,
+          }
+        : {}),
     };
   }
 

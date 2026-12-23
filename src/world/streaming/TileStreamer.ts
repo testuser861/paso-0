@@ -337,6 +337,10 @@ export class TileStreamer {
     return this.manifest;
   }
 
+  getBaseUrl(): string {
+    return this.baseUrl;
+  }
+
   getBaseIndex(): BaseTerrainIndex | null {
     return this.baseIndex;
   }

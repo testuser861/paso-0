@@ -14,7 +14,7 @@ import {
   type GeometryWorkerRequest,
   type GeometryWorkerResponse,
 } from './geometryWorker';
-import type { DecodedGraphBin, DecodedHeightGrid, TileData } from './types';
+import type { AburraManifest, DecodedGraphBin, DecodedHeightGrid, TileData } from './types';
 
 export interface GeometryBuildTaskInput {
   tileKey: string;
@@ -182,6 +182,7 @@ interface WorkerSlot {
   worker: Worker;
   busy: boolean;
   graphSent: boolean;
+  manifestSent: boolean;
   activeRequestId: number | null;
 }
 
@@ -223,6 +224,8 @@ export class GeometryWorkerPool {
 
   private graph: DecodedGraphBin | null = null;
   private graphUrl: string | null = null;
+  private manifestBaseUrl: string | null = null;
+  private manifest: AburraManifest | null = null;
   private nextRequestId = 1;
   private completedCount = 0;
   private totalWorkerBuildMs = 0;
@@ -245,6 +248,7 @@ export class GeometryWorkerPool {
           worker: w,
           busy: false,
           graphSent: false,
+          manifestSent: false,
           activeRequestId: null,
         };
         w.addEventListener('message', (ev: MessageEvent<GeometryWorkerResponse>) => {
@@ -271,6 +275,22 @@ export class GeometryWorkerPool {
     if (this.disposed) return;
     for (let i = 0; i < this.slots.length; i++) {
       this.sendGraphToSlot(this.slots[i]);
+    }
+  }
+
+  /** Shares the map manifest & baseUrl once with every worker for off-ring bridge-group pack reads. */
+  setManifest(baseUrl: string, manifest: AburraManifest | null): void {
+    this.manifestBaseUrl = baseUrl;
+    this.manifest = manifest;
+    if (this.disposed) return;
+    for (let i = 0; i < this.slots.length; i++) {
+      const slot = this.slots[i];
+      slot.manifestSent = Boolean(manifest);
+      slot.worker.postMessage({
+        type: 'initManifest',
+        baseUrl,
+        manifest,
+      } satisfies GeometryWorkerRequest);
     }
   }
 
@@ -484,6 +504,14 @@ export class GeometryWorkerPool {
           task.reject(new Error('Cancelled'));
           i--;
           continue;
+        }
+        if (!slot.manifestSent && this.manifest && this.manifestBaseUrl) {
+          slot.manifestSent = true;
+          slot.worker.postMessage({
+            type: 'initManifest',
+            baseUrl: this.manifestBaseUrl,
+            manifest: this.manifest,
+          } satisfies GeometryWorkerRequest);
         }
         if (!slot.graphSent) {
           if (this.graph) {

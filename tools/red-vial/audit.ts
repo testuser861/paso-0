@@ -15,6 +15,16 @@ import {
   type TileAuditResult,
   type TileInvariantCounts,
 } from '../../src/world/streaming/redVialAudit';
+import {
+  BRIDGE_GROUP_CACHE_MAX_ENTRIES,
+  computeRequiredBridgeWorldBBox,
+  type BridgeImpossibleEntry,
+  type BridgeWorldContext,
+  type BridgeWorldTileEntry,
+  type SolvedBridgeGroup,
+} from '../../src/world/streaming/bridgeSolver';
+import { decodeHeightBytes, decodeTileBytes } from '../../src/world/streaming/aburraReaders';
+import { createPackAwareFetchBytes } from '../../src/world/streaming/mapPacks';
 import { TileStreamer } from '../../src/world/streaming/TileStreamer';
 import type { DecodedHeightGrid, TileData } from '../../src/world/streaming/types';
 
@@ -81,6 +91,124 @@ function makeStreamer(): TileStreamer {
   });
 }
 
+const packAwareDiskFetch = createPackAwareFetchBytes(async (url) => {
+  const rel = url.replace(/^\/maps\/aburra\//, '');
+  const buf = fs.readFileSync(path.join(MAPS_ROOT, rel));
+  return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+});
+const offRingTileCache = new Map<string, { tile: TileData; grid: DecodedHeightGrid }>();
+const auditBridgeGroupCache = new Map<string, SolvedBridgeGroup>();
+
+async function loadRawTileAndGrid(
+  streamer: TileStreamer,
+  key: string
+): Promise<{ tile: TileData; grid: DecodedHeightGrid } | null> {
+  const st = streamer.getTile(key);
+  const sg = streamer.getHeightGrid(key);
+  if (st && sg) return { tile: st, grid: sg };
+  const hit = offRingTileCache.get(key);
+  if (hit) {
+    offRingTileCache.delete(key);
+    offRingTileCache.set(key, hit);
+    return hit;
+  }
+  const m = streamer.getManifest()!;
+  if (!m.tiles[key]) return null;
+  try {
+    const samplesPerSide = Math.round(m.tileSize / m.heightSpacing) + 1;
+    const [tb, hb] = await Promise.all([
+      packAwareDiskFetch(`/maps/aburra/tiles/t_${key}.json.gz`),
+      packAwareDiskFetch(`/maps/aburra/tiles/h_${key}.bin.gz`),
+    ]);
+    const [tile, grid] = await Promise.all([
+      decodeTileBytes(tb),
+      decodeHeightBytes(hb, samplesPerSide, m.heightBase),
+    ]);
+    const entry = { tile, grid };
+    offRingTileCache.set(key, entry);
+    while (offRingTileCache.size > 128) {
+      const oldest = offRingTileCache.keys().next().value;
+      if (oldest === undefined) break;
+      offRingTileCache.delete(oldest);
+    }
+    return entry;
+  } catch {
+    return null;
+  }
+}
+
+async function buildAuditBridgeContext(
+  streamer: TileStreamer,
+  key: string,
+  tile: TileData,
+  grid: DecodedHeightGrid,
+  neighbors: NeighborHeightGrids,
+  neighborTiles: NeighborTileData
+): Promise<BridgeWorldContext | null> {
+  const neighborEntries: Array<{ tile: TileData; centerX: number; centerZ: number }> = [];
+  const nDirs: Array<keyof NeighborTileData> = ['north', 'south', 'west', 'east', 'nw', 'ne', 'sw', 'se'];
+  for (let i = 0; i < nDirs.length; i++) {
+    const nt = neighborTiles[nDirs[i]];
+    if (nt) neighborEntries.push({ tile: nt, centerX: nt.centerX, centerZ: nt.centerZ });
+  }
+  const reqBbox = computeRequiredBridgeWorldBBox(tile, tile.centerX, tile.centerZ, undefined, neighborEntries);
+  if (!reqBbox) return null;
+  const m = streamer.getManifest()!;
+  const ts = m.tileSize;
+  const ixMin = Math.max(0, Math.floor((reqBbox.minX - m.gridOriginXZ.minX) / ts));
+  const ixMax = Math.min(m.cols - 1, Math.floor((reqBbox.maxX - m.gridOriginXZ.minX) / ts));
+  const izMin = Math.max(0, Math.floor((reqBbox.minZ - m.gridOriginXZ.minZ) / ts));
+  const izMax = Math.min(m.rows - 1, Math.floor((reqBbox.maxZ - m.gridOriginXZ.minZ) / ts));
+
+  const tilesMap = new Map<string, BridgeWorldTileEntry>();
+  tilesMap.set(key, { key, centerX: tile.centerX, centerZ: tile.centerZ, tile, grid });
+  const dirs: Array<keyof NeighborTileData & keyof NeighborHeightGrids> = [
+    'north', 'south', 'west', 'east', 'nw', 'ne', 'sw', 'se',
+  ];
+  for (let i = 0; i < dirs.length; i++) {
+    const d = dirs[i];
+    const nt = neighborTiles[d];
+    const ng = neighbors[d];
+    if (!nt || !ng) continue;
+    const nk = nt.id || `${nt.ix}_${nt.iz}`;
+    tilesMap.set(nk, { key: nk, centerX: nt.centerX, centerZ: nt.centerZ, tile: nt, grid: ng });
+  }
+  const toFetch: string[] = [];
+  for (let iz = izMin; iz <= izMax; iz++) {
+    for (let ix = ixMin; ix <= ixMax; ix++) {
+      const k = `${ix}_${iz}`;
+      if (tilesMap.has(k) || !m.tiles[k]) continue;
+      toFetch.push(k);
+    }
+  }
+  if (toFetch.length > 0) {
+    const loaded = await Promise.all(toFetch.map((k) => loadRawTileAndGrid(streamer, k)));
+    for (let i = 0; i < toFetch.length; i++) {
+      const entry = loaded[i];
+      if (!entry) continue;
+      tilesMap.set(toFetch[i], {
+        key: toFetch[i],
+        centerX: entry.tile.centerX,
+        centerZ: entry.tile.centerZ,
+        tile: entry.tile,
+        grid: entry.grid,
+      });
+    }
+  }
+  while (auditBridgeGroupCache.size > BRIDGE_GROUP_CACHE_MAX_ENTRIES) {
+    const oldest = auditBridgeGroupCache.keys().next().value;
+    if (oldest === undefined) break;
+    auditBridgeGroupCache.delete(oldest);
+  }
+  return {
+    tiles: tilesMap,
+    tileSizeM: ts,
+    heightSpacingM: m.heightSpacing,
+    globalGraph: streamer.getGraph(),
+    groupCache: auditBridgeGroupCache,
+  };
+}
+
 async function loadBundleForKey(
   streamer: TileStreamer,
   key: string
@@ -114,6 +242,7 @@ async function loadBundleForKey(
     sw: streamer.getTile(`${tx - 1}_${tz + 1}`),
     se: streamer.getTile(`${tx + 1}_${tz + 1}`),
   };
+  const extraBridgeCtx = await buildAuditBridgeContext(streamer, key, tile, grid, neighbors, neighborTiles);
   const bundle = buildTileNearGeometryBundle(
     tile,
     grid,
@@ -121,7 +250,8 @@ async function loadBundleForKey(
     m.heightSpacing,
     neighbors,
     streamer.getGraph(),
-    neighborTiles
+    neighborTiles,
+    extraBridgeCtx
   );
   return { tile, grid, neighbors, bundle };
 }
@@ -364,6 +494,8 @@ async function main() {
   let globalDropCells = 0;
   let globalDropMaxM = 0;
 
+  const impossibleBridgesMap = new Map<string, BridgeImpossibleEntry & { tiles: string[] }>();
+
   for (let idx = 0; idx < selectedKeys.length; idx++) {
     const key = selectedKeys[idx];
     const loaded = await loadBundleForKey(streamer, key);
@@ -371,6 +503,17 @@ async function main() {
 
     if (mode === 'muestra' || cpTileSet.has(key)) {
       bundleCache.set(key, loaded.bundle);
+    }
+    const impList = loaded.bundle.diagnostics?.impossibleBridges;
+    if (impList && impList.length > 0) {
+      for (const imp of impList) {
+        const prev = impossibleBridgesMap.get(imp.groupKey);
+        if (prev) {
+          if (!prev.tiles.includes(key)) prev.tiles.push(key);
+        } else {
+          impossibleBridgesMap.set(imp.groupKey, { ...imp, tiles: [key] });
+        }
+      }
     }
 
     const dsmGrid = loaded.grid.isDtm ? await streamer.loadDsmGrid(key) : loaded.grid;
@@ -709,6 +852,10 @@ async function main() {
     },
   };
 
+  const puentesImposibles = Array.from(impossibleBridgesMap.values()).sort(
+    (a, b) => a.layer - b.layer || a.groupKey.localeCompare(b.groupKey)
+  );
+
   const today = new Date().toISOString().slice(0, 10);
   const outReport = {
     fecha: today,
@@ -718,6 +865,7 @@ async function main() {
     duracion_s: Number(((Date.now() - tStart) / 1000).toFixed(1)),
     bajada_dtm: bajadaDtmSummary,
     invariantes: metrics,
+    puentes_imposibles: puentesImposibles,
     puntos_control: cpReports,
     ...(mode === 'muestra' ? { por_tile: perTileStats } : {}),
   };
@@ -732,6 +880,13 @@ async function main() {
     const thr = umbrales.invariantes[id];
     console.log(
       `${id.padEnd(3)} | ${mm.pasa ? 'PASS' : 'FAIL'} | ${String(mm.valor).padStart(9)} ${mm.unidad.padEnd(12)} | meta ${thr.operador} ${thr.umbral} | ${JSON.stringify(mm.detalle)}`
+    );
+  }
+
+  console.log(`\n=== PUENTES IMPOSIBLES (${puentesImposibles.length}) ===`);
+  for (const imp of puentesImposibles) {
+    console.log(
+      `  ${imp.groupKey} | capa=${imp.layer} | tiles=${imp.tiles.join(',')} | osm=${imp.osmIds.slice(0, 5).join(',')} | gálibo=${imp.minAchievedClearanceM.toFixed(2)}m/${imp.requiredClearanceM.toFixed(2)}m | pend=${imp.maxRampSlope.toFixed(1)}% | causa=${imp.cause}`
     );
   }
 

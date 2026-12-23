@@ -315,6 +315,68 @@ Todas las 13 regiones de `docs/aburra/regions.json` (`caldas`..`bello`, `2 168` 
 | `23_32` | `(-237.7, 190.6)` | I1, I2 | I1, I4, I6, I7, I9 | 130 |
 | `9_63` | `(129.0, 88.0)` | I13 | I3, I5, I13 | 18 |
 
+## Rediseño de resolución de puentes e intercambios en espacio del mundo (2026-12-23)
+- **Implementación en el juego** (sin workflows nuevos, sin re-hornear datos, sin modificar `tools/red-vial/umbrales.json` ni la lógica de medición de `src/world/streaming/redVialAudit.ts`):
+  - `src/world/streaming/bridgeSolver.ts`:
+    - Grupos de puente en coordenadas del mundo (`bg_<hash>` de `osmId` ordenados) con cadenas de acceso trazadas hasta `250 m` o punto a nivel, sin tope artificial de `8 m`.
+    - Solucionador determinista por penalización iterativa sobre grafo 1D (muestras cada `2 m`), en orden de capa ascendente (hasta `3` pasadas de punto fijo) y escalera de relajación (`8% → 12% → gálibo de capa 4.5 m → lista puentes_imposibles`).
+    - Gálibo medido desde el **intrados** (cara inferior de la viga de `BRIDGE_DECK_THICKNESS_M = 1.2 m`): calzada/cruce `5.5 m`, vía férrea `6.0 m`, agua `1.5 m`, puente inferior `5.5 m` (relajable a `4.5 m`).
+    - Uniones exactas entre tablero y rampa de acceso (`modifiedAccessProfiles` protegido del recorte de altura de muros), pilas cada `20–30 m` solo si luz `> 20 m` y altura `> 3 m`, sin apoyarse en calzadas, andenes, vías ni cauces.
+    - Correcciones de raíz detectadas en auditoría: colisión de claves en `nodeMap` (`cellM = 0.5` vs `0.25` unificado a `0.25`), bucle de realimentación en `accessRoadHeightLookup` (ahora reconstruido por pasada y excluyendo `selfGroupKey`), anclaje indebido de estribos y `stubs` cortos, pendientes peatonales (`roadClass > 4`), e independencia de tile para `waterProfiles` (antes solo se adjuntaba al tile actual, provocando un salto de `26.78 m` en `22_20 <-> 23_20`).
+  - `src/world/streaming/geometryWorker.ts`, `geometryWorkerPool.ts`, `geometryCache.ts` (`GEOMETRY_GENERATOR_VERSION = 9`), `aburraGeometry.ts`, `TileStreamer.ts`, `AburraStreamingWorld.ts`, `CaldasWorld.tsx` y `tools/red-vial/audit.ts`: caché LRU de `TileData` + `DecodedHeightGrid` fuera del anillo en el worker, caché de grupos por `groupKey` y datos de puente en el inspector (`Grupo puente`, `Capa puente`, `Gálibo mín.`, `Pend. máx. rampa`, `Imposible`, `Causa`).
+  - Tests nuevos en `src/world/streaming/bridgeSolver.test.ts` (**6/6 PASS**): cruce de borde byte a byte idéntico, paso a desnivel sintético `>= 5.5 m` con rampa `<= 8%`, intercambio sintético de 3 capas, rampa tras cruce anclado sin escalón, puente plano sin obstáculos ni pilas y determinismo.
+
+- **Comparación `npx tsx tools/red-vial/audit.ts --muestra` (`51` tiles, `130.6 s`)**:
+
+| Invariante | Base (2026-12-23) | Después | Cambio / Notas |
+|---|---|---|---|
+| **I1** (costuras borde `> 1 cm`) | `42` pts (`max 5.7684 m`) | `46` pts (**`max 2.673 m`**) | Pico máx. `-53.7%` (`22_20 <-> 23_20`: `26.78 m → 0.0036 m`) |
+| **I2** (superficies sin entierro) | `41 005` (`14 844` borde) | **`39 063`** (`13 849` borde) | Mejor (`-1 942`) |
+| **I3** (andenes sobre calzada) | `81.58 m²` | **`74.88 m²`** | Mejor (`-6.70 m²`) |
+| **I4** (solapes calzada/puente) | `4 691.07 m²` | **`4 186.35 m²`** | Mejor (`-504.72 m²`); el remanente es calzada-calzada y tableros gemelos paralelos `L1` |
+| **I5** (uniones/bocas) | `23 511` | **`23 135`** | Mejor (`-376`) |
+| **I6** (pendiente/curvatura) | `90.42%` | `88.57%` (`43 181 / 48 752`) | `-1.85%` por rampas elevadas `+1.2 m` adicionales (intrados de viga) y `quebradas` flotantes |
+| **I7** (`puente_calzada`) | `762` | **`15`** | **`-98.0%`** (en solo 4 tiles: `19_45`: 6, `21_44`: 6, `22_46`: 2, `8_21`: 1) |
+| **I7** (`puente_agua`) | `22` | **`0`** | **`-100%`** |
+| **I7** (`tableros_injustificados_12m`) | — | **`0`** | OK |
+| **I7** (`tunel`) | `10` | `10` | Falsos positivos preexistentes en `17_35` (`roadClass: 4` sin `yDm` omitidos del render) |
+| **I8** (extremos de puente) | `66 / 76` | `72 / 75` | `22_38` y `22_39` ya quedan sin `I8`; la medición `±0.3 m` (`0.6 m`) en `redVialAudit.ts` marca `0.048 m > 0.01 m` sobre cualquier rampa continua de `8%` |
+| **I9** (saltos terreno `> 4 m`) | `1 511` | `1 555` | `+44` alrededor de estribos elevados por gálibo real de intrados |
+| **I10** (muros) | `36` | `52` (`314` muros, `0` alas borde) | `+16` por rampas nuevas |
+| **I11** (agua plana) | — | `6` (`inclinados_2pct: 0`, `agua_sobre_calzada: 6`) | — |
+| **I12** (edificios) | `148.19 m²` | `148.19 m²` (`0` violando) | Igual |
+| **I14** (geometría válida) | `254` (`0` NaN) | **`254`** (`0` NaN) | Igual |
+| **I15** (cobertura) | `99.64%` | **`99.65%`** | PASS |
+
+- **Puntos de control de puente requeridos (`I7` tras el cambio)**:
+  - Libres de `I7`: `21_38 (239.6, 163.3)`, `22_38 (-161.2, 195.2)` (también sin `I8`), `22_39 (18.5, -217.3)` (también sin `I8`), `23_39 (-163.8, -12.5)`, `22_40 (-87.5, 246.3)`, `10_54 (-170.3, 35.8)`.
+  - Pendientes: `22_41 (-132.0, -228.7)` y `22_41 (-157.0, -146.4)` (intercambio multicapa `L1/L2` con estribo de `971081738` y vía `971077672` `L-1`).
+
+- **Lista `puentes_imposibles` reportada por `audit.ts --muestra` (`22` grupos; meta `<= 10` pendiente de resolver los 4 de `waterProfile.ts` flotante y los accesos cortos urbanos)**:
+  - `bg_016503c422165699` | `L1` | `14_48` | `osm=43157973` | gálibo `5.65/4.50 m` | pend. `48.9%` | pendiente excede 12% por acceso corto
+  - `bg_1ac20f9b080bbb5d` | `L1` | `23_37` | `osm=1020678473` | gálibo `2.73/4.50 m` | pend. `27.0%` | pendiente excede 12% por acceso corto
+  - `bg_35c3be2df088dcbc` | `L1` | `24_23` | `osm=36828517` | gálibo `2.23/4.50 m` | pend. `74.4%` | pendiente excede 12% por acceso corto
+  - `bg_364ed5e477dc3b2d` | `L1` | `21_31` | `osm=31482290` | gálibo `5.65/4.50 m` | pend. `214.6%` | rampa demasiado corta (12%)
+  - `bg_5aa614d991723b4f` | `L1` | `23_37` | `osm=1020887541` | gálibo `1.65/4.50 m` | pend. `72.0%` | rampa demasiado corta (12%)
+  - `bg_65c59e59200f44d9` | `L1` | `20_40` | `osm=351476437` | gálibo `3.45/4.50 m` | pend. `30.1%` | pendiente excede 12% por acceso corto
+  - `bg_75e9bec3b291fbc3` | `L1` | `22_46` | `osm=576533577` | gálibo `5.65/4.50 m` | pend. `172.3%` | rampa demasiado corta (12%)
+  - `bg_8f29ef012a6b3c3d` | `L1` | `17_22` | `osm=447230471` | gálibo `1.65/4.50 m` | pend. `170.6%` | rampa demasiado corta (12%)
+  - `bg_944dc2d9f5346965` | `L1` | `23_24` | `osm=343211415` | gálibo `5.65/4.50 m` | pend. `20.4%` | pendiente excede 12% por acceso corto
+  - `bg_a349c07450f13249` | `L1` | `24_23` | `osm=36828280` | gálibo `1.78/4.50 m` | pend. `198.4%` | pendiente excede 12% por acceso corto
+  - `bg_b4b2bc9e7750063b` | `L1` | `23_37` | `osm=30668093` | gálibo `5.65/4.50 m` | pend. `133.3%` | rampa demasiado corta (12%)
+  - `bg_b876c62212cfeab6` | `L1` | `17_22` | `osm=320096070` | gálibo `4.76/4.50 m` | pend. `45.9%` | pendiente excede 12% por acceso corto
+  - `bg_bdf49edbe8a791c3` | `L1` | `23_37` | `osm=352827768` | gálibo `7.19/4.50 m` | pend. `50.0%` | pendiente excede 12% por acceso corto
+  - `bg_c03413a80a6dcac2` | `L1` | `33_16` | `osm=1101374554` | gálibo `1.65/4.50 m` | pend. `1891.8%` | rampa demasiado corta (12%; `waterProfile.ts` flotante en quebrada empinada)
+  - `bg_d7810018c177a300` | `L1` | `22_20` | `osm=803911195` | gálibo `1.65/4.50 m` | pend. `1308.9%` | rampa demasiado corta (12%; `waterProfile.ts` flotante `~28 m` sobre el DTM en `22_20`)
+  - `bg_d83642adfd49c597` | `L1` | `31_32` | `osm=1000966981` | gálibo `5.65/4.50 m` | pend. `142.2%` | rampa demasiado corta (12%)
+  - `bg_db810664d926ccac` | `L1` | `22_20` | `osm=803911191` | gálibo `1.65/4.50 m` | pend. `253.8%` | rampa demasiado corta (12%; `waterProfile.ts` flotante en `22_20`)
+  - `bg_dd81098ae4fe6182` | `L1` | `22_20` | `osm=803911193` | gálibo `1.65/4.50 m` | pend. `886.2%` | rampa demasiado corta (12%; `waterProfile.ts` flotante en `22_20`)
+  - `bg_e50671e612267d74` | `L1` | `23_37` | `osm=1020598507` | gálibo `5.65/4.50 m` | pend. `200.8%` | rampa demasiado corta (12%)
+  - `bg_fba34b6868244bf0` | `L1` | `19_31` | `osm=972130362` | gálibo `5.65/4.50 m` | pend. `72.2%` | rampa demasiado corta (12%)
+  - `bg_fca34cfbee10165b` | `L1` | `19_31` | `osm=972130363` | gálibo `5.65/4.50 m` | pend. `143.3%` | rampa demasiado corta (12%)
+  - `bg_4b450feb35805f71` | `L2` | `19_31` | `osm=29595526,972130366` | gálibo `5.65/4.50 m` | pend. `45.8%` | pendiente excede 12% por acceso corto
+
+
 ## Problemas conocidos
 - En el grafo global completo (13 regiones integradas: `caldas`..`bello`), el `98.10%` está conectado (`310 903 / 316 927` nodos, `633 395` aristas dirigidas) y todas las rutas A* bidireccionales conectan en `3.2–18.3 ms` en caliente (`21.4 ms` en frío para `bello -> caldas`).
 - En `bello`, `44 059 / 44 300` celdas de `boundaryGrid` (repartidas en los `443` tiles) no tienen polígono de barrio en OSM y resuelven limpiamente al nombre del municipio (`Bello`, `Medellín`, `Copacabana` o `San Pedro de Los Milagros`); solo `7` barrios limítrofes aparecen (`Llano de Ovejas`, `Comuna 6 - Doce de Octubre`, `Comuna 1 - Popular`, `Comuna 5 - Castilla`, `El Picacho`, `El Carmelo`, `Comuna 2 - Santa Cruz`). Hay `75` tramos `subway` sin nombre en talleres/Patios de Bello (`27_11`, `27_12`, `28_11`, `27_13`, `30_9`, `28_10`), `1` túnel sin nombre (`25_13`), `6` postes `street_lamp` y `0` `bus_station`.

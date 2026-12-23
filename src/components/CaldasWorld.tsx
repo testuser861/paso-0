@@ -3486,6 +3486,38 @@ export const CaldasWorld: React.FC<CaldasWorldProps> = ({
                 <span className="text-right text-amber-200/80">
                   {roadInspectorHit.dtmY !== null ? `${roadInspectorHit.dtmY.toFixed(2)} m` : 'Fase 1'}
                 </span>
+                {roadInspectorHit.bridgeGroupKey && (
+                  <>
+                    <span className="text-[#f4f1ea]/65">Grupo puente</span>
+                    <span className="text-right font-semibold text-sky-200 truncate">
+                      {roadInspectorHit.bridgeGroupKey}
+                    </span>
+                    <span className="text-[#f4f1ea]/65">Capa puente</span>
+                    <span className="text-right font-semibold">{roadInspectorHit.bridgeLayer ?? 0}</span>
+                    <span className="text-[#f4f1ea]/65">Gálibo mín.</span>
+                    <span className="text-right font-semibold">
+                      {roadInspectorHit.bridgeMinClearanceM !== null && roadInspectorHit.bridgeMinClearanceM !== undefined
+                        ? `${roadInspectorHit.bridgeMinClearanceM.toFixed(2)} m`
+                        : 'sin obstáculo'}
+                    </span>
+                    <span className="text-[#f4f1ea]/65">Pend. máx. rampa</span>
+                    <span className="text-right font-semibold">
+                      {`${(roadInspectorHit.bridgeMaxRampSlopePct ?? 0).toFixed(1)}%`}
+                    </span>
+                    <span className="text-[#f4f1ea]/65">Imposible</span>
+                    <span className={`text-right font-semibold ${roadInspectorHit.bridgeImpossible ? 'text-rose-300' : 'text-emerald-300'}`}>
+                      {roadInspectorHit.bridgeImpossible ? 'SÍ' : 'No'}
+                    </span>
+                    {roadInspectorHit.bridgeImpossible && roadInspectorHit.bridgeImpossibleCause && (
+                      <>
+                        <span className="text-[#f4f1ea]/65">Causa</span>
+                        <span className="text-right text-rose-200/90 leading-tight break-words">
+                          {roadInspectorHit.bridgeImpossibleCause}
+                        </span>
+                      </>
+                    )}
+                  </>
+                )}
               </div>
             ) : (
               <div className="text-[#f4f1ea]/60">Apunta sobre una vía, cruce, andén o terreno…</div>
