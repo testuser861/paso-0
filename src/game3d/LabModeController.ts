@@ -35,7 +35,11 @@ import {
   applyConstantSlope,
   closestPointOnSegmentXZ,
   computeSnapPoint,
+  findLinkedJunctionNodes,
+  findModularSegmentAtPoint,
+  findRoadCrossingSplitPoints,
   getRoadPreset,
+  projectCutPointOnRoad,
   sampleQuadraticBezier,
   simplifyAndSmoothFreehand,
   smoothRoadHeights,
@@ -49,6 +53,8 @@ import {
   type LabToolId,
   type LabValidationMetrics,
   type LabWorldRoad,
+  type LinkedJunctionNode,
+  type ModularRoadSegment,
   type WorldBuildingFootprint,
 } from '../world/streaming/labTools';
 import type { InvariantId } from '../world/streaming/redVialAudit';
@@ -74,6 +80,8 @@ export interface LabUiSnapshot {
   hoveredRoad: LabWorldRoad | null;
   selectedRoad: LabWorldRoad | null;
   selectedNodeIndex: number | null;
+  selectedSegmentRange: { startIdx: number; endIdx: number; isPartial: boolean; lengthM: number } | null;
+  editSegmentOnly: boolean;
   previewMetrics: LabValidationMetrics | null;
   snapLabel: string | null;
   errorMessage: string | null;
@@ -142,7 +150,12 @@ export class LabModeController {
 
   // Selection & drawing state
   private hoveredRoad: LabWorldRoad | null = null;
+  private hoveredSegment: ModularRoadSegment | null = null;
+  private hoveredHandle: { kind: 'node' | 'mid'; index: number } | null = null;
+  private splitCutPreviewPoint: LabWorldPoint | null = null;
   private selectedRoadOsmId: number | null = null;
+  private selectedSegmentRange: { startIdx: number; endIdx: number; isPartial: boolean; lengthM: number } | null = null;
+  private editSegmentOnly = true;
   private selectedNodeIndex: number | null = null;
   private buildPoints: LabWorldPoint[] = [];
   private freehandRaw: LabWorldPoint[] = [];
@@ -162,6 +175,7 @@ export class LabModeController {
   private dragStartY = 0;
   private dragInitialNodeY = 0;
   private workingRoadPoints: LabWorldPoint[] | null = null;
+  private linkedDragNodes: Array<{ item: LinkedJunctionNode; points: LabWorldPoint[] }> = [];
 
   // Keyboard held state for smooth camera pan/rotate
   private readonly keysHeld = new Set<string>();
@@ -988,8 +1002,35 @@ export class LabModeController {
   selectRoadById(osmId: number | null): void {
     this.selectedRoadOsmId = osmId;
     this.selectedNodeIndex = null;
+    this.selectedSegmentRange = null;
+    this.editSegmentOnly = true;
     this.rebuildHighlightsAndHandles();
     this.emitSnapshot(true);
+  }
+
+  setEditSegmentOnly(onlySegment: boolean): void {
+    this.editSegmentOnly = onlySegment;
+    this.rebuildHighlightsAndHandles();
+    this.emitSnapshot(true);
+  }
+
+  private getActiveSelectedSegment(road: LabWorldRoad): ModularRoadSegment | null {
+    if (!this.editSegmentOnly || !this.selectedSegmentRange || !this.selectedSegmentRange.isPartial) return null;
+    const lastIdx = road.points.length - 1;
+    const startIdx = Math.max(0, Math.min(this.selectedSegmentRange.startIdx, lastIdx - 1));
+    const endIdx = Math.max(startIdx + 1, Math.min(this.selectedSegmentRange.endIdx, lastIdx));
+    if (startIdx === 0 && endIdx === lastIdx) return null;
+    return {
+      road,
+      startIdx,
+      endIdx,
+      segIdx: startIdx,
+      points: road.points.slice(startIdx, endIdx + 1).map((p) => ({ ...p })),
+      before: startIdx > 0 ? road.points.slice(0, startIdx + 1).map((p) => ({ ...p })) : null,
+      after: endIdx < lastIdx ? road.points.slice(endIdx).map((p) => ({ ...p })) : null,
+      isPartial: true,
+      lengthM: this.selectedSegmentRange.lengthM,
+    };
   }
 
   upgradeSelectedRoad(patch: {
@@ -1009,6 +1050,62 @@ export class LabModeController {
     if (patch.sidewalkRight !== undefined) parts.push(`andén der=${patch.sidewalkRight ? 'sí' : 'no'}`);
     if (patch.bridge !== undefined) parts.push(`puente=${patch.bridge ? 'sí' : 'no'}`);
     if (patch.tunnel !== undefined) parts.push(`túnel=${patch.tunnel ? 'sí' : 'no'}`);
+
+    const seg = this.getActiveSelectedSegment(road);
+    if (seg) {
+      // Split out only the selected modular block atomically in 1 undo step
+      const ops: Array<
+        | { kind: 'add'; road: Parameters<TileEditStore['addNewRoad']>[1] }
+        | { kind: 'modify'; osmId: number; label: string; changes: Record<string, unknown>; summary: string }
+      > = [];
+      const baseProps = {
+        roadClass: road.roadClass,
+        widthM: road.widthM,
+        oneway: road.oneway,
+        name: road.name,
+        bridge: road.bridge,
+        tunnel: road.tunnel,
+        layer: road.layer,
+        sidewalkLeft: road.sidewalkLeft,
+        sidewalkRight: road.sidewalkRight,
+      };
+      const patchedProps = {
+        ...baseProps,
+        ...patch,
+        layer:
+          patch.bridge === true ? 1 : patch.tunnel === true ? -1 : patch.bridge === false || patch.tunnel === false ? 0 : baseProps.layer,
+      };
+      const summary = `Tramo de ${road.label}: ${parts.join(', ')}`;
+      if (seg.before && seg.after) {
+        ops.push({ kind: 'modify', osmId: road.osmId, label: road.label, changes: { points: seg.before }, summary: `Vía ${road.label}: tramo inicial` });
+        ops.push({ kind: 'add', road: { ...patchedProps, points: seg.points, summary } });
+        ops.push({ kind: 'add', road: { ...baseProps, points: seg.after, summary: `Vía ${road.label}: tramo final` } });
+        const { createdIds } = this.editStore.commitTileOps(road.tileKey, ops, summary);
+        if (createdIds[0]) {
+          this.selectedRoadOsmId = createdIds[0].numericId;
+          this.selectedSegmentRange = null;
+        }
+      } else if (seg.before) {
+        ops.push({ kind: 'modify', osmId: road.osmId, label: road.label, changes: { points: seg.before }, summary: `Vía ${road.label}: tramo conservado` });
+        ops.push({ kind: 'add', road: { ...patchedProps, points: seg.points, summary } });
+        const { createdIds } = this.editStore.commitTileOps(road.tileKey, ops, summary);
+        if (createdIds[0]) {
+          this.selectedRoadOsmId = createdIds[0].numericId;
+          this.selectedSegmentRange = null;
+        }
+      } else if (seg.after) {
+        ops.push({ kind: 'modify', osmId: road.osmId, label: road.label, changes: { points: seg.after }, summary: `Vía ${road.label}: tramo conservado` });
+        ops.push({ kind: 'add', road: { ...patchedProps, points: seg.points, summary } });
+        const { createdIds } = this.editStore.commitTileOps(road.tileKey, ops, summary);
+        if (createdIds[0]) {
+          this.selectedRoadOsmId = createdIds[0].numericId;
+          this.selectedSegmentRange = null;
+        }
+      }
+      this.setStatus(summary);
+      return;
+    }
+
     const summary = `Vía ${road.label}: ${parts.join(', ')}`;
     this.editStore.modifyRoad(road.tileKey, road.osmId, road.label, patch, summary);
     this.setStatus(summary);
@@ -1088,13 +1185,86 @@ export class LabModeController {
     this.setStatus(`Cruce nivelado a ${targetY.toFixed(1)} m (${count} vía(s)).`);
   }
 
+  private deleteModularSegment(seg: ModularRoadSegment): void {
+    const r = seg.road;
+    const baseProps = {
+      roadClass: r.roadClass,
+      widthM: r.widthM,
+      oneway: r.oneway,
+      name: r.name,
+      bridge: r.bridge,
+      tunnel: r.tunnel,
+      layer: r.layer,
+      sidewalkLeft: r.sidewalkLeft,
+      sidewalkRight: r.sidewalkRight,
+    };
+    if (!seg.before && !seg.after) {
+      this.editStore.deleteRoad(r.tileKey, r.osmId, r.label, `Vía ${r.label} borrada`);
+      this.setStatus(`Calle ${r.label} borrada.`);
+    } else if (seg.before && !seg.after) {
+      this.editStore.commitTileOps(
+        r.tileKey,
+        [{ kind: 'modify', osmId: r.osmId, label: r.label, changes: { points: seg.before }, summary: `Tramo final de ${r.label} borrado` }],
+        `Tramo de ${r.label} borrado`
+      );
+      this.setStatus(`Tramo borrado (${Math.round(seg.lengthM)} m). El resto de la calle sigue intacto.`);
+    } else if (!seg.before && seg.after) {
+      this.editStore.commitTileOps(
+        r.tileKey,
+        [{ kind: 'modify', osmId: r.osmId, label: r.label, changes: { points: seg.after }, summary: `Tramo inicial de ${r.label} borrado` }],
+        `Tramo de ${r.label} borrado`
+      );
+      this.setStatus(`Tramo borrado (${Math.round(seg.lengthM)} m). El resto de la calle sigue intacto.`);
+    } else if (seg.before && seg.after) {
+      this.editStore.commitTileOps(
+        r.tileKey,
+        [
+          { kind: 'modify', osmId: r.osmId, label: r.label, changes: { points: seg.before }, summary: `Vía ${r.label}: tramo A conservado` },
+          { kind: 'add', road: { ...baseProps, points: seg.after, summary: `Vía ${r.label}: tramo B conservado` } },
+        ],
+        `Tramo central de ${r.label} borrado`
+      );
+      this.setStatus(`Tramo central borrado (${Math.round(seg.lengthM)} m). Los dos extremos siguen intactos.`);
+    }
+    if (this.selectedRoadOsmId === r.osmId) {
+      this.selectedRoadOsmId = null;
+      this.selectedSegmentRange = null;
+      this.selectedNodeIndex = null;
+    }
+  }
+
   deleteSelectedRoad(): void {
     const road = this.getSelectedRoad();
     if (!road) return;
-    this.editStore.deleteRoad(road.tileKey, road.osmId, road.label, `Vía ${road.label} borrada`);
-    this.selectedRoadOsmId = null;
+    const seg = this.getActiveSelectedSegment(road);
+    if (seg) {
+      this.deleteModularSegment(seg);
+    } else {
+      this.editStore.deleteRoad(road.tileKey, road.osmId, road.label, `Vía ${road.label} borrada`);
+      this.selectedRoadOsmId = null;
+      this.selectedSegmentRange = null;
+      this.selectedNodeIndex = null;
+      this.setStatus(`Calle ${road.label} borrada.`);
+    }
+  }
+
+  deleteSelectedNode(): void {
+    const road = this.getSelectedRoad();
+    if (!road || this.selectedNodeIndex === null) return;
+    if (road.points.length <= 2) {
+      this.setError('Una calle necesita al menos 2 puntos. Usa Borrar para quitarla.');
+      return;
+    }
+    const nextPts = road.points.filter((_p, idx) => idx !== this.selectedNodeIndex);
+    this.editStore.modifyRoad(
+      road.tileKey,
+      road.osmId,
+      road.label,
+      { points: nextPts },
+      `Vía ${road.label}: punto ${this.selectedNodeIndex + 1} borrado`
+    );
     this.selectedNodeIndex = null;
-    this.setStatus(`Vía ${road.label} borrada.`);
+    this.setStatus(`Punto quitado de ${road.label}.`);
   }
 
   // ---------------------------------------------------------------------------
@@ -1239,6 +1409,14 @@ export class LabModeController {
         }));
         if (handle.kind === 'node') {
           this.selectedNodeIndex = handle.index;
+          this.linkedDragNodes = findLinkedJunctionNodes(road, handle.index, this.cachedRoads, 2.0).map((item) => ({
+            item,
+            points: item.road.points.map((p) => ({
+              x: p.x,
+              z: p.z,
+              y: p.y ?? this.sampleTerrainY(p.x, p.z),
+            })),
+          }));
           if (e.shiftKey) {
             this.pointerMode = 'dragHeight';
             this.dragNodeIdx = handle.index;
@@ -1252,6 +1430,7 @@ export class LabModeController {
           return;
         }
         if (handle.kind === 'mid') {
+          this.linkedDragNodes = [];
           // Insert a curve control vertex at segment midpoint immediately
           const a = this.workingRoadPoints[handle.index];
           const b = this.workingRoadPoints[handle.index + 1];
@@ -1322,6 +1501,9 @@ export class LabModeController {
       const deltaY = (this.dragStartY - e.clientY) * 0.12;
       const ny = Math.round((this.dragInitialNodeY + deltaY) * 10) / 10;
       this.workingRoadPoints[this.dragNodeIdx].y = ny;
+      for (const linked of this.linkedDragNodes) {
+        linked.points[linked.item.nodeIndex].y = ny;
+      }
       this.previewWorkingRoad();
       return;
     }
@@ -1337,11 +1519,13 @@ export class LabModeController {
           snapAngles15: false,
           snapGuides: false,
         }, this.selectedRoadOsmId ?? undefined);
-        this.workingRoadPoints[idx] = {
-          x: snap.x,
-          z: snap.z,
-          y: snap.y ?? this.workingRoadPoints[idx].y ?? this.sampleTerrainY(snap.x, snap.z),
-        };
+        const ny = snap.y ?? this.workingRoadPoints[idx].y ?? this.sampleTerrainY(snap.x, snap.z);
+        this.workingRoadPoints[idx] = { x: snap.x, z: snap.z, y: ny };
+        if (this.pointerMode === 'dragNode') {
+          for (const linked of this.linkedDragNodes) {
+            linked.points[linked.item.nodeIndex] = { x: snap.x, z: snap.z, y: ny };
+          }
+        }
         this.previewWorkingRoad();
       }
       return;
@@ -1373,21 +1557,51 @@ export class LabModeController {
       y: snap.y ?? this.sampleTerrainY(snap.x, snap.z) + this.elevationOffsetM,
     };
 
-    if (snap.kind === 'node' || snap.kind === 'road') {
-      this.snapRingMesh.visible = true;
-      this.snapRingMesh.position.set(snap.x, (this.cursorWorld.y ?? worldHit.y) + 0.6, snap.z);
-    } else {
-      this.snapRingMesh.visible = false;
-    }
-
     if (this.tool === 'build' || this.tool === 'connect') {
+      if (snap.kind === 'node' || snap.kind === 'road') {
+        this.snapRingMesh.visible = true;
+        this.snapRingMesh.position.set(snap.x, (this.cursorWorld.y ?? worldHit.y) + 0.6, snap.z);
+      } else {
+        this.snapRingMesh.visible = false;
+      }
       this.updateGhostPreview();
       this.emitSnapshot(false);
     } else {
-      const prevId = this.hoveredRoad?.osmId ?? null;
       const nextHover = this.findClosestRoad(worldHit.x, worldHit.z);
-      if ((nextHover?.osmId ?? null) !== prevId) {
-        this.hoveredRoad = nextHover;
+      const nextSeg =
+        nextHover && (this.tool === 'demolish' || this.tool === 'upgrade' || this.tool === 'select')
+          ? findModularSegmentAtPoint(nextHover, worldHit.x, worldHit.z, this.cachedRoads, { wholeRoad: e.shiftKey })
+          : null;
+      const nextHandle =
+        this.tool === 'move' ? this.findClosestHandleOnSelected(worldHit.x, worldHit.z) : null;
+      const nextCut =
+        this.tool === 'split' && nextHover
+          ? projectCutPointOnRoad(nextHover, worldHit.x, worldHit.z, (x, z) => this.sampleTerrainY(x, z))?.point ?? null
+          : null;
+
+      if (nextCut) {
+        this.snapRingMesh.visible = true;
+        this.snapRingMesh.position.set(nextCut.x, (nextCut.y ?? worldHit.y) + 0.85, nextCut.z);
+      } else if (snap.kind === 'node' || snap.kind === 'road') {
+        this.snapRingMesh.visible = true;
+        this.snapRingMesh.position.set(snap.x, (this.cursorWorld.y ?? worldHit.y) + 0.6, snap.z);
+      } else {
+        this.snapRingMesh.visible = false;
+      }
+
+      const hoverChanged =
+        (nextHover?.osmId ?? null) !== (this.hoveredRoad?.osmId ?? null) ||
+        (nextSeg?.startIdx ?? -1) !== (this.hoveredSegment?.startIdx ?? -1) ||
+        (nextSeg?.endIdx ?? -1) !== (this.hoveredSegment?.endIdx ?? -1) ||
+        (nextHandle?.kind ?? '') !== (this.hoveredHandle?.kind ?? '') ||
+        (nextHandle?.index ?? -1) !== (this.hoveredHandle?.index ?? -1);
+
+      this.hoveredRoad = nextHover;
+      this.hoveredSegment = nextSeg;
+      this.hoveredHandle = nextHandle;
+      this.splitCutPreviewPoint = nextCut;
+
+      if (hoverChanged) {
         this.rebuildHighlightsAndHandles();
         this.emitSnapshot(false);
       }
@@ -1428,20 +1642,40 @@ export class LabModeController {
       if (road) {
         const labelAction =
           this.pointerMode === 'dragHeight'
-            ? `altura de nodo ${this.dragNodeIdx}`
+            ? `altura de punto ${this.dragNodeIdx + 1}`
             : this.pointerMode === 'dragMid'
               ? 'curvatura'
-              : `nodo ${this.dragNodeIdx} movido`;
-        this.editStore.modifyRoad(
-          road.tileKey,
-          road.osmId,
-          road.label,
-          { points: this.workingRoadPoints },
-          `Vía ${road.label}: ${labelAction}`
-        );
-        this.setStatus(`Actualizada vía ${road.label}.`);
+              : `punto ${this.dragNodeIdx + 1} movido`;
+        const opsByTile = new Map<
+          string,
+          Array<{ kind: 'modify'; osmId: number; label: string; changes: { points: LabWorldPoint[] }; summary: string }>
+        >();
+        const pushOp = (tileKey: string, osmId: number, label: string, points: LabWorldPoint[], summary: string) => {
+          let arr = opsByTile.get(tileKey);
+          if (!arr) {
+            arr = [];
+            opsByTile.set(tileKey, arr);
+          }
+          arr.push({ kind: 'modify', osmId, label, changes: { points }, summary });
+        };
+        pushOp(road.tileKey, road.osmId, road.label, this.workingRoadPoints, `Vía ${road.label}: ${labelAction}`);
+        for (const linked of this.linkedDragNodes) {
+          pushOp(
+            linked.item.road.tileKey,
+            linked.item.road.osmId,
+            linked.item.road.label,
+            linked.points,
+            `Esquina unida en ${linked.item.road.label}`
+          );
+        }
+        opsByTile.forEach((ops, tk) => {
+          this.editStore.commitTileOps(tk, ops, `Calle ${road.label}: ${labelAction}`);
+        });
+        const extra = this.linkedDragNodes.length > 0 ? ` (+${this.linkedDragNodes.length} conectada/s)` : '';
+        this.setStatus(`Actualizada ${road.label}${extra}.`);
       }
       this.workingRoadPoints = null;
+      this.linkedDragNodes = [];
       this.pointerMode = 'none';
       this.dragNodeIdx = -1;
       this.dragMidSegIdx = -1;
@@ -1460,6 +1694,21 @@ export class LabModeController {
       const picked = this.findClosestRoad(worldHit.x, worldHit.z);
       this.selectedRoadOsmId = picked?.osmId ?? null;
       this.selectedNodeIndex = null;
+      if (picked) {
+        const seg = findModularSegmentAtPoint(picked, worldHit.x, worldHit.z, this.cachedRoads, {
+          wholeRoad: e.shiftKey,
+        });
+        this.selectedSegmentRange = {
+          startIdx: seg.startIdx,
+          endIdx: seg.endIdx,
+          isPartial: seg.isPartial,
+          lengthM: seg.lengthM,
+        };
+        this.editSegmentOnly = seg.isPartial && !e.shiftKey;
+      } else {
+        this.selectedSegmentRange = null;
+        this.editSegmentOnly = true;
+      }
       this.rebuildHighlightsAndHandles();
       this.emitSnapshot(true);
       return;
@@ -1468,11 +1717,15 @@ export class LabModeController {
     if (this.tool === 'demolish') {
       const picked = this.findClosestRoad(worldHit.x, worldHit.z);
       if (picked) {
-        this.editStore.deleteRoad(picked.tileKey, picked.osmId, picked.label, `Vía ${picked.label} borrada`);
-        if (this.selectedRoadOsmId === picked.osmId) this.selectedRoadOsmId = null;
-        this.setStatus(`Vía ${picked.label} borrada.`);
+        const seg = findModularSegmentAtPoint(picked, worldHit.x, worldHit.z, this.cachedRoads, {
+          wholeRoad: e.shiftKey,
+        });
+        this.deleteModularSegment(seg);
+        this.hoveredRoad = null;
+        this.hoveredSegment = null;
+        this.rebuildHighlightsAndHandles();
       } else {
-        this.setError('No hay ninguna vía bajo el cursor para demoler.');
+        this.setError('Apunta a una calle para borrarla.');
       }
       return;
     }
@@ -1480,35 +1733,38 @@ export class LabModeController {
     if (this.tool === 'split') {
       const picked = this.findClosestRoad(worldHit.x, worldHit.z);
       if (!picked) {
-        this.setError('Haz clic sobre una vía para dividirla.');
+        this.setError('Haz clic sobre una calle para partirla.');
         return;
       }
       const split = splitPolylineAtPoint(picked.points, worldHit.x, worldHit.z, (x, z) => this.sampleTerrainY(x, z));
       if (!split) {
-        this.setError('No se pudo dividir la vía en ese punto.');
+        this.setError('No se pudo partir la calle en ese punto.');
         return;
       }
-      this.editStore.modifyRoad(
+      this.editStore.commitTileOps(
         picked.tileKey,
-        picked.osmId,
-        picked.label,
-        { points: split.first },
-        `Vía ${picked.label}: dividida (tramo A)`
+        [
+          { kind: 'modify', osmId: picked.osmId, label: picked.label, changes: { points: split.first }, summary: `Vía ${picked.label}: partida (tramo A)` },
+          {
+            kind: 'add',
+            road: {
+              roadClass: picked.roadClass,
+              widthM: picked.widthM,
+              oneway: picked.oneway,
+              name: picked.name,
+              bridge: picked.bridge,
+              tunnel: picked.tunnel,
+              layer: picked.layer,
+              sidewalkLeft: picked.sidewalkLeft,
+              sidewalkRight: picked.sidewalkRight,
+              points: split.second,
+              summary: `Vía ${picked.label}: partida (tramo B)`,
+            },
+          },
+        ],
+        `Calle ${picked.label} partida en 2 tramos`
       );
-      this.editStore.addNewRoad(picked.tileKey, {
-        roadClass: picked.roadClass,
-        widthM: picked.widthM,
-        oneway: picked.oneway,
-        name: picked.name,
-        bridge: picked.bridge,
-        tunnel: picked.tunnel,
-        layer: picked.layer,
-        sidewalkLeft: picked.sidewalkLeft,
-        sidewalkRight: picked.sidewalkRight,
-        points: split.second,
-        summary: `Vía ${picked.label}: dividida (tramo B)`,
-      });
-      this.setStatus(`Vía ${picked.label} dividida en 2 tramos.`);
+      this.setStatus(`Calle ${picked.label} partida en 2 tramos independientes.`);
       return;
     }
 
@@ -1526,7 +1782,7 @@ export class LabModeController {
       };
       if (!this.connectStartPoint) {
         this.connectStartPoint = pt;
-        this.setStatus('Ahora haz clic en el segundo extremo o vía para conectar.');
+        this.setStatus('Ahora haz clic en el segundo extremo o calle para unir.');
       } else {
         this.commitNewRoadFromPoints([this.connectStartPoint, pt]);
         this.connectStartPoint = null;
@@ -1552,8 +1808,11 @@ export class LabModeController {
         if (this.buildPoints.length === 0) {
           this.buildPoints = [pt];
         } else {
-          this.commitNewRoadFromPoints([this.buildPoints[0], pt]);
-          this.buildPoints = [];
+          const ok = this.commitNewRoadFromPoints([this.buildPoints[0], pt]);
+          if (ok) {
+            // Cities: Skylines continuous chaining! Click right or Esc to stop chaining.
+            this.buildPoints = [pt];
+          }
           this.clearGroup(this.ghostGroup);
           this.clearGroup(this.guideGroup);
           this.lastMetrics = null;
@@ -1563,8 +1822,10 @@ export class LabModeController {
           this.buildPoints.push(pt);
         } else {
           const curve = sampleQuadraticBezier(this.buildPoints[0], this.buildPoints[1], pt, 16);
-          this.commitNewRoadFromPoints(curve);
-          this.buildPoints = [];
+          const ok = this.commitNewRoadFromPoints(curve);
+          if (ok) {
+            this.buildPoints = [pt];
+          }
           this.clearGroup(this.ghostGroup);
           this.clearGroup(this.guideGroup);
           this.lastMetrics = null;
@@ -1600,6 +1861,11 @@ export class LabModeController {
     }
     if (code === 'Escape') {
       this.cancelCurrentEdit();
+      return;
+    }
+    if ((code === 'Delete' || code === 'Backspace') && this.selectedNodeIndex !== null && this.selectedRoadOsmId !== null) {
+      e.preventDefault();
+      this.deleteSelectedNode();
       return;
     }
     if (code === 'PageUp') {
@@ -1730,9 +1996,9 @@ export class LabModeController {
   // Road Creation & Geometry Rendering Helpers
   // ---------------------------------------------------------------------------
 
-  private commitNewRoadFromPoints(points: LabWorldPoint[]): void {
+  private commitNewRoadFromPoints(points: LabWorldPoint[]): boolean {
     const manifest = this.adapter.streamer.getManifest();
-    if (!manifest) return;
+    if (!manifest) return false;
     const preset = getRoadPreset(this.roadClass);
     const metrics = validateRoadDraft(
       points,
@@ -1744,7 +2010,7 @@ export class LabModeController {
     );
     if (!metrics.valid) {
       this.setError(metrics.reasons[0] ?? 'Trazo inválido.');
-      return;
+      return false;
     }
     const ownerTileKey = worldToTileCoords(points[0].x, points[0].z, manifest).key;
     const roundedPts: LabWorldPoint[] = points.map((p) => ({
@@ -1752,25 +2018,66 @@ export class LabModeController {
       z: Math.round(p.z * 10) / 10,
       y: p.y !== undefined ? Math.round(p.y * 10) / 10 : Math.round((this.sampleTerrainY(p.x, p.z) + this.elevationOffsetM) * 10) / 10,
     }));
-    const id = this.editStore.getNextNewRoadId(ownerTileKey);
     const flags = metrics.autoBridge ? ' [puente]' : metrics.autoTunnel ? ' [túnel]' : '';
-    const summary = `Nueva vía ${id} (${preset.label.toLowerCase()}, ${preset.widthM.toFixed(1)} m, ${metrics.lengthM.toFixed(1)} m)${flags}`;
-    this.editStore.addNewRoad(ownerTileKey, {
-      id,
-      roadClass: this.roadClass,
-      widthM: preset.widthM,
-      oneway: 0,
-      name: '',
-      bridge: metrics.autoBridge,
-      tunnel: metrics.autoTunnel,
-      layer: metrics.autoBridge ? 1 : metrics.autoTunnel ? -1 : 0,
-      sidewalkLeft: preset.sidewalkDefault,
-      sidewalkRight: preset.sidewalkDefault,
-      points: roundedPts,
-      elevationOffsetM: this.elevationOffsetM || undefined,
-      summary,
-    });
-    this.setStatus(summary);
+    const summary = `Nueva ${preset.label.toLowerCase()} (${preset.widthM.toFixed(1)} m, ${metrics.lengthM.toFixed(0)} m)${flags}`;
+
+    // Auto-split crossed/T-junction surface roads so future edits & demolishes are immediately modular!
+    const splitTargets =
+      !metrics.autoBridge && !metrics.autoTunnel
+        ? findRoadCrossingSplitPoints(roundedPts, this.cachedRoads, (x, z) => this.sampleTerrainY(x, z), this.elevationOffsetM)
+        : [];
+    const ownerOps: Array<
+      | { kind: 'add'; road: Parameters<TileEditStore['addNewRoad']>[1] }
+      | { kind: 'modify'; osmId: number; label: string; changes: { points: LabWorldPoint[] }; summary: string }
+    > = [
+      {
+        kind: 'add',
+        road: {
+          roadClass: this.roadClass,
+          widthM: preset.widthM,
+          oneway: 0,
+          name: '',
+          bridge: metrics.autoBridge,
+          tunnel: metrics.autoTunnel,
+          layer: metrics.autoBridge ? 1 : metrics.autoTunnel ? -1 : 0,
+          sidewalkLeft: preset.sidewalkDefault,
+          sidewalkRight: preset.sidewalkDefault,
+          points: roundedPts,
+          elevationOffsetM: this.elevationOffsetM || undefined,
+          summary,
+        },
+      },
+    ];
+    for (const sp of splitTargets) {
+      const split = splitPolylineAtPoint(sp.road.points, sp.x, sp.z, (x, z) => this.sampleTerrainY(x, z));
+      if (!split) continue;
+      const targetOps = sp.road.tileKey === ownerTileKey ? ownerOps : [];
+      targetOps.push(
+        { kind: 'modify', osmId: sp.road.osmId, label: sp.road.label, changes: { points: split.first }, summary: `Cruce creado en ${sp.road.label} (A)` },
+        {
+          kind: 'add',
+          road: {
+            roadClass: sp.road.roadClass,
+            widthM: sp.road.widthM,
+            oneway: sp.road.oneway,
+            name: sp.road.name,
+            bridge: sp.road.bridge,
+            tunnel: sp.road.tunnel,
+            layer: sp.road.layer,
+            sidewalkLeft: sp.road.sidewalkLeft,
+            sidewalkRight: sp.road.sidewalkRight,
+            points: split.second,
+            summary: `Cruce creado en ${sp.road.label} (B)`,
+          },
+        }
+      );
+      if (sp.road.tileKey !== ownerTileKey) {
+        this.editStore.commitTileOps(sp.road.tileKey, targetOps, `Cruce en ${sp.road.label}`);
+      }
+    }
+    this.editStore.commitTileOps(ownerTileKey, ownerOps, summary);
+    this.setStatus(splitTargets.length > 0 ? `${summary} · cruce modular` : summary);
+    return true;
   }
 
   private buildRibbonGeometry(
@@ -1812,6 +2119,10 @@ export class LabModeController {
     const widthM = road?.widthM ?? 6.0;
     const geo = this.buildRibbonGeometry(this.workingRoadPoints, widthM + 0.6, 0.55);
     if (geo) this.ghostGroup.add(new THREE.Mesh(geo, this.matValidGhost));
+    for (const linked of this.linkedDragNodes) {
+      const lGeo = this.buildRibbonGeometry(linked.points, linked.item.road.widthM + 0.4, 0.52);
+      if (lGeo) this.ghostGroup.add(new THREE.Mesh(lGeo, this.matValidGhost));
+    }
   }
 
   private updateGhostPreview(): void {
@@ -1898,8 +2209,9 @@ export class LabModeController {
     this.clearGroup(this.handlesGroup);
 
     const selected = this.getSelectedRoad();
-    if (this.hoveredRoad && this.hoveredRoad.osmId !== selected?.osmId) {
-      const geo = this.buildRibbonGeometry(this.hoveredRoad.points, this.hoveredRoad.widthM + 1.0, 0.42);
+    if (this.hoveredRoad && (this.tool === 'demolish' || this.hoveredRoad.osmId !== selected?.osmId)) {
+      const hoverPts = this.hoveredSegment ? this.hoveredSegment.points : this.hoveredRoad.points;
+      const geo = this.buildRibbonGeometry(hoverPts, this.hoveredRoad.widthM + 1.0, 0.42);
       if (geo) {
         this.roadHighlightGroup.add(
           new THREE.Mesh(geo, this.tool === 'demolish' ? this.matDemolishRoad : this.matHoverRoad)
@@ -1908,30 +2220,38 @@ export class LabModeController {
     }
 
     if (selected) {
-      const geo = this.buildRibbonGeometry(selected.points, selected.widthM + 1.2, 0.52);
+      const activeSeg = this.getActiveSelectedSegment(selected);
+      const selPts = activeSeg ? activeSeg.points : selected.points;
+      const geo = this.buildRibbonGeometry(selPts, selected.widthM + 1.2, 0.52);
       if (geo) {
         this.roadHighlightGroup.add(new THREE.Mesh(geo, this.matSelectedRoad));
       }
 
       if (this.tool === 'move' || this.tool === 'select') {
-        const sphereGeo = new THREE.SphereGeometry(Math.max(1.2, this.distance * 0.011), 10, 8);
+        const baseR = Math.max(1.2, this.distance * 0.011);
+        const sphereGeo = new THREE.SphereGeometry(baseR, 12, 10);
         for (let i = 0; i < selected.points.length; i++) {
           const p = selected.points[i];
           const py = (p.y ?? this.sampleTerrainY(p.x, p.z)) + 1.0;
-          const m = new THREE.Mesh(sphereGeo.clone(), i === this.selectedNodeIndex ? this.matNodeSelected : this.matNodeHandle);
+          const isHovered = this.hoveredHandle?.kind === 'node' && this.hoveredHandle.index === i;
+          const isSelected = i === this.selectedNodeIndex;
+          const m = new THREE.Mesh(sphereGeo.clone(), isSelected || isHovered ? this.matNodeSelected : this.matNodeHandle);
           m.position.set(p.x, py, p.z);
+          if (isHovered) m.scale.setScalar(1.38);
           this.handlesGroup.add(m);
         }
         if (this.tool === 'move') {
-          const midGeo = new THREE.BoxGeometry(1.8, 1.0, 1.8);
+          const midGeo = new THREE.BoxGeometry(1.9, 1.0, 1.9);
           for (let i = 0; i < selected.points.length - 1; i++) {
             const a = selected.points[i];
             const b = selected.points[i + 1];
             const mx = (a.x + b.x) * 0.5;
             const mz = (a.z + b.z) * 0.5;
             const my = ((a.y ?? this.sampleTerrainY(a.x, a.z)) + (b.y ?? this.sampleTerrainY(b.x, b.z))) * 0.5 + 0.9;
-            const m = new THREE.Mesh(midGeo.clone(), this.matMidHandle);
+            const isHoveredMid = this.hoveredHandle?.kind === 'mid' && this.hoveredHandle.index === i;
+            const m = new THREE.Mesh(midGeo.clone(), isHoveredMid ? this.matNodeSelected : this.matMidHandle);
             m.position.set(mx, my, mz);
+            if (isHoveredMid) m.scale.setScalar(1.35);
             this.handlesGroup.add(m);
           }
           midGeo.dispose();
@@ -2007,6 +2327,8 @@ export class LabModeController {
       hoveredRoad: this.hoveredRoad,
       selectedRoad: this.getSelectedRoad(),
       selectedNodeIndex: this.selectedNodeIndex,
+      selectedSegmentRange: this.selectedSegmentRange,
+      editSegmentOnly: this.editSegmentOnly,
       previewMetrics: this.lastMetrics,
       snapLabel: this.lastSnap.label ?? null,
       errorMessage: this.errorMessage,

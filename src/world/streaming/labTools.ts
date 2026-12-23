@@ -629,3 +629,244 @@ export function splitPolylineAtPoint(
   if (first.length < 2 || second.length < 2) return null;
   return { first, second, splitPoint };
 }
+
+export interface ModularRoadSegment {
+  road: LabWorldRoad;
+  startIdx: number;
+  endIdx: number;
+  segIdx: number;
+  points: LabWorldPoint[];
+  before: LabWorldPoint[] | null;
+  after: LabWorldPoint[] | null;
+  isPartial: boolean;
+  lengthM: number;
+}
+
+/** True if node `idx` of `road` sits at an intersection with any other road. */
+export function isRoadJunctionNode(
+  road: LabWorldRoad,
+  idx: number,
+  allRoads: ReadonlyArray<LabWorldRoad>,
+  tolM = 3.2
+): boolean {
+  const pt = road.points[idx];
+  if (!pt) return false;
+  for (let i = 0; i < allRoads.length; i++) {
+    const other = allRoads[i];
+    if (other.osmId === road.osmId) continue;
+    // Check shared nodes/endpoints first
+    for (let j = 0; j < other.points.length; j++) {
+      const op = other.points[j];
+      if (Math.hypot(op.x - pt.x, op.z - pt.z) <= tolM) {
+        return true;
+      }
+    }
+    // Check T-junction touch along other road's segment
+    for (let j = 0; j < other.points.length - 1; j++) {
+      const a = other.points[j];
+      const b = other.points[j + 1];
+      const hit = closestPointOnSegmentXZ(pt.x, pt.z, a.x, a.z, b.x, b.z);
+      if (hit.dist <= tolM) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * Finds the modular Cities: Skylines segment ("tramo") of `road` under `(wx, wz)`.
+ * Stops at adjacent intersections so deleting/editing one block never wipes the whole avenue.
+ * When a road has no intersections and exceeds `maxWholeRoadLenM`, narrows to the single sub-segment under the cursor.
+ * Passing `wholeRoad: true` (e.g. Shift held) returns the full polyline.
+ */
+export function findModularSegmentAtPoint(
+  road: LabWorldRoad,
+  wx: number,
+  wz: number,
+  allRoads: ReadonlyArray<LabWorldRoad>,
+  options?: { wholeRoad?: boolean; maxWholeRoadLenM?: number }
+): ModularRoadSegment {
+  const pts = road.points;
+  const lastIdx = pts.length - 1;
+  let bestSeg = 0;
+  let bestDist = Infinity;
+  for (let i = 0; i < lastIdx; i++) {
+    const hit = closestPointOnSegmentXZ(wx, wz, pts[i].x, pts[i].z, pts[i + 1].x, pts[i + 1].z);
+    if (hit.dist < bestDist) {
+      bestDist = hit.dist;
+      bestSeg = i;
+    }
+  }
+
+  const wholeLen = computePolylineLengthM(pts);
+  if (options?.wholeRoad || pts.length <= 2) {
+    return {
+      road,
+      startIdx: 0,
+      endIdx: lastIdx,
+      segIdx: bestSeg,
+      points: pts.map((p) => ({ ...p })),
+      before: null,
+      after: null,
+      isPartial: false,
+      lengthM: wholeLen,
+    };
+  }
+
+  let startIdx = bestSeg;
+  while (startIdx > 0) {
+    if (isRoadJunctionNode(road, startIdx, allRoads)) break;
+    startIdx--;
+  }
+  let endIdx = bestSeg + 1;
+  while (endIdx < lastIdx) {
+    if (isRoadJunctionNode(road, endIdx, allRoads)) break;
+    endIdx++;
+  }
+
+  // Fallback for very long un-intersected streets: pick just the atomic edge under the cursor
+  const maxWhole = options?.maxWholeRoadLenM ?? 95;
+  if (startIdx === 0 && endIdx === lastIdx && wholeLen > maxWhole && pts.length > 2) {
+    startIdx = bestSeg;
+    endIdx = bestSeg + 1;
+  }
+
+  const slicePts = pts.slice(startIdx, endIdx + 1).map((p) => ({ ...p }));
+  const before = startIdx > 0 ? pts.slice(0, startIdx + 1).map((p) => ({ ...p })) : null;
+  const after = endIdx < lastIdx ? pts.slice(endIdx).map((p) => ({ ...p })) : null;
+  return {
+    road,
+    startIdx,
+    endIdx,
+    segIdx: bestSeg,
+    points: slicePts,
+    before,
+    after,
+    isPartial: startIdx > 0 || endIdx < lastIdx,
+    lengthM: computePolylineLengthM(slicePts),
+  };
+}
+
+export interface LinkedJunctionNode {
+  road: LabWorldRoad;
+  nodeIndex: number;
+}
+
+/** Finds every other road node sharing the same corner position as `(sourceRoad, nodeIdx)`. */
+export function findLinkedJunctionNodes(
+  sourceRoad: LabWorldRoad,
+  nodeIdx: number,
+  allRoads: ReadonlyArray<LabWorldRoad>,
+  tolM = 2.0
+): LinkedJunctionNode[] {
+  const anchor = sourceRoad.points[nodeIdx];
+  if (!anchor) return [];
+  const linked: LinkedJunctionNode[] = [];
+  for (let i = 0; i < allRoads.length; i++) {
+    const r = allRoads[i];
+    if (r.osmId === sourceRoad.osmId) continue;
+    for (let j = 0; j < r.points.length; j++) {
+      if (Math.hypot(r.points[j].x - anchor.x, r.points[j].z - anchor.z) <= tolM) {
+        linked.push({ road: r, nodeIndex: j });
+        break;
+      }
+    }
+  }
+  return linked;
+}
+
+/** Projects the exact cut point onto a road polyline for the Split ("Partir") tool preview. */
+export function projectCutPointOnRoad(
+  road: LabWorldRoad,
+  wx: number,
+  wz: number,
+  sampleTerrainY: (x: number, z: number) => number
+): { point: LabWorldPoint; dist: number } | null {
+  if (road.points.length < 2) return null;
+  let bestDist = Infinity;
+  let bestX = wx;
+  let bestZ = wz;
+  let bestY = sampleTerrainY(wx, wz);
+  for (let i = 0; i < road.points.length - 1; i++) {
+    const a = road.points[i];
+    const b = road.points[i + 1];
+    const hit = closestPointOnSegmentXZ(wx, wz, a.x, a.z, b.x, b.z);
+    if (hit.dist < bestDist) {
+      bestDist = hit.dist;
+      bestX = hit.x;
+      bestZ = hit.z;
+      bestY =
+        a.y !== undefined && b.y !== undefined
+          ? a.y + (b.y - a.y) * hit.t
+          : sampleTerrainY(hit.x, hit.z);
+    }
+  }
+  return { point: { x: bestX, z: bestZ, y: Math.round(bestY * 10) / 10 }, dist: bestDist };
+}
+
+/** Finds surface crossing points where a newly built road intersects existing roads (so they can auto-split cleanly). */
+export function findRoadCrossingSplitPoints(
+  newPoints: ReadonlyArray<LabWorldPoint>,
+  existingRoads: ReadonlyArray<LabWorldRoad>,
+  sampleTerrainY: (x: number, z: number) => number,
+  elevationOffsetM: number
+): Array<{ road: LabWorldRoad; x: number; z: number }> {
+  const out: Array<{ road: LabWorldRoad; x: number; z: number }> = [];
+  const seenOsm = new Set<number>();
+
+  // First check if start or end snaps onto the interior of an existing road (T-junction)
+  const endpoints = [newPoints[0], newPoints[newPoints.length - 1]];
+  for (const ep of endpoints) {
+    if (!ep) continue;
+    for (let rIdx = 0; rIdx < existingRoads.length; rIdx++) {
+      const r = existingRoads[rIdx];
+      if (seenOsm.has(r.osmId) || r.bridge || r.tunnel) continue;
+      // Skip if endpoint is already very close to an existing node of r
+      let nearNode = false;
+      for (let j = 0; j < r.points.length; j++) {
+        if (Math.hypot(r.points[j].x - ep.x, r.points[j].z - ep.z) < 2.2) {
+          nearNode = true;
+          break;
+        }
+      }
+      if (nearNode) continue;
+      for (let j = 0; j < r.points.length - 1; j++) {
+        const hit = closestPointOnSegmentXZ(ep.x, ep.z, r.points[j].x, r.points[j].z, r.points[j + 1].x, r.points[j + 1].z);
+        if (hit.dist < 1.8 && hit.t > 0.05 && hit.t < 0.95) {
+          seenOsm.add(r.osmId);
+          out.push({ road: r, x: hit.x, z: hit.z });
+          break;
+        }
+      }
+    }
+  }
+
+  // Next check interior X-crossings along same surface level
+  for (let i = 0; i < newPoints.length - 1; i++) {
+    const a = newPoints[i];
+    const b = newPoints[i + 1];
+    for (let rIdx = 0; rIdx < existingRoads.length; rIdx++) {
+      const r = existingRoads[rIdx];
+      if (seenOsm.has(r.osmId) || r.bridge || r.tunnel) continue;
+      for (let j = 0; j < r.points.length - 1; j++) {
+        const hit = segmentIntersectionXZ(a, b, r.points[j], r.points[j + 1]);
+        if (!hit) continue;
+        const myY =
+          (a.y ?? sampleTerrainY(a.x, a.z) + elevationOffsetM) * (1 - hit.t) +
+          (b.y ?? sampleTerrainY(b.x, b.z) + elevationOffsetM) * hit.t;
+        const otherY =
+          (r.points[j].y ?? sampleTerrainY(r.points[j].x, r.points[j].z)) * (1 - hit.u) +
+          (r.points[j + 1].y ?? sampleTerrainY(r.points[j + 1].x, r.points[j + 1].z)) * hit.u;
+        if (Math.abs(myY - otherY) < 4.2) {
+          seenOsm.add(r.osmId);
+          out.push({ road: r, x: hit.x, z: hit.z });
+          break;
+        }
+      }
+    }
+  }
+
+  return out;
+}
+

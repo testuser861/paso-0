@@ -321,3 +321,106 @@ test('TileEditStore supports undo/redo, JSON export/import validation, and terra
   assert.equal(res.grid.heightsDm[10 * grid.samplesPerSide + 10], 350);
   assert.equal(res.grid.heightsDm[0], 200);
 });
+
+test('3-way T-junction with buried overshoot stub and straight same-width class change stays clean', () => {
+  const tileSize = 500;
+  const { tile, grid } = makeSyntheticTile('30_30', 30, 30, tileSize);
+  const cx = tile.centerX;
+  const cz = tile.centerZ;
+
+  const store = new TileEditStore({ persistDrafts: false });
+  // Horizontal road left -> center (class 2, 7.5 m)
+  store.addNewRoad('30_30', {
+    roadClass: 2,
+    widthM: 7.5,
+    oneway: 0,
+    name: 'H_L',
+    bridge: false,
+    tunnel: false,
+    layer: 0,
+    sidewalkLeft: true,
+    sidewalkRight: true,
+    points: [
+      { x: cx - 50, z: cz },
+      { x: cx + 15, z: cz },
+    ],
+    summary: 'H_L',
+  });
+  // Continuation with same width (7.5 m) but different roadClass (3) on the right
+  store.addNewRoad('30_30', {
+    roadClass: 3,
+    widthM: 7.5,
+    oneway: 0,
+    name: 'H_R',
+    bridge: false,
+    tunnel: false,
+    layer: 0,
+    sidewalkLeft: true,
+    sidewalkRight: true,
+    points: [
+      { x: cx + 15, z: cz },
+      { x: cx + 50, z: cz },
+    ],
+    summary: 'H_R',
+  });
+  // Diagonal top road that overshoots the horizontal centerline by 1.2 m (buried stub)
+  store.addNewRoad('30_30', {
+    roadClass: 2,
+    widthM: 7.5,
+    oneway: 0,
+    name: 'T',
+    bridge: false,
+    tunnel: false,
+    layer: 0,
+    sidewalkLeft: true,
+    sidewalkRight: true,
+    points: [
+      { x: cx, z: cz + 1.2 },
+      { x: cx - 14, z: cz - 50 },
+    ],
+    summary: 'T',
+  });
+
+  const patched = applyEditsToTileData(tile, grid, tileSize, store.files);
+  const bundle = buildTileNearGeometryBundle(
+    patched.tile,
+    patched.grid,
+    tileSize,
+    20,
+    undefined,
+    null,
+    undefined,
+    undefined,
+    'clasico',
+    patched.hasEdits
+  );
+
+  // Only the 3-leg T-junction must exist (no spurious dark asphalt patch at x=+15 m)
+  const junctions = bundle.junctions ?? [];
+  assert.equal(junctions.length, 1, `Expected 1 junction, got ${junctions.length}`);
+  const j = junctions[0];
+  assert.equal(j.legs.length, 3, `Expected buried overshoot stub to be pruned to 3 legs, got ${j.legs.length}`);
+  assert.equal(j.usedConvexHull, false, 'Clean T-junction must not fall back to convex hull');
+
+  // Ensure the straight bottom edge (z ≈ +3.75) has no V-wedge concave spike stabbing upward
+  for (let i = 0; i < j.polyZ.length; i++) {
+    const prev = j.polyZ[(i - 1 + j.polyZ.length) % j.polyZ.length];
+    const next = j.polyZ[(i + 1) % j.polyZ.length];
+    assert.ok(
+      !(prev > 3.0 && next > 3.0 && j.polyZ[i] < 1.0),
+      `Junction polygon has an inward V-wedge spike at vertex ${i} (${j.polyX[i]}, ${j.polyZ[i]})`
+    );
+  }
+
+  // Ensure bottom brick sidewalk triangles are emitted continuously along the straight side of the T
+  const swPos = bundle.sidewalks?.positions;
+  assert.ok(swPos && swPos.length > 0, 'Sidewalks must be generated');
+  let bottomSwTris = 0;
+  for (let i = 0; i < swPos.length; i += 9) {
+    const mx = (swPos[i] + swPos[i + 3] + swPos[i + 6]) / 3;
+    const mz = (swPos[i + 2] + swPos[i + 5] + swPos[i + 8]) / 3;
+    if (mx > -4 && mx < 2.5 && mz > 3.6 && mz < 6.0) bottomSwTris++;
+  }
+  assert.ok(bottomSwTris >= 2, `Expected continuous bottom sidewalk triangles, got ${bottomSwTris}`);
+});
+

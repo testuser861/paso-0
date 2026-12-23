@@ -56,13 +56,13 @@ interface LabModeOverlayProps {
 }
 
 const TOOL_TIP: Record<LabToolId, string> = {
-  build: 'Haz clic para trazar una calle · Clic derecho cancela · Re Pág / Av Pág sube o baja',
-  select: 'Toca cualquier calle para verla o editarla · WASD mueve · Rueda gira y acerca',
-  move: 'Toca una calle y arrastra sus bolitas azules (Shift para altura) o cuadros para curvar',
-  upgrade: 'Toca una calle para cambiar su tipo, ancho, andenes, puente o túnel',
-  connect: 'Toca una punta suelta y luego otra calle para unirlas',
-  split: 'Toca cualquier punto de una calle para partirla en dos',
-  demolish: 'Toca una calle en rojo para quitarla (puedes deshacer)',
+  build: 'Haz clic para encadenar calles · Clic derecho termina · Re Pág / Av Pág sube o baja',
+  select: 'Toca un tramo para editarlo (Shift = calle entera) · WASD mueve · Rueda gira y acerca',
+  move: 'Arrastra bolitas (mueven esquinas unidas) · Shift+arrastrar altura · Supr borra el punto',
+  upgrade: 'Toca un tramo para cambiar tipo, ancho, andenes, puente o túnel (Shift = toda)',
+  connect: 'Toca una punta suelta y luego otra calle para unirlas en cruce',
+  split: 'Mueve el anillo y haz clic donde quieras partir la calle en dos',
+  demolish: 'Toca un tramo rojo para quitar solo esa cuadra (Shift = calle entera)',
   terrain: 'Arrastra sobre el suelo para moldear montañas y huecos',
 };
 
@@ -793,6 +793,29 @@ export const LabModeOverlay: React.FC<LabModeOverlayProps> = ({
             </button>
           </div>
 
+          {snapshot.selectedSegmentRange?.isPartial && (
+            <div className="flex items-center gap-1 p-1 rounded-xl bg-black/35 border border-white/10">
+              <button
+                type="button"
+                onClick={() => controller.setEditSegmentOnly(true)}
+                className={`flex-1 py-1.5 rounded-lg text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                  snapshot.editSegmentOnly ? 'bg-amber-400/90 text-slate-950' : 'text-slate-300 hover:bg-white/10'
+                }`}
+              >
+                Solo tramo ({Math.round(snapshot.selectedSegmentRange.lengthM)} m)
+              </button>
+              <button
+                type="button"
+                onClick={() => controller.setEditSegmentOnly(false)}
+                className={`flex-1 py-1.5 rounded-lg text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                  !snapshot.editSegmentOnly ? 'bg-sky-500/90 text-white' : 'text-slate-300 hover:bg-white/10'
+                }`}
+              >
+                Toda la calle
+              </button>
+            </div>
+          )}
+
           <div className="flex-1 overflow-y-auto space-y-3 pr-1">
             {/* Road Type Selector */}
             <div className="space-y-1.5">
@@ -922,13 +945,22 @@ export const LabModeOverlay: React.FC<LabModeOverlayProps> = ({
                   </div>
 
                   {snapshot.selectedNodeIndex !== null && (
-                    <button
-                      type="button"
-                      onClick={() => controller.levelSelectedNodeJunction()}
-                      className="w-full py-1.5 px-3 rounded-xl bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/40 text-[11px] font-semibold text-sky-100 cursor-pointer"
-                    >
-                      Nivelar cruce en nodo {snapshot.selectedNodeIndex}
-                    </button>
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => controller.levelSelectedNodeJunction()}
+                        className="py-1.5 px-2 rounded-xl bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/40 text-[11px] font-semibold text-sky-100 cursor-pointer"
+                      >
+                        Nivelar cruce
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => controller.deleteSelectedNode()}
+                        className="py-1.5 px-2 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-400/35 text-[11px] font-semibold text-rose-200 cursor-pointer"
+                      >
+                        Quitar punto
+                      </button>
+                    </div>
                   )}
 
                   {adjacentSlopes && (adjacentSlopes.prev || adjacentSlopes.next) && (
@@ -975,7 +1007,11 @@ export const LabModeOverlay: React.FC<LabModeOverlayProps> = ({
             className="w-full py-2.5 px-4 rounded-xl bg-rose-500/85 hover:bg-rose-500 text-xs font-bold text-white flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
           >
             <Trash2 className="w-4 h-4" />
-            <span>Quitar esta calle</span>
+            <span>
+              {snapshot.editSegmentOnly && snapshot.selectedSegmentRange?.isPartial
+                ? 'Quitar solo este tramo'
+                : 'Quitar toda la calle'}
+            </span>
           </button>
         </div>
       )}

@@ -7923,7 +7923,10 @@ export function buildTileNearGeometryBundle(
     ROAD_UNIFIED_Y_OFFSET_M,
     tile.trafficSignals,
     tile.crossings,
-    sampleSmoothedH
+    sampleSmoothedH,
+    hasGlobalGraph
+      ? undefined
+      : { pruneSyntheticStubs: true, skipStraightSameWidthDeg2: true }
   );
   const splitRuns = splitAndTrimRoadsAtJunctions(effectiveRoads, junctionNetwork);
   clipServiceRoadsAtBuildings(splitRuns, tile.buildings);
@@ -8547,7 +8550,10 @@ export function buildTileMidGeometryBundle(
     midYOff,
     tile.trafficSignals,
     tile.crossings,
-    sampleSmoothedH
+    sampleSmoothedH,
+    hasGlobalGraph
+      ? undefined
+      : { pruneSyntheticStubs: true, skipStraightSameWidthDeg2: true }
   );
   const splitRuns = splitAndTrimRoadsAtJunctions(effectiveRoads, junctionNetwork);
   clipServiceRoadsAtBuildings(splitRuns, tile.buildings);

@@ -615,6 +615,8 @@ export interface ComputedJunction {
   usedConvexHull: boolean;
   /** Triangulated polygon indices into (polyX, polyZ) — triples */
   triIndices: number[];
+  /** Optional undirected edge keys pruned as buried dead-end overshoot stubs (skipped during road emission) */
+  prunedEdgeKeys?: Set<string>;
 }
 
 /** Evaluates a junction's fitted sloped surface plane height at tile-local (lx, lz). */
@@ -1736,6 +1738,47 @@ export interface TileJunctionNetwork {
 }
 
 /**
+ * Detects whether leaving `startNode -> firstNeighbor` leads to a degree-1 dead-end
+ * within `maxLenM` meters (a buried overshoot stub inside a crossing road).
+ */
+function isShortDeadEndStub(
+  topo: GlobalGraphTopology,
+  startNode: number,
+  firstNeighbor: number,
+  firstLenM: number,
+  maxLenM: number
+): { isStub: boolean; edgeKeys: string[] } {
+  const gx = topo.graph.x;
+  const gz = topo.graph.z;
+  const keys: string[] = [edgeKey(startNode, firstNeighbor)];
+  let total = firstLenM;
+  let prev = startNode;
+  let cur = firstNeighbor;
+  for (let hop = 0; hop < 8; hop++) {
+    if (total > maxLenM) return { isStub: false, edgeKeys: [] };
+    const s = topo.uOffsets[cur];
+    const e = topo.uOffsets[cur + 1];
+    const deg = e - s;
+    if (deg === 1) return { isStub: true, edgeKeys: keys };
+    if (deg !== 2) return { isStub: false, edgeKeys: [] };
+    const next = topo.uNeighbors[s] === prev ? topo.uNeighbors[s + 1] : topo.uNeighbors[s];
+    if (next === prev || next === startNode) return { isStub: false, edgeKeys: [] };
+    total += Math.hypot(gx[next] - gx[cur], gz[next] - gz[cur]);
+    keys.push(edgeKey(cur, next));
+    prev = cur;
+    cur = next;
+  }
+  return { isStub: false, edgeKeys: [] };
+}
+
+export interface TileJunctionNetworkOptions {
+  /** Prune buried degree-1 overshoot stubs whose length <= crossing road half-width + 1.0 m (synthetic/Lab edits). */
+  pruneSyntheticStubs?: boolean;
+  /** Skip straight-through 2-leg junctions with nearly equal widths so blank asphalt patches never erase markings. */
+  skipStraightSameWidthDeg2?: boolean;
+}
+
+/**
  * Detects, clusters, trims, and builds polygons + single flat heights for all junctions
  * affecting a tile using the global `DecodedGraphBin`. Deterministic regardless of tile load order.
  */
@@ -1749,7 +1792,8 @@ export function computeTileJunctionNetwork(
   yOffsetM = ROAD_UNIFIED_Y_OFFSET_M,
   trafficSignals?: ReadonlyArray<TilePropPoint>,
   crossings?: ReadonlyArray<TileCrossing>,
-  heightSampleFn?: (lx: number, lz: number, roadClass?: number) => number
+  heightSampleFn?: (lx: number, lz: number, roadClass?: number) => number,
+  options?: TileJunctionNetworkOptions
 ): TileJunctionNetwork {
   const topo = getGlobalGraphTopology(globalGraph);
   const halfTile = tileSizeM * 0.5;
@@ -2044,7 +2088,66 @@ export function computeTileJunctionNetwork(
       }
     }
 
+    // Prune buried degree-1 overshoot stubs on synthetic/Lab-edited graphs before trim/polygon generation.
+    // Prevents an overshoot of 0.5–3 m past a crossing centerline from carving a giant V-wedge hole into a T-junction.
+    let prunedEdgeKeys: Set<string> | undefined;
+    if (options?.pruneSyntheticStubs && legs.length >= 3) {
+      const keep = new Uint8Array(legs.length);
+      keep.fill(1);
+      let keepCount = legs.length;
+      for (let i = 0; i < legs.length && keepCount >= 3; i++) {
+        const leg = legs[i];
+        let maxOtherHalfW = 0;
+        for (let j = 0; j < legs.length; j++) {
+          if (j === i || !keep[j]) continue;
+          const hw = legs[j].widthM * 0.5;
+          if (hw > maxOtherHalfW) maxOtherHalfW = hw;
+        }
+        const firstLenM = Math.hypot(
+          gx[leg.toNode] - gx[leg.fromNode],
+          gz[leg.toNode] - gz[leg.fromNode]
+        );
+        const stub = isShortDeadEndStub(
+          topo,
+          leg.fromNode,
+          leg.toNode,
+          firstLenM,
+          maxOtherHalfW + 1.0
+        );
+        if (stub.isStub) {
+          keep[i] = 0;
+          keepCount--;
+          if (!prunedEdgeKeys) prunedEdgeKeys = new Set<string>();
+          for (let ek = 0; ek < stub.edgeKeys.length; ek++) {
+            prunedEdgeKeys.add(stub.edgeKeys[ek]);
+          }
+        }
+      }
+      if (keepCount < legs.length) {
+        const filtered: JunctionLeg[] = [];
+        for (let i = 0; i < legs.length; i++) {
+          if (keep[i]) filtered.push(legs[i]);
+        }
+        legs.length = 0;
+        for (let i = 0; i < filtered.length; i++) legs.push(filtered[i]);
+        // Recompute minRoadClass from surviving legs
+        minRoadClass = 99;
+        for (let i = 0; i < legs.length; i++) {
+          if (legs[i].roadClass < minRoadClass) minRoadClass = legs[i].roadClass;
+        }
+      }
+    }
+
     if (legs.length < 2) continue;
+
+    // Skip redundant straight-through 2-leg junctions with nearly equal widths so they do not
+    // stamp a solid blank dark asphalt rectangle over continuous lane markings.
+    if (options?.skipStraightSameWidthDeg2 && legs.length === 2) {
+      const dot = legs[0].dirX * legs[1].dirX + legs[0].dirZ * legs[1].dirZ;
+      if (dot < -0.94 && Math.abs(legs[0].widthM - legs[1].widthM) < 0.25) {
+        continue;
+      }
+    }
 
     // Sort legs deterministically by angle ascending (clockwise in XZ viewed from +Y)
     legs.sort((a, b) => (a.angle !== b.angle ? a.angle - b.angle : a.toNode - b.toNode));
@@ -2177,6 +2280,7 @@ export function computeTileJunctionNetwork(
       maxZ,
       usedConvexHull,
       triIndices,
+      prunedEdgeKeys,
     };
 
     junctions.push(junc);
@@ -2331,6 +2435,21 @@ export function splitAndTrimRoadsAtJunctions(
 
       // Skip runs completely inside the same junction cluster (internal edges)
       if (sj && ej && sj === ej && endIdx === startIdx + 1) {
+        startIdx = endIdx;
+        continue;
+      }
+
+      // Skip runs whose edge was pruned as a buried dead-end overshoot stub
+      if (
+        (sj?.prunedEdgeKeys &&
+          vNodes[startIdx] >= 0 &&
+          vNodes[startIdx + 1] >= 0 &&
+          sj.prunedEdgeKeys.has(edgeKey(vNodes[startIdx], vNodes[startIdx + 1]))) ||
+        (ej?.prunedEdgeKeys &&
+          vNodes[endIdx - 1] >= 0 &&
+          vNodes[endIdx] >= 0 &&
+          ej.prunedEdgeKeys.has(edgeKey(vNodes[endIdx - 1], vNodes[endIdx])))
+      ) {
         startIdx = endIdx;
         continue;
       }

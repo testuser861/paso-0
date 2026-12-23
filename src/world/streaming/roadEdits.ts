@@ -1109,6 +1109,96 @@ export class TileEditStore {
     }, summary);
   }
 
+  /** Applies multiple road mutations on a single tile as one atomic undo/redo step and one rebuild. */
+  commitTileOps(
+    tileId: string,
+    ops: ReadonlyArray<
+      | { kind: 'add'; road: Omit<LabNewRoadEdit, 'id' | 'numericId' | 'enabled'> & { id?: string } }
+      | { kind: 'modify'; osmId: number; label: string; changes: LabRoadPatchFields; summary: string }
+      | { kind: 'delete'; osmId: number; label: string; summary: string }
+    >,
+    label: string
+  ): { createdIds: Array<{ id: string; numericId: number }> } {
+    const createdIds: Array<{ id: string; numericId: number }> = [];
+    if (ops.length === 0) return { createdIds };
+    this.commit(tileId, (draft) => {
+      const prefix = `lab_${tileId}_`;
+      let maxSeq = 0;
+      for (const r of draft.newRoads) {
+        if (r.id.startsWith(prefix)) {
+          const n = Number(r.id.slice(prefix.length));
+          if (Number.isInteger(n) && n > maxSeq) maxSeq = n;
+        }
+      }
+      for (const op of ops) {
+        if (op.kind === 'add') {
+          let id = op.road.id;
+          if (!id) {
+            maxSeq++;
+            id = `${prefix}${maxSeq}`;
+          }
+          const numericId = labRoadIdToNumericOsmId(id);
+          draft.newRoads.push({ ...op.road, id, numericId, enabled: true });
+          createdIds.push({ id, numericId });
+        } else if (op.kind === 'delete') {
+          const newIdx = draft.newRoads.findIndex((r) => r.numericId === op.osmId);
+          if (newIdx >= 0) {
+            draft.newRoads.splice(newIdx, 1);
+          } else if (!draft.deletedRoadIds.some((d) => d.osmId === op.osmId)) {
+            draft.deletedRoadIds.push({ osmId: op.osmId, label: op.label, summary: op.summary, enabled: true });
+          }
+        } else if (op.kind === 'modify') {
+          const nr = draft.newRoads.find((r) => r.numericId === op.osmId);
+          if (nr) {
+            const c = op.changes;
+            if (c.roadClass !== undefined) nr.roadClass = c.roadClass;
+            if (c.widthM !== undefined) nr.widthM = c.widthM;
+            if (c.oneway !== undefined) nr.oneway = c.oneway;
+            if (c.name !== undefined) nr.name = c.name;
+            if (c.bridge !== undefined) nr.bridge = c.bridge;
+            if (c.tunnel !== undefined) nr.tunnel = c.tunnel;
+            if (c.layer !== undefined) nr.layer = c.layer;
+            if (c.sidewalkLeft !== undefined) nr.sidewalkLeft = c.sidewalkLeft;
+            if (c.sidewalkRight !== undefined) nr.sidewalkRight = c.sidewalkRight;
+            if (c.points && c.points.length >= 2) {
+              nr.points = c.points.map((p) => ({ ...p }));
+            } else if (c.nodeOverrides) {
+              for (const [k, v] of Object.entries(c.nodeOverrides)) {
+                const idx = Number(k);
+                if (Number.isInteger(idx) && idx >= 0 && idx < nr.points.length) {
+                  nr.points[idx] = { ...nr.points[idx], ...v };
+                }
+              }
+            }
+            nr.summary = op.summary;
+          } else {
+            const existing = draft.modifiedRoads.find((m) => m.osmId === op.osmId);
+            if (existing) {
+              existing.changes = {
+                ...existing.changes,
+                ...op.changes,
+                nodeOverrides:
+                  existing.changes.nodeOverrides || op.changes.nodeOverrides
+                    ? { ...(existing.changes.nodeOverrides ?? {}), ...(op.changes.nodeOverrides ?? {}) }
+                    : undefined,
+              };
+              existing.summary = op.summary;
+            } else {
+              draft.modifiedRoads.push({
+                osmId: op.osmId,
+                label: op.label,
+                changes: op.changes,
+                summary: op.summary,
+                enabled: true,
+              });
+            }
+          }
+        }
+      }
+    }, label);
+    return { createdIds };
+  }
+
   addTerrainEdit(tileId: string, batch: Omit<LabTerrainEditBatch, 'enabled'>): void {
     if (batch.cells.length === 0) return;
     this.commit(tileId, (draft) => {
