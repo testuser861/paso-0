@@ -139,6 +139,21 @@ export function extendFreeVehicularEnds(
     let bestRay: { roadIdx: number; segIdx: number; dist: number; t: number; hx: number; hz: number } | null = null;
     let bestClose: { roadIdx: number; segIdx: number; dist: number; t: number; hx: number; hz: number } | null = null;
 
+    const hitsSelf = (hx: number, hz: number): boolean => {
+      for (let sk = 0; sk < n - 1; sk++) {
+        const res = pointToSegXZ(
+          hx,
+          hz,
+          pts[sk * 2] * 0.1,
+          pts[sk * 2 + 1] * 0.1,
+          pts[(sk + 1) * 2] * 0.1,
+          pts[(sk + 1) * 2 + 1] * 0.1
+        );
+        if (res.dist <= FREE_END_CONNECTED_TOL_M + 0.05) return true;
+      }
+      return false;
+    };
+
     for (let j = 0; j < out.length; j++) {
       if (j === ep.roadIdx) continue;
       const o = out[j];
@@ -151,12 +166,12 @@ export function extendFreeVehicularEnds(
         const bz = o.ptsDm[(k + 1) * 2 + 1] * 0.1;
         if (tLen > 1e-4) {
           const hit = rayToSegXZ(ex, ez, ux, uz, ax, az, bx, bz, maxDistM);
-          if (hit && (!bestRay || hit.dist < bestRay.dist)) {
+          if (hit && !hitsSelf(hit.hx, hit.hz) && (!bestRay || hit.dist < bestRay.dist)) {
             bestRay = { roadIdx: j, segIdx: k, dist: hit.dist, t: hit.t, hx: hit.hx, hz: hit.hz };
           }
         }
         const close = pointToSegXZ(ex, ez, ax, az, bx, bz);
-        if (close.dist > FREE_END_CONNECTED_TOL_M && close.dist < maxDistM) {
+        if (close.dist > FREE_END_CONNECTED_TOL_M && close.dist < maxDistM && !hitsSelf(close.cx, close.cz)) {
           if (!bestClose || close.dist < bestClose.dist) {
             bestClose = { roadIdx: j, segIdx: k, dist: close.dist, t: close.t, hx: close.cx, hz: close.cz };
           }

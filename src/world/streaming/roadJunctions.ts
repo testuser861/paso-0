@@ -1352,26 +1352,44 @@ function buildJunctionPolygon(
       }
     }
 
+    const buildLoop = (includeCutPts: boolean): { x: number[]; z: number[]; leg: boolean[] } => {
+      const lx: number[] = [];
+      const lz: number[] = [];
+      const lFlag: boolean[] = [];
+      for (let i = 0; i < k; i++) {
+        const a = legs[i];
+        const ldx = leftXArr[i] - rightXArr[i];
+        const ldz = leftZArr[i] - rightZArr[i];
+        const mouthLen = Math.hypot(ldx, ldz);
+        const leftMoved = Math.hypot(leftXArr[i] - a.leftX, leftZArr[i] - a.leftZ) > 1e-4;
+        const rightMoved = Math.hypot(rightXArr[i] - a.rightX, rightZArr[i] - a.rightZ) > 1e-4;
+        if (mouthLen > 0.05) {
+          lx.push(leftXArr[i]);
+          lz.push(leftZArr[i]);
+          lFlag.push(true);
+        }
+        if (includeCutPts && (leftMoved || rightMoved)) {
+          lx.push(a.cutX);
+          lz.push(a.cutZ);
+          lFlag.push(true);
+        }
+        lx.push(rightXArr[i]);
+        lz.push(rightZArr[i]);
+        lFlag.push(false);
+      }
+      return { x: lx, z: lz, leg: lFlag };
+    };
+
     for (let i = 0; i < k; i++) {
       const ni = (i + 1) % k;
-      const a = legs[i];
-      const b = legs[ni];
-      const ldx = leftXArr[i] - rightXArr[i];
-      const ldz = leftZArr[i] - rightZArr[i];
-      const mouthLen = Math.hypot(ldx, ldz);
-      if (mouthLen > 0.05) {
-        cX.push(leftXArr[i]);
-        cZ.push(leftZArr[i]);
-        cIsLeg.push(true);
-      }
       const gap = Math.hypot(leftXArr[ni] - rightXArr[i], leftZArr[ni] - rightZArr[i]);
       const ptsX = gap > 0.05 ? [rightXArr[i], leftXArr[ni]] : [rightXArr[i]];
       const ptsZ = gap > 0.05 ? [rightZArr[i], leftZArr[ni]] : [rightZArr[i]];
       const outNX: number[] = [];
       const outNZ: number[] = [];
       for (let s = 0; s < ptsX.length; s++) {
-        let nx = ptsX[s] - centerX;
-        let nz = ptsZ[s] - centerZ;
+        const nx = ptsX[s] - centerX;
+        const nz = ptsZ[s] - centerZ;
         const nl = Math.hypot(nx, nz) || 1;
         outNX.push(nx / nl);
         outNZ.push(nz / nl);
@@ -1386,38 +1404,40 @@ function buildJunctionPolygon(
         isStraight: true,
         effectiveRadiusM: 0,
       });
-      cX.push(rightXArr[i]);
-      cZ.push(rightZArr[i]);
-      cIsLeg.push(false);
-      void a;
-      void b;
     }
-
-    // Remove near-duplicate consecutive vertices so ShapeUtils triangulates cleanly
-    const fX: number[] = [];
-    const fZ: number[] = [];
-    const fLeg: boolean[] = [];
-    for (let i = 0; i < cX.length; i++) {
-      if (fX.length > 0 && Math.hypot(cX[i] - fX[fX.length - 1], cZ[i] - fZ[fZ.length - 1]) < 0.05) {
-        fLeg[fLeg.length - 1] = fLeg[fLeg.length - 1] || cIsLeg[i];
-        continue;
+    const primary = buildLoop(true);
+    const fallbackLoop = buildLoop(false);
+    void cX;
+    void cZ;
+    void cIsLeg;
+    for (const candidate of [primary, fallbackLoop]) {
+      const cxArr = candidate.x;
+      const czArr = candidate.z;
+      const cFlagArr = candidate.leg;
+      const fX: number[] = [];
+      const fZ: number[] = [];
+      const fLeg: boolean[] = [];
+      for (let i = 0; i < cxArr.length; i++) {
+        if (fX.length > 0 && Math.hypot(cxArr[i] - fX[fX.length - 1], czArr[i] - fZ[fZ.length - 1]) < 0.05) {
+          fLeg[fLeg.length - 1] = fLeg[fLeg.length - 1] || cFlagArr[i];
+          continue;
+        }
+        fX.push(cxArr[i]);
+        fZ.push(czArr[i]);
+        fLeg.push(cFlagArr[i]);
       }
-      fX.push(cX[i]);
-      fZ.push(cZ[i]);
-      fLeg.push(cIsLeg[i]);
-    }
-    if (fX.length >= 3 && Math.hypot(fX[0] - fX[fX.length - 1], fZ[0] - fZ[fZ.length - 1]) < 0.05) {
-      fX.pop();
-      fZ.pop();
-      fLeg.pop();
-    }
-
-    if (fX.length >= 3 && !isPolygonSelfIntersecting(fX, fZ)) {
-      corners = cCorners;
-      polyX = fX;
-      polyZ = fZ;
-      polyEdgeIsLeg = fLeg;
-      return true;
+      if (fX.length >= 3 && Math.hypot(fX[0] - fX[fX.length - 1], fZ[0] - fZ[fZ.length - 1]) < 0.05) {
+        fX.pop();
+        fZ.pop();
+        fLeg.pop();
+      }
+      if (fX.length >= 3 && !isPolygonSelfIntersecting(fX, fZ)) {
+        corners = cCorners;
+        polyX = fX;
+        polyZ = fZ;
+        polyEdgeIsLeg = fLeg;
+        return true;
+      }
     }
     return false;
   };
@@ -1529,6 +1549,41 @@ function buildJunctionPolygon(
       }
     }
     usedConvexHull = true;
+  }
+
+  // Ensure every leg's exact cut point lies on the polygon boundary (< 2 cm gap)
+  for (let i = 0; i < k; i++) {
+    const lx = legs[i].cutX;
+    const lz = legs[i].cutZ;
+    let bestE = -1;
+    let bestD = Infinity;
+    const pn = polyX.length;
+    for (let e = 0; e < pn; e++) {
+      const e1 = (e + 1) % pn;
+      const vx = polyX[e1] - polyX[e];
+      const vz = polyZ[e1] - polyZ[e];
+      const l2 = vx * vx + vz * vz;
+      const t = l2 > 1e-8 ? Math.max(0, Math.min(1, ((lx - polyX[e]) * vx + (lz - polyZ[e]) * vz) / l2)) : 0;
+      const d = Math.hypot(lx - (polyX[e] + vx * t), lz - (polyZ[e] + vz * t));
+      if (d < bestD) {
+        bestD = d;
+        bestE = e;
+      }
+    }
+    if (bestD > 0.015 && bestE >= 0) {
+      const candX = polyX.slice();
+      const candZ = polyZ.slice();
+      const candLeg = polyEdgeIsLeg.slice();
+      candX.splice(bestE + 1, 0, lx);
+      candZ.splice(bestE + 1, 0, lz);
+      candLeg.splice(bestE + 1, 0, true);
+      candLeg[bestE] = true;
+      if (!isPolygonSelfIntersecting(candX, candZ)) {
+        polyX = candX;
+        polyZ = candZ;
+        polyEdgeIsLeg = candLeg;
+      }
+    }
   }
 
   // Triangulate with Three.js ShapeUtils (expects Vector2 array in XY; we pass (x, z))
@@ -2427,14 +2482,16 @@ export function bindCrossBorderJunctionLegs(
   const borderTol = 1.5;
   let boundCount = 0;
 
+  const isNearBorder = (x: number, z: number): boolean =>
+    Math.abs(x) >= half - borderTol || Math.abs(z) >= half - borderTol;
+
   const findCrossBorderLeg = (
     ex: number,
     ez: number,
     dirX: number,
     dirZ: number,
-    road: RenderRoad
+    isStart: boolean
   ): { junction: ComputedJunction; leg: JunctionLeg; distAlong: number } | null => {
-    if (Math.abs(ex) < half - borderTol && Math.abs(ez) < half - borderTol) return null;
     let best: { junction: ComputedJunction; leg: JunctionLeg; distAlong: number } | null = null;
     for (let ji = 0; ji < junctions.length; ji++) {
       const j = junctions[ji];
@@ -2446,16 +2503,16 @@ export function bindCrossBorderJunctionLegs(
         const rx = ex - leg.cutX;
         const rz = ez - leg.cutZ;
         const along = rx * leg.dirX + rz * leg.dirZ;
-        if (along <= 0.05 || along > JUNCTION_TRANSITION_MAX_M) continue;
+        if (along < -0.5 || along > JUNCTION_TRANSITION_MAX_M) continue;
         const perpDist = Math.abs(-rx * leg.dirZ + rz * leg.dirX);
-        const maxPerp = Math.max(1.5, leg.halfW * 0.65);
+        const maxPerp = Math.max(1.5, leg.widthM * 0.5 * 0.65);
         if (perpDist > maxPerp) continue;
-        // Direction must align (either leaving junction along +leg.dir or entering along -leg.dir)
-        const cosAlign = Math.abs(dirX * leg.dirX + dirZ * leg.dirZ);
-        if (cosAlign < 0.85 && leg.osmId !== road.osmId) continue;
-        if (cosAlign < 0.55) continue;
-        if (!best || along < best.distAlong) {
-          best = { junction: j, leg, distAlong: along };
+        // Signed direction check: start leaves junction along +leg.dir; end enters along -leg.dir.
+        const dot = dirX * leg.dirX + dirZ * leg.dirZ;
+        if (isStart ? dot < 0.85 : dot > -0.85) continue;
+        const effDist = Math.max(0.001, along);
+        if (!best || effDist < best.distAlong) {
+          best = { junction: j, leg, distAlong: effDist };
         }
       }
     }
@@ -2467,13 +2524,17 @@ export function bindCrossBorderJunctionLegs(
     const bind = bindings[i];
     if (!bind || p.count < 2 || p.road.tunnel || p.road.roadClass > MAX_VEHICULAR_ROAD_CLASS) continue;
     if (p.isBridge) continue;
+    const last = p.count - 1;
+    const totalLen = p.dists[last];
+    const startNearBorder = isNearBorder(p.xs[0], p.zs[0]);
+    const endNearBorder = isNearBorder(p.xs[last], p.zs[last]);
 
-    if (!bind.startJunction) {
+    if (!bind.startJunction && (startNearBorder || (endNearBorder && totalLen <= JUNCTION_TRANSITION_MAX_M))) {
       const dx = p.xs[1] - p.xs[0];
       const dz = p.zs[1] - p.zs[0];
       const l = Math.hypot(dx, dz) || 1;
-      const match = findCrossBorderLeg(p.xs[0], p.zs[0], dx / l, dz / l, p.road);
-      if (match) {
+      const match = findCrossBorderLeg(p.xs[0], p.zs[0], dx / l, dz / l, true);
+      if (match && (startNearBorder || match.distAlong + totalLen <= JUNCTION_TRANSITION_MAX_M)) {
         bind.startJunction = match.junction;
         bind.startLeg = match.leg;
         bind.startVirtualDistM = match.distAlong;
@@ -2481,13 +2542,12 @@ export function bindCrossBorderJunctionLegs(
       }
     }
 
-    if (!bind.endJunction) {
-      const last = p.count - 1;
+    if (!bind.endJunction && (endNearBorder || (startNearBorder && totalLen <= JUNCTION_TRANSITION_MAX_M))) {
       const dx = p.xs[last] - p.xs[last - 1];
       const dz = p.zs[last] - p.zs[last - 1];
       const l = Math.hypot(dx, dz) || 1;
-      const match = findCrossBorderLeg(p.xs[last], p.zs[last], dx / l, dz / l, p.road);
-      if (match) {
+      const match = findCrossBorderLeg(p.xs[last], p.zs[last], dx / l, dz / l, false);
+      if (match && (endNearBorder || match.distAlong + totalLen <= JUNCTION_TRANSITION_MAX_M)) {
         bind.endJunction = match.junction;
         bind.endLeg = match.leg;
         bind.endVirtualDistM = match.distAlong;
@@ -2509,6 +2569,18 @@ export function bindCrossBorderJunctionLegs(
  * same world-space blend curve `smoothstep01(1 - (s0 + d) / L)` is evaluated so both
  * tiles meet with 0.000 m step.
  */
+const appliedJunctionDeltas = new WeakMap<
+  MinimalRoadProfile,
+  {
+    startC: Float64Array;
+    startL: Float64Array;
+    startR: Float64Array;
+    endC: Float64Array;
+    endL: Float64Array;
+    endR: Float64Array;
+  }
+>();
+
 export function applyJunctionTransitionsToProfiles(
   profiles: ReadonlyArray<MinimalRoadProfile>,
   bindings: ReadonlyArray<ProfileEndpointBinding>,
@@ -2535,6 +2607,32 @@ export function applyJunctionTransitionsToProfiles(
 
     const isStartVirtual = hasStart && startV > 0;
     const isEndVirtual = hasEnd && endV > 0;
+
+    // Roll back any previously applied virtual/world-base deltas so repeated calls stay idempotent
+    let applied = appliedJunctionDeltas.get(prof);
+    if (applied && applied.startC.length === count) {
+      for (let k = 0; k < count; k++) {
+        ys[k] -= applied.startC[k] + applied.endC[k];
+        leftYs[k] -= applied.startL[k] + applied.endL[k];
+        rightYs[k] -= applied.startR[k] + applied.endR[k];
+        applied.startC[k] = 0;
+        applied.startL[k] = 0;
+        applied.startR[k] = 0;
+        applied.endC[k] = 0;
+        applied.endL[k] = 0;
+        applied.endR[k] = 0;
+      }
+    } else {
+      applied = {
+        startC: new Float64Array(count),
+        startL: new Float64Array(count),
+        startR: new Float64Array(count),
+        endC: new Float64Array(count),
+        endL: new Float64Array(count),
+        endR: new Float64Array(count),
+      };
+      appliedJunctionDeltas.set(prof, applied);
+    }
 
     // 1. Lock exact XZ coordinates at junction-facing interior endpoints (never pull border vertices off the border!)
     if (hasStart && !isStartVirtual) {
@@ -2597,9 +2695,15 @@ export function applyJunctionTransitionsToProfiles(
         const d = startV + dists[k];
         if (d > L) break;
         const w = L > 1e-4 ? smoothstep01(1 - d / L) : 1;
-        ys[k] = ys[k] + dy * w;
-        leftYs[k] = leftYs[k] + dLeft * w;
-        rightYs[k] = rightYs[k] + dRight * w;
+        const dc = dy * w;
+        const dl = dLeft * w;
+        const dr = dRight * w;
+        ys[k] = ys[k] + dc;
+        leftYs[k] = leftYs[k] + dl;
+        rightYs[k] = rightYs[k] + dr;
+        applied.startC[k] = dc;
+        applied.startL[k] = dl;
+        applied.startR[k] = dr;
       }
       if (!isStartVirtual) {
         ys[0] = targetCenterY;
@@ -2637,9 +2741,15 @@ export function applyJunctionTransitionsToProfiles(
         const d = endV + (totalLen - dists[k]);
         if (d > L) break;
         const w = L > 1e-4 ? smoothstep01(1 - d / L) : 1;
-        ys[k] = ys[k] + dy * w;
-        leftYs[k] = leftYs[k] + dLeft * w;
-        rightYs[k] = rightYs[k] + dRight * w;
+        const dc = dy * w;
+        const dl = dLeft * w;
+        const dr = dRight * w;
+        ys[k] = ys[k] + dc;
+        leftYs[k] = leftYs[k] + dl;
+        rightYs[k] = rightYs[k] + dr;
+        applied.endC[k] = dc;
+        applied.endL[k] = dl;
+        applied.endR[k] = dr;
       }
       if (!isEndVirtual) {
         ys[last] = targetCenterY;
@@ -2669,6 +2779,187 @@ export function applyJunctionTransitionsToProfiles(
 
     recomputeNormals(prof);
   }
+}
+
+/**
+ * When a neighbor-owned junction polygon reaches or spills over the shared tile border,
+ * any non-bridge vehicular road endpoint touching that polygon on our side must match
+ * `evalJunctionSurfaceY(j, x, z)` exactly so there is no step across the border seam.
+ */
+export function snapBorderProfilesToUnownedJunctions(
+  profiles: ReadonlyArray<MinimalRoadProfile>,
+  junctions: ReadonlyArray<ComputedJunction>,
+  tileSizeM: number,
+  recomputeNormals: (prof: MinimalRoadProfile) => void
+): number {
+  if (junctions.length === 0 || profiles.length === 0) return 0;
+  const half = tileSizeM * 0.5;
+  const fadeDist = 14.0;
+  const edgePad = 0.15;
+
+  const borderJunctions: Array<{ j: ComputedJunction; minX: number; maxX: number; minZ: number; maxZ: number }> = [];
+  for (let ji = 0; ji < junctions.length; ji++) {
+    const j = junctions[ji];
+    if (j.ownedByTile || j.polyX.length < 3) continue;
+    let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+    for (let v = 0; v < j.polyX.length; v++) {
+      const px = j.polyX[v], pz = j.polyZ[v];
+      if (px < minX) minX = px;
+      if (px > maxX) maxX = px;
+      if (pz < minZ) minZ = pz;
+      if (pz > maxZ) maxZ = pz;
+    }
+    if (maxX < -half - edgePad || minX > half + edgePad || maxZ < -half - edgePad || minZ > half + edgePad) {
+      continue;
+    }
+    const touchesBorder =
+      maxX >= half - 0.5 || minX <= -half + 0.5 || maxZ >= half - 0.5 || minZ <= -half + 0.5;
+    if (touchesBorder) {
+      borderJunctions.push({ j, minX: minX - edgePad, maxX: maxX + edgePad, minZ: minZ - edgePad, maxZ: maxZ + edgePad });
+    }
+  }
+  if (borderJunctions.length === 0) return 0;
+
+  const pointMatchesJunction = (x: number, z: number, item: (typeof borderJunctions)[number]): boolean => {
+    if (x < item.minX || x > item.maxX || z < item.minZ || z > item.maxZ) return false;
+    const { polyX, polyZ } = item.j;
+    if (pointInPolygonXZ(x, z, polyX, polyZ)) return true;
+    const pn = polyX.length;
+    for (let e = 0; e < pn; e++) {
+      const e1 = (e + 1) % pn;
+      const vx = polyX[e1] - polyX[e];
+      const vz = polyZ[e1] - polyZ[e];
+      const l2 = vx * vx + vz * vz;
+      const t = l2 > 1e-8 ? Math.max(0, Math.min(1, ((x - polyX[e]) * vx + (z - polyZ[e]) * vz) / l2)) : 0;
+      if (Math.hypot(x - (polyX[e] + vx * t), z - (polyZ[e] + vz * t)) <= edgePad) return true;
+    }
+    return false;
+  };
+
+  let snapped = 0;
+  for (let i = 0; i < profiles.length; i++) {
+    const prof = profiles[i];
+    if (prof.count < 2 || prof.road.tunnel || prof.road.bridge || prof.road.roadClass > MAX_VEHICULAR_ROAD_CLASS) continue;
+    const { count, xs, zs, ys, leftYs, rightYs, lOffX, lOffZ, rOffX, rOffZ, dists } = prof;
+    let firstHit = -1;
+    let lastHit = -1;
+    let firstJ: ComputedJunction | null = null;
+    let lastJ: ComputedJunction | null = null;
+    let firstDC = 0, firstDL = 0, firstDR = 0;
+    let lastDC = 0, lastDL = 0, lastDR = 0;
+    let changed = false;
+
+    for (let k = 0; k < count; k++) {
+      const cx = xs[k], cz = zs[k];
+      const lx = cx + lOffX[k], lz = cz + lOffZ[k];
+      const rx = cx + rOffX[k], rz = cz + rOffZ[k];
+      let matched: ComputedJunction | null = null;
+      let bestDist = Infinity;
+      for (let bi = 0; bi < borderJunctions.length; bi++) {
+        const item = borderJunctions[bi];
+        if (cx < item.minX - 10 || cx > item.maxX + 10 || cz < item.minZ - 10 || cz > item.maxZ + 10) continue;
+        if (
+          pointMatchesJunction(cx, cz, item) ||
+          pointMatchesJunction(lx, lz, item) ||
+          pointMatchesJunction(rx, rz, item)
+        ) {
+          const d = Math.hypot(cx - item.j.centerX, cz - item.j.centerZ);
+          if (d < bestDist) {
+            bestDist = d;
+            matched = item.j;
+          }
+        }
+      }
+      if (!matched) continue;
+      const targetC = evalJunctionSurfaceY(matched, cx, cz);
+      const targetL = evalJunctionSurfaceY(matched, lx, lz);
+      const targetR = evalJunctionSurfaceY(matched, rx, rz);
+      const dc = targetC - ys[k];
+      const dl = targetL - leftYs[k];
+      const dr = targetR - rightYs[k];
+      if (Math.abs(dc) < 1e-4 && Math.abs(dl) < 1e-4 && Math.abs(dr) < 1e-4) continue;
+      ys[k] = targetC;
+      leftYs[k] = targetL;
+      rightYs[k] = targetR;
+      if (firstHit === -1) {
+        firstHit = k;
+        firstJ = matched;
+        firstDC = dc;
+        firstDL = dl;
+        firstDR = dr;
+      }
+      lastHit = k;
+      lastJ = matched;
+      lastDC = dc;
+      lastDL = dl;
+      lastDR = dr;
+      changed = true;
+      snapped++;
+    }
+
+    const edgeSpillsBorder = (k: number): boolean => {
+      const lx = xs[k] + lOffX[k], lz = zs[k] + lOffZ[k];
+      const rx = xs[k] + rOffX[k], rz = zs[k] + rOffZ[k];
+      return Math.abs(lx) > half + 0.01 || Math.abs(lz) > half + 0.01 || Math.abs(rx) > half + 0.01 || Math.abs(rz) > half + 0.01;
+    };
+
+    if (changed) {
+      if (firstHit > 0) {
+        let fadeFrom = firstHit;
+        let fDC = firstDC, fDL = firstDL, fDR = firstDR;
+        if (firstJ && edgeSpillsBorder(firstHit)) {
+          const adj = firstHit - 1;
+          const tC = evalJunctionSurfaceY(firstJ, xs[adj], zs[adj]);
+          const tL = evalJunctionSurfaceY(firstJ, xs[adj] + lOffX[adj], zs[adj] + lOffZ[adj]);
+          const tR = evalJunctionSurfaceY(firstJ, xs[adj] + rOffX[adj], zs[adj] + rOffZ[adj]);
+          fDC = tC - ys[adj];
+          fDL = tL - leftYs[adj];
+          fDR = tR - rightYs[adj];
+          ys[adj] = tC;
+          leftYs[adj] = tL;
+          rightYs[adj] = tR;
+          fadeFrom = adj;
+        }
+        const dHit = dists[fadeFrom];
+        for (let k = fadeFrom - 1; k >= 0; k--) {
+          const d = dHit - dists[k];
+          if (d > fadeDist) break;
+          const w = smoothstep01(1 - d / fadeDist);
+          ys[k] += fDC * w;
+          leftYs[k] += fDL * w;
+          rightYs[k] += fDR * w;
+        }
+      }
+      if (lastHit >= 0 && lastHit < count - 1) {
+        let fadeFrom = lastHit;
+        let lDC = lastDC, lDL = lastDL, lDR = lastDR;
+        if (lastJ && edgeSpillsBorder(lastHit)) {
+          const adj = lastHit + 1;
+          const tC = evalJunctionSurfaceY(lastJ, xs[adj], zs[adj]);
+          const tL = evalJunctionSurfaceY(lastJ, xs[adj] + lOffX[adj], zs[adj] + lOffZ[adj]);
+          const tR = evalJunctionSurfaceY(lastJ, xs[adj] + rOffX[adj], zs[adj] + rOffZ[adj]);
+          lDC = tC - ys[adj];
+          lDL = tL - leftYs[adj];
+          lDR = tR - rightYs[adj];
+          ys[adj] = tC;
+          leftYs[adj] = tL;
+          rightYs[adj] = tR;
+          fadeFrom = adj;
+        }
+        const dHit = dists[fadeFrom];
+        for (let k = fadeFrom + 1; k < count; k++) {
+          const d = dists[k] - dHit;
+          if (d > fadeDist) break;
+          const w = smoothstep01(1 - d / fadeDist);
+          ys[k] += lDC * w;
+          leftYs[k] += lDL * w;
+          rightYs[k] += lDR * w;
+        }
+      }
+      recomputeNormals(prof);
+    }
+  }
+  return snapped;
 }
 
 /**

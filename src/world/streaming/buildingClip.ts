@@ -1,7 +1,7 @@
 import type { TileBuilding } from './types';
 import type { ComputedJunction } from './roadJunctions';
-import { MAX_VEHICULAR_ROAD_CLASS, SIDEWALK_WIDTH_M } from './roadJunctions';
-import type { ConformedRoadProfile } from './aburraGeometry';
+import { MAX_VEHICULAR_ROAD_CLASS } from './roadJunctions';
+import { SIDEWALK_WIDTH_M, type ConformedRoadProfile } from './aburraGeometry';
 import {
   ensureCCWXZ,
   groupConnectedPolygonPiecesXZ,

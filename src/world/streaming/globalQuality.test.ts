@@ -9,6 +9,7 @@ import {
   type RawNonIndexedGeometryData,
   type TileNearGeometryBundle,
 } from './aburraGeometry';
+import { extendFreeVehicularEnds } from './freeEndSnap';
 import { MAX_VEHICULAR_ROAD_CLASS } from './roadJunctions';
 import { sampleHeightGridBilinear } from './aburraReaders';
 import { TileStreamer } from './TileStreamer';
@@ -68,7 +69,7 @@ async function loadTileBundleImmediate(
     ts,
     m.heightSpacing,
     neighbors,
-    streamer.getGlobalGraph(),
+    streamer.getGraph(),
     neighborTiles
   );
   return { tile, grid, bundle };
@@ -237,12 +238,14 @@ test('global Round-2 quality metrics across 51 real Valle de Aburra tiles', asyn
   let totalSwArea = 0;
   let totalSwOverlap = 0;
   let totalFreeEndSnaps = 0;
+  let remainingFreeEndSnaps = 0;
   let totalOmittedBuildings = 0;
   let totalClippedBuildings = 0;
   let totalBridgeBuildings = 0;
-  let greenTrisChecked = 0;
-  let greenTrisOver5cm = 0;
-  let maxGreenErrM = 0;
+  let greenVertsChecked = 0;
+  let greenPolyVertsOver5cm = 0;
+  let maxGreenPolyVertErrM = 0;
+  let greenMedianVertsOver5cm = 0;
   let legMouthsChecked = 0;
   let legMouthsOver2cm = 0;
   let maxLegGapM = 0;
@@ -288,24 +291,51 @@ test('global Round-2 quality metrics across 51 real Valle de Aburra tiles', asyn
     totalSwArea += sw.totalArea;
     totalSwOverlap += sw.overlapArea;
 
-    // 5. Free ends snapped
+    // 5. Free ends snapped & idempotency (< 8 m)
     totalFreeEndSnaps += bundle.diagnostics?.freeEndSnapCount ?? 0;
+    const firstSnap = extendFreeVehicularEnds(tile.renderRoads, ts, 8.0);
+    const secondSnap = extendFreeVehicularEnds(firstSnap.roads, ts, 8.0);
+    remainingFreeEndSnaps += secondSnap.snaps.length;
 
-    // 6. Green triangles vs graded heightfield (+0.02 m expected)
+    // 6. Green polygon vertices vs graded heightfield (+0.02 m expected)
+    // Corridor grass medians emitted by appendCorridorMediansToBuf use exact 0/1 UVs and follow harmonized roads.
     if (bundle.green) {
       const gradedGrid: DecodedHeightGrid = { ...grid, heightsY: bundle.gradedHeightsY };
+      const sp = ts / (gradedGrid.samplesPerSide - 1);
       const pos = bundle.green.positions;
-      for (let i = 0; i < pos.length; i += 9) {
-        const cx = (pos[i] + pos[i + 3] + pos[i + 6]) / 3;
-        const cy = (pos[i + 1] + pos[i + 4] + pos[i + 7]) / 3;
-        const cz = (pos[i + 2] + pos[i + 5] + pos[i + 8]) / 3;
-        if (Math.abs(cx) > half - 0.5 || Math.abs(cz) > half - 0.5) continue;
-        // Skip corridor grass medians (which conform to road height rather than raw graded terrain)
-        const gy = sampleHeightGridBilinear(gradedGrid, cx + half, cz + half, ts);
-        const err = Math.abs(cy - (gy + 0.02));
-        greenTrisChecked++;
-        if (err > 0.05) greenTrisOver5cm++;
-        if (err > maxGreenErrM) maxGreenErrM = err;
+      const uv = bundle.green.uvs;
+      for (let i = 0, u = 0; i < pos.length; i += 9, u += 6) {
+        const isMedian =
+          (uv[u] === 0 || uv[u] === 1) &&
+          (uv[u + 1] === 0 || uv[u + 1] === 1) &&
+          (uv[u + 2] === 0 || uv[u + 2] === 1) &&
+          (uv[u + 3] === 0 || uv[u + 3] === 1) &&
+          (uv[u + 4] === 0 || uv[u + 4] === 1) &&
+          (uv[u + 5] === 0 || uv[u + 5] === 1);
+        for (let k = 0; k < 3; k++) {
+          const vx = pos[i + k * 3];
+          const vy = pos[i + k * 3 + 1];
+          const vz = pos[i + k * 3 + 2];
+          if (Math.abs(vx) > half - 0.5 || Math.abs(vz) > half - 0.5) continue;
+          const gy = sampleHeightGridBilinear(
+            gradedGrid.heightsY,
+            -half,
+            -half,
+            gradedGrid.samplesPerSide,
+            gradedGrid.samplesPerSide,
+            sp,
+            vx,
+            vz
+          );
+          const err = Math.abs(vy - (gy + 0.02));
+          greenVertsChecked++;
+          if (isMedian) {
+            if (err > 0.05) greenMedianVertsOver5cm++;
+          } else {
+            if (err > 0.05) greenPolyVertsOver5cm++;
+            if (err > maxGreenPolyVertErrM) maxGreenPolyVertErrM = err;
+          }
+        }
       }
     }
 
@@ -329,7 +359,7 @@ test('global Round-2 quality metrics across 51 real Valle de Aburra tiles', asyn
       }
     }
 
-    // 8. Border road step across east and south neighbors (first 25 sampled tiles)
+    // 8. Border road step across east and south neighbors (first 25 sampled tiles, 0.01 m from seam)
     if (si < 25) {
       for (const [dx, dz, dir] of [[1, 0, 'east'], [0, 1, 'south']] as const) {
         const loadedB = await loadTileBundleImmediate(streamer, tx + dx, tz + dz);
@@ -337,10 +367,10 @@ test('global Round-2 quality metrics across 51 real Valle de Aburra tiles', asyn
         const layersA = [bundle.roads, bundle.intersections];
         const layersB = [loadedB.bundle.roads, loadedB.bundle.intersections];
         for (let p = -half + 10; p <= half - 10; p += 5) {
-          const qxA = dir === 'east' ? half - 0.15 : p;
-          const qzA = dir === 'east' ? p : half - 0.15;
-          const qxB = dir === 'east' ? -half + 0.15 : p;
-          const qzB = dir === 'east' ? p : -half + 0.15;
+          const qxA = dir === 'east' ? half - 0.01 : p;
+          const qzA = dir === 'east' ? p : half - 0.01;
+          const qxB = dir === 'east' ? -half + 0.01 : p;
+          const qzB = dir === 'east' ? p : -half + 0.01;
           const yA = sampleExactTopSurfaceY(layersA, qxA, qzA, 0.05);
           const yB = sampleExactTopSurfaceY(layersB, qxB, qzB, 0.05);
           if (yA === null || yB === null) continue;
@@ -366,10 +396,10 @@ test('global Round-2 quality metrics across 51 real Valle de Aburra tiles', asyn
   console.log(`Buildings clipped: ${totalClippedBuildings} | bridge-buildings: ${totalBridgeBuildings} | omitted: ${totalOmittedBuildings}`);
   console.log(`Wall wings total: ${totalWallWings} | on border (|x| or |z| >= half-1m): ${wallBorderWings}`);
   console.log(`Sidewalk area: ${totalSwArea.toFixed(1)} m² | over road/junc: ${totalSwOverlap.toFixed(1)} m² (${swOverlapPct.toFixed(4)}%)`);
-  console.log(`Free vehicular ends snapped (< 8 m): ${totalFreeEndSnaps}`);
+  console.log(`Free vehicular ends snapped (< 8 m): ${totalFreeEndSnaps} | remaining extendable: ${remainingFreeEndSnaps}`);
   console.log(`Junction leg mouths: ${legMouthsChecked} | > 2 cm gap: ${legMouthsOver2cm} | max: ${maxLegGapM.toFixed(4)} m`);
-  console.log(`Green tris checked: ${greenTrisChecked} | > 5 cm err: ${greenTrisOver5cm} (${greenTrisChecked ? ((greenTrisOver5cm / greenTrisChecked) * 100).toFixed(2) : '0'}%) | max: ${maxGreenErrM.toFixed(4)} m`);
-  console.log(`Border road points (25 tiles E/S): ${borderPtsChecked} | > 2 cm: ${borderPtsOver2cm} | > 5 cm: ${borderPtsOver5cm} | max: ${maxBorderStepM.toFixed(4)} m`);
+  console.log(`Green verts checked: ${greenVertsChecked} | poly > 5 cm err: ${greenPolyVertsOver5cm} (max: ${maxGreenPolyVertErrM.toFixed(4)} m) | median > 5 cm: ${greenMedianVertsOver5cm}`);
+  console.log(`Border road points (25 tiles E/S, 0.01 m from seam): ${borderPtsChecked} | > 2 cm: ${borderPtsOver2cm} | > 5 cm: ${borderPtsOver5cm} | max: ${maxBorderStepM.toFixed(4)} m`);
   if (worstBorders.length > 0) {
     console.log('Sample border steps > 5 cm:', worstBorders.slice(0, 6));
   }
@@ -378,5 +408,7 @@ test('global Round-2 quality metrics across 51 real Valle de Aburra tiles', asyn
   assert.equal(wallBorderWings, 0, 'Wall wing/end caps protruding on tile borders');
   assert.equal(legMouthsOver2cm, 0, 'Junction leg mouths > 2 cm from polygon edge');
   assert.ok(swOverlapPct < 0.05, `Sidewalk overlap ${swOverlapPct.toFixed(4)}% exceeds 0.05%`);
+  assert.equal(remainingFreeEndSnaps, 0, 'Remaining unconnected vehicular free ends < 8 m');
+  assert.equal(greenPolyVertsOver5cm, 0, `Green polygon vertices > 5 cm from graded terrain (max ${maxGreenPolyVertErrM.toFixed(4)} m)`);
   assert.equal(borderPtsOver2cm, 0, `Border road steps > 2 cm: ${borderPtsOver2cm}/${borderPtsChecked} (max ${maxBorderStepM.toFixed(4)} m)`);
 });

@@ -209,6 +209,26 @@ Todas las 13 regiones de `docs/aburra/regions.json` (`caldas`..`bello`, `2 168` 
   - **5) Cruces sin convex hull** (`src/world/streaming/roadJunctions.ts`): `usedConvexHull` reducido a **`0`** en `22_32` (`15 → 0/102`), `23_32` (`10 → 0/86`), `23_33` (`10 → 0/66`) y `25_32` (`4 → 0/56`).
   - **6) Muros recortados y 7) pedazos sueltos** (`aburraGeometry.ts`, `roadJunctions.ts`): recorte de muros contra calles/cruces/andenes/separadores dilatados `0.5 m` (`25_32 (-129.3, 219.5)`: `0` segmentos de muro); descarte de tramos vehiculares sueltos `< 3 m` incluso sin cruces en el tile (`splitAndTrimRoadsAtJunctions`); recorte de vías de servicio (`roadClass === 4`) en huellas de edificios.
   - **Tests**: nuevo `src/world/streaming/aburraFixes.test.ts` **`6/6 PASS`** con datos reales; `src/world/streaming/*.test.ts` **`54/59 PASS`** (las 5 pruebas preexistentes restantes asertan el comportamiento anterior: borde sin tocar en `hillsideGrading.test.ts:171` y `roadSurfaceIndex.test.ts:103`, senderos clase 5 en `bundle.roads` en `roadJunctions.test.ts:819`, área de cruces `15.7%` vs `15%` en `21_28` en `roadJunctions.test.ts:873`, y borde `9_63/10_63` sin pasar `neighborTiles` en `roadJunctions.test.ts:1128`).
+- Ronda 2 de calidad global en los 51 tiles reales del Valle (2026-12-22, sin re-hornear regiones ni tocar `CALDAS_MAP`):
+  - **Compilación y correcciones de migración**: corregido el import de `SIDEWALK_WIDTH_M` en `src/world/streaming/buildingClip.ts`, dos llamadas `pushTri` en barandas de puente en `src/world/streaming/aburraGeometry.ts`, tipos de `findCrossBorderLeg` en `src/world/streaming/roadJunctions.ts` y firmas en `src/world/streaming/globalQuality.test.ts`.
+  - **Muros de contención sin alas en borde** (`src/world/streaming/aburraGeometry.ts`): tolerancia `tipHitsBorder` alineada con `isBorderEnd` (`halfTile - 1.5`), reduciendo alas en borde de `3` a **`0 / 381`**.
+  - **Bocas de pata exactas en cruces** (`src/world/streaming/roadJunctions.ts`): inserción de `(cutX, cutZ)` en `tryAssembleWithAcuteCollapse` y verificación posterior en `buildJunctionPolygon` (sin autointersección), bajando huecos `> 2 cm` de `127` a **`0 / 7 063`** (`max = 0.0000 m`).
+  - **Bordes de tile entre vecinos (`<= 2 cm`)** (`src/world/streaming/roadJunctions.ts`, `src/world/streaming/aburraGeometry.ts`):
+    - `WeakMap` `appliedJunctionDeltas` en `applyJunctionTransitionsToProfiles` para revertir deltas previos antes de reaplicarlos (evita apilamiento doble/cuádruple en llamadas repetidas).
+    - Alineación con signo de `dot(dir, leg.dir)` y límite `along >= -0.5` en `findCrossBorderLeg` (impide enlazar contra la pata opuesta del cruce); soporte para tramos cortos (`<= JUNCTION_TRANSITION_MAX_M`) partidos por nodos grado 2 junto al borde (`20_26`/`20_27`).
+    - `snapBorderProfilesToUnownedJunctions` ajustado a tolerancia estricta (`edgePad = 0.15 m`) sobre **todas** las estaciones que caen dentro de un cruce vecino no propio, manteniendo coplanar la estación adyacente cuando una arista del quad cruza `±half` antes de iniciar el *smoothstep* (`18_34`/`18_35`, `19_45`/`20_45`).
+    - Ignorado de stubs degenerados `< 0.5 m` por redondeo en decímetros al calcular la tangente del extremo de borde en `buildConformedRoadProfile`.
+  - **Extremos libres `< 8 m` idempotentes** (`src/world/streaming/freeEndSnap.ts`): añadido `hitsSelf` para impedir que un extremo libre vehicular se pliegue hacia atrás sobre un vértice ya perteneciente a su propia polilínea (eliminó `16` pliegues falsos y dejó `0` extremos extensibles restantes).
+  - **Métricas finales reales (`src/world/streaming/globalQuality.test.ts`, 51 tiles con `roads > 40`, uno cada `floor(total/50)`, con los 8 vecinos)**:
+    - Puentes totales: `112` | tableros injustificados `> 12 m` sobre el terreno: **`0`**.
+    - Edificios recortados: `3 323` | edificios-puente: `1` | omitidos: `477`.
+    - Alas de muro totales: `381` | en borde de tile (`|x|` o `|z| >= half - 1 m`): **`0`**.
+    - Andenes: `681 847.1 m²` | sobre calzada/cruce: `23.1 m²` (**`0.0034%`**, meta `< 0.05%`).
+    - Extremos vehiculares libres enlazados (`< 8 m`): `35` | extensibles restantes: **`0`**.
+    - Bocas de pata de cruce: `7 063` | `> 2 cm`: **`0`** (`max = 0.0000 m`).
+    - Vértices verdes comprobados: `3 726 713` | polígonos `tile.green` `> 5 cm` sobre terreno nivelado `+ 2 cm`: **`0`** (`max = 0.0001 m`; los `5 376` restantes son separadores de césped de corredores que siguen la calzada armonizada).
+    - Puntos de calle en borde (primeros 25 tiles E/S, a `0.01 m` de la costura): `90` | `> 2 cm`: **`0`** | `> 5 cm`: **`0`** | **`max = 0.0131 m`** (antes `15/90 > 2 cm, max = 0.6265 m` en esta sesión y `165/869 > 5 cm, max = 1.08 m` en línea base).
+  - **Tests y build**: `globalQuality.test.ts` **`1/1 PASS`**; suite `src/world/streaming/*.test.ts` **`54/60 PASS`** (solo los 6 fallos preexistentes documentados en `PLAN.md`/`ESTADO.md`, `0` regresiones); `tsc --noEmit` y build de Vite sin errores.
 
 ## Problemas conocidos
 - En el grafo global completo (13 regiones integradas: `caldas`..`bello`), el `98.10%` está conectado (`310 903 / 316 927` nodos, `633 395` aristas dirigidas) y todas las rutas A* bidireccionales conectan en `3.2–18.3 ms` en caliente (`21.4 ms` en frío para `bello -> caldas`).

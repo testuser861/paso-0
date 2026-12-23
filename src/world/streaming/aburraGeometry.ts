@@ -23,6 +23,7 @@ import {
   PEDESTRIAN_Y_OFFSET_M,
   ROAD_UNIFIED_Y_OFFSET_M,
   applyJunctionTransitionsToProfiles,
+  snapBorderProfilesToUnownedJunctions,
   buildJunctionDebugData,
   buildSyntheticGraphFromRoads,
   computeTileJunctionNetwork,
@@ -1371,6 +1372,7 @@ export function buildConformedRoadProfile(
     segDirZ[i] = dz / len;
   }
 
+  const halfTileBorder = tileSizeM * 0.5 - 0.25;
   for (let i = 0; i < count; i++) {
     let n0x = 0;
     let n0z = 0;
@@ -1387,6 +1389,41 @@ export function buildConformedRoadProfile(
 
     let mx = i === 0 ? n1x : i === count - 1 ? n0x : n0x + n1x;
     let mz = i === 0 ? n1z : i === count - 1 ? n0z : n0z + n1z;
+
+    if (
+      (i === 0 || i === count - 1) &&
+      count >= 3 &&
+      (Math.abs(xs[i]) >= halfTileBorder || Math.abs(zs[i]) >= halfTileBorder)
+    ) {
+      const adjLen = i === 0 ? dists[1] - dists[0] : dists[count - 1] - dists[count - 2];
+      if (adjLen < 0.5) {
+        if (i === 0) {
+          for (let k = 2; k < count; k++) {
+            const dx = xs[k] - xs[0];
+            const dz = zs[k] - zs[0];
+            const l = Math.hypot(dx, dz);
+            if (l >= 0.5) {
+              mx = -dz / l;
+              mz = dx / l;
+              break;
+            }
+          }
+        } else {
+          const last = count - 1;
+          for (let k = last - 2; k >= 0; k--) {
+            const dx = xs[last] - xs[k];
+            const dz = zs[last] - zs[k];
+            const l = Math.hypot(dx, dz);
+            if (l >= 0.5) {
+              mx = -dz / l;
+              mz = dx / l;
+              break;
+            }
+          }
+        }
+      }
+    }
+
     const mLen = Math.hypot(mx, mz);
     let miterScale = 1;
 
@@ -4415,7 +4452,7 @@ function buildRetainingWallsMeshFromPolylines(
   const isBorderEnd = (x: number, z: number): boolean =>
     Math.abs(x) >= halfTile - 1.5 || Math.abs(z) >= halfTile - 1.5;
   const tipHitsBorder = (x: number, z: number): boolean =>
-    Math.abs(x) >= halfTile - 0.1 || Math.abs(z) >= halfTile - 0.1;
+    Math.abs(x) >= halfTile - 1.5 || Math.abs(z) >= halfTile - 1.5;
 
   for (let pi = 0; pi < polylines.length; pi++) {
     const wp = polylines[pi];
@@ -4647,10 +4684,10 @@ function appendConformedRoadRibbon(
       }
       // Left parapet railing
       pushTri(buf, lswX0, ly0 - deckThick, lswZ0, lswX0, ly0 + 0.85, lswZ0, lswX1, ly1 + 0.85, lswZ1, pnX, 0, pnZ, 0, 0, 0, 1, 1, 1, 0.68, 0.69, 0.70);
-      pushTri(buf, lswX0, ly0 - deckThick, lswZ0, lswX1, ly1 + 0.85, lswZ1, lswX1, ly1 - deckThick, lswZ1, pnX, 0, pnZ, 0, 0, 0, 1, 1, 1, 0, 0.68, 0.69, 0.70);
+      pushTri(buf, lswX0, ly0 - deckThick, lswZ0, lswX1, ly1 + 0.85, lswZ1, lswX1, ly1 - deckThick, lswZ1, pnX, 0, pnZ, 0, 0, 0, 1, 1, 1, 0.68, 0.69, 0.70);
       // Right parapet railing
       pushTri(buf, rswX1, ry1 - deckThick, rswZ1, rswX1, ry1 + 0.85, rswZ1, rswX0, ry0 + 0.85, rswZ0, -pnX, 0, -pnZ, 0, 0, 0, 1, 1, 1, 0.68, 0.69, 0.70);
-      pushTri(buf, rswX1, ry1 - deckThick, rswZ1, rswX0, ry0 + 0.85, rswZ0, rswX0, ry0 - deckThick, rswZ0, -pnX, 0, -pnZ, 0, 0, 0, 1, 1, 1, 0, 0.68, 0.69, 0.70);
+      pushTri(buf, rswX1, ry1 - deckThick, rswZ1, rswX0, ry0 + 0.85, rswZ0, rswX0, ry0 - deckThick, rswZ0, -pnX, 0, -pnZ, 0, 0, 0, 1, 1, 1, 0.68, 0.69, 0.70);
     } else {
       // Cut-and-fill shoulder skirts drawn ONLY where roadway is > 5 cm above terrain,
       // capped at <= 0.40 m tall, and NEVER on edges touching a junction mouth or retaining wall.
@@ -7696,6 +7733,12 @@ export function buildTileNearGeometryBundle(
       junctionNetwork.junctions
     );
   }
+  snapBorderProfilesToUnownedJunctions(
+    roadProfiles,
+    junctionNetwork.junctions,
+    tileSizeM,
+    (p) => recomputeProfileNormals(p as ConformedRoadProfile)
+  );
   // Count any bridge decks > 12 m above raw terrain without real obstacle underneath
   let bridgeCount = 0;
   let unjustifiedHighBridgeCount = 0;
@@ -8081,6 +8124,12 @@ export function buildTileMidGeometryBundle(
       junctionNetwork.junctions
     );
   }
+  snapBorderProfilesToUnownedJunctions(
+    roadProfiles,
+    junctionNetwork.junctions,
+    tileSizeM,
+    (p) => recomputeProfileNormals(p as ConformedRoadProfile)
+  );
   const nearWallFn = buildWallProximityChecker(wallPolylines, tileSizeM, 0.65);
   const gradedGrid: DecodedHeightGrid =
     gradedHeightsY === grid.heightsY ? grid : { ...grid, heightsY: gradedHeightsY };
