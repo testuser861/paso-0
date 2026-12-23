@@ -17,6 +17,11 @@ const BRIDGE_SIDEWALK_WIDTH_M = 2.0;
 import type { TileWaterProfiles } from './waterProfile';
 import { buildTileWaterProfiles, evalLinearWaterY, evalWaterProfileAt } from './waterProfile';
 import type { ConformedRoadProfile } from './aburraGeometry';
+import {
+  isDirectBridgeAccessContinuation,
+  isRealRoadCrossingUnderBridge,
+  shouldLiftJunctionAtBridgeAbutmentExperimental,
+} from './experimentalRoads';
 
 const tileWaterProfileCache = new WeakMap<TileData, TileWaterProfiles>();
 
@@ -1265,7 +1270,12 @@ function sampleObstacleClearanceAtPoint(
   railScratch: WorldRailSeg[],
   waterScratch: WorldWaterObstacle[],
   accessRoadHeightLookup?: Map<number, Array<{ groupKey: string; edge: SolvedGroupEdge }>>,
-  roadDepressMap?: ReadonlyMap<number, number>
+  roadDepressMap?: ReadonlyMap<number, number>,
+  experimental = false,
+  bridgeCenterX = px,
+  bridgeCenterZ = pz,
+  bridgeSegDirX = 1,
+  bridgeSegDirZ = 0
 ): {
   minY: number;
   hasObstacle: boolean;
@@ -1322,6 +1332,25 @@ function sampleObstacleClearanceAtPoint(
     }
     const pad = o.halfW + 0.65;
     for (let k = 0; k < o.xs.length - 1; k++) {
+      if (
+        experimental &&
+        !isRealRoadCrossingUnderBridge(
+          bridgeSegDirX,
+          bridgeSegDirZ,
+          bridgeCenterX,
+          bridgeCenterZ,
+          selfHalfW,
+          o.xs[k],
+          o.zs[k],
+          o.xs[k + 1],
+          o.zs[k + 1],
+          o.halfW,
+          distToNearestAbutment,
+          abutmentOsmIds.has(o.osmId)
+        )
+      ) {
+        continue;
+      }
       const { dist, qx, qz } = pointToSegDistXZ(px, pz, o.xs[k], o.zs[k], o.xs[k + 1], o.zs[k + 1]);
       if (dist <= pad) {
         let ry = sampleFieldY(qx, qz, o.roadClass) + ROAD_SURFACE_LIFT_M;
@@ -1855,7 +1884,8 @@ function solveSingleBridgeGroup(
   sampleFieldY: (wx: number, wz: number, roadClass: number) => number,
   sampleTerrainY: (wx: number, wz: number) => number,
   accessRoadHeightLookup?: Map<number, Array<{ groupKey: string; edge: SolvedGroupEdge }>>,
-  coverage?: LoadedTileCoverage
+  coverage?: LoadedTileCoverage,
+  experimental = false
 ): SolvedBridgeGroup {
   const selfOsmIds = new Set<number>(raw.osmIds);
   let activeRaw = raw;
@@ -1906,7 +1936,11 @@ function solveSingleBridgeGroup(
           const px = -dz / l;
           const pz = dx / l;
           const dAbut = distToNearestAbut(nd.wx, nd.wz);
-          const offsets = [-probeHalfW, -er.seg.halfW * 0.5, 0, er.seg.halfW * 0.5, probeHalfW];
+          const offsets = experimental
+            ? [0]
+            : [-probeHalfW, -er.seg.halfW * 0.5, 0, er.seg.halfW * 0.5, probeHalfW];
+          const btx = dx / l;
+          const btz = dz / l;
           for (let oi = 0; oi < offsets.length; oi++) {
             const sx = nd.wx + px * offsets[oi];
             const sz = nd.wz + pz * offsets[oi];
@@ -1930,7 +1964,12 @@ function solveSingleBridgeGroup(
               railScratch,
               waterScratch,
               accessRoadHeightLookup,
-              roadDepressMap
+              roadDepressMap,
+              experimental,
+              nd.wx,
+              nd.wz,
+              btx,
+              btz
             );
             if (res.hasObstacle) {
               anyObstacle = true;
@@ -2074,6 +2113,15 @@ function solveSingleBridgeGroup(
   if (clrInfo.anyObstacle && !solveStatus.feasible) {
     impossible = true;
     impossibleCause = solveStatus.worstCause || 'restricción de gálibo/rampa incompatible';
+  }
+
+  // Experimental Rule 2: if a bridge has NO real crossing obstacle underneath (no road/rail/water),
+  // seat it directly on the smoothed road/terrain surface so neither abutment floats in the air
+  // and no neighboring street is ever dragged upward.
+  if (experimental && !clrInfo.anyObstacle) {
+    for (let i = 0; i < nodes.length; i++) {
+      nodes[i].y = nodes[i].groundY;
+    }
   }
 
   let groupMinClearance: number | null = null;
@@ -2354,7 +2402,10 @@ function computeRawGroupFingerprint(
  * Solves ALL bridge groups in the provided world context in ascending layer order.
  * Supports up to BRIDGE_LAYER_CYCLE_MAX_ITERS (3) fixed-point passes if two groups mutually depend.
  */
-export function solveBridgeGroupsInWorld(ctx: BridgeWorldContext): Map<string, SolvedBridgeGroup> {
+export function solveBridgeGroupsInWorld(
+  ctx: BridgeWorldContext,
+  experimental = false
+): Map<string, SolvedBridgeGroup> {
   const { sampleTerrainY, sampleFieldY } = makeWorldTerrainSampler(ctx);
   const { bridgeRoads, roadGrid, endpointGrid, railGrid, waterGrid } =
     buildWorldSegmentsAndObstacles(ctx, sampleTerrainY);
@@ -2373,12 +2424,13 @@ export function solveBridgeGroupsInWorld(ctx: BridgeWorldContext): Map<string, S
   }
 
   // Per-group cache lookup (shared across neighboring tiles & workers via group-local fingerprint)
+  const cacheKeyFor = (k: string) => (experimental ? `exp:${k}` : k);
   const cache = ctx.groupCache;
   const cachedByKey = new Map<string, SolvedBridgeGroup>();
   let allCached = Boolean(cache);
   if (cache) {
     for (let i = 0; i < rawGroups.length; i++) {
-      const g = cache.get(rawGroups[i].groupKey);
+      const g = cache.get(cacheKeyFor(rawGroups[i].groupKey));
       if (g && g.fingerprint === groupFingerprints[i]) {
         cachedByKey.set(g.groupKey, g);
       } else {
@@ -2388,10 +2440,11 @@ export function solveBridgeGroupsInWorld(ctx: BridgeWorldContext): Map<string, S
   }
   if (allCached && cache) {
     for (let i = 0; i < rawGroups.length; i++) {
+      const ck = cacheKeyFor(rawGroups[i].groupKey);
       const g = cachedByKey.get(rawGroups[i].groupKey)!;
       // Refresh LRU position
-      cache.delete(g.groupKey);
-      cache.set(g.groupKey, g);
+      cache.delete(ck);
+      cache.set(ck, g);
       result.set(g.groupKey, g);
     }
     return result;
@@ -2455,7 +2508,8 @@ export function solveBridgeGroupsInWorld(ctx: BridgeWorldContext): Map<string, S
         sampleFieldY,
         sampleTerrainY,
         prevAccessLookup,
-        coverage
+        coverage,
+        experimental
       );
       nextList.push(solved);
       const prev = prevByKey.get(rg.groupKey);
@@ -2477,15 +2531,16 @@ export function solveBridgeGroupsInWorld(ctx: BridgeWorldContext): Map<string, S
     const wasCached = cachedByKey.has(sg.groupKey);
     result.set(sg.groupKey, sg);
     if (cache) {
-      cache.delete(sg.groupKey);
-      cache.set(sg.groupKey, sg);
+      const ck = cacheKeyFor(sg.groupKey);
+      cache.delete(ck);
+      cache.set(ck, sg);
       while (cache.size > BRIDGE_GROUP_CACHE_MAX_ENTRIES) {
         const firstKey = cache.keys().next().value;
         if (firstKey === undefined) break;
         cache.delete(firstKey);
       }
     }
-    if (!wasCached && ctx.outNewlySolved) {
+    if (!wasCached && ctx.outNewlySolved && !experimental) {
       ctx.outNewlySolved.push(sg);
     }
   }
@@ -2998,7 +3053,8 @@ export function solveBridgeProfilesFromApproaches(
   worldContext?: BridgeWorldContext | null,
   tileCenterX = 0,
   tileCenterZ = 0,
-  currentTile?: TileData | null
+  currentTile?: TileData | null,
+  experimental = false
 ): BridgeSolveResult {
   // Junctions directly at bridge/ramp abutments are synced after solving below.
 
@@ -3057,7 +3113,7 @@ export function solveBridgeProfilesFromApproaches(
     };
   }
 
-  const solvedGroups = solveBridgeGroupsInWorld(ctx);
+  const solvedGroups = solveBridgeGroupsInWorld(ctx, experimental);
   if (solvedGroups.size === 0) {
     return {
       pillarsByProfile,
@@ -3122,6 +3178,34 @@ export function solveBridgeProfilesFromApproaches(
         let bestDiff = -1;
         for (let gi = 0; gi < grps.length; gi++) {
           const g = grps[gi];
+          if (experimental && !g.info.hasObstacle) continue;
+          if (experimental && !g.info.osmIds.includes(p.road.osmId)) {
+            const p0 = k > 0 ? k - 1 : k;
+            const p1 = k < p.count - 1 ? k + 1 : k;
+            const cdx = p.xs[p1] - p.xs[p0];
+            const cdz = p.zs[p1] - p.zs[p0];
+            const cl = Math.hypot(cdx, cdz) || 1;
+            let matchesChain = false;
+            for (let bi = 0; bi < g.bridgeEdges.length; bi++) {
+              const be = g.bridgeEdges[bi];
+              const m = be.xs.length;
+              if (m < 2) continue;
+              const bdx0 = be.xs[1] - be.xs[0];
+              const bdz0 = be.zs[1] - be.zs[0];
+              const bl0 = Math.hypot(bdx0, bdz0) || 1;
+              const bdx1 = be.xs[m - 1] - be.xs[m - 2];
+              const bdz1 = be.zs[m - 1] - be.zs[m - 2];
+              const bl1 = Math.hypot(bdx1, bdz1) || 1;
+              if (
+                isDirectBridgeAccessContinuation(be.osmId, bdx0 / bl0, bdz0 / bl0, p.road.osmId, cdx / cl, cdz / cl) ||
+                isDirectBridgeAccessContinuation(be.osmId, bdx1 / bl1, bdz1 / bl1, p.road.osmId, cdx / cl, cdz / cl)
+              ) {
+                matchesChain = true;
+                break;
+              }
+            }
+            if (!matchesChain) continue;
+          }
           const eList = g.accessEdges.filter((e) => e.osmId === p.road.osmId);
           const sy = projectOntoSolvedEdge(wx, wz, eList, 1.5);
           if (sy === null) continue;
@@ -3339,13 +3423,35 @@ export function solveBridgeProfilesFromApproaches(
       const leg = isStart ? bind?.startLeg : bind?.endLeg;
       const acc = findLocalAccessAtEnd(bp.xs[endIdx], bp.zs[endIdx], i);
       if (acc) {
+        const ap = profiles[acc.idx];
+        let allowLiftAcc = true;
+        if (experimental && ap.road.osmId !== bp.road.osmId) {
+          const bPrev = isStart ? 1 : last - 1;
+          const bdx = bp.xs[endIdx] - bp.xs[bPrev];
+          const bdz = bp.zs[endIdx] - bp.zs[bPrev];
+          const bl = Math.hypot(bdx, bdz) || 1;
+          const aNext = acc.endIdx === 0 ? 1 : ap.count - 2;
+          const adx = ap.xs[aNext] - ap.xs[acc.endIdx];
+          const adz = ap.zs[aNext] - ap.zs[acc.endIdx];
+          const al = Math.hypot(adx, adz) || 1;
+          allowLiftAcc = isDirectBridgeAccessContinuation(
+            bp.road.osmId,
+            bdx / bl,
+            bdz / bl,
+            ap.road.osmId,
+            adx / al,
+            adz / al
+          );
+        }
+        if (!allowLiftAcc) {
+          return;
+        }
         // Share exact solved bridge vertex Y across the entire abutment seam without mutating
         // the world-space bridge height asymmetrically on one side of a tile border.
         const seamY = bp.ys[endIdx];
         bp.ys[endIdx] = seamY;
         bp.leftYs[endIdx] = seamY;
         bp.rightYs[endIdx] = seamY;
-        const ap = profiles[acc.idx];
         const dy = seamY - ap.ys[acc.endIdx];
         if (Math.abs(dy) > 0.001 || Math.abs(ap.leftYs[acc.endIdx] - seamY) > 0.001 || Math.abs(ap.rightYs[acc.endIdx] - seamY) > 0.001) {
           ap.ys[acc.endIdx] = seamY;
@@ -3470,6 +3576,10 @@ export function solveBridgeProfilesFromApproaches(
     for (let i = 0; i < profiles.length; i++) {
       const bp = profiles[i];
       if (!bp.isBridge || bp.count < 2) continue;
+      if (experimental) {
+        const bpInfo = groupInfoByOsmId.get(bp.road.osmId);
+        if (bpInfo && !bpInfo.hasObstacle) continue;
+      }
       const last = bp.count - 1;
       const ends: Array<[number, number, number]> = [
         [bp.xs[0], bp.zs[0], bp.ys[0]],
@@ -3477,12 +3587,20 @@ export function solveBridgeProfilesFromApproaches(
       ];
       for (let e = 0; e < 2; e++) {
         const [ex, ez, ey] = ends[e];
+        const prevIdx = e === 0 ? 1 : last - 1;
+        const bdx = bp.xs[e === 0 ? 0 : last] - bp.xs[prevIdx];
+        const bdz = bp.zs[e === 0 ? 0 : last] - bp.zs[prevIdx];
+        const bl = Math.hypot(bdx, bdz) || 1;
         const bind = bindings[i];
-        considerJunc(e === 0 ? bind?.startJunction : bind?.endJunction, ex, ez, ey);
+        const boundJ = e === 0 ? bind?.startJunction : bind?.endJunction;
+        if (!experimental || (boundJ && shouldLiftJunctionAtBridgeAbutmentExperimental(boundJ, bdx / bl, bdz / bl))) {
+          considerJunc(boundJ, ex, ez, ey);
+        }
         // Also catch un-bound junctions whose polygon / leg cut sits within 6 m of the bridge abutment
         for (let ji = 0; ji < junctions.length; ji++) {
           const j = junctions[ji];
           if (Math.hypot(j.centerX - ex, j.centerZ - ez) > 20) continue;
+          if (experimental && !shouldLiftJunctionAtBridgeAbutmentExperimental(j, bdx / bl, bdz / bl)) continue;
           let near = false;
           for (let li = 0; li < j.legs.length; li++) {
             const leg = j.legs[li];

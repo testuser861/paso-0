@@ -1,0 +1,485 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import test from 'node:test';
+import {
+  buildTileNearGeometryBundle,
+  type NeighborHeightGrids,
+  type NeighborTileData,
+  type RawNonIndexedGeometryData,
+} from './aburraGeometry';
+import { decodeHeightBytes, decodeTileBytes } from './aburraReaders';
+import {
+  countOwnedBorderSameWayDeg2,
+  experimentalPreprocessRoads,
+  filterDiagnosticJunctionsExperimental,
+  isLocalPointOnTileBorder,
+} from './experimentalRoads';
+import { computeGeometryCacheKey } from './geometryCache';
+import {
+  detectVisibleJunctionsAndOverlaps,
+  type DiagnosticRoadInput,
+} from './labDiagnosticCapture';
+import { createPackAwareFetchBytes } from './mapPacks';
+import {
+  buildSyntheticGraphFromRoads,
+  computeTileJunctionNetwork,
+} from './roadJunctions';
+import { TileStreamer } from './TileStreamer';
+import type { DecodedHeightGrid, TileData } from './types';
+
+const MAPS_ROOT = path.join(process.cwd(), 'public/maps/aburra');
+
+const packAwareDiskFetch = createPackAwareFetchBytes(async (url) => {
+  const rel = url.replace(/^\/maps\/aburra\//, '');
+  const buf = fs.readFileSync(path.join(MAPS_ROOT, rel));
+  return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+});
+
+const tileCache = new Map<string, { tile: TileData; grid: DecodedHeightGrid }>();
+
+function makeDiskStreamer(): TileStreamer {
+  return new TileStreamer({
+    baseUrl: '/maps/aburra',
+    preset: 'high',
+    disableWorker: true,
+    fetchBytes: async (url) => {
+      const rel = url.replace(/^\/maps\/aburra\//, '');
+      const buf = fs.readFileSync(path.join(MAPS_ROOT, rel));
+      return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+    },
+  });
+}
+
+function sampleLocalY(grid: DecodedHeightGrid, tileSizeM: number, lx: number, lz: number): number {
+  const n = grid.samplesPerSide;
+  if (n < 2) return grid.heightBase;
+  const half = tileSizeM * 0.5;
+  const u = Math.max(0, Math.min(n - 1, ((lx + half) / tileSizeM) * (n - 1)));
+  const v = Math.max(0, Math.min(n - 1, ((lz + half) / tileSizeM) * (n - 1)));
+  const x0 = Math.floor(u);
+  const z0 = Math.floor(v);
+  const x1 = Math.min(n - 1, x0 + 1);
+  const z1 = Math.min(n - 1, z0 + 1);
+  const fx = u - x0;
+  const fz = v - z0;
+  const h00 = grid.heightsY[z0 * n + x0];
+  const h10 = grid.heightsY[z0 * n + x1];
+  const h01 = grid.heightsY[z1 * n + x0];
+  const h11 = grid.heightsY[z1 * n + x1];
+  return (h00 * (1 - fx) + h10 * fx) * (1 - fz) + (h01 * (1 - fx) + h11 * fx) * fz;
+}
+
+async function fetchTileEntry(
+  key: string,
+  tileSize: number,
+  heightSpacing: number,
+  heightBase: number,
+  manifestTiles: Record<string, unknown>
+): Promise<{ tile: TileData; grid: DecodedHeightGrid } | null> {
+  if (!manifestTiles[key]) return null;
+  const hit = tileCache.get(key);
+  if (hit) return hit;
+  const samplesPerSide = Math.round(tileSize / heightSpacing) + 1;
+  const [tb, hb] = await Promise.all([
+    packAwareDiskFetch(`/maps/aburra/tiles/t_${key}.json.gz`),
+    packAwareDiskFetch(`/maps/aburra/tiles/h_${key}.bin.gz`),
+  ]);
+  const [tile, grid] = await Promise.all([
+    decodeTileBytes(tb),
+    decodeHeightBytes(hb, samplesPerSide, heightBase),
+  ]);
+  const entry = { tile, grid };
+  tileCache.set(key, entry);
+  return entry;
+}
+
+async function loadTileWithNeighbors(streamer: TileStreamer, key: string) {
+  const manifest = await streamer.loadManifest();
+  await streamer.loadGraph();
+  const [ix, iz] = key.split('_').map(Number);
+
+  const load = (k: string) =>
+    fetchTileEntry(k, manifest.tileSize, manifest.heightSpacing, manifest.heightBase, manifest.tiles);
+
+  const [center, north, south, west, east, nw, ne, sw, se] = await Promise.all([
+    load(key),
+    load(`${ix}_${iz - 1}`),
+    load(`${ix}_${iz + 1}`),
+    load(`${ix - 1}_${iz}`),
+    load(`${ix + 1}_${iz}`),
+    load(`${ix - 1}_${iz - 1}`),
+    load(`${ix + 1}_${iz - 1}`),
+    load(`${ix - 1}_${iz + 1}`),
+    load(`${ix + 1}_${iz + 1}`),
+  ]);
+  assert.ok(center, `Expected tile ${key} to load`);
+
+  const neighbors: NeighborHeightGrids = {
+    north: north?.grid ?? null,
+    south: south?.grid ?? null,
+    west: west?.grid ?? null,
+    east: east?.grid ?? null,
+    nw: nw?.grid ?? null,
+    ne: ne?.grid ?? null,
+    sw: sw?.grid ?? null,
+    se: se?.grid ?? null,
+  };
+  const neighborTiles: NeighborTileData = {
+    north: north?.tile ?? null,
+    south: south?.tile ?? null,
+    west: west?.tile ?? null,
+    east: east?.tile ?? null,
+    nw: nw?.tile ?? null,
+    ne: ne?.tile ?? null,
+    sw: sw?.tile ?? null,
+    se: se?.tile ?? null,
+  };
+  return { manifest, tile: center.tile, grid: center.grid, neighbors, neighborTiles, graph: streamer.getGraph() };
+}
+
+function bytesEqual(
+  a: Float32Array | Uint32Array | Uint8Array | undefined,
+  b: Float32Array | Uint32Array | Uint8Array | undefined
+): boolean {
+  if (!a && !b) return true;
+  if (!a || !b) return false;
+  if (a.byteLength !== b.byteLength) return false;
+  const va = new Uint8Array(a.buffer, a.byteOffset, a.byteLength);
+  const vb = new Uint8Array(b.buffer, b.byteOffset, b.byteLength);
+  for (let i = 0; i < va.length; i++) {
+    if (va[i] !== vb[i]) return false;
+  }
+  return true;
+}
+
+function nonIndexedEqual(
+  a: RawNonIndexedGeometryData | null | undefined,
+  b: RawNonIndexedGeometryData | null | undefined
+): boolean {
+  if (!a && !b) return true;
+  if (!a || !b) return false;
+  return (
+    bytesEqual(a.positions, b.positions) &&
+    bytesEqual(a.normals, b.normals) &&
+    bytesEqual(a.uvs, b.uvs) &&
+    bytesEqual(a.colors, b.colors)
+  );
+}
+
+function maxSlopePctFromPacked(packedLines: number[][] | undefined): number {
+  if (!packedLines) return 0;
+  let maxSlope = 0;
+  for (const line of packedLines) {
+    const n = Math.floor(line.length / 3);
+    for (let i = 0; i < n - 1; i++) {
+      const dx = line[(i + 1) * 3] - line[i * 3];
+      const dy = line[(i + 1) * 3 + 1] - line[i * 3 + 1];
+      const dz = line[(i + 1) * 3 + 2] - line[i * 3 + 2];
+      const run = Math.hypot(dx, dz);
+      if (run > 0.2) {
+        const s = (Math.abs(dy) / run) * 100;
+        if (s > maxSlope) maxSlope = s;
+      }
+    }
+  }
+  return maxSlope;
+}
+
+function endpointsHeightDiffFromTerrain(
+  packedLines: number[][] | undefined,
+  grid: DecodedHeightGrid,
+  tileSizeM: number
+): { startDeltaM: number; endDeltaM: number } | null {
+  if (!packedLines || packedLines.length === 0) return null;
+  let firstPt: [number, number, number] | null = null;
+  let lastPt: [number, number, number] | null = null;
+  for (const line of packedLines) {
+    const n = Math.floor(line.length / 3);
+    if (n < 2) continue;
+    if (!firstPt) firstPt = [line[0], line[1], line[2]];
+    lastPt = [line[(n - 1) * 3], line[(n - 1) * 3 + 1], line[(n - 1) * 3 + 2]];
+  }
+  if (!firstPt || !lastPt) return null;
+  const g0 = sampleLocalY(grid, tileSizeM, firstPt[0], firstPt[2]);
+  const g1 = sampleLocalY(grid, tileSizeM, lastPt[0], lastPt[2]);
+  return {
+    startDeltaM: Math.abs(firstPt[1] - g0),
+    endDeltaM: Math.abs(lastPt[1] - g1),
+  };
+}
+
+function toDiagRoads(
+  tile: TileData,
+  tileKey: string,
+  solvedMap?: Record<number, number[][]>
+): { roads: DiagnosticRoadInput[]; refs: string[] } {
+  const roads: DiagnosticRoadInput[] = [];
+  const refs: string[] = [];
+  for (let i = 0; i < tile.renderRoads.length; i++) {
+    const rr = tile.renderRoads[i];
+    if (rr.tunnel || rr.roadClass > 3) continue;
+    const nPts = rr.ptsDm.length >> 1;
+    if (nPts < 2) continue;
+    const pts: Array<{ x: number; z: number; y?: number }> = [];
+    for (let k = 0; k < nPts; k++) {
+      pts.push({
+        x: tile.centerX + rr.ptsDm[k * 2] * 0.1,
+        z: tile.centerZ + rr.ptsDm[k * 2 + 1] * 0.1,
+        y: rr.yDm && rr.yDm[k] !== undefined ? rr.yDm[k] * 0.1 : undefined,
+      });
+    }
+    const rawLines = solvedMap?.[rr.osmId];
+    let solvedPolylines: Array<Array<{ x: number; y: number; z: number }>> | undefined;
+    if (rawLines && rawLines.length > 0) {
+      solvedPolylines = rawLines.map((line) => {
+        const out: Array<{ x: number; y: number; z: number }> = [];
+        const n = Math.floor(line.length / 3);
+        for (let j = 0; j < n; j++) {
+          out.push({
+            x: tile.centerX + line[j * 3],
+            y: line[j * 3 + 1],
+            z: tile.centerZ + line[j * 3 + 2],
+          });
+        }
+        return out;
+      });
+    }
+    roads.push({
+      osmId: rr.osmId,
+      label: String(rr.osmId),
+      tileKey,
+      isLabNew: false,
+      roadClass: Math.max(0, Math.min(5, rr.roadClass)) as 0 | 1 | 2 | 3 | 4 | 5,
+      widthM: rr.widthM,
+      oneway: rr.oneway,
+      name: rr.name,
+      bridge: rr.bridge,
+      tunnel: rr.tunnel,
+      layer: rr.layer,
+      sidewalkLeft: rr.roadClass <= 3,
+      sidewalkRight: rr.roadClass <= 3,
+      points: pts,
+      solvedPolylines,
+    });
+    refs.push(`V${i + 1}`);
+  }
+  return { roads, refs };
+}
+
+test('1. without experimental flag, 9_63 generates byte-for-byte identical geometry and cache keys remain unchanged', async () => {
+  const streamer = makeDiskStreamer();
+  const { manifest, tile, grid, neighbors, neighborTiles, graph } = await loadTileWithNeighbors(streamer, '9_63');
+
+  const keyClassicDefault = computeGeometryCacheKey('near', '9_63', 'hash1', 1, 0, 'clasico', '');
+  const keyClassicFalse = computeGeometryCacheKey('near', '9_63', 'hash1', 1, 0, 'clasico', '', false);
+  const keyExpTrue = computeGeometryCacheKey('near', '9_63', 'hash1', 1, 0, 'clasico', '', true);
+  assert.equal(keyClassicDefault, keyClassicFalse);
+  assert.notEqual(keyClassicDefault, keyExpTrue);
+  assert.ok(keyExpTrue.endsWith(':exp'));
+
+  const bundleA = buildTileNearGeometryBundle(
+    tile,
+    grid,
+    manifest.tileSize,
+    manifest.heightSpacing,
+    neighbors,
+    graph,
+    neighborTiles,
+    null,
+    'clasico',
+    false
+  );
+  const bundleB = buildTileNearGeometryBundle(
+    tile,
+    grid,
+    manifest.tileSize,
+    manifest.heightSpacing,
+    neighbors,
+    graph,
+    neighborTiles,
+    null,
+    'clasico',
+    false,
+    false
+  );
+
+  assert.ok(nonIndexedEqual(bundleA.roads, bundleB.roads), 'roads geometry bytes must match');
+  assert.ok(nonIndexedEqual(bundleA.intersections, bundleB.intersections), 'intersections geometry bytes must match');
+  assert.ok(nonIndexedEqual(bundleA.sidewalks, bundleB.sidewalks), 'sidewalks geometry bytes must match');
+  assert.ok(nonIndexedEqual(bundleA.roadMarkings, bundleB.roadMarkings), 'roadMarkings geometry bytes must match');
+  assert.ok(nonIndexedEqual(bundleA.bridges, bundleB.bridges), 'bridges geometry bytes must match');
+  assert.ok(nonIndexedEqual(bundleA.retainingWalls, bundleB.retainingWalls), 'retainingWalls geometry bytes must match');
+  assert.ok(bytesEqual(bundleA.gradedHeightsY, bundleB.gradedHeightsY), 'gradedHeightsY bytes must match');
+  assert.ok(bytesEqual(bundleA.terrain.positions, bundleB.terrain.positions), 'terrain positions bytes must match');
+});
+
+test('2. with experimental flag, 9_63 has no 2-leg same-way border junctions and matching road heights across border', async () => {
+  const streamer = makeDiskStreamer();
+  const s = await loadTileWithNeighbors(streamer, '9_63');
+  const n = await loadTileWithNeighbors(streamer, '9_62');
+
+  const bundleS = buildTileNearGeometryBundle(
+    s.tile,
+    s.grid,
+    s.manifest.tileSize,
+    s.manifest.heightSpacing,
+    s.neighbors,
+    s.graph,
+    s.neighborTiles,
+    null,
+    'clasico',
+    false,
+    true
+  );
+  const bundleN = buildTileNearGeometryBundle(
+    n.tile,
+    n.grid,
+    n.manifest.tileSize,
+    n.manifest.heightSpacing,
+    n.neighbors,
+    n.graph,
+    n.neighborTiles,
+    null,
+    'clasico',
+    false,
+    true
+  );
+
+  const diagS = toDiagRoads(s.tile, '9_63', bundleS.solvedRoadProfilesByOsmId);
+  const detected = detectVisibleJunctionsAndOverlaps(
+    diagS.roads,
+    diagS.refs,
+    (wx, wz) => sampleLocalY(s.grid, s.manifest.tileSize, wx - s.tile.centerX, wz - s.tile.centerZ)
+  );
+  const filteredJunctions = filterDiagnosticJunctionsExperimental(
+    detected.junctions,
+    diagS.roads,
+    s.manifest.tileSize,
+    s.tile.centerX - s.manifest.tileSize * 0.5,
+    s.tile.centerZ - s.manifest.tileSize * 0.5
+  );
+  const sameWayBorderDeg2 = filteredJunctions.filter((j) => {
+    const unique = new Set(j.roadIds);
+    const lx = j.x - s.tile.centerX;
+    const lz = j.z - s.tile.centerZ;
+    return j.legs === 2 && unique.size === 1 && isLocalPointOnTileBorder(lx, lz, s.manifest.tileSize, 3.0);
+  });
+  assert.equal(sameWayBorderDeg2.length, 0, `Expected 0 same-way 2-leg border junctions in 9_63, got ${JSON.stringify(sameWayBorderDeg2)}`);
+
+  const synthGraph = buildSyntheticGraphFromRoads(s.tile.renderRoads, s.tile.centerX, s.tile.centerZ, s.grid.heightBase);
+  const net = computeTileJunctionNetwork(
+    synthGraph,
+    s.tile.renderRoads,
+    s.tile.centerX,
+    s.tile.centerZ,
+    s.manifest.tileSize,
+    s.grid,
+    0.15,
+    s.tile.trafficSignals,
+    s.tile.crossings,
+    (lx, lz) => sampleLocalY(s.grid, s.manifest.tileSize, lx, lz),
+    { pruneSyntheticStubs: true, skipStraightSameWidthDeg2: true }
+  );
+  const expNetCount = countOwnedBorderSameWayDeg2(
+    net.junctions.filter((j) => !(j.legs.length === 2 && isLocalPointOnTileBorder(j.centerX, j.centerZ, s.manifest.tileSize, 3.0))),
+    s.tile.renderRoads,
+    s.manifest.tileSize
+  );
+  assert.equal(expNetCount, 0);
+
+  const borderWorldZ = s.tile.centerZ - s.manifest.tileSize * 0.5;
+  const pickBorderPt = (tile: TileData, lines: number[][] | undefined) => {
+    if (!lines) return null;
+    let best: { x: number; y: number; z: number; dz: number } | null = null;
+    for (const line of lines) {
+      const m = Math.floor(line.length / 3);
+      for (let i = 0; i < m; i++) {
+        const wx = tile.centerX + line[i * 3];
+        const wy = line[i * 3 + 1];
+        const wz = tile.centerZ + line[i * 3 + 2];
+        const dz = Math.abs(wz - borderWorldZ);
+        if (!best || dz < best.dz) best = { x: wx, y: wy, z: wz, dz };
+      }
+    }
+    return best;
+  };
+  const sharedIds = Object.keys(bundleS.solvedRoadProfilesByOsmId ?? {})
+    .map(Number)
+    .filter((id) => Boolean(bundleN.solvedRoadProfilesByOsmId?.[id]));
+  let checkedBorderRoads = 0;
+  for (const osmId of sharedIds) {
+    const ptS = pickBorderPt(s.tile, bundleS.solvedRoadProfilesByOsmId?.[osmId]);
+    const ptN = pickBorderPt(n.tile, bundleN.solvedRoadProfilesByOsmId?.[osmId]);
+    if (!ptS || !ptN || ptS.dz > 1.0 || ptN.dz > 1.0) continue;
+    checkedBorderRoads++;
+    const heightDiff = Math.abs(ptS.y - ptN.y);
+    assert.ok(
+      heightDiff <= 0.1,
+      `Expected matching border height for ${osmId} across 9_63/9_62, got south=${ptS.y.toFixed(3)} north=${ptN.y.toFixed(3)} diff=${heightDiff.toFixed(3)}`
+    );
+  }
+  assert.ok(checkedBorderRoads > 0, 'Expected at least one road crossing the 9_63 / 9_62 border');
+
+  // Extra check: acute bifurcation trapped short segment 406666820 absorbed
+  const expPre = experimentalPreprocessRoads(s.tile.renderRoads);
+  assert.ok(
+    !expPre.roads.some((r) => r.osmId === 406666820),
+    'Expected trapped short segment 406666820 inside acute bifurcation to be absorbed'
+  );
+});
+
+test('3. with experimental flag, bridge 406661623 endpoints are < 0.5 m from terrain and 991960807 slope <= 15%', async () => {
+  const streamer = makeDiskStreamer();
+  const t959 = await loadTileWithNeighbors(streamer, '9_59');
+  const t960 = await loadTileWithNeighbors(streamer, '9_60');
+
+  const exp959 = buildTileNearGeometryBundle(
+    t959.tile,
+    t959.grid,
+    t959.manifest.tileSize,
+    t959.manifest.heightSpacing,
+    t959.neighbors,
+    t959.graph,
+    t959.neighborTiles,
+    null,
+    'clasico',
+    false,
+    true
+  );
+  const exp960 = buildTileNearGeometryBundle(
+    t960.tile,
+    t960.grid,
+    t960.manifest.tileSize,
+    t960.manifest.heightSpacing,
+    t960.neighbors,
+    t960.graph,
+    t960.neighborTiles,
+    null,
+    'clasico',
+    false,
+    true
+  );
+
+  const deltas = endpointsHeightDiffFromTerrain(
+    exp959.solvedRoadProfilesByOsmId?.[406661623],
+    t959.grid,
+    t959.manifest.tileSize
+  );
+  assert.ok(deltas, 'Expected solved profile for bridge 406661623 in tile 9_59');
+  assert.ok(
+    deltas.startDeltaM < 0.5 && deltas.endDeltaM < 0.5,
+    `Expected bridge 406661623 endpoints < 0.5 m from terrain, got start=${deltas.startDeltaM.toFixed(3)} m end=${deltas.endDeltaM.toFixed(3)} m`
+  );
+
+  const slope959 = maxSlopePctFromPacked(exp959.solvedRoadProfilesByOsmId?.[991960807]);
+  const slope960 = maxSlopePctFromPacked(exp960.solvedRoadProfilesByOsmId?.[991960807]);
+  assert.ok(
+    slope959 <= 15.0,
+    `Expected road 991960807 in 9_59 slope <= 15%, got ${slope959.toFixed(2)}%`
+  );
+  assert.ok(
+    slope960 <= 15.0,
+    `Expected road 991960807 in 9_60 slope <= 15%, got ${slope960.toFixed(2)}%`
+  );
+});

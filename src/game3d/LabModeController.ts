@@ -127,6 +127,12 @@ export interface LabUiSnapshot {
   editFiles: TileEditFile[];
   undownloadedTiles: string[];
   auditSummary: { tileKey: string; counts: Partial<Record<InvariantId, number>>; total: number } | null;
+  experimentalRoads: boolean;
+  experimentalComparison: {
+    tileKey: string;
+    classic: { junctions: number; conflicts: number; auditTotal: number; auditCounts: Partial<Record<InvariantId, number>> };
+    experimental: { junctions: number; conflicts: number; auditTotal: number; auditCounts: Partial<Record<InvariantId, number>> };
+  } | null;
   terrainBrushMode: LabTerrainBrushMode;
   terrainBrushRadiusM: number;
   terrainBrushStrength: number;
@@ -158,6 +164,8 @@ export class LabModeController {
   private treesVisible = true;
   private showTileBorders = true;
   private showSlopeColors = false;
+  private experimentalRoads = false;
+  private experimentalComparison: LabUiSnapshot['experimentalComparison'] = null;
   private loadingTile = false;
 
   // Active tool & options
@@ -764,7 +772,12 @@ export class LabModeController {
     this.pendingAsyncTileKeys.clear();
     this.brushRingMesh.visible = false;
     this.snapRingMesh.visible = false;
-    // Restore visibility so gameplay looks normal
+    // Restore visibility and guarantee experimental road algorithm turns OFF on exit
+    if (this.experimentalRoads || this.adapter.world.getExperimentalRoads()) {
+      this.experimentalRoads = false;
+      this.experimentalComparison = null;
+      this.adapter.world.setExperimentalRoads(false);
+    }
     this.adapter.setBuildingsVisible(true);
     this.adapter.setTreesVisible(true);
     this.buildingsVisible = true;
@@ -1065,6 +1078,10 @@ export class LabModeController {
     const nextKey = worldToTileCoords(this.targetX, this.targetZ, manifest).key;
     if (nextKey !== this.activeTileKey) {
       this.activeTileKey = nextKey;
+      if (this.experimentalRoads) {
+        this.adapter.world.ensureExperimentalForActiveTile(nextKey);
+        this.refreshExperimentalComparison();
+      }
       this.rebuildTileBorders();
       if (this.showSlopeColors) this.rebuildSlopeOverlay();
       this.emitSnapshot(false);
@@ -1280,6 +1297,10 @@ export class LabModeController {
       this.activeTileKey = tileKey;
       this.selectedRoadOsmId = null;
       this.selectedNodeIndex = null;
+      if (this.experimentalRoads) {
+        this.adapter.world.ensureExperimentalForActiveTile(tileKey);
+        this.refreshExperimentalComparison();
+      }
       this.rebuildTileBorders();
       this.refreshSceneCache(true);
       this.rebuildHighlightsAndHandles();
@@ -1333,6 +1354,29 @@ export class LabModeController {
   clearAuditOverlay(): void {
     this.auditSummary = null;
     this.adapter.setShowInvariantColors(false);
+    this.emitSnapshot(true);
+  }
+
+  toggleExperimentalRoads(): void {
+    const next = !this.experimentalRoads;
+    this.experimentalRoads = next;
+    this.adapter.world.setExperimentalRoads(next, this.activeTileKey);
+    if (next) {
+      this.refreshExperimentalComparison();
+      this.setStatus(`Algoritmo experimental activado en ${this.activeTileKey} y sus 8 vecinos (temporal).`);
+    } else {
+      this.experimentalComparison = null;
+      this.setStatus('Algoritmo clásico restaurado.');
+    }
+    this.emitSnapshot(true);
+  }
+
+  refreshExperimentalComparison(): void {
+    try {
+      this.experimentalComparison = this.adapter.world.compareClassicVsExperimentalForTile(this.activeTileKey);
+    } catch {
+      this.experimentalComparison = null;
+    }
     this.emitSnapshot(true);
   }
 
@@ -2924,6 +2968,8 @@ export class LabModeController {
       editFiles: this.cachedEditFiles,
       undownloadedTiles: this.cachedUndownloadedTiles,
       auditSummary: this.auditSummary,
+      experimentalRoads: this.experimentalRoads,
+      experimentalComparison: this.experimentalComparison,
       terrainBrushMode: this.terrainBrushMode,
       terrainBrushRadiusM: this.terrainBrushRadiusM,
       terrainBrushStrength: this.terrainBrushStrength,
@@ -2934,6 +2980,11 @@ export class LabModeController {
 
   dispose(): void {
     this.disposed = true;
+    if (this.experimentalRoads || this.adapter.world.getExperimentalRoads()) {
+      this.experimentalRoads = false;
+      this.experimentalComparison = null;
+      this.adapter.world.setExperimentalRoads(false);
+    }
     this.pendingPointerMove = null;
     this.unsubscribeStore();
     this.unsubscribeTileMounted();

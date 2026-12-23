@@ -64,6 +64,12 @@ import {
   type SolvedBridgeGroup,
 } from './bridgeSolver';
 import {
+  applyExperimentalBifurcationTrim,
+  experimentalPreprocessRoads,
+  filterExperimentalJunctionNetwork,
+  resolveOverlappingDualCarriageways,
+} from './experimentalRoads';
+import {
   clipBuildingsAgainstRoads,
   type ClippedBuildingEntry,
 } from './buildingClip';
@@ -8093,7 +8099,8 @@ export function buildTileNearGeometryBundle(
   neighborTiles?: NeighborTileData,
   extraBridgeContext?: BridgeWorldContext | null,
   roadMode: RoadNetworkMode = 'clasico',
-  hasLabEdits = false
+  hasLabEdits = false,
+  experimental = false
 ): TileNearGeometryBundle {
   const hasUrban = tile.buildings.length > 0 || tile.renderRoads.length > 0;
   if (roadMode === 'skylines') {
@@ -8366,9 +8373,11 @@ export function buildTileNearGeometryBundle(
       },
     };
   }
+  const useExp = experimental && roadMode === 'clasico';
   const hasGlobalGraph = !hasLabEdits && Boolean(globalGraph && globalGraph.nodeCount > 0);
   const snappedFreeEnds = extendFreeVehicularEnds(tile.renderRoads, tileSizeM, 8.0);
-  const baseRoads = snappedFreeEnds.roads;
+  const expPre = useExp ? experimentalPreprocessRoads(snappedFreeEnds.roads) : null;
+  const baseRoads = expPre ? expPre.roads : snappedFreeEnds.roads;
   const effectiveRoads = hasGlobalGraph
     ? baseRoads
     : splitSyntheticSameLayerCrossings(baseRoads);
@@ -8378,7 +8387,7 @@ export function buildTileNearGeometryBundle(
   const roadFields = buildRoadHeightFields(grid, tileSizeM, neighbors);
   const sampleSmoothedH = (lx: number, lz: number, roadClass?: number): number =>
     sampleRoadHeightFieldY(roadFields, roadClass ?? 2, lx, lz);
-  const junctionNetwork = computeTileJunctionNetwork(
+  const rawJunctionNetwork = computeTileJunctionNetwork(
     graph,
     effectiveRoads,
     tile.centerX,
@@ -8389,10 +8398,15 @@ export function buildTileNearGeometryBundle(
     tile.trafficSignals,
     tile.crossings,
     sampleSmoothedH,
-    hasGlobalGraph
-      ? undefined
-      : { pruneSyntheticStubs: true, skipStraightSameWidthDeg2: true }
+    useExp
+      ? { pruneSyntheticStubs: !hasGlobalGraph, skipStraightSameWidthDeg2: true }
+      : hasGlobalGraph
+        ? undefined
+        : { pruneSyntheticStubs: true, skipStraightSameWidthDeg2: true }
   );
+  const junctionNetwork = useExp
+    ? filterExperimentalJunctionNetwork(rawJunctionNetwork, effectiveRoads, tileSizeM, hasGlobalGraph ? graph : null).network
+    : rawJunctionNetwork;
   const splitRuns = splitAndTrimRoadsAtJunctions(effectiveRoads, junctionNetwork);
   clipServiceRoadsAtBuildings(splitRuns, tile.buildings);
   const roadProfiles: ConformedRoadProfile[] = [];
@@ -8457,6 +8471,10 @@ export function buildTileNearGeometryBundle(
     tileSizeM,
     20.0
   );
+  if (useExp && expPre) {
+    applyExperimentalBifurcationTrim(roadProfiles, expPre.bifurcations, corridorInfo);
+    resolveOverlappingDualCarriageways(roadProfiles, bindings, corridorInfo);
+  }
   if (corridorInfo.pairCount > 0) {
     applyJunctionTransitionsToProfiles(
       roadProfiles,
@@ -8495,7 +8513,8 @@ export function buildTileNearGeometryBundle(
     bridgeWorldCtx,
     tile.centerX,
     tile.centerZ,
-    tile
+    tile,
+    useExp
   );
   if (bridgeSolve.raisedJunctionIds && bridgeSolve.raisedJunctionIds.size > 0) {
     const skipBridgeAndAccess = new Set<number>(bridgeSolve.modifiedAccessProfiles);
@@ -8645,7 +8664,8 @@ export function buildTileNearGeometryBundle(
       bridgeWorldCtx,
       tile.centerX,
       tile.centerZ,
-      tile
+      tile,
+      useExp
     );
   }
   snapBorderProfilesToUnownedJunctions(
@@ -8657,6 +8677,10 @@ export function buildTileNearGeometryBundle(
   relockBridgeAbutmentSeams(roadProfiles, bindings, recomputeProfileNormals, tileSizeM);
   trimOverlappingSameLayerCarriageways(roadProfiles, bindings, corridorInfo);
   trimOverlappingSameLayerCarriageways(roadProfiles, bindings, corridorInfo);
+  if (useExp && expPre) {
+    applyExperimentalBifurcationTrim(roadProfiles, expPre.bifurcations, corridorInfo);
+    resolveOverlappingDualCarriageways(roadProfiles, bindings, corridorInfo);
+  }
   // Count any bridge decks > 12 m above raw terrain without real obstacle underneath
   let bridgeCount = 0;
   let unjustifiedHighBridgeCount = 0;
@@ -8849,7 +8873,8 @@ export function buildTileMidGeometryBundle(
   neighborTiles?: NeighborTileData,
   extraBridgeContext?: BridgeWorldContext | null,
   roadMode: RoadNetworkMode = 'clasico',
-  hasLabEdits = false
+  hasLabEdits = false,
+  experimental = false
 ): TileMidGeometryBundle {
   const hasUrban = tile.buildings.length > 0 || tile.renderRoads.length > 0;
   if (roadMode === 'skylines') {
@@ -9011,9 +9036,11 @@ export function buildTileMidGeometryBundle(
       gradedHeightsY,
     };
   }
+  const useExp = experimental && roadMode === 'clasico';
   const hasGlobalGraph = !hasLabEdits && Boolean(globalGraph && globalGraph.nodeCount > 0);
   const snappedFreeEnds = extendFreeVehicularEnds(tile.renderRoads, tileSizeM, 8.0);
-  const baseRoads = snappedFreeEnds.roads;
+  const expPre = useExp ? experimentalPreprocessRoads(snappedFreeEnds.roads) : null;
+  const baseRoads = expPre ? expPre.roads : snappedFreeEnds.roads;
   const effectiveRoads = hasGlobalGraph
     ? baseRoads
     : splitSyntheticSameLayerCrossings(baseRoads);
@@ -9024,7 +9051,7 @@ export function buildTileMidGeometryBundle(
   const roadFields = buildRoadHeightFields(grid, tileSizeM, neighbors);
   const sampleSmoothedH = (lx: number, lz: number, roadClass?: number): number =>
     sampleRoadHeightFieldY(roadFields, roadClass ?? 2, lx, lz);
-  const junctionNetwork = computeTileJunctionNetwork(
+  const rawJunctionNetwork = computeTileJunctionNetwork(
     graph,
     effectiveRoads,
     tile.centerX,
@@ -9035,10 +9062,15 @@ export function buildTileMidGeometryBundle(
     tile.trafficSignals,
     tile.crossings,
     sampleSmoothedH,
-    hasGlobalGraph
-      ? undefined
-      : { pruneSyntheticStubs: true, skipStraightSameWidthDeg2: true }
+    useExp
+      ? { pruneSyntheticStubs: !hasGlobalGraph, skipStraightSameWidthDeg2: true }
+      : hasGlobalGraph
+        ? undefined
+        : { pruneSyntheticStubs: true, skipStraightSameWidthDeg2: true }
   );
+  const junctionNetwork = useExp
+    ? filterExperimentalJunctionNetwork(rawJunctionNetwork, effectiveRoads, tileSizeM, hasGlobalGraph ? graph : null).network
+    : rawJunctionNetwork;
   const splitRuns = splitAndTrimRoadsAtJunctions(effectiveRoads, junctionNetwork);
   clipServiceRoadsAtBuildings(splitRuns, tile.buildings);
   const roadProfiles: ConformedRoadProfile[] = [];
@@ -9085,6 +9117,10 @@ export function buildTileMidGeometryBundle(
     tileSizeM,
     20.0
   );
+  if (useExp && expPre) {
+    applyExperimentalBifurcationTrim(roadProfiles, expPre.bifurcations, corridorInfo);
+    resolveOverlappingDualCarriageways(roadProfiles, bindings, corridorInfo);
+  }
   if (corridorInfo.pairCount > 0) {
     applyJunctionTransitionsToProfiles(
       roadProfiles,
@@ -9123,7 +9159,8 @@ export function buildTileMidGeometryBundle(
     bridgeWorldCtx,
     tile.centerX,
     tile.centerZ,
-    tile
+    tile,
+    useExp
   );
   if (bridgeSolve.raisedJunctionIds && bridgeSolve.raisedJunctionIds.size > 0) {
     const skipBridgeAndAccess = new Set<number>(bridgeSolve.modifiedAccessProfiles);
@@ -9273,7 +9310,8 @@ export function buildTileMidGeometryBundle(
       bridgeWorldCtx,
       tile.centerX,
       tile.centerZ,
-      tile
+      tile,
+      useExp
     );
   }
   snapBorderProfilesToUnownedJunctions(

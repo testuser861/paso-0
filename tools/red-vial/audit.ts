@@ -73,6 +73,7 @@ const rawRoadMode =
     : 'clasico';
 const roadMode: RoadNetworkMode =
   rawRoadMode === 'hibrido' ? 'hibrido' : rawRoadMode === 'skylines' ? 'skylines' : 'clasico';
+const experimentalFlag = args.includes('--experimental');
 const soloArgIdx = args.findIndex((a) => a === '--solo' || a.startsWith('--solo='));
 const rawSolo =
   soloArgIdx >= 0
@@ -125,6 +126,7 @@ const packAwareDiskFetch = createPackAwareFetchBytes(async (url) => {
 });
 const offRingTileCache = new Map<string, { tile: TileData; grid: DecodedHeightGrid }>();
 const auditBridgeGroupCache = new Map<string, SolvedBridgeGroup>();
+const auditExperimentalBridgeGroupCache = new Map<string, SolvedBridgeGroup>();
 
 async function loadRawTileAndGrid(
   streamer: TileStreamer,
@@ -222,17 +224,18 @@ async function buildAuditBridgeContext(
       });
     }
   }
-  while (auditBridgeGroupCache.size > BRIDGE_GROUP_CACHE_MAX_ENTRIES) {
-    const oldest = auditBridgeGroupCache.keys().next().value;
+  const activeBridgeCache = experimentalFlag ? auditExperimentalBridgeGroupCache : auditBridgeGroupCache;
+  while (activeBridgeCache.size > BRIDGE_GROUP_CACHE_MAX_ENTRIES) {
+    const oldest = activeBridgeCache.keys().next().value;
     if (oldest === undefined) break;
-    auditBridgeGroupCache.delete(oldest);
+    activeBridgeCache.delete(oldest);
   }
   return {
     tiles: tilesMap,
     tileSizeM: ts,
     heightSpacingM: m.heightSpacing,
     globalGraph: streamer.getGraph(),
-    groupCache: auditBridgeGroupCache,
+    groupCache: activeBridgeCache,
   };
 }
 
@@ -279,7 +282,9 @@ async function loadBundleForKey(
     streamer.getGraph(),
     neighborTiles,
     extraBridgeCtx,
-    roadMode
+    roadMode,
+    false,
+    experimentalFlag
   );
   return { tile, grid, neighbors, bundle };
 }
@@ -889,6 +894,7 @@ async function main() {
     fecha: today,
     modo: mode,
     modo_vias: roadMode,
+    experimental: experimentalFlag,
     tiles_auditados: selectedKeys.length,
     tiles_muestra_extra_puntos_control: Array.from(cpTileSet).filter((k) => !selectedSet.has(k)),
     duracion_s: Number(((Date.now() - tStart) / 1000).toFixed(1)),
@@ -900,14 +906,15 @@ async function main() {
   };
 
   fs.mkdirSync(OUT_DIR, { recursive: true });
-  const suffix =
+  const baseSuffix =
     roadMode === 'hibrido' ? '-hibrido' : roadMode === 'skylines' ? '-skylines' : '';
+  const suffix = `${baseSuffix}${experimentalFlag ? '-experimental' : ''}`;
   const outPath = path.join(OUT_DIR, `${today}${suffix}.json`);
   if (!soloSet) {
     fs.writeFileSync(outPath, JSON.stringify(outReport, null, 2) + '\n', 'utf8');
   }
 
-  console.log(`\n=== RESUMEN INVARIANTES (--${mode}, modo_vias=${roadMode}, ${selectedKeys.length} tiles, ${outReport.duracion_s} s) ===`);
+  console.log(`\n=== RESUMEN INVARIANTES (--${mode}, modo_vias=${roadMode}${experimentalFlag ? ', experimental=true' : ''}, ${selectedKeys.length} tiles, ${outReport.duracion_s} s) ===`);
   for (const id of Object.keys(metrics) as InvariantId[]) {
     if (!wantInv(id)) continue;
     const mm = metrics[id];

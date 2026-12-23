@@ -56,6 +56,7 @@ export type GeometryWorkerRequest =
       heightSpacing: number;
       roadMode?: RoadNetworkMode;
       hasLabEdits?: boolean;
+      experimental?: boolean;
     }
   | {
       type: 'encodeCache';
@@ -155,7 +156,8 @@ export function handleGeometryBuildRequest(
               req.neighborTiles,
               extraBridgeContext,
               req.roadMode ?? 'clasico',
-              req.hasLabEdits ?? false
+              req.hasLabEdits ?? false,
+              req.experimental ?? false
             )
           )
         : toSerializableMidBundle(
@@ -169,7 +171,8 @@ export function handleGeometryBuildRequest(
               req.neighborTiles,
               extraBridgeContext,
               req.roadMode ?? 'clasico',
-              req.hasLabEdits ?? false
+              req.hasLabEdits ?? false,
+              req.experimental ?? false
             )
           );
     const byteLength = estimateSerializedBundleBytes(bundle);
@@ -226,6 +229,7 @@ if (isDedicatedWorkerContext()) {
   const WORKER_TILE_LRU_MAX = 64;
   const offRingTileLru = new Map<string, { tile: TileData; grid: DecodedHeightGrid }>();
   const workerBridgeGroupCache = new Map<string, SolvedBridgeGroup>();
+  const workerExperimentalBridgeGroupCache = new Map<string, SolvedBridgeGroup>();
   const storeBridgeGroupInLru = (sg: SolvedBridgeGroup) => {
     workerBridgeGroupCache.delete(sg.groupKey);
     workerBridgeGroupCache.set(sg.groupKey, sg);
@@ -374,8 +378,8 @@ if (isDedicatedWorkerContext()) {
         tileSizeM: req.tileSize,
         heightSpacingM: req.heightSpacing,
         globalGraph: cachedGraph,
-        groupCache: workerBridgeGroupCache,
-        outNewlySolved: [],
+        groupCache: req.experimental ? workerExperimentalBridgeGroupCache : workerBridgeGroupCache,
+        outNewlySolved: req.experimental ? undefined : [],
       },
       extraLoadMs,
     };
@@ -407,6 +411,7 @@ if (isDedicatedWorkerContext()) {
         cachedManifest = msg.manifest;
         offRingTileLru.clear();
         workerBridgeGroupCache.clear();
+        workerExperimentalBridgeGroupCache.clear();
         return;
       }
 

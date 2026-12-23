@@ -33,6 +33,7 @@ export interface GeometryBuildTaskInput {
   priority: number;
   roadMode?: RoadNetworkMode;
   hasLabEdits?: boolean;
+  experimental?: boolean;
 }
 
 export interface GeometryBuildTaskResult {
@@ -772,6 +773,7 @@ export class GeometryWorkerPool {
             heightSpacing: task.input.heightSpacing,
             roadMode: task.input.roadMode,
             hasLabEdits: task.input.hasLabEdits,
+            experimental: task.input.experimental,
           } satisfies GeometryWorkerRequest,
           transfer
         );
@@ -806,6 +808,7 @@ export class GeometryWorkerPool {
       heightSpacing: task.input.heightSpacing,
       roadMode: task.input.roadMode,
       hasLabEdits: task.input.hasLabEdits,
+      experimental: task.input.experimental,
     };
 
     const run = async () => {

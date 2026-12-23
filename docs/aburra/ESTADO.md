@@ -440,3 +440,9 @@ Todas las 13 regiones de `docs/aburra/regions.json` (`caldas`..`bello`, `2 168` 
 - Almacenamiento: `public/maps/aburra/edits/<tile>.json` (descubierto por `/api/aburra/edits-index` en `vite.config.ts` y `server.ts`); nunca altera los packs horneados.
 - Formato JSON v1: `{ version: 1, tileId, baseMapVersion, newRoads[], deletedRoadIds[], modifiedRoads[], terrainEdits[], summaries[] }` en coordenadas del mundo; IDs nuevos `lab_<tile>_<n>` mapeados a `osmId` negativos únicos.
 - Sin archivos en `edits/`, `computeTileEditHash` devuelve `""` y los tiles conservan la misma caché y geometría byte a byte.
+
+## Algoritmo experimental temporal (Modo Laboratorio)
+- Interruptor temporal «Algoritmo experimental» añadido en `LabModeOverlay.tsx` / `LabModeController.ts` (aplica al tile actual y 8 vecinos, no se guarda en `edits/`, se apaga al salir y muestra comparativa lado a lado Clásico vs Exp.).
+- Reglas aisladas en `src/world/streaming/experimentalRoads.ts` (bandera `experimental: true`, caché separada `:exp` y puente `exp:`): (1) elimina cruces falsos de 2 patas en bordes/continuaciones; (2) ignora `yDm` elevado horneado en puentes, apoya extremos/sin obstáculo en terreno y evita levantar calles laterales ni cruces de puentes sin obstáculo; (3) reduce calzadas dobles paralelas de un sentido superpuestas; (4) detecta bifurcaciones agudas (<35°) incluyendo vértices interiores y absorbe tramos cortos atrapados (<20 m).
+- Tests `experimentalRoads.test.ts` (3/3 OK: `9_63` clásico idéntico byte a byte, sin cruces de borde de 2 patas + altura coincidente en `9_63`/`9_62` + `406666820` absorbido, puente `406661623` <0.5 m del terreno y `991960807` ≤15%). `tsc --noEmit` y build OK.
+- Auditoría `tools/red-vial/audit.ts --muestra --experimental --resumen` (51 tiles, 104.4 s): I1=61, I2=44352, I3=721.69 m², I4=457.89 m², I5=21071, I6=90.33%, I7=35, I8=30, I9=1557, I10=17, I11=3, I12=147.69 m², I13=16394, I14=894, I15=99.65% (PASS), I16=0%.

@@ -55,6 +55,7 @@ import {
 import {
   applyEditsToTileData,
   computeTileEditHash,
+  parseTileKey,
   type TileEditStore,
 } from '../world/streaming/roadEdits';
 import {
@@ -62,7 +63,11 @@ import {
   type LabWorldRoad,
   type WorldBuildingFootprint,
 } from '../world/streaming/labTools';
-import type { DiagnosticRoadInput } from '../world/streaming/labDiagnosticCapture';
+import {
+  detectVisibleJunctionsAndOverlaps,
+  type DiagnosticRoadInput,
+} from '../world/streaming/labDiagnosticCapture';
+import { filterDiagnosticJunctionsExperimental } from '../world/streaming/experimentalRoads';
 import { sampleHeightGridBilinear } from '../world/streaming/aburraReaders';
 import type { AburraLatLng, DecodedGraphBin, DecodedHeightGrid, SupertileRing, TileData, TileRing } from '../world/streaming/types';
 import type { AburraMaterialBundle } from './aburraWorldMaterials';
@@ -528,6 +533,8 @@ export class AburraStreamingWorld {
   private showJunctions = false;
   private showInvariantColors = false;
   private roadMode: RoadNetworkMode = 'clasico';
+  private experimentalRoads = false;
+  private experimentalActiveTileKeys = new Set<string>();
   private editStore: TileEditStore | null = null;
   private readonly tileMountedListeners = new Set<(tileKey: string) => void>();
   private cachedPickTargets: THREE.Object3D[] | null = null;
@@ -1162,6 +1169,7 @@ export class AburraStreamingWorld {
       typeof this.streamer.getTileSourceHash === 'function'
         ? this.streamer.getTileSourceHash(key)
         : '';
+    const isExp = this.isTileExperimental(key);
     const cacheKey = computeGeometryCacheKey(
       ring,
       key,
@@ -1169,9 +1177,10 @@ export class AburraStreamingWorld {
       GEOMETRY_GENERATOR_VERSION,
       neighborMask,
       this.roadMode,
-      editHash
+      editHash,
+      isExp
     );
-    const useCache = !bypassCache && !patched.hasEdits && Boolean(sourceHash) && this.isCacheEligible(key);
+    const useCache = !bypassCache && !patched.hasEdits && !isExp && Boolean(sourceHash) && this.isCacheEligible(key);
 
     const record = {
       ring,
@@ -1229,6 +1238,7 @@ export class AburraStreamingWorld {
       priority,
       roadMode: this.roadMode,
       hasLabEdits: patched.hasEdits,
+      experimental: isExp,
     });
     record.requestId = job.requestId;
 
@@ -1551,6 +1561,7 @@ export class AburraStreamingWorld {
       ? this.applyEditsToNeighborTiles(tile.ix, tile.iz, rawNeighborTiles, manifest.tileSize)
       : rawNeighborTiles;
     const globalGraph = this.streamer.getGraph();
+    const isExp = this.isTileExperimental(key);
     const bundle: SerializableTileBundle =
       ring === 'near'
         ? toSerializableNearBundle(
@@ -1564,7 +1575,8 @@ export class AburraStreamingWorld {
               neighborTiles,
               undefined,
               this.roadMode,
-              patched.hasEdits
+              patched.hasEdits,
+              isExp
             )
           )
         : toSerializableMidBundle(
@@ -1578,7 +1590,8 @@ export class AburraStreamingWorld {
               neighborTiles,
               undefined,
               this.roadMode,
-              patched.hasEdits
+              patched.hasEdits,
+              isExp
             )
           );
     return this.mountTileFromBundle(key, ring, bundle, neighborMask);
@@ -2255,7 +2268,8 @@ export class AburraStreamingWorld {
       neighborTiles,
       undefined,
       this.roadMode,
-      patched.hasEdits
+      patched.hasEdits,
+      this.isTileExperimental(key)
     );
     const result = auditTileBundle(tile, grid, bundle, manifest.tileSize, manifest.heightSpacing, neighbors, {
       maxMarkers: 6000,
@@ -2394,6 +2408,217 @@ export class AburraStreamingWorld {
 
   getRoadMode(): RoadNetworkMode {
     return this.roadMode;
+  }
+
+  private isTileExperimental(key: string): boolean {
+    return this.experimentalRoads && this.roadMode === 'clasico' && this.experimentalActiveTileKeys.has(key);
+  }
+
+  private computeTileAndNeighbors(tileKey: string): string[] {
+    const parsed = parseTileKey(tileKey);
+    if (!parsed) return [tileKey];
+    const manifest = this.streamer.getManifest();
+    const out: string[] = [];
+    for (let dz = -1; dz <= 1; dz++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        const k = `${parsed.ix + dx}_${parsed.iz + dz}`;
+        if (!manifest || manifest.tiles[k]) {
+          out.push(k);
+        }
+      }
+    }
+    return out;
+  }
+
+  getExperimentalRoads(): boolean {
+    return this.experimentalRoads;
+  }
+
+  /**
+   * Temporary Lab Mode switch: applies the experimental road algorithm ONLY to `activeTileKey`
+   * and its 8 neighbors. Never saves to edits/, never affects normal gameplay.
+   */
+  setExperimentalRoads(enabled: boolean, activeTileKey?: string): void {
+    const prevKeys = new Set(this.experimentalActiveTileKeys);
+    this.experimentalRoads = enabled;
+    this.experimentalActiveTileKeys.clear();
+
+    if (enabled && activeTileKey) {
+      const next = this.computeTileAndNeighbors(activeTileKey);
+      for (let i = 0; i < next.length; i++) {
+        this.experimentalActiveTileKeys.add(next[i]);
+      }
+    }
+
+    const affected = new Set<string>(prevKeys);
+    this.experimentalActiveTileKeys.forEach((k) => affected.add(k));
+    const affectedArr = Array.from(affected);
+    if (affectedArr.length > 0) {
+      this.rebuildAffectedTiles(affectedArr, {
+        syncKeys: activeTileKey && affected.has(activeTileKey) ? [activeTileKey] : undefined,
+        priorityKey: activeTileKey,
+      });
+    }
+  }
+
+  /**
+   * Moves the temporary 3x3 experimental neighborhood when panning to another tile while ON.
+   */
+  ensureExperimentalForActiveTile(activeTileKey: string): boolean {
+    if (!this.experimentalRoads) return false;
+    const nextArr = this.computeTileAndNeighbors(activeTileKey);
+    const nextSet = new Set(nextArr);
+    const changed = new Set<string>();
+    this.experimentalActiveTileKeys.forEach((k) => {
+      if (!nextSet.has(k)) changed.add(k);
+    });
+    nextSet.forEach((k) => {
+      if (!this.experimentalActiveTileKeys.has(k)) changed.add(k);
+    });
+    if (changed.size === 0) return false;
+    this.experimentalActiveTileKeys = nextSet;
+    this.rebuildAffectedTiles(Array.from(changed), {
+      syncKeys: changed.has(activeTileKey) ? [activeTileKey] : undefined,
+      priorityKey: activeTileKey,
+    });
+    return true;
+  }
+
+  /**
+   * Read-only side-by-side comparison for Lab Mode diagnostic panel: runs classic vs experimental
+   * on the active tile (with current edits/ applied) without mutating live mounted rigs.
+   */
+  compareClassicVsExperimentalForTile(tileKey: string): {
+    tileKey: string;
+    classic: { junctions: number; conflicts: number; auditTotal: number; auditCounts: Partial<Record<InvariantId, number>> };
+    experimental: { junctions: number; conflicts: number; auditTotal: number; auditCounts: Partial<Record<InvariantId, number>> };
+  } | null {
+    const manifest = this.streamer.getManifest();
+    const rawTile = this.streamer.getTile(tileKey);
+    const rawGrid = this.streamer.getHeightGrid(tileKey);
+    if (!manifest || !rawTile || !rawGrid) return null;
+
+    const editMap = this.editStore ? this.editStore.files : null;
+    const patched = editMap
+      ? applyEditsToTileData(rawTile, rawGrid, manifest.tileSize, editMap)
+      : { tile: rawTile, grid: rawGrid, hasEdits: false, sidewalkOverrides: new Map(), editedOsmIds: new Set<number>() };
+    const tile = patched.tile;
+    const grid = patched.grid;
+    const { grids: rawNeighbors } = this.computeNeighborGrids(tile.ix, tile.iz);
+    const neighbors = editMap ? this.applyEditsToNeighborGrids(tile.ix, tile.iz, rawNeighbors, manifest.tileSize) : rawNeighbors;
+    const rawNeighborTiles = this.computeNeighborTiles(tile.ix, tile.iz);
+    const neighborTiles = editMap
+      ? this.applyEditsToNeighborTiles(tile.ix, tile.iz, rawNeighborTiles, manifest.tileSize)
+      : rawNeighborTiles;
+    const globalGraph = this.streamer.getGraph();
+
+    const measure = (exp: boolean) => {
+      const bundle = buildTileNearGeometryBundle(
+        tile,
+        grid,
+        manifest.tileSize,
+        manifest.heightSpacing,
+        neighbors,
+        globalGraph,
+        neighborTiles,
+        undefined,
+        'clasico',
+        patched.hasEdits,
+        exp
+      );
+      const audit = auditTileBundle(tile, grid, bundle, manifest.tileSize, manifest.heightSpacing, neighbors, {
+        maxMarkers: 2000,
+        captureTriangles: false,
+      });
+      const overlay = buildInvariantOverlayData(audit);
+      const auditCounts = { ...overlay.countsByInvariant };
+      const auditTotal = Object.values(auditCounts).reduce((acc, v) => acc + (v ?? 0), 0);
+
+      const solvedMap = bundle.solvedRoadProfilesByOsmId;
+      const diagRoads: DiagnosticRoadInput[] = [];
+      const refTags: string[] = [];
+      for (let i = 0; i < tile.renderRoads.length; i++) {
+        const rr = tile.renderRoads[i];
+        if (rr.tunnel || rr.roadClass > 3) continue;
+        const nPts = rr.ptsDm.length >> 1;
+        if (nPts < 2) continue;
+        const pts: Array<{ x: number; z: number; y?: number }> = [];
+        for (let j = 0; j < nPts; j++) {
+          pts.push({
+            x: tile.centerX + rr.ptsDm[j * 2] * 0.1,
+            z: tile.centerZ + rr.ptsDm[j * 2 + 1] * 0.1,
+            y: rr.yDm && rr.yDm[j] !== undefined ? rr.yDm[j] * 0.1 : undefined,
+          });
+        }
+        const sw = patched.sidewalkOverrides.get(rr.osmId);
+        const solvedRaw = solvedMap?.[rr.osmId];
+        let solvedPolylines: Array<Array<{ x: number; y: number; z: number }>> | undefined;
+        if (solvedRaw && solvedRaw.length > 0) {
+          const out: Array<Array<{ x: number; y: number; z: number }>> = [];
+          for (let pi = 0; pi < solvedRaw.length; pi++) {
+            const packed = solvedRaw[pi];
+            const n = Math.floor(packed.length / 3);
+            if (n < 2) continue;
+            const line: Array<{ x: number; y: number; z: number }> = [];
+            for (let k = 0; k < n; k++) {
+              line.push({
+                x: tile.centerX + packed[k * 3],
+                y: packed[k * 3 + 1],
+                z: tile.centerZ + packed[k * 3 + 2],
+              });
+            }
+            out.push(line);
+          }
+          if (out.length > 0) solvedPolylines = out;
+        }
+        diagRoads.push({
+          osmId: rr.osmId,
+          label: rr.osmId < 0 ? `lab_${Math.abs(rr.osmId)}` : String(rr.osmId),
+          tileKey,
+          isLabNew: rr.osmId < 0,
+          roadClass: Math.max(0, Math.min(5, rr.roadClass)) as 0 | 1 | 2 | 3 | 4 | 5,
+          widthM: rr.widthM,
+          oneway: rr.oneway,
+          name: rr.name,
+          bridge: rr.bridge,
+          tunnel: rr.tunnel,
+          layer: rr.layer,
+          sidewalkLeft: sw?.left ?? rr.roadClass <= 3,
+          sidewalkRight: sw?.right ?? rr.roadClass <= 3,
+          points: pts,
+          solvedPolylines,
+        });
+        refTags.push(`V${i + 1}`);
+      }
+
+      const detected = detectVisibleJunctionsAndOverlaps(
+        diagRoads,
+        refTags,
+        (wx, wz) => this.sampleRawTerrainHeightAt(wx, wz) ?? 0
+      );
+      const junctions = exp
+        ? filterDiagnosticJunctionsExperimental(
+            detected.junctions,
+            diagRoads,
+            manifest.tileSize,
+            tile.centerX - manifest.tileSize * 0.5,
+            tile.centerZ - manifest.tileSize * 0.5
+          )
+        : detected.junctions;
+
+      return {
+        junctions: junctions.length,
+        conflicts: detected.overlaps.length,
+        auditTotal,
+        auditCounts,
+      };
+    };
+
+    return {
+      tileKey,
+      classic: measure(false),
+      experimental: measure(true),
+    };
   }
 
   // ---------------------------------------------------------------------------

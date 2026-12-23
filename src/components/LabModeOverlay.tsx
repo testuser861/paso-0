@@ -726,6 +726,73 @@ export const LabModeOverlay: React.FC<LabModeOverlayProps> = ({
           <div className="pt-2 border-t border-white/10 space-y-2">
             <button
               type="button"
+              onClick={() => controller.toggleExperimentalRoads()}
+              className={`w-full flex items-center justify-between gap-2 py-2.5 px-3.5 rounded-xl border text-xs font-semibold transition-all cursor-pointer ${
+                snapshot.experimentalRoads
+                  ? 'bg-amber-500/25 border-amber-400/70 text-amber-100'
+                  : 'bg-white/5 hover:bg-white/10 border-white/15 text-slate-200'
+              }`}
+            >
+              <span className="flex items-center gap-2">
+                <SlidersHorizontal className="w-4 h-4" />
+                <span>Algoritmo experimental</span>
+              </span>
+              <span
+                className={`px-1.5 py-0.5 rounded text-[10px] font-bold uppercase ${
+                  snapshot.experimentalRoads
+                    ? 'bg-amber-400/30 text-amber-100'
+                    : 'bg-white/10 text-slate-400'
+                }`}
+              >
+                {snapshot.experimentalRoads ? 'ON' : 'OFF'}
+              </span>
+            </button>
+
+            {snapshot.experimentalComparison && (
+              <div className="rounded-xl bg-black/35 border border-white/10 p-2.5 space-y-1.5 text-[11px]">
+                <div className="flex items-center justify-between text-slate-300">
+                  <span className="font-semibold">
+                    Comparar {snapshot.experimentalComparison.tileKey}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => controller.refreshExperimentalComparison()}
+                    className="text-sky-300 hover:text-sky-200 cursor-pointer"
+                  >
+                    Actualizar
+                  </button>
+                </div>
+                <div className="grid grid-cols-3 gap-1 text-slate-400 font-semibold border-b border-white/10 pb-1">
+                  <span>Métrica</span>
+                  <span className="text-right">Clásico</span>
+                  <span className="text-right text-amber-300">Exp.</span>
+                </div>
+                <div className="grid grid-cols-3 gap-1 text-slate-200 tabular-nums">
+                  <span>Cruces</span>
+                  <span className="text-right">{snapshot.experimentalComparison.classic.junctions}</span>
+                  <span className="text-right text-amber-200 font-semibold">
+                    {snapshot.experimentalComparison.experimental.junctions}
+                  </span>
+                </div>
+                <div className="grid grid-cols-3 gap-1 text-slate-200 tabular-nums">
+                  <span>Conflictos</span>
+                  <span className="text-right">{snapshot.experimentalComparison.classic.conflicts}</span>
+                  <span className="text-right text-amber-200 font-semibold">
+                    {snapshot.experimentalComparison.experimental.conflicts}
+                  </span>
+                </div>
+                <div className="grid grid-cols-3 gap-1 text-slate-200 tabular-nums">
+                  <span>Revisar zona</span>
+                  <span className="text-right">{snapshot.experimentalComparison.classic.auditTotal}</span>
+                  <span className="text-right text-amber-200 font-semibold">
+                    {snapshot.experimentalComparison.experimental.auditTotal}
+                  </span>
+                </div>
+              </div>
+            )}
+
+            <button
+              type="button"
               onClick={() => controller.auditCurrentTile()}
               className="w-full flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-fuchsia-500/20 hover:bg-fuchsia-500/30 border border-fuchsia-400/40 text-xs font-semibold text-fuchsia-100 transition-colors cursor-pointer"
             >

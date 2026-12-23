@@ -156,12 +156,14 @@ export function computeGeometryCacheKey(
   generatorVersion = GEOMETRY_GENERATOR_VERSION,
   neighborMask = 0,
   roadMode: 'clasico' | 'skylines' | 'hibrido' = 'clasico',
-  editHash = ''
+  editHash = '',
+  experimental = false
 ): string {
   const safeHash = sourcePackHash || 'nohash';
   const suffix = roadMode === 'skylines' ? ':skylines' : roadMode === 'hibrido' ? ':hibrido' : '';
   const editSuffix = editHash ? `:e${editHash}` : '';
-  return `${ring}:${tileKey}:${safeHash}:g${generatorVersion}:n${neighborMask}${suffix}${editSuffix}`;
+  const expSuffix = experimental && roadMode === 'clasico' ? ':exp' : '';
+  return `${ring}:${tileKey}:${safeHash}:g${generatorVersion}:n${neighborMask}${suffix}${editSuffix}${expSuffix}`;
 }
 
 export function serializeSurfaceIndex(idx: TileRoadSurfaceIndex): SerializableSurfaceIndex {
