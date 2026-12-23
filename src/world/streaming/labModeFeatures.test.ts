@@ -13,8 +13,10 @@ import {
   type SmartPillarRoadObstacle,
 } from './bridgeSolver';
 import {
+  checkRoadOverlapRules,
   interpolateFloatingDeckPoints,
   validateRoadDraft,
+  type LabWorldRoad,
 } from './labTools';
 import { buildTileNearGeometryBundle, type ConformedRoadProfile } from './aburraGeometry';
 import type { DecodedHeightGrid, RenderRoad, TileData } from './types';
@@ -661,4 +663,199 @@ test('acute nearly-parallel roads taper sidewalks cleanly without overhang, over
     assert.equal(strictOverlaps, 0, `${s.name}: expected 0 overlapping acute sidewalk slabs, found ${strictOverlaps}`);
     assert.ok(covered > 100, `${s.name}: expected substantial sidewalk coverage, got ${covered}`);
   }
+});
+
+function makeLabRoad(
+  osmId: number,
+  points: ReadonlyArray<{ x: number; z: number; y?: number }>,
+  opts: Partial<LabWorldRoad> = {}
+): LabWorldRoad {
+  return {
+    osmId,
+    label: `via-${osmId}`,
+    tileKey: '0_0',
+    isLabNew: false,
+    roadClass: opts.roadClass ?? 2,
+    widthM: opts.widthM ?? 8,
+    oneway: opts.oneway ?? 0,
+    name: opts.name ?? `Via ${osmId}`,
+    bridge: opts.bridge ?? false,
+    tunnel: opts.tunnel ?? false,
+    layer: opts.layer ?? 0,
+    sidewalkLeft: opts.sidewalkLeft ?? true,
+    sidewalkRight: opts.sidewalkRight ?? true,
+    points: points.map((p) => ({ x: p.x, z: p.z, y: p.y ?? 0 })),
+  };
+}
+
+test('Lab anti-overlap rejects duplicates, buried micro-units, parallel overlaps, same-road chords, acute crossings, and self-overlaps', () => {
+  const flatY = () => 0;
+  const mainAve = makeLabRoad(100, [{ x: -60, z: 0, y: 0 }, { x: 60, z: 0, y: 0 }], { widthM: 10 });
+  const existing = [mainAve];
+
+  // 1. Exact duplicate on top of existing road
+  const dup = validateRoadDraft([{ x: -20, z: 0, y: 0 }, { x: 20, z: 0, y: 0 }], 8, 0, flatY, existing, []);
+  assert.equal(dup.valid, false);
+  assert.equal(dup.overlapKind, 'duplicate');
+  assert.deepEqual(dup.overlapRoadIds, [100]);
+
+  // 2. Short micro-unit fully buried transversely inside a wider avenue
+  const buried = validateRoadDraft([{ x: 0, z: -3, y: 0 }, { x: 0, z: 3, y: 0 }], 6, 0, flatY, existing, []);
+  assert.equal(buried.valid, false);
+  assert.equal(buried.overlapKind, 'inside');
+  assert.deepEqual(buried.overlapRoadIds, [100]);
+
+  // 3. Nearly-parallel overlapping ribbon inside combined half-widths (dist=3 < (5+4)*0.85=7.65)
+  const par = validateRoadDraft([{ x: -30, z: 3, y: 0 }, { x: 30, z: 3, y: 0 }], 8, 0, flatY, existing, []);
+  assert.equal(par.valid, false);
+  assert.ok(par.overlapKind === 'duplicate' || par.overlapKind === 'parallel');
+  assert.deepEqual(par.overlapRoadIds, [100]);
+
+  // 4. Short parallel micro-unit (3 m) stacked on top of existing road
+  const microPar = validateRoadDraft([{ x: 10, z: 0.5, y: 0 }, { x: 13, z: 0.5, y: 0 }], 6, 0, flatY, existing, []);
+  assert.equal(microPar.valid, false);
+  assert.deepEqual(microPar.overlapRoadIds, [100]);
+
+  // 5. Same-road duplicate chord bowing out steeply (42 deg) without leaving corridor
+  const chord = validateRoadDraft(
+    [{ x: -10, z: 0, y: 0 }, { x: 0, z: 9, y: 0 }, { x: 10, z: 0, y: 0 }],
+    7.5,
+    0,
+    flatY,
+    existing,
+    []
+  );
+  assert.equal(chord.valid, false);
+  assert.equal(chord.overlapKind, 'same-road');
+  assert.deepEqual(chord.overlapRoadIds, [100]);
+
+  // 5b. Shallow same-road chord (24 deg) also rejected by parallel overlap rule
+  const shallowChord = validateRoadDraft(
+    [{ x: -20, z: 0, y: 0 }, { x: 0, z: 9, y: 0 }, { x: 20, z: 0, y: 0 }],
+    7.5,
+    0,
+    flatY,
+    existing,
+    []
+  );
+  assert.equal(shallowChord.valid, false);
+  assert.deepEqual(shallowChord.overlapRoadIds, [100]);
+
+  // 6. Acute grazing crossing (10 degrees) at same level
+  const rad10 = (10 * Math.PI) / 180;
+  const acute = validateRoadDraft(
+    [
+      { x: -Math.cos(rad10) * 50, z: -Math.sin(rad10) * 50, y: 0 },
+      { x: Math.cos(rad10) * 50, z: Math.sin(rad10) * 50, y: 0 },
+    ],
+    7.5,
+    0,
+    flatY,
+    existing,
+    []
+  );
+  assert.equal(acute.valid, false);
+  assert.ok(acute.overlapKind === 'acute-crossing' || acute.overlapKind === 'parallel');
+  assert.deepEqual(acute.overlapRoadIds, [100]);
+
+  // 7. Bridge overlapping another bridge at the same height
+  const bridge = makeLabRoad(200, [{ x: -40, z: 0, y: 8 }, { x: 40, z: 0, y: 8 }], { bridge: true, layer: 1, widthM: 8 });
+  const dupBridge = validateRoadDraft([{ x: -20, z: 0, y: 8.5 }, { x: 20, z: 0, y: 8.5 }], 8, 0, flatY, [bridge], []);
+  assert.equal(dupBridge.valid, false);
+  assert.deepEqual(dupBridge.overlapRoadIds, [200]);
+
+  // 8. Self-overlapping folded polyline
+  const selfFold = checkRoadOverlapRules(
+    [
+      { x: 0, z: 0, y: 0 },
+      { x: 30, z: 0, y: 0 },
+      { x: 30, z: 1.5, y: 0 },
+      { x: 0, z: 1.5, y: 0 },
+    ],
+    6,
+    0,
+    flatY,
+    []
+  );
+  assert.equal(selfFold.hasOverlap, true);
+  assert.equal(selfFold.kind, 'self-overlap');
+
+  // 9. Overlapping slightly backwards into an open road endpoint
+  const backOverlap = validateRoadDraft([{ x: 52, z: 0, y: 0 }, { x: 90, z: 0, y: 0 }], 8, 0, flatY, existing, []);
+  assert.equal(backOverlap.valid, false);
+  assert.equal(backOverlap.overlapKind, 'parallel');
+});
+
+test('Lab anti-overlap allows T/X crossings, straight extensions, wide loops, dual carriageways, bridges, and excludeOsmIds', () => {
+  const flatY = () => 0;
+  const mainAve = makeLabRoad(100, [{ x: -60, z: 0, y: 0 }, { x: 60, z: 0, y: 0 }], { widthM: 8 });
+  const existing = [mainAve];
+
+  // 1. Perpendicular T-junction snapped onto existing road centerline
+  const tJunc = validateRoadDraft([{ x: 0, z: 0, y: 0 }, { x: 0, z: 25, y: 0 }], 7.5, 0, flatY, existing, []);
+  assert.equal(tJunc.valid, true, `T-junction should be valid: ${tJunc.reasons.join('; ')}`);
+
+  // 2. Short perpendicular T-junction (12 m)
+  const shortT = validateRoadDraft([{ x: 0, z: 0, y: 0 }, { x: 0, z: 12, y: 0 }], 6, 0, flatY, existing, []);
+  assert.equal(shortT.valid, true, `Short T-junction should be valid: ${shortT.reasons.join('; ')}`);
+
+  // 3. Perpendicular X-crossing
+  const xCross = validateRoadDraft([{ x: 0, z: -25, y: 0 }, { x: 0, z: 25, y: 0 }], 7.5, 0, flatY, existing, []);
+  assert.equal(xCross.valid, true, `X-crossing should be valid: ${xCross.reasons.join('; ')}`);
+
+  // 4. Diagonal 45-degree X-crossing
+  const diagCross = validateRoadDraft([{ x: -25, z: -25, y: 0 }, { x: 25, z: 25, y: 0 }], 7.5, 0, flatY, existing, []);
+  assert.equal(diagCross.valid, true, `45-deg X-crossing should be valid: ${diagCross.reasons.join('; ')}`);
+
+  // 5. Straight end-to-end continuation from open endpoint (continuous chaining!)
+  const ext = validateRoadDraft([{ x: 60, z: 0, y: 0 }, { x: 100, z: 0, y: 0 }], 8, 0, flatY, existing, []);
+  assert.equal(ext.valid, true, `Straight extension should be valid: ${ext.reasons.join('; ')}`);
+
+  // 6. Connect tool bridging a gap between two collinear roads
+  const roadB = makeLabRoad(101, [{ x: 80, z: 0, y: 0 }, { x: 120, z: 0, y: 0 }], { widthM: 8 });
+  const gapBridge = validateRoadDraft([{ x: 60, z: 0, y: 0 }, { x: 80, z: 0, y: 0 }], 8, 0, flatY, [mainAve, roadB], []);
+  assert.equal(gapBridge.valid, true, `Gap connection should be valid: ${gapBridge.reasons.join('; ')}`);
+
+  // 7. Separated parallel dual carriageway (centerline spacing 10 m >= combined half-widths 8 m)
+  const dual = validateRoadDraft([{ x: -40, z: 10, y: 0 }, { x: 40, z: 10, y: 0 }], 8, 0, flatY, existing, []);
+  assert.equal(dual.valid, true, `Separated dual carriageway should be valid: ${dual.reasons.join('; ')}`);
+
+  // 8. Wide neighborhood C-loop starting and ending on the same road
+  const wideLoop = validateRoadDraft(
+    [
+      { x: -20, z: 0, y: 0 },
+      { x: -20, z: 35, y: 0 },
+      { x: 20, z: 35, y: 0 },
+      { x: 20, z: 0, y: 0 },
+    ],
+    7.5,
+    0,
+    flatY,
+    existing,
+    []
+  );
+  assert.equal(wideLoop.valid, true, `Wide C-loop should be valid: ${wideLoop.reasons.join('; ')}`);
+
+  // 9. Elevated bridge passing directly above ground road (>= 4.2 m clearance)
+  const overpass = validateRoadDraft(
+    [{ x: -30, z: 0, y: 6.5 }, { x: 30, z: 0, y: 6.5 }],
+    8,
+    0,
+    flatY,
+    existing,
+    [],
+    { elevationMode: 'bridge' }
+  );
+  assert.equal(overpass.valid, true, `Elevated overpass should be valid: ${overpass.reasons.join('; ')}`);
+
+  // 10. excludeOsmIds allows editing/moving a road without colliding with itself
+  const selfExcluded = checkRoadOverlapRules(
+    [{ x: -60, z: 0, y: 0 }, { x: 60, z: 0, y: 0 }],
+    8,
+    0,
+    flatY,
+    existing,
+    { excludeOsmIds: [100] }
+  );
+  assert.equal(selfExcluded.hasOverlap, false);
 });

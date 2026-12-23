@@ -18,7 +18,25 @@ export interface LabHostAdapter {
   setShowInvariantColors: (show: boolean) => void;
   focusAndLoadTileWithNeighbors: (tileKey: string) => Promise<{ centerX: number; centerY: number; centerZ: number } | null>;
   getActiveCamera: () => THREE.Camera | null;
+  renderDiagnosticFrame?: () => HTMLCanvasElement | null;
+  renderZenitalDiagnosticFrame?: (
+    centerX: number,
+    centerY: number,
+    centerZ: number,
+    spanM: number,
+    sizePx: number
+  ) => { canvas: HTMLCanvasElement; camera: THREE.OrthographicCamera } | null;
 }
+import {
+  renderLabDiagnosticCapture,
+  type LabDiagnosticCaptureResult,
+} from './labDiagnosticRenderer';
+import {
+  buildGoogleMapsSatelliteUrl,
+  computeSatelliteZoomForSpanM,
+  latLngToWorldXZ,
+  worldXZToLatLng,
+} from '../world/streaming/labDiagnosticCapture';
 import {
   TileEditStore,
   discoverAndLoadServerEdits,
@@ -38,7 +56,9 @@ import {
 } from '../world/streaming/bridgeSolver';
 import {
   applyConstantSlope,
+  checkRoadOverlapRules,
   closestPointOnSegmentXZ,
+  computePolylineLengthM,
   computeSnapPoint,
   findLinkedJunctionNodes,
   findModularSegmentAtPoint,
@@ -303,11 +323,30 @@ export class LabModeController {
   private readonly pendingAsyncTileKeys = new Set<string>();
   private readonly optimisticMeshesByTile = new Map<string, THREE.Object3D[]>();
   private sceneCacheDirty = true;
+  private slopeOverlayDirty = false;
+  private highlightsDirty = false;
   private lastEmitMs = 0;
   private initializedEdits = false;
   private prevRoadModeBeforeLab: 'clasico' | 'skylines' | 'hibrido' = 'clasico';
   private slopeOverlayBuiltAtVersion = -1;
   private slopeOverlayTileKey = '';
+
+  // Scratch objects and cached arrays to avoid GC churn on every pointermove/frame
+  private readonly fallbackPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+  private readonly fallbackHitPt = new THREE.Vector3();
+  private pendingPointerMove: { clientX: number; clientY: number; shiftKey: boolean } | null = null;
+  private cachedEditStoreVersion = -1;
+  private cachedEditFiles: TileEditFile[] = [];
+  private cachedUndownloadedTiles: string[] = [];
+  private lastEmittedSnapLabel: string | null = null;
+  private readonly sharedNodeHandleGeo = new THREE.SphereGeometry(1, 10, 8);
+  private readonly sharedMidHandleGeo = new THREE.BoxGeometry(1.9, 1.0, 1.9);
+  private readonly slopeMats: ReadonlyArray<THREE.MeshBasicMaterial> = [
+    new THREE.MeshBasicMaterial({ color: 0x22c55e, transparent: true, opacity: 0.72, side: THREE.DoubleSide, depthWrite: false }),
+    new THREE.MeshBasicMaterial({ color: 0xeab308, transparent: true, opacity: 0.72, side: THREE.DoubleSide, depthWrite: false }),
+    new THREE.MeshBasicMaterial({ color: 0xf97316, transparent: true, opacity: 0.72, side: THREE.DoubleSide, depthWrite: false }),
+    new THREE.MeshBasicMaterial({ color: 0xef4444, transparent: true, opacity: 0.72, side: THREE.DoubleSide, depthWrite: false }),
+  ];
 
   constructor(
     scene: THREE.Scene,
@@ -370,9 +409,9 @@ export class LabModeController {
       this.pendingAsyncTileKeys.delete(mountedKey);
       this.sceneCacheDirty = true;
       if (this.active) {
-        this.refreshSceneCache(true);
-        this.rebuildHighlightsAndHandles();
-        if (this.showSlopeColors) this.rebuildSlopeOverlay();
+        // Coalesce burst mounts (e.g. 9 tiles streaming in) into a single refresh inside updateCamera
+        this.highlightsDirty = true;
+        if (this.showSlopeColors) this.slopeOverlayDirty = true;
       }
     });
 
@@ -397,7 +436,9 @@ export class LabModeController {
       const child = group.children[0];
       group.remove(child);
       if (child instanceof THREE.Mesh || child instanceof THREE.Line || child instanceof THREE.LineLoop) {
-        child.geometry.dispose();
+        if (child.geometry !== this.sharedNodeHandleGeo && child.geometry !== this.sharedMidHandleGeo) {
+          child.geometry.dispose();
+        }
         if (child instanceof THREE.Mesh && child.material instanceof THREE.MeshBasicMaterial) {
           const isShared =
             child.material === this.matValidGhost ||
@@ -407,7 +448,8 @@ export class LabModeController {
             child.material === this.matSelectedRoad ||
             child.material === this.matNodeHandle ||
             child.material === this.matNodeSelected ||
-            child.material === this.matMidHandle;
+            child.material === this.matMidHandle ||
+            this.slopeMats.includes(child.material);
           if (!isShared) child.material.dispose();
         }
       }
@@ -738,6 +780,205 @@ export class LabModeController {
     return { x: this.targetX, z: this.targetZ, y: this.targetY };
   }
 
+  /**
+   * Captures a high-contrast annotated PNG of the current Lab Mode view with all
+   * visible road metadata, centerlines, junctions, conflicts, and a code dump footer.
+   */
+  captureDiagnosticScreenshot(): LabDiagnosticCaptureResult | null {
+    const cam = this.adapter.getActiveCamera();
+    if (!(cam instanceof THREE.PerspectiveCamera)) {
+      this.setError('No hay cámara activa para capturar.');
+      return null;
+    }
+    const prevGhostVis = this.ghostGroup.visible;
+    const prevGuideVis = this.guideGroup.visible;
+    const prevHandlesVis = this.handlesGroup.visible;
+    const prevSnapVis = this.snapRingMesh.visible;
+    const prevBrushVis = this.brushRingMesh.visible;
+    this.ghostGroup.visible = false;
+    this.guideGroup.visible = false;
+    this.handlesGroup.visible = false;
+    this.snapRingMesh.visible = false;
+    this.brushRingMesh.visible = false;
+
+    let webglCanvas: HTMLCanvasElement | null = null;
+    try {
+      webglCanvas = this.adapter.renderDiagnosticFrame ? this.adapter.renderDiagnosticFrame() : null;
+    } finally {
+      this.ghostGroup.visible = prevGhostVis;
+      this.guideGroup.visible = prevGuideVis;
+      this.handlesGroup.visible = prevHandlesVis;
+      this.snapRingMesh.visible = prevSnapVis;
+      this.brushRingMesh.visible = prevBrushVis;
+    }
+
+    if (!webglCanvas) {
+      this.setError('No se pudo leer el canvas 3D para la captura.');
+      return null;
+    }
+
+    const diag = this.adapter.world.getLabDiagnosticSnapshot();
+    const files = this.editStore.getAllFiles();
+    let newCnt = 0;
+    let modCnt = 0;
+    let delCnt = 0;
+    for (const f of files) {
+      newCnt += f.newRoads.filter((r) => r.enabled).length;
+      modCnt += f.modifiedRoads.length;
+      delCnt += f.deletedRoadIds.length;
+    }
+    const editSummaryLine = `edits={new:${newCnt},mod:${modCnt},del:${delCnt},tiles:${files.length}}`;
+
+    const manifest = this.adapter.streamer.getManifest();
+    const targetLatLng = manifest ? worldXZToLatLng(this.targetX, this.targetZ, manifest.origin) : null;
+    const googleMapsUrl =
+      targetLatLng
+        ? buildGoogleMapsSatelliteUrl(
+            targetLatLng.lat,
+            targetLatLng.lng,
+            computeSatelliteZoomForSpanM(Math.max(80, this.distance * 1.4), targetLatLng.lat)
+          )
+        : null;
+
+    try {
+      const res = renderLabDiagnosticCapture({
+        webglCanvas,
+        camera: cam,
+        roads: diag.roads,
+        junctionDebugs: diag.junctionDebugs,
+        bridgeInfosByOsmId: diag.bridgeInfosByOsmId,
+        activeTileKey: this.activeTileKey,
+        roadMode: this.adapter.getRoadMode(),
+        selectedRoadOsmId: this.selectedRoadOsmId,
+        cameraTarget: { x: this.targetX, y: this.targetY, z: this.targetZ },
+        cameraDistance: this.distance,
+        cameraYaw: this.yaw,
+        cameraPitch: this.pitch,
+        editSummaryLine,
+        sampleRawTerrainY: (x, z) => this.adapter.world.sampleRawTerrainHeightAt(x, z) ?? this.sampleTerrainY(x, z),
+        sampleGradedTerrainY: (x, z) => this.adapter.world.heightAt(x, z),
+        viewKind: 'perspective',
+        centerLatLng: targetLatLng,
+        googleMapsUrl,
+      });
+      this.setStatus(
+        `Captura lista: ${res.visibleRoadCount} vías, ${res.junctionCount} cruces, ${res.conflictCount} conflictos.`
+      );
+      return res;
+    } catch (err) {
+      this.setError(err instanceof Error ? err.message : 'Error generando la captura.');
+      return null;
+    }
+  }
+
+  /**
+   * Captures a north-up orthographic zenital PNG framed on the active tile with full
+   * diagnostic overlays plus a direct Google Maps satellite-view link (no API key needed).
+   */
+  captureZenitalScreenshot(): LabDiagnosticCaptureResult | null {
+    const manifest = this.adapter.streamer.getManifest();
+    if (!manifest) {
+      this.setError('Manifiesto aún no cargado para la captura cenital.');
+      return null;
+    }
+    const center = tileKeyToCenterWorld(this.activeTileKey, manifest);
+    if (!center) {
+      this.setError(`No se pudo determinar el centro del tile ${this.activeTileKey}.`);
+      return null;
+    }
+    if (!this.adapter.renderZenitalDiagnosticFrame) {
+      this.setError('La captura cenital no está disponible en esta vista.');
+      return null;
+    }
+
+    const tileSize = manifest.tileSize;
+    const spanM = tileSize * 1.12;
+    const centerY = this.sampleTerrainY(center.centerX, center.centerZ);
+    const tileBoundsXZ = {
+      minX: center.centerX - tileSize * 0.5,
+      maxX: center.centerX + tileSize * 0.5,
+      minZ: center.centerZ - tileSize * 0.5,
+      maxZ: center.centerZ + tileSize * 0.5,
+    };
+
+    const prevGhostVis = this.ghostGroup.visible;
+    const prevGuideVis = this.guideGroup.visible;
+    const prevHandlesVis = this.handlesGroup.visible;
+    const prevSnapVis = this.snapRingMesh.visible;
+    const prevBrushVis = this.brushRingMesh.visible;
+    const prevBordersVis = this.bordersGroup.visible;
+    this.ghostGroup.visible = false;
+    this.guideGroup.visible = false;
+    this.handlesGroup.visible = false;
+    this.snapRingMesh.visible = false;
+    this.brushRingMesh.visible = false;
+    this.bordersGroup.visible = false;
+
+    let frame: { canvas: HTMLCanvasElement; camera: THREE.OrthographicCamera } | null = null;
+    try {
+      frame = this.adapter.renderZenitalDiagnosticFrame(center.centerX, centerY, center.centerZ, spanM, 1280);
+    } finally {
+      this.ghostGroup.visible = prevGhostVis;
+      this.guideGroup.visible = prevGuideVis;
+      this.handlesGroup.visible = prevHandlesVis;
+      this.snapRingMesh.visible = prevSnapVis;
+      this.brushRingMesh.visible = prevBrushVis;
+      this.bordersGroup.visible = prevBordersVis;
+    }
+
+    if (!frame) {
+      this.setError('No se pudo renderizar la vista cenital.');
+      return null;
+    }
+
+    const diag = this.adapter.world.getLabDiagnosticSnapshot();
+    const files = this.editStore.getAllFiles();
+    let newCnt = 0;
+    let modCnt = 0;
+    let delCnt = 0;
+    for (const f of files) {
+      newCnt += f.newRoads.filter((r) => r.enabled).length;
+      modCnt += f.modifiedRoads.length;
+      delCnt += f.deletedRoadIds.length;
+    }
+    const editSummaryLine = `edits={new:${newCnt},mod:${modCnt},del:${delCnt},tiles:${files.length}}`;
+    const centerLatLng = worldXZToLatLng(center.centerX, center.centerZ, manifest.origin);
+    const zoom = computeSatelliteZoomForSpanM(spanM, centerLatLng.lat, 820);
+    const googleMapsUrl = buildGoogleMapsSatelliteUrl(centerLatLng.lat, centerLatLng.lng, zoom);
+
+    try {
+      const res = renderLabDiagnosticCapture({
+        webglCanvas: frame.canvas,
+        camera: frame.camera,
+        roads: diag.roads,
+        junctionDebugs: diag.junctionDebugs,
+        bridgeInfosByOsmId: diag.bridgeInfosByOsmId,
+        activeTileKey: this.activeTileKey,
+        roadMode: this.adapter.getRoadMode(),
+        selectedRoadOsmId: this.selectedRoadOsmId,
+        cameraTarget: { x: center.centerX, y: centerY, z: center.centerZ },
+        cameraDistance: spanM,
+        cameraYaw: 0,
+        cameraPitch: Math.PI * 0.5,
+        editSummaryLine,
+        sampleRawTerrainY: (x, z) => this.adapter.world.sampleRawTerrainHeightAt(x, z) ?? this.sampleTerrainY(x, z),
+        sampleGradedTerrainY: (x, z) => this.adapter.world.heightAt(x, z),
+        viewKind: 'zenital',
+        centerLatLng,
+        googleMapsUrl,
+        tileBoundsXZ,
+        maxFullLabels: 28,
+      });
+      this.setStatus(
+        `Cenital ${this.activeTileKey}: ${res.visibleRoadCount} vías, ${res.junctionCount} cruces, ${res.conflictCount} conflictos.`
+      );
+      return res;
+    } catch (err) {
+      this.setError(err instanceof Error ? err.message : 'Error generando la captura cenital.');
+      return null;
+    }
+  }
+
   /** Called once per frame by GameEngine when Lab Mode is active. */
   updateCamera(camera: THREE.PerspectiveCamera, dt: number): void {
     if (!this.active) return;
@@ -802,6 +1043,19 @@ export class LabModeController {
     }
     if (this.sceneCacheDirty && now - this.lastCacheRefreshMs > 250) {
       this.refreshSceneCache(false);
+      if (this.highlightsDirty) {
+        this.highlightsDirty = false;
+        this.rebuildHighlightsAndHandles();
+      }
+      if (this.slopeOverlayDirty && this.showSlopeColors) {
+        this.slopeOverlayDirty = false;
+        this.rebuildSlopeOverlay();
+      }
+    }
+    if (this.pendingPointerMove) {
+      const pm = this.pendingPointerMove;
+      this.pendingPointerMove = null;
+      this.processPointerMoveWork(pm.clientX, pm.clientY, pm.shiftKey);
     }
   }
 
@@ -1039,6 +1293,30 @@ export class LabModeController {
       this.loadingTile = false;
       this.emitSnapshot(true);
     }
+  }
+
+  /** Teleports directly to a geographic coordinate (e.g. Sabaneta, Belén y Guayabal) and loads its tile + neighbors. */
+  async jumpToLatLng(lat: number, lng: number, label?: string): Promise<boolean> {
+    const manifest = this.adapter.streamer.getManifest();
+    if (!manifest) {
+      this.setError('Manifiesto aún no cargado.');
+      return false;
+    }
+    const { x, z } = latLngToWorldXZ(lat, lng, manifest.origin);
+    const tileCoords = worldToTileCoords(x, z, manifest);
+    if (!manifest.tiles[tileCoords.key]) {
+      this.setError(`${label ?? 'El punto'} cae fuera de los tiles cargados (${tileCoords.key}).`);
+      return false;
+    }
+    const ok = await this.jumpToTile(tileCoords.key);
+    if (ok) {
+      this.targetX = x;
+      this.targetZ = z;
+      this.targetY = this.sampleTerrainY(x, z);
+      this.setStatus(`Teletransportado a ${label ?? tileCoords.key} (tile ${tileCoords.key}).`);
+      this.emitSnapshot(true);
+    }
+    return ok;
   }
 
   auditCurrentTile(): void {
@@ -1361,11 +1639,14 @@ export class LabModeController {
     this.raycaster.setFromCamera(this.ndc, cam);
     const hit = this.adapter.world.pickWorldPointAtRay(this.raycaster);
     if (hit) return hit;
-    // Fallback horizontal plane at current targetY
-    const plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -this.targetY);
-    const pt = new THREE.Vector3();
-    if (this.raycaster.ray.intersectPlane(plane, pt)) {
-      return { x: pt.x, y: this.sampleTerrainY(pt.x, pt.z), z: pt.z };
+    // Fallback horizontal plane at current targetY (reuse scratch objects)
+    this.fallbackPlane.constant = -this.targetY;
+    if (this.raycaster.ray.intersectPlane(this.fallbackPlane, this.fallbackHitPt)) {
+      return {
+        x: this.fallbackHitPt.x,
+        y: this.sampleTerrainY(this.fallbackHitPt.x, this.fallbackHitPt.z),
+        z: this.fallbackHitPt.z,
+      };
     }
     return null;
   }
@@ -1563,7 +1844,12 @@ export class LabModeController {
       return;
     }
 
-    const worldHit = this.raycastPoint(e.clientX, e.clientY);
+    // Coalesce raycast/snap/hover work to at most once per animation frame (zero visual lag, far less CPU load)
+    this.pendingPointerMove = { clientX: e.clientX, clientY: e.clientY, shiftKey: e.shiftKey };
+  }
+
+  private processPointerMoveWork(clientX: number, clientY: number, shiftKey: boolean): void {
+    const worldHit = this.raycastPoint(clientX, clientY);
     if (!worldHit) return;
 
     if (this.tool === 'terrain') {
@@ -1581,7 +1867,7 @@ export class LabModeController {
     }
 
     if (this.pointerMode === 'dragHeight' && this.workingRoadPoints && this.dragNodeIdx >= 0) {
-      const deltaY = (this.dragStartY - e.clientY) * 0.12;
+      const deltaY = (this.dragStartY - clientY) * 0.12;
       const ny = Math.round((this.dragInitialNodeY + deltaY) * 10) / 10;
       this.workingRoadPoints[this.dragNodeIdx].y = ny;
       for (const linked of this.linkedDragNodes) {
@@ -1647,14 +1933,21 @@ export class LabModeController {
       } else {
         this.snapRingMesh.visible = false;
       }
-      this.updateGhostPreview();
-      this.emitSnapshot(false);
+      const hasActiveDraft =
+        (this.tool === 'build' && (this.buildPoints.length > 0 || this.freehandDragging)) ||
+        (this.tool === 'connect' && this.connectStartPoint !== null);
+      if (hasActiveDraft) {
+        this.updateGhostPreview();
+        this.emitSnapshot(false);
+      } else if ((snap.label ?? null) !== this.lastEmittedSnapLabel) {
+        this.emitSnapshot(false);
+      }
     } else {
       const nextHover = this.findClosestRoad(worldHit.x, worldHit.z);
       const nextSeg =
         nextHover && (this.tool === 'demolish' || this.tool === 'upgrade' || this.tool === 'select')
           ? findModularSegmentAtPoint(nextHover, worldHit.x, worldHit.z, this.cachedRoads, {
-              wholeRoad: (this.tool === 'demolish' && this.demolishScope === 'whole') || e.shiftKey,
+              wholeRoad: (this.tool === 'demolish' && this.demolishScope === 'whole') || shiftKey,
             })
           : null;
       const nextHandle =
@@ -1725,6 +2018,19 @@ export class LabModeController {
     ) {
       const road = this.getSelectedRoad();
       if (road) {
+        const overlap = this.validateWorkingRoadOverlap(road, this.workingRoadPoints);
+        if (overlap.hasOverlap) {
+          this.setError(overlap.reason ?? 'No se puede mover una calle dentro de otra vía existente.');
+          this.workingRoadPoints = null;
+          this.linkedDragNodes = [];
+          this.pointerMode = 'none';
+          this.dragNodeIdx = -1;
+          this.dragMidSegIdx = -1;
+          this.lastMetrics = null;
+          this.clearGroup(this.ghostGroup);
+          this.emitSnapshot(true);
+          return;
+        }
         const labelAction =
           this.pointerMode === 'dragHeight'
             ? `altura de punto ${this.dragNodeIdx + 1}`
@@ -1764,6 +2070,7 @@ export class LabModeController {
       this.pointerMode = 'none';
       this.dragNodeIdx = -1;
       this.dragMidSegIdx = -1;
+      this.lastMetrics = null;
       this.clearGroup(this.ghostGroup);
       return;
     }
@@ -2287,16 +2594,84 @@ export class LabModeController {
     return geo;
   }
 
+  private validateWorkingRoadOverlap(road: LabWorldRoad, workingPoints: ReadonlyArray<LabWorldPoint>) {
+    const movedByOsmId = new Map<number, LabWorldPoint[]>();
+    movedByOsmId.set(road.osmId, workingPoints.map((p) => ({ ...p })));
+    for (const linked of this.linkedDragNodes) {
+      movedByOsmId.set(linked.item.road.osmId, linked.points.map((p) => ({ ...p })));
+    }
+    const effectiveRoads: LabWorldRoad[] = this.cachedRoads.map((r) => {
+      const movedPts = movedByOsmId.get(r.osmId);
+      return movedPts ? { ...r, points: movedPts } : r;
+    });
+
+    const sampleY = (x: number, z: number) => this.sampleTerrainY(x, z);
+    const primary = checkRoadOverlapRules(workingPoints, road.widthM, 0, sampleY, effectiveRoads, {
+      excludeOsmIds: [road.osmId],
+    });
+    if (primary.hasOverlap) return primary;
+
+    for (const linked of this.linkedDragNodes) {
+      const res = checkRoadOverlapRules(linked.points, linked.item.road.widthM, 0, sampleY, effectiveRoads, {
+        excludeOsmIds: [linked.item.road.osmId],
+      });
+      if (res.hasOverlap) return res;
+    }
+    return primary;
+  }
+
+  private addOverlapConflictHighlights(overlapRoadIds: ReadonlyArray<number>): void {
+    if (overlapRoadIds.length === 0) return;
+    const seen = new Set<number>();
+    for (const osmId of overlapRoadIds) {
+      if (seen.has(osmId)) continue;
+      seen.add(osmId);
+      const conflictRoad = this.cachedRoads.find((r) => r.osmId === osmId);
+      if (!conflictRoad) continue;
+      const geo = this.buildRibbonGeometry(conflictRoad.points, conflictRoad.widthM + 1.4, 0.58);
+      if (geo) this.ghostGroup.add(new THREE.Mesh(geo, this.matDemolishRoad));
+    }
+  }
+
   private previewWorkingRoad(): void {
     this.clearGroup(this.ghostGroup);
     if (!this.workingRoadPoints) return;
     const road = this.getSelectedRoad();
     const widthM = road?.widthM ?? 6.0;
+    const overlap = road ? this.validateWorkingRoadOverlap(road, this.workingRoadPoints) : null;
+    const mat = overlap?.hasOverlap ? this.matInvalidGhost : this.matValidGhost;
     const geo = this.buildRibbonGeometry(this.workingRoadPoints, widthM + 0.6, 0.55);
-    if (geo) this.ghostGroup.add(new THREE.Mesh(geo, this.matValidGhost));
+    if (geo) this.ghostGroup.add(new THREE.Mesh(geo, mat));
     for (const linked of this.linkedDragNodes) {
       const lGeo = this.buildRibbonGeometry(linked.points, linked.item.road.widthM + 0.4, 0.52);
-      if (lGeo) this.ghostGroup.add(new THREE.Mesh(lGeo, this.matValidGhost));
+      if (lGeo) this.ghostGroup.add(new THREE.Mesh(lGeo, mat));
+    }
+    if (overlap?.hasOverlap) {
+      this.addOverlapConflictHighlights(overlap.overlapRoadIds);
+      const lengthM = computePolylineLengthM(this.workingRoadPoints);
+      const first = this.workingRoadPoints[0];
+      const last = this.workingRoadPoints[this.workingRoadPoints.length - 1];
+      const angleDeg =
+        first && last
+          ? ((Math.atan2(last.z - first.z, last.x - first.x) * 180) / Math.PI + 360) % 360
+          : 0;
+      this.lastMetrics = {
+        valid: false,
+        reasons: overlap.reason ? [overlap.reason] : ['No se puede mover dentro de otra vía.'],
+        lengthM,
+        maxSlopePct: 0,
+        avgSlopePct: 0,
+        angleDeg,
+        autoBridge: road?.bridge ?? false,
+        autoTunnel: false,
+        crossingRoadIds: [],
+        overlapRoadIds: overlap.overlapRoadIds,
+        overlapKind: overlap.kind,
+      };
+      this.emitSnapshot(false);
+    } else if (this.lastMetrics) {
+      this.lastMetrics = null;
+      this.emitSnapshot(false);
     }
   }
 
@@ -2331,6 +2706,9 @@ export class LabModeController {
     const geo = this.buildRibbonGeometry(deckPts, effectiveWidthM, 0.45);
     if (geo) {
       this.ghostGroup.add(new THREE.Mesh(geo, metrics.valid ? this.matValidGhost : this.matInvalidGhost));
+    }
+    if (!metrics.valid && metrics.overlapRoadIds && metrics.overlapRoadIds.length > 0) {
+      this.addOverlapConflictHighlights(metrics.overlapRoadIds);
     }
 
     // Live 3D preview of automatic Cities: Skylines-style bridge columns
@@ -2411,19 +2789,17 @@ export class LabModeController {
 
       if (this.tool === 'move' || this.tool === 'select') {
         const baseR = Math.max(1.2, this.distance * 0.011);
-        const sphereGeo = new THREE.SphereGeometry(baseR, 12, 10);
         for (let i = 0; i < selected.points.length; i++) {
           const p = selected.points[i];
           const py = (p.y ?? this.sampleTerrainY(p.x, p.z)) + 1.0;
           const isHovered = this.hoveredHandle?.kind === 'node' && this.hoveredHandle.index === i;
           const isSelected = i === this.selectedNodeIndex;
-          const m = new THREE.Mesh(sphereGeo.clone(), isSelected || isHovered ? this.matNodeSelected : this.matNodeHandle);
+          const m = new THREE.Mesh(this.sharedNodeHandleGeo, isSelected || isHovered ? this.matNodeSelected : this.matNodeHandle);
           m.position.set(p.x, py, p.z);
-          if (isHovered) m.scale.setScalar(1.38);
+          m.scale.setScalar(isHovered ? baseR * 1.38 : baseR);
           this.handlesGroup.add(m);
         }
         if (this.tool === 'move') {
-          const midGeo = new THREE.BoxGeometry(1.9, 1.0, 1.9);
           for (let i = 0; i < selected.points.length - 1; i++) {
             const a = selected.points[i];
             const b = selected.points[i + 1];
@@ -2431,14 +2807,12 @@ export class LabModeController {
             const mz = (a.z + b.z) * 0.5;
             const my = ((a.y ?? this.sampleTerrainY(a.x, a.z)) + (b.y ?? this.sampleTerrainY(b.x, b.z))) * 0.5 + 0.9;
             const isHoveredMid = this.hoveredHandle?.kind === 'mid' && this.hoveredHandle.index === i;
-            const m = new THREE.Mesh(midGeo.clone(), isHoveredMid ? this.matNodeSelected : this.matMidHandle);
+            const m = new THREE.Mesh(this.sharedMidHandleGeo, isHoveredMid ? this.matNodeSelected : this.matMidHandle);
             m.position.set(mx, my, mz);
             if (isHoveredMid) m.scale.setScalar(1.35);
             this.handlesGroup.add(m);
           }
-          midGeo.dispose();
         }
-        sphereGeo.dispose();
       }
     }
   }
@@ -2449,36 +2823,51 @@ export class LabModeController {
     if (!this.showSlopeColors) return;
     this.slopeOverlayBuiltAtVersion = this.editStore.getVersion();
     this.slopeOverlayTileKey = this.activeTileKey;
+    this.slopeOverlayDirty = false;
 
-    for (const r of this.cachedRoads) {
+    // Batch all road slope quads into 4 merged BufferGeometries (4 draw calls total instead of 1000+)
+    const buckets: Array<{ pos: number[]; idx: number[] }> = [
+      { pos: [], idx: [] },
+      { pos: [], idx: [] },
+      { pos: [], idx: [] },
+      { pos: [], idx: [] },
+    ];
+
+    for (let ri = 0; ri < this.cachedRoads.length; ri++) {
+      const r = this.cachedRoads[ri];
+      const half = (r.widthM + 0.4) * 0.5;
       for (let i = 0; i < r.points.length - 1; i++) {
         const a = r.points[i];
         const b = r.points[i + 1];
-        const segLen = Math.hypot(b.x - a.x, b.z - a.z);
+        const dx = b.x - a.x;
+        const dz = b.z - a.z;
+        const segLen = Math.hypot(dx, dz);
         if (segLen < 0.5) continue;
         const ya = a.y ?? this.sampleTerrainY(a.x, a.z);
         const yb = b.y ?? this.sampleTerrainY(b.x, b.z);
         const slopePct = (Math.abs(yb - ya) / segLen) * 100;
-        const color =
-          slopePct < 5 ? 0x22c55e : slopePct < 10 ? 0xeab308 : slopePct < 15 ? 0xf97316 : 0xef4444;
-        const geo = this.buildRibbonGeometry(
-          [
-            { x: a.x, z: a.z, y: ya },
-            { x: b.x, z: b.z, y: yb },
-          ],
-          r.widthM + 0.4,
-          0.4
+        const bi = slopePct < 5 ? 0 : slopePct < 10 ? 1 : slopePct < 15 ? 2 : 3;
+        const bkt = buckets[bi];
+        const nx = (-dz / segLen) * half;
+        const nz = (dx / segLen) * half;
+        const base = bkt.pos.length / 3;
+        bkt.pos.push(
+          a.x + nx, ya + 0.4, a.z + nz,
+          a.x - nx, ya + 0.4, a.z - nz,
+          b.x + nx, yb + 0.4, b.z + nz,
+          b.x - nx, yb + 0.4, b.z - nz
         );
-        if (!geo) continue;
-        const mat = new THREE.MeshBasicMaterial({
-          color,
-          transparent: true,
-          opacity: 0.72,
-          side: THREE.DoubleSide,
-          depthWrite: false,
-        });
-        this.slopeGroup.add(new THREE.Mesh(geo, mat));
+        bkt.idx.push(base, base + 1, base + 2, base + 1, base + 3, base + 2);
       }
+    }
+
+    for (let bi = 0; bi < 4; bi++) {
+      const bkt = buckets[bi];
+      if (bkt.idx.length === 0) continue;
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(bkt.pos, 3));
+      geo.setIndex(bkt.idx);
+      this.slopeGroup.add(new THREE.Mesh(geo, this.slopeMats[bi]));
     }
     void this.slopeOverlayBuiltAtVersion;
     void this.slopeOverlayTileKey;
@@ -2488,6 +2877,14 @@ export class LabModeController {
     const now = performance.now();
     if (!force && now - this.lastEmitMs < 65) return;
     this.lastEmitMs = now;
+    const storeVer = this.editStore.getVersion();
+    if (storeVer !== this.cachedEditStoreVersion) {
+      this.cachedEditStoreVersion = storeVer;
+      this.cachedEditFiles = this.editStore.getAllFiles();
+      this.cachedUndownloadedTiles = Array.from(this.editStore.getUndownloadedTiles());
+    }
+    const snapLabel = this.lastSnap.label ?? null;
+    this.lastEmittedSnapLabel = snapLabel;
     this.onSnapshot({
       activeTileKey: this.activeTileKey,
       cameraX: this.targetX,
@@ -2519,24 +2916,25 @@ export class LabModeController {
       selectedSegmentRange: this.selectedSegmentRange,
       editSegmentOnly: this.editSegmentOnly,
       previewMetrics: this.lastMetrics,
-      snapLabel: this.lastSnap.label ?? null,
+      snapLabel,
       errorMessage: this.errorMessage,
       statusMessage: this.statusMessage,
       canUndo: this.editStore.canUndo(),
       canRedo: this.editStore.canRedo(),
-      editFiles: this.editStore.getAllFiles(),
-      undownloadedTiles: Array.from(this.editStore.getUndownloadedTiles()),
+      editFiles: this.cachedEditFiles,
+      undownloadedTiles: this.cachedUndownloadedTiles,
       auditSummary: this.auditSummary,
       terrainBrushMode: this.terrainBrushMode,
       terrainBrushRadiusM: this.terrainBrushRadiusM,
       terrainBrushStrength: this.terrainBrushStrength,
       loadingTile: this.loadingTile,
-      storeVersion: this.editStore.getVersion(),
+      storeVersion: storeVer,
     });
   }
 
   dispose(): void {
     this.disposed = true;
+    this.pendingPointerMove = null;
     this.unsubscribeStore();
     this.unsubscribeTileMounted();
     this.clearAllOptimisticMeshes();
@@ -2547,6 +2945,9 @@ export class LabModeController {
     this.clearGroup(this.ghostGroup);
     this.clearGroup(this.handlesGroup);
     this.clearGroup(this.guideGroup);
+    this.sharedNodeHandleGeo.dispose();
+    this.sharedMidHandleGeo.dispose();
+    for (const m of this.slopeMats) m.dispose();
     this.brushRingMesh.geometry.dispose();
     (this.brushRingMesh.material as THREE.Material).dispose();
     this.snapRingMesh.geometry.dispose();

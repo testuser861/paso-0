@@ -4,11 +4,15 @@ import {
   ArrowDown,
   ArrowUp,
   Building2,
+  Camera,
+  Check,
   ChevronDown,
   ChevronUp,
   Compass,
+  Copy,
   Download,
   Eraser,
+  ExternalLink,
   Eye,
   EyeOff,
   FolderOpen,
@@ -37,14 +41,18 @@ import {
   X,
 } from 'lucide-react';
 import type { LabModeController, LabUiSnapshot } from '../game3d/LabModeController';
+import type { LabDiagnosticCaptureResult } from '../game3d/labDiagnosticRenderer';
 import {
   LAB_ROAD_TYPES,
   getRoadPreset,
+  worldToTileCoords,
   type LabDrawMode,
   type LabElevationMode,
   type LabTerrainBrushMode,
   type LabToolId,
 } from '../world/streaming/labTools';
+import { getAburraRegionTeleports } from '../world/aburraConfig';
+import { latLngToWorldXZ } from '../world/streaming/labDiagnosticCapture';
 import { parseTileEditFileJson, type RoadClassId } from '../world/streaming/roadEdits';
 import type { AburraManifest } from '../world/streaming/types';
 import { INVARIANT_COLORS, type InvariantId } from '../world/streaming/redVialAudit';
@@ -116,8 +124,110 @@ export const LabModeOverlay: React.FC<LabModeOverlayProps> = ({
   const [showHeightsPanel, setShowHeightsPanel] = useState(false);
   const [importError, setImportError] = useState<string | null>(null);
   const [downloadFeedback, setDownloadFeedback] = useState<string | null>(null);
+  const [diagnosticCapture, setDiagnosticCapture] = useState<LabDiagnosticCaptureResult | null>(null);
+  const [captureFeedback, setCaptureFeedback] = useState<string | null>(null);
+  const [capturing, setCapturing] = useState(false);
   const minimapCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const handleTakeDiagnosticCapture = () => {
+    setCapturing(true);
+    setCaptureFeedback(null);
+    setOpenMenu('none');
+    try {
+      const res = controller.captureDiagnosticScreenshot();
+      if (res) {
+        setDiagnosticCapture(res);
+      }
+    } finally {
+      setCapturing(false);
+    }
+  };
+
+  const handleTakeZenitalCapture = () => {
+    setCapturing(true);
+    setCaptureFeedback(null);
+    setOpenMenu('none');
+    try {
+      const res = controller.captureZenitalScreenshot();
+      if (res) {
+        setDiagnosticCapture(res);
+      }
+    } finally {
+      setCapturing(false);
+    }
+  };
+
+  const handleCopyMapsUrl = async () => {
+    if (!diagnosticCapture?.googleMapsUrl) return;
+    try {
+      await navigator.clipboard.writeText(diagnosticCapture.googleMapsUrl);
+      setCaptureFeedback('Enlace satelital de Google Maps copiado al portapapeles.');
+      window.setTimeout(() => setCaptureFeedback(null), 2800);
+    } catch {
+      setCaptureFeedback('No se pudo copiar el enlace automáticamente.');
+      window.setTimeout(() => setCaptureFeedback(null), 2800);
+    }
+  };
+
+  const handleDownloadCapture = () => {
+    if (!diagnosticCapture) return;
+    const a = document.createElement('a');
+    a.href = diagnosticCapture.dataUrl;
+    a.download = diagnosticCapture.fileName;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setCaptureFeedback(`Descargada ${diagnosticCapture.fileName}`);
+    window.setTimeout(() => setCaptureFeedback(null), 2600);
+  };
+
+  const handleCopyCaptureImage = async () => {
+    if (!diagnosticCapture) return;
+    try {
+      if (diagnosticCapture.blob && typeof ClipboardItem !== 'undefined' && navigator.clipboard?.write) {
+        await navigator.clipboard.write([new ClipboardItem({ 'image/png': diagnosticCapture.blob })]);
+        setCaptureFeedback('¡Imagen copiada! Ya puedes pegarla con Ctrl+V.');
+        window.setTimeout(() => setCaptureFeedback(null), 3200);
+        return;
+      }
+    } catch {
+      // Fall through to fallback hint
+    }
+    setCaptureFeedback('No se pudo copiar la imagen automáticamente; usa "Descargar PNG".');
+    window.setTimeout(() => setCaptureFeedback(null), 3500);
+  };
+
+  const handleCopyCaptureText = async () => {
+    if (!diagnosticCapture) return;
+    try {
+      await navigator.clipboard.writeText(diagnosticCapture.textDump);
+      setCaptureFeedback('Datos de texto copiados al portapapeles.');
+      window.setTimeout(() => setCaptureFeedback(null), 2600);
+    } catch {
+      setCaptureFeedback('No se pudo copiar el texto al portapapeles.');
+      window.setTimeout(() => setCaptureFeedback(null), 2600);
+    }
+  };
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+      if (e.code === 'KeyP' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault();
+        handleTakeDiagnosticCapture();
+      } else if (e.code === 'KeyO' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault();
+        handleTakeZenitalCapture();
+      } else if (e.code === 'Escape' && diagnosticCapture) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        setDiagnosticCapture(null);
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  });
 
   useEffect(() => {
     setTileInput(snapshot.activeTileKey);
@@ -125,6 +235,21 @@ export const LabModeOverlay: React.FC<LabModeOverlayProps> = ({
 
   const editedTileSet = useMemo(() => new Set(snapshot.editFiles.map((f) => f.tileId)), [snapshot.editFiles]);
   const undownloadedSet = useMemo(() => new Set(snapshot.undownloadedTiles), [snapshot.undownloadedTiles]);
+
+  const regionTeleports = useMemo(() => {
+    const base = getAburraRegionTeleports();
+    if (!manifest) return base.map((tp) => ({ ...tp, tileKey: null as string | null }));
+    return base
+      .map((tp) => {
+        const { x, z } = latLngToWorldXZ(tp.lat, tp.lng, manifest.origin);
+        const tc = worldToTileCoords(x, z, manifest);
+        return {
+          ...tp,
+          tileKey: manifest.tiles[tc.key] ? tc.key : null,
+        };
+      })
+      .filter((tp) => tp.tileKey !== null);
+  }, [manifest]);
 
   const totalChangesCount = useMemo(() => {
     let total = 0;
@@ -331,12 +456,34 @@ export const LabModeOverlay: React.FC<LabModeOverlayProps> = ({
         </div>
       </div>
 
-      {/* Top-Right Floating Zone: Vista + Cambios + Salir */}
+      {/* Top-Right Floating Zone: Captura + Cenital + Vista + Cambios + Salir */}
       <div
         className="pointer-events-auto fixed top-4 right-4 flex items-center gap-2"
         onPointerDown={stopProp}
         onWheel={stopProp}
       >
+        <button
+          type="button"
+          onClick={handleTakeDiagnosticCapture}
+          disabled={capturing}
+          title="Tomar captura con datos técnicos de todas las vías visibles (P)"
+          className="flex items-center gap-2 px-3.5 py-2 rounded-2xl border backdrop-blur-md shadow-lg text-sm font-semibold transition-all cursor-pointer whitespace-nowrap shrink-0 bg-cyan-500/20 border-cyan-400/50 hover:bg-cyan-500/35 text-cyan-100 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300"
+        >
+          <Camera className="w-4 h-4 shrink-0" />
+          <span>{capturing ? 'Capturando…' : 'Captura'}</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={handleTakeZenitalCapture}
+          disabled={capturing}
+          title="Captura cenital del tile actual alineada al norte + enlace satelital a Google Maps (O)"
+          className="flex items-center gap-2 px-3.5 py-2 rounded-2xl border backdrop-blur-md shadow-lg text-sm font-semibold transition-all cursor-pointer whitespace-nowrap shrink-0 bg-emerald-500/20 border-emerald-400/50 hover:bg-emerald-500/35 text-emerald-100 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-300"
+        >
+          <Compass className="w-4 h-4 shrink-0" />
+          <span>Cenital</span>
+        </button>
+
         <button
           type="button"
           onClick={() => toggleMenu('view')}
@@ -412,6 +559,36 @@ export const LabModeOverlay: React.FC<LabModeOverlayProps> = ({
             >
               <X className="w-4 h-4" />
             </button>
+          </div>
+
+          <div className="space-y-1.5">
+            <label htmlFor="lab-region-tp-select" className="text-[11px] font-semibold text-slate-300 block">
+              Áreas clave del mapa
+            </label>
+            <select
+              id="lab-region-tp-select"
+              data-testid="lab-region-tp-select"
+              value=""
+              disabled={snapshot.loadingTile || regionTeleports.length === 0}
+              onChange={(e) => {
+                const chosen = regionTeleports.find((tp) => tp.id === e.target.value);
+                if (chosen) {
+                  void controller.jumpToLatLng(chosen.lat, chosen.lng, chosen.nombre);
+                  setOpenMenu('none');
+                }
+              }}
+              className="w-full px-3 py-2 rounded-xl bg-black/40 border border-white/15 text-xs text-white focus:border-sky-400 outline-none cursor-pointer disabled:opacity-50"
+            >
+              <option value="" disabled>
+                Elegir sector para hacer TP…
+              </option>
+              {regionTeleports.map((tp) => (
+                <option key={tp.id} value={tp.id}>
+                  {tp.nombre}
+                  {tp.tileKey ? ` (${tp.tileKey})` : ''}
+                </option>
+              ))}
+            </select>
           </div>
 
           <form
@@ -1476,6 +1653,127 @@ export const LabModeOverlay: React.FC<LabModeOverlayProps> = ({
           {TOOL_TIP[snapshot.tool]}
         </p>
       </div>
+
+      {/* Diagnostic Screenshot Preview Modal */}
+      {diagnosticCapture && (
+        <div
+          className="pointer-events-auto fixed inset-0 z-[95] flex items-center justify-center bg-slate-950/85 backdrop-blur-sm p-4"
+          onPointerDown={stopProp}
+          onWheel={stopProp}
+          role="dialog"
+          aria-modal="true"
+          aria-label="Captura diagnóstica de vías"
+        >
+          <div className="flex flex-col w-full max-w-6xl max-h-[92vh] rounded-2xl bg-[#0b1120] border border-cyan-400/40 shadow-2xl overflow-hidden">
+            <div className="flex items-center justify-between gap-3 px-4 py-3 border-b border-white/10">
+              <div className="flex flex-wrap items-center gap-2 min-w-0">
+                {diagnosticCapture.viewKind === 'zenital' ? (
+                  <Compass className="w-4 h-4 text-emerald-300 shrink-0" />
+                ) : (
+                  <Camera className="w-4 h-4 text-cyan-300 shrink-0" />
+                )}
+                <h2 className="text-sm font-bold text-white whitespace-nowrap">
+                  {diagnosticCapture.viewKind === 'zenital' ? 'Captura cenital (N↑)' : 'Captura diagnóstica'}
+                </h2>
+                <span className="text-xs text-slate-300 tabular-nums whitespace-nowrap">
+                  {diagnosticCapture.visibleRoadCount} vías · {diagnosticCapture.junctionCount} cruces ·{' '}
+                  <span className={diagnosticCapture.conflictCount > 0 ? 'text-rose-300 font-semibold' : 'text-emerald-300'}>
+                    {diagnosticCapture.conflictCount} conflictos
+                  </span>
+                </span>
+                {diagnosticCapture.centerLatLng && (
+                  <span className="text-[11px] text-emerald-300 tabular-nums whitespace-nowrap">
+                    {diagnosticCapture.centerLatLng.lat.toFixed(5)}, {diagnosticCapture.centerLatLng.lng.toFixed(5)}
+                  </span>
+                )}
+                <span className="text-[11px] text-slate-400 tabular-nums whitespace-nowrap">
+                  {diagnosticCapture.width}×{diagnosticCapture.height}px
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDiagnosticCapture(null)}
+                className="p-1.5 rounded-xl hover:bg-white/10 text-slate-300 cursor-pointer"
+                aria-label="Cerrar captura"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-auto bg-[#050811] p-3 flex items-start justify-center">
+              <img
+                src={diagnosticCapture.dataUrl}
+                alt="Captura diagnóstica de las vías visibles con metadatos"
+                className="max-w-full h-auto rounded-lg border border-white/10 shadow-xl"
+              />
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 border-t border-white/10 bg-[#0b1120]">
+              <div className="text-xs text-cyan-200 min-h-[1rem]">
+                {captureFeedback ?? 'Pega esta imagen directamente en el chat (Ctrl+V) o descárgala.'}
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {diagnosticCapture.googleMapsUrl && (
+                  <>
+                    <a
+                      href={diagnosticCapture.googleMapsUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-xs font-bold text-slate-950 transition-colors cursor-pointer whitespace-nowrap"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      <span>Abrir en Google Maps</span>
+                    </a>
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyMapsUrl()}
+                      className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/35 border border-emerald-400/45 text-xs font-semibold text-emerald-100 transition-colors cursor-pointer whitespace-nowrap"
+                    >
+                      <Link2 className="w-3.5 h-3.5" />
+                      <span>Copiar link Maps</span>
+                    </button>
+                  </>
+                )}
+                <button
+                  type="button"
+                  onClick={() => void handleCopyCaptureImage()}
+                  className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-xs font-bold text-slate-950 transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  {captureFeedback?.includes('Imagen copiada') ? (
+                    <Check className="w-3.5 h-3.5" />
+                  ) : (
+                    <Copy className="w-3.5 h-3.5" />
+                  )}
+                  <span>Copiar imagen</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleDownloadCapture}
+                  className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/20 border border-white/15 text-xs font-semibold text-slate-100 transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Descargar PNG</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleCopyCaptureText()}
+                  className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/20 border border-white/15 text-xs font-semibold text-slate-100 transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <Copy className="w-3.5 h-3.5" />
+                  <span>Copiar texto</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDiagnosticCapture(null)}
+                  className="px-3.5 py-2 rounded-xl bg-white/5 hover:bg-white/15 border border-white/10 text-xs font-semibold text-slate-200 transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  Cerrar
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

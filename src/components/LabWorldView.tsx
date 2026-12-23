@@ -53,7 +53,7 @@ export const LabWorldView: React.FC<LabWorldViewProps> = ({
       antialias: true,
       powerPreference: 'high-performance',
     });
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
     renderer.setSize(width, height);
     renderer.shadowMap.enabled = false;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -106,6 +106,46 @@ export const LabWorldView: React.FC<LabWorldViewProps> = ({
       setShowInvariantColors: (show) => world.setShowInvariantColors(show),
       focusAndLoadTileWithNeighbors: (key) => world.focusAndLoadTileWithNeighbors(key),
       getActiveCamera: () => camera,
+      renderDiagnosticFrame: () => {
+        renderer.render(scene, camera);
+        return renderer.domElement;
+      },
+      renderZenitalDiagnosticFrame: (centerX, centerY, centerZ, spanM, sizePx) => {
+        const half = Math.max(40, spanM * 0.5);
+        const ortho = new THREE.OrthographicCamera(-half, half, half, -half, 1, 2000);
+        // Align north (-Z) straight up on screen to match Google Maps satellite orientation
+        ortho.up.set(0, 0, -1);
+        ortho.position.set(centerX, centerY + 800, centerZ);
+        ortho.lookAt(centerX, centerY, centerZ);
+        ortho.updateProjectionMatrix();
+        ortho.updateMatrixWorld(true);
+
+        const prevFog = scene.fog;
+        const prevPixelRatio = renderer.getPixelRatio();
+        const prevSize = new THREE.Vector2();
+        renderer.getSize(prevSize);
+
+        const snapCanvas = document.createElement('canvas');
+        snapCanvas.width = sizePx;
+        snapCanvas.height = sizePx;
+        const snapCtx = snapCanvas.getContext('2d');
+        if (!snapCtx) return null;
+
+        try {
+          scene.fog = null;
+          renderer.setPixelRatio(1);
+          renderer.setSize(sizePx, sizePx, false);
+          renderer.render(scene, ortho);
+          snapCtx.drawImage(renderer.domElement, 0, 0, sizePx, sizePx);
+        } finally {
+          scene.fog = prevFog;
+          renderer.setPixelRatio(prevPixelRatio);
+          renderer.setSize(prevSize.x, prevSize.y, false);
+          renderer.render(scene, camera);
+        }
+
+        return { canvas: snapCanvas, camera: ortho };
+      },
     };
 
     const controller = new LabModeController(scene, hostAdapter, (snap) => {
@@ -184,6 +224,9 @@ export const LabWorldView: React.FC<LabWorldViewProps> = ({
     })();
 
     let lastTime = performance.now();
+    let lastStreamX = Number.NaN;
+    let lastStreamZ = Number.NaN;
+    let lastStreamSyncMs = 0;
     const tick = () => {
       if (disposed) return;
       rafId = requestAnimationFrame(tick);
@@ -194,9 +237,23 @@ export const LabWorldView: React.FC<LabWorldViewProps> = ({
       controller.updateCamera(camera, dt);
       const target = controller.getCameraTarget();
       if (streamer.getManifest()) {
-        streamer.update(target.x, target.z, 0, 0, false);
-        world.syncFromStreamer(target.x, target.z);
-        world.flushBuildQueue(9, 24);
+        const movedSq =
+          Number.isNaN(lastStreamX)
+            ? Infinity
+            : (target.x - lastStreamX) * (target.x - lastStreamX) +
+              (target.z - lastStreamZ) * (target.z - lastStreamZ);
+        const queued = world.getStats().queuedBuilds;
+        if (movedSq >= 16 || now - lastStreamSyncMs >= 450) {
+          lastStreamX = target.x;
+          lastStreamZ = target.z;
+          lastStreamSyncMs = now;
+          streamer.update(target.x, target.z, 0, 0, false);
+          world.syncFromStreamer(target.x, target.z);
+        }
+        if (queued > 0) {
+          // Keep build budget well below 16ms so streaming never stalls camera responsiveness
+          world.flushBuildQueue(2, 6);
+        }
       }
       renderer.render(scene, camera);
     };

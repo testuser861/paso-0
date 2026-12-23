@@ -79,6 +79,8 @@ export interface LabValidationMetrics {
   autoBridge: boolean;
   autoTunnel: boolean;
   crossingRoadIds: number[];
+  overlapRoadIds?: number[];
+  overlapKind?: LabOverlapKind;
   maxGroundClearanceM?: number;
   maxDepthBelowTerrainM?: number;
   autoBridgeReason?: string;
@@ -86,6 +88,27 @@ export interface LabValidationMetrics {
   pillarShiftedCount?: number;
   pillarSkippedCount?: number;
 }
+
+export type LabOverlapKind =
+  | 'duplicate'
+  | 'inside'
+  | 'parallel'
+  | 'same-road'
+  | 'acute-crossing'
+  | 'self-overlap';
+
+export interface LabOverlapCheckResult {
+  hasOverlap: boolean;
+  kind?: LabOverlapKind;
+  reason?: string;
+  overlapRoadIds: number[];
+}
+
+export const LAB_SAME_LEVEL_CLEARANCE_M = 4.2;
+const OVERLAP_PARALLEL_ANGLE_DEG = 25;
+const OVERLAP_PARALLEL_COS = Math.cos((OVERLAP_PARALLEL_ANGLE_DEG * Math.PI) / 180);
+const OVERLAP_ACUTE_CROSSING_DEG = 18;
+const OVERLAP_ACUTE_CROSSING_COS = Math.cos((OVERLAP_ACUTE_CROSSING_DEG * Math.PI) / 180);
 
 export function getRoadPreset(roadClass: number): LabRoadTypePreset {
   const idx = Math.max(0, Math.min(LAB_ROAD_TYPES.length - 1, Math.round(roadClass)));
@@ -498,6 +521,367 @@ export function interpolateFloatingDeckPoints(
   });
 }
 
+interface SampledRoadPoint {
+  x: number;
+  z: number;
+  y: number;
+  s: number;
+  segIdx: number;
+  dirX: number;
+  dirZ: number;
+}
+
+interface PolylineSegmentGeom {
+  ax: number;
+  az: number;
+  ay: number;
+  bx: number;
+  bz: number;
+  by: number;
+  dx: number;
+  dz: number;
+  len: number;
+  dirX: number;
+  dirZ: number;
+  midS: number;
+}
+
+function buildPolylineSegments(
+  points: ReadonlyArray<LabWorldPoint>,
+  sampleTerrainY: (x: number, z: number) => number,
+  elevationOffsetM: number
+): { segments: PolylineSegmentGeom[]; totalLen: number; minX: number; maxX: number; minZ: number; maxZ: number } {
+  const segments: PolylineSegmentGeom[] = [];
+  let totalLen = 0;
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minZ = Infinity;
+  let maxZ = -Infinity;
+
+  for (let i = 0; i < points.length; i++) {
+    const p = points[i];
+    if (p.x < minX) minX = p.x;
+    if (p.x > maxX) maxX = p.x;
+    if (p.z < minZ) minZ = p.z;
+    if (p.z > maxZ) maxZ = p.z;
+  }
+
+  for (let i = 0; i < points.length - 1; i++) {
+    const a = points[i];
+    const b = points[i + 1];
+    const dx = b.x - a.x;
+    const dz = b.z - a.z;
+    const len = Math.hypot(dx, dz);
+    if (len < 1e-4) continue;
+    const ay = a.y ?? sampleTerrainY(a.x, a.z) + elevationOffsetM;
+    const by = b.y ?? sampleTerrainY(b.x, b.z) + elevationOffsetM;
+    segments.push({
+      ax: a.x,
+      az: a.z,
+      ay,
+      bx: b.x,
+      bz: b.z,
+      by,
+      dx,
+      dz,
+      len,
+      dirX: dx / len,
+      dirZ: dz / len,
+      midS: totalLen + len * 0.5,
+    });
+    totalLen += len;
+  }
+
+  return { segments, totalLen, minX, maxX, minZ, maxZ };
+}
+
+function samplePolylinePoints(
+  segments: ReadonlyArray<PolylineSegmentGeom>,
+  totalLen: number
+): { samples: SampledRoadPoint[]; stepM: number } {
+  if (segments.length === 0 || totalLen < 1e-4) {
+    return { samples: [], stepM: 1 };
+  }
+  const idealStep = Math.min(1.5, Math.max(0.25, totalLen / 8));
+  const numIntervals = Math.max(2, Math.min(200, Math.ceil(totalLen / idealStep)));
+  const stepM = totalLen / numIntervals;
+  const samples: SampledRoadPoint[] = [];
+
+  let segIdx = 0;
+  let segStartS = 0;
+  for (let i = 0; i <= numIntervals; i++) {
+    const targetS = i === numIntervals ? totalLen : i * stepM;
+    while (segIdx < segments.length - 1 && segStartS + segments[segIdx].len < targetS - 1e-6) {
+      segStartS += segments[segIdx].len;
+      segIdx++;
+    }
+    const seg = segments[segIdx];
+    const localT = seg.len > 1e-6 ? Math.max(0, Math.min(1, (targetS - segStartS) / seg.len)) : 0;
+    samples.push({
+      x: seg.ax + seg.dx * localT,
+      z: seg.az + seg.dz * localT,
+      y: seg.ay + (seg.by - seg.ay) * localT,
+      s: targetS,
+      segIdx,
+      dirX: seg.dirX,
+      dirZ: seg.dirZ,
+    });
+  }
+
+  return { samples, stepM };
+}
+
+function projectOntoSegmentBodyXZ(
+  px: number,
+  pz: number,
+  seg: PolylineSegmentGeom,
+  endcapSlackM = 0.25
+): { dist: number; t: number; projM: number; insideBody: boolean } {
+  const vx = px - seg.ax;
+  const vz = pz - seg.az;
+  const projM = vx * seg.dirX + vz * seg.dirZ;
+  const insideBody = projM >= -endcapSlackM && projM <= seg.len + endcapSlackM;
+  const t = Math.max(0, Math.min(1, projM / seg.len));
+  const cx = seg.ax + seg.dx * t;
+  const cz = seg.az + seg.dz * t;
+  return { dist: Math.hypot(px - cx, pz - cz), t, projM, insideBody };
+}
+
+/**
+ * Pure anti-overlap check for Lab Mode roads.
+ * Prevents stacking roads on top of existing roads, burying micro-units inside wider carriageways,
+ * grazing nearly-parallel overlaps, same-road duplicate chords, acute crossings, and self-overlaps,
+ * while permitting clean T/X intersections, straight end-to-end extensions, wide loops,
+ * separated dual carriageways, and grade-separated bridges (>= 4.2 m clearance).
+ */
+export function checkRoadOverlapRules(
+  points: ReadonlyArray<LabWorldPoint>,
+  widthM: number,
+  elevationOffsetM: number,
+  sampleTerrainY: (x: number, z: number) => number,
+  existingRoads: ReadonlyArray<LabWorldRoad>,
+  options?: { excludeOsmIds?: ReadonlyArray<number> }
+): LabOverlapCheckResult {
+  if (points.length < 2) {
+    return { hasOverlap: false, overlapRoadIds: [] };
+  }
+
+  const draft = buildPolylineSegments(points, sampleTerrainY, elevationOffsetM);
+  if (draft.segments.length === 0 || draft.totalLen < 0.5) {
+    return { hasOverlap: false, overlapRoadIds: [] };
+  }
+
+  const { samples, stepM } = samplePolylinePoints(draft.segments, draft.totalLen);
+  if (samples.length < 2) {
+    return { hasOverlap: false, overlapRoadIds: [] };
+  }
+
+  const excludeSet = new Set<number>(options?.excludeOsmIds ?? []);
+  const myHalfW = Math.max(1.0, widthM * 0.5);
+  const overlapRoadIds: number[] = [];
+  let chosenKind: LabOverlapKind | undefined;
+  let chosenReason: string | undefined;
+  let chosenPriority = 99;
+
+  const registerConflict = (osmId: number | null, kind: LabOverlapKind, priority: number, reason: string) => {
+    if (osmId !== null && !overlapRoadIds.includes(osmId)) {
+      overlapRoadIds.push(osmId);
+    }
+    if (priority < chosenPriority) {
+      chosenPriority = priority;
+      chosenKind = kind;
+      chosenReason = reason;
+    }
+  };
+
+  for (let rIdx = 0; rIdx < existingRoads.length; rIdx++) {
+    const other = existingRoads[rIdx];
+    if (excludeSet.has(other.osmId) || other.points.length < 2) continue;
+
+    const otherHalfW = Math.max(1.0, other.widthM * 0.5);
+    const combinedHalfW = myHalfW + otherHalfW;
+    const insideAsphaltDist = otherHalfW + myHalfW * 0.15;
+    const parallelOverlapDist = combinedHalfW * 0.85;
+    const sameRoadLoopThreshold = Math.max(combinedHalfW + 4.0, 12.0);
+    const bboxPad = sameRoadLoopThreshold + 1.0;
+
+    const otherGeom = buildPolylineSegments(other.points, sampleTerrainY, 0);
+    if (otherGeom.segments.length === 0) continue;
+
+    if (
+      draft.maxX + bboxPad < otherGeom.minX ||
+      draft.minX - bboxPad > otherGeom.maxX ||
+      draft.maxZ + bboxPad < otherGeom.minZ ||
+      draft.minZ - bboxPad > otherGeom.maxZ
+    ) {
+      continue;
+    }
+
+    let insideLengthM = 0;
+    let parallelOverlapLengthM = 0;
+    let maxDistFromOther = 0;
+    let startOnOther = false;
+    let endOnOther = false;
+
+    for (let si = 0; si < samples.length; si++) {
+      const sp = samples[si];
+      const weightM = si === 0 || si === samples.length - 1 ? stepM * 0.5 : stepM;
+
+      let minSameLevelDist = Infinity;
+      let hitInsideBody = false;
+      let hitParallelBody = false;
+      let touchingBody = false;
+
+      for (let oi = 0; oi < otherGeom.segments.length; oi++) {
+        const oseg = otherGeom.segments[oi];
+        const proj = projectOntoSegmentBodyXZ(sp.x, sp.z, oseg, 0.25);
+        const oY = oseg.ay + (oseg.by - oseg.ay) * proj.t;
+        if (Math.abs(sp.y - oY) >= LAB_SAME_LEVEL_CLEARANCE_M) continue;
+
+        if (proj.dist < minSameLevelDist) minSameLevelDist = proj.dist;
+        if (!proj.insideBody) continue;
+
+        if (proj.dist < otherHalfW + 0.6) touchingBody = true;
+        if (proj.dist < insideAsphaltDist) hitInsideBody = true;
+        if (proj.dist < parallelOverlapDist) {
+          const cosAng = Math.abs(sp.dirX * oseg.dirX + sp.dirZ * oseg.dirZ);
+          if (cosAng >= OVERLAP_PARALLEL_COS) {
+            hitParallelBody = true;
+          }
+        }
+      }
+
+      if (minSameLevelDist > maxDistFromOther) maxDistFromOther = minSameLevelDist;
+      if (si === 0) startOnOther = touchingBody;
+      if (si === samples.length - 1) endOnOther = touchingBody;
+      if (hitInsideBody) insideLengthM += weightM;
+      if (hitParallelBody) parallelOverlapLengthM += weightM;
+    }
+
+    // Clamp weighted sums to totalLen
+    insideLengthM = Math.min(draft.totalLen, insideLengthM);
+    parallelOverlapLengthM = Math.min(draft.totalLen, parallelOverlapLengthM);
+
+    const insideRatio = insideLengthM / draft.totalLen;
+    const parallelRatio = parallelOverlapLengthM / draft.totalLen;
+
+    // 1. Acute grazing intersection check (same level)
+    let acuteAngleFound: number | null = null;
+    for (let i = 0; i < draft.segments.length; i++) {
+      const ds = draft.segments[i];
+      const a: LabWorldPoint = { x: ds.ax, z: ds.az, y: ds.ay };
+      const b: LabWorldPoint = { x: ds.bx, z: ds.bz, y: ds.by };
+      for (let oi = 0; oi < otherGeom.segments.length; oi++) {
+        const os = otherGeom.segments[oi];
+        const c: LabWorldPoint = { x: os.ax, z: os.az, y: os.ay };
+        const d: LabWorldPoint = { x: os.bx, z: os.bz, y: os.by };
+        const hit = segmentIntersectionXZ(a, b, c, d);
+        if (!hit) continue;
+        const myY = ds.ay + (ds.by - ds.ay) * hit.t;
+        const oY = os.ay + (os.by - os.ay) * hit.u;
+        if (Math.abs(myY - oY) >= LAB_SAME_LEVEL_CLEARANCE_M) continue;
+        const cosAng = Math.max(0, Math.min(1, Math.abs(ds.dirX * os.dirX + ds.dirZ * os.dirZ)));
+        if (cosAng > OVERLAP_ACUTE_CROSSING_COS) {
+          const deg = Math.round((Math.acos(cosAng) * 180) / Math.PI);
+          if (acuteAngleFound === null || deg < acuteAngleFound) acuteAngleFound = deg;
+        }
+      }
+    }
+
+    if (insideRatio >= 0.65) {
+      const isParallelDup = parallelRatio >= 0.5;
+      registerConflict(
+        other.osmId,
+        isParallelDup ? 'duplicate' : 'inside',
+        1,
+        'No se puede crear una calle encima o dentro de otra vía existente.'
+      );
+    } else if (parallelOverlapLengthM >= 4.0 || (parallelRatio >= 0.35 && parallelOverlapLengthM >= 1.5)) {
+      registerConflict(
+        other.osmId,
+        'parallel',
+        2,
+        'La calle se superpone en paralelo con una vía existente. Sepárala o úsala como cruce.'
+      );
+    } else if (startOnOther && endOnOther && maxDistFromOther < sameRoadLoopThreshold) {
+      registerConflict(
+        other.osmId,
+        'same-road',
+        3,
+        'Ambos extremos caen sobre la misma vía sin salir de su corredor.'
+      );
+    } else if (acuteAngleFound !== null) {
+      registerConflict(
+        other.osmId,
+        'acute-crossing',
+        4,
+        `Cruce demasiado cerrado (${acuteAngleFound}°). Cruza en un ángulo más abierto (mín. ${OVERLAP_ACUTE_CROSSING_DEG}°) o eleva la vía.`
+      );
+    }
+  }
+
+  // 5. Self-overlap check across non-adjacent segments of the drafted polyline
+  if (draft.segments.length >= 3) {
+    const minArcSepM = Math.max(widthM * 1.5, 6.0);
+    let selfParallelOverlapM = 0;
+    let selfAcuteCrossing = false;
+
+    for (let si = 0; si < samples.length; si++) {
+      const sp = samples[si];
+      const weightM = si === 0 || si === samples.length - 1 ? stepM * 0.5 : stepM;
+      for (let gi = 0; gi < draft.segments.length; gi++) {
+        if (Math.abs(gi - sp.segIdx) < 2) continue;
+        const g = draft.segments[gi];
+        if (Math.abs(sp.s - g.midS) < minArcSepM) continue;
+        const proj = projectOntoSegmentBodyXZ(sp.x, sp.z, g, 0.0);
+        if (!proj.insideBody) continue;
+        const gY = g.ay + (g.by - g.ay) * proj.t;
+        if (Math.abs(sp.y - gY) >= LAB_SAME_LEVEL_CLEARANCE_M) continue;
+        if (proj.dist < widthM * 0.65) {
+          const cosAng = Math.abs(sp.dirX * g.dirX + sp.dirZ * g.dirZ);
+          if (cosAng >= OVERLAP_PARALLEL_COS) {
+            selfParallelOverlapM += weightM;
+            break;
+          }
+        }
+      }
+    }
+
+    for (let i = 0; i < draft.segments.length; i++) {
+      const ds = draft.segments[i];
+      const a: LabWorldPoint = { x: ds.ax, z: ds.az, y: ds.ay };
+      const b: LabWorldPoint = { x: ds.bx, z: ds.bz, y: ds.by };
+      for (let j = i + 2; j < draft.segments.length; j++) {
+        const os = draft.segments[j];
+        const c: LabWorldPoint = { x: os.ax, z: os.az, y: os.ay };
+        const d: LabWorldPoint = { x: os.bx, z: os.bz, y: os.by };
+        const hit = segmentIntersectionXZ(a, b, c, d);
+        if (!hit) continue;
+        const y1 = ds.ay + (ds.by - ds.ay) * hit.t;
+        const y2 = os.ay + (os.by - os.ay) * hit.u;
+        if (Math.abs(y1 - y2) >= LAB_SAME_LEVEL_CLEARANCE_M) continue;
+        const cosAng = Math.max(0, Math.min(1, Math.abs(ds.dirX * os.dirX + ds.dirZ * os.dirZ)));
+        if (cosAng > OVERLAP_ACUTE_CROSSING_COS) {
+          selfAcuteCrossing = true;
+          break;
+        }
+      }
+      if (selfAcuteCrossing) break;
+    }
+
+    if (selfParallelOverlapM >= 2.0 || selfAcuteCrossing) {
+      registerConflict(null, 'self-overlap', 5, 'La calle se superpone consigo misma.');
+    }
+  }
+
+  return {
+    hasOverlap: chosenReason !== undefined,
+    kind: chosenKind,
+    reason: chosenReason,
+    overlapRoadIds,
+  };
+}
+
 export function validateRoadDraft(
   points: ReadonlyArray<LabWorldPoint>,
   widthM: number,
@@ -505,9 +889,10 @@ export function validateRoadDraft(
   sampleTerrainY: (x: number, z: number) => number,
   existingRoads: ReadonlyArray<LabWorldRoad>,
   buildings: ReadonlyArray<WorldBuildingFootprint>,
-  options?: { elevationMode?: LabElevationMode }
+  options?: { elevationMode?: LabElevationMode; excludeOsmIds?: ReadonlyArray<number> }
 ): LabValidationMetrics {
   const elevationMode = options?.elevationMode ?? 'auto';
+  const excludeSet = new Set<number>(options?.excludeOsmIds ?? []);
   const reasons: string[] = [];
   if (points.length < 2) {
     return {
@@ -520,6 +905,7 @@ export function validateRoadDraft(
       autoBridge: false,
       autoTunnel: false,
       crossingRoadIds: [],
+      overlapRoadIds: [],
       maxGroundClearanceM: 0,
       maxDepthBelowTerrainM: 0,
     };
@@ -607,6 +993,7 @@ export function validateRoadDraft(
     const b = points[i + 1];
     for (let rIdx = 0; rIdx < existingRoads.length; rIdx++) {
       const r = existingRoads[rIdx];
+      if (excludeSet.has(r.osmId)) continue;
       for (let j = 0; j < r.points.length - 1; j++) {
         const hit = segmentIntersectionXZ(a, b, r.points[j], r.points[j + 1]);
         if (!hit) continue;
@@ -617,7 +1004,7 @@ export function validateRoadDraft(
         const otherY =
           (r.points[j].y ?? sampleTerrainY(r.points[j].x, r.points[j].z)) * (1 - hit.u) +
           (r.points[j + 1].y ?? sampleTerrainY(r.points[j + 1].x, r.points[j + 1].z)) * hit.u;
-        if (myY - otherY >= 4.2) {
+        if (myY - otherY >= LAB_SAME_LEVEL_CLEARANCE_M) {
           crossingOverRoad = true;
         }
       }
@@ -677,6 +1064,19 @@ export function validateRoadDraft(
     }
   }
 
+  // Anti-overlap rules: prevent creating roads inside/on top of existing roads at the same elevation
+  const overlapRes = checkRoadOverlapRules(
+    points,
+    widthM,
+    elevationOffsetM,
+    sampleTerrainY,
+    existingRoads,
+    { excludeOsmIds: options?.excludeOsmIds }
+  );
+  if (overlapRes.hasOverlap && overlapRes.reason) {
+    reasons.unshift(overlapRes.reason);
+  }
+
   return {
     valid: reasons.length === 0,
     reasons,
@@ -687,6 +1087,8 @@ export function validateRoadDraft(
     autoBridge,
     autoTunnel,
     crossingRoadIds,
+    overlapRoadIds: overlapRes.overlapRoadIds,
+    overlapKind: overlapRes.kind,
     maxGroundClearanceM: Math.max(0, maxGroundClearanceM),
     maxDepthBelowTerrainM: Math.max(0, maxDepthBelowTerrainM),
     autoBridgeReason,

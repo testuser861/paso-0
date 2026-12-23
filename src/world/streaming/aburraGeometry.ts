@@ -307,6 +307,8 @@ export interface TileNearGeometryBundle {
   bridgeGroups?: BridgeGroupInfo[];
   /** Bridge group metadata indexed by road osmId (for inspector HUD). */
   bridgeGroupInfoByOsmId?: Record<number, BridgeGroupInfo>;
+  /** Final solved road centerline polylines [x0,y0,z0,...] in local tile coords indexed by osmId (for Lab diagnostic captures). */
+  solvedRoadProfilesByOsmId?: Record<number, number[][]>;
   /** Optional Round-2 geometry diagnostics (omitted from serialized cache). */
   diagnostics?: {
     unjustifiedHighBridgeCount: number;
@@ -8776,6 +8778,21 @@ export function buildTileNearGeometryBundle(
     bridgeGroupInfoByOsmId[osmId] = info;
   });
 
+  const solvedRoadProfilesByOsmId: Record<number, number[][]> = {};
+  for (let i = 0; i < roadProfiles.length; i++) {
+    const prof = roadProfiles[i];
+    if (prof.count < 2) continue;
+    const packed: number[] = new Array(prof.count * 3);
+    for (let k = 0; k < prof.count; k++) {
+      packed[k * 3] = Math.round(prof.xs[k] * 100) * 0.01;
+      packed[k * 3 + 1] = Math.round(prof.ys[k] * 100) * 0.01;
+      packed[k * 3 + 2] = Math.round(prof.zs[k] * 100) * 0.01;
+    }
+    const existing = solvedRoadProfilesByOsmId[prof.road.osmId];
+    if (existing) existing.push(packed);
+    else solvedRoadProfilesByOsmId[prof.road.osmId] = [packed];
+  }
+
   return {
     terrain,
     roads,
@@ -8806,6 +8823,7 @@ export function buildTileNearGeometryBundle(
     corridorPairCount: corridorInfo.pairCount,
     bridgeGroups: bridgeSolve.groups,
     bridgeGroupInfoByOsmId,
+    solvedRoadProfilesByOsmId,
     diagnostics: {
       unjustifiedHighBridgeCount,
       bridgeCount,

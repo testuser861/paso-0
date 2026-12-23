@@ -62,6 +62,7 @@ import {
   type LabWorldRoad,
   type WorldBuildingFootprint,
 } from '../world/streaming/labTools';
+import type { DiagnosticRoadInput } from '../world/streaming/labDiagnosticCapture';
 import { sampleHeightGridBilinear } from '../world/streaming/aburraReaders';
 import type { AburraLatLng, DecodedGraphBin, DecodedHeightGrid, SupertileRing, TileData, TileRing } from '../world/streaming/types';
 import type { AburraMaterialBundle } from './aburraWorldMaterials';
@@ -155,6 +156,7 @@ interface TileRig {
   shadowsActive: boolean;
   junctionDebug?: JunctionDebugData;
   bridgeGroupInfoByOsmId?: Record<number, BridgeGroupInfo>;
+  solvedRoadProfilesByOsmId?: Record<number, number[][]>;
   debugGroup?: THREE.Group;
   debugGeometries?: THREE.BufferGeometry[];
   invariantGroup?: THREE.Group;
@@ -528,6 +530,7 @@ export class AburraStreamingWorld {
   private roadMode: RoadNetworkMode = 'clasico';
   private editStore: TileEditStore | null = null;
   private readonly tileMountedListeners = new Set<(tileKey: string) => void>();
+  private cachedPickTargets: THREE.Object3D[] | null = null;
   private labBuildingsVisible = true;
   private labTreesVisible = true;
   private invariantOverlayTileKey: string | null = null;
@@ -1743,6 +1746,7 @@ export class AburraStreamingWorld {
     let hasSurfaceIndex = false;
     let junctionDebug: JunctionDebugData | undefined;
     let bridgeGroupInfoByOsmId: Record<number, BridgeGroupInfo> | undefined;
+    let solvedRoadProfilesByOsmId: Record<number, number[][]> | undefined;
 
     const terrainGeom = this.trackGeometry(createIndexedBufferGeometry(bundle.terrain));
     geometries.push(terrainGeom);
@@ -1758,6 +1762,7 @@ export class AburraStreamingWorld {
     if (ring === 'near' && bundle.ring === 'near') {
       junctionDebug = bundle.junctionDebug ?? undefined;
       bridgeGroupInfoByOsmId = bundle.bridgeGroupInfoByOsmId ?? undefined;
+      solvedRoadProfilesByOsmId = bundle.solvedRoadProfilesByOsmId ?? undefined;
       this.roadSurfaceManager.insertTile(deserializeSurfaceIndex(bundle.surfaceIndex));
       hasSurfaceIndex = true;
 
@@ -1887,11 +1892,13 @@ export class AburraStreamingWorld {
       shadowsActive: this.lastShadowsEnabled,
       junctionDebug,
       bridgeGroupInfoByOsmId,
+      solvedRoadProfilesByOsmId,
     };
     if (this.showJunctions && junctionDebug) {
       this.attachJunctionDebug(rig);
     }
     this.tileRigs.set(key, rig);
+    this.cachedPickTargets = null;
     this.applyLabVisibilityToRig(rig);
     this.tileDesiredSinceMs.delete(key);
 
@@ -1910,6 +1917,7 @@ export class AburraStreamingWorld {
     if (!rig) return false;
 
     this.tileRigs.delete(key);
+    this.cachedPickTargets = null;
     this.rootGroup.remove(rig.group);
     rig.group.clear();
 
@@ -2647,6 +2655,151 @@ export class AburraStreamingWorld {
     return { roads, buildings, nearTileKeys };
   }
 
+  /** Returns enriched world-space road data, junction polygon wireframes, and bridge solver diagnostics for Lab Mode screenshots. */
+  getLabDiagnosticSnapshot(): {
+    roads: DiagnosticRoadInput[];
+    junctionDebugs: Array<{ tileKey: string; centerX: number; centerZ: number; debug: JunctionDebugData }>;
+    bridgeInfosByOsmId: Map<number, BridgeGroupInfo>;
+  } {
+    const manifest = this.streamer.getManifest();
+    const roads: DiagnosticRoadInput[] = [];
+    const junctionDebugs: Array<{ tileKey: string; centerX: number; centerZ: number; debug: JunctionDebugData }> = [];
+    const bridgeInfosByOsmId = new Map<number, BridgeGroupInfo>();
+    if (!manifest) return { roads, junctionDebugs, bridgeInfosByOsmId };
+
+    const editMap = this.editStore ? this.editStore.files : null;
+    const seenLabNew = new Set<number>();
+
+    this.tileRigs.forEach((rig, key) => {
+      if (rig.ring !== 'near') return;
+      if (rig.junctionDebug) {
+        junctionDebugs.push({
+          tileKey: key,
+          centerX: rig.centerX,
+          centerZ: rig.centerZ,
+          debug: rig.junctionDebug,
+        });
+      }
+      if (rig.bridgeGroupInfoByOsmId) {
+        for (const [idStr, info] of Object.entries(rig.bridgeGroupInfoByOsmId)) {
+          const id = Number(idStr);
+          if (Number.isFinite(id) && !bridgeInfosByOsmId.has(id)) {
+            bridgeInfosByOsmId.set(id, info);
+          }
+        }
+      }
+
+      const rawTile = this.streamer.getTile(key);
+      const rawGrid = this.streamer.getHeightGrid(key);
+      if (!rawTile || !rawGrid) return;
+      const patched = editMap
+        ? applyEditsToTileData(rawTile, rawGrid, manifest.tileSize, editMap)
+        : { tile: rawTile, grid: rawGrid, hasEdits: false, sidewalkOverrides: new Map(), editedOsmIds: new Set<number>() };
+      const tile = patched.tile;
+
+      const toWorldSolvedPolylines = (
+        osmId: number,
+        cx: number,
+        cz: number
+      ): Array<Array<{ x: number; y: number; z: number }>> | undefined => {
+        const rawList = rig.solvedRoadProfilesByOsmId?.[osmId];
+        if (!rawList || rawList.length === 0) return undefined;
+        const out: Array<Array<{ x: number; y: number; z: number }>> = [];
+        for (let pi = 0; pi < rawList.length; pi++) {
+          const packed = rawList[pi];
+          const n = Math.floor(packed.length / 3);
+          if (n < 2) continue;
+          const line: Array<{ x: number; y: number; z: number }> = [];
+          for (let k = 0; k < n; k++) {
+            line.push({
+              x: cx + packed[k * 3],
+              y: packed[k * 3 + 1],
+              z: cz + packed[k * 3 + 2],
+            });
+          }
+          out.push(line);
+        }
+        return out.length > 0 ? out : undefined;
+      };
+
+      for (let i = 0; i < tile.renderRoads.length; i++) {
+        const rr = tile.renderRoads[i];
+        const isLabNew = rr.osmId < 0;
+        if (isLabNew && seenLabNew.has(rr.osmId)) continue;
+        const bridgeInfo = rig.bridgeGroupInfoByOsmId?.[rr.osmId] ?? bridgeInfosByOsmId.get(rr.osmId);
+        const solvedPolylines = toWorldSolvedPolylines(rr.osmId, rig.centerX, rig.centerZ);
+        if (isLabNew && editMap) {
+          let foundRaw = false;
+          editMap.forEach((file) => {
+            if (foundRaw) return;
+            const match = file.newRoads.find((nr) => nr.enabled && nr.numericId === rr.osmId);
+            if (match) {
+              seenLabNew.add(rr.osmId);
+              roads.push({
+                osmId: match.numericId,
+                label: match.id,
+                tileKey: file.tileId,
+                isLabNew: true,
+                edited: true,
+                hasExplicitY: match.points.some((p) => p.y !== undefined),
+                bridgeInfo,
+                solvedPolylines,
+                tileCenterX: tile.centerX,
+                tileCenterZ: tile.centerZ,
+                roadClass: match.roadClass,
+                widthM: match.widthM,
+                oneway: match.oneway,
+                name: match.name,
+                bridge: match.bridge,
+                tunnel: match.tunnel,
+                layer: match.layer,
+                sidewalkLeft: match.sidewalkLeft,
+                sidewalkRight: match.sidewalkRight,
+                points: match.points.map((p) => ({ ...p })),
+              });
+              foundRaw = true;
+            }
+          });
+          if (foundRaw) continue;
+        }
+        const nPts = rr.ptsDm.length >> 1;
+        if (nPts < 2) continue;
+        const pts: Array<{ x: number; z: number; y?: number }> = [];
+        for (let j = 0; j < nPts; j++) {
+          const x = tile.centerX + rr.ptsDm[j * 2] * 0.1;
+          const z = tile.centerZ + rr.ptsDm[j * 2 + 1] * 0.1;
+          const y = rr.yDm && rr.yDm[j] !== undefined ? rr.yDm[j] * 0.1 : undefined;
+          pts.push({ x, z, y });
+        }
+        const sw = patched.sidewalkOverrides.get(rr.osmId);
+        roads.push({
+          osmId: rr.osmId,
+          label: isLabNew ? `lab_${Math.abs(rr.osmId)}` : String(rr.osmId),
+          tileKey: key,
+          isLabNew,
+          edited: patched.editedOsmIds.has(rr.osmId),
+          hasExplicitY: Boolean(rr.yDm && rr.yDm.length > 0),
+          bridgeInfo,
+          solvedPolylines,
+          tileCenterX: tile.centerX,
+          tileCenterZ: tile.centerZ,
+          roadClass: Math.max(0, Math.min(5, rr.roadClass)) as 0 | 1 | 2 | 3 | 4 | 5,
+          widthM: rr.widthM,
+          oneway: rr.oneway,
+          name: rr.name,
+          bridge: rr.bridge,
+          tunnel: rr.tunnel,
+          layer: rr.layer,
+          sidewalkLeft: sw?.left ?? rr.roadClass <= 3,
+          sidewalkRight: sw?.right ?? rr.roadClass <= 3,
+          points: pts,
+        });
+      }
+    });
+
+    return { roads, junctionDebugs, bridgeInfosByOsmId };
+  }
+
   /** Samples raw/edited terrain height (gameY relative to heightBase) at world (x, z). */
   sampleRawTerrainHeightAt(x: number, z: number): number | null {
     const manifest = this.streamer.getManifest();
@@ -2671,20 +2824,23 @@ export class AburraStreamingWorld {
 
   /** Raycasts mounted tile terrain/roads for Lab Mode pointer interactions. */
   pickWorldPointAtRay(raycaster: THREE.Raycaster): { x: number; y: number; z: number } | null {
-    const targets: THREE.Object3D[] = [];
-    this.tileRigs.forEach((rig) => {
-      if (rig.ring !== 'near') return;
-      rig.group.traverse((obj) => {
-        if (
-          obj instanceof THREE.Mesh &&
-          (obj.name === 'terrain' || obj.name === 'roads' || obj.name === 'intersections' || obj.name === 'bridges')
-        ) {
-          targets.push(obj);
-        }
+    if (this.cachedPickTargets === null) {
+      const targets: THREE.Object3D[] = [];
+      this.tileRigs.forEach((rig) => {
+        if (rig.ring !== 'near') return;
+        rig.group.traverse((obj) => {
+          if (
+            obj instanceof THREE.Mesh &&
+            (obj.name === 'terrain' || obj.name === 'roads' || obj.name === 'intersections' || obj.name === 'bridges')
+          ) {
+            targets.push(obj);
+          }
+        });
       });
-    });
-    if (targets.length === 0) return null;
-    const hits = raycaster.intersectObjects(targets, false);
+      this.cachedPickTargets = targets;
+    }
+    if (this.cachedPickTargets.length === 0) return null;
+    const hits = raycaster.intersectObjects(this.cachedPickTargets, false);
     if (hits.length === 0) return null;
     const p = hits[0].point;
     return { x: p.x, y: p.y, z: p.z };
