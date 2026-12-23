@@ -11,12 +11,14 @@ import { clearGeometryCache, type GeometryCacheStore } from '../world/streaming/
 import type { GeometryWorkerPool } from '../world/streaming/geometryWorkerPool';
 import type { TileData } from '../world/streaming/types';
 import type { PlayableAreaEvaluation } from '../world/streaming/playableBoundary';
+import type { InvariantId } from '../world/streaming/redVialAudit';
 import { createAburraWorldMaterials, type AburraMaterialBundle } from './aburraWorldMaterials';
 import {
   AburraStreamingWorld,
   DEFAULT_MAX_TILES_PER_FRAME,
   DEFAULT_UPLOAD_BUDGET_MS,
   type AburraStreamingWorldStats,
+  type RoadInspectorHit,
   type StuckTileEvent,
 } from './AburraStreamingWorld';
 import { StartupProgressAggregator } from './startupProgress';
@@ -102,6 +104,10 @@ export interface ValleWorldProps3D extends WorldProps3D {
   teleportFocus: (lat: number, lng: number) => Promise<ValleTeleportResult>;
   setShowJunctions: (show: boolean) => void;
   getShowJunctions: () => boolean;
+  setShowInvariantColors: (show: boolean) => void;
+  getShowInvariantColors: () => boolean;
+  getInvariantOverlaySummary: () => { tileKey: string | null; counts: Partial<Record<InvariantId, number>> };
+  inspectAtNdc: (ndcX: number, ndcY: number) => RoadInspectorHit | null;
   setShowNursery: (show: boolean) => void;
   getShowNursery: () => boolean;
   setDebugTreeLodColors: (enabled: boolean) => void;
@@ -887,6 +893,7 @@ export function createValleWorldProps3D(
       const activeShadows = shadowsEnabled && (budgets ? budgets.shadowMapSize > 0 : true);
       world.updateShadows(sFocusX, sFocusZ, sSunX, sSunZ, frustumM, castDistM, activeShadows);
       world.updateTrees(cameraOrPos, nowMs);
+      world.updateInvariantOverlayFocus(lastFocusX, lastFocusZ);
       lastWorldStats = world.getStats();
       lastStreamingMs = performance.now() - t0;
 
@@ -1077,6 +1084,20 @@ export function createValleWorldProps3D(
     },
     getShowJunctions() {
       return world.getShowJunctions();
+    },
+    setShowInvariantColors(show: boolean) {
+      world.setShowInvariantColors(show, lastFocusX, lastFocusZ);
+    },
+    getShowInvariantColors() {
+      return world.getShowInvariantColors();
+    },
+    getInvariantOverlaySummary() {
+      return world.getInvariantOverlaySummary();
+    },
+    inspectAtNdc(ndcX: number, ndcY: number) {
+      const activeCam = mainCamera ?? camera ?? null;
+      if (!activeCam) return null;
+      return world.inspectAtCameraNdc(activeCam, ndcX, ndcY);
     },
     setShowNursery(show: boolean) {
       pendingNurseryShow = show;

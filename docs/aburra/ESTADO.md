@@ -229,6 +229,59 @@ Todas las 13 regiones de `docs/aburra/regions.json` (`caldas`..`bello`, `2 168` 
     - Vértices verdes comprobados: `3 726 713` | polígonos `tile.green` `> 5 cm` sobre terreno nivelado `+ 2 cm`: **`0`** (`max = 0.0001 m`; los `5 376` restantes son separadores de césped de corredores que siguen la calzada armonizada).
     - Puntos de calle en borde (primeros 25 tiles E/S, a `0.01 m` de la costura): `90` | `> 2 cm`: **`0`** | `> 5 cm`: **`0`** | **`max = 0.0131 m`** (antes `15/90 > 2 cm, max = 0.6265 m` en esta sesión y `165/869 > 5 cm, max = 1.08 m` en línea base).
   - **Tests y build**: `globalQuality.test.ts` **`1/1 PASS`**; suite `src/world/streaming/*.test.ts` **`54/60 PASS`** (solo los 6 fallos preexistentes documentados en `PLAN.md`/`ESTADO.md`, `0` regresiones); `tsc --noEmit` y build de Vite sin errores.
+- **Red Vial — Fase 0: Auditor independiente y congelamiento** (`2026-12-23`, **sin cambiar ninguna geometría ni datos**; JSON completo: `docs/aburra/auditoria/2026-12-23.json`):
+  - **Archivos creados**: `tools/red-vial/audit.ts` (`--muestra` y `--completo`), `src/world/streaming/redVialAudit.ts` (motor compartido CLI + juego, sin excepciones ocultas), `tools/red-vial/umbrales.json` (congelado con `"No modificar sin pedido explícito del usuario"`), `tools/red-vial/puntos-control.json` (25 puntos, radio `30 m`), `.github/workflows/auditoria-red-vial.yml` (manual `--completo`, sube JSON como artefacto).
+  - **Menú de desarrollo (solo Valle)**: botones **«Inspector vial: ON/OFF»** (pieza, `id`/`osmId`, clase, capa, superficie Y, terreno crudo, terreno nivelado, DTM=`Fase 1`) y **«Colorear invariantes: ON/OFF»** (overlay sin mutar geometría ni materiales reales + leyenda con conteos del tile actual).
+  - **Resultados `--muestra` (51 tiles con `roads > 40`, uno cada `floor(total/50)`, con los 8 vecinos; `99.2 s`)**:
+
+| ID | Invariante | Resultado | Umbral final | Estado | Detalle |
+|---|---|---|---|---|---|
+| I1 | Continuidad en bordes de tile | `42` pts > 1 cm | `<= 0` | FAIL | `50` pares, `371` pts (`>2 cm: 38`, `>5 cm: 32`, `máx: 5.7684 m`); `roads: 8`, `intersections: 0`, `sidewalks: 22`, `bridges: 12` |
+| I2 | Terreno nunca sobre una superficie | `41 005` muestras | `<= 0` | FAIL | `7 674 209` muestras cada `1 m` (`14 844` en franja de `1 m` del borde) |
+| I3 | Andén nunca sobre la calzada | `81.58 m²` | `<= 0` | FAIL | `0.012%` sobre `681 847.1 m²` de andén |
+| I4 | Sin solapes en la misma capa | `4 691.07 m²` | `<= 0` | FAIL | solapes calzada/puente entre componentes distintas |
+| I5 | Uniones exactas | `23 511` violaciones | `<= 0` | FAIL | `6 972` bocas de pata, `76` uniones puente, `36 895` uniones andén–andén |
+| I6 | Perfil suave | `90.42%` | `>= 99.9%` | FAIL | `44 079 / 48 747` muestras cada `5 m` |
+| I7 | Gálibos | `794` violaciones | `<= 0` | FAIL | `762` puente/calzada (< `5.5 m`), `22` puente/agua (< `1.5 m`), `10` túnel (< `6 m`); `0` tableros injustificados `> 12 m` |
+| I8 | Puentes conectados | `66` violaciones | `<= 0` | FAIL | `76` extremos comprobados |
+| I9 | Terreno sin saltos artificiales | `1 511` aristas | `<= 0` | FAIL | saltos `> 4 m` no presentes en DEM crudo sin muro modelado |
+| I10 | Muros válidos | `36` violaciones | `<= 0` | FAIL | `235` muros; `0` alas en borde, `24` < `8 m`, `0` cruzan superficie, `12` > `0.5 m` de huella |
+| I11 | Agua coherente | `5` violaciones | `<= 0` | FAIL | `2 088` tris; `0` inclinados `> 2%`, `5` agua sobre calzada |
+| I12 | Edificios fuera de las vías | `148.19 m²` | `<= 0` | FAIL | `11 267` edificios, `0` edificios enteros sobre vía, `1` edificio-puente |
+| I13 | Senderos peatonales | `16 389` violaciones | `<= 0` | FAIL | `16 386` vértices > `5 cm` sobre terreno (`9_63`: `245/2 538`, máx `0.667 m`), `3` clase 5 en `roads`, `0` muros clase 5 |
+| I14 | Geometría válida | `254` violaciones | `<= 0` | FAIL | `0` NaN/Inf, `254` tris degenerados `< 0.01 m²`, `0` normales abajo, `0` cruces autointersectados |
+| I15 | Cobertura | `99.64%` | `>= 99.5%` | PASS | `251 551.8 / 252 453.2 m` vehiculares |
+| I16 | DTM urbano | `0%` | `<= -50%` | FAIL | `1 077` ventanas urbanas, `σ DSM medio = 2.42 m` (DTM en Fase 1) |
+
+  - **Puntos de control (`tools/red-vial/puntos-control.json`, radio `30 m`, `7/25` ok en sus vigilados)**:
+
+| Tile | (x, z) local | Vigilados | Fallan en radio 30 m | Violaciones |
+|---|---|---|---|---|
+| `21_38` | `(239.6, 163.3)` | I4, I7 | I2, I3, I4, I5, I6, I8, I13, I14 | 63 |
+| `22_38` | `(-161.2, 195.2)` | I6, I7, I8 | I2, I4, I6, I7 | 206 |
+| `22_39` | `(18.5, -217.3)` | I7, I8 | I4, I5, I6, I7, I13 | 77 |
+| `23_39` | `(-220.3, -107.6)` | I1, I5 | I2, I3, I4, I5, I6, I10 | 39 |
+| `23_39` | `(-134.2, -77.6)` | I3, I8 | I4, I5, I6, I7 | 26 |
+| `23_39` | `(-163.8, -12.5)` | I7, I8 | I3, I4, I5, I6, I7, I8, I10, I13 | 78 |
+| `22_39` | `(218.5, 238.3)` | I10, I1 | I2, I4, I5, I6, I9, I10, I13, I15 | 66 |
+| `22_39` | `(235.9, 248.4)` | I1 | I2, I4, I5, I6, I10, I13, I15 | 48 |
+| `23_40` | `(-226.7, -200.7)` | I3, I5 | I3, I4, I5, I6, I13, I14 | 87 |
+| `23_40` | `(-91.3, -130.4)` | I12 | I4, I6, I7, I13 | 8 |
+| `23_40` | `(-89.0, -65.4)` | I3, I5 | I4, I5, I6, I8, I13, I14 | 102 |
+| `22_40` | `(-86.1, 131.5)` | I7, I12 | I3, I4, I5, I6, I7, I13, I14 | 142 |
+| `22_40` | `(-87.5, 246.3)` | I4, I7 | I4, I6, I7 | 114 |
+| `22_41` | `(-132.0, -228.7)` | I7, I8 | I4, I5, I6, I7, I8, I13 | 195 |
+| `22_41` | `(-157.0, -146.4)` | I7 | I3, I4, I5, I6, I7, I8, I13, I14 | 140 |
+| `21_42` | `(145.7, -31.2)` | I3, I5 | I2, I5, I6, I13 | 46 |
+| `22_43` | `(-187.9, -161.4)` | I11 | I3, I5, I11 | 61 |
+| `22_43` | `(-134.8, -44.4)` | I3, I4 | I3, I4, I5, I6, I13 | 76 |
+| `23_43` | `(-118.6, -160.0)` | I9 | ninguno | 0 |
+| `10_54` | `(-170.3, 35.8)` | I7 | I5, I8 | 2 |
+| `14_46` | `(142.4, -88.3)` | I12 | I4, I5, I6, I13, I15 | 66 |
+| `10_55` | `(240.7, -187.8)` | I10 | I2, I6, I9 | 7 |
+| `10_50` | `(-228.9, -204.7)` | I5 | I2, I3, I5, I15 | 36 |
+| `23_32` | `(-237.7, 190.6)` | I1, I2 | I1, I4, I6, I7, I9 | 130 |
+| `9_63` | `(129.0, 88.0)` | I13 | I3, I5, I13 | 18 |
 
 ## Problemas conocidos
 - En el grafo global completo (13 regiones integradas: `caldas`..`bello`), el `98.10%` está conectado (`310 903 / 316 927` nodos, `633 395` aristas dirigidas) y todas las rutas A* bidireccionales conectan en `3.2–18.3 ms` en caliente (`21.4 ms` en frío para `bello -> caldas`).

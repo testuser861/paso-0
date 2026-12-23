@@ -1,0 +1,659 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import {
+  buildTileNearGeometryBundle,
+  type NeighborHeightGrids,
+  type NeighborTileData,
+  type TileNearGeometryBundle,
+} from '../../src/world/streaming/aburraGeometry';
+import {
+  auditBorderPair,
+  auditTileBundle,
+  type AuditViolationMarker,
+  type BorderAuditResult,
+  type InvariantId,
+  type TileAuditResult,
+  type TileInvariantCounts,
+} from '../../src/world/streaming/redVialAudit';
+import { TileStreamer } from '../../src/world/streaming/TileStreamer';
+import type { DecodedHeightGrid, TileData } from '../../src/world/streaming/types';
+
+interface ThresholdEntry {
+  nombre: string;
+  metrica: string;
+  operador: '<=' | '>=';
+  umbral: number;
+}
+
+interface ThresholdsFile {
+  invariantes: Record<InvariantId, ThresholdEntry>;
+}
+
+interface ControlPoint {
+  tile: string;
+  x: number;
+  z: number;
+  invariantes: InvariantId[];
+}
+
+interface ControlPointsFile {
+  radio_m: number;
+  puntos: ControlPoint[];
+}
+
+interface ControlPointReport {
+  tile: string;
+  x: number;
+  z: number;
+  vigilados: InvariantId[];
+  fallan_en_radio: InvariantId[];
+  vigilados_ok: boolean;
+  total_violaciones_radio: number;
+}
+
+const args = process.argv.slice(2);
+const mode: 'muestra' | 'completo' = args.includes('--completo') ? 'completo' : 'muestra';
+
+const ROOT = process.cwd();
+const MAPS_ROOT = path.join(ROOT, 'public/maps/aburra');
+const UMBRALES_PATH = path.join(ROOT, 'tools/red-vial/umbrales.json');
+const PUNTOS_PATH = path.join(ROOT, 'tools/red-vial/puntos-control.json');
+const OUT_DIR = path.join(ROOT, 'docs/aburra/auditoria');
+
+const umbrales = JSON.parse(fs.readFileSync(UMBRALES_PATH, 'utf8')) as ThresholdsFile;
+const puntosCfg = JSON.parse(fs.readFileSync(PUNTOS_PATH, 'utf8')) as ControlPointsFile;
+
+function parseKey(key: string): [number, number] {
+  const i = key.indexOf('_');
+  return [Number(key.slice(0, i)), Number(key.slice(i + 1))];
+}
+
+function makeStreamer(): TileStreamer {
+  return new TileStreamer({
+    baseUrl: '/maps/aburra',
+    preset: 'high',
+    disableWorker: true,
+    fetchBytes: async (url) => {
+      const rel = url.replace(/^\/maps\/aburra\//, '');
+      const buf = fs.readFileSync(path.join(MAPS_ROOT, rel));
+      return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+    },
+  });
+}
+
+async function loadBundleForKey(
+  streamer: TileStreamer,
+  key: string
+): Promise<{ tile: TileData; grid: DecodedHeightGrid; neighbors: NeighborHeightGrids; bundle: TileNearGeometryBundle } | null> {
+  const m = streamer.getManifest()!;
+  if (!m.tiles[key]) return null;
+  const [tx, tz] = parseKey(key);
+  const ts = m.tileSize;
+  streamer.update(m.gridOriginXZ.minX + (tx + 0.5) * ts, m.gridOriginXZ.minZ + (tz + 0.5) * ts, 0, 0, false);
+  await streamer.waitForIdle();
+  const tile = streamer.getTile(key);
+  const grid = streamer.getHeightGrid(key);
+  if (!tile || !grid) return null;
+  const neighbors: NeighborHeightGrids = {
+    north: streamer.getHeightGrid(`${tx}_${tz - 1}`),
+    south: streamer.getHeightGrid(`${tx}_${tz + 1}`),
+    west: streamer.getHeightGrid(`${tx - 1}_${tz}`),
+    east: streamer.getHeightGrid(`${tx + 1}_${tz}`),
+    nw: streamer.getHeightGrid(`${tx - 1}_${tz - 1}`),
+    ne: streamer.getHeightGrid(`${tx + 1}_${tz - 1}`),
+    sw: streamer.getHeightGrid(`${tx - 1}_${tz + 1}`),
+    se: streamer.getHeightGrid(`${tx + 1}_${tz + 1}`),
+  };
+  const neighborTiles: NeighborTileData = {
+    north: streamer.getTile(`${tx}_${tz - 1}`),
+    south: streamer.getTile(`${tx}_${tz + 1}`),
+    west: streamer.getTile(`${tx - 1}_${tz}`),
+    east: streamer.getTile(`${tx + 1}_${tz}`),
+    nw: streamer.getTile(`${tx - 1}_${tz - 1}`),
+    ne: streamer.getTile(`${tx + 1}_${tz - 1}`),
+    sw: streamer.getTile(`${tx - 1}_${tz + 1}`),
+    se: streamer.getTile(`${tx + 1}_${tz + 1}`),
+  };
+  const bundle = buildTileNearGeometryBundle(
+    tile,
+    grid,
+    ts,
+    m.heightSpacing,
+    neighbors,
+    streamer.getGraph(),
+    neighborTiles
+  );
+  return { tile, grid, neighbors, bundle };
+}
+
+function addCounts(dst: TileInvariantCounts, src: TileInvariantCounts): void {
+  dst.i2Violations += src.i2Violations;
+  dst.i2Samples += src.i2Samples;
+  dst.i2BorderViolations += src.i2BorderViolations;
+  dst.i3OverlapAreaM2 += src.i3OverlapAreaM2;
+  dst.i3TotalSidewalkM2 += src.i3TotalSidewalkM2;
+  dst.i4OverlapAreaM2 += src.i4OverlapAreaM2;
+  dst.i5Violations += src.i5Violations;
+  dst.i5LegMouthChecks += src.i5LegMouthChecks;
+  dst.i5BridgeJoinChecks += src.i5BridgeJoinChecks;
+  dst.i5SidewalkJoinChecks += src.i5SidewalkJoinChecks;
+  dst.i6OkSamples += src.i6OkSamples;
+  dst.i6TotalSamples += src.i6TotalSamples;
+  dst.i7Violations += src.i7Violations;
+  dst.i7BridgeOverRoad += src.i7BridgeOverRoad;
+  dst.i7BridgeOverWater += src.i7BridgeOverWater;
+  dst.i7TunnelClearance += src.i7TunnelClearance;
+  dst.i7UnjustifiedHighBridges += src.i7UnjustifiedHighBridges;
+  dst.i8Violations += src.i8Violations;
+  dst.i8EndpointsChecked += src.i8EndpointsChecked;
+  dst.i9Violations += src.i9Violations;
+  dst.i10Violations += src.i10Violations;
+  dst.i10WallsTotal += src.i10WallsTotal;
+  dst.i10BorderWings += src.i10BorderWings;
+  dst.i10ShortWalls += src.i10ShortWalls;
+  dst.i10CrossingWalls += src.i10CrossingWalls;
+  dst.i10FarWalls += src.i10FarWalls;
+  dst.i11Violations += src.i11Violations;
+  dst.i11SteepWaterTris += src.i11SteepWaterTris;
+  dst.i11WaterTrisTotal += src.i11WaterTrisTotal;
+  dst.i11WaterOverRoad += src.i11WaterOverRoad;
+  dst.i12OverlapAreaM2 += src.i12OverlapAreaM2;
+  dst.i12ViolatingBuildings += src.i12ViolatingBuildings;
+  dst.i12TotalBuildings += src.i12TotalBuildings;
+  dst.i12BridgeBuildings += src.i12BridgeBuildings;
+  dst.i13Violations += src.i13Violations;
+  dst.i13FootpathHeightViol += src.i13FootpathHeightViol;
+  dst.i13Class5InRoads += src.i13Class5InRoads;
+  dst.i13Class5Walls += src.i13Class5Walls;
+  dst.i14Violations += src.i14Violations;
+  dst.i14NanCount += src.i14NanCount;
+  dst.i14DegenerateTris += src.i14DegenerateTris;
+  dst.i14DownwardNormals += src.i14DownwardNormals;
+  dst.i14SelfIntersectingJunctions += src.i14SelfIntersectingJunctions;
+  dst.i15DrawnLengthM += src.i15DrawnLengthM;
+  dst.i15OsmLengthM += src.i15OsmLengthM;
+  dst.i16UrbanWindowCount += src.i16UrbanWindowCount;
+  dst.i16DsmStdDevSum += src.i16DsmStdDevSum;
+}
+
+function emptyTotals(): TileInvariantCounts {
+  return {
+    i2Violations: 0,
+    i2Samples: 0,
+    i2BorderViolations: 0,
+    i3OverlapAreaM2: 0,
+    i3TotalSidewalkM2: 0,
+    i4OverlapAreaM2: 0,
+    i5Violations: 0,
+    i5LegMouthChecks: 0,
+    i5BridgeJoinChecks: 0,
+    i5SidewalkJoinChecks: 0,
+    i6OkSamples: 0,
+    i6TotalSamples: 0,
+    i7Violations: 0,
+    i7BridgeOverRoad: 0,
+    i7BridgeOverWater: 0,
+    i7TunnelClearance: 0,
+    i7UnjustifiedHighBridges: 0,
+    i8Violations: 0,
+    i8EndpointsChecked: 0,
+    i9Violations: 0,
+    i10Violations: 0,
+    i10WallsTotal: 0,
+    i10BorderWings: 0,
+    i10ShortWalls: 0,
+    i10CrossingWalls: 0,
+    i10FarWalls: 0,
+    i11Violations: 0,
+    i11SteepWaterTris: 0,
+    i11WaterTrisTotal: 0,
+    i11WaterOverRoad: 0,
+    i12OverlapAreaM2: 0,
+    i12ViolatingBuildings: 0,
+    i12TotalBuildings: 0,
+    i12BridgeBuildings: 0,
+    i13Violations: 0,
+    i13FootpathHeightViol: 0,
+    i13Class5InRoads: 0,
+    i13Class5Walls: 0,
+    i14Violations: 0,
+    i14NanCount: 0,
+    i14DegenerateTris: 0,
+    i14DownwardNormals: 0,
+    i14SelfIntersectingJunctions: 0,
+    i15DrawnLengthM: 0,
+    i15OsmLengthM: 0,
+    i16UrbanWindowCount: 0,
+    i16DsmStdDevSum: 0,
+  };
+}
+
+function evalPass(value: number, op: '<=' | '>=', threshold: number): boolean {
+  return op === '<=' ? value <= threshold : value >= threshold;
+}
+
+async function main() {
+  const tStart = Date.now();
+  const streamer = makeStreamer();
+  await streamer.init();
+  const m = streamer.getManifest()!;
+  const ts = m.tileSize;
+  const half = ts * 0.5;
+
+  let selectedKeys: string[];
+  if (mode === 'muestra') {
+    const over40 = Object.keys(m.tiles)
+      .filter((k) => (m.tiles[k].roads ?? 0) > 40)
+      .sort();
+    const step = Math.floor(over40.length / 50);
+    selectedKeys = [];
+    for (let i = 0; i < over40.length; i += step) {
+      selectedKeys.push(over40[i]);
+    }
+  } else {
+    selectedKeys = Object.keys(m.tiles).sort();
+  }
+
+  console.log(`[red-vial/audit] Modo: --${mode} | Tiles objetivo: ${selectedKeys.length}`);
+
+  const totals = emptyTotals();
+  const borderTotals = {
+    pairs: 0,
+    pointsChecked: 0,
+    violGt1cm: 0,
+    violGt2cm: 0,
+    violGt5cm: 0,
+    maxDiffM: 0,
+    byLayer: {
+      roads: { checked: 0, gt1cm: 0, maxM: 0 },
+      intersections: { checked: 0, gt1cm: 0, maxM: 0 },
+      sidewalks: { checked: 0, gt1cm: 0, maxM: 0 },
+      bridges: { checked: 0, gt1cm: 0, maxM: 0 },
+    },
+  };
+
+  // Cache only recent bundles to bound memory during --completo
+  const bundleCache = new Map<string, TileNearGeometryBundle>();
+  const tileViolations = new Map<string, AuditViolationMarker[]>();
+  const cpTileSet = new Set(puntosCfg.puntos.map((p) => p.tile));
+  const selectedSet = new Set(selectedKeys);
+
+  // Build & audit selected tiles
+  const borderPairsDone = new Set<string>();
+  const addBorderResult = (br: BorderAuditResult) => {
+    borderTotals.pairs++;
+    borderTotals.pointsChecked += br.pointsChecked;
+    borderTotals.violGt1cm += br.violGt1cm;
+    borderTotals.violGt2cm += br.violGt2cm;
+    borderTotals.violGt5cm += br.violGt5cm;
+    if (br.maxDiffM > borderTotals.maxDiffM) borderTotals.maxDiffM = br.maxDiffM;
+    for (const ln of ['roads', 'intersections', 'sidewalks', 'bridges'] as const) {
+      borderTotals.byLayer[ln].checked += br.byLayer[ln].checked;
+      borderTotals.byLayer[ln].gt1cm += br.byLayer[ln].gt1cm;
+      if (br.byLayer[ln].maxM > borderTotals.byLayer[ln].maxM) {
+        borderTotals.byLayer[ln].maxM = br.byLayer[ln].maxM;
+      }
+    }
+    if (br.violationsA.length > 0 && cpTileSet.has(br.tileA)) {
+      const list = tileViolations.get(br.tileA) ?? [];
+      list.push(...br.violationsA);
+      tileViolations.set(br.tileA, list);
+    }
+    if (br.violationsB.length > 0 && cpTileSet.has(br.tileB)) {
+      const list = tileViolations.get(br.tileB) ?? [];
+      list.push(...br.violationsB);
+      tileViolations.set(br.tileB, list);
+    }
+  };
+
+  const getOrBuildBundle = async (k: string): Promise<TileNearGeometryBundle | null> => {
+    const cached = bundleCache.get(k);
+    if (cached) return cached;
+    const loaded = await loadBundleForKey(streamer, k);
+    if (!loaded) return null;
+    if (mode === 'muestra') {
+      bundleCache.set(k, loaded.bundle);
+    }
+    return loaded.bundle;
+  };
+
+  const perTileStats: Array<{ tile: string; i2: number; i3: number; i4: number; i5: number; i7: number; i8: number; i9: number; i10: number; i11: number; i12: number; i13: number; i14: number }> = [];
+
+  for (let idx = 0; idx < selectedKeys.length; idx++) {
+    const key = selectedKeys[idx];
+    const loaded = await loadBundleForKey(streamer, key);
+    if (!loaded) continue;
+
+    if (mode === 'muestra' || cpTileSet.has(key)) {
+      bundleCache.set(key, loaded.bundle);
+    }
+
+    const res: TileAuditResult = auditTileBundle(
+      loaded.tile,
+      loaded.grid,
+      loaded.bundle,
+      ts,
+      m.heightSpacing,
+      loaded.neighbors,
+      { maxMarkers: cpTileSet.has(key) ? 8000 : 200 }
+    );
+    addCounts(totals, res.counts);
+    if (cpTileSet.has(key)) {
+      const existing = tileViolations.get(key) ?? [];
+      existing.push(...res.violations);
+      tileViolations.set(key, existing);
+    }
+    if (mode === 'muestra') {
+      perTileStats.push({
+        tile: key,
+        i2: res.counts.i2Violations,
+        i3: Number(res.counts.i3OverlapAreaM2.toFixed(2)),
+        i4: Number(res.counts.i4OverlapAreaM2.toFixed(2)),
+        i5: res.counts.i5Violations,
+        i7: res.counts.i7Violations,
+        i8: res.counts.i8Violations,
+        i9: res.counts.i9Violations,
+        i10: res.counts.i10Violations,
+        i11: res.counts.i11Violations,
+        i12: Number(res.counts.i12OverlapAreaM2.toFixed(2)),
+        i13: res.counts.i13Violations,
+        i14: res.counts.i14Violations,
+      });
+    }
+
+    // I1 border continuity against E & S neighbor (first 25 tiles in muestra, all in completo)
+    const [tx, tz] = parseKey(key);
+    const shouldCheckBorders = mode === 'completo' || idx < 25;
+    if (shouldCheckBorders) {
+      for (const [nk, dir] of [
+        [`${tx + 1}_${tz}`, 'east'] as const,
+        [`${tx}_${tz + 1}`, 'south'] as const,
+      ]) {
+        if (!m.tiles[nk]) continue;
+        const pk = `${key}|${nk}|${dir}`;
+        if (borderPairsDone.has(pk)) continue;
+        borderPairsDone.add(pk);
+        const nb = await getOrBuildBundle(nk);
+        if (!nb) continue;
+        const br = auditBorderPair(key, loaded.bundle, nk, nb, dir, ts);
+        addBorderResult(br);
+      }
+    }
+
+    if ((idx + 1) % (mode === 'muestra' ? 10 : 100) === 0 || idx === selectedKeys.length - 1) {
+      const elapsedS = ((Date.now() - tStart) / 1000).toFixed(1);
+      console.log(`  progreso: ${idx + 1}/${selectedKeys.length} tiles (${elapsedS} s)`);
+    }
+  }
+
+  // Evaluate control points (loading any tile not already in the sample separately so muestra metrics stay pure)
+  const radioM = puntosCfg.radio_m ?? 30;
+  const cpReports: ControlPointReport[] = [];
+  for (const pt of puntosCfg.puntos) {
+    if (!tileViolations.has(pt.tile) && m.tiles[pt.tile]) {
+      const loaded = await loadBundleForKey(streamer, pt.tile);
+      if (loaded) {
+        bundleCache.set(pt.tile, loaded.bundle);
+        const res = auditTileBundle(
+          loaded.tile,
+          loaded.grid,
+          loaded.bundle,
+          ts,
+          m.heightSpacing,
+          loaded.neighbors,
+          { maxMarkers: 8000 }
+        );
+        tileViolations.set(pt.tile, res.violations);
+      }
+    }
+
+    // If point is within 30 m of a border and watches I1, make sure neighbor border pair is checked
+    const ptBundle = bundleCache.get(pt.tile);
+    if (ptBundle && pt.invariantes.includes('I1')) {
+      const [tx, tz] = parseKey(pt.tile);
+      const borderChecks: Array<{ nk: string; aKey: string; bKey: string; dir: 'east' | 'south'; near: boolean }> = [
+        { nk: `${tx + 1}_${tz}`, aKey: pt.tile, bKey: `${tx + 1}_${tz}`, dir: 'east', near: pt.x >= half - radioM },
+        { nk: `${tx - 1}_${tz}`, aKey: `${tx - 1}_${tz}`, bKey: pt.tile, dir: 'east', near: pt.x <= -half + radioM },
+        { nk: `${tx}_${tz + 1}`, aKey: pt.tile, bKey: `${tx}_${tz + 1}`, dir: 'south', near: pt.z >= half - radioM },
+        { nk: `${tx}_${tz - 1}`, aKey: `${tx}_${tz - 1}`, bKey: pt.tile, dir: 'south', near: pt.z <= -half + radioM },
+      ];
+      for (const bc of borderChecks) {
+        if (!bc.near || !m.tiles[bc.nk]) continue;
+        const pk = `${bc.aKey}|${bc.bKey}|${bc.dir}`;
+        if (borderPairsDone.has(pk)) continue;
+        borderPairsDone.add(pk);
+        const nb = await getOrBuildBundle(bc.nk);
+        if (!nb) continue;
+        const br =
+          bc.aKey === pt.tile
+            ? auditBorderPair(bc.aKey, ptBundle, bc.bKey, nb, bc.dir, ts)
+            : auditBorderPair(bc.aKey, nb, bc.bKey, ptBundle, bc.dir, ts);
+        const list = tileViolations.get(pt.tile) ?? [];
+        if (bc.aKey === pt.tile) list.push(...br.violationsA);
+        else list.push(...br.violationsB);
+        tileViolations.set(pt.tile, list);
+      }
+    }
+
+    const markers = tileViolations.get(pt.tile) ?? [];
+    const failedSet = new Set<InvariantId>();
+    let totalInRadius = 0;
+    for (let i = 0; i < markers.length; i++) {
+      const mk = markers[i];
+      if (Math.hypot(mk.x - pt.x, mk.z - pt.z) <= radioM) {
+        failedSet.add(mk.invariant);
+        totalInRadius++;
+      }
+    }
+    const fallan = Array.from(failedSet).sort();
+    const watchedOk = pt.invariantes.every((inv) => !failedSet.has(inv));
+    cpReports.push({
+      tile: pt.tile,
+      x: pt.x,
+      z: pt.z,
+      vigilados: pt.invariantes,
+      fallan_en_radio: fallan,
+      vigilados_ok: watchedOk,
+      total_violaciones_radio: totalInRadius,
+    });
+  }
+
+  // Compute final metrics & compare with umbrales.json
+  const i6Pct = totals.i6TotalSamples > 0 ? (totals.i6OkSamples / totals.i6TotalSamples) * 100 : 100;
+  const i15Pct = totals.i15OsmLengthM > 0 ? (totals.i15DrawnLengthM / totals.i15OsmLengthM) * 100 : 100;
+  const i16DsmMean = totals.i16UrbanWindowCount > 0 ? totals.i16DsmStdDevSum / totals.i16UrbanWindowCount : 0;
+  const i16Pct = 0; // Phase 0 uses unfiltered DSM (DTM generated in Phase 1)
+
+  const metrics: Record<InvariantId, { valor: number; unidad: string; pasa: boolean; detalle: Record<string, number | string> }> = {
+    I1: {
+      valor: borderTotals.violGt1cm,
+      unidad: 'pts > 1 cm',
+      pasa: evalPass(borderTotals.violGt1cm, umbrales.invariantes.I1.operador, umbrales.invariantes.I1.umbral),
+      detalle: {
+        pares: borderTotals.pairs,
+        puntos: borderTotals.pointsChecked,
+        gt1cm: borderTotals.violGt1cm,
+        gt2cm: borderTotals.violGt2cm,
+        gt5cm: borderTotals.violGt5cm,
+        maxM: Number(borderTotals.maxDiffM.toFixed(4)),
+        roads_gt1cm: borderTotals.byLayer.roads.gt1cm,
+        intersections_gt1cm: borderTotals.byLayer.intersections.gt1cm,
+        sidewalks_gt1cm: borderTotals.byLayer.sidewalks.gt1cm,
+        bridges_gt1cm: borderTotals.byLayer.bridges.gt1cm,
+      },
+    },
+    I2: {
+      valor: totals.i2Violations,
+      unidad: 'muestras',
+      pasa: evalPass(totals.i2Violations, umbrales.invariantes.I2.operador, umbrales.invariantes.I2.umbral),
+      detalle: {
+        muestras: totals.i2Samples,
+        borde: totals.i2BorderViolations,
+      },
+    },
+    I3: {
+      valor: Number(totals.i3OverlapAreaM2.toFixed(2)),
+      unidad: 'm²',
+      pasa: evalPass(totals.i3OverlapAreaM2, umbrales.invariantes.I3.operador, umbrales.invariantes.I3.umbral),
+      detalle: {
+        total_anden_m2: Number(totals.i3TotalSidewalkM2.toFixed(1)),
+        pct: totals.i3TotalSidewalkM2 > 0 ? Number(((totals.i3OverlapAreaM2 / totals.i3TotalSidewalkM2) * 100).toFixed(4)) : 0,
+      },
+    },
+    I4: {
+      valor: Number(totals.i4OverlapAreaM2.toFixed(2)),
+      unidad: 'm²',
+      pasa: evalPass(totals.i4OverlapAreaM2, umbrales.invariantes.I4.operador, umbrales.invariantes.I4.umbral),
+      detalle: {},
+    },
+    I5: {
+      valor: totals.i5Violations,
+      unidad: 'violaciones',
+      pasa: evalPass(totals.i5Violations, umbrales.invariantes.I5.operador, umbrales.invariantes.I5.umbral),
+      detalle: {
+        bocas_pata: totals.i5LegMouthChecks,
+        uniones_puente: totals.i5BridgeJoinChecks,
+        uniones_anden: totals.i5SidewalkJoinChecks,
+      },
+    },
+    I6: {
+      valor: Number(i6Pct.toFixed(2)),
+      unidad: '%',
+      pasa: evalPass(i6Pct, umbrales.invariantes.I6.operador, umbrales.invariantes.I6.umbral),
+      detalle: { ok: totals.i6OkSamples, total: totals.i6TotalSamples },
+    },
+    I7: {
+      valor: totals.i7Violations,
+      unidad: 'violaciones',
+      pasa: evalPass(totals.i7Violations, umbrales.invariantes.I7.operador, umbrales.invariantes.I7.umbral),
+      detalle: {
+        puente_calzada: totals.i7BridgeOverRoad,
+        puente_agua: totals.i7BridgeOverWater,
+        tunel: totals.i7TunnelClearance,
+        tableros_injustificados_12m: totals.i7UnjustifiedHighBridges,
+      },
+    },
+    I8: {
+      valor: totals.i8Violations,
+      unidad: 'violaciones',
+      pasa: evalPass(totals.i8Violations, umbrales.invariantes.I8.operador, umbrales.invariantes.I8.umbral),
+      detalle: { extremos_comprobados: totals.i8EndpointsChecked },
+    },
+    I9: {
+      valor: totals.i9Violations,
+      unidad: 'aristas',
+      pasa: evalPass(totals.i9Violations, umbrales.invariantes.I9.operador, umbrales.invariantes.I9.umbral),
+      detalle: {},
+    },
+    I10: {
+      valor: totals.i10Violations,
+      unidad: 'violaciones',
+      pasa: evalPass(totals.i10Violations, umbrales.invariantes.I10.operador, umbrales.invariantes.I10.umbral),
+      detalle: {
+        muros_total: totals.i10WallsTotal,
+        alas_borde: totals.i10BorderWings,
+        cortos_8m: totals.i10ShortWalls,
+        cruzan_superficie: totals.i10CrossingWalls,
+        lejos_05m: totals.i10FarWalls,
+      },
+    },
+    I11: {
+      valor: totals.i11Violations,
+      unidad: 'violaciones',
+      pasa: evalPass(totals.i11Violations, umbrales.invariantes.I11.operador, umbrales.invariantes.I11.umbral),
+      detalle: {
+        tris_agua: totals.i11WaterTrisTotal,
+        inclinados_2pct: totals.i11SteepWaterTris,
+        agua_sobre_calzada: totals.i11WaterOverRoad,
+      },
+    },
+    I12: {
+      valor: Number(totals.i12OverlapAreaM2.toFixed(2)),
+      unidad: 'm²',
+      pasa: evalPass(totals.i12OverlapAreaM2, umbrales.invariantes.I12.operador, umbrales.invariantes.I12.umbral),
+      detalle: {
+        edificios_total: totals.i12TotalBuildings,
+        edificios_violando: totals.i12ViolatingBuildings,
+        edificios_puente: totals.i12BridgeBuildings,
+      },
+    },
+    I13: {
+      valor: totals.i13Violations,
+      unidad: 'violaciones',
+      pasa: evalPass(totals.i13Violations, umbrales.invariantes.I13.operador, umbrales.invariantes.I13.umbral),
+      detalle: {
+        altura_gt_5cm: totals.i13FootpathHeightViol,
+        clase5_en_roads: totals.i13Class5InRoads,
+        muros_clase5: totals.i13Class5Walls,
+      },
+    },
+    I14: {
+      valor: totals.i14Violations,
+      unidad: 'violaciones',
+      pasa: evalPass(totals.i14Violations, umbrales.invariantes.I14.operador, umbrales.invariantes.I14.umbral),
+      detalle: {
+        nan_inf: totals.i14NanCount,
+        degenerados_001m2: totals.i14DegenerateTris,
+        normales_abajo: totals.i14DownwardNormals,
+        cruces_autointersectados: totals.i14SelfIntersectingJunctions,
+      },
+    },
+    I15: {
+      valor: Number(i15Pct.toFixed(2)),
+      unidad: '%',
+      pasa: evalPass(i15Pct, umbrales.invariantes.I15.operador, umbrales.invariantes.I15.umbral),
+      detalle: {
+        dibujada_m: Number(totals.i15DrawnLengthM.toFixed(1)),
+        osm_m: Number(totals.i15OsmLengthM.toFixed(1)),
+      },
+    },
+    I16: {
+      valor: i16Pct,
+      unidad: '%',
+      pasa: evalPass(i16Pct, umbrales.invariantes.I16.operador, umbrales.invariantes.I16.umbral),
+      detalle: {
+        ventanas_urbanas: totals.i16UrbanWindowCount,
+        dsm_stddev_medio_m: Number(i16DsmMean.toFixed(3)),
+        nota: 'Fase 0 usa DSM sin filtrar (DTM se genera en Fase 1)',
+      },
+    },
+  };
+
+  const today = new Date().toISOString().slice(0, 10);
+  const outReport = {
+    fecha: today,
+    modo: mode,
+    tiles_auditados: selectedKeys.length,
+    tiles_muestra_extra_puntos_control: Array.from(cpTileSet).filter((k) => !selectedSet.has(k)),
+    duracion_s: Number(((Date.now() - tStart) / 1000).toFixed(1)),
+    invariantes: metrics,
+    puntos_control: cpReports,
+    ...(mode === 'muestra' ? { por_tile: perTileStats } : {}),
+  };
+
+  fs.mkdirSync(OUT_DIR, { recursive: true });
+  const outPath = path.join(OUT_DIR, `${today}.json`);
+  fs.writeFileSync(outPath, JSON.stringify(outReport, null, 2) + '\n', 'utf8');
+
+  console.log(`\n=== RESUMEN INVARIANTES (--${mode}, ${selectedKeys.length} tiles, ${outReport.duracion_s} s) ===`);
+  for (const id of Object.keys(metrics) as InvariantId[]) {
+    const mm = metrics[id];
+    const thr = umbrales.invariantes[id];
+    console.log(
+      `${id.padEnd(3)} | ${mm.pasa ? 'PASS' : 'FAIL'} | ${String(mm.valor).padStart(9)} ${mm.unidad.padEnd(12)} | meta ${thr.operador} ${thr.umbral} | ${JSON.stringify(mm.detalle)}`
+    );
+  }
+
+  console.log(`\n=== PUNTOS DE CONTROL (radio ${radioM} m, ${cpReports.filter((p) => p.vigilados_ok).length}/${cpReports.length} ok en sus vigilados) ===`);
+  for (const p of cpReports) {
+    console.log(
+      `${p.tile.padEnd(6)} (${String(p.x).padStart(6)}, ${String(p.z).padStart(6)}) | vigilados=${p.vigilados.join(',').padEnd(9)} | fallan=${p.fallan_en_radio.join(',') || 'ninguno'} (${p.total_violaciones_radio})`
+    );
+  }
+  console.log(`\nReporte guardado en: ${path.relative(ROOT, outPath)}`);
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

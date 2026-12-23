@@ -6,6 +6,8 @@ import * as THREE from 'three';
 import { createOutdoorEnvironmentCubemaps } from '../game3d/environmentCubemap3d';
 import { GameAudio, computeSirenSpatialMix } from '../game/audio';
 import { getActiveMap } from '../game/activeMap';
+import type { RoadInspectorHit } from '../game3d/AburraStreamingWorld';
+import { INVARIANT_COLORS, type InvariantId } from '../world/streaming/redVialAudit';
 import {
   elevationMetersAtXZ,
   findNearestRoadNode,
@@ -551,6 +553,13 @@ export const CaldasWorld: React.FC<CaldasWorldProps> = ({
   const [showJunctions, setShowJunctions] = useState(false);
   const [showNursery, setShowNursery] = useState(false);
   const [showTreeLodColors, setShowTreeLodColors] = useState(false);
+  const [showRoadInspector, setShowRoadInspector] = useState(false);
+  const [roadInspectorHit, setRoadInspectorHit] = useState<RoadInspectorHit | null>(null);
+  const [showInvariantColors, setShowInvariantColors] = useState(false);
+  const [invariantSummary, setInvariantSummary] = useState<{
+    tileKey: string | null;
+    counts: Partial<Record<InvariantId, number>>;
+  }>({ tileKey: null, counts: {} });
   const [streamingTelemetry, setStreamingTelemetry] =
     useState<ValleStreamingTelemetrySnapshot | null>(null);
   const regionTeleportsUi = getAburraRegionTeleports();
@@ -1606,6 +1615,54 @@ export const CaldasWorld: React.FC<CaldasWorldProps> = ({
       return next;
     });
   }, []);
+
+  const handleDevToggleRoadInspector = useCallback(() => {
+    setShowRoadInspector((prev) => {
+      const next = !prev;
+      if (!next) setRoadInspectorHit(null);
+      return next;
+    });
+  }, []);
+
+  const handleDevToggleInvariantColors = useCallback(() => {
+    setShowInvariantColors((prev) => {
+      const next = !prev;
+      const adapter = engineRef.current?.getValleAdapter();
+      adapter?.setShowInvariantColors(next);
+      if (next && adapter) {
+        setInvariantSummary(adapter.getInvariantOverlaySummary());
+      } else {
+        setInvariantSummary({ tileKey: null, counts: {} });
+      }
+      return next;
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!showRoadInspector || selectedMapId !== 'aburra') return;
+    let lastMs = 0;
+    const onMove = (e: PointerEvent) => {
+      const now = performance.now();
+      if (now - lastMs < 80) return;
+      lastMs = now;
+      const adapter = engineRef.current?.getValleAdapter();
+      if (!adapter) return;
+      const ndcX = (e.clientX / window.innerWidth) * 2 - 1;
+      const ndcY = -(e.clientY / window.innerHeight) * 2 + 1;
+      setRoadInspectorHit(adapter.inspectAtNdc(ndcX, ndcY));
+    };
+    window.addEventListener('pointermove', onMove, { passive: true });
+    return () => window.removeEventListener('pointermove', onMove);
+  }, [showRoadInspector, selectedMapId]);
+
+  useEffect(() => {
+    if (!showInvariantColors || selectedMapId !== 'aburra') return;
+    const id = window.setInterval(() => {
+      const adapter = engineRef.current?.getValleAdapter();
+      if (adapter) setInvariantSummary(adapter.getInvariantOverlaySummary());
+    }, 500);
+    return () => window.clearInterval(id);
+  }, [showInvariantColors, selectedMapId]);
 
   const handleDevClearTreeCache = useCallback(() => {
     const adapter = engineRef.current?.getValleAdapter();
@@ -3215,6 +3272,10 @@ export const CaldasWorld: React.FC<CaldasWorldProps> = ({
               onToggleShowNursery={handleDevToggleShowNursery}
               showTreeLodColors={showTreeLodColors}
               onToggleShowTreeLodColors={handleDevToggleTreeLodColors}
+              showRoadInspector={showRoadInspector}
+              onToggleRoadInspector={handleDevToggleRoadInspector}
+              showInvariantColors={showInvariantColors}
+              onToggleInvariantColors={handleDevToggleInvariantColors}
               onClearTreeCache={handleDevClearTreeCache}
               onClearGeometryCache={handleDevClearGeometryCache}
               vibrationEnabled={gamepadControls.vibration}
@@ -3379,6 +3440,76 @@ export const CaldasWorld: React.FC<CaldasWorldProps> = ({
             </div>
           );
         })()}
+        {showRoadInspector && selectedMapId === 'aburra' && (
+          <div
+            data-testid="road-inspector-panel"
+            className="fixed bottom-3 right-3 z-[55] rounded border border-sky-400/55 px-3 py-2 text-[10px] font-mono-num text-[#f4f1ea] shadow-xl pointer-events-none select-none min-w-[240px]"
+            style={{ backgroundColor: 'rgba(8, 12, 20, 0.92)' }}
+          >
+            <div className="font-bold uppercase tracking-wider text-sky-300 border-b border-white/10 pb-1 mb-1">
+              Inspector vial
+            </div>
+            {roadInspectorHit ? (
+              <div className="grid grid-cols-2 gap-x-3 gap-y-0.5 leading-tight">
+                <span className="text-[#f4f1ea]/65">Pieza</span>
+                <span className="text-right font-semibold">{roadInspectorHit.pieceType}</span>
+                <span className="text-[#f4f1ea]/65">ID</span>
+                <span className="text-right font-semibold truncate">{roadInspectorHit.id}</span>
+                <span className="text-[#f4f1ea]/65">Tile (x, z)</span>
+                <span className="text-right font-semibold">
+                  {`${roadInspectorHit.tileKey} (${roadInspectorHit.localX.toFixed(1)}, ${roadInspectorHit.localZ.toFixed(1)})`}
+                </span>
+                <span className="text-[#f4f1ea]/65">Clase / Capa</span>
+                <span className="text-right font-semibold">
+                  {`${roadInspectorHit.roadClass ?? '—'} / ${roadInspectorHit.layer ?? '—'}`}
+                </span>
+                <span className="text-[#f4f1ea]/65">Superficie Y</span>
+                <span className="text-right font-semibold">{`${roadInspectorHit.surfaceY.toFixed(2)} m`}</span>
+                <span className="text-[#f4f1ea]/65">Terreno crudo</span>
+                <span className="text-right font-semibold">{`${roadInspectorHit.rawTerrainY.toFixed(2)} m`}</span>
+                <span className="text-[#f4f1ea]/65">Terreno nivelado</span>
+                <span className="text-right font-semibold">{`${roadInspectorHit.gradedTerrainY.toFixed(2)} m`}</span>
+                <span className="text-[#f4f1ea]/65">DTM</span>
+                <span className="text-right text-amber-200/80">
+                  {roadInspectorHit.dtmY !== null ? `${roadInspectorHit.dtmY.toFixed(2)} m` : 'Fase 1'}
+                </span>
+              </div>
+            ) : (
+              <div className="text-[#f4f1ea]/60">Apunta sobre una vía, cruce, andén o terreno…</div>
+            )}
+          </div>
+        )}
+
+        {showInvariantColors && selectedMapId === 'aburra' && (
+          <div
+            data-testid="invariant-legend-panel"
+            className="fixed top-3 right-3 z-[55] rounded border border-fuchsia-400/55 px-3 py-2 text-[10px] font-mono-num text-[#f4f1ea] shadow-xl pointer-events-none select-none min-w-[200px]"
+            style={{ backgroundColor: 'rgba(14, 8, 20, 0.92)' }}
+          >
+            <div className="font-bold uppercase tracking-wider text-fuchsia-300 border-b border-white/10 pb-1 mb-1">
+              {`Invariantes · ${invariantSummary.tileKey ?? 'cargando…'}`}
+            </div>
+            {Object.keys(invariantSummary.counts).length === 0 ? (
+              <div className="text-emerald-300">Sin violaciones en este tile</div>
+            ) : (
+              <div className="grid grid-cols-2 gap-x-2 gap-y-0.5 leading-tight">
+                {(Object.entries(invariantSummary.counts) as Array<[InvariantId, number]>).map(([id, cnt]) => {
+                  const [r, g, b] = INVARIANT_COLORS[id];
+                  const css = `rgb(${Math.round(r * 255)}, ${Math.round(g * 255)}, ${Math.round(b * 255)})`;
+                  return (
+                    <React.Fragment key={id}>
+                      <span className="flex items-center gap-1.5">
+                        <span className="inline-block w-2.5 h-2.5 rounded-sm shrink-0" style={{ backgroundColor: css }} />
+                        <span>{id}</span>
+                      </span>
+                      <span className="text-right font-semibold">{cnt}</span>
+                    </React.Fragment>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
       </>
     </div>
   );

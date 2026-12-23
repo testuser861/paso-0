@@ -102,6 +102,10 @@ interface DeveloperMenuModalProps {
   onToggleShowNursery?: () => void;
   showTreeLodColors?: boolean;
   onToggleShowTreeLodColors?: () => void;
+  showRoadInspector?: boolean;
+  onToggleRoadInspector?: () => void;
+  showInvariantColors?: boolean;
+  onToggleInvariantColors?: () => void;
   onClearTreeCache?: () => void;
   onClearGeometryCache?: () => void;
   vibrationEnabled?: boolean;
@@ -190,6 +194,10 @@ export const DeveloperMenuModal: React.FC<DeveloperMenuModalProps> = ({
   onToggleShowNursery,
   showTreeLodColors = false,
   onToggleShowTreeLodColors,
+  showRoadInspector = false,
+  onToggleRoadInspector,
+  showInvariantColors = false,
+  onToggleInvariantColors,
   onClearTreeCache,
   onClearGeometryCache,
   vibrationEnabled = true,
@@ -965,6 +973,36 @@ export const DeveloperMenuModal: React.FC<DeveloperMenuModalProps> = ({
                 }`}
               >
                 {showTreeLodColors ? 'Colores LOD árboles: ON' : 'Colores LOD árboles: OFF'}
+              </button>
+            )}
+
+            {isValleMap && onToggleRoadInspector && (
+              <button
+                type="button"
+                data-testid="dev-toggle-road-inspector"
+                onClick={onToggleRoadInspector}
+                className={`w-full px-2 py-1.5 rounded border text-[11px] font-bold transition-colors cursor-pointer ${
+                  showRoadInspector
+                    ? 'border-sky-400/70 bg-sky-500/20 text-sky-200'
+                    : 'border-white/15 bg-white/5 hover:bg-white/12 text-[#f4f1ea]/85'
+                }`}
+              >
+                {showRoadInspector ? 'Inspector vial: ON' : 'Inspector vial: OFF'}
+              </button>
+            )}
+
+            {isValleMap && onToggleInvariantColors && (
+              <button
+                type="button"
+                data-testid="dev-toggle-invariant-colors"
+                onClick={onToggleInvariantColors}
+                className={`w-full px-2 py-1.5 rounded border text-[11px] font-bold transition-colors cursor-pointer ${
+                  showInvariantColors
+                    ? 'border-fuchsia-400/70 bg-fuchsia-500/20 text-fuchsia-200'
+                    : 'border-white/15 bg-white/5 hover:bg-white/12 text-[#f4f1ea]/85'
+                }`}
+              >
+                {showInvariantColors ? 'Colorear invariantes: ON' : 'Colorear invariantes: OFF'}
               </button>
             )}
 

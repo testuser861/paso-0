@@ -1,0 +1,41 @@
+name: Auditoría Red Vial (Completa)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: auditoria-red-vial
+  cancel-in-progress: false
+
+jobs:
+  auditoria:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm install --legacy-peer-deps
+
+      - name: Run full audit (2,168 tiles)
+        env:
+          NODE_OPTIONS: '--max-old-space-size=6144'
+        run: npx tsx tools/red-vial/audit.ts --completo
+
+      - name: Upload audit JSON artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: auditoria-red-vial-json
+          path: docs/aburra/auditoria/*.json
+          if-no-files-found: error
+          retention-days: 90

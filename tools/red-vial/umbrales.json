@@ -1,0 +1,145 @@
+{
+  "_comentario": "No modificar sin pedido explícito del usuario",
+  "version": 1,
+  "fuente": "docs/aburra/RED_VIAL.md sección 3",
+  "invariantes": {
+    "I1": {
+      "nombre": "Continuidad en bordes de tile",
+      "metrica": "puntos_mayor_1cm",
+      "operador": "<=",
+      "umbral": 0,
+      "tolerancia_m": 0.01,
+      "descripcion": "0 puntos con desnivel de superficie (calzada, cruce, andén, puente) > 1 cm en el mismo punto del mundo visto desde los dos tiles"
+    },
+    "I2": {
+      "nombre": "Terreno nunca sobre una superficie",
+      "metrica": "violaciones",
+      "operador": "<=",
+      "umbral": 0,
+      "holgura_m": 0.03,
+      "muestreo_m": 1.0,
+      "descripcion": "Muestreo cada 1 m en las huellas al nivel del suelo: terreno <= superficie - 3 cm"
+    },
+    "I3": {
+      "nombre": "Andén nunca sobre la calzada",
+      "metrica": "area_solape_m2",
+      "operador": "<=",
+      "umbral": 0,
+      "descripcion": "Área de andén ∩ área de calzada o cruce = 0 m²"
+    },
+    "I4": {
+      "nombre": "Sin solapes en la misma capa",
+      "metrica": "area_solape_m2",
+      "operador": "<=",
+      "umbral": 0,
+      "descripcion": "Área de calzada ∩ calzada de otra arista que no sea un cruce compartido = 0 m²"
+    },
+    "I5": {
+      "nombre": "Uniones exactas",
+      "metrica": "violaciones",
+      "operador": "<=",
+      "umbral": 0,
+      "tolerancia_m": 0.01,
+      "descripcion": "Desnivel <= 1 cm en todo borde compartido entre piezas (calzada–cruce, calzada–puente, andén–andén)"
+    },
+    "I6": {
+      "nombre": "Perfil suave",
+      "metrica": "porcentaje_ok",
+      "operador": ">=",
+      "umbral": 99.9,
+      "cambio_pendiente_5m_clase_0_2": 0.04,
+      "cambio_pendiente_5m_clase_3_4": 0.06,
+      "pendiente_max_por_clase": {
+        "0": 0.08,
+        "1": 0.08,
+        "2": 0.12,
+        "3": 0.25,
+        "4": 0.30
+      },
+      "descripcion": "Cambio de pendiente cada 5 m <= 4% (vías 0-2) o 6% (3-4); pendiente <= máximo de la clase (>= 99.9%)"
+    },
+    "I7": {
+      "nombre": "Gálibos",
+      "metrica": "violaciones",
+      "operador": "<=",
+      "umbral": 0,
+      "galibo_calzada_m": 5.5,
+      "galibo_agua_m": 1.5,
+      "galibo_tunel_m": 6.0,
+      "descripcion": "Tablero sobre calzada >= 5.5 m; sobre agua >= 1.5 m; túnel >= 6 m bajo terreno o superficie de encima"
+    },
+    "I8": {
+      "nombre": "Puentes conectados",
+      "metrica": "violaciones",
+      "operador": "<=",
+      "umbral": 0,
+      "desnivel_max_m": 0.01,
+      "hueco_max_m": 0.0,
+      "descripcion": "Desnivel <= 1 cm y hueco 0 cm entre el tablero y su acceso"
+    },
+    "I9": {
+      "nombre": "Terreno sin saltos artificiales",
+      "metrica": "violaciones",
+      "operador": "<=",
+      "umbral": 0,
+      "salto_max_m": 4.0,
+      "descripcion": "Aristas con salto > 4 m que no estaban en el DTM, salvo las que cruzan un muro modelado"
+    },
+    "I10": {
+      "nombre": "Muros válidos",
+      "metrica": "violaciones",
+      "operador": "<=",
+      "umbral": 0,
+      "dist_borde_max_m": 0.5,
+      "longitud_min_m": 8.0,
+      "descripcion": "Todo muro está a <= 0.5 m del borde exterior de una huella, es continuo, mide >= 8 m, no cruza ninguna superficie y no tiene remates en el borde de un tile"
+    },
+    "I11": {
+      "nombre": "Agua coherente",
+      "metrica": "violaciones",
+      "operador": "<=",
+      "umbral": 0,
+      "pendiente_max": 0.02,
+      "descripcion": "Triángulos de agua con pendiente <= 2%; agua nunca dibujada sobre una calzada (alcantarilla)"
+    },
+    "I12": {
+      "nombre": "Edificios fuera de las vías",
+      "metrica": "area_solape_m2",
+      "operador": "<=",
+      "umbral": 0,
+      "galibo_edificio_puente_m": 5.5,
+      "descripcion": "Huella de edificio ∩ calzada o cruce en la geometría final = 0 m² (salvo edificio-puente modelado >= 5.5 m)"
+    },
+    "I13": {
+      "nombre": "Senderos peatonales",
+      "metrica": "violaciones",
+      "operador": "<=",
+      "umbral": 0,
+      "delta_terreno_max_m": 0.05,
+      "descripcion": "Clase 5 sin marcas, al ras del terreno (<= 5 cm), sin muros"
+    },
+    "I14": {
+      "nombre": "Geometría válida",
+      "metrica": "violaciones",
+      "operador": "<=",
+      "umbral": 0,
+      "area_min_tri_m2": 0.01,
+      "descripcion": "Sin NaN, sin triángulos degenerados (< 0.01 m²), sin polígonos autointersectados, normales hacia arriba en superficies transitables"
+    },
+    "I15": {
+      "nombre": "Cobertura",
+      "metrica": "porcentaje_ok",
+      "operador": ">=",
+      "umbral": 99.5,
+      "descripcion": "Longitud dibujada vehicular / longitud OSM vehicular >= 99.5%"
+    },
+    "I16": {
+      "nombre": "DTM urbano",
+      "metrica": "reduccion_rugosidad_pct",
+      "operador": "<=",
+      "umbral": -50,
+      "ventana_m": 50,
+      "descripcion": "Rugosidad del terreno en zonas urbanas planas (desviación estándar a 50 m): -50% respecto al DSM"
+    }
+  }
+}

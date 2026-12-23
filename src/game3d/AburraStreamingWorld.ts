@@ -45,6 +45,12 @@ import {
 } from '../world/streaming/playableBoundary';
 import { buildTileRoadSegments, buildTileStaticColliders, type TileRoadGraphChunk } from '../world/streaming/tilePhysicsAdapter';
 import type { TileStreamer } from '../world/streaming/TileStreamer';
+import {
+  buildInvariantOverlayData,
+  auditTileBundle,
+  type InvariantId,
+} from '../world/streaming/redVialAudit';
+import { sampleHeightGridBilinear } from '../world/streaming/aburraReaders';
 import type { AburraLatLng, DecodedGraphBin, SupertileRing, TileRing } from '../world/streaming/types';
 import type { AburraMaterialBundle } from './aburraWorldMaterials';
 import type { TileTreeInput, TreeNurseryModelInfo, TreeSystem, TreeSystemStats } from './trees/TreeSystem';
@@ -101,6 +107,22 @@ interface TileRig {
   junctionDebug?: JunctionDebugData;
   debugGroup?: THREE.Group;
   debugGeometries?: THREE.BufferGeometry[];
+  invariantGroup?: THREE.Group;
+  invariantGeometry?: THREE.BufferGeometry;
+}
+
+export interface RoadInspectorHit {
+  pieceType: string;
+  id: string;
+  roadClass: number | null;
+  layer: number | null;
+  surfaceY: number;
+  rawTerrainY: number;
+  gradedTerrainY: number;
+  dtmY: number | null;
+  tileKey: string;
+  localX: number;
+  localZ: number;
 }
 
 interface BaseSupertileRig {
@@ -431,6 +453,10 @@ export class AburraStreamingWorld {
   private buildsThisFlush = 0;
   private disposed = false;
   private showJunctions = false;
+  private showInvariantColors = false;
+  private invariantOverlayTileKey: string | null = null;
+  private invariantOverlayCounts: Partial<Record<InvariantId, number>> = {};
+  private readonly raycastScratch = new THREE.Raycaster();
   private treeSystem: TreeSystem | null = null;
   private ownsTreeSystem = false;
   private lastShadowsEnabled = true;
@@ -445,6 +471,17 @@ export class AburraStreamingWorld {
     depthTest: true,
     transparent: true,
     opacity: 0.96,
+  });
+  private readonly invariantOverlayMat = new THREE.MeshBasicMaterial({
+    vertexColors: true,
+    transparent: true,
+    opacity: 0.72,
+    side: THREE.DoubleSide,
+    depthTest: true,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -2,
   });
 
   constructor(options: AburraStreamingWorldOptions) {
@@ -1629,6 +1666,11 @@ export class AburraStreamingWorld {
     rig.textures.length = 0;
 
     this.detachJunctionDebug(rig);
+    this.detachInvariantOverlay(rig);
+    if (this.invariantOverlayTileKey === key) {
+      this.invariantOverlayTileKey = null;
+      this.invariantOverlayCounts = {};
+    }
     rig.shadowCasters.length = 0;
     rig.trees.length = 0;
     rig.isParkMask = null;
@@ -1870,6 +1912,298 @@ export class AburraStreamingWorld {
 
   getShowJunctions(): boolean {
     return this.showJunctions;
+  }
+
+  private detachInvariantOverlay(rig: TileRig): void {
+    if (!rig.invariantGroup) return;
+    rig.group.remove(rig.invariantGroup);
+    rig.invariantGroup.clear();
+    rig.invariantGroup = undefined;
+    if (rig.invariantGeometry) {
+      this.disposeGeometry(rig.invariantGeometry);
+      rig.invariantGeometry = undefined;
+    }
+  }
+
+  private clearAllInvariantOverlays(): void {
+    this.tileRigs.forEach((rig) => this.detachInvariantOverlay(rig));
+    this.invariantOverlayTileKey = null;
+    this.invariantOverlayCounts = {};
+  }
+
+  private resolveNearTileKeyAtWorld(worldX: number, worldZ: number): string | null {
+    const manifest = this.streamer.getManifest();
+    if (!manifest) return null;
+    const half = manifest.tileSize * 0.5;
+    let found: string | null = null;
+    this.tileRigs.forEach((rig) => {
+      if (rig.ring !== 'near') return;
+      if (
+        Math.abs(worldX - rig.centerX) <= half &&
+        Math.abs(worldZ - rig.centerZ) <= half
+      ) {
+        found = rig.key;
+      }
+    });
+    return found;
+  }
+
+  private buildInvariantOverlayForTile(key: string): void {
+    const rig = this.tileRigs.get(key);
+    const manifest = this.streamer.getManifest();
+    const tile = this.streamer.getTile(key);
+    const grid = this.streamer.getHeightGrid(key);
+    if (!rig || !manifest || !tile || !grid || rig.ring !== 'near') return;
+
+    this.clearAllInvariantOverlays();
+    const { grids: neighbors } = this.computeNeighborGrids(tile.ix, tile.iz);
+    const neighborTiles = this.computeNeighborTiles(tile.ix, tile.iz);
+    const bundle = buildTileNearGeometryBundle(
+      tile,
+      grid,
+      manifest.tileSize,
+      manifest.heightSpacing,
+      neighbors,
+      this.streamer.getGraph(),
+      neighborTiles
+    );
+    const result = auditTileBundle(tile, grid, bundle, manifest.tileSize, manifest.heightSpacing, neighbors, {
+      maxMarkers: 6000,
+      captureTriangles: true,
+    });
+    const overlay = buildInvariantOverlayData(result);
+    this.invariantOverlayTileKey = key;
+    this.invariantOverlayCounts = overlay.countsByInvariant;
+    if (overlay.positions.length === 0) return;
+
+    const geo = this.trackGeometry(new THREE.BufferGeometry());
+    geo.setAttribute('position', new THREE.BufferAttribute(overlay.positions, 3));
+    geo.setAttribute('color', new THREE.BufferAttribute(overlay.colors, 3));
+    const mesh = new THREE.Mesh(geo, this.invariantOverlayMat);
+    mesh.name = 'invariant-violations-overlay';
+    mesh.renderOrder = 25;
+    const og = new THREE.Group();
+    og.name = 'invariant-debug-group';
+    og.add(mesh);
+    rig.group.add(og);
+    rig.invariantGroup = og;
+    rig.invariantGeometry = geo;
+  }
+
+  /** Toggles the "Colorear por invariante violado" overlay on the current near tile. */
+  setShowInvariantColors(show: boolean, focusX?: number, focusZ?: number): void {
+    this.showInvariantColors = show;
+    if (!show) {
+      this.clearAllInvariantOverlays();
+      return;
+    }
+    if (focusX !== undefined && focusZ !== undefined) {
+      const key = this.resolveNearTileKeyAtWorld(focusX, focusZ);
+      if (key) this.buildInvariantOverlayForTile(key);
+    }
+  }
+
+  updateInvariantOverlayFocus(focusX: number, focusZ: number): void {
+    if (!this.showInvariantColors) return;
+    const key = this.resolveNearTileKeyAtWorld(focusX, focusZ);
+    if (key && key !== this.invariantOverlayTileKey) {
+      this.buildInvariantOverlayForTile(key);
+    }
+  }
+
+  getShowInvariantColors(): boolean {
+    return this.showInvariantColors;
+  }
+
+  getInvariantOverlaySummary(): { tileKey: string | null; counts: Partial<Record<InvariantId, number>> } {
+    return {
+      tileKey: this.invariantOverlayTileKey,
+      counts: { ...this.invariantOverlayCounts },
+    };
+  }
+
+  /** Raycasts mounted near tiles for the developer road inspector HUD (never mutates scene). */
+  inspectAtRay(raycaster: THREE.Raycaster): RoadInspectorHit | null {
+    const manifest = this.streamer.getManifest();
+    if (!manifest) return null;
+    const targets: THREE.Object3D[] = [];
+    const ownerMap = new Map<THREE.Object3D, TileRig>();
+    const inspectable = new Set([
+      'roads',
+      'intersections',
+      'sidewalks',
+      'bridges',
+      'footpaths',
+      'retaining-walls',
+      'water',
+      'terrain',
+      'buildings-walls',
+      'buildings-roofs',
+    ]);
+    this.tileRigs.forEach((rig) => {
+      if (rig.ring !== 'near') return;
+      for (let i = 0; i < rig.group.children.length; i++) {
+        const ch = rig.group.children[i];
+        if (inspectable.has(ch.name)) {
+          targets.push(ch);
+          ownerMap.set(ch, rig);
+        }
+      }
+    });
+    if (targets.length === 0) return null;
+    const hits = raycaster.intersectObjects(targets, false);
+    if (hits.length === 0) return null;
+    const hit = hits[0];
+    const rig = ownerMap.get(hit.object);
+    if (!rig) return null;
+    const tile = this.streamer.getTile(rig.key);
+    const grid = this.streamer.getHeightGrid(rig.key);
+    if (!tile || !grid) return null;
+
+    const localX = hit.point.x - rig.centerX;
+    const localZ = hit.point.z - rig.centerZ;
+    const surfaceY = hit.point.y;
+    const half = manifest.tileSize * 0.5;
+    const spacing = manifest.heightSpacing;
+    const srcN = grid.samplesPerSide;
+    const rawTerrainY = sampleHeightGridBilinear(
+      grid.heightsY,
+      -half,
+      -half,
+      srcN,
+      srcN,
+      spacing,
+      localX,
+      localZ
+    );
+    const fx = Math.max(0, Math.min(srcN - 1.0001, (localX + half) / spacing));
+    const fz = Math.max(0, Math.min(srcN - 1.0001, (localZ + half) / spacing));
+    const c0 = Math.floor(fx);
+    const r0 = Math.floor(fz);
+    const tx = fx - c0;
+    const tz = fz - r0;
+    const g = rig.gradedHeightsY;
+    const y00 = g[r0 * srcN + c0];
+    const y10 = g[r0 * srcN + c0 + 1];
+    const y01 = g[(r0 + 1) * srcN + c0];
+    const y11 = g[(r0 + 1) * srcN + c0 + 1];
+    const gradedTerrainY = (y00 * (1 - tx) + y10 * tx) * (1 - tz) + (y01 * (1 - tx) + y11 * tx) * tz;
+
+    const pieceMap: Record<string, string> = {
+      roads: 'calzada',
+      intersections: 'cruce',
+      sidewalks: 'andén',
+      bridges: 'puente',
+      footpaths: 'sendero',
+      'retaining-walls': 'muro',
+      water: 'agua',
+      terrain: 'terreno',
+      'buildings-walls': 'edificio',
+      'buildings-roofs': 'edificio',
+    };
+    const pieceType = pieceMap[hit.object.name] ?? hit.object.name;
+    let id = `${rig.key}:${hit.object.name}`;
+    let roadClass: number | null = null;
+    let layer: number | null = null;
+
+    const findNearestRoad = (wantBridge?: boolean, wantClass5?: boolean) => {
+      let bestDist = Infinity;
+      let bestRoad: (typeof tile.renderRoads)[number] | null = null;
+      for (let i = 0; i < tile.renderRoads.length; i++) {
+        const rd = tile.renderRoads[i];
+        if (wantBridge !== undefined && rd.bridge !== wantBridge) continue;
+        if (wantClass5 !== undefined && (rd.roadClass === 5) !== wantClass5) continue;
+        const pts = rd.ptsDm;
+        for (let k = 0; k < pts.length - 2; k += 2) {
+          const ax = pts[k] * 0.1;
+          const az = pts[k + 1] * 0.1;
+          const bx = pts[k + 2] * 0.1;
+          const bz = pts[k + 3] * 0.1;
+          const dx = bx - ax;
+          const dz = bz - az;
+          const l2 = dx * dx + dz * dz;
+          const u = l2 > 1e-6 ? Math.max(0, Math.min(1, ((localX - ax) * dx + (localZ - az) * dz) / l2)) : 0;
+          const d = Math.hypot(localX - (ax + dx * u), localZ - (az + dz * u));
+          if (d < bestDist) {
+            bestDist = d;
+            bestRoad = rd;
+          }
+        }
+      }
+      return bestDist <= 25 ? bestRoad : null;
+    };
+
+    if (hit.object.name === 'roads' || hit.object.name === 'sidewalks' || hit.object.name === 'retaining-walls') {
+      const rd = findNearestRoad(undefined, false);
+      if (rd) {
+        id = `osm:${rd.osmId}`;
+        roadClass = rd.roadClass;
+        layer = rd.layer;
+      }
+    } else if (hit.object.name === 'bridges') {
+      const rd = findNearestRoad(true);
+      if (rd) {
+        id = `osm:${rd.osmId}`;
+        roadClass = rd.roadClass;
+        layer = rd.layer;
+      }
+    } else if (hit.object.name === 'footpaths') {
+      const rd = findNearestRoad(undefined, true);
+      if (rd) {
+        id = `osm:${rd.osmId}`;
+        roadClass = rd.roadClass;
+        layer = rd.layer;
+      }
+    } else if (hit.object.name === 'water') {
+      let bestDist = Infinity;
+      let bestW: (typeof tile.water)[number] | null = null;
+      for (let i = 0; i < tile.water.length; i++) {
+        const w = tile.water[i];
+        for (let k = 0; k < w.ptsDm.length; k += 2) {
+          const d = Math.hypot(localX - w.ptsDm[k] * 0.1, localZ - w.ptsDm[k + 1] * 0.1);
+          if (d < bestDist) {
+            bestDist = d;
+            bestW = w;
+          }
+        }
+      }
+      if (bestW) id = `osm:${bestW.osmId}`;
+    } else if (hit.object.name === 'buildings-walls' || hit.object.name === 'buildings-roofs') {
+      let bestDist = Infinity;
+      let bestB: (typeof tile.buildings)[number] | null = null;
+      for (let i = 0; i < tile.buildings.length; i++) {
+        const b = tile.buildings[i];
+        if (b.polyDm.length < 6) continue;
+        const d = Math.hypot(localX - b.polyDm[0] * 0.1, localZ - b.polyDm[1] * 0.1);
+        if (d < bestDist) {
+          bestDist = d;
+          bestB = b;
+        }
+      }
+      if (bestB) id = `osm:${bestB.osmId}`;
+    } else if (hit.object.name === 'intersections') {
+      id = `cruce:${rig.key}`;
+      layer = 0;
+    }
+
+    return {
+      pieceType,
+      id,
+      roadClass,
+      layer,
+      surfaceY,
+      rawTerrainY,
+      gradedTerrainY,
+      dtmY: null,
+      tileKey: rig.key,
+      localX,
+      localZ,
+    };
+  }
+
+  inspectAtCameraNdc(camera: THREE.Camera, ndcX: number, ndcY: number): RoadInspectorHit | null {
+    this.raycastScratch.setFromCamera(new THREE.Vector2(ndcX, ndcY), camera);
+    return this.inspectAtRay(this.raycastScratch);
   }
 
   /**
@@ -2146,6 +2480,7 @@ export class AburraStreamingWorld {
 
     this.debugPolyMat.dispose();
     this.debugCutMat.dispose();
+    this.invariantOverlayMat.dispose();
     if (this.treeSystem) {
       this.rootGroup.remove(this.treeSystem.root);
       if (this.ownsTreeSystem) {
