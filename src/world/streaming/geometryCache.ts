@@ -14,7 +14,7 @@ import { TileRoadSurfaceIndex } from './roadSurfaceIndex';
  * Increment whenever `aburraGeometry.ts`, `roadJunctions.ts`, or prop placement
  * changes in a way that alters generated tile geometry or props.
  */
-export const GEOMETRY_GENERATOR_VERSION = 4;
+export const GEOMETRY_GENERATOR_VERSION = 5;
 
 export const GEOMETRY_CACHE_DB_NAME = 'aburra-geometry-cache';
 export const GEOMETRY_CACHE_STORE_NAME = 'bundles';
@@ -52,6 +52,7 @@ export interface SerializableTileNearBundle {
   ring: 'near';
   terrain: RawIndexedGeometryData;
   roads: RawNonIndexedGeometryData | null;
+  footpaths?: RawNonIndexedGeometryData | null;
   intersections: RawNonIndexedGeometryData | null;
   roadMarkings: RawNonIndexedGeometryData | null;
   sidewalks: RawNonIndexedGeometryData | null;
@@ -79,6 +80,7 @@ export interface SerializableTileMidBundle {
   ring: 'mid';
   terrain: RawIndexedGeometryData;
   roads: RawNonIndexedGeometryData | null;
+  footpaths?: RawNonIndexedGeometryData | null;
   intersections: RawNonIndexedGeometryData | null;
   roadMarkings: RawNonIndexedGeometryData | null;
   sidewalks: RawNonIndexedGeometryData | null;
@@ -214,6 +216,7 @@ export function toSerializableNearBundle(bundle: TileNearGeometryBundle): Serial
     ring: 'near',
     terrain: bundle.terrain,
     roads: bundle.roads,
+    footpaths: bundle.footpaths ?? null,
     intersections: bundle.intersections ?? null,
     roadMarkings: bundle.roadMarkings ?? null,
     sidewalks: bundle.sidewalks,
@@ -243,6 +246,7 @@ export function toSerializableMidBundle(bundle: TileMidGeometryBundle): Serializ
     ring: 'mid',
     terrain: bundle.terrain,
     roads: bundle.roads,
+    footpaths: bundle.footpaths ?? null,
     intersections: bundle.intersections ?? null,
     roadMarkings: bundle.roadMarkings ?? null,
     sidewalks: bundle.sidewalks,
@@ -291,6 +295,7 @@ export function estimateSerializedBundleBytes(bundle: SerializableTileBundle): n
   let total = 0;
   total += addIndexedBytes(bundle.terrain, seen);
   total += addNonIndexedBytes(bundle.roads, seen);
+  total += addNonIndexedBytes(bundle.footpaths, seen);
   total += addNonIndexedBytes(bundle.intersections, seen);
   total += addNonIndexedBytes(bundle.roadMarkings, seen);
   total += addNonIndexedBytes(bundle.sidewalks, seen);
@@ -401,6 +406,7 @@ export function collectBundleTransferables(bundle: SerializableTileBundle): Arra
 
   collectIndexedTransferables(bundle.terrain, seen, out);
   collectNonIndexedTransferables(bundle.roads, seen, out);
+  collectNonIndexedTransferables(bundle.footpaths, seen, out);
   collectNonIndexedTransferables(bundle.intersections, seen, out);
   collectNonIndexedTransferables(bundle.roadMarkings, seen, out);
   collectNonIndexedTransferables(bundle.sidewalks, seen, out);
@@ -488,6 +494,7 @@ export function cloneSerializableBundle(bundle: SerializableTileBundle): Seriali
       ring: 'near',
       terrain: cloneRawIndexed(bundle.terrain),
       roads: cloneRawNonIndexed(bundle.roads),
+      footpaths: cloneRawNonIndexed(bundle.footpaths ?? null),
       intersections: cloneRawNonIndexed(bundle.intersections),
       roadMarkings: cloneRawNonIndexed(bundle.roadMarkings),
       sidewalks: cloneRawNonIndexed(bundle.sidewalks),
@@ -533,6 +540,7 @@ export function cloneSerializableBundle(bundle: SerializableTileBundle): Seriali
     ring: 'mid',
     terrain: cloneRawIndexed(bundle.terrain),
     roads: cloneRawNonIndexed(bundle.roads),
+    footpaths: cloneRawNonIndexed(bundle.footpaths ?? null),
     intersections: cloneRawNonIndexed(bundle.intersections),
     roadMarkings: cloneRawNonIndexed(bundle.roadMarkings),
     sidewalks: cloneRawNonIndexed(bundle.sidewalks),
@@ -806,6 +814,7 @@ export async function encodeGeometryBundleForCache(
 
   addLayer('terrain', bundle.terrain, true);
   addLayer('roads', bundle.roads);
+  addLayer('footpaths', bundle.footpaths);
   addLayer('intersections', bundle.intersections);
   addLayer('roadMarkings', bundle.roadMarkings);
   addLayer('sidewalks', bundle.sidewalks);
@@ -978,6 +987,7 @@ export async function decodeGeometryBundleFromCache(
       ring: 'near',
       terrain: readIndexed('terrain'),
       roads: readNonIndexed('roads'),
+      footpaths: readNonIndexed('footpaths'),
       intersections: readNonIndexed('intersections'),
       roadMarkings: readNonIndexed('roadMarkings'),
       sidewalks: readNonIndexed('sidewalks'),
@@ -1036,6 +1046,7 @@ export async function decodeGeometryBundleFromCache(
     ring: 'mid',
     terrain: readIndexed('terrain'),
     roads: readNonIndexed('roads'),
+    footpaths: readNonIndexed('footpaths'),
     intersections: readNonIndexed('intersections'),
     roadMarkings: readNonIndexed('roadMarkings'),
     sidewalks: readNonIndexed('sidewalks'),

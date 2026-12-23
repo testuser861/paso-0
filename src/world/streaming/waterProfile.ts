@@ -1,0 +1,510 @@
+import { sampleHeightGridBilinear } from './aburraReaders';
+import type { DecodedHeightGrid, TileWater } from './types';
+
+/** Maximum allowed slope on any generated water triangle (strictly under 2%). */
+export const WATER_MAX_SLOPE = 0.018;
+/** Riverbed depth below computed water surface inside water polygons. */
+export const WATER_RIVERBED_DEPTH_M = 0.5;
+/** Bank slope ratio toward shorelines (1 vertical : 1.5 horizontal). */
+export const WATER_BANK_RUN_PER_M = 1.5;
+/** Window length along the principal axis / polyline for percentile sampling. */
+export const WATER_PROFILE_WINDOW_M = 100.0;
+/** Subtle upward bias above riverbed/terrain so water renders cleanly without z-fighting. */
+export const WATER_SURFACE_BIAS_M = 0.05;
+
+export interface WaterAxisProfile {
+  isPolygon: boolean;
+  /** Reference origin in local tile XZ (polygon centroid or start). */
+  originX: number;
+  originZ: number;
+  /** Unit vector along the longest axis (pointing downstream: high -> low terrain). */
+  axisX: number;
+  axisZ: number;
+  /** Projected range [minS, maxS] along axis. */
+  minS: number;
+  maxS: number;
+  /** Sampled stations along axis (strictly ascending). */
+  stationsS: Float32Array;
+  /** Monotonic non-increasing water surface Y at each station (max |dY/dS| <= WATER_MAX_SLOPE). */
+  waterY: Float32Array;
+  /** For polygon water: contour points in meters. */
+  polyX?: Float32Array;
+  polyZ?: Float32Array;
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+}
+
+export interface TileWaterProfiles {
+  byWaterIndex: Array<WaterAxisProfile | null>;
+  polygons: WaterAxisProfile[];
+}
+
+function sampleRawY(grid: DecodedHeightGrid, tileSizeM: number, lx: number, lz: number): number {
+  const half = tileSizeM * 0.5;
+  const spacing = tileSizeM / Math.max(1, grid.samplesPerSide - 1);
+  return sampleHeightGridBilinear(
+    grid.heightsY,
+    -half,
+    -half,
+    grid.samplesPerSide,
+    grid.samplesPerSide,
+    spacing,
+    lx,
+    lz
+  );
+}
+
+function percentile10(values: number[]): number {
+  if (values.length === 0) return 0;
+  values.sort((a, b) => a - b);
+  const idx = Math.floor(0.1 * (values.length - 1));
+  return values[Math.max(0, Math.min(values.length - 1, idx))];
+}
+
+function pointInPoly(px: number, pz: number, xs: Float32Array, zs: Float32Array): boolean {
+  let inside = false;
+  const n = xs.length;
+  for (let i = 0, j = n - 1; i < n; j = i++) {
+    const xi = xs[i], zi = zs[i];
+    const xj = xs[j], zj = zs[j];
+    const hit = zi > pz !== zj > pz && px < ((xj - xi) * (pz - zi)) / (zj - zi + 1e-12) + xi;
+    if (hit) inside = !inside;
+  }
+  return inside;
+}
+
+/**
+ * Computes a smooth, monotonically non-increasing water elevation array along `stationsS`,
+ * capped so every consecutive interval satisfies |dy / ds| <= WATER_MAX_SLOPE.
+ */
+function smoothMonotonicProfile(
+  stationsS: Float32Array,
+  rawP10: Float32Array,
+  maxSlope: number = WATER_MAX_SLOPE
+): Float32Array {
+  const m = stationsS.length;
+  if (m === 0) return new Float32Array(0);
+  if (m === 1) return new Float32Array(rawP10);
+
+  // Fill any NaN bins by linear interpolation from nearest valid neighbors
+  const filled = new Float32Array(m);
+  for (let i = 0; i < m; i++) filled[i] = rawP10[i];
+  for (let i = 0; i < m; i++) {
+    if (Number.isFinite(filled[i])) continue;
+    let l = i - 1;
+    while (l >= 0 && !Number.isFinite(filled[l])) l--;
+    let r = i + 1;
+    while (r < m && !Number.isFinite(filled[r])) r++;
+    if (l >= 0 && r < m) {
+      const t = (stationsS[i] - stationsS[l]) / Math.max(1e-3, stationsS[r] - stationsS[l]);
+      filled[i] = filled[l] + (filled[r] - filled[l]) * t;
+    } else if (l >= 0) {
+      filled[i] = filled[l];
+    } else if (r < m) {
+      filled[i] = filled[r];
+    } else {
+      filled[i] = 0;
+    }
+  }
+
+  // Smooth with 2 passes of 3-point weighted moving average
+  const smooth = new Float32Array(m);
+  for (let pass = 0; pass < 2; pass++) {
+    for (let i = 0; i < m; i++) {
+      let sum = filled[i] * 2;
+      let w = 2;
+      if (i > 0) { sum += filled[i - 1]; w += 1; }
+      if (i < m - 1) { sum += filled[i + 1]; w += 1; }
+      smooth[i] = sum / w;
+    }
+    filled.set(smooth);
+  }
+
+  // Decide downstream direction (higher end -> lower end)
+  const forwardDown = filled[0] >= filled[m - 1];
+  const out = new Float32Array(m);
+  if (forwardDown) {
+    out[0] = filled[0];
+    for (let i = 1; i < m; i++) {
+      const ds = Math.max(0, stationsS[i] - stationsS[i - 1]);
+      // Non-increasing AND max slope <= maxSlope
+      out[i] = Math.min(out[i - 1], filled[i]);
+      const minAllowed = out[i - 1] - ds * maxSlope;
+      if (out[i] < minAllowed) out[i] = minAllowed;
+    }
+  } else {
+    out[m - 1] = filled[m - 1];
+    for (let i = m - 2; i >= 0; i--) {
+      const ds = Math.max(0, stationsS[i + 1] - stationsS[i]);
+      out[i] = Math.min(out[i + 1], filled[i]);
+      const minAllowed = out[i + 1] - ds * maxSlope;
+      if (out[i] < minAllowed) out[i] = minAllowed;
+    }
+  }
+
+  return out;
+}
+
+/**
+ * Evaluates a `WaterAxisProfile` at local `(x, z)` using piecewise linear interpolation along its axis.
+ * Because `|dY/dS| <= WATER_MAX_SLOPE` on every interval, any triangle evaluated with this function
+ * is mathematically guaranteed to have slope `<= WATER_MAX_SLOPE` (< 2%).
+ */
+export function evalWaterProfileAt(profile: WaterAxisProfile, lx: number, lz: number): number {
+  const s = (lx - profile.originX) * profile.axisX + (lz - profile.originZ) * profile.axisZ;
+  const st = profile.stationsS;
+  const ys = profile.waterY;
+  const m = st.length;
+  if (m === 0) return 0;
+  if (m === 1 || s <= st[0]) return ys[0];
+  if (s >= st[m - 1]) return ys[m - 1];
+  for (let i = 0; i < m - 1; i++) {
+    if (s <= st[i + 1]) {
+      const denom = st[i + 1] - st[i];
+      const t = denom > 1e-5 ? (s - st[i]) / denom : 0;
+      return ys[i] + (ys[i + 1] - ys[i]) * t;
+    }
+  }
+  return ys[m - 1];
+}
+
+/**
+ * Computes the principal axis (longest axis via 2D covariance eigenvector) of a polygon.
+ */
+function computeLongestAxisXZ(
+  px: Float32Array,
+  pz: Float32Array
+): { ox: number; oz: number; ax: number; az: number } {
+  const n = px.length;
+  let mx = 0;
+  let mz = 0;
+  for (let i = 0; i < n; i++) {
+    mx += px[i];
+    mz += pz[i];
+  }
+  mx /= Math.max(1, n);
+  mz /= Math.max(1, n);
+
+  let cxx = 0;
+  let cxz = 0;
+  let czz = 0;
+  for (let i = 0; i < n; i++) {
+    const dx = px[i] - mx;
+    const dz = pz[i] - mz;
+    cxx += dx * dx;
+    cxz += dx * dz;
+    czz += dz * dz;
+  }
+
+  // Largest eigenvector of symmetric 2x2 [[cxx, cxz], [cxz, czz]]
+  const theta = 0.5 * Math.atan2(2 * cxz, cxx - czz);
+  return {
+    ox: mx,
+    oz: mz,
+    ax: Math.cos(theta),
+    az: Math.sin(theta),
+  };
+}
+
+/**
+ * Builds smooth, monotonic (<= 1.8% slope) water surface profiles for every water feature in a tile.
+ * Uses the 10th percentile of terrain heights (filtered grid if available, else raw grid) in 100 m windows.
+ */
+export function buildTileWaterProfiles(
+  water: ReadonlyArray<TileWater> | undefined,
+  grid: DecodedHeightGrid,
+  tileSizeM: number
+): TileWaterProfiles {
+  const byWaterIndex: Array<WaterAxisProfile | null> = new Array(water?.length ?? 0).fill(null);
+  const polygons: WaterAxisProfile[] = [];
+  if (!water || water.length === 0) return { byWaterIndex, polygons };
+
+  const halfTile = tileSizeM * 0.5;
+  const spacing = tileSizeM / Math.max(1, grid.samplesPerSide - 1);
+
+  for (let wi = 0; wi < water.length; wi++) {
+    const w = water[wi];
+    const n = Math.floor(w.ptsDm.length / 2);
+    if (w.isPolygon) {
+      if (n < 3) continue;
+      const px = new Float32Array(n);
+      const pz = new Float32Array(n);
+      let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+      for (let i = 0; i < n; i++) {
+        const x = w.ptsDm[i * 2] * 0.1;
+        const z = w.ptsDm[i * 2 + 1] * 0.1;
+        px[i] = x;
+        pz[i] = z;
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (z < minZ) minZ = z;
+        if (z > maxZ) maxZ = z;
+      }
+
+      const { ox, oz, ax, az } = computeLongestAxisXZ(px, pz);
+      let minS = Infinity;
+      let maxS = -Infinity;
+      for (let i = 0; i < n; i++) {
+        const s = (px[i] - ox) * ax + (pz[i] - oz) * az;
+        if (s < minS) minS = s;
+        if (s > maxS) maxS = s;
+      }
+
+      const span = Math.max(1, maxS - minS);
+      const binCount = Math.max(1, Math.ceil(span / WATER_PROFILE_WINDOW_M));
+      const binLen = span / binCount;
+      const bins: number[][] = Array.from({ length: binCount }, () => []);
+
+      // Sample interior terrain on a 4 m (or grid-spacing) lattice inside the polygon
+      const step = Math.max(4.0, spacing);
+      const xStart = Math.max(-halfTile, minX);
+      const xEnd = Math.min(halfTile, maxX);
+      const zStart = Math.max(-halfTile, minZ);
+      const zEnd = Math.min(halfTile, maxZ);
+      for (let gz = zStart; gz <= zEnd; gz += step) {
+        for (let gx = xStart; gx <= xEnd; gx += step) {
+          if (!pointInPoly(gx, gz, px, pz)) continue;
+          const s = (gx - ox) * ax + (gz - oz) * az;
+          const bi = Math.max(0, Math.min(binCount - 1, Math.floor((s - minS) / binLen)));
+          bins[bi].push(sampleRawY(grid, tileSizeM, gx, gz));
+        }
+      }
+      // Also include contour vertices so very narrow polygons always have samples
+      for (let i = 0; i < n; i++) {
+        const s = (px[i] - ox) * ax + (pz[i] - oz) * az;
+        const bi = Math.max(0, Math.min(binCount - 1, Math.floor((s - minS) / binLen)));
+        if (bins[bi].length < 4) {
+          bins[bi].push(sampleRawY(grid, tileSizeM, px[i], pz[i]));
+        }
+      }
+
+      const stationsS = new Float32Array(binCount);
+      const rawP10 = new Float32Array(binCount);
+      for (let bi = 0; bi < binCount; bi++) {
+        stationsS[bi] = minS + (bi + 0.5) * binLen;
+        rawP10[bi] = bins[bi].length > 0 ? percentile10(bins[bi]) : NaN;
+      }
+
+      // Compute baseline height safely if all bins were empty
+      let anyFinite = false;
+      for (let bi = 0; bi < binCount; bi++) {
+        if (Number.isFinite(rawP10[bi])) { anyFinite = true; break; }
+      }
+      if (!anyFinite) {
+        rawP10.fill(sampleRawY(grid, tileSizeM, ox, oz));
+      }
+
+      const monoY = smoothMonotonicProfile(stationsS, rawP10, WATER_MAX_SLOPE);
+      // Fit a single exact plane y(s) = y0 + slope * (s - meanS) with |slope| <= WATER_MAX_SLOPE.
+      // Because a single plane has constant gradient equal to |slope|, ANY triangle from polygon
+      // triangulation (even skinny concave fans) is mathematically guaranteed <= 1.8% slope.
+      let meanS = 0;
+      let meanY = 0;
+      for (let bi = 0; bi < binCount; bi++) {
+        meanS += stationsS[bi];
+        meanY += monoY[bi];
+      }
+      meanS /= Math.max(1, binCount);
+      meanY /= Math.max(1, binCount);
+      let sxx = 0;
+      let sxy = 0;
+      for (let bi = 0; bi < binCount; bi++) {
+        const ds = stationsS[bi] - meanS;
+        sxx += ds * ds;
+        sxy += ds * (monoY[bi] - meanY);
+      }
+      let slope = sxx > 1e-3 ? sxy / sxx : 0;
+      if (slope > WATER_MAX_SLOPE) slope = WATER_MAX_SLOPE;
+      if (slope < -WATER_MAX_SLOPE) slope = -WATER_MAX_SLOPE;
+
+      const planeS = new Float32Array([minS, maxS]);
+      const planeY = new Float32Array([
+        meanY + slope * (minS - meanS) + WATER_SURFACE_BIAS_M,
+        meanY + slope * (maxS - meanS) + WATER_SURFACE_BIAS_M,
+      ]);
+
+      const prof: WaterAxisProfile = {
+        isPolygon: true,
+        originX: ox,
+        originZ: oz,
+        axisX: ax,
+        axisZ: az,
+        minS,
+        maxS,
+        stationsS: planeS,
+        waterY: planeY,
+        polyX: px,
+        polyZ: pz,
+        minX,
+        maxX,
+        minZ,
+        maxZ,
+      };
+      byWaterIndex[wi] = prof;
+      polygons.push(prof);
+    } else {
+      // Linear river/stream: compute monotonic smoothed profile along polyline arc length
+      if (n < 2) continue;
+      const sx: number[] = new Array(n);
+      const sz: number[] = new Array(n);
+      const arc: number[] = new Array(n);
+      let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+      arc[0] = 0;
+      for (let i = 0; i < n; i++) {
+        const x = w.ptsDm[i * 2] * 0.1;
+        const z = w.ptsDm[i * 2 + 1] * 0.1;
+        sx[i] = x;
+        sz[i] = z;
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (z < minZ) minZ = z;
+        if (z > maxZ) maxZ = z;
+        if (i > 0) arc[i] = arc[i - 1] + Math.hypot(x - sx[i - 1], z - sz[i - 1]);
+      }
+      const totalLen = arc[n - 1];
+      if (totalLen < 0.25) continue;
+
+      const binCount = Math.max(1, Math.ceil(totalLen / WATER_PROFILE_WINDOW_M));
+      const binLen = totalLen / binCount;
+      const bins: number[][] = Array.from({ length: binCount }, () => []);
+      const sampleStep = Math.max(4.0, spacing);
+      for (let k = 0; k < n - 1; k++) {
+        const segLen = arc[k + 1] - arc[k];
+        const steps = Math.max(1, Math.ceil(segLen / sampleStep));
+        for (let st = 0; st <= steps; st++) {
+          const t = st / steps;
+          const px = sx[k] + (sx[k + 1] - sx[k]) * t;
+          const pz = sz[k] + (sz[k + 1] - sz[k]) * t;
+          const s = arc[k] + segLen * t;
+          const bi = Math.max(0, Math.min(binCount - 1, Math.floor(s / binLen)));
+          bins[bi].push(sampleRawY(grid, tileSizeM, px, pz));
+        }
+      }
+
+      const stationsS = new Float32Array(binCount);
+      const rawP10 = new Float32Array(binCount);
+      for (let bi = 0; bi < binCount; bi++) {
+        stationsS[bi] = (bi + 0.5) * binLen;
+        rawP10[bi] = bins[bi].length > 0 ? percentile10(bins[bi]) : NaN;
+      }
+      const waterY = smoothMonotonicProfile(stationsS, rawP10, WATER_MAX_SLOPE);
+      for (let bi = 0; bi < waterY.length; bi++) {
+        waterY[bi] += WATER_SURFACE_BIAS_M;
+      }
+
+      const prof: WaterAxisProfile = {
+        isPolygon: false,
+        originX: 0,
+        originZ: 0,
+        axisX: 1,
+        axisZ: 0,
+        minS: 0,
+        maxS: totalLen,
+        stationsS,
+        waterY,
+        minX,
+        maxX,
+        minZ,
+        maxZ,
+      };
+      byWaterIndex[wi] = prof;
+    }
+  }
+
+  return { byWaterIndex, polygons };
+}
+
+/**
+ * Evaluates a linear stream's monotonic profile height at arc-length `s`.
+ */
+export function evalLinearWaterY(profile: WaterAxisProfile, s: number): number {
+  const st = profile.stationsS;
+  const ys = profile.waterY;
+  const m = st.length;
+  if (m === 0) return 0;
+  if (m === 1 || s <= st[0]) return ys[0];
+  if (s >= st[m - 1]) return ys[m - 1];
+  for (let i = 0; i < m - 1; i++) {
+    if (s <= st[i + 1]) {
+      const denom = st[i + 1] - st[i];
+      const t = denom > 1e-5 ? (s - st[i]) / denom : 0;
+      return ys[i] + (ys[i + 1] - ys[i]) * t;
+    }
+  }
+  return ys[m - 1];
+}
+
+/**
+ * Applies riverbed carving (`waterY - 0.5 m` inside water polygons) and `1:1.5` banks
+ * smoothly toward shorelines on an already-allocated terrain height array.
+ * Leaves tile border vertices locked to preserve seam stitching.
+ */
+export function carveRiverbedsAndBanks(
+  heightsY: Float32Array,
+  rawHeightsY: Float32Array,
+  srcN: number,
+  tileSizeM: number,
+  spacingM: number,
+  waterProfiles: TileWaterProfiles | null
+): void {
+  if (!waterProfiles || waterProfiles.polygons.length === 0) return;
+  const halfTile = tileSizeM * 0.5;
+  const invSpacing = 1 / spacingM;
+  const maxBankSearchM = 28.0;
+
+  for (let pi = 0; pi < waterProfiles.polygons.length; pi++) {
+    const prof = waterProfiles.polygons[pi];
+    const px = prof.polyX;
+    const pz = prof.polyZ;
+    if (!px || !pz || px.length < 3) continue;
+
+    const c0 = Math.max(1, Math.floor((prof.minX - maxBankSearchM + halfTile) * invSpacing));
+    const c1 = Math.min(srcN - 2, Math.ceil((prof.maxX + maxBankSearchM + halfTile) * invSpacing));
+    const r0 = Math.max(1, Math.floor((prof.minZ - maxBankSearchM + halfTile) * invSpacing));
+    const r1 = Math.min(srcN - 2, Math.ceil((prof.maxZ + maxBankSearchM + halfTile) * invSpacing));
+
+    const pLen = px.length;
+    for (let rz = r0; rz <= r1; rz++) {
+      const gz = -halfTile + rz * spacingM;
+      const rowOff = rz * srcN;
+      for (let cx = c0; cx <= c1; cx++) {
+        const gx = -halfTile + cx * spacingM;
+        const idx = rowOff + cx;
+        const inside = pointInPoly(gx, gz, px, pz);
+        const wY = evalWaterProfileAt(prof, gx, gz);
+        const bedY = wY - WATER_RIVERBED_DEPTH_M;
+
+        if (inside) {
+          // Riverbed strictly below water surface
+          heightsY[idx] = Math.min(heightsY[idx], bedY);
+          continue;
+        }
+
+        // Compute unsigned distance to polygon boundary for 1:1.5 bank transition
+        let minDistSq = Infinity;
+        for (let i = 0, j = pLen - 1; i < pLen; j = i++) {
+          const ax = px[j], az = pz[j];
+          const vx = px[i] - ax, vz = pz[i] - az;
+          const lenSq = vx * vx + vz * vz;
+          let t = lenSq > 1e-8 ? ((gx - ax) * vx + (gz - az) * vz) / lenSq : 0;
+          if (t < 0) t = 0;
+          else if (t > 1) t = 1;
+          const dx = gx - (ax + vx * t);
+          const dz = gz - (az + vz * t);
+          const dSq = dx * dx + dz * dz;
+          if (dSq < minDistSq) minDistSq = dSq;
+        }
+        const dist = Math.sqrt(minDistSq);
+        if (dist > maxBankSearchM) continue;
+
+        // 1:1.5 bank rising away from riverbed toward shore / surrounding terrain
+        const maxBankY = bedY + dist / WATER_BANK_RUN_PER_M;
+        if (rawHeightsY[idx] > bedY && heightsY[idx] > maxBankY) {
+          heightsY[idx] = maxBankY;
+        }
+      }
+    }
+  }
+}

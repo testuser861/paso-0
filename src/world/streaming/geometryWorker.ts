@@ -2,6 +2,7 @@ import {
   buildTileMidGeometryBundle,
   buildTileNearGeometryBundle,
   type NeighborHeightGrids,
+  type NeighborTileData,
 } from './aburraGeometry';
 import {
   collectBundleTransferables,
@@ -34,6 +35,7 @@ export type GeometryWorkerRequest =
       tile: TileData;
       grid: DecodedHeightGrid;
       neighbors: NeighborHeightGrids;
+      neighborTiles?: NeighborTileData;
       tileSize: number;
       heightSpacing: number;
     }
@@ -117,7 +119,8 @@ export function handleGeometryBuildRequest(
               req.tileSize,
               req.heightSpacing,
               req.neighbors,
-              globalGraph
+              globalGraph,
+              req.neighborTiles
             )
           )
         : toSerializableMidBundle(
@@ -127,7 +130,8 @@ export function handleGeometryBuildRequest(
               req.tileSize,
               req.heightSpacing,
               req.neighbors,
-              globalGraph
+              globalGraph,
+              req.neighborTiles
             )
           );
     const byteLength = estimateSerializedBundleBytes(bundle);

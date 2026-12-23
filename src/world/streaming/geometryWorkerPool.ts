@@ -1,4 +1,4 @@
-import type { NeighborHeightGrids } from './aburraGeometry';
+import type { NeighborHeightGrids, NeighborTileData } from './aburraGeometry';
 import {
   cloneSerializableBundle,
   collectBundleTransferables,
@@ -22,6 +22,7 @@ export interface GeometryBuildTaskInput {
   tile: TileData;
   grid: DecodedHeightGrid;
   neighbors: NeighborHeightGrids;
+  neighborTiles?: NeighborTileData;
   tileSize: number;
   heightSpacing: number;
   /** Lower number = higher priority (near < mid). */
@@ -511,6 +512,7 @@ export class GeometryWorkerPool {
             tile: task.input.tile,
             grid: gClone.grid,
             neighbors: nClone.neighbors,
+            neighborTiles: task.input.neighborTiles,
             tileSize: task.input.tileSize,
             heightSpacing: task.input.heightSpacing,
           } satisfies GeometryWorkerRequest,
@@ -538,6 +540,7 @@ export class GeometryWorkerPool {
       tile: task.input.tile,
       grid: task.input.grid,
       neighbors: task.input.neighbors,
+      neighborTiles: task.input.neighborTiles,
       tileSize: task.input.tileSize,
       heightSpacing: task.input.heightSpacing,
     };

@@ -791,12 +791,29 @@ export class AburraStreamingWorld {
     return { grids: { north, south, west, east, nw, ne, sw, se }, mask };
   }
 
+  private computeNeighborTiles(ix: number, iz: number) {
+    return {
+      north: this.streamer.getTile(`${ix}_${iz - 1}`),
+      south: this.streamer.getTile(`${ix}_${iz + 1}`),
+      west: this.streamer.getTile(`${ix - 1}_${iz}`),
+      east: this.streamer.getTile(`${ix + 1}_${iz}`),
+      nw: this.streamer.getTile(`${ix - 1}_${iz - 1}`),
+      ne: this.streamer.getTile(`${ix + 1}_${iz - 1}`),
+      sw: this.streamer.getTile(`${ix - 1}_${iz + 1}`),
+      se: this.streamer.getTile(`${ix + 1}_${iz + 1}`),
+    };
+  }
+
   private notifyNeighborsOfHeight(ix: number, iz: number): void {
     const dirs: ReadonlyArray<readonly [number, number]> = [
       [ix, iz - 1],
       [ix, iz + 1],
       [ix - 1, iz],
       [ix + 1, iz],
+      [ix - 1, iz - 1],
+      [ix + 1, iz - 1],
+      [ix - 1, iz + 1],
+      [ix + 1, iz + 1],
     ];
     for (let i = 0; i < dirs.length; i++) {
       const nKey = `${dirs[i][0]}_${dirs[i][1]}`;
@@ -935,6 +952,7 @@ export class AburraStreamingWorld {
     };
 
     // 1) ALWAYS dispatch to worker pool immediately — NEVER block on IndexedDB!
+    const neighborTiles = this.computeNeighborTiles(tile.ix, tile.iz);
     const pool = this.geometryPool;
     const job = pool.enqueue({
       tileKey: key,
@@ -942,6 +960,7 @@ export class AburraStreamingWorld {
       tile,
       grid,
       neighbors,
+      neighborTiles,
       tileSize: manifest.tileSize,
       heightSpacing: manifest.heightSpacing,
       priority,
@@ -1233,6 +1252,7 @@ export class AburraStreamingWorld {
     if (!manifest || !tile || !grid) return false;
 
     const { grids: neighbors, mask: neighborMask } = this.computeNeighborGrids(tile.ix, tile.iz);
+    const neighborTiles = this.computeNeighborTiles(tile.ix, tile.iz);
     const globalGraph = this.streamer.getGraph();
     const bundle: SerializableTileBundle =
       ring === 'near'
@@ -1243,7 +1263,8 @@ export class AburraStreamingWorld {
               manifest.tileSize,
               manifest.heightSpacing,
               neighbors,
-              globalGraph
+              globalGraph,
+              neighborTiles
             )
           )
         : toSerializableMidBundle(
@@ -1253,7 +1274,8 @@ export class AburraStreamingWorld {
               manifest.tileSize,
               manifest.heightSpacing,
               neighbors,
-              globalGraph
+              globalGraph,
+              neighborTiles
             )
           );
     return this.mountTileFromBundle(key, ring, bundle, neighborMask);
@@ -1439,6 +1461,7 @@ export class AburraStreamingWorld {
 
       addMesh(bundle.green, this.materials.green, 'green', false, 0, false, true);
       addMesh(bundle.plazas, plazaMat, 'plazas', false, 1, false, true);
+      addMesh(bundle.footpaths ?? null, plazaMat, 'footpaths', false, 1, false, true);
       addMesh(bundle.roads, this.materials.roads, 'roads', false, 2, false, true);
       addMesh(
         bundle.intersections ?? null,
@@ -1482,6 +1505,7 @@ export class AburraStreamingWorld {
     } else if (bundle.ring === 'mid') {
       addMesh(bundle.green, this.materials.green, 'green', false, 0, false, true);
       addMesh(bundle.plazas, plazaMat, 'plazas', false, 1, false, true);
+      addMesh(bundle.footpaths ?? null, plazaMat, 'footpaths', false, 1, false, true);
       addMesh(bundle.roads, this.materials.roads, 'roads', false, 2, false, true);
       addMesh(
         bundle.intersections ?? null,

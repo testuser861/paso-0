@@ -1244,7 +1244,8 @@ function buildCornerCurve(
 
 /**
  * Computes junction polygon boundary from ordered legs and per-corner radii,
- * checking for self-intersection and falling back to halved radii -> convex hull.
+ * checking for self-intersection and falling back to halved radii -> zero radii ->
+ * collapsed acute-fork split apex (non-self-intersecting, no hull) -> emergency convex hull.
  */
 function buildJunctionPolygon(
   legs: JunctionLeg[],
@@ -1283,7 +1284,6 @@ function buildJunctionPolygon(
       const gap = normalizeAngleDiffPositive(legA.angle, legB.angle);
 
       // Push leg A left edge -> leg A right edge (exact leg mouth edge)
-      const legStartIdx = polyX.length;
       polyX.push(legA.leftX);
       polyZ.push(legA.leftZ);
       polyEdgeIsLeg.push(true); // edge legStartIdx -> legStartIdx+1 is the leg mouth
@@ -1297,11 +1297,186 @@ function buildJunctionPolygon(
         polyZ.push(curve.ptsZ[s]);
         polyEdgeIsLeg.push(false);
       }
-      void legStartIdx;
     }
   };
 
-  for (let attempt = 0; attempt < 7; attempt++) {
+  /**
+   * Resolves bowtie self-intersections between adjacent acute-angle legs by advancing
+   * their mouths to a non-overlapping distance OR collapsing the inverted inner corner
+   * (legA.right <-> legB.left) onto a shared split apex.
+   */
+  const tryAssembleWithAcuteCollapse = (): boolean => {
+    // Check each adjacent corner (legA.right -> legB.left); if legA's mouth overlaps legB's mouth
+    // or the corner goes backwards relative to the radial ordering around center, merge those two
+    // inner vertices at their midpoint / ray intersection.
+    const cCorners: JunctionCornerCurve[] = [];
+    const cX: number[] = [];
+    const cZ: number[] = [];
+    const cIsLeg: boolean[] = [];
+
+    const rightXArr = new Array<number>(k);
+    const rightZArr = new Array<number>(k);
+    const leftXArr = new Array<number>(k);
+    const leftZArr = new Array<number>(k);
+    for (let i = 0; i < k; i++) {
+      leftXArr[i] = legs[i].leftX;
+      leftZArr[i] = legs[i].leftZ;
+      rightXArr[i] = legs[i].rightX;
+      rightZArr[i] = legs[i].rightZ;
+    }
+
+    for (let i = 0; i < k; i++) {
+      const ni = (i + 1) % k;
+      const a = legs[i];
+      const b = legs[ni];
+      const gap = normalizeAngleDiffPositive(a.angle, b.angle);
+      if (gap < Math.PI * 0.45) {
+        // Test whether legA.right and legB.left cross in angular order around center
+        const angR = Math.atan2(rightZArr[i] - centerZ, rightXArr[i] - centerX);
+        const angL = Math.atan2(leftZArr[ni] - centerZ, leftXArr[ni] - centerX);
+        const innerGap = normalizeAngleDiffPositive(angR, angL);
+        const segCross =
+          ((rightXArr[i] - leftXArr[i]) * (leftZArr[ni] - leftZArr[i]) -
+            (rightZArr[i] - leftZArr[i]) * (leftXArr[ni] - leftXArr[i])) > 0 &&
+          ((leftXArr[ni] - rightXArr[i]) * (rightZArr[ni] - rightZArr[i]) -
+            (leftZArr[ni] - rightZArr[i]) * (rightXArr[ni] - rightXArr[i])) < 0;
+        if (innerGap > Math.PI || segCross) {
+          // Collapse the inverted inner vertices to their midpoint (clamped outside center)
+          const mx = 0.5 * (rightXArr[i] + leftXArr[ni]);
+          const mz = 0.5 * (rightZArr[i] + leftZArr[ni]);
+          rightXArr[i] = mx;
+          rightZArr[i] = mz;
+          leftXArr[ni] = mx;
+          leftZArr[ni] = mz;
+        }
+      }
+    }
+
+    for (let i = 0; i < k; i++) {
+      const ni = (i + 1) % k;
+      const a = legs[i];
+      const b = legs[ni];
+      const ldx = leftXArr[i] - rightXArr[i];
+      const ldz = leftZArr[i] - rightZArr[i];
+      const mouthLen = Math.hypot(ldx, ldz);
+      if (mouthLen > 0.05) {
+        cX.push(leftXArr[i]);
+        cZ.push(leftZArr[i]);
+        cIsLeg.push(true);
+      }
+      const gap = Math.hypot(leftXArr[ni] - rightXArr[i], leftZArr[ni] - rightZArr[i]);
+      const ptsX = gap > 0.05 ? [rightXArr[i], leftXArr[ni]] : [rightXArr[i]];
+      const ptsZ = gap > 0.05 ? [rightZArr[i], leftZArr[ni]] : [rightZArr[i]];
+      const outNX: number[] = [];
+      const outNZ: number[] = [];
+      for (let s = 0; s < ptsX.length; s++) {
+        let nx = ptsX[s] - centerX;
+        let nz = ptsZ[s] - centerZ;
+        const nl = Math.hypot(nx, nz) || 1;
+        outNX.push(nx / nl);
+        outNZ.push(nz / nl);
+      }
+      cCorners.push({
+        legIndexA: i,
+        legIndexB: ni,
+        ptsX,
+        ptsZ,
+        outNX,
+        outNZ,
+        isStraight: true,
+        effectiveRadiusM: 0,
+      });
+      cX.push(rightXArr[i]);
+      cZ.push(rightZArr[i]);
+      cIsLeg.push(false);
+      void a;
+      void b;
+    }
+
+    // Remove near-duplicate consecutive vertices so ShapeUtils triangulates cleanly
+    const fX: number[] = [];
+    const fZ: number[] = [];
+    const fLeg: boolean[] = [];
+    for (let i = 0; i < cX.length; i++) {
+      if (fX.length > 0 && Math.hypot(cX[i] - fX[fX.length - 1], cZ[i] - fZ[fZ.length - 1]) < 0.05) {
+        fLeg[fLeg.length - 1] = fLeg[fLeg.length - 1] || cIsLeg[i];
+        continue;
+      }
+      fX.push(cX[i]);
+      fZ.push(cZ[i]);
+      fLeg.push(cIsLeg[i]);
+    }
+    if (fX.length >= 3 && Math.hypot(fX[0] - fX[fX.length - 1], fZ[0] - fZ[fZ.length - 1]) < 0.05) {
+      fX.pop();
+      fZ.pop();
+      fLeg.pop();
+    }
+
+    if (fX.length >= 3 && !isPolygonSelfIntersecting(fX, fZ)) {
+      corners = cCorners;
+      polyX = fX;
+      polyZ = fZ;
+      polyEdgeIsLeg = fLeg;
+      return true;
+    }
+    return false;
+  };
+
+  /**
+   * Computes a simple radial polygon ordered by angle around `(centerX, centerZ)` from all leg
+   * mouth endpoints (never convex hull unless radial ordering itself self-intersects).
+   */
+  const tryAssembleSimpleRadial = (): boolean => {
+    interface RPt { x: number; z: number; ang: number; legIdx: number; isLeft: boolean }
+    const pts: RPt[] = [];
+    for (let i = 0; i < k; i++) {
+      const l = legs[i];
+      pts.push({
+        x: l.leftX,
+        z: l.leftZ,
+        ang: Math.atan2(l.leftZ - centerZ, l.leftX - centerX),
+        legIdx: i,
+        isLeft: true,
+      });
+      pts.push({
+        x: l.rightX,
+        z: l.rightZ,
+        ang: Math.atan2(l.rightZ - centerZ, l.rightX - centerX),
+        legIdx: i,
+        isLeft: false,
+      });
+    }
+    pts.sort((a, b) => a.ang - b.ang);
+    const rX: number[] = [];
+    const rZ: number[] = [];
+    const rLeg: boolean[] = [];
+    for (let i = 0; i < pts.length; i++) {
+      const p = pts[i];
+      if (rX.length > 0 && Math.hypot(p.x - rX[rX.length - 1], p.z - rZ[rZ.length - 1]) < 0.05) {
+        continue;
+      }
+      rX.push(p.x);
+      rZ.push(p.z);
+      const nextP = pts[(i + 1) % pts.length];
+      rLeg.push(p.legIdx === nextP.legIdx);
+    }
+    if (rX.length >= 3 && Math.hypot(rX[0] - rX[rX.length - 1], rZ[0] - rZ[rZ.length - 1]) < 0.05) {
+      rX.pop();
+      rZ.pop();
+      rLeg.pop();
+    }
+    if (rX.length >= 3 && !isPolygonSelfIntersecting(rX, rZ)) {
+      corners = [];
+      polyX = rX;
+      polyZ = rZ;
+      polyEdgeIsLeg = rLeg;
+      return true;
+    }
+    return false;
+  };
+
+  let solved = false;
+  for (let attempt = 0; attempt < 6; attempt++) {
     if (attempt === 5) {
       for (let i = 0; i < k; i++) {
         radii[i] = 0;
@@ -1309,42 +1484,51 @@ function buildJunctionPolygon(
     }
     assemble();
     if (!isPolygonSelfIntersecting(polyX, polyZ) && polyX.length >= 3) {
+      solved = true;
       break;
     }
     if (attempt < 4) {
       for (let i = 0; i < k; i++) {
         radii[i] *= 0.5;
       }
-    } else if (attempt === 6) {
-      // Last resort: convex hull of trimmed leg endpoints
-      const hx: number[] = [];
-      const hz: number[] = [];
+    }
+  }
+
+  if (!solved) {
+    solved = tryAssembleWithAcuteCollapse();
+  }
+  if (!solved) {
+    solved = tryAssembleSimpleRadial();
+  }
+  if (!solved) {
+    // Emergency last resort: convex hull of trimmed leg endpoints
+    const hx: number[] = [];
+    const hz: number[] = [];
+    for (let i = 0; i < k; i++) {
+      hx.push(legs[i].leftX, legs[i].rightX);
+      hz.push(legs[i].leftZ, legs[i].rightZ);
+    }
+    const hull = computeConvexHull(hx, hz);
+    polyX = hull.x;
+    polyZ = hull.z;
+    polyEdgeIsLeg = new Array(polyX.length).fill(false);
+    // Mark hull edges matching a leg mouth
+    for (let e = 0; e < polyX.length; e++) {
+      const e1 = (e + 1) % polyX.length;
       for (let i = 0; i < k; i++) {
-        hx.push(legs[i].leftX, legs[i].rightX);
-        hz.push(legs[i].leftZ, legs[i].rightZ);
-      }
-      const hull = computeConvexHull(hx, hz);
-      polyX = hull.x;
-      polyZ = hull.z;
-      polyEdgeIsLeg = new Array(polyX.length).fill(false);
-      // Mark hull edges matching a leg mouth
-      for (let e = 0; e < polyX.length; e++) {
-        const e1 = (e + 1) % polyX.length;
-        for (let i = 0; i < k; i++) {
-          const d0 =
-            Math.hypot(polyX[e] - legs[i].leftX, polyZ[e] - legs[i].leftZ) +
-            Math.hypot(polyX[e1] - legs[i].rightX, polyZ[e1] - legs[i].rightZ);
-          const d1 =
-            Math.hypot(polyX[e] - legs[i].rightX, polyZ[e] - legs[i].rightZ) +
-            Math.hypot(polyX[e1] - legs[i].leftX, polyZ[e1] - legs[i].leftZ);
-          if (d0 < 0.08 || d1 < 0.08) {
-            polyEdgeIsLeg[e] = true;
-            break;
-          }
+        const d0 =
+          Math.hypot(polyX[e] - legs[i].leftX, polyZ[e] - legs[i].leftZ) +
+          Math.hypot(polyX[e1] - legs[i].rightX, polyZ[e1] - legs[i].rightZ);
+        const d1 =
+          Math.hypot(polyX[e] - legs[i].rightX, polyZ[e] - legs[i].rightZ) +
+          Math.hypot(polyX[e1] - legs[i].leftX, polyZ[e1] - legs[i].leftZ);
+        if (d0 < 0.08 || d1 < 0.08) {
+          polyEdgeIsLeg[e] = true;
+          break;
         }
       }
-      usedConvexHull = true;
     }
+    usedConvexHull = true;
   }
 
   // Triangulate with Three.js ShapeUtils (expects Vector2 array in XY; we pass (x, z))
@@ -1356,8 +1540,7 @@ function buildJunctionPolygon(
   const triIndices: number[] = [];
   for (let t = 0; t < rawTris.length; t++) {
     const [ia, ib, ic] = rawTris[t];
-    // Guarantee upward (+Y) normal in XZ space:
-    // Cross(B-A, C-A) in (x, 0, z) has ny = (az - cz)*(bx - ax) - (ax - cx)*(bz - az) = (bz - az)*(cx - ax) - (bx - ax)*(cz - az)
+    // Guarantee upward (+Y) normal in XZ space
     const ny = (polyZ[ib] - polyZ[ia]) * (polyX[ic] - polyX[ia]) - (polyX[ib] - polyX[ia]) * (polyZ[ic] - polyZ[ia]);
     if (ny >= 0) {
       triIndices.push(ia, ib, ic);
@@ -1424,9 +1607,8 @@ function computeLegTrimDist(legs: ReadonlyArray<JunctionLeg>, idx: number): numb
       s = (nbr.widthM * 0.5 + leg.widthM * 0.5 * Math.cos(gap)) / sinG;
     }
 
-    // Clamp `s` on very acute forks so a single 10°-25° merge doesn't swallow 20 m of roadway
-    // while giving normal 30°-90° intersections full non-overlapping clearance.
-    const maxS = Math.min(13.5, 0.75 * (leg.widthM + nbr.widthM));
+    // Allow wider trim clearance on acute forks (up to maxT) so inner leg edges separate cleanly
+    const maxS = Math.min(JUNCTION_MAX_TRIM_M - 1.5, Math.max(13.5, 1.15 * (leg.widthM + nbr.widthM)));
     if (s > maxS) s = maxS;
 
     // Compact urban curb fillet radius proportional to the narrower road
@@ -1583,9 +1765,11 @@ export function computeTileJunctionNetwork(
     for (let k = s; k < e; k++) {
       if (topo.uRoadClass[k] < minCls) minCls = topo.uRoadClass[k];
     }
+    // Any node within 45 m of a tile border (inside or outside) uses global roadClass default width
+    // so both neighboring tiles compute identical clustering, leg widths, trims, and surface planes.
     const w =
-      Math.abs(Math.abs(gx[nid] - tileCenterX) - halfTile) <= 20 ||
-      Math.abs(Math.abs(gz[nid] - tileCenterZ) - halfTile) <= 20
+      Math.abs(gx[nid] - tileCenterX) >= halfTile - 45 ||
+      Math.abs(gz[nid] - tileCenterZ) >= halfTile - 45
         ? defaultRoadWidthForClass(minCls)
         : (nodeMaxWidth.get(nid) ?? defaultRoadWidthForClass(minCls));
     candidates.push(nid);
@@ -1723,8 +1907,8 @@ export function computeTileJunctionNetwork(
     // roadClass default width guarantees both neighboring tiles compute the exact same
     // leg widths, trim distances, corner curves, and flat surfaceY regardless of load order.
     const isNearTileBorder =
-      Math.abs(Math.abs(centerX) - halfTile) <= 20 ||
-      Math.abs(Math.abs(centerZ) - halfTile) <= 20;
+      Math.abs(centerX) >= halfTile - 40 ||
+      Math.abs(centerZ) >= halfTile - 40;
 
     // Collect external legs leaving the cluster, deduplicating multiple cluster nodes targeting the same external node
     const legs: JunctionLeg[] = [];
@@ -2032,6 +2216,16 @@ export function splitAndTrimRoadsAtJunctions(
     }
 
     if (!anyJunction) {
+      let totalLen = 0;
+      for (let k = 0; k < n - 1; k++) {
+        totalLen += Math.hypot(
+          (pts[(k + 1) * 2] - pts[k * 2]) * 0.1,
+          (pts[(k + 1) * 2 + 1] - pts[k * 2 + 1]) * 0.1
+        );
+      }
+      if (totalLen < 3.0) {
+        continue;
+      }
       out.push({
         road: r,
         startJunction: null,
@@ -2147,6 +2341,11 @@ export function splitAndTrimRoadsAtJunctions(
         }
       }
       if (remLen < 0.05) {
+        startIdx = endIdx;
+        continue;
+      }
+      // Discard dangling vehicular stubs < 3 m that do not connect two junctions
+      if (r.roadClass <= MAX_VEHICULAR_ROAD_CLASS && remLen < 3.0 && !(startLeg && endLeg)) {
         startIdx = endIdx;
         continue;
       }
