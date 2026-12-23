@@ -556,6 +556,7 @@ export const CaldasWorld: React.FC<CaldasWorldProps> = ({
   const [showRoadInspector, setShowRoadInspector] = useState(false);
   const [roadInspectorHit, setRoadInspectorHit] = useState<RoadInspectorHit | null>(null);
   const [showInvariantColors, setShowInvariantColors] = useState(false);
+  const [useDtm, setUseDtm] = useState(true);
   const [invariantSummary, setInvariantSummary] = useState<{
     tileKey: string | null;
     counts: Partial<Record<InvariantId, number>>;
@@ -1634,6 +1635,15 @@ export const CaldasWorld: React.FC<CaldasWorldProps> = ({
       } else {
         setInvariantSummary({ tileKey: null, counts: {} });
       }
+      return next;
+    });
+  }, []);
+
+  const handleDevToggleUseDtm = useCallback(() => {
+    setUseDtm((prev) => {
+      const next = !prev;
+      const adapter = engineRef.current?.getValleAdapter();
+      adapter?.setUseDtm(next);
       return next;
     });
   }, []);
@@ -3276,6 +3286,9 @@ export const CaldasWorld: React.FC<CaldasWorldProps> = ({
               onToggleRoadInspector={handleDevToggleRoadInspector}
               showInvariantColors={showInvariantColors}
               onToggleInvariantColors={handleDevToggleInvariantColors}
+              useDtm={useDtm}
+              hasDtmAvailable={engineRef.current?.getValleAdapter()?.hasDtmAvailable() ?? false}
+              onToggleUseDtm={handleDevToggleUseDtm}
               onClearTreeCache={handleDevClearTreeCache}
               onClearGeometryCache={handleDevClearGeometryCache}
               vibrationEnabled={gamepadControls.vibration}

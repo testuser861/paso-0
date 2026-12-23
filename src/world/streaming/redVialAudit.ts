@@ -123,6 +123,8 @@ export interface TileInvariantCounts {
   i15OsmLengthM: number;
   i16UrbanWindowCount: number;
   i16DsmStdDevSum: number;
+  i16DtmWindowCount: number;
+  i16DtmStdDevSum: number;
 }
 
 export interface TileAuditResult {
@@ -152,6 +154,10 @@ export interface AuditTileOptions {
   maxMarkers?: number;
   /** Include triangle coordinates on markers (needed for in-game overlay). Default: false. */
   captureTriangles?: boolean;
+  /** Optional raw DSM grid (h_) for I16 baseline when heightGrid is already DTM (d_). */
+  dsmGrid?: DecodedHeightGrid | null;
+  /** Optional Phase 1 DTM grid (d_) for I16 reduction calculation. */
+  dtmGrid?: DecodedHeightGrid | null;
 }
 
 interface Tri2D {
@@ -510,6 +516,8 @@ function createEmptyCounts(): TileInvariantCounts {
     i15OsmLengthM: 0,
     i16UrbanWindowCount: 0,
     i16DsmStdDevSum: 0,
+    i16DtmWindowCount: 0,
+    i16DtmStdDevSum: 0,
   };
 }
 
@@ -1422,7 +1430,9 @@ export function auditTileBundle(
     }
   }
 
-  // --- I16: DTM urbano (baseline DSM roughness in 50 m windows where buildings exist) ---
+  // --- I16: DTM urbano (reducción de rugosidad en ventanas de 50 m con edificios) ---
+  const dsmHeightsI16 = opts.dsmGrid ? opts.dsmGrid.heightsY : rawY;
+  const dtmHeightsI16 = opts.dtmGrid ? opts.dtmGrid.heightsY : (grid.isDtm ? rawY : null);
   const winCells = Math.max(2, Math.round(50 / heightSpacingM));
   for (let r0 = 0; r0 + winCells <= srcN; r0 += winCells) {
     for (let c0 = 0; c0 + winCells <= srcN; c0 += winCells) {
@@ -1445,7 +1455,7 @@ export function auditTileBundle(
       let cnt = 0;
       for (let r = r0; r < r0 + winCells; r++) {
         for (let c = c0; c < c0 + winCells; c++) {
-          sum += rawY[r * srcN + c];
+          sum += dsmHeightsI16[r * srcN + c];
           cnt++;
         }
       }
@@ -1453,7 +1463,7 @@ export function auditTileBundle(
       let varSum = 0;
       for (let r = r0; r < r0 + winCells; r++) {
         for (let c = c0; c < c0 + winCells; c++) {
-          const d = rawY[r * srcN + c] - mean;
+          const d = dsmHeightsI16[r * srcN + c] - mean;
           varSum += d * d;
         }
       }
@@ -1462,6 +1472,24 @@ export function auditTileBundle(
       if (std <= 5.0) {
         counts.i16UrbanWindowCount++;
         counts.i16DsmStdDevSum += std;
+        if (dtmHeightsI16 && dtmHeightsI16.length === rawY.length) {
+          let dtmSum = 0;
+          for (let r = r0; r < r0 + winCells; r++) {
+            for (let c = c0; c < c0 + winCells; c++) {
+              dtmSum += dtmHeightsI16[r * srcN + c];
+            }
+          }
+          const dtmMean = dtmSum / cnt;
+          let dtmVar = 0;
+          for (let r = r0; r < r0 + winCells; r++) {
+            for (let c = c0; c < c0 + winCells; c++) {
+              const d = dtmHeightsI16[r * srcN + c] - dtmMean;
+              dtmVar += d * d;
+            }
+          }
+          counts.i16DtmWindowCount++;
+          counts.i16DtmStdDevSum += Math.sqrt(dtmVar / cnt);
+        }
       }
     }
   }

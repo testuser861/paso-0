@@ -36,7 +36,7 @@ export interface ParsedMapPack {
 export interface PackTarget {
   packUrl: string;
   entryName: string;
-  packKind: 'p' | 'f';
+  packKind: 'p' | 'f' | 'n';
   sx: number;
   sz: number;
 }
@@ -49,6 +49,7 @@ export interface PackAwareFetchOptions {
 const TILE_PATH_RE = /^(.*\/)?(tiles\/(?:t_(\d+)_(\d+)\.json\.gz|h_(\d+)_(\d+)\.bin\.gz))$/;
 const LOD_PATH_RE = /^(.*\/)?(lod\/l_(\d+)_(\d+)\.json\.gz)$/;
 const BASE_PATH_RE = /^(.*\/)?(base\/b_(\d+)_(\d+)\.bin\.gz)$/;
+const NET_DTM_PATH_RE = /^(.*\/)?net\/(d_(\d+)_(\d+))$/;
 
 function compareNamesDeterministic(a: string, b: string): number {
   if (a < b) return -1;
@@ -143,6 +144,24 @@ export function resolvePackTarget(url: string): PackTarget | null {
       packUrl: `${prefix}packs/f_${sx}_${sz}.bin${suffix}`,
       entryName,
       packKind: 'f',
+      sx,
+      sz,
+    };
+  }
+
+  const netDtmMatch = NET_DTM_PATH_RE.exec(pathPart);
+  if (netDtmMatch) {
+    const prefix = netDtmMatch[1] ?? '';
+    const entryName = netDtmMatch[2];
+    const ix = Number(netDtmMatch[3]);
+    const iz = Number(netDtmMatch[4]);
+    if (!Number.isFinite(ix) || !Number.isFinite(iz)) return null;
+    const sx = Math.floor(ix / SUPERTILE_TILE_SPAN);
+    const sz = Math.floor(iz / SUPERTILE_TILE_SPAN);
+    return {
+      packUrl: `${prefix}net/n_${sx}_${sz}.bin${suffix}`,
+      entryName,
+      packKind: 'n',
       sx,
       sz,
     };

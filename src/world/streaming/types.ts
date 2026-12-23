@@ -210,6 +210,26 @@ export interface BaseTerrainIndex {
   files: string[];
 }
 
+export interface NetIndex {
+  version: number;
+  fechaGeneracion: string;
+  fuentes: {
+    manifest: string;
+    packs: string[];
+    tilesTotal: number;
+  };
+  hashEntrada: string;
+  parametros: Record<string, unknown>;
+  /**
+   * Per-tile signed integer offset in centimeters relative to heightBase.
+   * When omitted or 0, stored Int16 cm values are directly relative to heightBase.
+   * Formula: cmAboveHeightBase = (tileOffsetsCm[key] ?? 0) + rawInt16Cm.
+   */
+  tileOffsetsCm: Record<string, number>;
+  /** Sorted list of tile keys ("ix_iz") that have a d_ grid inside net/n_{sx}_{sz}.bin */
+  tiles: string[];
+}
+
 export interface DecodedHeightGrid {
   /** Raw signed Int16 samples in decimeters relative to heightBase */
   heightsDm: Int16Array;
@@ -219,6 +239,8 @@ export interface DecodedHeightGrid {
   heightBase: number;
   minGameY: number;
   maxGameY: number;
+  /** True when decoded from a Phase 1 DTM grid (d_ in net/n_*.bin) */
+  isDtm?: boolean;
 }
 
 export interface DecodedGraphBin {
@@ -265,11 +287,12 @@ export interface StreamingBudgets {
   vehicleMaxLookaheadM: number;
 }
 
-export type StreamResourceKind = 'manifest' | 'baseIndex' | 'tile' | 'height' | 'lod' | 'base' | 'graph';
+export type StreamResourceKind = 'manifest' | 'baseIndex' | 'netIndex' | 'tile' | 'height' | 'dtm' | 'lod' | 'base' | 'graph';
 
 export type WorkerRequestMessage =
   | { type: 'load'; requestId: number; kind: 'manifest'; url: string }
   | { type: 'load'; requestId: number; kind: 'baseIndex'; url: string }
+  | { type: 'load'; requestId: number; kind: 'netIndex'; url: string }
   | { type: 'load'; requestId: number; kind: 'tile'; key: string; url: string }
   | {
       type: 'load';
@@ -279,6 +302,16 @@ export type WorkerRequestMessage =
       url: string;
       samplesPerSide: number;
       heightBase: number;
+    }
+  | {
+      type: 'load';
+      requestId: number;
+      kind: 'dtm';
+      key: string;
+      url: string;
+      samplesPerSide: number;
+      heightBase: number;
+      offsetCm: number;
     }
   | { type: 'load'; requestId: number; kind: 'lod'; key: string; url: string }
   | {
@@ -296,11 +329,21 @@ export type WorkerRequestMessage =
 export type WorkerResponseMessage =
   | { type: 'ok'; requestId: number; kind: 'manifest'; manifest: AburraManifest; byteLength: number }
   | { type: 'ok'; requestId: number; kind: 'baseIndex'; baseIndex: BaseTerrainIndex; byteLength: number }
+  | { type: 'ok'; requestId: number; kind: 'netIndex'; netIndex: NetIndex; byteLength: number }
   | { type: 'ok'; requestId: number; kind: 'tile'; key: string; tile: TileData; byteLength: number; sourceHash?: string }
   | {
       type: 'ok';
       requestId: number;
       kind: 'height';
+      key: string;
+      grid: DecodedHeightGrid;
+      byteLength: number;
+      sourceHash?: string;
+    }
+  | {
+      type: 'ok';
+      requestId: number;
+      kind: 'dtm';
       key: string;
       grid: DecodedHeightGrid;
       byteLength: number;

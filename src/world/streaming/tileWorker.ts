@@ -1,10 +1,12 @@
 import {
+  decodeDtmBytes,
   decodeGraphBytes,
   decodeHeightBytes,
   decodeLodBytes,
   decodeTileBytes,
   parseAburraManifest,
   parseBaseTerrainIndex,
+  parseNetIndex,
 } from './aburraReaders';
 import { createPackAwareFetchBytes } from './mapPacks';
 import { fastBytesHashHex } from './geometryCache';
@@ -70,6 +72,13 @@ export async function handleWorkerLoadRequest(
           transferables: [],
         };
       }
+      case 'netIndex': {
+        const netIndex = parseNetIndex(utf8Decoder.decode(raw));
+        return {
+          response: { type: 'ok', requestId: req.requestId, kind: 'netIndex', netIndex, byteLength },
+          transferables: [],
+        };
+      }
       case 'tile': {
         const sourceHash = fastBytesHashHex(raw);
         const tile = await decodeTileBytes(raw);
@@ -84,6 +93,15 @@ export async function handleWorkerLoadRequest(
         const transferables = collectUniqueBuffers([grid.heightsDm.buffer, grid.heightsY.buffer]);
         return {
           response: { type: 'ok', requestId: req.requestId, kind: 'height', key: req.key, grid, byteLength, sourceHash },
+          transferables,
+        };
+      }
+      case 'dtm': {
+        const sourceHash = fastBytesHashHex(raw);
+        const grid = await decodeDtmBytes(raw, req.samplesPerSide, req.heightBase, req.offsetCm);
+        const transferables = collectUniqueBuffers([grid.heightsDm.buffer, grid.heightsY.buffer]);
+        return {
+          response: { type: 'ok', requestId: req.requestId, kind: 'dtm', key: req.key, grid, byteLength, sourceHash },
           transferables,
         };
       }

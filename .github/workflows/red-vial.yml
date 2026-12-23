@@ -1,0 +1,82 @@
+name: Red Vial — Fase 1 (DTM global)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: red-vial-dtm
+  cancel-in-progress: false
+
+jobs:
+  dtm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            npm install --legacy-peer-deps
+          fi
+
+      - name: Generate global DTM (public/maps/aburra/net/)
+        env:
+          NODE_OPTIONS: '--max-old-space-size=8192'
+        run: npx tsx tools/red-vial/dtm.ts --report-md=dtm-report.md --report-json=dtm-report.json
+
+      - name: Validate DTM output
+        env:
+          NODE_OPTIONS: '--max-old-space-size=8192'
+        run: npx tsx tools/red-vial/dtm.ts --validar
+
+      - name: Upload DTM report artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: red-vial-dtm-report-${{ github.run_id }}
+          path: |
+            dtm-report.md
+            dtm-report.json
+          if-no-files-found: warn
+          retention-days: 90
+
+      - name: Create branch and open Pull Request (solo public/maps/aburra/net/)
+        if: success()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          BRANCH="red-vial/fase-1-dtm"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B "$BRANCH"
+          git add public/maps/aburra/net/
+          if git diff --cached --quiet; then
+            echo "Sin cambios en public/maps/aburra/net/."
+            exit 0
+          fi
+          git commit -m "data(red-vial): generar DTM global (Fase 1)"
+          git push --force origin "$BRANCH"
+          if ! gh pr create \
+            --base main \
+            --head "$BRANCH" \
+            --title "Red Vial Fase 1: DTM global (public/maps/aburra/net/)" \
+            --body-file dtm-report.md; then
+            PR_URL="https://github.com/${GITHUB_REPOSITORY}/compare/main...${BRANCH}?expand=1"
+            echo "No se pudo crear el PR automáticamente (revisa permisos de Actions para crear PRs)." >> "$GITHUB_STEP_SUMMARY"
+            echo "Rama publicada: \`${BRANCH}\` — [Abrir PR manualmente](${PR_URL})" >> "$GITHUB_STEP_SUMMARY"
+          fi

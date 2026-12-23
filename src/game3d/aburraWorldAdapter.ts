@@ -106,6 +106,9 @@ export interface ValleWorldProps3D extends WorldProps3D {
   getShowJunctions: () => boolean;
   setShowInvariantColors: (show: boolean) => void;
   getShowInvariantColors: () => boolean;
+  setUseDtm: (enabled: boolean) => void;
+  getUseDtm: () => boolean;
+  hasDtmAvailable: () => boolean;
   getInvariantOverlaySummary: () => { tileKey: string | null; counts: Partial<Record<InvariantId, number>> };
   inspectAtNdc: (ndcX: number, ndcY: number) => RoadInspectorHit | null;
   setShowNursery: (show: boolean) => void;
@@ -1090,6 +1093,15 @@ export function createValleWorldProps3D(
     },
     getShowInvariantColors() {
       return world.getShowInvariantColors();
+    },
+    setUseDtm(enabled: boolean) {
+      world.setUseDtm(enabled, lastFocusX, lastFocusZ);
+    },
+    getUseDtm() {
+      return world.getUseDtm();
+    },
+    hasDtmAvailable() {
+      return world.hasDtmAvailable();
     },
     getInvariantOverlaySummary() {
       return world.getInvariantOverlaySummary();

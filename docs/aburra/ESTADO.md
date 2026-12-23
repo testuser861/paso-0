@@ -253,6 +253,36 @@ Todas las 13 regiones de `docs/aburra/regions.json` (`caldas`..`bello`, `2 168` 
 | I15 | Cobertura | `99.64%` | `>= 99.5%` | PASS | `251 551.8 / 252 453.2 m` vehiculares |
 | I16 | DTM urbano | `0%` | `<= -50%` | FAIL | `1 077` ventanas urbanas, `σ DSM medio = 2.42 m` (DTM en Fase 1) |
 
+- **Fase 1 — DTM global (código listo; pendiente de correr workflow `red-vial` en GitHub Actions)**:
+  - **Generador**: `tools/red-vial/dtm.ts` (determinista, mosaico global de 4 m desde `h_`, máscara de edificios `+6 m` y puentes/`rail` `+12 m`, peso urbano `smoothstep(0.05, 0.25)` + gaussiano `σ=30 m`, apertura morfológica octagonal de 28 m + gaussiano `σ=8 m`, bajada acotada a `[0, 15] m`, cauces con perfil monótono aguas abajo al percentil 10 en ventanas de 100 m tallados a `agua - 0.5 m` con taludes `1:1.5` solo bajando).
+  - **Nota técnica `tileOffsetsCm`**: en el manifiesto del Valle (`heightBase = 1300 m`), `1 799 / 2 168` tiles (**83%**) superan el límite de `Int16` en centímetros (`32 767 cm` = `1627.67 m`). Como el relieve máximo de un solo tile es `618.7 m` (`< 655.35 m`), cada entrada `d_{ix}_{iz}` guarda `Int16Array` de `126×126` en centímetros con `offsetCm = 0` cuando cabe en `[-32768, 32767]` y, si no, el desplazamiento entero `tileOffsetsCm[tileKey]` en `net/index.json` (`cmSobreHeightBase = offsetCm + int16`). Los bordes compartidos son idénticos al centímetro porque el redondeo ocurre en el mosaico global antes de restar el desplazamiento de cada tile.
+  - **Cómo ejecutar el workflow `red-vial`**:
+    1. Ir a **Actions → Red vial — Fase 1 (DTM global)** (`.github/workflows/red-vial.yml`).
+    2. Pulsar **Run workflow** (ejecución manual, límite 60 min).
+    3. Revisar el reporte adjunto (`dtm-report.md` / `dtm-report.json`: tamaño en MB, duración, bajada por municipio y top 20 celdas más bajadas) y el PR generado que contiene **únicamente** `public/maps/aburra/net/`.
+    4. Fusionar el PR cuando los valores se vean correctos.
+  - **Comparación `--muestra` (51 tiles) Fase 0 vs Fase 1** — tras fusionar el PR con `public/maps/aburra/net/`, ejecutar `npx tsx tools/red-vial/audit.ts --muestra` y llenar la columna **Fase 1 (DTM)**:
+
+| Inv | Métrica | Fase 0 (DSM, `2026-12-23.json`) | Fase 1 (DTM) | Meta |
+|---|---|---|---|---|
+| I1 | Costura de borde (`> 1 cm`) | `369` pts | _(pendiente PR)_ | `<= 0` |
+| I2 | Rasante sobre terreno | `495` muestras | _(pendiente PR)_ | `<= 0` |
+| I3 | Andenes sin invadir calzada | `124 892.34 m²` | _(pendiente PR)_ | `<= 0` |
+| I4 | Sin calzadas ni cruces duplicados | `60 754.27 m²` | _(pendiente PR)_ | `<= 0` |
+| I5 | Cruces conectados y limpios | `4 475` violaciones | _(pendiente PR)_ | `<= 0` |
+| I6 | Pendiente y peralte | `68.25%` | _(pendiente PR)_ | `>= 98%` |
+| I7 | Puentes y túneles con gálibo | `10 532` violaciones | _(pendiente PR)_ | `<= 0` |
+| I8 | Sin cortes ni calzadas truncadas | `2 329` violaciones | _(pendiente PR)_ | `<= 0` |
+| I9 | Grafo coincide con dibujo | `3 740` aristas | _(pendiente PR)_ | `<= 0` |
+| I10 | Muros de contención limpios | `1 363` violaciones | _(pendiente PR)_ | `<= 0` |
+| I11 | Agua plana | `6 783` violaciones | _(pendiente PR)_ | `<= 0` |
+| I12 | Edificios fuera de las vías | `148.19 m²` | _(pendiente PR)_ | `<= 0` |
+| I13 | Senderos peatonales | `16 389` violaciones | _(pendiente PR)_ | `<= 0` |
+| I14 | Geometría válida | `254` violaciones | _(pendiente PR)_ | `<= 0` |
+| I15 | Cobertura | `99.64%` | _(pendiente PR)_ | `>= 99.5%` |
+| I16 | DTM urbano (`σ` vs DSM) | `0%` (`σ DSM = 2.42 m`) | _(pendiente PR)_ | `<= -50%` |
+| — | Bajada DTM (`p50 / p95 / máx`) | N/A | _(pendiente PR)_ | informativo |
+
   - **Puntos de control (`tools/red-vial/puntos-control.json`, radio `30 m`, `7/25` ok en sus vigilados)**:
 
 | Tile | (x, z) local | Vigilados | Fallan en radio 30 m | Violaciones |

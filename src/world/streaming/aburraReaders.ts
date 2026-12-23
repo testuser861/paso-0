@@ -5,6 +5,7 @@ import type {
   DecodedGraphBin,
   DecodedHeightGrid,
   LodSupertileData,
+  NetIndex,
   TileData,
 } from './types';
 
@@ -93,6 +94,43 @@ export function parseBaseTerrainIndex(input: string | unknown): BaseTerrainIndex
     cols: assertFiniteNumber(obj.cols, 'baseIndex.cols'),
     rows: assertFiniteNumber(obj.rows, 'baseIndex.rows'),
     files: obj.files as string[],
+  };
+}
+
+export function parseNetIndex(input: string | unknown): NetIndex {
+  const obj = asJsonObject(input, 'net/index.json');
+  const fuentes = asJsonObject(obj.fuentes, 'netIndex.fuentes');
+  if (!Array.isArray(obj.tiles)) {
+    throw new Error('netIndex.tiles inválido: se esperaba un arreglo.');
+  }
+  const tileOffsetsRaw =
+    obj.tileOffsetsCm && typeof obj.tileOffsetsCm === 'object' && !Array.isArray(obj.tileOffsetsCm)
+      ? (obj.tileOffsetsCm as Record<string, unknown>)
+      : {};
+  const tileOffsetsCm: Record<string, number> = {};
+  for (const [k, v] of Object.entries(tileOffsetsRaw)) {
+    if (typeof v === 'number' && Number.isFinite(v)) {
+      tileOffsetsCm[k] = v;
+    }
+  }
+  const parametros =
+    obj.parametros && typeof obj.parametros === 'object' && !Array.isArray(obj.parametros)
+      ? (obj.parametros as Record<string, unknown>)
+      : {};
+  return {
+    version: assertFiniteNumber(obj.version, 'netIndex.version'),
+    fechaGeneracion: typeof obj.fechaGeneracion === 'string' ? obj.fechaGeneracion : '',
+    fuentes: {
+      manifest: typeof fuentes.manifest === 'string' ? fuentes.manifest : '',
+      packs: Array.isArray(fuentes.packs) ? (fuentes.packs as string[]) : [],
+      tilesTotal: typeof fuentes.tilesTotal === 'number' && Number.isFinite(fuentes.tilesTotal)
+        ? fuentes.tilesTotal
+        : obj.tiles.length,
+    },
+    hashEntrada: typeof obj.hashEntrada === 'string' ? obj.hashEntrada : '',
+    parametros,
+    tileOffsetsCm,
+    tiles: (obj.tiles as unknown[]).filter((t): t is string => typeof t === 'string'),
   };
 }
 
@@ -214,6 +252,54 @@ export function decodeHeightGrid(
 }
 
 /**
+ * Decodes an uncompressed Int16 little-endian DTM grid (centimeters relative to heightBase + offsetCm)
+ * into the same DecodedHeightGrid interface as h_. Exact 1 cm precision is preserved in heightsY.
+ */
+export function decodeDtmGrid(
+  rawBytes: Uint8Array,
+  expectedSamplesPerSide: number,
+  heightBase: number,
+  offsetCm = 0
+): DecodedHeightGrid {
+  const expectedCount = expectedSamplesPerSide * expectedSamplesPerSide;
+  const expectedBytes = expectedCount * 2;
+  if (rawBytes.byteLength !== expectedBytes) {
+    throw new Error(
+      `Tamaño de grilla DTM inválido: se esperaban ${expectedBytes} bytes, se recibieron ${rawBytes.byteLength}.`
+    );
+  }
+
+  const heightsDm = new Int16Array(expectedCount);
+  const heightsY = new Float32Array(expectedCount);
+  const view = new DataView(rawBytes.buffer, rawBytes.byteOffset, rawBytes.byteLength);
+
+  let minGameY = Infinity;
+  let maxGameY = -Infinity;
+
+  for (let i = 0; i < expectedCount; i++) {
+    const cm = offsetCm + view.getInt16(i * 2, true);
+    const gameY = cm * 0.01;
+    if (!Number.isFinite(gameY)) {
+      throw new Error(`Valor DTM no finito en índice ${i}.`);
+    }
+    heightsDm[i] = Math.round(cm * 0.1);
+    heightsY[i] = gameY;
+    if (gameY < minGameY) minGameY = gameY;
+    if (gameY > maxGameY) maxGameY = gameY;
+  }
+
+  return {
+    heightsDm,
+    heightsY,
+    samplesPerSide: expectedSamplesPerSide,
+    heightBase,
+    minGameY,
+    maxGameY,
+    isDtm: true,
+  };
+}
+
+/**
  * Decodes an uncompressed ABGR CSR road graph binary into tightly-aligned transferable typed arrays.
  * Layout matches tools/bake-aburra/graphBuilder.ts exactly.
  */
@@ -326,6 +412,16 @@ export async function decodeHeightBytes(
 ): Promise<DecodedHeightGrid> {
   const raw = await decompressIfGzip(bytes);
   return decodeHeightGrid(raw, expectedSamplesPerSide, heightBase);
+}
+
+export async function decodeDtmBytes(
+  bytes: Uint8Array,
+  expectedSamplesPerSide: number,
+  heightBase: number,
+  offsetCm = 0
+): Promise<DecodedHeightGrid> {
+  const raw = await decompressIfGzip(bytes);
+  return decodeDtmGrid(raw, expectedSamplesPerSide, heightBase, offsetCm);
 }
 
 export async function decodeLodBytes(bytes: Uint8Array): Promise<LodSupertileData> {

@@ -174,6 +174,8 @@ function addCounts(dst: TileInvariantCounts, src: TileInvariantCounts): void {
   dst.i15OsmLengthM += src.i15OsmLengthM;
   dst.i16UrbanWindowCount += src.i16UrbanWindowCount;
   dst.i16DsmStdDevSum += src.i16DsmStdDevSum;
+  dst.i16DtmWindowCount += src.i16DtmWindowCount;
+  dst.i16DtmStdDevSum += src.i16DtmStdDevSum;
 }
 
 function emptyTotals(): TileInvariantCounts {
@@ -225,7 +227,32 @@ function emptyTotals(): TileInvariantCounts {
     i15OsmLengthM: 0,
     i16UrbanWindowCount: 0,
     i16DsmStdDevSum: 0,
+    i16DtmWindowCount: 0,
+    i16DtmStdDevSum: 0,
   };
+}
+
+function computeDropHistogramStats(dsm: Float32Array, dtm: Float32Array): { p50: number; p95: number; max: number } {
+  const n = Math.min(dsm.length, dtm.length);
+  if (n === 0) return { p50: 0, p95: 0, max: 0 };
+  const hist = new Uint32Array(2001); // 0..20.00 m in 1 cm bins
+  let maxM = 0;
+  for (let i = 0; i < n; i++) {
+    const dropM = Math.max(0, dsm[i] - dtm[i]);
+    if (dropM > maxM) maxM = dropM;
+    const bin = Math.min(2000, Math.round(dropM * 100));
+    hist[bin]++;
+  }
+  const pct = (p: number) => {
+    const target = Math.ceil((p / 100) * n);
+    let acc = 0;
+    for (let i = 0; i < hist.length; i++) {
+      acc += hist[i];
+      if (acc >= target) return i * 0.01;
+    }
+    return 0;
+  };
+  return { p50: pct(50), p95: pct(95), max: maxM };
 }
 
 function evalPass(value: number, op: '<=' | '>=', threshold: number): boolean {
@@ -317,7 +344,25 @@ async function main() {
     return loaded.bundle;
   };
 
-  const perTileStats: Array<{ tile: string; i2: number; i3: number; i4: number; i5: number; i7: number; i8: number; i9: number; i10: number; i11: number; i12: number; i13: number; i14: number }> = [];
+  const perTileStats: Array<{
+    tile: string;
+    i2: number;
+    i3: number;
+    i4: number;
+    i5: number;
+    i7: number;
+    i8: number;
+    i9: number;
+    i10: number;
+    i11: number;
+    i12: number;
+    i13: number;
+    i14: number;
+  }> = [];
+  const dtmDropPorTile: Array<{ tile: string; p50_m: number; p95_m: number; max_m: number }> = [];
+  const globalDropHist = new Uint32Array(2001);
+  let globalDropCells = 0;
+  let globalDropMaxM = 0;
 
   for (let idx = 0; idx < selectedKeys.length; idx++) {
     const key = selectedKeys[idx];
@@ -328,6 +373,28 @@ async function main() {
       bundleCache.set(key, loaded.bundle);
     }
 
+    const dsmGrid = loaded.grid.isDtm ? await streamer.loadDsmGrid(key) : loaded.grid;
+    const dtmGrid = loaded.grid.isDtm
+      ? loaded.grid
+      : (streamer.hasDtmForTile(key) ? await streamer.loadDtmGrid(key) : null);
+
+    if (dsmGrid && dtmGrid) {
+      const ds = computeDropHistogramStats(dsmGrid.heightsY, dtmGrid.heightsY);
+      dtmDropPorTile.push({
+        tile: key,
+        p50_m: Number(ds.p50.toFixed(3)),
+        p95_m: Number(ds.p95.toFixed(3)),
+        max_m: Number(ds.max.toFixed(3)),
+      });
+      const n = Math.min(dsmGrid.heightsY.length, dtmGrid.heightsY.length);
+      for (let i = 0; i < n; i++) {
+        const dropM = Math.max(0, dsmGrid.heightsY[i] - dtmGrid.heightsY[i]);
+        if (dropM > globalDropMaxM) globalDropMaxM = dropM;
+        globalDropHist[Math.min(2000, Math.round(dropM * 100))]++;
+        globalDropCells++;
+      }
+    }
+
     const res: TileAuditResult = auditTileBundle(
       loaded.tile,
       loaded.grid,
@@ -335,7 +402,7 @@ async function main() {
       ts,
       m.heightSpacing,
       loaded.neighbors,
-      { maxMarkers: cpTileSet.has(key) ? 8000 : 200 }
+      { maxMarkers: cpTileSet.has(key) ? 8000 : 200, dsmGrid, dtmGrid }
     );
     addCounts(totals, res.counts);
     if (cpTileSet.has(key)) {
@@ -462,7 +529,28 @@ async function main() {
   const i6Pct = totals.i6TotalSamples > 0 ? (totals.i6OkSamples / totals.i6TotalSamples) * 100 : 100;
   const i15Pct = totals.i15OsmLengthM > 0 ? (totals.i15DrawnLengthM / totals.i15OsmLengthM) * 100 : 100;
   const i16DsmMean = totals.i16UrbanWindowCount > 0 ? totals.i16DsmStdDevSum / totals.i16UrbanWindowCount : 0;
-  const i16Pct = 0; // Phase 0 uses unfiltered DSM (DTM generated in Phase 1)
+  const i16DtmMean = totals.i16DtmWindowCount > 0 ? totals.i16DtmStdDevSum / totals.i16DtmWindowCount : 0;
+  const hasDtmForI16 = totals.i16DtmWindowCount > 0 && i16DsmMean > 0;
+  const i16Pct = hasDtmForI16 ? Number((((i16DtmMean - i16DsmMean) / i16DsmMean) * 100).toFixed(2)) : 0;
+
+  const globalPct = (p: number): number => {
+    if (globalDropCells === 0) return 0;
+    const target = Math.ceil((p / 100) * globalDropCells);
+    let acc = 0;
+    for (let i = 0; i < globalDropHist.length; i++) {
+      acc += globalDropHist[i];
+      if (acc >= target) return Number((i * 0.01).toFixed(3));
+    }
+    return 0;
+  };
+  const bajadaDtmSummary = {
+    disponible: dtmDropPorTile.length > 0,
+    tiles_con_dtm: dtmDropPorTile.length,
+    p50_m: globalPct(50),
+    p95_m: globalPct(95),
+    max_m: Number(globalDropMaxM.toFixed(3)),
+    por_tile: dtmDropPorTile,
+  };
 
   const metrics: Record<InvariantId, { valor: number; unidad: string; pasa: boolean; detalle: Record<string, number | string> }> = {
     I1: {
@@ -614,7 +702,9 @@ async function main() {
       detalle: {
         ventanas_urbanas: totals.i16UrbanWindowCount,
         dsm_stddev_medio_m: Number(i16DsmMean.toFixed(3)),
-        nota: 'Fase 0 usa DSM sin filtrar (DTM se genera en Fase 1)',
+        ...(hasDtmForI16
+          ? { dtm_stddev_medio_m: Number(i16DtmMean.toFixed(3)), ventanas_dtm: totals.i16DtmWindowCount }
+          : { nota: 'Sin public/maps/aburra/net/ (usando DSM sin filtrar)' }),
       },
     },
   };
@@ -626,6 +716,7 @@ async function main() {
     tiles_auditados: selectedKeys.length,
     tiles_muestra_extra_puntos_control: Array.from(cpTileSet).filter((k) => !selectedSet.has(k)),
     duracion_s: Number(((Date.now() - tStart) / 1000).toFixed(1)),
+    bajada_dtm: bajadaDtmSummary,
     invariantes: metrics,
     puntos_control: cpReports,
     ...(mode === 'muestra' ? { por_tile: perTileStats } : {}),
@@ -642,6 +733,14 @@ async function main() {
     console.log(
       `${id.padEnd(3)} | ${mm.pasa ? 'PASS' : 'FAIL'} | ${String(mm.valor).padStart(9)} ${mm.unidad.padEnd(12)} | meta ${thr.operador} ${thr.umbral} | ${JSON.stringify(mm.detalle)}`
     );
+  }
+
+  if (bajadaDtmSummary.disponible) {
+    console.log(
+      `\n=== BAJADA DTM (${bajadaDtmSummary.tiles_con_dtm} tiles) ===\np50=${bajadaDtmSummary.p50_m} m | p95=${bajadaDtmSummary.p95_m} m | max=${bajadaDtmSummary.max_m} m`
+    );
+  } else {
+    console.log('\n=== BAJADA DTM ===\nNo disponible (falta public/maps/aburra/net/index.json)');
   }
 
   console.log(`\n=== PUNTOS DE CONTROL (radio ${radioM} m, ${cpReports.filter((p) => p.vigilados_ok).length}/${cpReports.length} ok en sus vigilados) ===`);

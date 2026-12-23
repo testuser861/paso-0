@@ -2022,6 +2022,53 @@ export class AburraStreamingWorld {
     };
   }
 
+  /** Toggles between Phase 1 DTM (d_) and raw DSM (h_) and rebuilds mounted tiles. */
+  setUseDtm(enabled: boolean, focusX?: number, focusZ?: number): void {
+    const changed = this.streamer.setUseDtm(enabled);
+    if (!changed) return;
+
+    this.pendingAsyncBuilds.forEach((pending) => {
+      pending.cancelled = true;
+      if (pending.cacheTimerId !== null) {
+        clearTimeout(pending.cacheTimerId);
+        pending.cacheTimerId = null;
+      }
+      if (pending.requestId !== null) {
+        this.geometryPool?.cancel(pending.requestId);
+      }
+    });
+    this.pendingAsyncBuilds.clear();
+    this.readyToUploadQueue.length = 0;
+
+    for (let i = this.buildQueue.length - 1; i >= 0; i--) {
+      const job = this.buildQueue[i];
+      if (job.kind === 'tile') {
+        this.queuedJobKeys.delete(`${job.kind}:${job.key}`);
+        this.buildQueue.splice(i, 1);
+      }
+    }
+
+    const keys = Array.from(this.tileRigs.keys());
+    for (let i = 0; i < keys.length; i++) {
+      this.unloadTile(keys[i]);
+    }
+    this.clearAllInvariantOverlays();
+
+    if (focusX !== undefined && focusZ !== undefined) {
+      this.streamer.update(focusX, focusZ);
+    }
+    this.syncFromStreamer();
+  }
+
+  getUseDtm(): boolean {
+    return this.streamer.getUseDtmFlag();
+  }
+
+  hasDtmAvailable(): boolean {
+    const netIdx = this.streamer.getNetIndex();
+    return netIdx !== null && netIdx.tiles.length > 0;
+  }
+
   /** Raycasts mounted near tiles for the developer road inspector HUD (never mutates scene). */
   inspectAtRay(raycaster: THREE.Raycaster): RoadInspectorHit | null {
     const manifest = this.streamer.getManifest();
@@ -2065,17 +2112,32 @@ export class AburraStreamingWorld {
     const surfaceY = hit.point.y;
     const half = manifest.tileSize * 0.5;
     const spacing = manifest.heightSpacing;
+    const dsmGrid = this.streamer.getDsmGrid(rig.key);
+    const dtmGrid = this.streamer.getDtmGrid(rig.key) ?? (grid.isDtm ? grid : null);
+    const rawGrid = dsmGrid ?? grid;
     const srcN = grid.samplesPerSide;
     const rawTerrainY = sampleHeightGridBilinear(
-      grid.heightsY,
+      rawGrid.heightsY,
       -half,
       -half,
-      srcN,
-      srcN,
+      rawGrid.samplesPerSide,
+      rawGrid.samplesPerSide,
       spacing,
       localX,
       localZ
     );
+    const dtmY = dtmGrid
+      ? sampleHeightGridBilinear(
+          dtmGrid.heightsY,
+          -half,
+          -half,
+          dtmGrid.samplesPerSide,
+          dtmGrid.samplesPerSide,
+          spacing,
+          localX,
+          localZ
+        )
+      : null;
     const fx = Math.max(0, Math.min(srcN - 1.0001, (localX + half) / spacing));
     const fz = Math.max(0, Math.min(srcN - 1.0001, (localZ + half) / spacing));
     const c0 = Math.floor(fx);
@@ -2194,7 +2256,7 @@ export class AburraStreamingWorld {
       surfaceY,
       rawTerrainY,
       gradedTerrainY,
-      dtmY: null,
+      dtmY,
       tileKey: rig.key,
       localX,
       localZ,

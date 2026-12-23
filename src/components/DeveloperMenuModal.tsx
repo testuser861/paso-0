@@ -106,6 +106,9 @@ interface DeveloperMenuModalProps {
   onToggleRoadInspector?: () => void;
   showInvariantColors?: boolean;
   onToggleInvariantColors?: () => void;
+  useDtm?: boolean;
+  hasDtmAvailable?: boolean;
+  onToggleUseDtm?: () => void;
   onClearTreeCache?: () => void;
   onClearGeometryCache?: () => void;
   vibrationEnabled?: boolean;
@@ -198,6 +201,9 @@ export const DeveloperMenuModal: React.FC<DeveloperMenuModalProps> = ({
   onToggleRoadInspector,
   showInvariantColors = false,
   onToggleInvariantColors,
+  useDtm = true,
+  hasDtmAvailable = false,
+  onToggleUseDtm,
   onClearTreeCache,
   onClearGeometryCache,
   vibrationEnabled = true,
@@ -1003,6 +1009,23 @@ export const DeveloperMenuModal: React.FC<DeveloperMenuModalProps> = ({
                 }`}
               >
                 {showInvariantColors ? 'Colorear invariantes: ON' : 'Colorear invariantes: OFF'}
+              </button>
+            )}
+
+            {isValleMap && onToggleUseDtm && (
+              <button
+                type="button"
+                data-testid="dev-toggle-use-dtm"
+                onClick={onToggleUseDtm}
+                className={`w-full px-2 py-1.5 rounded border text-[11px] font-bold transition-colors cursor-pointer ${
+                  useDtm && hasDtmAvailable
+                    ? 'border-emerald-400/70 bg-emerald-500/20 text-emerald-200'
+                    : useDtm
+                      ? 'border-white/20 bg-white/8 text-[#f4f1ea]/75'
+                      : 'border-white/15 bg-white/5 hover:bg-white/12 text-[#f4f1ea]/85'
+                }`}
+              >
+                {`Usar DTM (Fase 1): ${useDtm ? (hasDtmAvailable ? 'ON' : 'ON (sin net/)') : 'OFF'}`}
               </button>
             )}
 
