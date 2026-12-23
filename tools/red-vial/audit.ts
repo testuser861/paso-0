@@ -4,6 +4,7 @@ import {
   buildTileNearGeometryBundle,
   type NeighborHeightGrids,
   type NeighborTileData,
+  type RoadNetworkMode,
   type TileNearGeometryBundle,
 } from '../../src/world/streaming/aburraGeometry';
 import {
@@ -63,6 +64,14 @@ interface ControlPointReport {
 
 const args = process.argv.slice(2);
 const mode: 'muestra' | 'completo' = args.includes('--completo') ? 'completo' : 'muestra';
+const roadModeArgIdx = args.findIndex((a) => a === '--modo' || a.startsWith('--modo='));
+const rawRoadMode =
+  roadModeArgIdx >= 0
+    ? args[roadModeArgIdx].startsWith('--modo=')
+      ? args[roadModeArgIdx].slice('--modo='.length)
+      : args[roadModeArgIdx + 1]
+    : 'clasico';
+const roadMode: RoadNetworkMode = rawRoadMode === 'skylines' ? 'skylines' : 'clasico';
 
 const ROOT = process.cwd();
 const MAPS_ROOT = path.join(ROOT, 'public/maps/aburra');
@@ -251,7 +260,8 @@ async function loadBundleForKey(
     neighbors,
     streamer.getGraph(),
     neighborTiles,
-    extraBridgeCtx
+    extraBridgeCtx,
+    roadMode
   );
   return { tile, grid, neighbors, bundle };
 }
@@ -860,6 +870,7 @@ async function main() {
   const outReport = {
     fecha: today,
     modo: mode,
+    modo_vias: roadMode,
     tiles_auditados: selectedKeys.length,
     tiles_muestra_extra_puntos_control: Array.from(cpTileSet).filter((k) => !selectedSet.has(k)),
     duracion_s: Number(((Date.now() - tStart) / 1000).toFixed(1)),
@@ -871,10 +882,11 @@ async function main() {
   };
 
   fs.mkdirSync(OUT_DIR, { recursive: true });
-  const outPath = path.join(OUT_DIR, `${today}.json`);
+  const suffix = roadMode === 'skylines' ? '-skylines' : '';
+  const outPath = path.join(OUT_DIR, `${today}${suffix}.json`);
   fs.writeFileSync(outPath, JSON.stringify(outReport, null, 2) + '\n', 'utf8');
 
-  console.log(`\n=== RESUMEN INVARIANTES (--${mode}, ${selectedKeys.length} tiles, ${outReport.duracion_s} s) ===`);
+  console.log(`\n=== RESUMEN INVARIANTES (--${mode}, modo_vias=${roadMode}, ${selectedKeys.length} tiles, ${outReport.duracion_s} s) ===`);
   for (const id of Object.keys(metrics) as InvariantId[]) {
     const mm = metrics[id];
     const thr = umbrales.invariantes[id];

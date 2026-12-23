@@ -109,6 +109,8 @@ interface DeveloperMenuModalProps {
   useDtm?: boolean;
   hasDtmAvailable?: boolean;
   onToggleUseDtm?: () => void;
+  roadMode?: 'clasico' | 'skylines';
+  onToggleRoadMode?: () => void;
   onClearTreeCache?: () => void;
   onClearGeometryCache?: () => void;
   vibrationEnabled?: boolean;
@@ -204,6 +206,8 @@ export const DeveloperMenuModal: React.FC<DeveloperMenuModalProps> = ({
   useDtm = true,
   hasDtmAvailable = false,
   onToggleUseDtm,
+  roadMode = 'clasico',
+  onToggleRoadMode,
   onClearTreeCache,
   onClearGeometryCache,
   vibrationEnabled = true,
@@ -1026,6 +1030,21 @@ export const DeveloperMenuModal: React.FC<DeveloperMenuModalProps> = ({
                 }`}
               >
                 {`Usar DTM (Fase 1): ${useDtm ? (hasDtmAvailable ? 'ON' : 'ON (sin net/)') : 'OFF'}`}
+              </button>
+            )}
+
+            {isValleMap && onToggleRoadMode && (
+              <button
+                type="button"
+                data-testid="dev-toggle-skylines-roads"
+                onClick={onToggleRoadMode}
+                className={`w-full px-2 py-1.5 rounded border text-[11px] font-bold transition-colors cursor-pointer ${
+                  roadMode === 'skylines'
+                    ? 'border-violet-400/70 bg-violet-500/20 text-violet-200'
+                    : 'border-white/15 bg-white/5 hover:bg-white/12 text-[#f4f1ea]/85'
+                }`}
+              >
+                {roadMode === 'skylines' ? 'Vías estilo Skylines: ON' : 'Vías estilo Skylines: OFF'}
               </button>
             )}
 

@@ -153,10 +153,12 @@ export function computeGeometryCacheKey(
   tileKey: string,
   sourcePackHash: string,
   generatorVersion = GEOMETRY_GENERATOR_VERSION,
-  neighborMask = 0
+  neighborMask = 0,
+  roadMode: 'clasico' | 'skylines' = 'clasico'
 ): string {
   const safeHash = sourcePackHash || 'nohash';
-  return `${ring}:${tileKey}:${safeHash}:g${generatorVersion}:n${neighborMask}`;
+  const suffix = roadMode === 'skylines' ? ':skylines' : '';
+  return `${ring}:${tileKey}:${safeHash}:g${generatorVersion}:n${neighborMask}${suffix}`;
 }
 
 export function serializeSurfaceIndex(idx: TileRoadSurfaceIndex): SerializableSurfaceIndex {

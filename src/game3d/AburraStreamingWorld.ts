@@ -20,6 +20,7 @@ import {
   type MetroStationPlacement,
   type NeighborHeightGrids,
   type RawNonIndexedGeometryData,
+  type RoadNetworkMode,
   type TilePropPlacements,
 } from '../world/streaming/aburraGeometry';
 import {
@@ -512,6 +513,7 @@ export class AburraStreamingWorld {
   private disposed = false;
   private showJunctions = false;
   private showInvariantColors = false;
+  private roadMode: RoadNetworkMode = 'clasico';
   private invariantOverlayTileKey: string | null = null;
   private invariantOverlayCounts: Partial<Record<InvariantId, number>> = {};
   private readonly raycastScratch = new THREE.Raycaster();
@@ -1137,7 +1139,8 @@ export class AburraStreamingWorld {
       key,
       sourceHash,
       GEOMETRY_GENERATOR_VERSION,
-      neighborMask
+      neighborMask,
+      this.roadMode
     );
     const useCache = !bypassCache && Boolean(sourceHash) && this.isCacheEligible(key);
 
@@ -1184,6 +1187,7 @@ export class AburraStreamingWorld {
       tileSize: manifest.tileSize,
       heightSpacing: manifest.heightSpacing,
       priority,
+      roadMode: this.roadMode,
     });
     record.requestId = job.requestId;
 
@@ -1505,7 +1509,9 @@ export class AburraStreamingWorld {
               manifest.heightSpacing,
               neighbors,
               globalGraph,
-              neighborTiles
+              neighborTiles,
+              undefined,
+              this.roadMode
             )
           )
         : toSerializableMidBundle(
@@ -1516,7 +1522,9 @@ export class AburraStreamingWorld {
               manifest.heightSpacing,
               neighbors,
               globalGraph,
-              neighborTiles
+              neighborTiles,
+              undefined,
+              this.roadMode
             )
           );
     return this.mountTileFromBundle(key, ring, bundle, neighborMask);
@@ -2172,7 +2180,9 @@ export class AburraStreamingWorld {
       manifest.heightSpacing,
       neighbors,
       this.streamer.getGraph(),
-      neighborTiles
+      neighborTiles,
+      undefined,
+      this.roadMode
     );
     const result = auditTileBundle(tile, grid, bundle, manifest.tileSize, manifest.heightSpacing, neighbors, {
       maxMarkers: 6000,
@@ -2269,6 +2279,48 @@ export class AburraStreamingWorld {
 
   getUseDtm(): boolean {
     return this.streamer.getUseDtmFlag();
+  }
+
+  /** Toggles between classic and experimental Skylines-style road network generation and rebuilds tiles. */
+  setRoadMode(mode: RoadNetworkMode, focusX?: number, focusZ?: number): void {
+    if (this.roadMode === mode) return;
+    this.roadMode = mode;
+
+    this.pendingAsyncBuilds.forEach((pending) => {
+      pending.cancelled = true;
+      if (pending.cacheTimerId !== null) {
+        clearTimeout(pending.cacheTimerId);
+        pending.cacheTimerId = null;
+      }
+      if (pending.requestId !== null) {
+        this.geometryPool?.cancel(pending.requestId);
+      }
+    });
+    this.pendingAsyncBuilds.clear();
+    this.readyToUploadQueue.length = 0;
+
+    for (let i = this.buildQueue.length - 1; i >= 0; i--) {
+      const job = this.buildQueue[i];
+      if (job.kind === 'tile') {
+        this.queuedJobKeys.delete(`${job.kind}:${job.key}`);
+        this.buildQueue.splice(i, 1);
+      }
+    }
+
+    const keys = Array.from(this.tileRigs.keys());
+    for (let i = 0; i < keys.length; i++) {
+      this.unloadTile(keys[i]);
+    }
+    this.clearAllInvariantOverlays();
+
+    if (focusX !== undefined && focusZ !== undefined) {
+      this.streamer.update(focusX, focusZ);
+    }
+    this.syncFromStreamer();
+  }
+
+  getRoadMode(): RoadNetworkMode {
+    return this.roadMode;
   }
 
   hasDtmAvailable(): boolean {

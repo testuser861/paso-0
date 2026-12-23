@@ -112,6 +112,8 @@ export interface ValleWorldProps3D extends WorldProps3D {
   getShowInvariantColors: () => boolean;
   setUseDtm: (enabled: boolean) => void;
   getUseDtm: () => boolean;
+  setRoadMode: (mode: 'clasico' | 'skylines') => void;
+  getRoadMode: () => 'clasico' | 'skylines';
   hasDtmAvailable: () => boolean;
   getInvariantOverlaySummary: () => { tileKey: string | null; counts: Partial<Record<InvariantId, number>> };
   inspectAtNdc: (ndcX: number, ndcY: number) => RoadInspectorHit | null;
@@ -1122,6 +1124,12 @@ export function createValleWorldProps3D(
     },
     getUseDtm() {
       return world.getUseDtm();
+    },
+    setRoadMode(mode: 'clasico' | 'skylines') {
+      world.setRoadMode(mode, lastFocusX, lastFocusZ);
+    },
+    getRoadMode() {
+      return world.getRoadMode();
     },
     hasDtmAvailable() {
       return world.hasDtmAvailable();

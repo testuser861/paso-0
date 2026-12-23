@@ -3,6 +3,7 @@ import {
   buildTileNearGeometryBundle,
   type NeighborHeightGrids,
   type NeighborTileData,
+  type RoadNetworkMode,
 } from './aburraGeometry';
 import {
   collectBundleTransferables,
@@ -53,6 +54,7 @@ export type GeometryWorkerRequest =
       neighborTiles?: NeighborTileData;
       tileSize: number;
       heightSpacing: number;
+      roadMode?: RoadNetworkMode;
     }
   | {
       type: 'encodeCache';
@@ -150,7 +152,8 @@ export function handleGeometryBuildRequest(
               req.neighbors,
               globalGraph,
               req.neighborTiles,
-              extraBridgeContext
+              extraBridgeContext,
+              req.roadMode ?? 'clasico'
             )
           )
         : toSerializableMidBundle(
@@ -162,7 +165,8 @@ export function handleGeometryBuildRequest(
               req.neighbors,
               globalGraph,
               req.neighborTiles,
-              extraBridgeContext
+              extraBridgeContext,
+              req.roadMode ?? 'clasico'
             )
           );
     const byteLength = estimateSerializedBundleBytes(bundle);

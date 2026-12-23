@@ -377,6 +377,43 @@ Todas las 13 regiones de `docs/aburra/regions.json` (`caldas`..`bello`, `2 168` 
   - `bg_4b450feb35805f71` | `L2` | `19_31` | `osm=29595526,972130366` | gálibo `5.65/4.50 m` | pend. `45.8%` | pendiente excede 12% por acceso corto
 
 
+## Modo experimental «Vías estilo Skylines» — Parte 1 (2026-12-23)
+- **Alcance implementado** (sin borrar ni alterar el modo clásico, sin modificar `tools/red-vial/umbrales.json` ni la lógica de medición de `src/world/streaming/redVialAudit.ts`):
+  - **Punto 1 (`src/world/streaming/skylinesRoadNetwork.ts`)**: grafo de nodos y segmentos con curvas cúbicas Bézier (`Catmull-Rom`, evaluación por longitud de arco), detección de cruces/extremos/cambios de clase/giros bruscos (`> 70°`), partición de cruces sin nodo en OSM, enganche de extremos libres en T (hasta `8 m`) y fusión de cruces cercanos / calzadas dobles (hasta `11.5 m`).
+  - **Punto 2**: perfiles transversales fijos para las `6` clases (`0` troncal, `1` primaria, `2` secundaria, `3` residencial, `4` servicio, `5` sendero peatonal) y tablero de puente (`puente`), extruidos como **una sola pieza** conectada (calzada, separador cuando aplica, bordillo y andén comparten bordes exactos).
+  - **Punto 3**: forma de cada nodo por intersección de bordes vecinos, recorte de segmentos, esquinas redondeadas andén-a-andén (curva cuadrática Bézier), faldón/tramo corto bloqueado al plano del nodo en la boca de cada pata y respaldo de envolvente convexa si hay autointersección.
+  - **Altura simple (Parte 1)**: usa las alturas actuales (`buildRoadHeightFields` / `sampleRoadHeightFieldY` + `ROAD_UNIFIED_Y_OFFSET_M`). **Puntos 4** (altura suavizada dirigida por la red y adaptación del terreno) **y 5** (ensamblado independiente del tile) quedan pendientes para la siguiente sesión.
+  - **Interruptor y auditor**: botón experimental **«Vías estilo Skylines»** en el menú de desarrollador (`DeveloperMenuModal.tsx` → `AburraStreamingWorld.setRoadMode`, `roadMode = 'clasico'` por defecto, sufijo `:skylines` en `geometryCache.ts`), y bandera `--modo=skylines` (por defecto `clasico`) en `tools/red-vial/audit.ts` que guarda `docs/aburra/auditoria/YYYY-MM-DD-skylines.json`.
+  - **Tests nuevos**: `src/world/streaming/skylinesRoadNetwork.test.ts` (**7/7 PASS**). `npx tsc --noEmit`: **0 errores**.
+  - **Ajustes generales aplicados tras la 1.ª corrida de auditoría**:
+    - `buildRoadClearanceIndex`: ahora indexa todas las vías vehiculares no-puente emitidas en `bundle.roads` sin filtrar `layerKey !== 0` (eliminó el caso de aproximaciones `layer=1` con `bridge=false` cuyos bordes quedaban ocultos a los andenes vecinos en `10_63`, bajando `I3` de `1 058.99 m²` a `305.8 m²`, `-71%`; y `10_63` de `453.08 m²` a `5.3 m²`).
+    - Tramo corto (`apron` de hasta `0.55 m`) bloqueado al plano exacto del nodo en cada boca `legA`/`legB`, bajando `I5` de `6 733` a `4 894` (`18_34` pasó de `140` a `0` patas con desnivel `> 1 cm` en plano; `10_63` pasó de `122` a `3`).
+
+- **Tabla comparativa `npx tsx tools/red-vial/audit.ts --muestra` (`51` tiles)**:
+
+| Invariante | Clásico (`130.6 s`) | Skylines Parte 1 (`55.2 s`) | Cambio / Notas |
+|---|---|---|---|
+| **I3** (andenes sobre calzada) | `74.88 m²` (FAIL) | `305.8 m²` (FAIL) | `0.0494%` del andén total (`10/51` tiles en `0 m²`); residual por solapes de calzadas paralelas/no-puente cercanas y tramos `layer=1` con `bridge=false` |
+| **I4** (solapes calzada/puente) | `4 186.35 m²` (FAIL) | `7 468.86 m²` (FAIL) | Sube por ausencia de recorte global de corredores/tiles vecinos (Puntos 4 y 5 pendientes) y aproximaciones paralelas |
+| **I5** (uniones/bocas) | `23 135` (FAIL) | **`4 894`** (FAIL) | **`-78.8%`** vs clásico (`uniones_anden=2 028`; en el sonda de `redVialAudit.ts`, las bocas inclinadas se comparan contra `jY` en `cutX,cutZ` desplazadas `0.25 m` a lo largo de la pata) |
+| **I14** (geometría válida) | `254` (FAIL) | **`0`** (**PASS**) | **`-100%`** (`0` NaN, `0` degenerados `< 0.01 m²`, `0` normales abajo, `0` cruces autointersectados) |
+| I1 (costuras borde `> 1 cm`) | `46` pts (`max 2.673 m`) | `97` pts (`max 3.2438 m`) | Esperable en Parte 1: Punto 5 (independencia de tile) pendiente |
+| I2 (superficies sin entierro) | `39 063` | `2 995 227` | Esperable en Parte 1: Punto 4 (aplanado del terreno bajo la vía) pendiente |
+| I6 (perfil suave) | `88.57%` | `86.78%` | Esperable en Parte 1: sin suavizado vertical dirigido por la red (Punto 4) |
+| I7 (puentes/túneles) | `25` | `184` (`puente_calzada=174`, `puente_agua=0`, `tunel=10`) | Parte 1 no ejecuta `bridgeSolver` en modo Skylines |
+| I8 (extremos de puente) | `72 / 75` | `75 / 75` | Parte 1 sin `bridgeSolver` |
+| I9 (saltos terreno `> 4 m`) | `1 555` | **`0`** (**PASS**) | Terreno sin modificar (Punto 4 pendiente) |
+| I10 (muros) | `52` | **`0`** (**PASS**) | Sin muros de contención en Parte 1 |
+| I11 (agua plana) | `6` | **`2`** | — |
+| I12 (edificios) | `148.19 m²` | `5 512.97 m²` | Parte 1 aún no recorta edificios contra el perfil unificado |
+| I13 (senderos clase 5) | `16 605` | `48 245` (`clase5_en_roads=86`) | `height` sin nivelación de terreno (Punto 4) |
+| I15 (cobertura) | `99.65%` (PASS) | `99.17%` (FAIL) | `-0.48%` |
+| I16 (rugosidad urbana) | `0%` | `0%` | Sin `public/maps/aburra/net/` |
+
+- **Siguientes pasos (Parte 2)**:
+  - **Punto 4**: calcular altura suave global/por corredor desde la red vial (con pendientes máximas, integración de `bridgeSolver` y taludes/muros donde la diferencia sea grande) y adaptar/aplanar el terreno debajo de la red para llevar **I2**, **I6**, **I7**, **I8** e **I13** a meta.
+  - **Punto 5**: construir la red en coordenadas del mundo cargando tiles vecinos necesarios para independencia total de tile (**I1**) y eliminar los remanentes de **I3** e **I4** (recorte exacto entre calzadas paralelas/corredores vecinos y nodos compartidos entre bordes).
+
 ## Problemas conocidos
 - En el grafo global completo (13 regiones integradas: `caldas`..`bello`), el `98.10%` está conectado (`310 903 / 316 927` nodos, `633 395` aristas dirigidas) y todas las rutas A* bidireccionales conectan en `3.2–18.3 ms` en caliente (`21.4 ms` en frío para `bello -> caldas`).
 - En `bello`, `44 059 / 44 300` celdas de `boundaryGrid` (repartidas en los `443` tiles) no tienen polígono de barrio en OSM y resuelven limpiamente al nombre del municipio (`Bello`, `Medellín`, `Copacabana` o `San Pedro de Los Milagros`); solo `7` barrios limítrofes aparecen (`Llano de Ovejas`, `Comuna 6 - Doce de Octubre`, `Comuna 1 - Popular`, `Comuna 5 - Castilla`, `El Picacho`, `El Carmelo`, `Comuna 2 - Santa Cruz`). Hay `75` tramos `subway` sin nombre en talleres/Patios de Bello (`27_11`, `27_12`, `28_11`, `27_13`, `30_9`, `28_10`), `1` túnel sin nombre (`25_13`), `6` postes `street_lamp` y `0` `bus_station`.

@@ -69,6 +69,11 @@ import {
 } from './buildingClip';
 import { extendFreeVehicularEnds } from './freeEndSnap';
 import {
+  buildSkylinesRoadNetworkBundle,
+  type RoadNetworkMode,
+} from './skylinesRoadNetwork';
+export type { RoadNetworkMode };
+import {
   ensureCCWXZ,
   polygonAreaXZ,
   polygonBBoxXZ,
@@ -7615,9 +7620,116 @@ export function buildTileNearGeometryBundle(
   neighbors?: NeighborHeightGrids,
   globalGraph?: DecodedGraphBin | null,
   neighborTiles?: NeighborTileData,
-  extraBridgeContext?: BridgeWorldContext | null
+  extraBridgeContext?: BridgeWorldContext | null,
+  roadMode: RoadNetworkMode = 'clasico'
 ): TileNearGeometryBundle {
   const hasUrban = tile.buildings.length > 0 || tile.renderRoads.length > 0;
+  if (roadMode === 'skylines') {
+    const roadFields = buildRoadHeightFields(grid, tileSizeM, neighbors);
+    const sampleSmoothedH = (lx: number, lz: number, roadClass?: number): number =>
+      sampleRoadHeightFieldY(roadFields, roadClass ?? 2, lx, lz);
+    const sampleRawTerrainY = (lx: number, lz: number): number =>
+      sampleLocalTileHeightY(grid, tileSizeM, lx, lz);
+    const sky = buildSkylinesRoadNetworkBundle(
+      tile.renderRoads,
+      grid,
+      tileSizeM,
+      sampleSmoothedH,
+      sampleRawTerrainY,
+      tile.trafficSignals,
+      tile.crossings,
+      true
+    );
+    const gradedHeightsY = grid.heightsY;
+    const terrain = buildTileTerrainGeometryDataCore(
+      grid,
+      gradedHeightsY,
+      tileSizeM,
+      heightSpacingM,
+      neighbors,
+      hasUrban,
+      TERRAIN_NEAR_SAMPLE_STEP
+    );
+    const surfaceIndex = buildTileRoadSurfaceIndex(
+      tile,
+      grid,
+      gradedHeightsY,
+      tileSizeM,
+      heightSpacingM,
+      [],
+      undefined,
+      undefined,
+      sky.collisionTris,
+      sky.collisionMeta,
+      sky.collisionTriCount
+    );
+    const waterProfiles = buildTileWaterProfiles(tile.water, grid, tileSizeM);
+    const water = buildWaterGeometryData(tile.water, grid, tileSizeM, grid, waterProfiles);
+    const green = buildGreenGeometryData(tile.green, grid, tileSizeM, 4.0, null, 6);
+    const plazas = buildPlazasGeometryData(tile.plazas ?? [], tile.green, grid, tileSizeM, 16.0, null);
+    const rail = buildRailGeometryData(tile.rail, grid, tileSizeM);
+    const { metroStationPlatforms, metroStations } = buildMetroStationsData(
+      tile.pois,
+      tile.rail,
+      grid,
+      tileSizeM
+    );
+    const { walls, trim, roofs, windows, clipped } = buildBuildingsNearData(
+      tile.buildings,
+      [],
+      sky.junctions,
+      tileSizeM
+    );
+    let omittedBuildingCount = 0;
+    let clippedBuildingCount = 0;
+    let bridgeBuildingCount = 0;
+    for (let i = 0; i < clipped.length; i++) {
+      if (clipped[i].wasOmitted) omittedBuildingCount++;
+      else if (clipped[i].isBridgeBuilding) bridgeBuildingCount++;
+      else if (clipped[i].wasClipped) clippedBuildingCount++;
+    }
+    const props = buildTilePropPlacements(tile, grid, tileSizeM);
+    return {
+      terrain,
+      roads: sky.roads,
+      footpaths: sky.footpaths,
+      intersections: sky.intersections,
+      roadMarkings: sky.roadMarkings,
+      sidewalks: sky.sidewalks,
+      bridges: sky.bridges,
+      tunnelPortals: sky.tunnelPortals,
+      retainingWalls: null,
+      retainingWallSegments: [],
+      retainingWallPolylines: [],
+      water,
+      green,
+      plazas,
+      rail,
+      metroStationPlatforms,
+      metroStations,
+      walls,
+      trim,
+      roofs,
+      windows,
+      props,
+      gradedHeightsY,
+      surfaceIndex,
+      junctionDebug: sky.junctionDebug,
+      junctions: sky.junctions,
+      corridorPairCount: 0,
+      bridgeGroups: [],
+      bridgeGroupInfoByOsmId: {},
+      diagnostics: {
+        unjustifiedHighBridgeCount: 0,
+        bridgeCount: 0,
+        freeEndSnapCount: sky.stats.snappedFreeEndCount,
+        omittedBuildingCount,
+        clippedBuildingCount,
+        bridgeBuildingCount,
+        impossibleBridges: [],
+      },
+    };
+  }
   const hasGlobalGraph = Boolean(globalGraph && globalGraph.nodeCount > 0);
   const snappedFreeEnds = extendFreeVehicularEnds(tile.renderRoads, tileSizeM, 8.0);
   const baseRoads = snappedFreeEnds.roads;
@@ -8077,9 +8189,61 @@ export function buildTileMidGeometryBundle(
   neighbors?: NeighborHeightGrids,
   globalGraph?: DecodedGraphBin | null,
   neighborTiles?: NeighborTileData,
-  extraBridgeContext?: BridgeWorldContext | null
+  extraBridgeContext?: BridgeWorldContext | null,
+  roadMode: RoadNetworkMode = 'clasico'
 ): TileMidGeometryBundle {
   const hasUrban = tile.buildings.length > 0 || tile.renderRoads.length > 0;
+  if (roadMode === 'skylines') {
+    const roadFields = buildRoadHeightFields(grid, tileSizeM, neighbors);
+    const sampleSmoothedH = (lx: number, lz: number, roadClass?: number): number =>
+      sampleRoadHeightFieldY(roadFields, roadClass ?? 2, lx, lz);
+    const sampleRawTerrainY = (lx: number, lz: number): number =>
+      sampleLocalTileHeightY(grid, tileSizeM, lx, lz);
+    const sky = buildSkylinesRoadNetworkBundle(
+      tile.renderRoads,
+      grid,
+      tileSizeM,
+      sampleSmoothedH,
+      sampleRawTerrainY,
+      tile.trafficSignals,
+      tile.crossings,
+      false
+    );
+    const gradedHeightsY = grid.heightsY;
+    const terrain = buildTileTerrainGeometryDataCore(
+      grid,
+      gradedHeightsY,
+      tileSizeM,
+      heightSpacingM,
+      neighbors,
+      hasUrban,
+      TERRAIN_MID_SAMPLE_STEP
+    );
+    const waterProfiles = buildTileWaterProfiles(tile.water, grid, tileSizeM);
+    const water = buildWaterGeometryData(tile.water, grid, tileSizeM, grid, waterProfiles);
+    const green = buildGreenGeometryData(tile.green, grid, tileSizeM, 28.0, null, 2);
+    const plazas = buildPlazasGeometryData(tile.plazas ?? [], tile.green, grid, tileSizeM, 28.0, null);
+    const rail = buildRailGeometryData(tile.rail, grid, tileSizeM);
+    const buildingsSimple = buildBuildingsMidSimpleData(tile.buildings, [], sky.junctions, tileSizeM);
+    const props = buildTilePropPlacements(tile, grid, tileSizeM);
+    return {
+      terrain,
+      roads: sky.roads,
+      footpaths: sky.footpaths,
+      intersections: sky.intersections,
+      roadMarkings: sky.roadMarkings,
+      sidewalks: sky.sidewalks,
+      bridges: sky.bridges,
+      retainingWalls: null,
+      water,
+      green,
+      plazas,
+      rail,
+      buildingsSimple,
+      props,
+      gradedHeightsY,
+    };
+  }
   const hasGlobalGraph = Boolean(globalGraph && globalGraph.nodeCount > 0);
   const snappedFreeEnds = extendFreeVehicularEnds(tile.renderRoads, tileSizeM, 8.0);
   const baseRoads = snappedFreeEnds.roads;

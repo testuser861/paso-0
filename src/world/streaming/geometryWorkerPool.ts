@@ -1,4 +1,4 @@
-import type { NeighborHeightGrids, NeighborTileData } from './aburraGeometry';
+import type { NeighborHeightGrids, NeighborTileData, RoadNetworkMode } from './aburraGeometry';
 import {
   cloneSerializableBundle,
   collectBundleTransferables,
@@ -31,6 +31,7 @@ export interface GeometryBuildTaskInput {
   heightSpacing: number;
   /** Lower number = higher priority (near < mid). */
   priority: number;
+  roadMode?: RoadNetworkMode;
 }
 
 export interface GeometryBuildTaskResult {
@@ -768,6 +769,7 @@ export class GeometryWorkerPool {
             neighborTiles: task.input.neighborTiles,
             tileSize: task.input.tileSize,
             heightSpacing: task.input.heightSpacing,
+            roadMode: task.input.roadMode,
           } satisfies GeometryWorkerRequest,
           transfer
         );
@@ -800,6 +802,7 @@ export class GeometryWorkerPool {
       neighborTiles: task.input.neighborTiles,
       tileSize: task.input.tileSize,
       heightSpacing: task.input.heightSpacing,
+      roadMode: task.input.roadMode,
     };
 
     const run = async () => {
