@@ -1017,7 +1017,7 @@ export class LabModeController {
     if (!this.active) return;
 
     const safeDt = Math.min(0.08, Math.max(0.001, dt));
-    const panSpeed = Math.max(30, this.distance * 0.95) * safeDt;
+    const panSpeed = Math.max(4, this.distance * 0.95) * safeDt;
     const rotSpeed = 1.65 * safeDt;
 
     if (this.keysHeld.has('KeyQ')) this.yaw += rotSpeed;
@@ -2295,7 +2295,7 @@ export class LabModeController {
   handleWheel(e: WheelEvent): void {
     if (!this.active) return;
     const factor = e.deltaY > 0 ? 1.12 : 0.89;
-    this.distance = Math.max(18, Math.min(1100, this.distance * factor));
+    this.distance = Math.max(2.5, Math.min(1100, this.distance * factor));
   }
 
   handleKeyDown(e: KeyboardEvent): void {
