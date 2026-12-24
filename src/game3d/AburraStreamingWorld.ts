@@ -2594,7 +2594,8 @@ export class AburraStreamingWorld {
       const detected = detectVisibleJunctionsAndOverlaps(
         diagRoads,
         refTags,
-        (wx, wz) => this.sampleRawTerrainHeightAt(wx, wz) ?? 0
+        (wx, wz) => this.sampleRawTerrainHeightAt(wx, wz) ?? 0,
+        exp ? { experimental: true } : undefined
       );
       const junctions = exp
         ? filterDiagnosticJunctionsExperimental(

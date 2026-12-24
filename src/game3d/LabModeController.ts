@@ -854,6 +854,17 @@ export class LabModeController {
         : null;
 
     try {
+      const manifest = this.adapter.streamer.getManifest();
+      const center = manifest ? tileKeyToCenterWorld(this.activeTileKey, manifest) : null;
+      const perspTileBoundsXZ =
+        manifest && center
+          ? {
+              minX: center.centerX - manifest.tileSize * 0.5,
+              maxX: center.centerX + manifest.tileSize * 0.5,
+              minZ: center.centerZ - manifest.tileSize * 0.5,
+              maxZ: center.centerZ + manifest.tileSize * 0.5,
+            }
+          : null;
       const res = renderLabDiagnosticCapture({
         webglCanvas,
         camera: cam,
@@ -873,6 +884,8 @@ export class LabModeController {
         viewKind: 'perspective',
         centerLatLng: targetLatLng,
         googleMapsUrl,
+        tileBoundsXZ: perspTileBoundsXZ,
+        experimentalRoads: this.experimentalRoads,
       });
       this.setStatus(
         `Captura lista: ${res.visibleRoadCount} vías, ${res.junctionCount} cruces, ${res.conflictCount} conflictos.`
@@ -981,6 +994,7 @@ export class LabModeController {
         googleMapsUrl,
         tileBoundsXZ,
         maxFullLabels: 28,
+        experimentalRoads: this.experimentalRoads,
       });
       this.setStatus(
         `Cenital ${this.activeTileKey}: ${res.visibleRoadCount} vías, ${res.junctionCount} cruces, ${res.conflictCount} conflictos.`

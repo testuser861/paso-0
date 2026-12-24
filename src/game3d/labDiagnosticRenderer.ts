@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { BridgeGroupInfo } from '../world/streaming/bridgeSolver';
+import { filterDiagnosticJunctionsExperimental } from '../world/streaming/experimentalRoads';
 import type { JunctionDebugData } from '../world/streaming/roadJunctions';
 import {
   computeDiagnosticRoadMetrics,
@@ -49,6 +50,7 @@ export interface LabDiagnosticCaptureParams {
   centerLatLng?: { lat: number; lng: number } | null;
   tileBoundsXZ?: { minX: number; maxX: number; minZ: number; maxZ: number } | null;
   maxFullLabels?: number;
+  experimentalRoads?: boolean;
 }
 
 interface ProjectedPt {
@@ -193,6 +195,7 @@ export function renderLabDiagnosticCapture(params: LabDiagnosticCaptureParams): 
     centerLatLng = null,
     tileBoundsXZ = null,
     maxFullLabels,
+    experimentalRoads = false,
   } = params;
 
   camera.updateMatrixWorld();
@@ -333,7 +336,36 @@ export function renderLabDiagnosticCapture(params: LabDiagnosticCaptureParams): 
   // Assign stable short tags (#1, #2, ...) for this capture
   const refTags = visibleEntries.map((_e, idx) => `#${idx + 1}`);
   const visibleRoadsOnly = visibleEntries.map((e) => e.road);
-  const analysis = detectVisibleJunctionsAndOverlaps(visibleRoadsOnly, refTags, sampleRawTerrainY);
+  const useExpDiag = experimentalRoads && roadMode === 'clasico';
+  const rawAnalysis = detectVisibleJunctionsAndOverlaps(
+    visibleRoadsOnly,
+    refTags,
+    sampleRawTerrainY,
+    useExpDiag ? { experimental: true } : undefined
+  );
+  const filteredJunctions =
+    useExpDiag && tileBoundsXZ
+      ? filterDiagnosticJunctionsExperimental(
+          rawAnalysis.junctions,
+          visibleRoadsOnly,
+          tileBoundsXZ.maxX - tileBoundsXZ.minX,
+          tileBoundsXZ.minX,
+          tileBoundsXZ.minZ
+        )
+      : rawAnalysis.junctions;
+  const keptJunctionIds = new Set(filteredJunctions.map((j) => j.id));
+  const filteredJunctionIdsByRoadOsmId = new Map<number, string[]>();
+  rawAnalysis.junctionIdsByRoadOsmId.forEach((ids, osmId) => {
+    const kept = ids.filter((id) => keptJunctionIds.has(id));
+    if (kept.length > 0) filteredJunctionIdsByRoadOsmId.set(osmId, kept);
+  });
+  const analysis = useExpDiag
+    ? {
+        ...rawAnalysis,
+        junctions: filteredJunctions,
+        junctionIdsByRoadOsmId: filteredJunctionIdsByRoadOsmId,
+      }
+    : rawAnalysis;
 
   const metricsByIdx = visibleEntries.map((e) =>
     computeDiagnosticRoadMetrics(e.road, sampleRawTerrainY, sampleGradedTerrainY)
@@ -727,10 +759,11 @@ export function renderLabDiagnosticCapture(params: LabDiagnosticCaptureParams): 
 
   // 7. Compact top-left watermark badge inside the 3D viewport (+ North arrow in zenital mode)
   ctx.save();
+  const modeLabel = useExpDiag ? `${roadMode} · EXP` : roadMode;
   const topBadge =
     viewKind === 'zenital'
-      ? `CENITAL (N↑) · tile ${activeTileKey} · ${roadMode} · ${visibleEntries.length} vías · ${analysis.junctions.length} cruces · ${analysis.overlaps.length} conflictos`
-      : `MODO LAB · tile ${activeTileKey} · ${roadMode} · ${visibleEntries.length} vías · ${analysis.junctions.length} cruces · ${analysis.overlaps.length} conflictos`;
+      ? `CENITAL (N↑) · tile ${activeTileKey} · ${modeLabel} · ${visibleEntries.length} vías · ${analysis.junctions.length} cruces · ${analysis.overlaps.length} conflictos`
+      : `MODO LAB · tile ${activeTileKey} · ${modeLabel} · ${visibleEntries.length} vías · ${analysis.junctions.length} cruces · ${analysis.overlaps.length} conflictos`;
   ctx.font = 'bold 12px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace';
   const bw = ctx.measureText(topBadge).width + 20;
   ctx.fillStyle = 'rgba(9, 14, 28, 0.9)';

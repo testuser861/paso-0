@@ -1471,7 +1471,8 @@ function solveGroupNetworkHeights(
   nodes: GroupGraphNode[],
   edgeRefs: SampledEdgeRef[],
   maxSlope: number,
-  fixedIters: number
+  fixedIters: number,
+  experimental = false
 ): { feasible: boolean; worstViolationM: number; worstCause: string; clearanceShortfallNodes: number[] } {
   const n = nodes.length;
   if (n === 0) return { feasible: true, worstViolationM: 0, worstCause: '', clearanceShortfallNodes: [] };
@@ -1544,21 +1545,70 @@ function solveGroupNetworkHeights(
     }
   };
 
-  for (let i = 0; i < n; i++) {
-    const nd = nodes[i];
-    if (nd.isAnchor) {
-      nd.envY = nd.anchorY;
-    } else {
-      const target = Math.max(nd.groundY, nd.reqMinY);
-      nd.envY = Math.min(target, nd.capY);
+  // Experimental mode: track the bridge-obstacle ramp envelope SEPARATELY from natural terrain
+  // so a steep mountain street (> maxSlope) never triggers a runaway viaduct downhill from an
+  // unlifted hill node. A ramp propagates outward from obstacle nodes at maxSlope ONLY while it
+  // stays above groundY, and stops the moment it meets natural ground.
+  const obsEnvY = experimental ? new Float64Array(n) : null;
+  if (obsEnvY) {
+    obsEnvY.fill(-Infinity);
+    for (let i = 0; i < n; i++) {
+      const nd = nodes[i];
+      if (!nd.isAnchor && nd.hasObstacle && nd.reqMinY > nd.groundY) {
+        obsEnvY[i] = Math.min(nd.reqMinY, nd.capY);
+      }
     }
+    for (let pass = 0; pass < maxPasses; pass++) {
+      let changed = false;
+      const fwd = (pass & 1) === 0;
+      const start = fwd ? 0 : n - 1;
+      const end = fwd ? n : -1;
+      const step = fwd ? 1 : -1;
+      for (let i = start; i !== end; i += step) {
+        const uy = obsEnvY[i];
+        if (uy <= -1e8) continue;
+        const u = nodes[i];
+        for (let e = 0; e < u.neighbors.length; e++) {
+          const nb = u.neighbors[e];
+          const v = nodes[nb.to];
+          if (v.isAnchor) continue;
+          let cand = uy - maxSlope * nb.ds;
+          if (cand <= v.groundY) continue;
+          if (cand > v.capY) cand = v.capY;
+          if (cand > obsEnvY[nb.to] + 1e-6) {
+            obsEnvY[nb.to] = cand;
+            changed = true;
+          }
+        }
+      }
+      if (!changed) break;
+    }
+    for (let i = 0; i < n; i++) {
+      const nd = nodes[i];
+      if (nd.isAnchor) {
+        nd.envY = nd.anchorY;
+      } else {
+        const target = Math.max(nd.groundY, obsEnvY[i]);
+        nd.envY = Math.min(target, nd.capY);
+      }
+    }
+  } else {
+    for (let i = 0; i < n; i++) {
+      const nd = nodes[i];
+      if (nd.isAnchor) {
+        nd.envY = nd.anchorY;
+      } else {
+        const target = Math.max(nd.groundY, nd.reqMinY);
+        nd.envY = Math.min(target, nd.capY);
+      }
+    }
+    enforceSlopeLowerEnvelope(
+      (nd) => nd.envY,
+      (nd, v) => { nd.envY = v; },
+      maxPasses,
+      true
+    );
   }
-  enforceSlopeLowerEnvelope(
-    (nd) => nd.envY,
-    (nd, v) => { nd.envY = v; },
-    maxPasses,
-    true
-  );
 
   for (let i = 0; i < n; i++) {
     nodes[i].y = nodes[i].envY;
@@ -1590,7 +1640,9 @@ function solveGroupNetworkHeights(
         for (let e = 0; e < u.neighbors.length; e++) {
           const nb = u.neighbors[e];
           const v = nodes[nb.to];
-          const isElevated = u.isBridge || v.isBridge || u.y > u.groundY + 0.25 || v.y > v.groundY + 0.25;
+          const isElevated = obsEnvY
+            ? u.isBridge || v.isBridge || obsEnvY[i] > u.groundY + 0.25 || obsEnvY[nb.to] > v.groundY + 0.25
+            : u.isBridge || v.isBridge || u.y > u.groundY + 0.25 || v.y > v.groundY + 0.25;
           const slope = isElevated ? maxSlope : Math.max(maxSlope, nb.natSlope);
           const maxDiff = slope * nb.ds;
           const dy = v.y - u.y;
@@ -1737,7 +1789,9 @@ function solveGroupNetworkHeights(
     for (let e = 0; e < u.neighbors.length; e++) {
       const nb = u.neighbors[e];
       const v = nodes[nb.to];
-      const isElevated = u.isBridge || v.isBridge || u.y > u.groundY + 0.25 || v.y > v.groundY + 0.25;
+      const isElevated = obsEnvY
+        ? u.isBridge || v.isBridge || obsEnvY[i] > u.groundY + 0.25 || obsEnvY[nb.to] > v.groundY + 0.25
+        : u.isBridge || v.isBridge || u.y > u.groundY + 0.25 || v.y > v.groundY + 0.25;
       const maxDiff = (isElevated ? maxSlope : Math.max(maxSlope, nb.natSlope)) * nb.ds;
       const ex = Math.abs(u.y - v.y) - maxDiff;
       if (ex > 0.05 && ex > postWorst) {
@@ -2016,7 +2070,7 @@ function solveSingleBridgeGroup(
 
   let populateClearances = makePopulateClearances(activeRaw, nodes, edgeRefs);
   let clrInfo = populateClearances(activeLayerClearance);
-  let solveStatus = solveGroupNetworkHeights(nodes, edgeRefs, baseMaxSlope, BRIDGE_SOLVER_FIXED_ITERS);
+  let solveStatus = solveGroupNetworkHeights(nodes, edgeRefs, baseMaxSlope, BRIDGE_SOLVER_FIXED_ITERS, experimental);
 
   // Step (i): lengthen access chain up to 400 m BEFORE relaxing slope past 8%
   if (clrInfo.anyObstacle && !solveStatus.feasible) {
@@ -2044,14 +2098,14 @@ function solveSingleBridgeGroup(
       edgeRefs = rebuilt.edgeRefs;
       populateClearances = makePopulateClearances(activeRaw, nodes, edgeRefs);
       clrInfo = populateClearances(activeLayerClearance);
-      solveStatus = solveGroupNetworkHeights(nodes, edgeRefs, baseMaxSlope, BRIDGE_SOLVER_FIXED_ITERS);
+      solveStatus = solveGroupNetworkHeights(nodes, edgeRefs, baseMaxSlope, BRIDGE_SOLVER_FIXED_ITERS, experimental);
     }
   }
 
   // Relax slope from 8% to 12% HARD CAP
   if (clrInfo.anyObstacle && !solveStatus.feasible) {
     relaxedSlope = true;
-    solveStatus = solveGroupNetworkHeights(nodes, edgeRefs, relaxedMaxSlope, BRIDGE_SOLVER_FIXED_ITERS);
+    solveStatus = solveGroupNetworkHeights(nodes, edgeRefs, relaxedMaxSlope, BRIDGE_SOLVER_FIXED_ITERS, experimental);
   }
 
   // Step (ii): lower layer clearance to 4.5 m (only if lower bridge groups exist)
@@ -2059,7 +2113,7 @@ function solveSingleBridgeGroup(
     relaxedClearance = true;
     activeLayerClearance = BRIDGE_LAYER_CLEARANCE_RELAXED_M;
     clrInfo = populateClearances(activeLayerClearance);
-    solveStatus = solveGroupNetworkHeights(nodes, edgeRefs, relaxedMaxSlope, BRIDGE_SOLVER_FIXED_ITERS);
+    solveStatus = solveGroupNetworkHeights(nodes, edgeRefs, relaxedMaxSlope, BRIDGE_SOLVER_FIXED_ITERS, experimental);
   }
 
   // Step (iii): depress lower at-grade road up to 2.0 m
@@ -2102,7 +2156,7 @@ function solveSingleBridgeGroup(
       });
       if (candidateDeps.length > 0) {
         clrInfo = populateClearances(activeLayerClearance, roadDepressMap);
-        solveStatus = solveGroupNetworkHeights(nodes, edgeRefs, relaxedMaxSlope, BRIDGE_SOLVER_FIXED_ITERS);
+        solveStatus = solveGroupNetworkHeights(nodes, edgeRefs, relaxedMaxSlope, BRIDGE_SOLVER_FIXED_ITERS, experimental);
         underpassDepressions = candidateDeps;
         underpassDepressM = Number(maxDep.toFixed(2));
       }

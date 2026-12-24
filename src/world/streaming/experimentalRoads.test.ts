@@ -483,3 +483,84 @@ test('3. with experimental flag, bridge 406661623 endpoints are < 0.5 m from ter
     `Expected road 991960807 in 9_60 slope <= 15%, got ${slope960.toFixed(2)}%`
   );
 });
+
+test('4. with experimental flag, steep hillside tiles 28_19/29_18/29_19 avoid runaway bridge lifts and suppress ped stacked-short conflict', async () => {
+  const streamer = makeDiskStreamer();
+  const maxLiftAboveRaw = (
+    lines: number[][] | undefined,
+    grid: DecodedHeightGrid,
+    tileSizeM: number
+  ): number => {
+    assert.ok(lines && lines.length > 0, 'Expected solved profile lines');
+    let best = -Infinity;
+    for (const pl of lines) {
+      for (let i = 0; i < pl.length; i += 3) {
+        const lx = pl[i];
+        const y = pl[i + 1];
+        const lz = pl[i + 2];
+        const d = y - sampleLocalY(grid, tileSizeM, lx, lz);
+        if (d > best) best = d;
+      }
+    }
+    return best;
+  };
+
+  const t2819 = await loadTileWithNeighbors(streamer, '28_19');
+  const t2918 = await loadTileWithNeighbors(streamer, '29_18');
+  const t2919 = await loadTileWithNeighbors(streamer, '29_19');
+
+  const exp2819 = buildTileNearGeometryBundle(
+    t2819.tile, t2819.grid, t2819.manifest.tileSize, t2819.manifest.heightSpacing,
+    t2819.neighbors, t2819.graph, t2819.neighborTiles, null, 'clasico', false, true
+  );
+  const exp2918 = buildTileNearGeometryBundle(
+    t2918.tile, t2918.grid, t2918.manifest.tileSize, t2918.manifest.heightSpacing,
+    t2918.neighbors, t2918.graph, t2918.neighborTiles, null, 'clasico', false, true
+  );
+  const exp2919 = buildTileNearGeometryBundle(
+    t2919.tile, t2919.grid, t2919.manifest.tileSize, t2919.manifest.heightSpacing,
+    t2919.neighbors, t2919.graph, t2919.neighborTiles, null, 'clasico', false, true
+  );
+
+  // Classic runaway lifts were +16.7 m (44447379), +16.9 m (44447313), +17.6 m (44447112)
+  assert.ok(
+    maxLiftAboveRaw(exp2819.solvedRoadProfilesByOsmId?.[44447379], t2819.grid, t2819.manifest.tileSize) < 4.0,
+    'Expected 44447379 in 28_19 not to be lifted by runaway bridge ramp'
+  );
+  assert.ok(
+    maxLiftAboveRaw(exp2819.solvedRoadProfilesByOsmId?.[44447313], t2819.grid, t2819.manifest.tileSize) < 4.0,
+    'Expected 44447313 in 28_19 not to be lifted by runaway bridge ramp'
+  );
+  assert.ok(
+    maxLiftAboveRaw(exp2919.solvedRoadProfilesByOsmId?.[44447313], t2919.grid, t2919.manifest.tileSize) < 5.0,
+    'Expected 44447313 in 29_19 not to be lifted by runaway bridge ramp'
+  );
+  assert.ok(
+    maxLiftAboveRaw(exp2918.solvedRoadProfilesByOsmId?.[44447112], t2918.grid, t2918.manifest.tileSize) < 4.0,
+    'Expected 44447112 in 29_18 not to be lifted by runaway bridge ramp'
+  );
+  assert.ok(
+    maxLiftAboveRaw(exp2918.solvedRoadProfilesByOsmId?.[790375648], t2918.grid, t2918.manifest.tileSize) < 2.0,
+    'Expected 790375648 in 29_18 not to be lifted by runaway bridge ramp'
+  );
+
+  // Stacked-short diagnostic conflict between vehicular road (cls 3) and parallel ped stub (cls 5)
+  const veh: DiagnosticRoadInput = {
+    osmId: 44447112, label: '44447112', tileKey: '29_18', isLabNew: false,
+    roadClass: 3, widthM: 6, oneway: 0, name: 'Cra 42B',
+    bridge: false, tunnel: false, layer: 0, sidewalkLeft: true, sidewalkRight: true,
+    points: [{ x: 0, z: 0, y: 10 }, { x: 40, z: 0, y: 10 }],
+  };
+  const pedStub: DiagnosticRoadInput = {
+    osmId: 790375648, label: '790375648', tileKey: '29_18', isLabNew: false,
+    roadClass: 5, widthM: 3, oneway: 0, name: 'Cra 42B',
+    bridge: false, tunnel: false, layer: 0, sidewalkLeft: false, sidewalkRight: false,
+    points: [{ x: 10, z: 2.3, y: 10 }, { x: 18, z: 2.3, y: 10 }],
+  };
+  const classicDiag = detectVisibleJunctionsAndOverlaps([pedStub, veh], ['#1', '#2'], () => 10);
+  const expDiag = detectVisibleJunctionsAndOverlaps([pedStub, veh], ['#1', '#2'], () => 10, { experimental: true });
+  assert.equal(classicDiag.overlaps.length, 1);
+  assert.equal(classicDiag.overlaps[0].kind, 'stacked-short');
+  assert.equal(expDiag.overlaps.length, 0);
+});
+

@@ -449,7 +449,8 @@ export function formatRoadFullDumpLine(
 export function detectVisibleJunctionsAndOverlaps(
   roads: ReadonlyArray<DiagnosticRoadInput>,
   refTagsByIndex: ReadonlyArray<string>,
-  sampleTerrainY: (x: number, z: number) => number
+  sampleTerrainY: (x: number, z: number) => number,
+  options?: { experimental?: boolean }
 ): {
   junctions: DiagnosticJunctionSummary[];
   junctionIdsByRoadOsmId: Map<number, string[]>;
@@ -651,6 +652,17 @@ export function detectVisibleJunctionsAndOverlaps(
                 const dist = Math.hypot(mx - (b0.x + ux * proj), mz - (b0.z + uz * proj));
                 if (dist < halfSum * 0.72) {
                   const isStackedShort = Math.min(lenA, lenB) < 14;
+                  // Experimental diagnostic mode: a short pedestrian/path border stub (cls >= 5, < 14 m)
+                  // running beside a vehicular road (cls <= 3) is a distinct sidewalk/path way, not a
+                  // vehicular roadway overlap conflict.
+                  if (
+                    options?.experimental &&
+                    isStackedShort &&
+                    Math.min(rA.roadClass, rB.roadClass) <= 3 &&
+                    Math.max(rA.roadClass, rB.roadClass) >= 5
+                  ) {
+                    continue;
+                  }
                   const pair: DiagnosticOverlapPair = {
                     osmA: rA.osmId,
                     osmB: rB.osmId,
