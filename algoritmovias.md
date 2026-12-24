@@ -39,7 +39,7 @@ Al leer este archivo, **debes ejecutar automáticamente el flujo completo de la 
 | `src/world/streaming/aburraGeometry.ts` | Generador principal de geometría procedural: calzadas, perfiles conformados, aceras rectas (`emitSideSegment`), esquinas curvas (`emitCornerSidewalkFan`, `emitTaperedCornerSidewalk`), recorte (`buildSidewalkClipIndex`, `emitClippedSidewalkTopTri`) y muestreo de borde vecino (`sampleClampedSidewalkWidth`, `sampleMiteredEdgeHitOnSeg`). |
 | `src/world/streaming/experimentalRoads.ts` | Preprocesado y reglas aisladas del algoritmo experimental (`experimental: true`). |
 | `src/world/streaming/roadJunctions.ts` | Construcción del grafo y polígonos de intersecciones (`evalJunctionSurfaceY`, esquinas, patas). |
-| `src/world/streaming/geometryCache.ts` | Caché IndexedDB LRU (`GEOMETRY_GENERATOR_VERSION` actual: **`17`**). Separada con sufijo `:exp` para experimental. |
+| `src/world/streaming/geometryCache.ts` | Caché IndexedDB LRU (`GEOMETRY_GENERATOR_VERSION` actual: **`24`**). Separada con sufijo `:exp` para experimental. |
 | `src/world/streaming/experimentalRoads.test.ts` | Suite de regresión (6/6 tests): identidad byte a byte del clásico en `9_63`, bordes sin cruces falsos, puentes, laderas, costuras en `9_65` y transiciones suaves de aceras mixtas en `9_65`. |
 | `tools/red-vial/audit.ts` | Auditoría global de invariantes `I1..I16` sobre muestra representativa de 51 tiles (`--muestra --experimental --resumen`). |
 | `src/world/streaming/redVialAudit.ts` | Definición de invariantes `I1..I16` (solo lectura; no modificar). |
@@ -60,29 +60,32 @@ Al leer este archivo, **debes ejecutar automáticamente el flujo completo de la 
    - Solo suprime quads interiores de corredor cuando **ambos** extremos son interiores (`&&`).
    - En esquinas mixtas (una calle con acera y otra sin acera) muy agudas (`arcLen < 1.5 m`, `gap < 60°`), omite astillas elevadas y cierra el bolsillo cóncavo a ras del asfalto (`evalEdgeY + 0.003` + sello de `0.18 m`). En esquinas mixtas cortas **no agudas** (`gap >= 60°`), emite una cuña ahusada desde el bordillo completo hasta `+0.003` en la punta sin acera y alinea `isAcuteMixedCornerAtLegSide` para evitar escalón vertical.
    - En esquinas mixtas normales, `emitTaperedCornerSidewalk` ahúsa ancho y altura progresivamente con `computeSmoothSidewalkCurbHeight` hasta quedar a ras; cuando el ribbon exterior se dobla o cruza (`ribbonWouldFold`), lo sustituye por un abanico simple anclado al extremo recto exterior (`o0`), y corrige el normal/winding de faldones exteriores (`fixOuterSkirtWinding`).
-   - **Plano del cruce y ingleteado exterior en esquinas y conectores cortos:** en modo experimental, `emitCornerSidewalkFan` (`smoothCornerPlane = true`), la tira curva no ahusada, los conectores cortos entre cruces y los extremos de tramos rectos adyacentes (`evalJuncOuterDelta` en `emitSideSegment`, blend suave en `<= 4.0 m`) alinean su borde exterior al plano del cruce (`evalJunctionSurfaceY`, acotado `±0.45 m`), y los abanicos de esquina no agudos (`gap >= 1.45 rad`) ingletean los cruces exteriores ligeramente adelantados (`u, v >= -0.75 * SIDEWALK_WIDTH_M`) en lugar de colapsar al punto medio. Esto evita triángulos muy inclinados con back-face culling en esquinas en pendiente (ej. `j_306269 c0` en `9_63 ↔ 8_63`, donde la esquina queda coplanar con `gn = (0.12, 0.99, 0.02)` y `0.000 m` en la costura).
+   - **Plano del cruce y ingleteado exterior en esquinas y conectores cortos:** en modo experimental, `emitCornerSidewalkFan` (`smoothCornerPlane = true`), `emitTaperedCornerSidewalk` (`evalOuterEdgeY`, acotado `±0.45 m`, cubriendo cuña corta, abanico anti-pliegue, cinta principal y triángulo de cruce radial), la tira curva no ahusada, los conectores cortos entre cruces y los extremos de tramos rectos adyacentes (`evalJuncOuterDelta` en `emitSideSegment`, blend suave en `<= 4.0 m`) alinean su borde exterior al plano del cruce (`evalJunctionSurfaceY`, acotado `±0.45 m`), y los abanicos de esquina no agudos (`gap >= 1.45 rad`) ingletean los cruces exteriores ligeramente adelantados (`u, v >= -0.75 * SIDEWALK_WIDTH_M`) en lugar de colapsar al punto medio. Esto evita triángulos muy inclinados con back-face culling en esquinas en pendiente (ej. `j_306269 c0` en `9_63 ↔ 8_63`, `0.000 m` en la costura) y escalones de ~24 cm entre aceras rectas y esquinas mixtas ahusadas (ej. `j_306292 c1/c2` y `j_306324` en `8_63`: `maxStep` `23.96 cm → 0.00 cm`, pasos `> 2 cm` en `8_63`: `14 → 7`, `I5` en 51 tiles: `13954 → 13316`, `-638`).
+   - **Sin falsos ahusamientos al cortar contra vías/corredores o bifurcaciones:** `computeSidewalkSkipMasks` registra `leftSkipHitRoad`/`rightSkipHitRoad` (en modo `smoothSidewalkTransitions`) cuando un segmento se suprime por `hitsOtherRoad` o `corridorInfo`; `computeSideTaperArrays` evita tratar esos cortes (o extremos dentro de un polígono de cruce / otra calzada vehicular mediante `isInsideJunctionOrSidewalkRoad`) como finales expuestos. Además, `applyExperimentalBifurcationTrim` (`experimentalRoads.ts`) solo marca `leftInterior`/`rightInterior` cuando las calzadas realmente se superponen (`bestDist + 0.05 < sumHalf`), evitando huecos en bifurcaciones/esquinas no solapadas (en `9_63` `j_314612`, celdas faltantes `CLS=S & EXP!=S`: `210 → 26`).
+   - **Sin quiebres laterales artificiales en extremos libres (`freeEndSnap.ts`):** en modo experimental, `extendFreeVehicularEnds` se ejecuta con `{ allowLateralFallback: false }` para no desviar extremos libres lateralmente (`57°–164°`) hacia el costado de vías paralelas o cercanas cuando el rayo frontal no impacta. Evita codos torcidos sin cruce real en `globalGraph` y cortes falsos de la vía receptora (en `9_63`: elimina el codo de `93°`/`7.12 m` de `1016483284` hacia `765487911` y el tramo roto de `3.9 m`, logrando `0` triángulos invertidos/inclinados y aceras continuas frente a `j_314612`; en 51 tiles: `I4` baja de `311.21` a `279.4 m²`, `-10.2%`).
    - **Empalme exacto contra vía vecina sin aceras:** `sampleMiteredEdgeHitOnSeg` intersecta el rayo lateral de la acera directamente contra la arista ingleteada renderizada de la vía vecina sin acera, igualando **XZ y altura Y** (error `< 0.3 mm`), junto con `pad = 0.0` / `segCapExt = 0.0` en `buildSidewalkClipIndex` (`tightSeam = true`) para eliminar rendijas verdes hacia el terreno.
 6. **Preservación, propagación simétrica, bloqueo y continuidad fronteriza en tramos cortos (`roadJunctions.ts`):**
    - No descarta segmentos vehiculares cortos (`< 3.0 m`) sin cruce propio si ambos extremos tocan otra vía vehicular **o si un extremo cae en el borde del tile** (`preserveConnectedShortRuns` + `tileSizeM`).
    - Recorta y enlaza al corte exacto (`leg.cut`) las vías que cruzan desde el borde hacia el interior de un cruce perteneciente al tile vecino (`!j.ownedByTile`, `trimCrossBorderOverlaps`), evitando solapes y saltos en intersecciones partidas por el borde.
    - `bindShortConnectorContinuations` toma una instantánea previa antes de mutar enlaces para que pares de conectores cortos (`< 3.0 m`) entre dos cruces queden simétricos.
    - `applyJunctionTransitionsToProfiles` (`preserveLockedEndpoints`) atenúa los pesos aditivos virtuales frente a extremos reales y vuelve a fijar las cotas reales bloqueadas; `relockShortConnectorSeams` interpola linealmente el eje y bordes izquierdo/derecho sin inversión de peralte.
-7. **Orientación correcta y marcas conformadas en cruces (`fixWinding` en `buildJunctionGeometryAndMarkings`):**
+7. **Orientación correcta y marcas conformadas en cruces (`fixWinding` en `buildJunctionGeometryAndMarkings`) y faldones continuos de calzada/cruce (`smoothSkirts` en `appendConformedRoadRibbon`):**
    - Corrige el winding invertido en faldones de terraplén de intersecciones y en `roadMarkings`.
    - Conforma los vértices de cebras y líneas de pare a la calzada real (`sampleProfileDeckY`) en lugar del plano rígido del cruce, y omite marcas sobre conectores cortos entre cruces (`< 4.0 m` sin semáforo) o cuando no caben en la pata.
+   - En modo experimental (`smoothSkirts = true` / `fixWinding = true`), deja de omitir el faldón de hombro en los tramos `i=0` / `i=count-2` que tocan un cruce (`touchJ`) y amplía la caída máxima de `ROAD_SKIRT_DROP_M = 0.40` a **`2.5 m`** tanto en vías como en cruces (manteniendo intactos `nearWallFn` y `leftInterior`/`rightInterior`). Elimina los cortes laterales junto a las intersecciones y las placas flotantes en laderas (ej. `560407400`/`j_306292` y `1306137620`/`1306137625`/`j_306334` en `8_63`).
 
 ### Último baseline verificado
-- **`GEOMETRY_GENERATOR_VERSION`:** `20`
+- **`GEOMETRY_GENERATOR_VERSION`:** `24`
 - **Tests:** `npx tsx --test src/world/streaming/experimentalRoads.test.ts` → **6/6 PASS**
-- **Auditoría 51 tiles** (`npx tsx tools/red-vial/audit.ts --muestra --experimental --resumen`, `95.8 s`):
-  - `I1 = 40` (antes `43` en gen=19, `52` en gen=18, `75` en gen=17)
-  - `I2 = 42414` (antes `41440`)
-  - `I3 = 585.61 m²` (antes `583.46 m²`)
-  - `I4 = 311.21 m²`
-  - `I5 = 13841` (antes `14819`, `-978`)
+- **Auditoría 51 tiles** (`npx tsx tools/red-vial/audit.ts --muestra --experimental --resumen`, `98.3 s`):
+  - `I1 = 40` (antes `40` en gen=23/22/21/20, `43` en gen=19, `52` en gen=18, `75` en gen=17)
+  - `I2 = 42331` (igual)
+  - `I3 = 588.05 m²` (igual; antes `592.28 m²` en gen=21)
+  - `I4 = 279.4 m²` (igual; antes `311.21 m²` en gen=21)
+  - `I5 = 13316` (igual; antes `13954` en gen=22, **`-638` / `-4.6%`**)
   - `I6 = 89.65 %`
-  - `I7 = 36` | `I8 = 29` | `I9 = 1559` | `I10 = 20` | `I11 = 3`
-  - `I12 = 147.69 m²` | `I13 = 16416` | `I14 = 1578` (antes `1553`) | `I15 = 99.61 % (PASS)` | `I16 = 0 %`
+  - `I7 = 36` | `I8 = 29` | `I9 = 1558` (antes `1559` en gen=21) | `I10 = 18` | `I11 = 3`
+  - `I12 = 146.2 m²` (antes `147.69 m²` en gen=21) | `I13 = 16416` | `I14 = 1607` (antes `1572`, `+35` astillas de faldón `< 0.01 m²` en segmentos muy cortos junto a cruce) | `I15 = 99.61 % (PASS)` | `I16 = 0 %`
 
 ---
 

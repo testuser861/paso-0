@@ -62,6 +62,11 @@ function rayToSegXZ(
   return null;
 }
 
+export interface FreeEndSnapOptions {
+  /** Allow falling back to lateral closest-point snapping when forward ray misses. Default true (classic). */
+  allowLateralFallback?: boolean;
+}
+
 /**
  * Extends interior free vehicular road endpoints (degree 1, > 2 m from tile border) that lie
  * within `maxDistM` (8 m) of another vehicular road, creating a clean straight T-junction
@@ -71,8 +76,10 @@ function rayToSegXZ(
 export function extendFreeVehicularEnds(
   roads: ReadonlyArray<RenderRoad>,
   tileSizeM: number,
-  maxDistM = FREE_END_SNAP_MAX_DIST_M
+  maxDistM = FREE_END_SNAP_MAX_DIST_M,
+  options?: FreeEndSnapOptions
 ): { roads: RenderRoad[]; snaps: SnappedFreeEnd[] } {
+  const allowLateralFallback = options?.allowLateralFallback ?? true;
   const half = tileSizeM * 0.5;
   const interiorLimit = half - FREE_END_BORDER_MARGIN_M;
   const out: RenderRoad[] = roads.map((r) => ({ ...r, ptsDm: r.ptsDm.slice() }));
@@ -171,16 +178,18 @@ export function extendFreeVehicularEnds(
             bestRay = { roadIdx: j, segIdx: k, dist: hit.dist, t: hit.t, hx: hit.hx, hz: hit.hz };
           }
         }
-        const close = pointToSegXZ(ex, ez, ax, az, bx, bz);
-        if (close.dist > FREE_END_CONNECTED_TOL_M && close.dist < maxDistM && !hitsSelf(close.cx, close.cz)) {
-          if (!bestClose || close.dist < bestClose.dist) {
-            bestClose = { roadIdx: j, segIdx: k, dist: close.dist, t: close.t, hx: close.cx, hz: close.cz };
+        if (allowLateralFallback) {
+          const close = pointToSegXZ(ex, ez, ax, az, bx, bz);
+          if (close.dist > FREE_END_CONNECTED_TOL_M && close.dist < maxDistM && !hitsSelf(close.cx, close.cz)) {
+            if (!bestClose || close.dist < bestClose.dist) {
+              bestClose = { roadIdx: j, segIdx: k, dist: close.dist, t: close.t, hx: close.cx, hz: close.cz };
+            }
           }
         }
       }
     }
 
-    const chosen = bestRay ?? bestClose;
+    const chosen = bestRay ?? (allowLateralFallback ? bestClose : null);
     if (!chosen) continue;
 
     // Snap endpoint coordinates to decimeter precision so target split and endpoint match exactly

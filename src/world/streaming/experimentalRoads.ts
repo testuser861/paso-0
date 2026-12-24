@@ -607,41 +607,45 @@ export function applyExperimentalBifurcationTrim(
         const vz = qz - pz;
         const facesLeft = vx * self.perpX[k] + vz * self.perpZ[k] >= 0;
         if (facesLeft) {
-          if (!lMask) {
-            lMask = new Uint8Array(self.count);
-            corridorInfo.leftInterior[selfIdx] = lMask;
-          }
-          lMask[k] = 1;
           const curMag = Math.hypot(self.lOffX[k], self.lOffZ[k]);
-          if (bestDist + 0.05 < self.halfW + otherHalfW && curMag > 1e-4) {
-            const target = Math.max(
-              EXPERIMENTAL_DUAL_MIN_HALF_W_M,
-              Math.min(curMag, (self.halfW * Math.max(0.4, bestDist)) / Math.max(1e-3, sumHalf) - 0.1)
-            );
-            if (target < curMag - 0.02) {
-              const sc = target / curMag;
-              self.lOffX[k] *= sc;
-              self.lOffZ[k] *= sc;
-              adjusted++;
+          if (bestDist + 0.05 < sumHalf) {
+            if (!lMask) {
+              lMask = new Uint8Array(self.count);
+              corridorInfo.leftInterior[selfIdx] = lMask;
+            }
+            lMask[k] = 1;
+            if (curMag > 1e-4) {
+              const target = Math.max(
+                EXPERIMENTAL_DUAL_MIN_HALF_W_M,
+                Math.min(curMag, (self.halfW * Math.max(0.4, bestDist)) / Math.max(1e-3, sumHalf) - 0.1)
+              );
+              if (target < curMag - 0.02) {
+                const sc = target / curMag;
+                self.lOffX[k] *= sc;
+                self.lOffZ[k] *= sc;
+                adjusted++;
+              }
             }
           }
         } else {
-          if (!rMask) {
-            rMask = new Uint8Array(self.count);
-            corridorInfo.rightInterior[selfIdx] = rMask;
-          }
-          rMask[k] = 1;
           const curMag = Math.hypot(self.rOffX[k], self.rOffZ[k]);
-          if (bestDist + 0.05 < self.halfW + otherHalfW && curMag > 1e-4) {
-            const target = Math.max(
-              EXPERIMENTAL_DUAL_MIN_HALF_W_M,
-              Math.min(curMag, (self.halfW * Math.max(0.4, bestDist)) / Math.max(1e-3, sumHalf) - 0.1)
-            );
-            if (target < curMag - 0.02) {
-              const sc = target / curMag;
-              self.rOffX[k] *= sc;
-              self.rOffZ[k] *= sc;
-              adjusted++;
+          if (bestDist + 0.05 < sumHalf) {
+            if (!rMask) {
+              rMask = new Uint8Array(self.count);
+              corridorInfo.rightInterior[selfIdx] = rMask;
+            }
+            rMask[k] = 1;
+            if (curMag > 1e-4) {
+              const target = Math.max(
+                EXPERIMENTAL_DUAL_MIN_HALF_W_M,
+                Math.min(curMag, (self.halfW * Math.max(0.4, bestDist)) / Math.max(1e-3, sumHalf) - 0.1)
+              );
+              if (target < curMag - 0.02) {
+                const sc = target / curMag;
+                self.rOffX[k] *= sc;
+                self.rOffZ[k] *= sc;
+                adjusted++;
+              }
             }
           }
         }

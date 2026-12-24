@@ -36,6 +36,8 @@ export function createRoadSurfaceSample(): RoadSurfaceSample {
 export interface SidewalkEmitMask {
   leftSkip: Uint8Array;
   rightSkip: Uint8Array;
+  leftSkipHitRoad?: Uint8Array;
+  rightSkipHitRoad?: Uint8Array;
 }
 
 /**
