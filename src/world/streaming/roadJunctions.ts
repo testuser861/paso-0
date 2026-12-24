@@ -615,6 +615,8 @@ export interface ComputedJunction {
   usedConvexHull: boolean;
   /** Triangulated polygon indices into (polyX, polyZ) — triples */
   triIndices: number[];
+  /** True if a traffic signal lies within JUNCTION_SIGNAL_RADIUS_M of junction center */
+  hasTrafficSignal?: boolean;
   /** Optional undirected edge keys pruned as buried dead-end overshoot stubs (skipped during road emission) */
   prunedEdgeKeys?: Set<string>;
 }
@@ -1776,6 +1778,8 @@ export interface TileJunctionNetworkOptions {
   pruneSyntheticStubs?: boolean;
   /** Skip straight-through 2-leg junctions with nearly equal widths so blank asphalt patches never erase markings. */
   skipStraightSameWidthDeg2?: boolean;
+  /** Override max fitted junction plane slope (defaults to JUNCTION_MAX_PLANE_SLOPE = 0.30). */
+  maxPlaneSlope?: number;
 }
 
 /**
@@ -2239,7 +2243,7 @@ export function computeTileJunctionNetwork(
       legPtsZ,
       legPtsY,
       legWeights,
-      JUNCTION_MAX_PLANE_SLOPE
+      options?.maxPlaneSlope ?? JUNCTION_MAX_PLANE_SLOPE
     );
 
     let polyMinH = sampleH(centerX, centerZ, minRoadClass);
@@ -2281,6 +2285,7 @@ export function computeTileJunctionNetwork(
       usedConvexHull,
       triIndices,
       prunedEdgeKeys,
+      hasTrafficSignal: hasNearbySignal,
     };
 
     junctions.push(junc);
@@ -2340,11 +2345,15 @@ function matchLegOnJunction(
 export function splitAndTrimRoadsAtJunctions(
   roads: ReadonlyArray<RenderRoad>,
   network: TileJunctionNetwork,
-  options?: { preserveConnectedShortRuns?: boolean }
+  options?: { preserveConnectedShortRuns?: boolean; tileSizeM?: number; trimCrossBorderOverlaps?: boolean }
 ): SplitRoadSegment[] {
   const out: SplitRoadSegment[] = [];
   const { matcher, nodeToJunction } = network;
   const preserveConnectedShortRuns = Boolean(options?.preserveConnectedShortRuns);
+  const halfTile = options?.tileSizeM && options.tileSizeM > 0 ? options.tileSizeM * 0.5 : 0;
+  const trimCrossBorderOverlaps = Boolean(options?.trimCrossBorderOverlaps) && halfTile > 0;
+  const isOnTileBorder = (x: number, z: number): boolean =>
+    halfTile > 0 && (Math.abs(x) >= halfTile - 1.0 || Math.abs(z) >= halfTile - 1.0);
 
   const touchesOtherRoadEndpoint = (selfIdx: number, x: number, z: number): boolean => {
     for (let j = 0; j < roads.length; j++) {
@@ -2363,6 +2372,16 @@ export function splitAndTrimRoadsAtJunctions(
     }
     return false;
   };
+
+  interface PendingLegContinuation {
+    junction: ComputedJunction;
+    leg: JunctionLeg;
+    tipX: number;
+    tipZ: number;
+    remainingTrimM: number;
+    sourceRoad: RenderRoad;
+  }
+  const pendingLegContinuations: PendingLegContinuation[] = [];
 
   for (let i = 0; i < roads.length; i++) {
     const r = roads[i];
@@ -2427,7 +2446,15 @@ export function splitAndTrimRoadsAtJunctions(
             touchesBridge = true;
           }
         }
-        if (!touchesBridge) {
+        if (
+          !touchesBridge &&
+          !(
+            preserveConnectedShortRuns &&
+            ((touchesOtherRoadEndpoint(i, sx, sz) && touchesOtherRoadEndpoint(i, ex, ez)) ||
+              isOnTileBorder(sx, sz) ||
+              isOnTileBorder(ex, ez))
+          )
+        ) {
           continue;
         }
       }
@@ -2494,6 +2521,22 @@ export function splitAndTrimRoadsAtJunctions(
         if (startLeg) {
           // Consume vertices closer to leg origin than trimDistM
           const targetT = startLeg.trimDistM;
+          let totalRunLen = 0;
+          for (let k = 0; k < runX.length - 1; k++) {
+            totalRunLen += Math.hypot(runX[k + 1] - runX[k], runZ[k + 1] - runZ[k]);
+          }
+          if (preserveConnectedShortRuns && !ej && totalRunLen <= targetT + 0.05) {
+            pendingLegContinuations.push({
+              junction: sj,
+              leg: startLeg,
+              tipX: runX[runX.length - 1],
+              tipZ: runZ[runZ.length - 1],
+              remainingTrimM: Math.max(0, targetT - totalRunLen),
+              sourceRoad: r,
+            });
+            startIdx = endIdx;
+            continue;
+          }
           let accum = 0;
           let dropCount = 0;
           while (dropCount < runX.length - 1) {
@@ -2520,6 +2563,22 @@ export function splitAndTrimRoadsAtJunctions(
         endLeg = matchLegOnJunction(ej, vNodes[endIdx], dx / len, dz / len, vNodes[endIdx - 1]);
         if (endLeg) {
           const targetT = endLeg.trimDistM;
+          let totalRunLen = 0;
+          for (let k = 0; k < runX.length - 1; k++) {
+            totalRunLen += Math.hypot(runX[k + 1] - runX[k], runZ[k + 1] - runZ[k]);
+          }
+          if (preserveConnectedShortRuns && !sj && totalRunLen <= targetT + 0.05) {
+            pendingLegContinuations.push({
+              junction: ej,
+              leg: endLeg,
+              tipX: runX[0],
+              tipZ: runZ[0],
+              remainingTrimM: Math.max(0, targetT - totalRunLen),
+              sourceRoad: r,
+            });
+            startIdx = endIdx;
+            continue;
+          }
           let accum = 0;
           let dropCount = 0;
           while (runX.length - 1 - dropCount > 0) {
@@ -2568,8 +2627,13 @@ export function splitAndTrimRoadsAtJunctions(
       if (r.roadClass <= MAX_VEHICULAR_ROAD_CLASS && remLen < 3.0 && !(startLeg && endLeg)) {
         const keepConnected =
           preserveConnectedShortRuns &&
-          ((startLeg && !endLeg && touchesOtherRoadEndpoint(i, runX[runX.length - 1], runZ[runZ.length - 1])) ||
-            (endLeg && !startLeg && touchesOtherRoadEndpoint(i, runX[0], runZ[0])));
+          ((startLeg &&
+            !endLeg &&
+            (touchesOtherRoadEndpoint(i, runX[runX.length - 1], runZ[runZ.length - 1]) ||
+              isOnTileBorder(runX[runX.length - 1], runZ[runZ.length - 1]))) ||
+            (endLeg &&
+              !startLeg &&
+              (touchesOtherRoadEndpoint(i, runX[0], runZ[0]) || isOnTileBorder(runX[0], runZ[0]))));
         if (!keepConnected) {
           startIdx = endIdx;
           continue;
@@ -2595,6 +2659,276 @@ export function splitAndTrimRoadsAtJunctions(
       });
 
       startIdx = endIdx;
+    }
+  }
+
+  // Propagate fully-consumed single-junction short-road leg trims across degree-2 continuations
+  // so split OSM ways crossing a junction mouth never leave an open gap.
+  if (preserveConnectedShortRuns && pendingLegContinuations.length > 0) {
+    const segLenOf = (ptsDm: ReadonlyArray<number>): number => {
+      const m = Math.floor(ptsDm.length / 2);
+      let l = 0;
+      for (let k = 0; k < m - 1; k++) {
+        l += Math.hypot((ptsDm[(k + 1) * 2] - ptsDm[k * 2]) * 0.1, (ptsDm[(k + 1) * 2 + 1] - ptsDm[k * 2 + 1]) * 0.1);
+      }
+      return l;
+    };
+    const isVehicularSurface = (seg: SplitRoadSegment): boolean =>
+      !seg.consumed &&
+      !seg.road.tunnel &&
+      !seg.road.bridge &&
+      seg.road.layer === 0 &&
+      seg.road.roadClass <= MAX_VEHICULAR_ROAD_CLASS;
+
+    for (const pending of pendingLegContinuations) {
+      let tipX = pending.tipX;
+      let tipZ = pending.tipZ;
+      let rem = pending.remainingTrimM;
+      const visited = new Set<number>();
+
+      for (let hop = 0; hop < 4; hop++) {
+        const matches: Array<{ idx: number; atStart: boolean; dot: number }> = [];
+        for (let k = 0; k < out.length; k++) {
+          if (visited.has(k)) continue;
+          const seg = out[k];
+          if (!isVehicularSurface(seg) || seg.road.osmId === pending.sourceRoad.osmId) continue;
+          const p = seg.road.ptsDm;
+          const m = Math.floor(p.length / 2);
+          if (m < 2) continue;
+          const sDist = !seg.startJunction ? Math.hypot(p[0] * 0.1 - tipX, p[1] * 0.1 - tipZ) : Infinity;
+          const eDist = !seg.endJunction ? Math.hypot(p[(m - 1) * 2] * 0.1 - tipX, p[(m - 1) * 2 + 1] * 0.1 - tipZ) : Infinity;
+          if (sDist <= 0.5 && sDist <= eDist) {
+            const dx = (p[2] - p[0]) * 0.1;
+            const dz = (p[3] - p[1]) * 0.1;
+            const l = Math.hypot(dx, dz) || 1;
+            matches.push({ idx: k, atStart: true, dot: (dx / l) * pending.leg.dirX + (dz / l) * pending.leg.dirZ });
+          } else if (eDist <= 0.5) {
+            const dx = (p[(m - 2) * 2] - p[(m - 1) * 2]) * 0.1;
+            const dz = (p[(m - 2) * 2 + 1] - p[(m - 1) * 2 + 1]) * 0.1;
+            const l = Math.hypot(dx, dz) || 1;
+            matches.push({ idx: k, atStart: false, dot: (dx / l) * pending.leg.dirX + (dz / l) * pending.leg.dirZ });
+          }
+        }
+        // Only follow unambiguous degree-2 forward continuations.
+        if (matches.length !== 1 || matches[0].dot <= 0.25) break;
+
+        const match = matches[0];
+        visited.add(match.idx);
+        const seg = out[match.idx];
+        const p = seg.road.ptsDm;
+        const m = Math.floor(p.length / 2);
+        const segLen = segLenOf(p);
+
+        if (segLen <= rem + 0.05 && !(match.atStart ? seg.endJunction : seg.startJunction)) {
+          // Completely inside the junction mouth; consume and continue to the next segment.
+          seg.consumed = true;
+          rem = Math.max(0, rem - segLen);
+          tipX = match.atStart ? p[(m - 1) * 2] * 0.1 : p[0] * 0.1;
+          tipZ = match.atStart ? p[(m - 1) * 2 + 1] * 0.1 : p[1] * 0.1;
+          continue;
+        }
+
+        // Trim the matching endpoint cleanly onto the junction leg cut edge and bind it.
+        const rx: number[] = [];
+        const rz: number[] = [];
+        for (let q = 0; q < m; q++) {
+          rx.push(p[q * 2] * 0.1);
+          rz.push(p[q * 2 + 1] * 0.1);
+        }
+        if (match.atStart) {
+          let accum = 0;
+          let dropCount = 0;
+          while (dropCount < rx.length - 1) {
+            const sl = Math.hypot(rx[dropCount + 1] - rx[dropCount], rz[dropCount + 1] - rz[dropCount]);
+            if (accum + sl >= rem) break;
+            accum += sl;
+            dropCount++;
+          }
+          if (dropCount > 0) {
+            rx.splice(0, dropCount);
+            rz.splice(0, dropCount);
+          }
+          rx[0] = pending.leg.cutX;
+          rz[0] = pending.leg.cutZ;
+          const newPtsDm: number[] = new Array(rx.length * 2);
+          for (let q = 0; q < rx.length; q++) {
+            newPtsDm[q * 2] = Math.round(rx[q] * 10);
+            newPtsDm[q * 2 + 1] = Math.round(rz[q] * 10);
+          }
+          seg.road = { ...seg.road, ptsDm: newPtsDm };
+          seg.startJunction = pending.junction;
+          seg.startLeg = pending.leg;
+        } else {
+          let accum = 0;
+          let dropCount = 0;
+          while (rx.length - 1 - dropCount > 0) {
+            const pA = rx.length - 1 - dropCount;
+            const pB = pA - 1;
+            const sl = Math.hypot(rx[pB] - rx[pA], rz[pB] - rz[pA]);
+            if (accum + sl >= rem) break;
+            accum += sl;
+            dropCount++;
+          }
+          if (dropCount > 0) {
+            rx.splice(rx.length - dropCount, dropCount);
+            rz.splice(rz.length - dropCount, dropCount);
+          }
+          const nl = rx.length - 1;
+          rx[nl] = pending.leg.cutX;
+          rz[nl] = pending.leg.cutZ;
+          const newPtsDm: number[] = new Array(rx.length * 2);
+          for (let q = 0; q < rx.length; q++) {
+            newPtsDm[q * 2] = Math.round(rx[q] * 10);
+            newPtsDm[q * 2 + 1] = Math.round(rz[q] * 10);
+          }
+          seg.road = { ...seg.road, ptsDm: newPtsDm };
+          seg.endJunction = pending.junction;
+          seg.endLeg = pending.leg;
+        }
+        break;
+      }
+    }
+  }
+
+  // Trim and bind border road endpoints that protrude inside a neighbor-owned junction polygon
+  // (where the junction's leg cut lies inside this tile, so `along < 0`).
+  if (trimCrossBorderOverlaps && network.junctions.length > 0) {
+    const findOverlapLeg = (
+      ex: number,
+      ez: number,
+      dirX: number,
+      dirZ: number,
+      isStart: boolean
+    ): { junction: ComputedJunction; leg: JunctionLeg; trimM: number } | null => {
+      let best: { junction: ComputedJunction; leg: JunctionLeg; trimM: number } | null = null;
+      for (let ji = 0; ji < network.junctions.length; ji++) {
+        const j = network.junctions[ji];
+        if (j.ownedByTile) continue;
+        if (Math.hypot(ex - j.centerX, ez - j.centerZ) > JUNCTION_TRANSITION_MAX_M + 35.0) continue;
+        for (let li = 0; li < j.legs.length; li++) {
+          const leg = j.legs[li];
+          const rx = ex - leg.cutX;
+          const rz = ez - leg.cutZ;
+          const along = rx * leg.dirX + rz * leg.dirZ;
+          const maxBack = Math.max(12.0, leg.trimDistM + 3.0);
+          if (along > -0.05 || along < -maxBack) continue;
+          const perpDist = Math.abs(-rx * leg.dirZ + rz * leg.dirX);
+          const maxPerp = Math.max(1.5, leg.widthM * 0.5 * 0.65);
+          if (perpDist > maxPerp) continue;
+          const dot = dirX * leg.dirX + dirZ * leg.dirZ;
+          if (isStart ? dot < 0.85 : dot > -0.85) continue;
+          const trimM = -along;
+          if (!best || trimM < best.trimM) {
+            best = { junction: j, leg, trimM };
+          }
+        }
+      }
+      return best;
+    };
+
+    const trimRunEnd = (seg: SplitRoadSegment, atStart: boolean, leg: JunctionLeg, trimM: number): boolean => {
+      const p = seg.road.ptsDm;
+      const m = Math.floor(p.length / 2);
+      if (m < 2) return false;
+      const rx: number[] = new Array(m);
+      const rz: number[] = new Array(m);
+      let totalLen = 0;
+      for (let q = 0; q < m; q++) {
+        rx[q] = p[q * 2] * 0.1;
+        rz[q] = p[q * 2 + 1] * 0.1;
+        if (q > 0) totalLen += Math.hypot(rx[q] - rx[q - 1], rz[q] - rz[q - 1]);
+      }
+      if (totalLen <= trimM + 0.05 && !(atStart ? seg.endJunction : seg.startJunction)) {
+        seg.consumed = true;
+        return true;
+      }
+      if (atStart) {
+        let accum = 0;
+        let dropCount = 0;
+        while (dropCount < rx.length - 1) {
+          const sl = Math.hypot(rx[dropCount + 1] - rx[dropCount], rz[dropCount + 1] - rz[dropCount]);
+          if (accum + sl >= trimM) break;
+          accum += sl;
+          dropCount++;
+        }
+        if (dropCount > 0) {
+          rx.splice(0, dropCount);
+          rz.splice(0, dropCount);
+        }
+        if (rx.length < 2) return false;
+        rx[0] = leg.cutX;
+        rz[0] = leg.cutZ;
+      } else {
+        let accum = 0;
+        let dropCount = 0;
+        while (rx.length - 1 - dropCount > 0) {
+          const pA = rx.length - 1 - dropCount;
+          const pB = pA - 1;
+          const sl = Math.hypot(rx[pB] - rx[pA], rz[pB] - rz[pA]);
+          if (accum + sl >= trimM) break;
+          accum += sl;
+          dropCount++;
+        }
+        if (dropCount > 0) {
+          rx.splice(rx.length - dropCount, dropCount);
+          rz.splice(rz.length - dropCount, dropCount);
+        }
+        if (rx.length < 2) return false;
+        const nl = rx.length - 1;
+        rx[nl] = leg.cutX;
+        rz[nl] = leg.cutZ;
+      }
+      const newPtsDm: number[] = new Array(rx.length * 2);
+      for (let q = 0; q < rx.length; q++) {
+        newPtsDm[q * 2] = Math.round(rx[q] * 10);
+        newPtsDm[q * 2 + 1] = Math.round(rz[q] * 10);
+      }
+      seg.road = { ...seg.road, ptsDm: newPtsDm };
+      return true;
+    };
+
+    for (let k = 0; k < out.length; k++) {
+      const seg = out[k];
+      if (seg.consumed || seg.road.tunnel || seg.road.bridge || seg.road.layer !== 0 || seg.road.roadClass > MAX_VEHICULAR_ROAD_CLASS) {
+        continue;
+      }
+      const p = seg.road.ptsDm;
+      const m = Math.floor(p.length / 2);
+      if (m < 2) continue;
+
+      if (!seg.startJunction) {
+        const sx = p[0] * 0.1;
+        const sz = p[1] * 0.1;
+        if (isOnTileBorder(sx, sz)) {
+          const dx = (p[2] - p[0]) * 0.1;
+          const dz = (p[3] - p[1]) * 0.1;
+          const l = Math.hypot(dx, dz) || 1;
+          const hit = findOverlapLeg(sx, sz, dx / l, dz / l, true);
+          if (hit && trimRunEnd(seg, true, hit.leg, hit.trimM) && !seg.consumed) {
+            seg.startJunction = hit.junction;
+            seg.startLeg = hit.leg;
+          }
+        }
+      }
+
+      if (!seg.consumed && !seg.endJunction) {
+        const p2 = seg.road.ptsDm;
+        const m2 = Math.floor(p2.length / 2);
+        if (m2 >= 2) {
+          const ex = p2[(m2 - 1) * 2] * 0.1;
+          const ez = p2[(m2 - 1) * 2 + 1] * 0.1;
+          if (isOnTileBorder(ex, ez)) {
+            const dx = (p2[(m2 - 1) * 2] - p2[(m2 - 2) * 2]) * 0.1;
+            const dz = (p2[(m2 - 1) * 2 + 1] - p2[(m2 - 2) * 2 + 1]) * 0.1;
+            const l = Math.hypot(dx, dz) || 1;
+            const hit = findOverlapLeg(ex, ez, dx / l, dz / l, false);
+            if (hit && trimRunEnd(seg, false, hit.leg, hit.trimM) && !seg.consumed) {
+              seg.endJunction = hit.junction;
+              seg.endLeg = hit.leg;
+            }
+          }
+        }
+      }
     }
   }
 
@@ -2758,7 +3092,8 @@ export function applyJunctionTransitionsToProfiles(
   recomputeNormals: (prof: MinimalRoadProfile) => void,
   sampleFieldY?: (lx: number, lz: number, roadClass: number) => number,
   tileSizeM?: number,
-  skipProfiles?: ReadonlySet<number>
+  skipProfiles?: ReadonlySet<number>,
+  preserveLockedEndpoints = false
 ): void {
   const half = tileSizeM ? tileSizeM * 0.5 : Infinity;
   const nearBorder = (x: number, z: number): boolean =>
@@ -2780,6 +3115,8 @@ export function applyJunctionTransitionsToProfiles(
 
     const isStartVirtual = hasStart && startV > 0;
     const isEndVirtual = hasEnd && endV > 0;
+    const lockStartReal = hasStart && !isStartVirtual;
+    const lockEndReal = hasEnd && !isEndVirtual;
 
     // Roll back any previously applied virtual/world-base deltas so repeated calls stay idempotent
     let applied = appliedJunctionDeltas.get(prof);
@@ -2808,7 +3145,7 @@ export function applyJunctionTransitionsToProfiles(
     }
 
     // 1. Lock exact XZ coordinates at junction-facing interior endpoints (never pull border vertices off the border!)
-    if (hasStart && !isStartVirtual) {
+    if (lockStartReal) {
       const leg = bind.startLeg!;
       xs[0] = leg.cutX;
       zs[0] = leg.cutZ;
@@ -2822,7 +3159,7 @@ export function applyJunctionTransitionsToProfiles(
         perpZ[0] = leg.dirX;
       }
     }
-    if (hasEnd && !isEndVirtual) {
+    if (lockEndReal) {
       const last = count - 1;
       const leg = bind.endLeg!;
       xs[last] = leg.cutX;
@@ -2847,16 +3184,36 @@ export function applyJunctionTransitionsToProfiles(
     const halfCap = hasStart && hasEnd ? totalLen * 0.5 : totalLen;
     const yOff = prof.yOff ?? ROAD_UNIFIED_Y_OFFSET_M;
 
+    let startTargetC = 0, startTargetL = 0, startTargetR = 0;
+    let endTargetC = 0, endTargetL = 0, endTargetR = 0;
+
     if (hasStart) {
       const sj = bind.startJunction!;
       const leg = bind.startLeg!;
       const targetCenterY = evalJunctionSurfaceY(sj, leg.cutX, leg.cutZ);
       const targetLeftY = evalJunctionSurfaceY(sj, leg.rightX, leg.rightZ);
       const targetRightY = evalJunctionSurfaceY(sj, leg.leftX, leg.leftZ);
+      startTargetC = targetCenterY;
+      startTargetL = targetLeftY;
+      startTargetR = targetRightY;
       const useWorldBase = sampleFieldY !== undefined && (isStartVirtual || endTouchesBorder);
       const baseC = useWorldBase ? sampleFieldY(leg.cutX, leg.cutZ, prof.road.roadClass) + yOff : ys[0];
-      const baseL = useWorldBase ? sampleFieldY(leg.rightX, leg.rightZ, prof.road.roadClass) + yOff : leftYs[0];
-      const baseR = useWorldBase ? sampleFieldY(leg.leftX, leg.leftZ, prof.road.roadClass) + yOff : rightYs[0];
+      let baseL = leftYs[0];
+      let baseR = rightYs[0];
+      if (useWorldBase) {
+        const rawL = sampleFieldY(leg.rightX, leg.rightZ, prof.road.roadClass) + yOff;
+        const rawR = sampleFieldY(leg.leftX, leg.leftZ, prof.road.roadClass) + yOff;
+        if (preserveLockedEndpoints) {
+          const halfW = Math.max(1.5, prof.road.widthM * 0.5);
+          const maxCross = 0.085;
+          const clampedSlope = Math.max(-maxCross, Math.min(maxCross, (rawL - rawR) / Math.max(2.0, halfW * 2)));
+          baseL = baseC + clampedSlope * halfW;
+          baseR = baseC - clampedSlope * halfW;
+        } else {
+          baseL = rawL;
+          baseR = rawR;
+        }
+      }
       const dy = targetCenterY - baseC;
       const dLeft = targetLeftY - baseL;
       const dRight = targetRightY - baseR;
@@ -2864,10 +3221,14 @@ export function applyJunctionTransitionsToProfiles(
       const slopeL = (1.5 * Math.abs(dy)) / JUNCTION_MAX_SLOPE;
       const rawL = Math.max(minL, Math.min(JUNCTION_TRANSITION_MAX_M, slopeL));
       const L = isStartVirtual || endTouchesBorder ? rawL : Math.min(halfCap, rawL);
+      const fadeEnd = preserveLockedEndpoints && isStartVirtual && lockEndReal;
       for (let k = 0; k < count; k++) {
         const d = startV + dists[k];
         if (d > L) break;
-        const w = L > 1e-4 ? smoothstep01(1 - d / L) : 1;
+        let w = L > 1e-4 ? smoothstep01(1 - d / L) : 1;
+        if (fadeEnd) {
+          w *= smoothstep01((totalLen - dists[k]) / Math.max(0.5, totalLen));
+        }
         const dc = dy * w;
         const dl = dLeft * w;
         const dr = dRight * w;
@@ -2899,10 +3260,27 @@ export function applyJunctionTransitionsToProfiles(
       const targetCenterY = evalJunctionSurfaceY(ej, leg.cutX, leg.cutZ);
       const targetLeftY = evalJunctionSurfaceY(ej, leg.leftX, leg.leftZ);
       const targetRightY = evalJunctionSurfaceY(ej, leg.rightX, leg.rightZ);
+      endTargetC = targetCenterY;
+      endTargetL = targetLeftY;
+      endTargetR = targetRightY;
       const useWorldBase = sampleFieldY !== undefined && (isEndVirtual || startTouchesBorder);
       const baseC = useWorldBase ? sampleFieldY(leg.cutX, leg.cutZ, prof.road.roadClass) + yOff : ys[last];
-      const baseL = useWorldBase ? sampleFieldY(leg.leftX, leg.leftZ, prof.road.roadClass) + yOff : leftYs[last];
-      const baseR = useWorldBase ? sampleFieldY(leg.rightX, leg.rightZ, prof.road.roadClass) + yOff : rightYs[last];
+      let baseL = leftYs[last];
+      let baseR = rightYs[last];
+      if (useWorldBase) {
+        const rawL = sampleFieldY(leg.leftX, leg.leftZ, prof.road.roadClass) + yOff;
+        const rawR = sampleFieldY(leg.rightX, leg.rightZ, prof.road.roadClass) + yOff;
+        if (preserveLockedEndpoints) {
+          const halfW = Math.max(1.5, prof.road.widthM * 0.5);
+          const maxCross = 0.085;
+          const clampedSlope = Math.max(-maxCross, Math.min(maxCross, (rawL - rawR) / Math.max(2.0, halfW * 2)));
+          baseL = baseC + clampedSlope * halfW;
+          baseR = baseC - clampedSlope * halfW;
+        } else {
+          baseL = rawL;
+          baseR = rawR;
+        }
+      }
       const dy = targetCenterY - baseC;
       const dLeft = targetLeftY - baseL;
       const dRight = targetRightY - baseR;
@@ -2910,10 +3288,14 @@ export function applyJunctionTransitionsToProfiles(
       const slopeL = (1.5 * Math.abs(dy)) / JUNCTION_MAX_SLOPE;
       const rawL = Math.max(minL, Math.min(JUNCTION_TRANSITION_MAX_M, slopeL));
       const L = isEndVirtual || startTouchesBorder ? rawL : Math.min(halfCap, rawL);
+      const fadeStart = preserveLockedEndpoints && isEndVirtual && lockStartReal;
       for (let k = last; k >= 0; k--) {
         const d = endV + (totalLen - dists[k]);
         if (d > L) break;
-        const w = L > 1e-4 ? smoothstep01(1 - d / L) : 1;
+        let w = L > 1e-4 ? smoothstep01(1 - d / L) : 1;
+        if (fadeStart) {
+          w *= smoothstep01(dists[k] / Math.max(0.5, totalLen));
+        }
         const dc = dy * w;
         const dl = dLeft * w;
         const dr = dRight * w;
@@ -2950,6 +3332,21 @@ export function applyJunctionTransitionsToProfiles(
       }
     }
 
+    // Re-pin real locked endpoints after both loops so an overlapping virtual transition
+    // from the opposite side can never introduce a vertical step or cross-slope mismatch.
+    if (preserveLockedEndpoints) {
+      if (lockStartReal) {
+        ys[0] = startTargetC;
+        leftYs[0] = startTargetL;
+        rightYs[0] = startTargetR;
+      }
+      if (lockEndReal) {
+        ys[last] = endTargetC;
+        leftYs[last] = endTargetL;
+        rightYs[last] = endTargetR;
+      }
+    }
+
     recomputeNormals(prof);
   }
 }
@@ -2963,8 +3360,19 @@ export function bindShortConnectorContinuations(
   profiles: ReadonlyArray<MinimalRoadProfile>,
   bindings: ProfileEndpointBinding[]
 ): number {
-  let bound = 0;
-  for (let i = 0; i < profiles.length; i++) {
+  const n = profiles.length;
+  // Snapshot initial single-junction connectors before mutating bindings so paired
+  // short connectors between two junctions stay symmetric.
+  const snapshots: Array<{
+    i: number;
+    freeAtStart: boolean;
+    fx: number;
+    fz: number;
+    len: number;
+    junc: ComputedJunction;
+    leg: JunctionLeg;
+  }> = [];
+  for (let i = 0; i < n; i++) {
     const c = profiles[i];
     const cb = bindings[i];
     if (!c || !cb || c.isBridge || c.road.tunnel || c.count < 2) continue;
@@ -2974,31 +3382,38 @@ export function bindShortConnectorContinuations(
     const hasS = Boolean(cb.startJunction && cb.startLeg);
     const hasE = Boolean(cb.endJunction && cb.endLeg);
     if (hasS === hasE) continue;
-
     const freeAtStart = !hasS;
-    const fx = freeAtStart ? c.xs[0] : c.xs[c.count - 1];
-    const fz = freeAtStart ? c.zs[0] : c.zs[c.count - 1];
-    const junc = hasS ? cb.startJunction! : cb.endJunction!;
-    const leg = hasS ? cb.startLeg! : cb.endLeg!;
+    snapshots.push({
+      i,
+      freeAtStart,
+      fx: freeAtStart ? c.xs[0] : c.xs[c.count - 1],
+      fz: freeAtStart ? c.zs[0] : c.zs[c.count - 1],
+      len,
+      junc: hasS ? cb.startJunction! : cb.endJunction!,
+      leg: hasS ? cb.startLeg! : cb.endLeg!,
+    });
+  }
 
-    for (let j = 0; j < profiles.length; j++) {
-      if (j === i) continue;
+  let bound = 0;
+  for (const snap of snapshots) {
+    for (let j = 0; j < n; j++) {
+      if (j === snap.i) continue;
       const o = profiles[j];
       const ob = bindings[j];
       if (!o || !ob || o.isBridge || o.road.tunnel || o.count < 2) continue;
       if (o.road.roadClass > MAX_VEHICULAR_ROAD_CLASS) continue;
       const oLast = o.count - 1;
-      if (!ob.startJunction && Math.hypot(o.xs[0] - fx, o.zs[0] - fz) <= 0.5) {
-        ob.startJunction = junc;
-        ob.startLeg = leg;
-        ob.startVirtualDistM = len;
+      if (!ob.startJunction && Math.hypot(o.xs[0] - snap.fx, o.zs[0] - snap.fz) <= 0.5) {
+        ob.startJunction = snap.junc;
+        ob.startLeg = snap.leg;
+        ob.startVirtualDistM = snap.len;
         bound++;
         break;
       }
-      if (!ob.endJunction && Math.hypot(o.xs[oLast] - fx, o.zs[oLast] - fz) <= 0.5) {
-        ob.endJunction = junc;
-        ob.endLeg = leg;
-        ob.endVirtualDistM = len;
+      if (!ob.endJunction && Math.hypot(o.xs[oLast] - snap.fx, o.zs[oLast] - snap.fz) <= 0.5) {
+        ob.endJunction = snap.junc;
+        ob.endLeg = snap.leg;
+        ob.endVirtualDistM = snap.len;
         bound++;
         break;
       }
@@ -3010,6 +3425,9 @@ export function bindShortConnectorContinuations(
 /**
  * Ensures the free end of every preserved short (< 3 m) single-junction connector matches
  * its paired virtual-junction continuation endpoint exactly in height and banking.
+ * When two short connectors meet between two real junctions, linearly interpolates their
+ * shared vertex (center + geometrically matched left/right edges) directly between the two
+ * real junction edges so there is zero cross-slope twist or vertical kink.
  */
 export function relockShortConnectorSeams(
   profiles: ReadonlyArray<MinimalRoadProfile>,
@@ -3017,18 +3435,23 @@ export function relockShortConnectorSeams(
   recomputeNormals: (prof: MinimalRoadProfile) => void
 ): number {
   let fixed = 0;
+  const handled = new Set<string>();
+
   for (let i = 0; i < profiles.length; i++) {
     const c = profiles[i];
     const cb = bindings[i];
     if (!c || !cb || c.isBridge || c.road.tunnel || c.count < 2) continue;
     if (c.road.roadClass > MAX_VEHICULAR_ROAD_CLASS) continue;
-    if (c.dists[c.count - 1] >= 3.0) continue;
-    const hasS = Boolean(cb.startJunction && cb.startLeg);
-    const hasE = Boolean(cb.endJunction && cb.endLeg);
-    if (hasS === hasE) continue;
+    const cLen = c.dists[c.count - 1];
+    if (cLen >= 3.0) continue;
 
-    const freeAtStart = !hasS;
+    const sReal = Boolean(cb.startJunction && cb.startLeg && (cb.startVirtualDistM ?? 0) === 0);
+    const eReal = Boolean(cb.endJunction && cb.endLeg && (cb.endVirtualDistM ?? 0) === 0);
+    if (sReal === eReal) continue;
+
+    const freeAtStart = !sReal;
     const cIdx = freeAtStart ? 0 : c.count - 1;
+    const cRealIdx = freeAtStart ? c.count - 1 : 0;
     const fx = c.xs[cIdx];
     const fz = c.zs[cIdx];
 
@@ -3046,7 +3469,18 @@ export function relockShortConnectorSeams(
         oIdx = oLast;
       }
       if (oIdx < 0) continue;
-      const targetY = o.ys[oIdx];
+
+      const pairKey = i < j ? `${i}:${j}` : `${j}:${i}`;
+      if (handled.has(pairKey)) break;
+      handled.add(pairKey);
+
+      const oRealIdx = oIdx === 0 ? oLast : 0;
+      const oOppReal =
+        oIdx === 0
+          ? Boolean(ob.endJunction && ob.endLeg && (ob.endVirtualDistM ?? 0) === 0)
+          : Boolean(ob.startJunction && ob.startLeg && (ob.startVirtualDistM ?? 0) === 0);
+      const oLen = o.dists[oLast];
+
       // Match left/right edges geometrically so reversed OSM way directions stay un-twisted.
       const oLx = o.xs[oIdx] + o.lOffX[oIdx];
       const oLz = o.zs[oIdx] + o.lOffZ[oIdx];
@@ -3056,6 +3490,55 @@ export function relockShortConnectorSeams(
       const cRz = c.zs[cIdx] + c.rOffZ[cIdx];
       const sameSide =
         Math.hypot(oLx - cLx, oLz - cLz) <= Math.hypot(oLx - cRx, oLz - cRz);
+
+      if (oOppReal && oLen < 3.0) {
+        const total = Math.max(1e-4, cLen + oLen);
+        const t = cLen / total;
+        const cRealLx = c.xs[cRealIdx] + c.lOffX[cRealIdx];
+        const cRealLz = c.zs[cRealIdx] + c.lOffZ[cRealIdx];
+        const oRealLx = o.xs[oRealIdx] + o.lOffX[oRealIdx];
+        const oRealLz = o.zs[oRealIdx] + o.lOffZ[oRealIdx];
+        const oRealRx = o.xs[oRealIdx] + o.rOffX[oRealIdx];
+        const oRealRz = o.zs[oRealIdx] + o.rOffZ[oRealIdx];
+        const oppSame =
+          Math.hypot(cRealLx - oRealLx, cRealLz - oRealLz) <=
+          Math.hypot(cRealLx - oRealRx, cRealLz - oRealRz);
+        const oMatchL = oppSame ? o.leftYs[oRealIdx] : o.rightYs[oRealIdx];
+        const oMatchR = oppSame ? o.rightYs[oRealIdx] : o.leftYs[oRealIdx];
+
+        const midC = c.ys[cRealIdx] + (o.ys[oRealIdx] - c.ys[cRealIdx]) * t;
+        const midCL = c.leftYs[cRealIdx] + (oMatchL - c.leftYs[cRealIdx]) * t;
+        const midCR = c.rightYs[cRealIdx] + (oMatchR - c.rightYs[cRealIdx]) * t;
+        const midOL = sameSide ? midCL : midCR;
+        const midOR = sameSide ? midCR : midCL;
+
+        // Also interpolate any interior vertices on c and o smoothly between real end and midpoint
+        const interpProf = (
+          p: MinimalRoadProfile,
+          realIdx: number,
+          midIdx: number,
+          yM: number,
+          lM: number,
+          rM: number
+        ) => {
+          const pLen = Math.max(1e-4, p.dists[p.count - 1]);
+          for (let k = 0; k < p.count; k++) {
+            if (k === realIdx) continue;
+            const dFromReal = realIdx === 0 ? p.dists[k] : pLen - p.dists[k];
+            const u = k === midIdx ? 1 : Math.max(0, Math.min(1, dFromReal / pLen));
+            p.ys[k] = p.ys[realIdx] + (yM - p.ys[realIdx]) * u;
+            p.leftYs[k] = p.leftYs[realIdx] + (lM - p.leftYs[realIdx]) * u;
+            p.rightYs[k] = p.rightYs[realIdx] + (rM - p.rightYs[realIdx]) * u;
+          }
+          recomputeNormals(p);
+        };
+        interpProf(c, cRealIdx, cIdx, midC, midCL, midCR);
+        interpProf(o, oRealIdx, oIdx, midC, midOL, midOR);
+        fixed += 2;
+        break;
+      }
+
+      const targetY = o.ys[oIdx];
       const targetL = sameSide ? o.leftYs[oIdx] : o.rightYs[oIdx];
       const targetR = sameSide ? o.rightYs[oIdx] : o.leftYs[oIdx];
       if (
