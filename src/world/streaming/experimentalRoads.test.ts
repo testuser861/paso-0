@@ -24,6 +24,7 @@ import { createPackAwareFetchBytes } from './mapPacks';
 import {
   buildSyntheticGraphFromRoads,
   computeTileJunctionNetwork,
+  evalJunctionSurfaceY,
 } from './roadJunctions';
 import { TileStreamer } from './TileStreamer';
 import type { DecodedHeightGrid, TileData } from './types';
@@ -563,4 +564,89 @@ test('4. with experimental flag, steep hillside tiles 28_19/29_18/29_19 avoid ru
   assert.equal(classicDiag.overlaps[0].kind, 'stacked-short');
   assert.equal(expDiag.overlaps.length, 0);
 });
+
+test('experimental tile 9_65 closes j_315640 and j_315475 junction leg seams cleanly', async () => {
+  const streamer = makeDiskStreamer();
+  const t965 = await loadTileWithNeighbors(streamer, '9_65');
+  const exp = buildTileNearGeometryBundle(
+    t965.tile, t965.grid, t965.manifest.tileSize, t965.manifest.heightSpacing,
+    t965.neighbors, t965.graph, t965.neighborTiles, null, 'clasico', false, true
+  );
+
+  const allEnds: Array<{ osmId: string; x: number; z: number; y: number }> = [];
+  for (const [id, pls] of Object.entries(exp.solvedRoadProfilesByOsmId ?? {})) {
+    for (const pl of pls) {
+      const n = pl.length / 3;
+      if (n < 2) continue;
+      allEnds.push({ osmId: id, x: pl[0], z: pl[2], y: pl[1] });
+      allEnds.push({ osmId: id, x: pl[(n - 1) * 3], z: pl[(n - 1) * 3 + 2], y: pl[(n - 1) * 3 + 1] });
+    }
+  }
+
+  for (const jId of ['j_315640', 'j_315475']) {
+    const j = exp.junctions?.find((jn) => jn.id === jId);
+    assert.ok(j, `Expected junction ${jId} in tile 9_65`);
+    for (let li = 0; li < j.legs.length; li++) {
+      const leg = j.legs[li];
+      const jy = evalJunctionSurfaceY(j, leg.cutX, leg.cutZ);
+      let best: { osmId: string; x: number; z: number; y: number } | null = null;
+      let bestD = Infinity;
+      for (const e of allEnds) {
+        const d = Math.hypot(e.x - leg.cutX, e.z - leg.cutZ);
+        if (d < bestD) {
+          bestD = d;
+          best = e;
+        }
+      }
+      assert.ok(best && bestD <= 0.15, `Expected ${jId} leg ${li} to have a connected road end (best=${bestD.toFixed(2)}m)`);
+      assert.ok(
+        Math.abs(best.y - jy) <= 0.05,
+        `Expected ${jId} leg ${li} (${best.osmId}) vertical seam <= 0.05m, got ${(best.y - jy).toFixed(3)}m`
+      );
+    }
+  }
+
+  // Verify the preserved short connector of 1527720532 meets 1527720537[0] seamlessly in XZ and Y
+  const conn532 = exp.solvedRoadProfilesByOsmId?.[1527720532]?.[1];
+  const cont537 = exp.solvedRoadProfilesByOsmId?.[1527720537]?.[0];
+  assert.ok(conn532 && conn532.length >= 6, 'Expected preserved short connector 1527720532[1]');
+  assert.ok(cont537 && cont537.length >= 6, 'Expected continuing road 1527720537[0]');
+  const cn = conn532.length / 3;
+  const distXZ = Math.hypot(conn532[(cn - 1) * 3] - cont537[0], conn532[(cn - 1) * 3 + 2] - cont537[2]);
+  const distY = Math.abs(conn532[(cn - 1) * 3 + 1] - cont537[1]);
+  assert.ok(distXZ <= 0.15, `Expected 1527720532[1]->1527720537[0] XZ gap <= 0.15m, got ${distXZ.toFixed(3)}m`);
+  assert.ok(distY <= 0.05, `Expected 1527720532[1]->1527720537[0] Y seam <= 0.05m, got ${distY.toFixed(3)}m`);
+
+  // Verify 1527720547[2] north of j_315640 does not accumulate runaway cross-slope tilt (was 1.96 m)
+  assert.ok(exp.roads, 'Expected road geometry in tile 9_65');
+  const cx = t965.tile.centerX;
+  const cz = t965.tile.centerZ;
+  const rp = exp.roads.positions;
+  const rn = exp.roads.normals;
+  let maxLeg2SpanY = 0;
+  for (let i = 0; i < rp.length; i += 9) {
+    if (rn[i + 1] <= 0.85) continue;
+    const mx = cx + (rp[i] + rp[i + 3] + rp[i + 6]) / 3;
+    const mz = cz + (rp[i + 2] + rp[i + 5] + rp[i + 8]) / 3;
+    if (mx >= -5197.5 && mx <= -5190 && mz >= 14664 && mz <= 14679) {
+      const span = Math.max(rp[i + 1], rp[i + 4], rp[i + 7]) - Math.min(rp[i + 1], rp[i + 4], rp[i + 7]);
+      if (span > maxLeg2SpanY) maxLeg2SpanY = span;
+    }
+  }
+  assert.ok(maxLeg2SpanY <= 0.80, `Expected 1527720547[2] cross-slope span <= 0.80m, got ${maxLeg2SpanY.toFixed(2)}m`);
+
+  // Verify J1 (-5190.57, 14699.73) degree-2 bend between 1527720532[0] and 1527720535[0] shares exact mitered edge vertices
+  const j1Verts: Array<{ x: number; z: number; y: number }> = [];
+  for (let i = 0; i < rp.length; i += 3) {
+    const wx = cx + rp[i];
+    const wz = cz + rp[i + 2];
+    if (rn[i + 1] > 0.7 && Math.hypot(wx - (-5190.57), wz - 14699.73) <= 2.3 && Math.hypot(wx - (-5190.57), wz - 14699.73) >= 1.5) {
+      if (!j1Verts.some((v) => Math.hypot(v.x - wx, v.z - wz) < 0.005)) {
+        j1Verts.push({ x: wx, z: wz, y: rp[i + 1] });
+      }
+    }
+  }
+  assert.equal(j1Verts.length, 2, `Expected exactly 2 shared mitered edge vertices at J1, got ${j1Verts.length}`);
+});
+
 

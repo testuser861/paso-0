@@ -1012,3 +1012,197 @@ export function getLegAngleDiffDeg(a: JunctionLeg, b: JunctionLeg): number {
   const dot = Math.max(-1, Math.min(1, a.dirX * b.dirX + a.dirZ * b.dirZ));
   return (Math.acos(dot) * 180) / Math.PI;
 }
+
+/**
+ * Miters non-junction degree-2 vehicular road continuation seams so left/right carriageway edges
+ * share exact 3D vertices across OSM way splits instead of opening a wedge gap / X-overlap at bends.
+ * Only touches interior endpoints (never tile borders) where exactly two non-bridge vehicular
+ * profiles of matching width meet.
+ */
+export function miterDegree2RoadSeams(
+  profiles: ReadonlyArray<ConformedRoadProfile>,
+  bindings: ReadonlyArray<ProfileEndpointBinding>,
+  tileSizeM: number,
+  recomputeNormals: (prof: ConformedRoadProfile) => void
+): number {
+  if (profiles.length < 2) return 0;
+  const half = tileSizeM * 0.5;
+  const borderPad = 1.5;
+
+  interface EndRef {
+    pIdx: number;
+    idx: number;
+    atStart: boolean;
+    x: number;
+    z: number;
+  }
+
+  const ends: EndRef[] = [];
+  for (let i = 0; i < profiles.length; i++) {
+    const p = profiles[i];
+    if (!p || p.isBridge || p.road.tunnel || p.count < 2) continue;
+    if (p.road.roadClass > MAX_VEHICULAR_ROAD_CLASS) continue;
+    const b = bindings[i];
+    const startHasRealJ = Boolean(b?.startJunction && b?.startLeg && (b.startVirtualDistM ?? 0) === 0);
+    const endHasRealJ = Boolean(b?.endJunction && b?.endLeg && (b.endVirtualDistM ?? 0) === 0);
+    const sx = p.xs[0];
+    const sz = p.zs[0];
+    if (!startHasRealJ && Math.abs(sx) < half - borderPad && Math.abs(sz) < half - borderPad) {
+      ends.push({ pIdx: i, idx: 0, atStart: true, x: sx, z: sz });
+    }
+    const last = p.count - 1;
+    const ex = p.xs[last];
+    const ez = p.zs[last];
+    if (!endHasRealJ && Math.abs(ex) < half - borderPad && Math.abs(ez) < half - borderPad) {
+      ends.push({ pIdx: i, idx: last, atStart: false, x: ex, z: ez });
+    }
+  }
+
+  const cellSize = 1.0;
+  const invCell = 1 / cellSize;
+  const buckets = new Map<string, number[]>();
+  for (let i = 0; i < ends.length; i++) {
+    const e = ends[i];
+    const key = `${Math.floor(e.x * invCell)}_${Math.floor(e.z * invCell)}`;
+    let list = buckets.get(key);
+    if (!list) {
+      list = [];
+      buckets.set(key, list);
+    }
+    list.push(i);
+  }
+
+  const visited = new Uint8Array(ends.length);
+  const touched = new Set<number>();
+  let mitered = 0;
+
+  for (let i = 0; i < ends.length; i++) {
+    if (visited[i]) continue;
+    const eA = ends[i];
+    const cx = Math.floor(eA.x * invCell);
+    const cz = Math.floor(eA.z * invCell);
+    const cluster: number[] = [];
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dz = -1; dz <= 1; dz++) {
+        const list = buckets.get(`${cx + dx}_${cz + dz}`);
+        if (!list) continue;
+        for (let m = 0; m < list.length; m++) {
+          const j = list[m];
+          if (Math.hypot(ends[j].x - eA.x, ends[j].z - eA.z) <= 0.25) {
+            cluster.push(j);
+          }
+        }
+      }
+    }
+    if (cluster.length !== 2) {
+      for (let m = 0; m < cluster.length; m++) visited[cluster[m]] = 1;
+      continue;
+    }
+    const iA = cluster[0];
+    const iB = cluster[1];
+    visited[iA] = 1;
+    visited[iB] = 1;
+    const aRef = ends[iA];
+    const bRef = ends[iB];
+    if (aRef.pIdx === bRef.pIdx) continue;
+    const pA = profiles[aRef.pIdx];
+    const pB = profiles[bRef.pIdx];
+    if (Math.abs(pA.halfW - pB.halfW) > 0.5) continue;
+
+    const pax = pA.perpX[aRef.idx];
+    const paz = pA.perpZ[aRef.idx];
+    const pbxRaw = pB.perpX[bRef.idx];
+    const pbzRaw = pB.perpZ[bRef.idx];
+    const rawDot = pax * pbxRaw + paz * pbzRaw;
+    const signB = rawDot >= 0 ? 1 : -1;
+    const pbx = pbxRaw * signB;
+    const pbz = pbzRaw * signB;
+    const alignDot = Math.max(-1, Math.min(1, pax * pbx + paz * pbz));
+    // Only miter true bends between ~1 deg and 60 deg
+    if (alignDot < 0.5 || alignDot > 0.9999) continue;
+
+    const mxRaw = pax + pbx;
+    const mzRaw = paz + pbz;
+    const mLen = Math.hypot(mxRaw, mzRaw);
+    if (mLen < 1e-4) continue;
+    const mx = mxRaw / mLen;
+    const mz = mzRaw / mLen;
+    const cosHalf = Math.max(0.5, mx * pax + mz * paz);
+    const miterScale = Math.min(1.4, 1 / cosHalf);
+
+    const aMagL = Math.hypot(pA.lOffX[aRef.idx], pA.lOffZ[aRef.idx]);
+    const aMagR = Math.hypot(pA.rOffX[aRef.idx], pA.rOffZ[aRef.idx]);
+    const bMagL = signB > 0
+      ? Math.hypot(pB.lOffX[bRef.idx], pB.lOffZ[bRef.idx])
+      : Math.hypot(pB.rOffX[bRef.idx], pB.rOffZ[bRef.idx]);
+    const bMagR = signB > 0
+      ? Math.hypot(pB.rOffX[bRef.idx], pB.rOffZ[bRef.idx])
+      : Math.hypot(pB.lOffX[bRef.idx], pB.lOffZ[bRef.idx]);
+
+    const halfWL = 0.5 * (aMagL + bMagL) * miterScale;
+    const halfWR = 0.5 * (aMagR + bMagR) * miterScale;
+
+    const lOx = mx * halfWL;
+    const lOz = mz * halfWL;
+    const rOx = -mx * halfWR;
+    const rOz = -mz * halfWR;
+
+    // Snap center XZ exactly so both ribbons share identical 3D edge vertices
+    const midX = 0.5 * (pA.xs[aRef.idx] + pB.xs[bRef.idx]);
+    const midZ = 0.5 * (pA.zs[aRef.idx] + pB.zs[bRef.idx]);
+    pA.xs[aRef.idx] = midX;
+    pA.zs[aRef.idx] = midZ;
+    pB.xs[bRef.idx] = midX;
+    pB.zs[bRef.idx] = midZ;
+
+    pA.lOffX[aRef.idx] = lOx;
+    pA.lOffZ[aRef.idx] = lOz;
+    pA.rOffX[aRef.idx] = rOx;
+    pA.rOffZ[aRef.idx] = rOz;
+    pA.perpX[aRef.idx] = mx;
+    pA.perpZ[aRef.idx] = mz;
+
+    if (signB > 0) {
+      pB.lOffX[bRef.idx] = lOx;
+      pB.lOffZ[bRef.idx] = lOz;
+      pB.rOffX[bRef.idx] = rOx;
+      pB.rOffZ[bRef.idx] = rOz;
+      pB.perpX[bRef.idx] = mx;
+      pB.perpZ[bRef.idx] = mz;
+    } else {
+      pB.lOffX[bRef.idx] = rOx;
+      pB.lOffZ[bRef.idx] = rOz;
+      pB.rOffX[bRef.idx] = lOx;
+      pB.rOffZ[bRef.idx] = lOz;
+      pB.perpX[bRef.idx] = -mx;
+      pB.perpZ[bRef.idx] = -mz;
+    }
+
+    // Match elevation & bank seamlessly when heights are within 0.5 m
+    if (Math.abs(pA.ys[aRef.idx] - pB.ys[bRef.idx]) <= 0.5) {
+      const avgY = 0.5 * (pA.ys[aRef.idx] + pB.ys[bRef.idx]);
+      const bLY = signB > 0 ? pB.leftYs[bRef.idx] : pB.rightYs[bRef.idx];
+      const bRY = signB > 0 ? pB.rightYs[bRef.idx] : pB.leftYs[bRef.idx];
+      const avgLY = 0.5 * (pA.leftYs[aRef.idx] + bLY);
+      const avgRY = 0.5 * (pA.rightYs[aRef.idx] + bRY);
+      pA.ys[aRef.idx] = avgY;
+      pA.leftYs[aRef.idx] = avgLY;
+      pA.rightYs[aRef.idx] = avgRY;
+      pB.ys[bRef.idx] = avgY;
+      if (signB > 0) {
+        pB.leftYs[bRef.idx] = avgLY;
+        pB.rightYs[bRef.idx] = avgRY;
+      } else {
+        pB.leftYs[bRef.idx] = avgRY;
+        pB.rightYs[bRef.idx] = avgLY;
+      }
+    }
+
+    touched.add(aRef.pIdx);
+    touched.add(bRef.pIdx);
+    mitered++;
+  }
+
+  touched.forEach((pi) => recomputeNormals(profiles[pi]));
+  return mitered;
+}

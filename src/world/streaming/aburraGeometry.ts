@@ -17,6 +17,8 @@ import {
 import type { IntersectionExclusionZone } from './roadIntersections';
 import {
   bindCrossBorderJunctionLegs,
+  bindShortConnectorContinuations,
+  relockShortConnectorSeams,
   GRADING_MAX_SLOPE,
   MAX_TERRAIN_GRADE_DELTA_M,
   MAX_VEHICULAR_ROAD_CLASS,
@@ -67,6 +69,7 @@ import {
   applyExperimentalBifurcationTrim,
   experimentalPreprocessRoads,
   filterExperimentalJunctionNetwork,
+  miterDegree2RoadSeams,
   resolveOverlappingDualCarriageways,
 } from './experimentalRoads';
 import {
@@ -8407,7 +8410,11 @@ export function buildTileNearGeometryBundle(
   const junctionNetwork = useExp
     ? filterExperimentalJunctionNetwork(rawJunctionNetwork, effectiveRoads, tileSizeM, hasGlobalGraph ? graph : null).network
     : rawJunctionNetwork;
-  const splitRuns = splitAndTrimRoadsAtJunctions(effectiveRoads, junctionNetwork);
+  const splitRuns = splitAndTrimRoadsAtJunctions(
+    effectiveRoads,
+    junctionNetwork,
+    useExp ? { preserveConnectedShortRuns: true } : undefined
+  );
   clipServiceRoadsAtBuildings(splitRuns, tile.buildings);
   const roadProfiles: ConformedRoadProfile[] = [];
   const bindings: ProfileEndpointBinding[] = [];
@@ -8439,6 +8446,9 @@ export function buildTileNearGeometryBundle(
     waterProtection
   );
   bindCrossBorderJunctionLegs(roadProfiles, bindings, junctionNetwork.junctions, tileSizeM);
+  if (useExp) {
+    bindShortConnectorContinuations(roadProfiles, bindings);
+  }
   applyJunctionTransitionsToProfiles(
     roadProfiles,
     bindings,
@@ -8675,11 +8685,15 @@ export function buildTileNearGeometryBundle(
     (p) => recomputeProfileNormals(p as ConformedRoadProfile)
   );
   relockBridgeAbutmentSeams(roadProfiles, bindings, recomputeProfileNormals, tileSizeM);
+  if (useExp) {
+    relockShortConnectorSeams(roadProfiles, bindings, (p) => recomputeProfileNormals(p as ConformedRoadProfile));
+  }
   trimOverlappingSameLayerCarriageways(roadProfiles, bindings, corridorInfo);
   trimOverlappingSameLayerCarriageways(roadProfiles, bindings, corridorInfo);
   if (useExp && expPre) {
     applyExperimentalBifurcationTrim(roadProfiles, expPre.bifurcations, corridorInfo);
     resolveOverlappingDualCarriageways(roadProfiles, bindings, corridorInfo);
+    miterDegree2RoadSeams(roadProfiles, bindings, tileSizeM, (p) => recomputeProfileNormals(p));
   }
   // Count any bridge decks > 12 m above raw terrain without real obstacle underneath
   let bridgeCount = 0;
@@ -9071,7 +9085,11 @@ export function buildTileMidGeometryBundle(
   const junctionNetwork = useExp
     ? filterExperimentalJunctionNetwork(rawJunctionNetwork, effectiveRoads, tileSizeM, hasGlobalGraph ? graph : null).network
     : rawJunctionNetwork;
-  const splitRuns = splitAndTrimRoadsAtJunctions(effectiveRoads, junctionNetwork);
+  const splitRuns = splitAndTrimRoadsAtJunctions(
+    effectiveRoads,
+    junctionNetwork,
+    useExp ? { preserveConnectedShortRuns: true } : undefined
+  );
   clipServiceRoadsAtBuildings(splitRuns, tile.buildings);
   const roadProfiles: ConformedRoadProfile[] = [];
   const bindings: ProfileEndpointBinding[] = [];
@@ -9103,6 +9121,9 @@ export function buildTileMidGeometryBundle(
     waterProtection
   );
   bindCrossBorderJunctionLegs(roadProfiles, bindings, junctionNetwork.junctions, tileSizeM);
+  if (useExp) {
+    bindShortConnectorContinuations(roadProfiles, bindings);
+  }
   applyJunctionTransitionsToProfiles(
     roadProfiles,
     bindings,
@@ -9321,6 +9342,10 @@ export function buildTileMidGeometryBundle(
     (p) => recomputeProfileNormals(p as ConformedRoadProfile)
   );
   relockBridgeAbutmentSeams(roadProfiles, bindings, recomputeProfileNormals);
+  if (useExp) {
+    relockShortConnectorSeams(roadProfiles, bindings, (p) => recomputeProfileNormals(p as ConformedRoadProfile));
+    miterDegree2RoadSeams(roadProfiles, bindings, tileSizeM, (p) => recomputeProfileNormals(p));
+  }
   const nearWallFn = buildWallProximityChecker(wallPolylines, tileSizeM, 0.65);
   const gradedGrid: DecodedHeightGrid =
     gradedHeightsY === grid.heightsY ? grid : { ...grid, heightsY: gradedHeightsY };

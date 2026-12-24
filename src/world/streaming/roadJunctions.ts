@@ -2339,10 +2339,30 @@ function matchLegOnJunction(
  */
 export function splitAndTrimRoadsAtJunctions(
   roads: ReadonlyArray<RenderRoad>,
-  network: TileJunctionNetwork
+  network: TileJunctionNetwork,
+  options?: { preserveConnectedShortRuns?: boolean }
 ): SplitRoadSegment[] {
   const out: SplitRoadSegment[] = [];
   const { matcher, nodeToJunction } = network;
+  const preserveConnectedShortRuns = Boolean(options?.preserveConnectedShortRuns);
+
+  const touchesOtherRoadEndpoint = (selfIdx: number, x: number, z: number): boolean => {
+    for (let j = 0; j < roads.length; j++) {
+      if (j === selfIdx) continue;
+      const o = roads[j];
+      if (o.tunnel || o.bridge || o.layer !== 0 || o.roadClass > MAX_VEHICULAR_ROAD_CLASS) continue;
+      const op = o.ptsDm;
+      const on = Math.floor(op.length / 2);
+      if (on < 2) continue;
+      if (
+        Math.hypot(op[0] * 0.1 - x, op[1] * 0.1 - z) <= 0.5 ||
+        Math.hypot(op[(on - 1) * 2] * 0.1 - x, op[(on - 1) * 2 + 1] * 0.1 - z) <= 0.5
+      ) {
+        return true;
+      }
+    }
+    return false;
+  };
 
   for (let i = 0; i < roads.length; i++) {
     const r = roads[i];
@@ -2546,8 +2566,14 @@ export function splitAndTrimRoadsAtJunctions(
       }
       // Discard dangling vehicular stubs < 3 m that do not connect two junctions
       if (r.roadClass <= MAX_VEHICULAR_ROAD_CLASS && remLen < 3.0 && !(startLeg && endLeg)) {
-        startIdx = endIdx;
-        continue;
+        const keepConnected =
+          preserveConnectedShortRuns &&
+          ((startLeg && !endLeg && touchesOtherRoadEndpoint(i, runX[runX.length - 1], runZ[runZ.length - 1])) ||
+            (endLeg && !startLeg && touchesOtherRoadEndpoint(i, runX[0], runZ[0])));
+        if (!keepConnected) {
+          startIdx = endIdx;
+          continue;
+        }
       }
 
       // Build new sub-RenderRoad preserving all metadata
@@ -2926,6 +2952,127 @@ export function applyJunctionTransitionsToProfiles(
 
     recomputeNormals(prof);
   }
+}
+
+/**
+ * Propagates junction transition distance from preserved short (< 3 m) single-junction
+ * connector runs onto the adjacent continuing vehicular road endpoint so the seam between
+ * the connector and the continuing OSM way has zero vertical step.
+ */
+export function bindShortConnectorContinuations(
+  profiles: ReadonlyArray<MinimalRoadProfile>,
+  bindings: ProfileEndpointBinding[]
+): number {
+  let bound = 0;
+  for (let i = 0; i < profiles.length; i++) {
+    const c = profiles[i];
+    const cb = bindings[i];
+    if (!c || !cb || c.isBridge || c.road.tunnel || c.count < 2) continue;
+    if (c.road.roadClass > MAX_VEHICULAR_ROAD_CLASS) continue;
+    const len = c.dists[c.count - 1];
+    if (len >= 3.0) continue;
+    const hasS = Boolean(cb.startJunction && cb.startLeg);
+    const hasE = Boolean(cb.endJunction && cb.endLeg);
+    if (hasS === hasE) continue;
+
+    const freeAtStart = !hasS;
+    const fx = freeAtStart ? c.xs[0] : c.xs[c.count - 1];
+    const fz = freeAtStart ? c.zs[0] : c.zs[c.count - 1];
+    const junc = hasS ? cb.startJunction! : cb.endJunction!;
+    const leg = hasS ? cb.startLeg! : cb.endLeg!;
+
+    for (let j = 0; j < profiles.length; j++) {
+      if (j === i) continue;
+      const o = profiles[j];
+      const ob = bindings[j];
+      if (!o || !ob || o.isBridge || o.road.tunnel || o.count < 2) continue;
+      if (o.road.roadClass > MAX_VEHICULAR_ROAD_CLASS) continue;
+      const oLast = o.count - 1;
+      if (!ob.startJunction && Math.hypot(o.xs[0] - fx, o.zs[0] - fz) <= 0.5) {
+        ob.startJunction = junc;
+        ob.startLeg = leg;
+        ob.startVirtualDistM = len;
+        bound++;
+        break;
+      }
+      if (!ob.endJunction && Math.hypot(o.xs[oLast] - fx, o.zs[oLast] - fz) <= 0.5) {
+        ob.endJunction = junc;
+        ob.endLeg = leg;
+        ob.endVirtualDistM = len;
+        bound++;
+        break;
+      }
+    }
+  }
+  return bound;
+}
+
+/**
+ * Ensures the free end of every preserved short (< 3 m) single-junction connector matches
+ * its paired virtual-junction continuation endpoint exactly in height and banking.
+ */
+export function relockShortConnectorSeams(
+  profiles: ReadonlyArray<MinimalRoadProfile>,
+  bindings: ReadonlyArray<ProfileEndpointBinding>,
+  recomputeNormals: (prof: MinimalRoadProfile) => void
+): number {
+  let fixed = 0;
+  for (let i = 0; i < profiles.length; i++) {
+    const c = profiles[i];
+    const cb = bindings[i];
+    if (!c || !cb || c.isBridge || c.road.tunnel || c.count < 2) continue;
+    if (c.road.roadClass > MAX_VEHICULAR_ROAD_CLASS) continue;
+    if (c.dists[c.count - 1] >= 3.0) continue;
+    const hasS = Boolean(cb.startJunction && cb.startLeg);
+    const hasE = Boolean(cb.endJunction && cb.endLeg);
+    if (hasS === hasE) continue;
+
+    const freeAtStart = !hasS;
+    const cIdx = freeAtStart ? 0 : c.count - 1;
+    const fx = c.xs[cIdx];
+    const fz = c.zs[cIdx];
+
+    for (let j = 0; j < profiles.length; j++) {
+      if (j === i) continue;
+      const o = profiles[j];
+      const ob = bindings[j];
+      if (!o || !ob || o.isBridge || o.road.tunnel || o.count < 2) continue;
+      if (o.road.roadClass > MAX_VEHICULAR_ROAD_CLASS) continue;
+      const oLast = o.count - 1;
+      let oIdx = -1;
+      if ((ob.startVirtualDistM ?? 0) > 0 && Math.hypot(o.xs[0] - fx, o.zs[0] - fz) <= 0.5) {
+        oIdx = 0;
+      } else if ((ob.endVirtualDistM ?? 0) > 0 && Math.hypot(o.xs[oLast] - fx, o.zs[oLast] - fz) <= 0.5) {
+        oIdx = oLast;
+      }
+      if (oIdx < 0) continue;
+      const targetY = o.ys[oIdx];
+      // Match left/right edges geometrically so reversed OSM way directions stay un-twisted.
+      const oLx = o.xs[oIdx] + o.lOffX[oIdx];
+      const oLz = o.zs[oIdx] + o.lOffZ[oIdx];
+      const cLx = c.xs[cIdx] + c.lOffX[cIdx];
+      const cLz = c.zs[cIdx] + c.lOffZ[cIdx];
+      const cRx = c.xs[cIdx] + c.rOffX[cIdx];
+      const cRz = c.zs[cIdx] + c.rOffZ[cIdx];
+      const sameSide =
+        Math.hypot(oLx - cLx, oLz - cLz) <= Math.hypot(oLx - cRx, oLz - cRz);
+      const targetL = sameSide ? o.leftYs[oIdx] : o.rightYs[oIdx];
+      const targetR = sameSide ? o.rightYs[oIdx] : o.leftYs[oIdx];
+      if (
+        Math.abs(c.ys[cIdx] - targetY) > 0.001 ||
+        Math.abs(c.leftYs[cIdx] - targetL) > 0.001 ||
+        Math.abs(c.rightYs[cIdx] - targetR) > 0.001
+      ) {
+        c.ys[cIdx] = targetY;
+        c.leftYs[cIdx] = targetL;
+        c.rightYs[cIdx] = targetR;
+        recomputeNormals(c);
+        fixed++;
+      }
+      break;
+    }
+  }
+  return fixed;
 }
 
 /**

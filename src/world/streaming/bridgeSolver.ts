@@ -3313,20 +3313,34 @@ export function solveBridgeProfilesFromApproaches(
     if (changed) {
       const bind = bindings[i];
       if (bind?.startJunction && bind?.startLeg) {
-        const jY = evalJunctionSurfaceY(bind.startJunction, p.xs[0], p.zs[0]);
+        const sj = bind.startJunction;
+        const sl = bind.startLeg;
+        const jY = evalJunctionSurfaceY(sj, p.xs[0], p.zs[0]);
         if (p.ys[0] <= jY + 0.5 && p.ys[0] >= jY - 0.1) {
           p.ys[0] = jY;
-          p.leftYs[0] = jY;
-          p.rightYs[0] = jY;
+          if (experimental) {
+            p.leftYs[0] = evalJunctionSurfaceY(sj, sl.rightX, sl.rightZ);
+            p.rightYs[0] = evalJunctionSurfaceY(sj, sl.leftX, sl.leftZ);
+          } else {
+            p.leftYs[0] = jY;
+            p.rightYs[0] = jY;
+          }
         }
       }
       if (bind?.endJunction && bind?.endLeg) {
         const last = p.count - 1;
-        const jY = evalJunctionSurfaceY(bind.endJunction, p.xs[last], p.zs[last]);
+        const ej = bind.endJunction;
+        const el = bind.endLeg;
+        const jY = evalJunctionSurfaceY(ej, p.xs[last], p.zs[last]);
         if (p.ys[last] <= jY + 0.5 && p.ys[last] >= jY - 0.1) {
           p.ys[last] = jY;
-          p.leftYs[last] = jY;
-          p.rightYs[last] = jY;
+          if (experimental) {
+            p.leftYs[last] = evalJunctionSurfaceY(ej, el.leftX, el.leftZ);
+            p.rightYs[last] = evalJunctionSurfaceY(ej, el.rightX, el.rightZ);
+          } else {
+            p.leftYs[last] = jY;
+            p.rightYs[last] = jY;
+          }
         }
       }
       modifiedAccessProfiles.add(i);
@@ -3671,6 +3685,98 @@ export function solveBridgeProfilesFromApproaches(
     jLiftTarget.forEach((delta, j) => {
       (j as { surfaceY: number }).surfaceY += delta;
       raisedJunctionIds.add(j.id);
+    });
+  }
+
+  // 2d. Experimental-only: access roads that were adjusted in step 1b/2b can end up > 0.5 m above
+  //     a ground junction that sits far from the bridge abutment (never lifted in step 2c), leaving
+  //     a vertical cliff right at the junction polygon edge. Smoothly re-lock any non-abutment
+  //     junction-bound endpoint of a modified access profile back to the junction surface.
+  if (experimental && modifiedAccessProfiles.size > 0) {
+    const smoothstep01 = (t: number): number => {
+      const c = t <= 0 ? 0 : t >= 1 ? 1 : t;
+      return c * c * (3 - 2 * c);
+    };
+    const isNearAnyBridgeEndpoint = (x: number, z: number): boolean => {
+      for (let bi = 0; bi < profiles.length; bi++) {
+        const bp = profiles[bi];
+        if (!bp.isBridge || bp.count < 2) continue;
+        if (Math.hypot(bp.xs[0] - x, bp.zs[0] - z) <= 2.0) return true;
+        const bl = bp.count - 1;
+        if (Math.hypot(bp.xs[bl] - x, bp.zs[bl] - z) <= 2.0) return true;
+      }
+      return false;
+    };
+    modifiedAccessProfiles.forEach((mi) => {
+      const ap = profiles[mi];
+      if (!ap || ap.isBridge || ap.road.tunnel || ap.count < 2) return;
+      const bind = bindings[mi];
+      if (!bind) return;
+      const last = ap.count - 1;
+      const totalLen = ap.dists[last];
+      const hasStart = Boolean(bind.startJunction && bind.startLeg);
+      const hasEnd = Boolean(bind.endJunction && bind.endLeg);
+      if (!hasStart && !hasEnd) return;
+      const startIsAbut = isNearAnyBridgeEndpoint(ap.xs[0], ap.zs[0]);
+      const endIsAbut = isNearAnyBridgeEndpoint(ap.xs[last], ap.zs[last]);
+      let changed = false;
+
+      const relock = (atStart: boolean) => {
+        const j = atStart ? bind.startJunction! : bind.endJunction!;
+        const leg = atStart ? bind.startLeg! : bind.endLeg!;
+        const endIdx = atStart ? 0 : last;
+        const targetC = evalJunctionSurfaceY(j, leg.cutX, leg.cutZ);
+        const targetL = evalJunctionSurfaceY(
+          j,
+          atStart ? leg.rightX : leg.leftX,
+          atStart ? leg.rightZ : leg.leftZ
+        );
+        const targetR = evalJunctionSurfaceY(
+          j,
+          atStart ? leg.leftX : leg.rightX,
+          atStart ? leg.leftZ : leg.rightZ
+        );
+        const dy = targetC - ap.ys[endIdx];
+        const dL = targetL - ap.leftYs[endIdx];
+        const dR = targetR - ap.rightYs[endIdx];
+        if (Math.abs(dy) <= 0.005 && Math.abs(dL) <= 0.005 && Math.abs(dR) <= 0.005) return;
+
+        const minL = Math.max(12.0, 2.0 * ap.road.widthM);
+        const slopeL = (1.5 * Math.abs(dy)) / 0.12;
+        const rawL = Math.max(minL, Math.min(48.0, slopeL));
+        const capLen = (hasStart && hasEnd) || (atStart ? endIsAbut : startIsAbut)
+          ? totalLen * 0.5
+          : totalLen;
+        const L = Math.min(capLen, rawL);
+
+        if (atStart) {
+          for (let k = 0; k < ap.count; k++) {
+            const d = ap.dists[k];
+            if (d > L) break;
+            const w = L > 1e-4 ? smoothstep01(1 - d / L) : 1;
+            ap.ys[k] += dy * w;
+            ap.leftYs[k] += dL * w;
+            ap.rightYs[k] += dR * w;
+          }
+        } else {
+          for (let k = last; k >= 0; k--) {
+            const d = totalLen - ap.dists[k];
+            if (d > L) break;
+            const w = L > 1e-4 ? smoothstep01(1 - d / L) : 1;
+            ap.ys[k] += dy * w;
+            ap.leftYs[k] += dL * w;
+            ap.rightYs[k] += dR * w;
+          }
+        }
+        ap.ys[endIdx] = targetC;
+        ap.leftYs[endIdx] = targetL;
+        ap.rightYs[endIdx] = targetR;
+        changed = true;
+      };
+
+      if (hasStart && !startIsAbut) relock(true);
+      if (hasEnd && !endIsAbut) relock(false);
+      if (changed) recomputeNormals(ap);
     });
   }
 
