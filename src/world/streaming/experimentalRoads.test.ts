@@ -649,4 +649,99 @@ test('experimental tile 9_65 closes j_315640 and j_315475 junction leg seams cle
   assert.equal(j1Verts.length, 2, `Expected exactly 2 shared mitered edge vertices at J1, got ${j1Verts.length}`);
 });
 
+test('experimental tile 9_65 tapers mixed sidewalk transitions smoothly without blunt slabs', async () => {
+  const streamer = makeDiskStreamer();
+  const t965 = await loadTileWithNeighbors(streamer, '9_65');
+  const classic = buildTileNearGeometryBundle(
+    t965.tile, t965.grid, t965.manifest.tileSize, t965.manifest.heightSpacing,
+    t965.neighbors, t965.graph, t965.neighborTiles, null, 'clasico', false, false
+  );
+  const exp = buildTileNearGeometryBundle(
+    t965.tile, t965.grid, t965.manifest.tileSize, t965.manifest.heightSpacing,
+    t965.neighbors, t965.graph, t965.neighborTiles, null, 'clasico', false, true
+  );
+  assert.ok(classic.sidewalks && exp.sidewalks, 'Expected sidewalk geometry in tile 9_65');
+  const j = exp.junctions?.find((jn) => jn.id === 'j_315640');
+  assert.ok(j, 'Expected junction j_315640');
+  const cx = t965.tile.centerX;
+  const cz = t965.tile.centerZ;
 
+  // Classic still emits blunt sidewalk slabs right at the cls=4 road mouths; experimental removes them.
+  const countTopTrisNear = (geo: RawNonIndexedGeometryData, wxT: number, wzT: number, r: number): number => {
+    const p = geo.positions;
+    const n = geo.normals;
+    let cnt = 0;
+    for (let i = 0; i < p.length; i += 9) {
+      if (n[i + 1] <= 0.7) continue;
+      const wx = cx + (p[i] + p[i + 3] + p[i + 6]) / 3;
+      const wz = cz + (p[i + 2] + p[i + 5] + p[i + 8]) / 3;
+      if (Math.hypot(wx - wxT, wz - wzT) < r) cnt++;
+    }
+    return cnt;
+  };
+  assert.ok(countTopTrisNear(classic.sidewalks, -5189.79, 14695.92, 2.5) > 0, 'Expected classic blunt slab near leg 2 mouth');
+  assert.ok(countTopTrisNear(classic.sidewalks, -5200.69, 14680.49, 2.5) > 0, 'Expected classic blunt slab near leg 0 mouth');
+  assert.equal(countTopTrisNear(exp.sidewalks, -5189.79, 14695.92, 2.5), 0, 'Expected no blunt sidewalk slab at exp leg 2 mouth');
+  assert.equal(countTopTrisNear(exp.sidewalks, -5200.69, 14680.49, 2.5), 0, 'Expected no blunt sidewalk slab at exp leg 0 mouth');
+
+  // Verify zero NaN or degenerate triangles across all experimental sidewalk geometry.
+  const ep = exp.sidewalks.positions;
+  const en = exp.sidewalks.normals;
+  let nanCount = 0;
+  let degCount = 0;
+  for (let i = 0; i < ep.length; i += 9) {
+    const ax = ep[i], ay = ep[i + 1], az = ep[i + 2];
+    const bx = ep[i + 3], by = ep[i + 4], bz = ep[i + 5];
+    const dx = ep[i + 6], dy = ep[i + 7], dz = ep[i + 8];
+    if ([ax, ay, az, bx, by, bz, dx, dy, dz].some((v) => !Number.isFinite(v))) nanCount++;
+    const ux = bx - ax, uy = by - ay, uz = bz - az;
+    const vx = dx - ax, vy = dy - ay, vz = dz - az;
+    const area = 0.5 * Math.hypot(uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx);
+    if (area < 1e-8) degCount++;
+  }
+  assert.equal(nanCount, 0, 'Expected zero NaN vertices in exp sidewalks');
+  assert.equal(degCount, 0, 'Expected zero degenerate triangles in exp sidewalks');
+
+  // Verify corner 1 (1527720547 cls=3 -> 1527720532 cls=4) tapers width and curb height down smoothly.
+  const measureBand = (zMin: number, zMax: number, xMin: number, xMax: number) => {
+    let minX = Infinity, maxX = -Infinity, maxH = -Infinity, cnt = 0;
+    for (let i = 0; i < ep.length; i += 9) {
+      if (en[i + 1] < 0.7) continue;
+      for (let v = 0; v < 3; v++) {
+        const lx = ep[i + v * 3], ly = ep[i + v * 3 + 1], lz = ep[i + v * 3 + 2];
+        const wx = cx + lx, wz = cz + lz;
+        if (wz >= zMin && wz < zMax && wx > xMin && wx < xMax) {
+          const h = ly - evalJunctionSurfaceY(j, lx, lz);
+          if (Math.abs(h) < 1.0) {
+            minX = Math.min(minX, wx);
+            maxX = Math.max(maxX, wx);
+            maxH = Math.max(maxH, h);
+            cnt++;
+          }
+        }
+      }
+    }
+    return { width: cnt > 0 ? maxX - minX : 0, maxH, cnt };
+  };
+  const c1Start = measureBand(14681, 14683, -5191.5, -5187.0);
+  const c1Mid = measureBand(14685, 14687, -5191.5, -5187.0);
+  const c1Tip = measureBand(14689, 14691, -5191.5, -5187.0);
+  assert.ok(c1Start.width >= 1.8 && c1Start.maxH >= 0.13, `Expected full c1 start, got w=${c1Start.width.toFixed(2)} h=${c1Start.maxH.toFixed(3)}`);
+  assert.ok(c1Mid.width < c1Start.width && c1Mid.maxH < c1Start.maxH, 'Expected c1 midpoint to taper in width and height');
+  assert.ok(c1Tip.width <= 0.18 && c1Tip.maxH <= 0.015, `Expected flush c1 tip, got w=${c1Tip.width.toFixed(2)} h=${c1Tip.maxH.toFixed(3)}`);
+
+  const c3Start = measureBand(14692, 14694, -5204.0, -5199.0);
+  const c3Mid = measureBand(14688, 14690, -5204.0, -5199.0);
+  const c3Tip = measureBand(14684, 14686, -5204.0, -5199.0);
+  assert.ok(c3Start.width >= 1.8 && c3Start.maxH >= 0.13, `Expected full c3 start, got w=${c3Start.width.toFixed(2)} h=${c3Start.maxH.toFixed(3)}`);
+  assert.ok(c3Mid.width < c3Start.width && c3Mid.maxH < c3Start.maxH, 'Expected c3 midpoint to taper in width and height');
+  assert.ok(c3Tip.width <= 0.18 && c3Tip.maxH <= 0.015, `Expected flush c3 tip, got w=${c3Tip.width.toFixed(2)} h=${c3Tip.maxH.toFixed(3)}`);
+
+  // Verify both-sidewalk junction j_315475 (all cls=3) retains full sidewalk coverage around it.
+  const j315 = exp.junctions?.find((jn) => jn.id === 'j_315475');
+  assert.ok(j315, 'Expected junction j_315475');
+  assert.ok(
+    countTopTrisNear(exp.sidewalks, cx + j315.centerX, cz + j315.centerZ, 12) >= 20,
+    'Expected both-sidewalk junction j_315475 to retain full sidewalk geometry'
+  );
+});

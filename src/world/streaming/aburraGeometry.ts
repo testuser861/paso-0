@@ -6485,6 +6485,224 @@ function emitCornerSidewalkFan(
   return emitted > 0;
 }
 
+function emitSidewalkEndCap(
+  buf: ArchLayerBuffer,
+  ix: number, iz: number, iYTop: number, iYBot: number,
+  ox: number, oz: number, oYTop: number, oYBot: number,
+  capDirX: number, capDirZ: number
+): void {
+  const dx = ox - ix;
+  const dz = oz - iz;
+  const w = Math.hypot(dx, dz);
+  if (w < 0.015) return;
+  const hI = iYTop - iYBot;
+  const hO = oYTop - oYBot;
+  if (hI < 0.006 && hO < 0.006) return;
+  // Geometric normal of (iBot, oBot, oTop) in XZ is proportional to (capDirX, capDirZ) when oriented outward.
+  const crossY = (oz - iz) * capDirX - (ox - ix) * capDirZ;
+  if (crossY >= 0) {
+    pushTri(buf, ix, iYBot, iz, ox, oYBot, oz, ox, oYTop, oz, capDirX, 0, capDirZ, 0, 0, 0.25, 0, 0.25, 0.12, 0.78, 0.76, 0.73);
+    pushTri(buf, ix, iYBot, iz, ox, oYTop, oz, ix, iYTop, iz, capDirX, 0, capDirZ, 0, 0, 0.25, 0.12, 0, 0.12, 0.78, 0.76, 0.73);
+  } else {
+    pushTri(buf, ix, iYBot, iz, ox, oYTop, oz, ox, oYBot, oz, capDirX, 0, capDirZ, 0, 0, 0.25, 0.12, 0.25, 0, 0.78, 0.76, 0.73);
+    pushTri(buf, ix, iYBot, iz, ix, iYTop, iz, ox, oYTop, oz, capDirX, 0, capDirZ, 0, 0, 0, 0.12, 0.25, 0.12, 0.78, 0.76, 0.73);
+  }
+}
+
+/**
+ * Emits a realistic tapered sidewalk transition along a mixed junction corner (one leg has a
+ * sidewalk, the other does not): starts at full matched width/curb height on the sidewalk leg,
+ * curves smoothly along the fillet, and feathers down in both width and height to a flush curb
+ * nose before meeting the non-sidewalk road.
+ */
+function emitTaperedCornerSidewalk(
+  buf: ArchLayerBuffer,
+  c: ComputedJunction['corners'][number],
+  legA: ComputedJunction['legs'][number],
+  legB: ComputedJunction['legs'][number],
+  sidewalkAtStart: boolean,
+  evalEdgeY: (x: number, z: number) => number,
+  hitsRoadOrJunc: (x: number, z: number, insetM?: number) => boolean,
+  jnx = 0,
+  jny = 1,
+  jnz = 0,
+  nearWallFn?: ((x: number, z: number) => boolean) | null,
+  clipIndex?: SidewalkClipIndex | null,
+  ignoreJunctionIndex?: number
+): boolean {
+  const pCount = c.ptsX.length;
+  if (pCount < 2) return false;
+
+  // Compute cumulative arc length ordered from the sidewalk end (d = 0) toward the non-sidewalk end (d = arcLen).
+  const srcX = new Array<number>(pCount);
+  const srcZ = new Array<number>(pCount);
+  const srcNX = new Array<number>(pCount);
+  const srcNZ = new Array<number>(pCount);
+  const srcD = new Array<number>(pCount);
+  srcD[0] = 0;
+  for (let k = 0; k < pCount; k++) {
+    const idx = sidewalkAtStart ? k : pCount - 1 - k;
+    srcX[k] = c.ptsX[idx];
+    srcZ[k] = c.ptsZ[idx];
+    srcNX[k] = c.outNX[idx];
+    srcNZ[k] = c.outNZ[idx];
+    if (k > 0) {
+      srcD[k] = srcD[k - 1] + Math.hypot(srcX[k] - srcX[k - 1], srcZ[k] - srcZ[k - 1]);
+    }
+  }
+  const arcLen = srcD[pCount - 1];
+  if (arcLen < 0.05) return false;
+
+  let gap = legB.angle - legA.angle;
+  while (gap <= 0) gap += Math.PI * 2;
+  while (gap > Math.PI * 2) gap -= Math.PI * 2;
+
+  // Voronoi-clamp starting width on acute corners so the apron never overlaps the neighboring leg.
+  const otherLeg = sidewalkAtStart ? legB : legA;
+  const distToLegRay = (px: number, pz: number, ox: number, oz: number, dx: number, dz: number): number => {
+    const t = Math.max(0, (px - ox) * dx + (pz - oz) * dz);
+    return Math.hypot(px - (ox + t * dx), pz - (oz + t * dz));
+  };
+  let startW = SIDEWALK_WIDTH_M;
+  if (gap < 1.45) {
+    const ix = srcX[0], iz = srcZ[0];
+    const nx = srcNX[0], nz = srcNZ[0];
+    const ox = srcX[pCount - 1], oz = srcZ[pCount - 1];
+    const d0 = distToLegRay(ix, iz, ox, oz, otherLeg.dirX, otherLeg.dirZ);
+    const d1 = distToLegRay(ix + nx * 0.25, iz + nz * 0.25, ox, oz, otherLeg.dirX, otherLeg.dirZ);
+    if (d1 < d0 - 0.01 && distToLegRay(ix + nx * SIDEWALK_WIDTH_M, iz + nz * SIDEWALK_WIDTH_M, ox, oz, otherLeg.dirX, otherLeg.dirZ) < SIDEWALK_WIDTH_M) {
+      let lo = 0;
+      let hi = SIDEWALK_WIDTH_M;
+      for (let it = 0; it < 8; it++) {
+        const mid = 0.5 * (lo + hi);
+        if (distToLegRay(ix + nx * mid, iz + nz * mid, ox, oz, otherLeg.dirX, otherLeg.dirZ) > mid) lo = mid;
+        else hi = mid;
+      }
+      startW = Math.max(0.04, lo);
+    }
+  }
+  const startCurbScale = smoothstep01(Math.min(1, startW / 0.65));
+
+  const isAcute = gap < 1.05 || arcLen < 1.5;
+  const leadIn = isAcute ? 0 : arcLen <= 6.0 ? 0 : Math.min(2.0, arcLen * 0.16);
+  const taperEnd = isAcute
+    ? arcLen
+    : arcLen <= 6.0
+      ? arcLen
+      : Math.min(arcLen, leadIn + Math.max(4.5, Math.min(8.5, arcLen * 0.6)));
+  const taperSpan = Math.max(0.2, taperEnd - leadIn);
+
+  const sampleAtArc = (d: number): { ix: number; iz: number; nx: number; nz: number } => {
+    if (d <= 0) return { ix: srcX[0], iz: srcZ[0], nx: srcNX[0], nz: srcNZ[0] };
+    if (d >= arcLen) return { ix: srcX[pCount - 1], iz: srcZ[pCount - 1], nx: srcNX[pCount - 1], nz: srcNZ[pCount - 1] };
+    let lo = 0;
+    while (lo < pCount - 2 && srcD[lo + 1] < d) lo++;
+    const segLen = Math.max(1e-6, srcD[lo + 1] - srcD[lo]);
+    const t = Math.max(0, Math.min(1, (d - srcD[lo]) / segLen));
+    const ix = srcX[lo] + (srcX[lo + 1] - srcX[lo]) * t;
+    const iz = srcZ[lo] + (srcZ[lo + 1] - srcZ[lo]) * t;
+    let nx = srcNX[lo] + (srcNX[lo + 1] - srcNX[lo]) * t;
+    let nz = srcNZ[lo] + (srcNZ[lo + 1] - srcNZ[lo]) * t;
+    const nl = Math.hypot(nx, nz);
+    if (nl > 1e-5) {
+      nx /= nl;
+      nz /= nl;
+    } else {
+      nx = srcNX[lo];
+      nz = srcNZ[lo];
+    }
+    return { ix, iz, nx, nz };
+  };
+
+  const widthAndHeightAt = (d: number): { w: number; h: number } => {
+    const u = Math.max(0, Math.min(1, (d - leadIn) / taperSpan));
+    const wEase = smoothstep01(u);
+    const minW = isAcute ? 0.03 : 0.04;
+    const w = Math.max(minW, startW * (1 - wEase));
+    const hPhase = isAcute ? u : Math.max(0, Math.min(1, (u - 0.28) / 0.72));
+    const h = Math.max(0.003, SIDEWALK_CURB_HEIGHT_M * startCurbScale * (1 - smoothstep01(hPhase)));
+    return { w, h };
+  };
+
+  const numSegs = isAcute
+    ? Math.max(4, Math.ceil(taperEnd / 0.35))
+    : Math.max(8, Math.min(28, Math.ceil(taperEnd / 0.65)));
+
+  let emitted = false;
+  let prev = sampleAtArc(0);
+  let prevWH = widthAndHeightAt(0);
+  let prevOx = prev.ix + prev.nx * prevWH.w;
+  let prevOz = prev.iz + prev.nz * prevWH.w;
+  let prevIE = evalEdgeY(prev.ix, prev.iz);
+  let prevOE = Math.max(prevIE - 0.45, Math.min(prevIE + 0.45, evalEdgeY(prevOx, prevOz)));
+
+  for (let s = 1; s <= numSegs; s++) {
+    const d0 = (taperEnd * (s - 1)) / numSegs;
+    const d1 = (taperEnd * s) / numSegs;
+    const cur = sampleAtArc(d1);
+    const curWH = widthAndHeightAt(d1);
+    const curOx = cur.ix + cur.nx * curWH.w;
+    const curOz = cur.iz + cur.nz * curWH.w;
+    const curIE = evalEdgeY(cur.ix, cur.iz);
+    const curOE = Math.max(curIE - 0.45, Math.min(curIE + 0.45, evalEdgeY(curOx, curOz)));
+
+    const segLen = Math.hypot(cur.ix - prev.ix, cur.iz - prev.iz);
+    if (segLen >= 0.015) {
+      const i0Top = prevIE + prevWH.h;
+      const i1Top = curIE + curWH.h;
+      const o0Top = prevOE + prevWH.h;
+      const o1Top = curOE + curWH.h;
+      const i0Bot = prevIE - 0.15;
+      const i1Bot = curIE - 0.15;
+      const o0Sk = o0Top - Math.max(0.05, prevWH.h + 0.05);
+      const o1Sk = o1Top - Math.max(0.05, curWH.h + 0.05);
+      const ok = emitSidewalkQuadWithSkirts(
+        buf,
+        prev.ix, prev.iz, i0Top, i0Bot,
+        prevOx, prevOz, o0Top, o0Sk,
+        curOx, curOz, o1Top, o1Sk,
+        cur.ix, cur.iz, i1Top, i1Bot,
+        prev.nx, prev.nz, cur.nx, cur.nz,
+        jnx, jny, jnz, jnx, jny, jnz,
+        d0 / 4, d1 / 4,
+        hitsRoadOrJunc,
+        nearWallFn,
+        clipIndex,
+        ignoreJunctionIndex,
+        true,
+        undefined,
+        false,
+        0.5 * (prevWH.w / SIDEWALK_WIDTH_M),
+        0.5 * (curWH.w / SIDEWALK_WIDTH_M)
+      );
+      if (ok) emitted = true;
+    }
+
+    prev = cur;
+    prevWH = curWH;
+    prevOx = curOx;
+    prevOz = curOz;
+    prevIE = curIE;
+    prevOE = curOE;
+  }
+
+  if (emitted && numSegs >= 1) {
+    const beforeEnd = sampleAtArc(Math.max(0, taperEnd - 0.25));
+    const cdx = prev.ix - beforeEnd.ix;
+    const cdz = prev.iz - beforeEnd.iz;
+    const cl = Math.hypot(cdx, cdz);
+    if (cl > 1e-4) {
+      emitSidewalkEndCap(
+        buf,
+        prev.ix, prev.iz, prevIE + prevWH.h, prevIE,
+        prevOx, prevOz, prevOE + prevWH.h, prevOE,
+        cdx / cl, cdz / cl
+      );
+    }
+  }
+  return emitted;
+}
+
 interface SidewalkClipPoly {
   ccw: Vec2XZ[];
   minX: number;
@@ -6724,7 +6942,8 @@ function buildSidewalksGeometryData(
   junctions?: ReadonlyArray<ComputedJunction>,
   bindings?: ReadonlyArray<ProfileEndpointBinding>,
   nearWallFn?: ((x: number, z: number) => boolean) | null,
-  neighborTiles?: NeighborTileData
+  neighborTiles?: NeighborTileData,
+  smoothSidewalkTransitions = false
 ): RawNonIndexedGeometryData | null {
   const buf = makeLayerBuf();
   const profiles = precomputedProfiles ?? buildAllConformedRoadProfiles(roads, grid, tileSizeM, false);
@@ -6900,6 +7119,88 @@ function buildSidewalksGeometryData(
       continue;
     }
 
+    const tileHalf = tileSizeM * 0.5;
+    const isOnBorder = (x: number, z: number): boolean =>
+      Math.abs(x) >= tileHalf - 1.5 || Math.abs(z) >= tileHalf - 1.5;
+    const hasContinuingSidewalkEndpoint = (x: number, z: number, selfIdx: number): boolean => {
+      for (let oi = 0; oi < profiles.length; oi++) {
+        if (oi === selfIdx) continue;
+        const op = profiles[oi];
+        if (op.isBridge || op.road.tunnel || op.road.roadClass < 1 || op.road.roadClass > 3 || op.count < 2) continue;
+        if (Math.hypot(op.xs[0] - x, op.zs[0] - z) <= 0.45) return true;
+        const ol = op.count - 1;
+        if (Math.hypot(op.xs[ol] - x, op.zs[ol] - z) <= 0.45) return true;
+      }
+      return false;
+    };
+
+    const computeSideTaperArrays = (isLeft: boolean): { wMul: Float32Array; hMul: Float32Array; endCapStart: boolean[]; endCapEnd: boolean[] } | null => {
+      if (!smoothSidewalkTransitions || count < 2) return null;
+      const wMul = new Float32Array(count).fill(1);
+      const hMul = new Float32Array(count).fill(1);
+      const endCapStart = new Array<boolean>(count).fill(false);
+      const endCapEnd = new Array<boolean>(count).fill(false);
+      const skipArr = mask ? (isLeft ? mask.leftSkip : mask.rightSkip) : null;
+      let k = 0;
+      while (k < count - 1) {
+        if (skipArr && skipArr[k]) {
+          k++;
+          continue;
+        }
+        const sStart = k;
+        while (k < count - 1 && (!skipArr || !skipArr[k])) k++;
+        const sEnd = k; // vertex index inclusive
+        const intervalLen = dists[sEnd] - dists[sStart];
+        if (intervalLen < 0.6) continue;
+
+        const startX = xs[sStart] + (isLeft ? lOffX[sStart] : rOffX[sStart]);
+        const startZ = zs[sStart] + (isLeft ? lOffZ[sStart] : rOffZ[sStart]);
+        const startExposed =
+          !isOnBorder(startX, startZ) &&
+          !(sStart === 0 && bind?.startJunction) &&
+          !hasContinuingSidewalkEndpoint(xs[sStart], zs[sStart], i);
+
+        const endX = xs[sEnd] + (isLeft ? lOffX[sEnd] : rOffX[sEnd]);
+        const endZ = zs[sEnd] + (isLeft ? lOffZ[sEnd] : rOffZ[sEnd]);
+        const endExposed =
+          !isOnBorder(endX, endZ) &&
+          !(sEnd === count - 1 && bind?.endJunction) &&
+          !hasContinuingSidewalkEndpoint(xs[sEnd], zs[sEnd], i);
+
+        if (!startExposed && !endExposed) continue;
+        const maxTaper = Math.min(3.0, intervalLen * 0.42);
+        if (startExposed) endCapStart[sStart] = true;
+        if (endExposed) endCapEnd[sEnd] = true;
+
+        for (let vi = sStart; vi <= sEnd; vi++) {
+          let wFactor = 1;
+          let hFactor = 1;
+          if (startExposed) {
+            const dFromStart = dists[vi] - dists[sStart];
+            if (dFromStart < maxTaper) {
+              const u = dFromStart / maxTaper;
+              wFactor = Math.min(wFactor, Math.max(0.05, smoothstep01(u)));
+              hFactor = Math.min(hFactor, Math.max(0.02, smoothstep01(Math.min(1, u / 0.82))));
+            }
+          }
+          if (endExposed) {
+            const dFromEnd = dists[sEnd] - dists[vi];
+            if (dFromEnd < maxTaper) {
+              const u = dFromEnd / maxTaper;
+              wFactor = Math.min(wFactor, Math.max(0.05, smoothstep01(u)));
+              hFactor = Math.min(hFactor, Math.max(0.02, smoothstep01(Math.min(1, u / 0.82))));
+            }
+          }
+          wMul[vi] = wFactor;
+          hMul[vi] = hFactor;
+        }
+      }
+      return { wMul, hMul, endCapStart, endCapEnd };
+    };
+
+    const leftTaper = computeSideTaperArrays(true);
+    const rightTaper = computeSideTaperArrays(false);
+
     for (let k = 0; k < count - 1; k++) {
       const v0 = dists[k] / 4;
       const v1 = dists[k + 1] / 4;
@@ -6923,22 +7224,32 @@ function buildSidewalksGeometryData(
         const iz1 = zs[k + 1] + lOffZ[k + 1];
         const w0 = sampleClampedSidewalkWidth(ix0, iz0, perpX[k], perpZ[k], selfDx, selfDz, i);
         const w1 = sampleClampedSidewalkWidth(ix1, iz1, perpX[k + 1], perpZ[k + 1], selfDx, selfDz, i);
-        if (w0.width > 0.02 || w1.width > 0.02) {
-          const w0Eff = Math.max(0.02, w0.width);
-          const w1Eff = Math.max(0.02, w1.width);
+        const wm0 = leftTaper ? leftTaper.wMul[k] : 1;
+        const wm1 = leftTaper ? leftTaper.wMul[k + 1] : 1;
+        const w0Raw = Math.min(w0.width, SIDEWALK_WIDTH_M * wm0);
+        const w1Raw = Math.min(w1.width, SIDEWALK_WIDTH_M * wm1);
+        if (w0Raw > 0.02 || w1Raw > 0.02) {
+          const w0Eff = Math.max(0.02, w0Raw);
+          const w1Eff = Math.max(0.02, w1Raw);
           const ox0 = ix0 + perpX[k] * w0Eff;
           const oz0 = iz0 + perpZ[k] * w0Eff;
           const ox1 = ix1 + perpX[k + 1] * w1Eff;
           const oz1 = iz1 + perpZ[k + 1] * w1Eff;
 
-          const y0Top = leftYs[k] + SIDEWALK_CURB_HEIGHT_M;
-          const y1Top = leftYs[k + 1] + SIDEWALK_CURB_HEIGHT_M;
+          const curbH0 = smoothSidewalkTransitions
+            ? Math.max(0.003, SIDEWALK_CURB_HEIGHT_M * (leftTaper ? leftTaper.hMul[k] : 1) * smoothstep01(Math.min(1, w0Eff / 0.65)))
+            : SIDEWALK_CURB_HEIGHT_M;
+          const curbH1 = smoothSidewalkTransitions
+            ? Math.max(0.003, SIDEWALK_CURB_HEIGHT_M * (leftTaper ? leftTaper.hMul[k + 1] : 1) * smoothstep01(Math.min(1, w1Eff / 0.65)))
+            : SIDEWALK_CURB_HEIGHT_M;
+          const y0Top = leftYs[k] + curbH0;
+          const y1Top = leftYs[k + 1] + curbH1;
           const y0Bot = leftYs[k] - 0.15;
           const y1Bot = leftYs[k + 1] - 0.15;
-          const y0Skirt = y0Top - SIDEWALK_SKIRT_DROP_M;
-          const y1Skirt = y1Top - SIDEWALK_SKIRT_DROP_M;
+          const y0Skirt = y0Top - (smoothSidewalkTransitions ? Math.max(0.05, curbH0 + 0.05) : SIDEWALK_SKIRT_DROP_M);
+          const y1Skirt = y1Top - (smoothSidewalkTransitions ? Math.max(0.05, curbH1 + 0.05) : SIDEWALK_SKIRT_DROP_M);
 
-          emitSidewalkQuadWithSkirts(
+          const emitted = emitSidewalkQuadWithSkirts(
             buf,
             ix0, iz0, y0Top, y0Bot,
             ox0, oz0, y0Top, y0Skirt,
@@ -6957,6 +7268,14 @@ function buildSidewalksGeometryData(
             0.5 * (w0Eff / SIDEWALK_WIDTH_M),
             0.5 * (w1Eff / SIDEWALK_WIDTH_M)
           );
+          if (emitted && leftTaper) {
+            if (leftTaper.endCapStart[k]) {
+              emitSidewalkEndCap(buf, ix0, iz0, y0Top, leftYs[k], ox0, oz0, y0Top, leftYs[k], -selfDx, -selfDz);
+            }
+            if (leftTaper.endCapEnd[k + 1]) {
+              emitSidewalkEndCap(buf, ix1, iz1, y1Top, leftYs[k + 1], ox1, oz1, y1Top, leftYs[k + 1], selfDx, selfDz);
+            }
+          }
         }
       }
 
@@ -6968,22 +7287,32 @@ function buildSidewalksGeometryData(
         const iz1 = zs[k + 1] + rOffZ[k + 1];
         const w0 = sampleClampedSidewalkWidth(ix0, iz0, -perpX[k], -perpZ[k], selfDx, selfDz, i);
         const w1 = sampleClampedSidewalkWidth(ix1, iz1, -perpX[k + 1], -perpZ[k + 1], selfDx, selfDz, i);
-        if (w0.width > 0.02 || w1.width > 0.02) {
-          const w0Eff = Math.max(0.02, w0.width);
-          const w1Eff = Math.max(0.02, w1.width);
+        const wm0 = rightTaper ? rightTaper.wMul[k] : 1;
+        const wm1 = rightTaper ? rightTaper.wMul[k + 1] : 1;
+        const w0Raw = Math.min(w0.width, SIDEWALK_WIDTH_M * wm0);
+        const w1Raw = Math.min(w1.width, SIDEWALK_WIDTH_M * wm1);
+        if (w0Raw > 0.02 || w1Raw > 0.02) {
+          const w0Eff = Math.max(0.02, w0Raw);
+          const w1Eff = Math.max(0.02, w1Raw);
           const ox0 = ix0 - perpX[k] * w0Eff;
           const oz0 = iz0 - perpZ[k] * w0Eff;
           const ox1 = ix1 - perpX[k + 1] * w1Eff;
           const oz1 = iz1 - perpZ[k + 1] * w1Eff;
 
-          const y0Top = rightYs[k] + SIDEWALK_CURB_HEIGHT_M;
-          const y1Top = rightYs[k + 1] + SIDEWALK_CURB_HEIGHT_M;
+          const curbH0 = smoothSidewalkTransitions
+            ? Math.max(0.003, SIDEWALK_CURB_HEIGHT_M * (rightTaper ? rightTaper.hMul[k] : 1) * smoothstep01(Math.min(1, w0Eff / 0.65)))
+            : SIDEWALK_CURB_HEIGHT_M;
+          const curbH1 = smoothSidewalkTransitions
+            ? Math.max(0.003, SIDEWALK_CURB_HEIGHT_M * (rightTaper ? rightTaper.hMul[k + 1] : 1) * smoothstep01(Math.min(1, w1Eff / 0.65)))
+            : SIDEWALK_CURB_HEIGHT_M;
+          const y0Top = rightYs[k] + curbH0;
+          const y1Top = rightYs[k + 1] + curbH1;
           const y0Bot = rightYs[k] - 0.15;
           const y1Bot = rightYs[k + 1] - 0.15;
-          const y0Skirt = y0Top - SIDEWALK_SKIRT_DROP_M;
-          const y1Skirt = y1Top - SIDEWALK_SKIRT_DROP_M;
+          const y0Skirt = y0Top - (smoothSidewalkTransitions ? Math.max(0.05, curbH0 + 0.05) : SIDEWALK_SKIRT_DROP_M);
+          const y1Skirt = y1Top - (smoothSidewalkTransitions ? Math.max(0.05, curbH1 + 0.05) : SIDEWALK_SKIRT_DROP_M);
 
-          emitSidewalkQuadWithSkirts(
+          const emitted = emitSidewalkQuadWithSkirts(
             buf,
             ix0, iz0, y0Top, y0Bot,
             ox0, oz0, y0Top, y0Skirt,
@@ -7002,6 +7331,14 @@ function buildSidewalksGeometryData(
             0.5 * (w0Eff / SIDEWALK_WIDTH_M),
             0.5 * (w1Eff / SIDEWALK_WIDTH_M)
           );
+          if (emitted && rightTaper) {
+            if (rightTaper.endCapStart[k]) {
+              emitSidewalkEndCap(buf, ix0, iz0, y0Top, rightYs[k], ox0, oz0, y0Top, rightYs[k], -selfDx, -selfDz);
+            }
+            if (rightTaper.endCapEnd[k + 1]) {
+              emitSidewalkEndCap(buf, ix1, iz1, y1Top, rightYs[k + 1], ox1, oz1, y1Top, rightYs[k + 1], selfDx, selfDz);
+            }
+          }
         }
       }
     }
@@ -7029,11 +7366,33 @@ function buildSidewalksGeometryData(
           while (gap <= 0) gap += Math.PI * 2;
           while (gap > Math.PI * 2) gap -= Math.PI * 2;
         }
-        const wantsSidewalk =
-          (clsA >= 1 && clsA <= 3) || (clsB >= 1 && clsB <= 3) || gap < cornerAngle160Rad;
+        const hasA = clsA >= 1 && clsA <= 3;
+        const hasB = clsB >= 1 && clsB <= 3;
+        const wantsSidewalk = smoothSidewalkTransitions
+          ? hasA || hasB
+          : hasA || hasB || gap < cornerAngle160Rad;
         if (!wantsSidewalk) continue;
         const pCount = c.ptsX.length;
         if (pCount < 2) continue;
+
+        if (smoothSidewalkTransitions && legA && legB && hasA !== hasB) {
+          emitTaperedCornerSidewalk(
+            buf,
+            c,
+            legA,
+            legB,
+            hasA,
+            evalEdgeY,
+            hitsRoadOrJunc,
+            jnx,
+            jny,
+            jnz,
+            nearWallFn,
+            clipIndex,
+            ji
+          );
+          continue;
+        }
 
         // Check whether the naive parallel offset strip inverts anywhere along this corner
         let stripInverted = false;
@@ -8761,7 +9120,8 @@ export function buildTileNearGeometryBundle(
       junctionNetwork.junctions,
       bindings,
       nearWallFn,
-      neighborTiles
+      neighborTiles,
+      useExp
     ),
     bridgeSidewalks
   );
@@ -9396,7 +9756,8 @@ export function buildTileMidGeometryBundle(
       junctionNetwork.junctions,
       bindings,
       nearWallFn,
-      neighborTiles
+      neighborTiles,
+      useExp
     ),
     bridgeSidewalks
   );
