@@ -2886,18 +2886,36 @@ export class AburraStreamingWorld {
     roads: DiagnosticRoadInput[];
     junctionDebugs: Array<{ tileKey: string; centerX: number; centerZ: number; debug: JunctionDebugData }>;
     bridgeInfosByOsmId: Map<number, BridgeGroupInfo>;
+    loadedNearTiles: string[];
+    experimentalActiveTiles: string[];
+    dtmAvailable: boolean;
   } {
     const manifest = this.streamer.getManifest();
     const roads: DiagnosticRoadInput[] = [];
     const junctionDebugs: Array<{ tileKey: string; centerX: number; centerZ: number; debug: JunctionDebugData }> = [];
     const bridgeInfosByOsmId = new Map<number, BridgeGroupInfo>();
-    if (!manifest) return { roads, junctionDebugs, bridgeInfosByOsmId };
+    const loadedNearTiles: string[] = [];
+    const experimentalActiveTiles = this.experimentalRoads
+      ? Array.from(this.experimentalActiveTileKeys).sort()
+      : [];
+    const dtmAvailable = this.hasDtmAvailable();
+    if (!manifest) {
+      return {
+        roads,
+        junctionDebugs,
+        bridgeInfosByOsmId,
+        loadedNearTiles,
+        experimentalActiveTiles,
+        dtmAvailable,
+      };
+    }
 
     const editMap = this.editStore ? this.editStore.files : null;
     const seenLabNew = new Set<number>();
 
     this.tileRigs.forEach((rig, key) => {
       if (rig.ring !== 'near') return;
+      loadedNearTiles.push(key);
       if (rig.junctionDebug) {
         junctionDebugs.push({
           tileKey: key,
@@ -3023,7 +3041,15 @@ export class AburraStreamingWorld {
       }
     });
 
-    return { roads, junctionDebugs, bridgeInfosByOsmId };
+    loadedNearTiles.sort();
+    return {
+      roads,
+      junctionDebugs,
+      bridgeInfosByOsmId,
+      loadedNearTiles,
+      experimentalActiveTiles,
+      dtmAvailable,
+    };
   }
 
   /** Samples raw/edited terrain height (gameY relative to heightBase) at world (x, z). */

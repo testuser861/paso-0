@@ -76,6 +76,14 @@ export interface SolvedVsRawMetrics {
   maxSignedDiffVsRawM: number;
   maxAbsDiffVsRawM: number;
   hasDivergence: boolean;
+  /** Range of (solvedY - rawTerrainY) across all solved samples. */
+  solvedMinDeltaTerM: number | null;
+  solvedMaxDeltaTerM: number | null;
+  /** World (x, z) of the steepest solved segment, plus raw terrain slope (%) there. */
+  worstSlopePos: { x: number; z: number } | null;
+  worstSlopeTerrainPct: number | null;
+  /** World (x, z) of the largest |solvedY - rawY| divergence. */
+  worstDiffPos: { x: number; z: number } | null;
 }
 
 export interface DiagnosticRoadMetrics {
@@ -116,6 +124,10 @@ export interface DiagnosticOverlapPair {
   x: number;
   y: number;
   z: number;
+  clsA?: number;
+  clsB?: number;
+  lenA?: number;
+  lenB?: number;
 }
 
 export interface DiagnosticScreenRect {
@@ -268,6 +280,12 @@ export function computeSolvedVsRawMetrics(
   let pointCount = 0;
   let maxAbsDiff = 0;
   let maxSignedDiff = 0;
+  let minDeltaTer = Infinity;
+  let maxDeltaTer = -Infinity;
+  let hasTer = false;
+  let worstSlopePos: { x: number; z: number } | null = null;
+  let worstSlopeTerrainPct: number | null = null;
+  let worstDiffPos: { x: number; z: number } | null = null;
   let firstY: number | null = null;
   let lastY: number | null = null;
 
@@ -280,19 +298,35 @@ export function computeSolvedVsRawMetrics(
 
     for (let k = 0; k < line.length; k++) {
       const sp = line[k];
+      const terY = sampleRawTerrainY(sp.x, sp.z);
+      if (Number.isFinite(terY)) {
+        hasTer = true;
+        const dt = sp.y - terY;
+        if (dt < minDeltaTer) minDeltaTer = dt;
+        if (dt > maxDeltaTer) maxDeltaTer = dt;
+      }
       if (sp.y < minY) minY = sp.y;
       if (sp.y > maxY) maxY = sp.y;
       if (k > 0) {
-        const ds = Math.hypot(sp.x - line[k - 1].x, sp.z - line[k - 1].z);
+        const prev = line[k - 1];
+        const ds = Math.hypot(sp.x - prev.x, sp.z - prev.z);
         if (ds > 0.25) {
-          const sl = (Math.abs(sp.y - line[k - 1].y) / ds) * 100;
-          if (sl > maxSlopePct) maxSlopePct = sl;
+          const sl = (Math.abs(sp.y - prev.y) / ds) * 100;
+          if (sl > maxSlopePct) {
+            maxSlopePct = sl;
+            worstSlopePos = { x: (prev.x + sp.x) * 0.5, z: (prev.z + sp.z) * 0.5 };
+            const prevTer = sampleRawTerrainY(prev.x, prev.z);
+            worstSlopeTerrainPct =
+              Number.isFinite(terY) && Number.isFinite(prevTer)
+                ? (Math.abs(terY - prevTer) / ds) * 100
+                : null;
+          }
         }
       }
 
       // Compare solved Y against closest raw road segment height
       let bestDist = Infinity;
-      let rawY = sampleRawTerrainY(sp.x, sp.z);
+      let rawY = terY;
       for (let r = 0; r < road.points.length - 1; r++) {
         const a = road.points[r];
         const b = road.points[r + 1];
@@ -309,6 +343,7 @@ export function computeSolvedVsRawMetrics(
       if (absD > maxAbsDiff) {
         maxAbsDiff = absD;
         maxSignedDiff = signed;
+        worstDiffPos = { x: sp.x, z: sp.z };
       }
     }
   }
@@ -325,6 +360,11 @@ export function computeSolvedVsRawMetrics(
     maxSignedDiffVsRawM: maxSignedDiff,
     maxAbsDiffVsRawM: maxAbsDiff,
     hasDivergence: maxAbsDiff >= 0.25,
+    solvedMinDeltaTerM: hasTer ? minDeltaTer : null,
+    solvedMaxDeltaTerM: hasTer ? maxDeltaTer : null,
+    worstSlopePos,
+    worstSlopeTerrainPct,
+    worstDiffPos,
   };
 }
 
@@ -412,6 +452,16 @@ export function formatRoadFullDumpLine(
   let solStr = '';
   if (solved?.hasSolved) {
     solStr = ` solY=${solved.solvedMinY.toFixed(1)}..${solved.solvedMaxY.toFixed(1)} slSol=${solved.solvedMaxSlopePct.toFixed(1)}% Δraw=${fmtSigned(solved.maxSignedDiffVsRawM)}m`;
+    if (solved.solvedMinDeltaTerM !== null && solved.solvedMaxDeltaTerM !== null) {
+      solStr += ` solTer=${fmtSigned(solved.solvedMinDeltaTerM)}/${fmtSigned(solved.solvedMaxDeltaTerM)}`;
+    }
+    if (solved.worstSlopePos && solved.solvedMaxSlopePct >= 18) {
+      const terPart = solved.worstSlopeTerrainPct !== null ? `,terSl=${solved.worstSlopeTerrainPct.toFixed(0)}%` : '';
+      solStr += ` @sl=(${Math.round(solved.worstSlopePos.x)},${Math.round(solved.worstSlopePos.z)}${terPart})`;
+    }
+    if (solved.hasDivergence && solved.worstDiffPos) {
+      solStr += ` @Δ=(${Math.round(solved.worstDiffPos.x)},${Math.round(solved.worstDiffPos.z)})`;
+    }
     if (solved.hasDivergence && road.solvedPolylines && road.solvedPolylines.length > 0) {
       const sp = road.solvedPolylines[0];
       if (sp.length <= 6) {
@@ -439,6 +489,27 @@ export function formatRoadFullDumpLine(
     `len=${metrics.lengthM.toFixed(1)}m ${yTag}=${metrics.minY.toFixed(1)}..${metrics.maxY.toFixed(1)} ` +
     `slMax=${metrics.maxSlopePct.toFixed(1)}%${solStr} dRaw=${rawDelta} dGrd=${grdDelta} ` +
     `pts=${ptsSummary}${nameStr}${jStr}${bgStr}${ovlStr}`
+  );
+}
+
+/** Formats a compact diagnostic summary line for a solved bridge group (including off-screen groups affecting visible streets). */
+export function formatBridgeGroupSummaryLine(bi: BridgeGroupInfo): string {
+  const clr = bi.minClearanceM !== null ? `${bi.minClearanceM.toFixed(1)}m` : '-';
+  const flags: string[] = [];
+  if (bi.relaxedSlope) flags.push('relSl');
+  if (bi.relaxedClearance) flags.push('relClr');
+  if (bi.extendedChain) flags.push('ext');
+  if (bi.underpassDepressM && bi.underpassDepressM > 0) flags.push(`dep=${bi.underpassDepressM.toFixed(1)}m`);
+  const flagStr = flags.length > 0 ? ` flags=[${flags.join(',')}]` : '';
+  const chainStr =
+    bi.chainSides && bi.chainSides.length > 0
+      ? ` chains=[${bi.chainSides.map((c) => `${c.lengthM.toFixed(0)}m/${c.stopReason}`).join(',')}]`
+      : '';
+  const impStr = bi.impossible ? ` IMP(${bi.impossibleCause ?? 'yes'})` : '';
+  return (
+    `BG ids=[${bi.osmIds.join(',')}] L${bi.layer} span=${bi.spanM.toFixed(1)}m clr=${clr} ` +
+    `rSl=${bi.maxRampSlopePct.toFixed(1)}% obs=${bi.hasObstacle ? 1 : 0}${impStr}${flagStr}${chainStr} ` +
+    `bbox=[${Math.round(bi.bboxMinX)},${Math.round(bi.bboxMinZ)}..${Math.round(bi.bboxMaxX)},${Math.round(bi.bboxMaxZ)}]`
   );
 }
 
@@ -632,6 +703,10 @@ export function detectVisibleJunctionsAndOverlaps(
                 x: hit.x,
                 y: (yA + yB) * 0.5,
                 z: hit.z,
+                clsA: rA.roadClass,
+                clsB: rB.roadClass,
+                lenA,
+                lenB,
               };
               break;
             }
@@ -674,6 +749,10 @@ export function detectVisibleJunctionsAndOverlaps(
                     x: mx,
                     y: my,
                     z: mz,
+                    clsA: rA.roadClass,
+                    clsB: rB.roadClass,
+                    lenA,
+                    lenB,
                   };
                   if (!bestConflict || dist < bestConflict.distM) bestConflict = pair;
                 }

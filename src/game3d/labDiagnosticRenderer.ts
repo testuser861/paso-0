@@ -7,6 +7,7 @@ import {
   computeNonOverlappingLabelPlacements,
   computeSolvedVsRawMetrics,
   detectVisibleJunctionsAndOverlaps,
+  formatBridgeGroupSummaryLine,
   formatRoadFullDumpLine,
   formatRoadOverlayLines,
   getRoadSourceTag,
@@ -51,6 +52,9 @@ export interface LabDiagnosticCaptureParams {
   tileBoundsXZ?: { minX: number; maxX: number; minZ: number; maxZ: number } | null;
   maxFullLabels?: number;
   experimentalRoads?: boolean;
+  loadedNearTiles?: ReadonlyArray<string>;
+  experimentalActiveTiles?: ReadonlyArray<string>;
+  dtmAvailable?: boolean;
 }
 
 interface ProjectedPt {
@@ -196,6 +200,9 @@ export function renderLabDiagnosticCapture(params: LabDiagnosticCaptureParams): 
     tileBoundsXZ = null,
     maxFullLabels,
     experimentalRoads = false,
+    loadedNearTiles,
+    experimentalActiveTiles,
+    dtmAvailable,
   } = params;
 
   camera.updateMatrixWorld();
@@ -455,16 +462,26 @@ export function renderLabDiagnosticCapture(params: LabDiagnosticCaptureParams): 
   const timestamp = new Date();
   const isoStamp = timestamp.toISOString().replace('T', ' ').slice(0, 19);
   const viewTag = viewKind === 'zenital' ? 'CENITAL(N↑)' : 'PERSPECTIVA';
+  const expFlag = useExpDiag ? 1 : 0;
+  const dtmFlag = dtmAvailable === undefined ? '?' : dtmAvailable ? 1 : 0;
   const headerLine1 =
-    `LAB DIAG [${viewTag}] | ${isoStamp} | tile=${activeTileKey} mode=${roadMode} | ` +
+    `LAB DIAG [${viewTag}] | ${isoStamp} | tile=${activeTileKey} mode=${roadMode} exp=${expFlag} dtm=${dtmFlag} | ` +
     `visRoads=${visibleEntries.length} junctions=${analysis.junctions.length} conflicts=${analysis.overlaps.length}`;
+  const nearStr =
+    loadedNearTiles && loadedNearTiles.length > 0
+      ? ` near(${loadedNearTiles.length})=[${loadedNearTiles.slice(0, 12).join(',')}${loadedNearTiles.length > 12 ? ',..' : ''}]`
+      : '';
+  const expTilesStr =
+    useExpDiag && experimentalActiveTiles && experimentalActiveTiles.length > 0
+      ? ` expTiles=[${experimentalActiveTiles.join(',')}]`
+      : '';
   const headerLine2 =
     viewKind === 'zenital'
       ? `orthoTop tgt=(${cameraTarget.x.toFixed(1)},${cameraTarget.y.toFixed(1)},${cameraTarget.z.toFixed(1)}) ` +
-        `northUp=1 | ${editSummaryLine}`
+        `northUp=1 | ${editSummaryLine}${expTilesStr}${nearStr}`
       : `cam=(${camera.position.x.toFixed(1)},${camera.position.y.toFixed(1)},${camera.position.z.toFixed(1)}) ` +
         `tgt=(${cameraTarget.x.toFixed(1)},${cameraTarget.y.toFixed(1)},${cameraTarget.z.toFixed(1)}) ` +
-        `dist=${cameraDistance.toFixed(0)}m yaw=${cameraYaw.toFixed(2)} pitch=${cameraPitch.toFixed(2)} | ${editSummaryLine}`;
+        `dist=${cameraDistance.toFixed(0)}m yaw=${cameraYaw.toFixed(2)} pitch=${cameraPitch.toFixed(2)} | ${editSummaryLine}${expTilesStr}${nearStr}`;
   const geoLine =
     centerLatLng && googleMapsUrl
       ? `GPS=${centerLatLng.lat.toFixed(6)},${centerLatLng.lng.toFixed(6)} | Google Maps (sat): ${googleMapsUrl}`
@@ -473,16 +490,56 @@ export function renderLabDiagnosticCapture(params: LabDiagnosticCaptureParams): 
     `COLORES: cian=OSM  verde=LAB_NEW  ambar=MOD  naranja=BRIDGE  violeta=TUNNEL  amarillo=SEL  rojo=CONFLICTO | ` +
     `LINEAS: solida=ALTURA_RESUELTA(motor)  punteada magenta=yDm_HORNEADO(si |Δ|>=0.25m)`;
 
+  const isNearTileBorder = (x: number, z: number): boolean => {
+    if (!tileBoundsXZ) return false;
+    const tol = 2.5;
+    return (
+      Math.abs(x - tileBoundsXZ.minX) <= tol ||
+      Math.abs(x - tileBoundsXZ.maxX) <= tol ||
+      Math.abs(z - tileBoundsXZ.minZ) <= tol ||
+      Math.abs(z - tileBoundsXZ.maxZ) <= tol
+    );
+  };
   const junctionDumpLines = analysis.junctions.map(
     (j) =>
       `${j.id} pos=(${j.x.toFixed(1)},${j.y.toFixed(1)},${j.z.toFixed(1)}) legs=${j.legs}` +
+      `${isNearTileBorder(j.x, j.z) ? ' [BORDER]' : ''}` +
       `${j.isMicroCluster ? ' [CLUSTER!]' : ''} roads=[${j.roadRefs.join(',')}] ids=[${j.roadIds.join(',')}]`
   );
-  const overlapDumpLines = analysis.overlaps.map(
-    (o) =>
-      `!${o.kind.toUpperCase()} ${o.refA}(${o.osmA}) <-> ${o.refB}(${o.osmB}) ` +
+  const overlapDumpLines = analysis.overlaps.map((o) => {
+    const meta =
+      o.clsA !== undefined && o.clsB !== undefined && o.lenA !== undefined && o.lenB !== undefined
+        ? ` c${o.clsA}(${o.lenA.toFixed(1)}m)/c${o.clsB}(${o.lenB.toFixed(1)}m)`
+        : '';
+    return (
+      `!${o.kind.toUpperCase()} ${o.refA}(${o.osmA}) <-> ${o.refB}(${o.osmB})${meta} ` +
       `d=${o.distM.toFixed(1)}m ang=${Math.round(o.angleDeg)}° pos=(${o.x.toFixed(1)},${o.y.toFixed(1)},${o.z.toFixed(1)})`
-  );
+    );
+  });
+
+  // Collect deduplicated bridge groups whose influence bbox overlaps the active tile / camera target zone
+  // (catches off-screen bridges whose ramp chains affect visible roads!)
+  const bridgeZoneMinX = tileBoundsXZ ? tileBoundsXZ.minX - 60 : cameraTarget.x - 300;
+  const bridgeZoneMaxX = tileBoundsXZ ? tileBoundsXZ.maxX + 60 : cameraTarget.x + 300;
+  const bridgeZoneMinZ = tileBoundsXZ ? tileBoundsXZ.minZ - 60 : cameraTarget.z - 300;
+  const bridgeZoneMaxZ = tileBoundsXZ ? tileBoundsXZ.maxZ + 60 : cameraTarget.z + 300;
+  const nearbyBridgeGroupsMap = new Map<string, BridgeGroupInfo>();
+  if (bridgeInfosByOsmId) {
+    bridgeInfosByOsmId.forEach((bi) => {
+      if (nearbyBridgeGroupsMap.has(bi.groupKey)) return;
+      const overlaps =
+        bi.bboxMaxX >= bridgeZoneMinX &&
+        bi.bboxMinX <= bridgeZoneMaxX &&
+        bi.bboxMaxZ >= bridgeZoneMinZ &&
+        bi.bboxMinZ <= bridgeZoneMaxZ;
+      if (overlaps) nearbyBridgeGroupsMap.set(bi.groupKey, bi);
+    });
+  }
+  const nearbyBridgeGroups = Array.from(nearbyBridgeGroupsMap.values()).sort((a, b) => {
+    if (a.impossible !== b.impossible) return a.impossible ? -1 : 1;
+    return a.groupKey.localeCompare(b.groupKey);
+  });
+  const bridgeDumpLines = nearbyBridgeGroups.map((bi) => formatBridgeGroupSummaryLine(bi));
 
   // Measure footer layout (up to maxDumpRoads lines shown visually in PNG; full textDump always includes ALL!)
   const maxVisualRoads = 70;
@@ -498,6 +555,12 @@ export function renderLabDiagnosticCapture(params: LabDiagnosticCaptureParams): 
   if (overlapDumpLines.length > 0) {
     sectionLines.push({ text: `--- CONFLICTOS (${overlapDumpLines.length}) ---`, color: '#fb7185', bold: true });
     for (const l of overlapDumpLines.slice(0, 14)) sectionLines.push({ text: l, color: '#fecdd3' });
+  }
+  if (bridgeDumpLines.length > 0) {
+    sectionLines.push({ text: `--- PUENTES EN ZONA (${bridgeDumpLines.length}) ---`, color: '#fdba74', bold: true });
+    for (const l of bridgeDumpLines.slice(0, 10)) {
+      sectionLines.push({ text: l, color: l.includes(' IMP(') ? '#fda4af' : '#ffedd5' });
+    }
   }
   if (junctionDumpLines.length > 0) {
     sectionLines.push({ text: `--- CRUCES (${junctionDumpLines.length}) ---`, color: '#fde047', bold: true });
@@ -864,6 +927,7 @@ export function renderLabDiagnosticCapture(params: LabDiagnosticCaptureParams): 
     ...(geoLine ? [geoLine] : []),
     legendLine,
     ...(overlapDumpLines.length > 0 ? [`--- CONFLICTOS (${overlapDumpLines.length}) ---`, ...overlapDumpLines] : []),
+    ...(bridgeDumpLines.length > 0 ? [`--- PUENTES EN ZONA (${bridgeDumpLines.length}) ---`, ...bridgeDumpLines] : []),
     ...(junctionDumpLines.length > 0 ? [`--- CRUCES (${junctionDumpLines.length}) ---`, ...junctionDumpLines] : []),
     `--- VIAS VISIBLES (${visibleEntries.length}) ---`,
     ...fullDumpLines,

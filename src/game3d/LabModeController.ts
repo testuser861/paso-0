@@ -886,6 +886,9 @@ export class LabModeController {
         googleMapsUrl,
         tileBoundsXZ: perspTileBoundsXZ,
         experimentalRoads: this.experimentalRoads,
+        loadedNearTiles: diag.loadedNearTiles,
+        experimentalActiveTiles: diag.experimentalActiveTiles,
+        dtmAvailable: diag.dtmAvailable,
       });
       this.setStatus(
         `Captura lista: ${res.visibleRoadCount} vías, ${res.junctionCount} cruces, ${res.conflictCount} conflictos.`
@@ -995,6 +998,9 @@ export class LabModeController {
         tileBoundsXZ,
         maxFullLabels: 28,
         experimentalRoads: this.experimentalRoads,
+        loadedNearTiles: diag.loadedNearTiles,
+        experimentalActiveTiles: diag.experimentalActiveTiles,
+        dtmAvailable: diag.dtmAvailable,
       });
       this.setStatus(
         `Cenital ${this.activeTileKey}: ${res.visibleRoadCount} vías, ${res.junctionCount} cruces, ${res.conflictCount} conflictos.`
@@ -2294,7 +2300,13 @@ export class LabModeController {
 
   handleKeyDown(e: KeyboardEvent): void {
     if (!this.active) return;
-    if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+    if (
+      e.target instanceof HTMLInputElement ||
+      e.target instanceof HTMLTextAreaElement ||
+      e.target instanceof HTMLSelectElement
+    ) {
+      return;
+    }
 
     const code = e.code;
     this.keysHeld.add(code);

@@ -7,6 +7,7 @@ import {
   computeSatelliteZoomForSpanM,
   computeSolvedVsRawMetrics,
   detectVisibleJunctionsAndOverlaps,
+  formatBridgeGroupSummaryLine,
   formatRoadFullDumpLine,
   formatRoadOverlayLines,
   latLngToWorldXZ,
@@ -76,8 +77,13 @@ test('detectVisibleJunctionsAndOverlaps finds shared junctions, T-junctions, acu
   assert.equal(res.junctions.length, 1);
   assert.ok(res.junctions[0].roadIds.includes(1) && res.junctions[0].roadIds.includes(2));
 
-  // Must flag rA <-> rC parallel overlap, must NOT flag elevated rBridge <-> rA
-  assert.ok(res.overlaps.some((o) => (o.osmA === 1 && o.osmB === 3) || (o.osmA === 3 && o.osmB === 1)));
+  // Must flag rA <-> rC parallel overlap with class/length metadata, must NOT flag elevated rBridge <-> rA
+  const ov = res.overlaps.find((o) => (o.osmA === 1 && o.osmB === 3) || (o.osmA === 3 && o.osmB === 1));
+  assert.ok(ov);
+  assert.equal(ov.clsA, 2);
+  assert.equal(ov.clsB, 2);
+  assert.equal(ov.lenA, 80);
+  assert.equal(ov.lenB, 60);
   assert.ok(!res.overlaps.some((o) => o.osmA === 4 || o.osmB === 4));
 });
 
@@ -205,7 +211,50 @@ test('computeSolvedVsRawMetrics detects divergence between baked yDm and bridgeS
   assert.ok(dump.includes('solY=450.5..450.5'));
   assert.ok(dump.includes('slSol=0.0%'));
   assert.ok(dump.includes('Δraw=+5.5m'));
+  assert.ok(dump.includes('solTer=+6.5/+6.5'));
+  assert.ok(dump.includes('@Δ=(10,0)'));
   assert.ok(dump.includes('solPts='));
+  assert.deepEqual(solved.worstDiffPos, { x: 10, z: 0 });
+
+  // Verify steep-segment telemetry distinguishes solver slope vs raw terrain slope
+  const steepRoad = mkRoad(777, [{ x: 0, z: 0, y: 100 }, { x: 10, z: 0, y: 100 }], {
+    solvedPolylines: [[{ x: 0, z: 0, y: 100 }, { x: 10, z: 0, y: 105 }]],
+  });
+  const steepMetrics = computeDiagnosticRoadMetrics(steepRoad, (x) => (x < 5 ? 100 : 120));
+  const steepSolved = computeSolvedVsRawMetrics(steepRoad, (x) => (x < 5 ? 100 : 120));
+  assert.ok(steepSolved && steepSolved.worstSlopePos && steepSolved.worstSlopeTerrainPct !== null);
+  assert.equal(steepSolved.worstSlopePos.x, 5);
+  assert.ok(Math.abs(steepSolved.worstSlopeTerrainPct - 200) < 1e-6);
+  const steepDump = formatRoadFullDumpLine('#9', steepRoad, steepMetrics, [], [], steepSolved);
+  assert.ok(steepDump.includes('@sl=(5,0,terSl=200%)'));
+
+  // Verify compact bridge group summary formatting
+  const bgLine = formatBridgeGroupSummaryLine({
+    groupKey: 'bg_test',
+    osmIds: [100, 101],
+    layer: 1,
+    minClearanceM: 2.6,
+    maxRampSlopePct: 12,
+    hasObstacle: true,
+    relaxedSlope: true,
+    relaxedClearance: false,
+    extendedChain: true,
+    underpassDepressM: 0,
+    impossible: true,
+    impossibleCause: 'acceso corto',
+    chainSides: [
+      { side: 0, startX: 0, startZ: 0, lengthM: 120, segmentsCrossed: 1, junctionsCrossed: 0, stopReason: 'sin_conexion', stopDetail: '' },
+    ],
+    spanM: 27.2,
+    bboxMinX: 10,
+    bboxMaxX: 90,
+    bboxMinZ: -20,
+    bboxMaxZ: 30,
+  });
+  assert.ok(bgLine.includes('BG ids=[100,101] L1 span=27.2m clr=2.6m rSl=12.0% obs=1 IMP(acceso corto)'));
+  assert.ok(bgLine.includes('flags=[relSl,ext]'));
+  assert.ok(bgLine.includes('chains=[120m/sin_conexion]'));
+  assert.ok(bgLine.includes('bbox=[10,-20..90,30]'));
 });
 
 test('worldXZToLatLng and buildGoogleMapsSatelliteUrl produce exact satellite link matching aburraRouting sign conventions', () => {

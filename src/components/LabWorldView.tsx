@@ -154,16 +154,43 @@ export const LabWorldView: React.FC<LabWorldViewProps> = ({
     controllerRef.current = controller;
 
     // Input wiring directly on window (zero pointer lock, zero GameEngine)
-    const onPointerDown = (e: PointerEvent) => controller.handlePointerDown(e);
-    const onPointerMove = (e: PointerEvent) => controller.handlePointerMove(e);
-    const onPointerUp = (e: PointerEvent) => controller.handlePointerUp(e);
-    const onMouseDown = (e: MouseEvent) => {
-      if (e.button === 1) e.preventDefault();
+    // Only gestures that START on the WebGL canvas activate Lab tools, so clicking
+    // menus, buttons, modals, or native <select> dropdowns never places/edits roads.
+    const isCanvasTarget = (target: EventTarget | null): boolean => target === renderer.domElement;
+    let pointerDownOnCanvas = false;
+
+    const onPointerDown = (e: PointerEvent) => {
+      if (!isCanvasTarget(e.target)) {
+        pointerDownOnCanvas = false;
+        return;
+      }
+      pointerDownOnCanvas = true;
+      controller.handlePointerDown(e);
     };
-    const onWheel = (e: WheelEvent) => controller.handleWheel(e);
+    const onPointerMove = (e: PointerEvent) => {
+      if (!pointerDownOnCanvas && !isCanvasTarget(e.target)) return;
+      controller.handlePointerMove(e);
+    };
+    const onPointerUp = (e: PointerEvent) => {
+      if (!pointerDownOnCanvas) return;
+      pointerDownOnCanvas = false;
+      controller.handlePointerUp(e);
+    };
+    const onPointerCancel = () => {
+      pointerDownOnCanvas = false;
+    };
+    const onMouseDown = (e: MouseEvent) => {
+      if (e.button === 1 && isCanvasTarget(e.target)) e.preventDefault();
+    };
+    const onWheel = (e: WheelEvent) => {
+      if (!isCanvasTarget(e.target)) return;
+      controller.handleWheel(e);
+    };
     const onKeyDown = (e: KeyboardEvent) => controller.handleKeyDown(e);
     const onKeyUp = (e: KeyboardEvent) => controller.handleKeyUp(e);
-    const onContextMenu = (e: MouseEvent) => e.preventDefault();
+    const onContextMenu = (e: MouseEvent) => {
+      if (isCanvasTarget(e.target)) e.preventDefault();
+    };
     const onResize = () => {
       const w = container.clientWidth || window.innerWidth;
       const h = container.clientHeight || window.innerHeight;
@@ -175,6 +202,8 @@ export const LabWorldView: React.FC<LabWorldViewProps> = ({
     window.addEventListener('pointerdown', onPointerDown);
     window.addEventListener('pointermove', onPointerMove);
     window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('pointercancel', onPointerCancel);
+    window.addEventListener('blur', onPointerCancel);
     window.addEventListener('mousedown', onMouseDown);
     window.addEventListener('wheel', onWheel, { passive: true });
     window.addEventListener('keydown', onKeyDown);
@@ -265,6 +294,8 @@ export const LabWorldView: React.FC<LabWorldViewProps> = ({
       window.removeEventListener('pointerdown', onPointerDown);
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('pointercancel', onPointerCancel);
+      window.removeEventListener('blur', onPointerCancel);
       window.removeEventListener('mousedown', onMouseDown);
       window.removeEventListener('wheel', onWheel);
       window.removeEventListener('keydown', onKeyDown);
