@@ -63,6 +63,7 @@ import {
   type LabWorldRoad,
   type WorldBuildingFootprint,
 } from '../world/streaming/labTools';
+import type { DiagnosticJunctionSummary, SidewalkSeamSummary } from './labDiagnosticRenderer';
 import {
   detectVisibleJunctionsAndOverlaps,
   type DiagnosticRoadInput,
@@ -160,6 +161,7 @@ interface TileRig {
   shadowCasters: THREE.Object3D[];
   shadowsActive: boolean;
   junctionDebug?: JunctionDebugData;
+  junctionSummaries?: DiagnosticJunctionSummary[];
   bridgeGroupInfoByOsmId?: Record<number, BridgeGroupInfo>;
   solvedRoadProfilesByOsmId?: Record<number, number[][]>;
   debugGroup?: THREE.Group;
@@ -1758,6 +1760,7 @@ export class AburraStreamingWorld {
     const gradedHeightsY: Float32Array = bundle.gradedHeightsY;
     let hasSurfaceIndex = false;
     let junctionDebug: JunctionDebugData | undefined;
+    let junctionSummaries: DiagnosticJunctionSummary[] | undefined;
     let bridgeGroupInfoByOsmId: Record<number, BridgeGroupInfo> | undefined;
     let solvedRoadProfilesByOsmId: Record<number, number[][]> | undefined;
 
@@ -1774,6 +1777,21 @@ export class AburraStreamingWorld {
 
     if (ring === 'near' && bundle.ring === 'near') {
       junctionDebug = bundle.junctionDebug ?? undefined;
+      if (bundle.junctionSummaries && bundle.junctionSummaries.length > 0) {
+        junctionSummaries = bundle.junctionSummaries.map((j) => ({
+          id: j.id,
+          tileKey: key,
+          centerX: tile.centerX + j.centerX,
+          centerZ: tile.centerZ + j.centerZ,
+          surfaceY: j.surfaceY,
+          legCount: j.legCount,
+          corners: j.corners.map((c) => ({
+            ...c,
+            midX: tile.centerX + c.midX,
+            midZ: tile.centerZ + c.midZ,
+          })),
+        }));
+      }
       bridgeGroupInfoByOsmId = bundle.bridgeGroupInfoByOsmId ?? undefined;
       solvedRoadProfilesByOsmId = bundle.solvedRoadProfilesByOsmId ?? undefined;
       this.roadSurfaceManager.insertTile(deserializeSurfaceIndex(bundle.surfaceIndex));
@@ -1904,6 +1922,7 @@ export class AburraStreamingWorld {
       shadowCasters,
       shadowsActive: this.lastShadowsEnabled,
       junctionDebug,
+      junctionSummaries,
       bridgeGroupInfoByOsmId,
       solvedRoadProfilesByOsmId,
     };
@@ -2885,6 +2904,7 @@ export class AburraStreamingWorld {
   getLabDiagnosticSnapshot(): {
     roads: DiagnosticRoadInput[];
     junctionDebugs: Array<{ tileKey: string; centerX: number; centerZ: number; debug: JunctionDebugData }>;
+    junctionSummaries: DiagnosticJunctionSummary[];
     bridgeInfosByOsmId: Map<number, BridgeGroupInfo>;
     loadedNearTiles: string[];
     experimentalActiveTiles: string[];
@@ -2893,6 +2913,7 @@ export class AburraStreamingWorld {
     const manifest = this.streamer.getManifest();
     const roads: DiagnosticRoadInput[] = [];
     const junctionDebugs: Array<{ tileKey: string; centerX: number; centerZ: number; debug: JunctionDebugData }> = [];
+    const junctionSummaries: DiagnosticJunctionSummary[] = [];
     const bridgeInfosByOsmId = new Map<number, BridgeGroupInfo>();
     const loadedNearTiles: string[] = [];
     const experimentalActiveTiles = this.experimentalRoads
@@ -2903,6 +2924,7 @@ export class AburraStreamingWorld {
       return {
         roads,
         junctionDebugs,
+        junctionSummaries,
         bridgeInfosByOsmId,
         loadedNearTiles,
         experimentalActiveTiles,
@@ -2923,6 +2945,11 @@ export class AburraStreamingWorld {
           centerZ: rig.centerZ,
           debug: rig.junctionDebug,
         });
+      }
+      if (rig.junctionSummaries && rig.junctionSummaries.length > 0) {
+        for (let ji = 0; ji < rig.junctionSummaries.length; ji++) {
+          junctionSummaries.push(rig.junctionSummaries[ji]);
+        }
       }
       if (rig.bridgeGroupInfoByOsmId) {
         for (const [idStr, info] of Object.entries(rig.bridgeGroupInfoByOsmId)) {
@@ -3045,10 +3072,82 @@ export class AburraStreamingWorld {
     return {
       roads,
       junctionDebugs,
+      junctionSummaries,
       bridgeInfosByOsmId,
       loadedNearTiles,
       experimentalActiveTiles,
       dtmAvailable,
+    };
+  }
+
+  /** Inspects live sidewalk top triangles within radiusM of (worldX, worldZ) for vertical steps. */
+  getSidewalkSeamSummaryNear(worldX: number, worldZ: number, radiusM = 3.0): SidewalkSeamSummary {
+    const rSq = radiusM * radiusM;
+    const verts = new Map<string, { x: number; z: number; ys: number[] }>();
+    this.tileRigs.forEach((rig) => {
+      if (rig.ring !== 'near') return;
+      if (
+        Math.abs(rig.centerX - worldX) > 300 ||
+        Math.abs(rig.centerZ - worldZ) > 300
+      ) {
+        return;
+      }
+      const mesh = rig.group.getObjectByName('sidewalks');
+      if (!(mesh instanceof THREE.Mesh)) return;
+      const posAttr = mesh.geometry.getAttribute('position');
+      const normAttr = mesh.geometry.getAttribute('normal');
+      if (!posAttr || !normAttr) return;
+      const pos = posAttr.array as Float32Array;
+      const norm = normAttr.array as Float32Array;
+      for (let i = 0; i < pos.length; i += 9) {
+        if (norm[i + 1] < 0.7) continue;
+        let hit = false;
+        for (let v = 0; v < 3; v++) {
+          const wx = rig.centerX + pos[i + v * 3];
+          const wz = rig.centerZ + pos[i + v * 3 + 2];
+          if ((wx - worldX) * (wx - worldX) + (wz - worldZ) * (wz - worldZ) <= rSq) {
+            hit = true;
+            break;
+          }
+        }
+        if (!hit) continue;
+        for (let v = 0; v < 3; v++) {
+          const wx = rig.centerX + pos[i + v * 3];
+          const wy = pos[i + v * 3 + 1];
+          const wz = rig.centerZ + pos[i + v * 3 + 2];
+          const key = `${(Math.round(wx * 100) * 0.01).toFixed(2)},${(Math.round(wz * 100) * 0.01).toFixed(2)}`;
+          let entry = verts.get(key);
+          if (!entry) {
+            entry = { x: wx, z: wz, ys: [wy] };
+            verts.set(key, entry);
+          } else if (!entry.ys.some((oy) => Math.abs(oy - wy) < 0.0005)) {
+            entry.ys.push(wy);
+          }
+        }
+      }
+    });
+    let stepsOver5mm = 0;
+    let maxStepCm = 0;
+    let maxStepX: number | undefined;
+    let maxStepZ: number | undefined;
+    verts.forEach((entry) => {
+      if (entry.ys.length < 2) return;
+      const spanM = Math.max(...entry.ys) - Math.min(...entry.ys);
+      const spanCm = spanM * 100;
+      if (spanCm > maxStepCm) {
+        maxStepCm = spanCm;
+        maxStepX = entry.x;
+        maxStepZ = entry.z;
+      }
+      if (spanM > 0.005) stepsOver5mm++;
+    });
+    return {
+      radiusM,
+      vertsChecked: verts.size,
+      stepsOver5mm,
+      maxStepCm,
+      maxStepX,
+      maxStepZ,
     };
   }
 

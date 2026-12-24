@@ -865,11 +865,16 @@ export class LabModeController {
               maxZ: center.centerZ + manifest.tileSize * 0.5,
             }
           : null;
+      const seamSummaryNearTarget =
+        this.distance <= 35
+          ? this.adapter.world.getSidewalkSeamSummaryNear(this.targetX, this.targetZ, 3.0)
+          : null;
       const res = renderLabDiagnosticCapture({
         webglCanvas,
         camera: cam,
         roads: diag.roads,
         junctionDebugs: diag.junctionDebugs,
+        junctionSummaries: diag.junctionSummaries,
         bridgeInfosByOsmId: diag.bridgeInfosByOsmId,
         activeTileKey: this.activeTileKey,
         roadMode: this.adapter.getRoadMode(),
@@ -889,6 +894,7 @@ export class LabModeController {
         loadedNearTiles: diag.loadedNearTiles,
         experimentalActiveTiles: diag.experimentalActiveTiles,
         dtmAvailable: diag.dtmAvailable,
+        seamSummaryNearTarget,
       });
       this.setStatus(
         `Captura lista: ${res.visibleRoadCount} vías, ${res.junctionCount} cruces, ${res.conflictCount} conflictos.`
@@ -981,6 +987,7 @@ export class LabModeController {
         camera: frame.camera,
         roads: diag.roads,
         junctionDebugs: diag.junctionDebugs,
+        junctionSummaries: diag.junctionSummaries,
         bridgeInfosByOsmId: diag.bridgeInfosByOsmId,
         activeTileKey: this.activeTileKey,
         roadMode: this.adapter.getRoadMode(),

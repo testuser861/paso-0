@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { BridgeGroupInfo } from '../world/streaming/bridgeSolver';
 import { filterDiagnosticJunctionsExperimental } from '../world/streaming/experimentalRoads';
+import { GEOMETRY_GENERATOR_VERSION } from '../world/streaming/geometryCache';
 import type { JunctionDebugData } from '../world/streaming/roadJunctions';
 import {
   computeDiagnosticRoadMetrics,
@@ -30,11 +31,42 @@ export interface LabDiagnosticCaptureResult {
   centerLatLng: { lat: number; lng: number } | null;
 }
 
+export interface DiagnosticJunctionCornerSummary {
+  index: number;
+  midX: number;
+  midZ: number;
+  arcLen: number;
+  gapDeg: number;
+  clsA: number;
+  clsB: number;
+  mixed: boolean;
+}
+
+export interface DiagnosticJunctionSummary {
+  id: string;
+  tileKey: string;
+  centerX: number;
+  centerZ: number;
+  surfaceY: number;
+  legCount: number;
+  corners: DiagnosticJunctionCornerSummary[];
+}
+
+export interface SidewalkSeamSummary {
+  radiusM: number;
+  vertsChecked: number;
+  stepsOver5mm: number;
+  maxStepCm: number;
+  maxStepX?: number;
+  maxStepZ?: number;
+}
+
 export interface LabDiagnosticCaptureParams {
   webglCanvas: HTMLCanvasElement;
   camera: THREE.PerspectiveCamera | THREE.OrthographicCamera;
   roads: ReadonlyArray<DiagnosticRoadInput>;
   junctionDebugs: ReadonlyArray<{ tileKey: string; centerX: number; centerZ: number; debug: JunctionDebugData }>;
+  junctionSummaries?: ReadonlyArray<DiagnosticJunctionSummary>;
   bridgeInfosByOsmId?: Map<number, BridgeGroupInfo>;
   activeTileKey: string;
   roadMode: 'clasico' | 'skylines' | 'hibrido';
@@ -55,6 +87,7 @@ export interface LabDiagnosticCaptureParams {
   loadedNearTiles?: ReadonlyArray<string>;
   experimentalActiveTiles?: ReadonlyArray<string>;
   dtmAvailable?: boolean;
+  seamSummaryNearTarget?: SidewalkSeamSummary | null;
 }
 
 interface ProjectedPt {
@@ -183,6 +216,7 @@ export function renderLabDiagnosticCapture(params: LabDiagnosticCaptureParams): 
     camera,
     roads,
     junctionDebugs,
+    junctionSummaries,
     bridgeInfosByOsmId,
     activeTileKey,
     roadMode,
@@ -203,6 +237,7 @@ export function renderLabDiagnosticCapture(params: LabDiagnosticCaptureParams): 
     loadedNearTiles,
     experimentalActiveTiles,
     dtmAvailable,
+    seamSummaryNearTarget = null,
   } = params;
 
   camera.updateMatrixWorld();
@@ -379,17 +414,17 @@ export function renderLabDiagnosticCapture(params: LabDiagnosticCaptureParams): 
   );
   const solvedByIdx = visibleEntries.map((e) => computeSolvedVsRawMetrics(e.road, sampleRawTerrainY));
 
-  // Measure monospaced fonts and prepare label candidates
+  // Measure monospaced fonts and prepare compact label candidates so the 3D scene stays clear
   const tmpCanvas = document.createElement('canvas');
   const tmpCtx = tmpCanvas.getContext('2d');
-  const fullFont = 'bold 11px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace';
-  const compactFont = 'bold 10px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace';
+  const fullFont = 'bold 9.5px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace';
+  const compactFont = 'bold 8.5px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace';
   const dumpFont = '11px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace';
-  const lineHFull = 14;
-  const lineHCompact = 13;
+  const lineHFull = 12;
+  const lineHCompact = 11;
 
   const measureMaxW = (ctx: CanvasRenderingContext2D | null, font: string, lines: string[]) => {
-    if (!ctx) return Math.max(...lines.map((l) => l.length * 6.8), 40);
+    if (!ctx) return Math.max(...lines.map((l) => l.length * 6.0), 36);
     ctx.font = font;
     let maxW = 0;
     for (const l of lines) {
@@ -423,10 +458,10 @@ export function renderLabDiagnosticCapture(params: LabDiagnosticCaptureParams): 
     const { lines, compactLines } = formatRoadOverlayLines(refTag, r, m, jIds, conflictShort, solved);
     fullDumpLines.push(formatRoadFullDumpLine(refTag, r, m, jIds, ovlNotes, solved));
 
-    const fw = Math.ceil(measureMaxW(tmpCtx, fullFont, lines)) + 12;
-    const fh = lines.length * lineHFull + 8;
-    const cw = Math.ceil(measureMaxW(tmpCtx, compactFont, compactLines)) + 10;
-    const ch = compactLines.length * lineHCompact + 6;
+    const fw = Math.ceil(measureMaxW(tmpCtx, fullFont, lines)) + 10;
+    const fh = lines.length * lineHFull + 6;
+    const cw = Math.ceil(measureMaxW(tmpCtx, compactFont, compactLines)) + 8;
+    const ch = compactLines.length * lineHCompact + 4;
 
     const priority =
       (isSelected ? 10000 : 0) +
@@ -465,7 +500,7 @@ export function renderLabDiagnosticCapture(params: LabDiagnosticCaptureParams): 
   const expFlag = useExpDiag ? 1 : 0;
   const dtmFlag = dtmAvailable === undefined ? '?' : dtmAvailable ? 1 : 0;
   const headerLine1 =
-    `LAB DIAG [${viewTag}] | ${isoStamp} | tile=${activeTileKey} mode=${roadMode} exp=${expFlag} dtm=${dtmFlag} | ` +
+    `LAB DIAG [${viewTag}] | ${isoStamp} | tile=${activeTileKey} mode=${roadMode} exp=${expFlag} gen=${GEOMETRY_GENERATOR_VERSION} dtm=${dtmFlag} | ` +
     `visRoads=${visibleEntries.length} junctions=${analysis.junctions.length} conflicts=${analysis.overlaps.length}`;
   const nearStr =
     loadedNearTiles && loadedNearTiles.length > 0
@@ -475,13 +510,71 @@ export function renderLabDiagnosticCapture(params: LabDiagnosticCaptureParams): 
     useExpDiag && experimentalActiveTiles && experimentalActiveTiles.length > 0
       ? ` expTiles=[${experimentalActiveTiles.join(',')}]`
       : '';
+  const distStr = cameraDistance < 20 ? `${cameraDistance.toFixed(1)}m` : `${cameraDistance.toFixed(0)}m`;
+  const opticsStr =
+    camera instanceof THREE.PerspectiveCamera
+      ? ` fov=${camera.fov.toFixed(1)} aspect=${(vpW / Math.max(1, vpH)).toFixed(3)} vp=${vpW}x${vpH}`
+      : ` vp=${vpW}x${vpH}`;
   const headerLine2 =
     viewKind === 'zenital'
-      ? `orthoTop tgt=(${cameraTarget.x.toFixed(1)},${cameraTarget.y.toFixed(1)},${cameraTarget.z.toFixed(1)}) ` +
-        `northUp=1 | ${editSummaryLine}${expTilesStr}${nearStr}`
-      : `cam=(${camera.position.x.toFixed(1)},${camera.position.y.toFixed(1)},${camera.position.z.toFixed(1)}) ` +
-        `tgt=(${cameraTarget.x.toFixed(1)},${cameraTarget.y.toFixed(1)},${cameraTarget.z.toFixed(1)}) ` +
-        `dist=${cameraDistance.toFixed(0)}m yaw=${cameraYaw.toFixed(2)} pitch=${cameraPitch.toFixed(2)} | ${editSummaryLine}${expTilesStr}${nearStr}`;
+      ? `orthoTop tgt=(${cameraTarget.x.toFixed(2)},${cameraTarget.y.toFixed(2)},${cameraTarget.z.toFixed(2)}) ` +
+        `northUp=1${opticsStr} | ${editSummaryLine}${expTilesStr}${nearStr}`
+      : `cam=(${camera.position.x.toFixed(2)},${camera.position.y.toFixed(2)},${camera.position.z.toFixed(2)}) ` +
+        `tgt=(${cameraTarget.x.toFixed(2)},${cameraTarget.y.toFixed(2)},${cameraTarget.z.toFixed(2)}) ` +
+        `dist=${distStr} yaw=${cameraYaw.toFixed(2)} pitch=${cameraPitch.toFixed(2)}${opticsStr} | ${editSummaryLine}${expTilesStr}${nearStr}`;
+  const localParts: string[] = [];
+  if (tileBoundsXZ) {
+    const tcx = (tileBoundsXZ.minX + tileBoundsXZ.maxX) * 0.5;
+    const tcz = (tileBoundsXZ.minZ + tileBoundsXZ.maxZ) * 0.5;
+    localParts.push(
+      `tileCenter=(${tcx.toFixed(2)},${tcz.toFixed(2)}) tgtLocal=(${(cameraTarget.x - tcx).toFixed(2)},${(cameraTarget.z - tcz).toFixed(2)})`
+    );
+  }
+  if (junctionSummaries && junctionSummaries.length > 0) {
+    let bestJ: DiagnosticJunctionSummary | null = null;
+    let bestC: DiagnosticJunctionCornerSummary | null = null;
+    let bestD = Infinity;
+    for (let ji = 0; ji < junctionSummaries.length; ji++) {
+      const js = junctionSummaries[ji];
+      const dj = Math.hypot(js.centerX - cameraTarget.x, js.centerZ - cameraTarget.z);
+      if (js.corners.length > 0) {
+        for (let ci = 0; ci < js.corners.length; ci++) {
+          const c = js.corners[ci];
+          const dc = Math.hypot(c.midX - cameraTarget.x, c.midZ - cameraTarget.z);
+          if (dc < bestD) {
+            bestD = dc;
+            bestJ = js;
+            bestC = c;
+          }
+        }
+      } else if (dj < bestD) {
+        bestD = dj;
+        bestJ = js;
+        bestC = null;
+      }
+    }
+    if (bestJ && bestD <= 40) {
+      if (bestC) {
+        localParts.push(
+          `nearJ=${bestJ.id} c${bestC.index} d=${bestD.toFixed(2)}m arc=${bestC.arcLen.toFixed(2)}m gap=${bestC.gapDeg.toFixed(0)}° cls=${bestC.clsA}/${bestC.clsB} mixed=${bestC.mixed ? 1 : 0}`
+        );
+      } else {
+        localParts.push(`nearJ=${bestJ.id} legs=${bestJ.legCount} d=${bestD.toFixed(2)}m`);
+      }
+    }
+  }
+  if (seamSummaryNearTarget && seamSummaryNearTarget.vertsChecked > 0) {
+    const stepCoord =
+      seamSummaryNearTarget.stepsOver5mm > 0 &&
+      seamSummaryNearTarget.maxStepX !== undefined &&
+      seamSummaryNearTarget.maxStepZ !== undefined
+        ? ` @(${seamSummaryNearTarget.maxStepX.toFixed(2)},${seamSummaryNearTarget.maxStepZ.toFixed(2)})`
+        : '';
+    localParts.push(
+      `seam(r=${seamSummaryNearTarget.radiusM.toFixed(1)}m): verts=${seamSummaryNearTarget.vertsChecked} steps>5mm=${seamSummaryNearTarget.stepsOver5mm} maxStep=${seamSummaryNearTarget.maxStepCm.toFixed(2)}cm${stepCoord}`
+    );
+  }
+  const precisionLine = localParts.length > 0 ? localParts.join(' | ') : null;
   const geoLine =
     centerLatLng && googleMapsUrl
       ? `GPS=${centerLatLng.lat.toFixed(6)},${centerLatLng.lng.toFixed(6)} | Google Maps (sat): ${googleMapsUrl}`
@@ -549,6 +642,7 @@ export function renderLabDiagnosticCapture(params: LabDiagnosticCaptureParams): 
   const sectionLines: Array<{ text: string; color: string; bold?: boolean }> = [
     { text: headerLine1, color: '#7dd3fc', bold: true },
     { text: headerLine2, color: '#cbd5e1' },
+    ...(precisionLine ? [{ text: precisionLine, color: '#fde68a' }] : []),
     ...(geoLine ? [{ text: geoLine, color: '#6ee7b7', bold: true }] : []),
     { text: legendLine, color: '#94a3b8' },
   ];
@@ -797,22 +891,22 @@ export function renderLabDiagnosticCapture(params: LabDiagnosticCaptureParams): 
     ctx.stroke();
     ctx.fillStyle = accentColor;
     ctx.beginPath();
-    ctx.arc(anchorX, anchorY, 3, 0, Math.PI * 2);
+    ctx.arc(anchorX, anchorY, 2.5, 0, Math.PI * 2);
     ctx.fill();
 
     // Card background
-    ctx.fillStyle = isConflict ? 'rgba(76, 5, 25, 0.92)' : 'rgba(9, 14, 28, 0.88)';
+    ctx.fillStyle = isConflict ? 'rgba(76, 5, 25, 0.90)' : 'rgba(9, 14, 28, 0.84)';
     ctx.strokeStyle = accentColor;
-    ctx.lineWidth = isConflict ? 1.8 : 1.15;
-    drawRoundedRect(ctx, rect.x, rect.y, rect.w, rect.h, 5);
+    ctx.lineWidth = isConflict ? 1.5 : 0.9;
+    drawRoundedRect(ctx, rect.x, rect.y, rect.w, rect.h, 4);
     ctx.fill();
     ctx.stroke();
 
     // Text lines
     ctx.font = mode === 'full' ? fullFont : compactFont;
     const lh = mode === 'full' ? lineHFull : lineHCompact;
-    const padX = mode === 'full' ? 6 : 5;
-    const padY = mode === 'full' ? 4 : 3;
+    const padX = mode === 'full' ? 5 : 4;
+    const padY = mode === 'full' ? 3 : 2;
     for (let li = 0; li < lines.length; li++) {
       ctx.fillStyle = li === 0 ? accentColor : li === 2 && isConflict ? '#fecdd3' : '#f1f5f9';
       ctx.fillText(lines[li], rect.x + padX, rect.y + padY + li * lh);
@@ -827,17 +921,17 @@ export function renderLabDiagnosticCapture(params: LabDiagnosticCaptureParams): 
     viewKind === 'zenital'
       ? `CENITAL (N↑) · tile ${activeTileKey} · ${modeLabel} · ${visibleEntries.length} vías · ${analysis.junctions.length} cruces · ${analysis.overlaps.length} conflictos`
       : `MODO LAB · tile ${activeTileKey} · ${modeLabel} · ${visibleEntries.length} vías · ${analysis.junctions.length} cruces · ${analysis.overlaps.length} conflictos`;
-  ctx.font = 'bold 12px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace';
-  const bw = ctx.measureText(topBadge).width + 20;
-  ctx.fillStyle = 'rgba(9, 14, 28, 0.9)';
+  ctx.font = 'bold 10.5px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace';
+  const bw = ctx.measureText(topBadge).width + 16;
+  ctx.fillStyle = 'rgba(9, 14, 28, 0.88)';
   ctx.strokeStyle = viewKind === 'zenital' ? '#34d399' : '#38bdf8';
-  ctx.lineWidth = 1.4;
-  drawRoundedRect(ctx, 12, 12, bw, 28, 6);
+  ctx.lineWidth = 1.2;
+  drawRoundedRect(ctx, 10, 10, bw, 24, 5);
   ctx.fill();
   ctx.stroke();
   ctx.fillStyle = viewKind === 'zenital' ? '#d1fae5' : '#e0f2fe';
   ctx.textBaseline = 'middle';
-  ctx.fillText(topBadge, 22, 26);
+  ctx.fillText(topBadge, 18, 22);
 
   if (viewKind === 'zenital') {
     // Crisp dashed border of the exact active tile so edge junctions stay unambiguous
@@ -924,6 +1018,7 @@ export function renderLabDiagnosticCapture(params: LabDiagnosticCaptureParams): 
   const textDump = [
     headerLine1,
     headerLine2,
+    ...(precisionLine ? [precisionLine] : []),
     ...(geoLine ? [geoLine] : []),
     legendLine,
     ...(overlapDumpLines.length > 0 ? [`--- CONFLICTOS (${overlapDumpLines.length}) ---`, ...overlapDumpLines] : []),

@@ -8,7 +8,7 @@ import type {
   TilePropPlacements,
 } from './aburraGeometry';
 import type { BridgeGroupInfo } from './bridgeSolver';
-import type { JunctionDebugData } from './roadJunctions';
+import type { ComputedJunction, JunctionDebugData } from './roadJunctions';
 import { TileRoadSurfaceIndex } from './roadSurfaceIndex';
 
 /**
@@ -49,6 +49,26 @@ export interface SerializableSurfaceIndex {
   triCellIndices: Int32Array;
 }
 
+export interface SerializedJunctionCornerSummary {
+  index: number;
+  midX: number;
+  midZ: number;
+  arcLen: number;
+  gapDeg: number;
+  clsA: number;
+  clsB: number;
+  mixed: boolean;
+}
+
+export interface SerializedJunctionSummary {
+  id: string;
+  centerX: number;
+  centerZ: number;
+  surfaceY: number;
+  legCount: number;
+  corners: SerializedJunctionCornerSummary[];
+}
+
 export interface SerializableTileNearBundle {
   ring: 'near';
   terrain: RawIndexedGeometryData;
@@ -75,6 +95,7 @@ export interface SerializableTileNearBundle {
   gradedHeightsY: Float32Array;
   surfaceIndex: SerializableSurfaceIndex;
   junctionDebug: JunctionDebugData | null;
+  junctionSummaries?: SerializedJunctionSummary[] | null;
   bridgeGroupInfoByOsmId?: Record<number, BridgeGroupInfo> | null;
   solvedRoadProfilesByOsmId?: Record<number, number[][]> | null;
 }
@@ -220,6 +241,54 @@ export function deserializeSurfaceIndex(raw: SerializableSurfaceIndex): TileRoad
   });
 }
 
+function buildSerializedJunctionSummaries(
+  junctions: ReadonlyArray<ComputedJunction> | undefined
+): SerializedJunctionSummary[] | null {
+  if (!junctions || junctions.length === 0) return null;
+  const out: SerializedJunctionSummary[] = [];
+  for (let i = 0; i < junctions.length; i++) {
+    const j = junctions[i];
+    if (!j.ownedByTile) continue;
+    out.push({
+      id: j.id,
+      centerX: j.centerX,
+      centerZ: j.centerZ,
+      surfaceY: j.surfaceY,
+      legCount: j.legs.length,
+      corners: j.corners.map((c, ci) => {
+        let arcLen = 0;
+        for (let k = 1; k < c.ptsX.length; k++) {
+          arcLen += Math.hypot(c.ptsX[k] - c.ptsX[k - 1], c.ptsZ[k] - c.ptsZ[k - 1]);
+        }
+        const midIdx = c.ptsX.length >> 1;
+        const legA = j.legs[c.legIndexA];
+        const legB = j.legs[c.legIndexB];
+        const clsA = legA?.roadClass ?? 99;
+        const clsB = legB?.roadClass ?? 99;
+        let gap = Math.PI;
+        if (legA && legB) {
+          gap = legB.angle - legA.angle;
+          while (gap <= 0) gap += Math.PI * 2;
+          while (gap > Math.PI * 2) gap -= Math.PI * 2;
+        }
+        const hasA = clsA >= 1 && clsA <= 3;
+        const hasB = clsB >= 1 && clsB <= 3;
+        return {
+          index: ci,
+          midX: c.ptsX[midIdx] ?? j.centerX,
+          midZ: c.ptsZ[midIdx] ?? j.centerZ,
+          arcLen,
+          gapDeg: (gap * 180) / Math.PI,
+          clsA,
+          clsB,
+          mixed: hasA !== hasB,
+        };
+      }),
+    });
+  }
+  return out.length > 0 ? out : null;
+}
+
 export function toSerializableNearBundle(bundle: TileNearGeometryBundle): SerializableTileNearBundle {
   return {
     ring: 'near',
@@ -247,6 +316,7 @@ export function toSerializableNearBundle(bundle: TileNearGeometryBundle): Serial
     gradedHeightsY: bundle.gradedHeightsY,
     surfaceIndex: serializeSurfaceIndex(bundle.surfaceIndex),
     junctionDebug: bundle.junctionDebug ?? null,
+    junctionSummaries: buildSerializedJunctionSummaries(bundle.junctions),
     bridgeGroupInfoByOsmId: bundle.bridgeGroupInfoByOsmId ?? null,
     solvedRoadProfilesByOsmId: bundle.solvedRoadProfilesByOsmId ?? null,
   };
@@ -544,6 +614,12 @@ export function cloneSerializableBundle(bundle: SerializableTileBundle): Seriali
             cutPointMarkers: new Float32Array(bundle.junctionDebug.cutPointMarkers),
           }
         : null,
+      junctionSummaries: bundle.junctionSummaries
+        ? bundle.junctionSummaries.map((j) => ({
+            ...j,
+            corners: j.corners.map((c) => ({ ...c })),
+          }))
+        : null,
       bridgeGroupInfoByOsmId: bundle.bridgeGroupInfoByOsmId
         ? { ...bundle.bridgeGroupInfoByOsmId }
         : null,
@@ -614,6 +690,7 @@ interface EnvelopeHeader {
     sameGraded: boolean;
   };
   hasJunctionDebug?: boolean;
+  junctionSummaries?: SerializedJunctionSummary[];
   bridgeGroupInfoByOsmId?: Record<number, BridgeGroupInfo>;
   solvedRoadProfilesByOsmId?: Record<number, number[][]>;
   retainingWallSegments?: RetainingWallSegment[];
@@ -901,6 +978,9 @@ export async function encodeGeometryBundleForCache(
       arrays.juncPolygonLines = pushView(bundle.junctionDebug.polygonLines, 'f32');
       arrays.juncCutPointMarkers = pushView(bundle.junctionDebug.cutPointMarkers, 'f32');
     }
+    if (bundle.junctionSummaries) {
+      header.junctionSummaries = bundle.junctionSummaries;
+    }
     if (bundle.bridgeGroupInfoByOsmId) {
       header.bridgeGroupInfoByOsmId = bundle.bridgeGroupInfoByOsmId;
     }
@@ -1064,6 +1144,7 @@ export async function decodeGeometryBundleFromCache(
             cutPointMarkers: readChunk(header.arrays.juncCutPointMarkers) as Float32Array,
           }
         : null,
+      junctionSummaries: header.junctionSummaries ?? null,
       bridgeGroupInfoByOsmId: header.bridgeGroupInfoByOsmId ?? null,
       solvedRoadProfilesByOsmId: header.solvedRoadProfilesByOsmId ?? null,
     };

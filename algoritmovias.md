@@ -86,7 +86,11 @@ Cada imagen adjunta suele incluir una barra inferior oscura con:
 
 - `tile=9_65` → tile exacto.
 - `exp=1` → confirma que está activo el modo experimental.
-- `cam=(x,y,z) tgt=(x,y,z) dist=3m yaw=... pitch=...` → posición exacta de cámara y punto mirado en **coordenadas del mundo**.
+- `gen=13` → versión del generador (`GEOMETRY_GENERATOR_VERSION`) para descartar tiles viejos en caché.
+- `cam=(x,y,z) tgt=(x,y,z) dist=3.0m yaw=... pitch=... fov=... aspect=... vp=WxH` → cámara exacta con 2 decimales y óptica completa para reproducir el raycast 3D píxel por píxel.
+- `tileCenter=(cx,cz) tgtLocal=(lx,lz)` → centro del tile y objetivo ya convertido a coordenadas locales.
+- `nearJ=j_315640 c0 d=1.27m arc=0.91m gap=28° cls=4/3 mixed=1` → ID real del cruce del motor y metadatos de la esquina más cercana a `tgt` (cuando está disponible).
+- `seam(r=3.0m): verts=... steps>5mm=... maxStep=...cm` → resumen instantáneo de saltos verticales de acera en la vecindad cercana de `tgt` (solo en capturas con `dist <= 35 m`).
 - `VIAS VISIBLES` → `osmId`, clase (`cls=3` tiene acera `1..3`, `cls=4` no tiene acera), ancho (`w`), si tiene acera (`sw:LR` / `sw:--`), pendientes (`sl`, `raw`) y altura resuelta (`solY`).
 - `CRUCES` → `J1`, `J2`, posición en mundo, patas y IDs conectados.
 
