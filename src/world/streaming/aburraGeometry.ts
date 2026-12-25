@@ -532,21 +532,12 @@ function buildGaussianKernel1D(sigmaM: number, spacingM: number): { weights: Flo
   return { weights, radius };
 }
 
-function buildSmoothedTerrainGrid(
+function createPaddedHeightSampler(
   grid: DecodedHeightGrid,
-  sigmaM: number,
-  spacingM: number,
-  marginCells: number,
   neighbors?: NeighborHeightGrids
-): Float32Array {
+): (cx: number, rz: number) => number {
   const srcN = grid.samplesPerSide;
   const maxC = srcN - 1;
-  const { weights, radius } = buildGaussianKernel1D(sigmaM, spacingM);
-  const outSide = srcN + marginCells * 2;
-  const paddedH = outSide + radius * 2;
-  const tmpHoriz = new Float32Array(outSide * paddedH);
-  const out = new Float32Array(outSide * outSide);
-
   const west = neighbors?.west?.samplesPerSide === srcN ? neighbors.west.heightsY : null;
   const east = neighbors?.east?.samplesPerSide === srcN ? neighbors.east.heightsY : null;
   const north = neighbors?.north?.samplesPerSide === srcN ? neighbors.north.heightsY : null;
@@ -557,8 +548,7 @@ function buildSmoothedTerrainGrid(
   const se = neighbors?.se?.samplesPerSide === srcN ? neighbors.se.heightsY : null;
   const self = grid.heightsY;
 
-  const samplePad = (cx: number, rz: number): number => {
-    // Interior fast path
+  return (cx: number, rz: number): number => {
     if (cx >= 0 && cx <= maxC && rz >= 0 && rz <= maxC) {
       return self[rz * srcN + cx];
     }
@@ -609,6 +599,24 @@ function buildSmoothedTerrainGrid(
     const lz = Math.max(0, Math.min(maxC, rz - maxC));
     return south ? south[lz * srcN + cx] : self[maxC * srcN + cx];
   };
+}
+
+function buildSmoothedTerrainGrid(
+  grid: DecodedHeightGrid,
+  sigmaM: number,
+  spacingM: number,
+  marginCells: number,
+  neighbors?: NeighborHeightGrids
+): Float32Array {
+  const srcN = grid.samplesPerSide;
+  const maxC = srcN - 1;
+  const { weights, radius } = buildGaussianKernel1D(sigmaM, spacingM);
+  const outSide = srcN + marginCells * 2;
+  const paddedH = outSide + radius * 2;
+  const tmpHoriz = new Float32Array(outSide * paddedH);
+  const out = new Float32Array(outSide * outSide);
+  const self = grid.heightsY;
+  const samplePad = createPaddedHeightSampler(grid, neighbors);
 
   // Horizontal separable pass: rows rz in [-margin-radius, maxC+margin+radius], cols cx in [-margin, maxC+margin]
   for (let pr = 0; pr < paddedH; pr++) {
@@ -662,8 +670,6 @@ function buildSmoothedTerrainGrid(
  * Builds the two tile-consistent Gaussian-smoothed raw-terrain road height fields:
  * - primary (sigma = 18 m) for arterial road classes 0-1
  * - secondary (sigma = 10 m) for road classes 2-4
- * Includes a 16 m halo margin so cross-border junction leg cut points match identically
- * across neighboring tiles.
  */
 export function buildRoadHeightFields(
   grid: DecodedHeightGrid,
@@ -724,12 +730,21 @@ export function applyLongitudinalSlopeChangeLimiter(
   passes = 160,
   lockStart = true,
   lockEnd = true,
-  lockedMask?: Uint8Array | null
+  lockedMask?: Uint8Array | null,
+  minYs?: Float32Array | null,
+  maxYs?: Float32Array | null
 ): void {
   const n = ys.length;
   if (n < 3) return;
   const orig = new Float32Array(ys);
   const maxKappa = (maxSlopeChange5m / 5.0) * 0.85; // slope change per meter (margin for 5 m chord check)
+
+  const clampBound = (i: number, v: number): number => {
+    let r = v;
+    if (minYs && r < minYs[i]) r = minYs[i];
+    if (maxYs && r > maxYs[i]) r = maxYs[i];
+    return r;
+  };
 
   const clampInPlace = (i: number): number => {
     if (lockedMask && lockedMask[i]) return 0;
@@ -741,13 +756,13 @@ export function applyLongitudinalSlopeChangeLimiter(
     const maxDev = maxKappa * 0.5 * ds0 * ds1;
     const diff = ys[i] - yLin;
     if (diff > maxDev) {
-      const ny = yLin + maxDev;
+      const ny = clampBound(i, yLin + maxDev);
       const ch = Math.abs(ny - ys[i]);
       ys[i] = ny;
       return ch;
     }
     if (diff < -maxDev) {
-      const ny = yLin - maxDev;
+      const ny = clampBound(i, yLin - maxDev);
       const ch = Math.abs(ny - ys[i]);
       ys[i] = ny;
       return ch;
@@ -1264,7 +1279,8 @@ export function buildConformedRoadProfile(
   tileSizeM: number,
   isMidRing = false,
   neighbors?: NeighborHeightGrids,
-  roadFields?: RoadHeightFields | null
+  roadFields?: RoadHeightFields | null,
+  terrainSlackM?: number
 ): ConformedRoadProfile | null {
   const pts = road.ptsDm;
   const rawCount = Math.floor(pts.length / 2);
@@ -1537,7 +1553,30 @@ export function buildConformedRoadProfile(
   // Never modify the last 20 m before any tile border (height field rules there for exact tile seams).
   if (!isBridge && count >= 3 && !isPedestrian) {
     const borderLock = buildBorderLockMask(xs, zs, tileSizeM, 20.0);
-    applyLongitudinalSlopeChangeLimiter(ys, leftYs, rightYs, dists, ROAD_MAX_SLOPE_CHANGE_5M, 160, true, true, borderLock);
+    if (terrainSlackM !== undefined && terrainSlackM > 0) {
+      const minYs = new Float32Array(count);
+      const maxYs = new Float32Array(count);
+      for (let k = 0; k < count; k++) {
+        const rawY = sampleLocalTileHeightY(grid, tileSizeM, xs[k], zs[k], neighbors) + yOff;
+        minYs[k] = rawY - terrainSlackM;
+        maxYs[k] = rawY + terrainSlackM;
+      }
+      applyLongitudinalSlopeChangeLimiter(
+        ys,
+        leftYs,
+        rightYs,
+        dists,
+        ROAD_MAX_SLOPE_CHANGE_5M,
+        160,
+        true,
+        true,
+        borderLock,
+        minYs,
+        maxYs
+      );
+    } else {
+      applyLongitudinalSlopeChangeLimiter(ys, leftYs, rightYs, dists, ROAD_MAX_SLOPE_CHANGE_5M, 160, true, true, borderLock);
+    }
   }
 
   // Step 7: compute true slope-aligned unit normals from longitudinal tangent x transverse edge vector
@@ -1901,6 +1940,7 @@ export const RETAINING_WALL_START_M = 2.0;
 export const RETAINING_WALL_END_M = 1.2;
 export const RETAINING_WALL_TALUD_MAX_M = 6.0;
 export const RETAINING_WALL_MAX_HEIGHT_M = 8.0;
+export const RETAINING_WALL_EXP_TARGET_HEIGHT_M = 4.0; // Experimental minimax balance target (includes 1 m bury => 3 m visible)
 export const RETAINING_WALL_FILL_RUN_PER_M = 1.5; // fill talud 1:1.5
 export const RETAINING_WALL_CUT_RUN_PER_M = 1.0; // cut talud 1:1
 export const CUT_GRADING_MAX_SLOPE = 1.0;
@@ -3122,16 +3162,34 @@ function clampProfilesForMaxWallHeight(
     corridorInfo
   );
 
+  const roadClassByOsm = new Map<number, number>();
+  for (let pi = 0; pi < profiles.length; pi++) {
+    const p = profiles[pi];
+    const prev = roadClassByOsm.get(p.road.osmId);
+    if (prev === undefined || p.road.roadClass < prev) {
+      roadClassByOsm.set(p.road.osmId, p.road.roadClass);
+    }
+  }
+  const wallTargetHeight = (wp: RetainingWallPolyline): number => {
+    if (!smoothTransitions) return RETAINING_WALL_MAX_HEIGHT_M;
+    let minCls = 99;
+    for (let oi = 0; oi < wp.sourceRoadOsmIds.length; oi++) {
+      const cls = roadClassByOsm.get(wp.sourceRoadOsmIds[oi]);
+      if (cls !== undefined && cls < minCls) minCls = cls;
+    }
+    return minCls <= 1 ? RETAINING_WALL_MAX_HEIGHT_M : RETAINING_WALL_EXP_TARGET_HEIGHT_M;
+  };
   for (let iter = 0; iter < maxIter; iter++) {
     let worstExcess = 0;
-    const roadHotspots = new Map<number, Array<{ x: number; z: number; weight: number }>>();
+    const roadHotspots = new Map<number, Array<{ x: number; z: number; weight: number; ex: number; kind: 'cut' | 'fill' }>>();
 
     for (let wi = 0; wi < walls.length; wi++) {
       const wp = walls[wi];
+      const targetMaxWallH = wallTargetHeight(wp);
       for (let i = 0; i < wp.xs.length; i++) {
         const h = wp.yTops[i] - wp.yBots[i];
-        if (h <= RETAINING_WALL_MAX_HEIGHT_M) continue;
-        const ex = h - RETAINING_WALL_MAX_HEIGHT_M;
+        if (h <= targetMaxWallH) continue;
+        const ex = h - targetMaxWallH;
         if (ex > worstExcess) worstExcess = ex;
         const wx = wp.xs[i];
         const wz = wp.zs[i];
@@ -3141,7 +3199,7 @@ function clampProfilesForMaxWallHeight(
           const osm = wp.sourceRoadOsmIds[oi];
           let arr = roadHotspots.get(osm);
           if (!arr) { arr = []; roadHotspots.set(osm, arr); }
-          arr.push({ x: wx, z: wz, weight });
+          arr.push({ x: wx, z: wz, weight, ex, kind: wp.kind });
         }
       }
     }
@@ -3149,7 +3207,7 @@ function clampProfilesForMaxWallHeight(
     if (worstExcess <= 0.01) break;
 
     let changed = false;
-    // Also relax interior owned junctions toward raw terrain when an attached wall exceeds 8 m.
+    // Also relax interior owned junctions toward raw terrain when an attached wall exceeds target height.
     // Never touch junctions within 40 m of a tile border (exact cross-border symmetry) or
     // junctions attached to any bridge or protected bridge-access ramp profile.
     const protectedJunctions = new Set<ComputedJunction>();
@@ -3173,21 +3231,39 @@ function clampProfilesForMaxWallHeight(
       const jDiff = rawJ - j.surfaceY;
       if (Math.abs(jDiff) < 0.25) continue;
       let jWorstEx = 0;
+      let jCutEx = 0;
+      let jFillEx = 0;
       for (let wi = 0; wi < walls.length; wi++) {
         const wp = walls[wi];
+        const targetMaxWallH = wallTargetHeight(wp);
         for (let i = 0; i < wp.xs.length; i++) {
           const h = wp.yTops[i] - wp.yBots[i];
-          if (h <= RETAINING_WALL_MAX_HEIGHT_M) continue;
+          if (h <= targetMaxWallH) continue;
           const d = Math.hypot(wp.xs[i] - j.centerX, wp.zs[i] - j.centerZ);
           if (d <= 22.0) {
-            const ex = h - RETAINING_WALL_MAX_HEIGHT_M;
+            const ex = h - targetMaxWallH;
             if (ex > jWorstEx) jWorstEx = ex;
+            if (wp.kind === 'cut' && ex > jCutEx) jCutEx = ex;
+            if (wp.kind === 'fill' && ex > jFillEx) jFillEx = ex;
           }
         }
       }
       if (jWorstEx > 0.05) {
         const alpha = clamp01(0.45 + jWorstEx * 0.2);
-        j.surfaceY += jDiff * alpha;
+        let step = jDiff * alpha;
+        if (smoothTransitions) {
+          // Minimax cap: never push a junction deeper than needed to lower the worst nearby wall,
+          // and never overshoot past the balance point between opposing cut and fill walls.
+          if (step < 0) {
+            const maxDown = jCutEx > 0 ? Math.max(0, 0.5 * (jFillEx - jCutEx)) : jFillEx;
+            if (-step > maxDown) step = -maxDown;
+          } else if (step > 0) {
+            const maxUp = jFillEx > 0 ? Math.max(0, 0.5 * (jCutEx - jFillEx)) : jCutEx;
+            if (step > maxUp) step = maxUp;
+          }
+          if (Math.abs(step) <= 0.05) continue;
+        }
+        j.surfaceY += step;
         junctionChanged = true;
         changed = true;
       }
@@ -3199,7 +3275,8 @@ function clampProfilesForMaxWallHeight(
         (p) => recomputeProfileNormals(p as ConformedRoadProfile),
         undefined,
         tileSizeM,
-        skipForTransitions
+        skipForTransitions,
+        smoothTransitions
       );
     }
 
@@ -3224,18 +3301,40 @@ function clampProfilesForMaxWallHeight(
         const pz = prof.zs[k];
         if (Math.abs(px) >= borderRoadLimit || Math.abs(pz) >= borderRoadLimit) continue;
         let bestAlpha = 0;
+        let bestCutEx = 0;
+        let bestFillEx = 0;
         for (let m = 0; m < pts.length; m++) {
           const pt = pts[m];
           const d2 = (px - pt.x) * (px - pt.x) + (pz - pt.z) * (pz - pt.z);
           if (d2 > radiusM * radiusM) continue;
-          const a = pt.weight * Math.exp(-d2 * invTwoR2);
+          const falloff = Math.exp(-d2 * invTwoR2);
+          const a = pt.weight * falloff;
           if (a > bestAlpha) bestAlpha = a;
+          const effEx = pt.ex * falloff;
+          if (pt.kind === 'cut' && effEx > bestCutEx) bestCutEx = effEx;
+          if (pt.kind === 'fill' && effEx > bestFillEx) bestFillEx = effEx;
+        }
+        if (smoothTransitions && bestAlpha > 0) {
+          const borderDist = halfTile - Math.max(Math.abs(px), Math.abs(pz));
+          const uB = clamp01((borderDist - 20.0) / 20.0);
+          bestAlpha *= uB * uB * (3 - 2 * uB);
         }
         if (bestAlpha > 0.02) {
           const rawTargetY = sampleLocalTileHeightY(rawGrid, tileSizeM, px, pz) + prof.yOff;
           const diff = rawTargetY - prof.ys[k];
           if (Math.abs(diff) > 0.05) {
-            delta[k] = diff * bestAlpha;
+            let step = diff * bestAlpha;
+            if (smoothTransitions) {
+              if (step < 0) {
+                const maxDown = bestCutEx > 0 ? Math.max(0, 0.5 * (bestFillEx - bestCutEx)) : bestFillEx;
+                if (-step > maxDown) step = -maxDown;
+              } else if (step > 0) {
+                const maxUp = bestFillEx > 0 ? Math.max(0, 0.5 * (bestCutEx - bestFillEx)) : bestCutEx;
+                if (step > maxUp) step = maxUp;
+              }
+              if (Math.abs(step) <= 0.05) continue;
+            }
+            delta[k] = step;
           }
         }
       }
@@ -3250,8 +3349,41 @@ function clampProfilesForMaxWallHeight(
       if (profChanged) {
         // Symmetric longitudinal smoothing preserving the 20 m border lock
         const bLock = buildBorderLockMask(prof.xs, prof.zs, tileSizeM, 20.0);
-        const passes = smoothTransitions ? 64 : 2;
-        applyLongitudinalSlopeChangeLimiter(prof.ys, prof.leftYs, prof.rightYs, prof.dists, ROAD_MAX_SLOPE_CHANGE_5M, passes, true, true, bLock);
+        if (smoothTransitions) {
+          const minYs = new Float32Array(prof.count);
+          const maxYs = new Float32Array(prof.count);
+          const totalLen = prof.dists[last];
+          const raw0 = sampleLocalTileHeightY(rawGrid, tileSizeM, prof.xs[0], prof.zs[0]) + prof.yOff;
+          const rawN = sampleLocalTileHeightY(rawGrid, tileSizeM, prof.xs[last], prof.zs[last]) + prof.yOff;
+          const startSlack = lockStart ? Math.max(3.5, Math.abs(prof.ys[0] - raw0)) : 3.5;
+          const endSlack = lockEnd ? Math.max(3.5, Math.abs(prof.ys[last] - rawN)) : 3.5;
+          for (let k = 0; k < prof.count; k++) {
+            const rawY = sampleLocalTileHeightY(rawGrid, tileSizeM, prof.xs[k], prof.zs[k]) + prof.yOff;
+            const y = prof.ys[k];
+            const d0 = prof.dists[k];
+            const d1 = totalLen - d0;
+            const s0 = d0 < 20 ? 3.5 + (startSlack - 3.5) * (1 - d0 / 20) : 3.5;
+            const s1 = d1 < 20 ? 3.5 + (endSlack - 3.5) * (1 - d1 / 20) : 3.5;
+            const slack = Math.max(s0, s1);
+            minYs[k] = Math.min(rawY - slack, y);
+            maxYs[k] = Math.max(rawY + slack, y);
+          }
+          applyLongitudinalSlopeChangeLimiter(
+            prof.ys,
+            prof.leftYs,
+            prof.rightYs,
+            prof.dists,
+            ROAD_MAX_SLOPE_CHANGE_5M,
+            32,
+            true,
+            true,
+            bLock,
+            minYs,
+            maxYs
+          );
+        } else {
+          applyLongitudinalSlopeChangeLimiter(prof.ys, prof.leftYs, prof.rightYs, prof.dists, ROAD_MAX_SLOPE_CHANGE_5M, 2, true, true, bLock);
+        }
         recomputeProfileNormals(prof);
         changed = true;
       }
@@ -10231,7 +10363,14 @@ export function buildTileNearGeometryBundle(
   for (let i = 0; i < splitRuns.length; i++) {
     const run = splitRuns[i];
     if (run.consumed || run.road.tunnel) continue;
-    const prof = buildConformedRoadProfile(run.road, grid, tileSizeM, false, neighbors, roadFields);
+    const prof = buildConformedRoadProfile(
+      run.road,
+      grid,
+      tileSizeM,
+      false,
+      neighbors,
+      roadFields
+    );
     if (!prof) continue;
     roadProfiles.push(prof);
     bindings.push({
@@ -10293,7 +10432,8 @@ export function buildTileNearGeometryBundle(
     (p) => recomputeProfileNormals(p),
     tileSizeM,
     20.0,
-    useExp
+    useExp,
+    useExp ? (lx, lz) => sampleLocalTileHeightY(grid, tileSizeM, lx, lz) : undefined
   );
   if (useExp && expPre) {
     applyExperimentalBifurcationTrim(roadProfiles, expPre.bifurcations, corridorInfo);
@@ -10311,10 +10451,30 @@ export function buildTileNearGeometryBundle(
     );
   }
   if (useExp) {
+    const LIM_TERRAIN_SLACK_M = 3.5;
     for (let i = 0; i < roadProfiles.length; i++) {
       const p = roadProfiles[i];
       if (!p.isBridge && !p.road.tunnel && p.road.roadClass <= MAX_VEHICULAR_ROAD_CLASS && p.count >= 3) {
         const borderLock = buildBorderLockMask(p.xs, p.zs, tileSizeM, 20.0);
+        const minYs = new Float32Array(p.count);
+        const maxYs = new Float32Array(p.count);
+        const lastIdx = p.count - 1;
+        const totalLen = p.dists[lastIdx];
+        const bind = bindings[i];
+        const raw0 = sampleLocalTileHeightY(grid, tileSizeM, p.xs[0], p.zs[0]) + p.yOff;
+        const rawN = sampleLocalTileHeightY(grid, tileSizeM, p.xs[lastIdx], p.zs[lastIdx]) + p.yOff;
+        const startSlack = bind?.startJunction ? Math.max(LIM_TERRAIN_SLACK_M, Math.abs(p.ys[0] - raw0)) : LIM_TERRAIN_SLACK_M;
+        const endSlack = bind?.endJunction ? Math.max(LIM_TERRAIN_SLACK_M, Math.abs(p.ys[lastIdx] - rawN)) : LIM_TERRAIN_SLACK_M;
+        for (let k = 0; k < p.count; k++) {
+          const rawY = sampleLocalTileHeightY(grid, tileSizeM, p.xs[k], p.zs[k]) + p.yOff;
+          const d0 = p.dists[k];
+          const d1 = totalLen - d0;
+          const s0 = d0 < 20 ? LIM_TERRAIN_SLACK_M + (startSlack - LIM_TERRAIN_SLACK_M) * (1 - d0 / 20) : LIM_TERRAIN_SLACK_M;
+          const s1 = d1 < 20 ? LIM_TERRAIN_SLACK_M + (endSlack - LIM_TERRAIN_SLACK_M) * (1 - d1 / 20) : LIM_TERRAIN_SLACK_M;
+          const slack = Math.max(s0, s1);
+          minYs[k] = Math.min(rawY - slack, p.ys[k]);
+          maxYs[k] = Math.max(rawY + slack, p.ys[k]);
+        }
         applyLongitudinalSlopeChangeLimiter(
           p.ys,
           p.leftYs,
@@ -10324,7 +10484,9 @@ export function buildTileNearGeometryBundle(
           160,
           true,
           true,
-          borderLock
+          borderLock,
+          minYs,
+          maxYs
         );
         recomputeProfileNormals(p);
       }
@@ -10958,7 +11120,14 @@ export function buildTileMidGeometryBundle(
   for (let i = 0; i < splitRuns.length; i++) {
     const run = splitRuns[i];
     if (run.consumed || run.road.tunnel) continue;
-    const prof = buildConformedRoadProfile(run.road, grid, tileSizeM, true, neighbors, roadFields);
+    const prof = buildConformedRoadProfile(
+      run.road,
+      grid,
+      tileSizeM,
+      true,
+      neighbors,
+      roadFields
+    );
     if (!prof) continue;
     roadProfiles.push(prof);
     bindings.push({

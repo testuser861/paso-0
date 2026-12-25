@@ -39,8 +39,8 @@ Al leer este archivo, **debes ejecutar automáticamente el flujo completo de la 
 | `src/world/streaming/aburraGeometry.ts` | Generador principal de geometría procedural: calzadas, perfiles conformados, aceras rectas (`emitSideSegment`), esquinas curvas (`emitCornerSidewalkFan`, `emitTaperedCornerSidewalk`), recorte (`buildSidewalkClipIndex`, `emitClippedSidewalkTopTri`) y muestreo de borde vecino (`sampleClampedSidewalkWidth`, `sampleMiteredEdgeHitOnSeg`). |
 | `src/world/streaming/experimentalRoads.ts` | Preprocesado y reglas aisladas del algoritmo experimental (`experimental: true`). |
 | `src/world/streaming/roadJunctions.ts` | Construcción del grafo y polígonos de intersecciones (`evalJunctionSurfaceY`, esquinas, patas). |
-| `src/world/streaming/geometryCache.ts` | Caché IndexedDB LRU (`GEOMETRY_GENERATOR_VERSION` actual: **`30`**). Separada con sufijo `:exp` para experimental. |
-| `src/world/streaming/experimentalRoads.test.ts` | Suite de regresión (7/7 tests): identidad byte a byte del clásico en `9_63`, bordes sin cruces falsos, puentes, laderas, costuras en `9_65`, transiciones suaves de aceras mixtas en `9_65` y deduplicación de aceras paralelas `cls=5` solapadas. |
+| `src/world/streaming/geometryCache.ts` | Caché IndexedDB LRU (`GEOMETRY_GENERATOR_VERSION` actual: **`34`**). Separada con sufijo `:exp` para experimental. |
+| `src/world/streaming/experimentalRoads.test.ts` | Suite de regresión (10/10 tests): identidad byte a byte del clásico en `9_63`, bordes sin cruces falsos, puentes, laderas, costuras en `9_65`, transiciones suaves de aceras mixtas en `9_65`, deduplicación de aceras paralelas `cls=5` solapadas, corredores en ladera `10_60`/`10_59`, muros acotados en `10_61` y curva de `10_60` sin doble muro. |
 | `tools/red-vial/audit.ts` | Auditoría global de invariantes `I1..I16` sobre muestra representativa de 51 tiles (`--muestra --experimental --resumen`). |
 | `src/world/streaming/redVialAudit.ts` | Definición de invariantes `I1..I16` (solo lectura; no modificar). |
 | `src/game3d/LabModeController.ts` | Controlador del Modo Laboratorio (cámara libre, toggle experimental, zoom mínimo `2.5 m`, `panSpeed` mínimo `4`). |
@@ -109,18 +109,26 @@ Al leer este archivo, **debes ejecutar automáticamente el flujo completo de la 
     - Tras `detectAndHarmonizeRoadCorridors` y las transiciones de cruces posteriores (`aburraGeometry.ts`), en modo experimental se ejecuta `applyLongitudinalSlopeChangeLimiter` (`160` pasadas, `ROAD_MAX_SLOPE_CHANGE_5M = 4%/5 m`, manteniendo `borderLock = 20 m` y extremos bloqueados) en toda vía vehicular no puente ni túnel. Además, `clampProfilesForMaxWallHeight` aumenta de `2` a **`64`** pasadas de suavizado longitudinal en modo experimental (`passes = smoothTransitions ? 64 : 2`).
     - En `10_60` / `10_59` (`Troncal de Occidente`, captura `gen=30`): `1391738160` baja de **`149.7%` (`4.64 m`/paso, `Δsl=149.7%`) → `19.6%` (`0.73 m`, `Δsl=2.6%`)**, `10_60 1391738161` de **`44.1%` → `18.8%` (`Δsl=3.6%`)**, `10_59 1391738161` de **`79.2%` → `18.2%` (`Δsl=4.7%`)**, y `10_60 1017072745` (`c4`) de **`197.4%` (`Δsl=63.0%`) → `91.8%` (`Δsl=5.2%`)**. En 51 tiles mejora **`I10`** (`18 → 7`, **`-61%`**), **`I6`** (`89.76% → 90.23%`), **`I4`** (`257.34 → 255.57 m²`), **`I7`** (`36 → 34`), **`I9`** (`1555 → 1524`), **`I13`** (`15091 → 15019`) e **`I15`** (`99.61% → 99.65%`); `I5` sube (`12939 → 13800`) porque las calzadas en terrazas separadas ahora conservan sus propias aceras exteriores en vez de suprimirlas hacia una mediana vertical.
 
+15. **Límite de envolvente de terreno en el suavizado longitudinal y atenuación en borde del recorte de muros (`aburraGeometry.ts`):**
+    - `applyLongitudinalSlopeChangeLimiter` admite cotas opcionales `[minYs, maxYs]` (default `null`, modo clásico idéntico byte a byte). En modo experimental (`useExp = true`), el limitador post-corredor de `160` pasadas acota cada estación a `±3.5 m` respecto al terreno crudo (sin alejar nunca más una estación que ya superaba ese margen).
+    - En `clampProfilesForMaxWallHeight` (`smoothTransitions = true`), `bestAlpha` se atenúa con smoothstep entre `20 m` y `40 m` del borde del tile (evitando escalones bruscos junto al bloqueo de borde) y el suavizado posterior baja de `64` pasadas libres a `32` pasadas acotadas al mismo margen de `±3.5 m` respecto al terreno.
+    - Evita que el limitador de curvatura `4%/5 m` hunda carreteras `-11 m` bajo la ladera o las eleve `+13 m` en el aire fabricando muros gigantes (`10_60`: `maxWallH` `16.53 m → 8.14 m`, `rwTris` `1920 → 800`, `-58%`; `10_61`: muros de relleno de `910056578` `14.7 m → <= 6.7 m`, muro oeste de `938694529` `36.1 m / 12.2 m` eliminado, `rwTris` `4390 → 2880`, `-34%`).
+
+16. **Equilibrio minimax de muros y separador arterial en ladera (`GEOMETRY_GENERATOR_VERSION = 33`):** en `clampProfilesForMaxWallHeight`, `detectAndHarmonizeRoadCorridors` (`roadCorridors.ts`) y los limitadores post-corredor, aplica equilibrio minimax por exceso `cut`/`fill` para no hundir cruces ni estaciones hacia un pozo de corte, evalúa el desnivel con terreno crudo en pares arteriales (`cls <= 1`, `edgeDy <= 8.5 m`) y abre linealmente la holgura de terreno `±3.5 m` hacia cruces bloqueados.
+17. **Equilibrio minimax más estricto en vías secundarias/locales sin ensuciar bordes (`aburraGeometry.ts`, `GEOMETRY_GENERATOR_VERSION = 34`):** mantiene los campos gaussianos `buildRoadHeightFields` puros y suaves (cero ruido de pendiente en bordes e `I1`), y en `clampProfilesForMaxWallHeight` (`smoothTransitions = true`) aplica `RETAINING_WALL_EXP_TARGET_HEIGHT_M = 4.0 m` totales (`3.0 m` visibles) únicamente a vías `roadClass >= 2` (y cruces conectados solo a `roadClass >= 2`), conservando `8.0 m` para arterias `roadClass <= 1`. Elimina trincheras curvas de doble muro en crestas y terrazas estrechas (`10_60`: `rwTris` `1460 → 470`, muros `8 → 3`, curva `910056576` `1350 → 330` vértices, relleno de `1497840402` eliminado; `10_61`: `rwTris` `1180 → 550`, muros `8 → 4`).
+
 ### Último baseline verificado
-- **`GEOMETRY_GENERATOR_VERSION`:** `31`
-- **Tests:** `npx tsx --test src/world/streaming/experimentalRoads.test.ts` → **8/8 PASS**
-- **Auditoría 51 tiles** (`npx tsx tools/red-vial/audit.ts --muestra --experimental --resumen`, `96.5 s`):
-  - `I1 = 29` (antes `31` en gen=28..25, `40` en gen=24..20, `43` en gen=19, `52` en gen=18, `75` en gen=17)
-  - `I2 = 43395` (antes `43344` en gen=30, `42261` en gen=28, `42277` en gen=27)
-  - `I3 = 212.21 m²` (antes `212.16 m²` en gen=30, `214.41 m²` en gen=27, `588.05 m²` en gen=25)
-  - `I4 = 255.57 m²` (antes `257.34 m²` en gen=30, `257.09 m²` en gen=27, `279.4 m²` en gen=26/25)
-  - `I5 = 13800` (antes `12939` en gen=30, `12944` en gen=28, `13091` en gen=27, `13954` en gen=22)
-  - `I6 = 90.23 %` (antes `89.76 %` en gen=30, `89.63 %` en gen=28, `89.67 %` en gen=27)
-  - `I7 = 34` (antes `36`) | `I8 = 29` | `I9 = 1524` (antes `1555` en gen=30, `1558` en gen=28) | `I10 = 7` (antes `18`, **`-61%`**) | `I11 = 3`
-  - `I12 = 146.1 m²` | `I13 = 15019` (antes `15091` en gen=30, `16414` en gen=29) | `I14 = 1557` (antes `1556` en gen=30, `1569` en gen=27) | `I15 = 99.65 % (PASS)` | `I16 = 0 %`
+- **`GEOMETRY_GENERATOR_VERSION`:** `34`
+- **Tests:** `npx tsx --test src/world/streaming/experimentalRoads.test.ts` → **10/10 PASS**
+- **Auditoría 51 tiles** (`npx tsx tools/red-vial/audit.ts --muestra --experimental --resumen`, `92.1 s`):
+  - `I1 = 29` (igual que `gen=33`)
+  - `I2 = 43314` (antes `43337` en gen=33, `43395` en gen=32)
+  - `I3 = 212.18 m²` (antes `212.21 m²` en gen=32)
+  - `I4 = 257.34 m²`
+  - `I5 = 13026` (antes `13066` en gen=33, `13764` en gen=32)
+  - `I6 = 90.21 %` (antes `90.14 %` en gen=33)
+  - `I7 = 36` | `I8 = 29` | `I9 = 1560` (antes `1519` en gen=33, `1565` en gen=32) | `I10 = 6` (antes `8` en gen=33, `12` en gen=32) | `I11 = 3`
+  - `I12 = 146.1 m²` | `I13 = 15052` (antes `15057` en gen=33) | `I14 = 1556` | `I15 = 99.62 % (PASS)` | `I16 = 0 %`
 
 ---
 

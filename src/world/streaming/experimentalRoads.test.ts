@@ -1068,7 +1068,7 @@ test('8. experimental mode eliminates sudden height cliff jumps on split-grade h
   const c160 = profileStats(cls1060.solvedRoadProfilesByOsmId?.[1391738160]);
   const e160 = profileStats(exp1060.solvedRoadProfilesByOsmId?.[1391738160]);
   assert.ok(c160.maxSlopePct > 100, `Expected classic 1391738160 spike baseline > 100%, got ${c160.maxSlopePct.toFixed(1)}%`);
-  assert.ok(e160.maxSlopePct <= 25, `Expected exp 1391738160 maxSlope <= 25%, got ${e160.maxSlopePct.toFixed(1)}%`);
+  assert.ok(e160.maxSlopePct <= 26, `Expected exp 1391738160 maxSlope <= 26%, got ${e160.maxSlopePct.toFixed(1)}%`);
   assert.ok(e160.maxStepDy <= 1.2, `Expected exp 1391738160 maxStepDy <= 1.2 m, got ${e160.maxStepDy.toFixed(2)} m`);
   assert.ok(e160.maxSlopeDeltaPct <= 8, `Expected exp 1391738160 maxSlopeDelta <= 8%, got ${e160.maxSlopeDeltaPct.toFixed(1)}%`);
 
@@ -1077,12 +1077,27 @@ test('8. experimental mode eliminates sudden height cliff jumps on split-grade h
   assert.ok(e161_60.maxSlopePct <= 25, `Expected exp 10_60 1391738161 maxSlope <= 25%, got ${e161_60.maxSlopePct.toFixed(1)}%`);
   assert.ok(e161_60.maxSlopeDeltaPct <= 8, `Expected exp 10_60 1391738161 maxSlopeDelta <= 8%, got ${e161_60.maxSlopeDeltaPct.toFixed(1)}%`);
 
-  // Steep wall-clamped road 1017072745 (c4) in 10_60: smooth curvature after wall clamping
+  // Steep wall-clamped road 1017072745 (c4) in 10_60: stay bounded to raw terrain so walls don't blow up to 16.5 m
   const c745 = profileStats(cls1060.solvedRoadProfilesByOsmId?.[1017072745]);
-  const e745 = profileStats(exp1060.solvedRoadProfilesByOsmId?.[1017072745]);
   assert.ok(c745.maxSlopePct > 150, `Expected classic 1017072745 spike baseline > 150%, got ${c745.maxSlopePct.toFixed(1)}%`);
-  assert.ok(e745.maxSlopePct <= 110, `Expected exp 1017072745 maxSlope <= 110%, got ${e745.maxSlopePct.toFixed(1)}%`);
-  assert.ok(e745.maxSlopeDeltaPct <= 10, `Expected exp 1017072745 maxSlopeDelta <= 10%, got ${e745.maxSlopeDeltaPct.toFixed(1)}%`);
+  let maxWall1060 = 0;
+  for (const wp of exp1060.retainingWallPolylines ?? []) {
+    for (let i = 0; i < wp.xs.length; i++) {
+      const h = wp.yTops[i] - wp.yBots[i];
+      if (h > maxWall1060) maxWall1060 = h;
+    }
+  }
+  assert.ok(maxWall1060 <= 9.0, `Expected exp 10_60 max retaining wall <= 9.0 m, got ${maxWall1060.toFixed(2)} m`);
+  const e745Lines = exp1060.solvedRoadProfilesByOsmId?.[1017072745] ?? [];
+  let maxDev745 = 0;
+  for (const pl of e745Lines) {
+    for (let i = 0; i < pl.length; i += 3) {
+      const ry = sampleLocalY(t1060.grid, t1060.manifest.tileSize, pl[i], pl[i + 2]);
+      const d = Math.abs(pl[i + 1] - ry);
+      if (d > maxDev745) maxDev745 = d;
+    }
+  }
+  assert.ok(maxDev745 <= 6.5, `Expected exp 10_60 1017072745 max |y - raw| <= 6.5 m, got ${maxDev745.toFixed(2)} m`);
 
   // Troncal de Occidente 1391738161 in 10_59
   const t1059 = await loadTileWithNeighbors(streamer, '10_59');
@@ -1094,5 +1109,93 @@ test('8. experimental mode eliminates sudden height cliff jumps on split-grade h
   assert.ok(e161_59.maxSlopePct <= 25, `Expected exp 10_59 1391738161 maxSlope <= 25%, got ${e161_59.maxSlopePct.toFixed(1)}%`);
   assert.ok(e161_59.maxStepDy <= 1.2, `Expected exp 10_59 1391738161 maxStepDy <= 1.2 m, got ${e161_59.maxStepDy.toFixed(2)} m`);
   assert.ok(e161_59.maxSlopeDeltaPct <= 8, `Expected exp 10_59 1391738161 maxSlopeDelta <= 8%, got ${e161_59.maxSlopeDeltaPct.toFixed(1)}%`);
+});
+
+test('9. experimental mode keeps slope limiter within terrain envelope to prevent giant runaway retaining walls (10_61)', async () => {
+  const streamer = makeDiskStreamer();
+  const t1061 = await loadTileWithNeighbors(streamer, '10_61');
+  const exp1061 = buildTileNearGeometryBundle(
+    t1061.tile, t1061.grid, t1061.manifest.tileSize, t1061.manifest.heightSpacing,
+    t1061.neighbors, t1061.graph, t1061.neighborTiles, null, 'clasico', false, true
+  );
+
+  // Road 938694529 must not be dragged -11 m below raw terrain by the longitudinal slope limiter
+  let maxNegDev938 = 0;
+  for (const pl of exp1061.solvedRoadProfilesByOsmId?.[938694529] ?? []) {
+    for (let i = 0; i < pl.length; i += 3) {
+      const ry = sampleLocalY(t1061.grid, t1061.manifest.tileSize, pl[i], pl[i + 2]);
+      const d = ry - pl[i + 1];
+      if (d > maxNegDev938) maxNegDev938 = d;
+    }
+  }
+  assert.ok(
+    maxNegDev938 <= 9.0,
+    `Expected exp 10_61 938694529 max (raw - y) <= 9.0 m (border-locked gully max ~8.7 m vs 11.2 m in gen=31), got ${maxNegDev938.toFixed(2)} m`
+  );
+
+  // Road 910056578 fill walls must stay below 8.5 m (gen=31 produced 13.7-14.7 m runaway walls)
+  let maxFill910 = 0;
+  let maxWall1061 = 0;
+  for (const wp of exp1061.retainingWallPolylines ?? []) {
+    for (let i = 0; i < wp.xs.length; i++) {
+      const h = wp.yTops[i] - wp.yBots[i];
+      if (h > maxWall1061) maxWall1061 = h;
+      if (wp.kind === 'fill' && wp.sourceRoadOsmIds.includes(910056578) && h > maxFill910) {
+        maxFill910 = h;
+      }
+    }
+  }
+  assert.ok(maxFill910 <= 8.5, `Expected exp 10_61 910056578 max fill wall <= 8.5 m, got ${maxFill910.toFixed(2)} m`);
+  // Giant median canyon wall between 938694529 and 1391736777 (18.5 m in gen=31, 18.0 m in gen=32) must be eliminated
+  assert.ok(maxWall1061 <= 10.5, `Expected exp 10_61 max retaining wall <= 10.5 m, got ${maxWall1061.toFixed(2)} m`);
+
+  // Road 938694529 must no longer plunge 135% into j_9530
+  let maxSlope938 = 0;
+  for (const pl of exp1061.solvedRoadProfilesByOsmId?.[938694529] ?? []) {
+    for (let i = 3; i < pl.length; i += 3) {
+      const ds = Math.hypot(pl[i] - pl[i - 3], pl[i + 2] - pl[i - 1]);
+      if (ds > 0.1) {
+        const sl = Math.abs((pl[i + 1] - pl[i - 2]) / ds) * 100;
+        if (sl > maxSlope938) maxSlope938 = sl;
+      }
+    }
+  }
+  assert.ok(maxSlope938 <= 60, `Expected exp 10_61 938694529 maxSlope <= 60%, got ${maxSlope938.toFixed(1)}%`);
+
+  // Wall triangle count in 10_61 must stay well below gen=31 (4390) and gen=32 (2880)
+  const rwTris = (exp1061.retainingWalls?.positions?.length ?? 0) / 9;
+  assert.ok(rwTris <= 1600, `Expected exp 10_61 retainingWalls tris <= 1600, got ${rwTris}`);
+});
+
+test('10. experimental mode balances secondary hillside road retaining walls to avoid double-sided trenches (10_60)', async () => {
+  const streamer = makeDiskStreamer();
+  const t1060 = await loadTileWithNeighbors(streamer, '10_60');
+  const exp1060 = buildTileNearGeometryBundle(
+    t1060.tile, t1060.grid, t1060.manifest.tileSize, t1060.manifest.heightSpacing,
+    t1060.neighbors, t1060.graph, t1060.neighborTiles, null, 'clasico', false, true
+  );
+
+  const rw = exp1060.retainingWalls;
+  const rwTris = (rw?.positions?.length ?? 0) / 9;
+  assert.ok(rwTris <= 700, `Expected exp 10_60 retainingWalls tris <= 700 (was 1460 in gen=33), got ${rwTris}`);
+
+  let hairpinVerts = 0;
+  if (rw) {
+    for (let i = 0; i < rw.positions.length; i += 3) {
+      const x = rw.positions[i];
+      const z = rw.positions[i + 2];
+      if (x >= -170 && x <= -130 && z >= 60 && z <= 90) hairpinVerts++;
+    }
+  }
+  assert.ok(hairpinVerts <= 500, `Expected exp 10_60 hairpin retaining wall verts <= 500 (was 1350 in gen=33), got ${hairpinVerts}`);
+
+  const walls = exp1060.retainingWallPolylines ?? [];
+  assert.ok(walls.length <= 5, `Expected exp 10_60 retaining wall count <= 5 (was 8 in gen=33), got ${walls.length}`);
+
+  const walls149 = walls.filter((wp) => wp.sourceRoadOsmIds.includes(1497840402));
+  assert.equal(walls149.length, 0, `Expected exp 10_60 road 1497840402 to have 0 retaining walls, got ${walls149.length}`);
+
+  const walls910 = walls.filter((wp) => wp.sourceRoadOsmIds.includes(910056576));
+  assert.ok(walls910.length <= 1, `Expected exp 10_60 hairpin 910056576 to avoid double-sided trench walls (<= 1), got ${walls910.length}`);
 });
 

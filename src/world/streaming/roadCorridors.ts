@@ -13,10 +13,16 @@ export const CORRIDOR_GRASS_MEDIAN_MIN_M = 2.5;
 const CORRIDOR_VERT_FADE_START_M = 2.0;
 /** Vertical separation at or above which parallel carriageways stay on their own hillside terraces (meters). */
 const CORRIDOR_VERT_FADE_END_M = 3.5;
+/** When measuring true raw terrain difference (without Gaussian cross-slope bias), start fading at 4.5 m. */
+const CORRIDOR_RAW_VERT_FADE_START_M = 4.5;
+/** When measuring true raw terrain difference, allow divided highways on steep slopes up to 8.5 m to harmonize cleanly. */
+const CORRIDOR_RAW_VERT_FADE_END_M = 8.5;
 /** Arc-length ramp distance over which corridor harmonization fades smoothly to zero at run/border edges (meters). */
 const CORRIDOR_TRANSITION_M = 32.0;
-/** Maximum vertical delta between facing edges for emitting a flat median and suppressing exterior walls/sidewalks (meters). */
+/** Maximum vertical delta between facing edges for emitting a flat median and flattening edges (meters). */
 const CORRIDOR_MEDIAN_MAX_DY_M = 0.85;
+/** Maximum vertical delta between facing edges of parallel arterial carriageways (cls 0..1) for suppressing interior median retaining walls (meters). */
+const CORRIDOR_WALL_SUPPRESS_MAX_DY_M = 8.5;
 
 const CORRIDOR_COS_THRESH = Math.cos((CORRIDOR_MAX_ANGLE_DEG * Math.PI) / 180);
 
@@ -78,8 +84,11 @@ export function detectAndHarmonizeRoadCorridors(
   recomputeNormals: (prof: ConformedRoadProfile) => void,
   tileSizeM?: number,
   borderLockM = 20.0,
-  smoothTransitions = false
+  smoothTransitions = false,
+  sampleRawY?: (lx: number, lz: number) => number
 ): CorridorAnalysisResult {
+  const fadeStartM = sampleRawY ? CORRIDOR_RAW_VERT_FADE_START_M : CORRIDOR_VERT_FADE_START_M;
+  const fadeEndM = sampleRawY ? CORRIDOR_RAW_VERT_FADE_END_M : CORRIDOR_VERT_FADE_END_M;
   const pCount = profiles.length;
   const leftInterior: Array<Uint8Array | null> = new Array(pCount).fill(null);
   const rightInterior: Array<Uint8Array | null> = new Array(pCount).fill(null);
@@ -299,10 +308,13 @@ export function detectAndHarmonizeRoadCorridors(
           const oj = h.otherSegIdx;
           const o1 = Math.min(pj.count - 1, oj + 1);
           const otherY = pj.ys[oj] + (pj.ys[o1] - pj.ys[oj]) * h.otherT;
-          const vertDiff = Math.abs(pi.ys[k] - otherY);
+          const vertDiff =
+            smoothTransitions && sampleRawY
+              ? Math.abs(sampleRawY(pi.xs[k], pi.zs[k]) - sampleRawY(h.projX, h.projZ))
+              : Math.abs(pi.ys[k] - otherY);
           // On steep hillsides, split-grade dual carriageways sit on separate terraces;
           // forcing them onto a single height creates severe cuts/fills and step cliffs.
-          if (smoothTransitions && vertDiff >= CORRIDOR_VERT_FADE_END_M) continue;
+          if (smoothTransitions && vertDiff >= fadeEndM) continue;
           runHits.push({ k, hit: h });
           if (!smoothTransitions) {
             const dx = h.projX - pi.xs[k];
@@ -459,10 +471,10 @@ export function detectAndHarmonizeRoadCorridors(
         const edgeW = uEdge * uEdge * (3 - 2 * uEdge);
         const vd = vdArr ? vdArr[k] : 0;
         let vertW = 1.0;
-        if (vd > CORRIDOR_VERT_FADE_START_M) {
+        if (vd > fadeStartM) {
           const uV = Math.max(
             0,
-            Math.min(1, (CORRIDOR_VERT_FADE_END_M - vd) / (CORRIDOR_VERT_FADE_END_M - CORRIDOR_VERT_FADE_START_M))
+            Math.min(1, (fadeEndM - vd) / (fadeEndM - fadeStartM))
           );
           vertW = uV * uV * (3 - 2 * uV);
         }
@@ -525,7 +537,26 @@ export function detectAndHarmonizeRoadCorridors(
         const oy = hit.otherSideIsLeft
           ? pj.leftYs[o0] + (pj.leftYs[o1] - pj.leftYs[o0]) * t
           : pj.rightYs[o0] + (pj.rightYs[o1] - pj.rightYs[o0]) * t;
-        if (Math.abs(iy - oy) > CORRIDOR_MEDIAN_MAX_DY_M) continue;
+        const edgeDy = Math.abs(iy - oy);
+        const isArterialPair = pi.road.roadClass <= 1 && pj.road.roadClass <= 1;
+        // Suppress interior concrete median walls between parallel arterial carriageways on hillsides
+        // (grassy embankment fills the narrow median naturally instead of a canyon wall).
+        if (isArterialPair && edgeDy <= CORRIDOR_WALL_SUPPRESS_MAX_DY_M) {
+          const liMask = ensureMask(leftInterior, i, pi.count);
+          const riMask = ensureMask(rightInterior, i, pi.count);
+          if (iLeft) liMask[k] = 1;
+          else riMask[k] = 1;
+          const ljMask = ensureMask(leftInterior, j, pj.count);
+          const rjMask = ensureMask(rightInterior, j, pj.count);
+          if (hit.otherSideIsLeft) {
+            ljMask[o0] = 1;
+            if (o1 < pj.count) ljMask[o1] = 1;
+          } else {
+            rjMask[o0] = 1;
+            if (o1 < pj.count) rjMask[o1] = 1;
+          }
+        }
+        if (edgeDy > CORRIDOR_MEDIAN_MAX_DY_M) continue;
         // Gently flatten interior edges to match the corridor center only when fully harmonized
         const wI = bi ? bi[k] : 0;
         const wJ = bj ? bj[o0] * (1 - t) + bj[o1] * t : 0;
