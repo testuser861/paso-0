@@ -104,18 +104,23 @@ Al leer este archivo, **debes ejecutar automáticamente el flujo completo de la 
     - Preserva intactos los senderos perpendiculares/en ángulo (cruces, callejones), separados lateralmente (`edgeGap > -0.15 m`), en otro nivel de terraza (`> 1.5 m`) o separados por zonas verdes, plazas, edificios o muros de contención. Además evita violaciones de `I13` (los `footpaths` permanecen a `+0.03 m` del terreno sin elevarse a `sidewalkY`).
     - En `9_64 ↔ 9_65` (`Carrera 50` `1323551535`, vista en perspectiva `gen=29` donde `1503819924` aparecía como una segunda acera ~`50 cm` más baja): el raycast 3D pasa de `S=119, F=116` a **`S=131, F=0`**, manteniendo intactos los senderos realmente separados (`1512349999` en `9_64`: `8 → 8`, `1503819939` en `9_65`: `13 → 13`). En 51 tiles baja **`I13`** de `16414` a **`15091`** (**`-1323`, `-8.1%`**) sin regresiones en `I1..I12, I14..I16`.
 
+14. **Transiciones suaves de altura en corredores paralelos en ladera y post-recorte de muros (`smoothTransitions` en `roadCorridors.ts` + `aburraGeometry.ts`):**
+    - En modo experimental (`smoothTransitions = useExp`), `detectAndHarmonizeRoadCorridors` ya no aplica un salto binario `0 ↔ sharedBaseY` en los límites de corredor o bloqueo de borde (`20 m`): (a) evita forzar a una sola altura calzadas paralelas situadas en terrazas separadas (`|yA - yB| >= 3.5 m`, con transición cúbica suave entre `2.0` y `3.5 m`), (b) atenúa suavemente el desplazamiento `cur[k] - prof.ys[k]` sobre una ventana longitudinal de `32.0 m` (`edgeW`) hacia cualquier estación no emparejada o bloqueada por borde, y (c) solo suprime bordes interiores y emite medianas planas donde ambas calzadas armonizadas quedan a `<= 0.85 m` en altura (sin cintas verticales ni muros faltantes entre terrazas).
+    - Tras `detectAndHarmonizeRoadCorridors` y las transiciones de cruces posteriores (`aburraGeometry.ts`), en modo experimental se ejecuta `applyLongitudinalSlopeChangeLimiter` (`160` pasadas, `ROAD_MAX_SLOPE_CHANGE_5M = 4%/5 m`, manteniendo `borderLock = 20 m` y extremos bloqueados) en toda vía vehicular no puente ni túnel. Además, `clampProfilesForMaxWallHeight` aumenta de `2` a **`64`** pasadas de suavizado longitudinal en modo experimental (`passes = smoothTransitions ? 64 : 2`).
+    - En `10_60` / `10_59` (`Troncal de Occidente`, captura `gen=30`): `1391738160` baja de **`149.7%` (`4.64 m`/paso, `Δsl=149.7%`) → `19.6%` (`0.73 m`, `Δsl=2.6%`)**, `10_60 1391738161` de **`44.1%` → `18.8%` (`Δsl=3.6%`)**, `10_59 1391738161` de **`79.2%` → `18.2%` (`Δsl=4.7%`)**, y `10_60 1017072745` (`c4`) de **`197.4%` (`Δsl=63.0%`) → `91.8%` (`Δsl=5.2%`)**. En 51 tiles mejora **`I10`** (`18 → 7`, **`-61%`**), **`I6`** (`89.76% → 90.23%`), **`I4`** (`257.34 → 255.57 m²`), **`I7`** (`36 → 34`), **`I9`** (`1555 → 1524`), **`I13`** (`15091 → 15019`) e **`I15`** (`99.61% → 99.65%`); `I5` sube (`12939 → 13800`) porque las calzadas en terrazas separadas ahora conservan sus propias aceras exteriores en vez de suprimirlas hacia una mediana vertical.
+
 ### Último baseline verificado
-- **`GEOMETRY_GENERATOR_VERSION`:** `30`
-- **Tests:** `npx tsx --test src/world/streaming/experimentalRoads.test.ts` → **7/7 PASS**
-- **Auditoría 51 tiles** (`npx tsx tools/red-vial/audit.ts --muestra --experimental --resumen`, `95.7 s`):
+- **`GEOMETRY_GENERATOR_VERSION`:** `31`
+- **Tests:** `npx tsx --test src/world/streaming/experimentalRoads.test.ts` → **8/8 PASS**
+- **Auditoría 51 tiles** (`npx tsx tools/red-vial/audit.ts --muestra --experimental --resumen`, `96.5 s`):
   - `I1 = 29` (antes `31` en gen=28..25, `40` en gen=24..20, `43` en gen=19, `52` en gen=18, `75` en gen=17)
-  - `I2 = 43344` (antes `42261` en gen=28, `42277` en gen=27, `42278` en gen=26)
-  - `I3 = 212.16 m²` (antes `214.41 m²` en gen=27, `215.7 m²` en gen=26, `588.05 m²` en gen=25; **`-63.9%` vs gen=25**)
-  - `I4 = 257.34 m²` (antes `257.09 m²` en gen=27, `279.4 m²` en gen=26/25, `311.21 m²` en gen=21; **`-7.9%` vs gen=26**)
-  - `I5 = 12939` (antes `12944` en gen=28, `13091` en gen=27, `13113` en gen=26, `13318` en gen=25, `13954` en gen=22)
-  - `I6 = 89.76 %` (antes `89.63 %` en gen=28, `89.67 %` en gen=27, `89.65 %` en gen=26)
-  - `I7 = 36` | `I8 = 29` | `I9 = 1555` (antes `1558` en gen=28, `1559` en gen=21) | `I10 = 18` | `I11 = 3`
-  - `I12 = 146.1 m²` (antes `146.2 m²` en gen=27, `147.69 m²` en gen=21) | `I13 = 15091` (antes `16414` en gen=29, `16412` en gen=28; **`-1323`, `-8.1%`**) | `I14 = 1556` (antes `1569` en gen=27, `1565` en gen=26, `1607` en gen=25) | `I15 = 99.61 % (PASS)` | `I16 = 0 %`
+  - `I2 = 43395` (antes `43344` en gen=30, `42261` en gen=28, `42277` en gen=27)
+  - `I3 = 212.21 m²` (antes `212.16 m²` en gen=30, `214.41 m²` en gen=27, `588.05 m²` en gen=25)
+  - `I4 = 255.57 m²` (antes `257.34 m²` en gen=30, `257.09 m²` en gen=27, `279.4 m²` en gen=26/25)
+  - `I5 = 13800` (antes `12939` en gen=30, `12944` en gen=28, `13091` en gen=27, `13954` en gen=22)
+  - `I6 = 90.23 %` (antes `89.76 %` en gen=30, `89.63 %` en gen=28, `89.67 %` en gen=27)
+  - `I7 = 34` (antes `36`) | `I8 = 29` | `I9 = 1524` (antes `1555` en gen=30, `1558` en gen=28) | `I10 = 7` (antes `18`, **`-61%`**) | `I11 = 3`
+  - `I12 = 146.1 m²` | `I13 = 15019` (antes `15091` en gen=30, `16414` en gen=29) | `I14 = 1557` (antes `1556` en gen=30, `1569` en gen=27) | `I15 = 99.65 % (PASS)` | `I16 = 0 %`
 
 ---
 

@@ -3106,7 +3106,8 @@ function clampProfilesForMaxWallHeight(
   obstacleIndex: TaludObstacleIndex | null,
   junctions: ReadonlyArray<ComputedJunction>,
   corridorInfo: CorridorAnalysisResult | null = null,
-  protectedProfiles: ReadonlySet<number> | null = null
+  protectedProfiles: ReadonlySet<number> | null = null,
+  smoothTransitions = false
 ): RetainingWallPolyline[] {
   const halfTile = tileSizeM * 0.5;
   const maxIter = 8;
@@ -3247,9 +3248,10 @@ function clampProfilesForMaxWallHeight(
         profChanged = true;
       }
       if (profChanged) {
-        // Gentle symmetric pass preserving the 20 m border lock
+        // Symmetric longitudinal smoothing preserving the 20 m border lock
         const bLock = buildBorderLockMask(prof.xs, prof.zs, tileSizeM, 20.0);
-        applyLongitudinalSlopeChangeLimiter(prof.ys, prof.leftYs, prof.rightYs, prof.dists, ROAD_MAX_SLOPE_CHANGE_5M, 2, true, true, bLock);
+        const passes = smoothTransitions ? 64 : 2;
+        applyLongitudinalSlopeChangeLimiter(prof.ys, prof.leftYs, prof.rightYs, prof.dists, ROAD_MAX_SLOPE_CHANGE_5M, passes, true, true, bLock);
         recomputeProfileNormals(prof);
         changed = true;
       }
@@ -10290,7 +10292,8 @@ export function buildTileNearGeometryBundle(
     sampleSmoothedH,
     (p) => recomputeProfileNormals(p),
     tileSizeM,
-    20.0
+    20.0,
+    useExp
   );
   if (useExp && expPre) {
     applyExperimentalBifurcationTrim(roadProfiles, expPre.bifurcations, corridorInfo);
@@ -10306,6 +10309,26 @@ export function buildTileNearGeometryBundle(
       undefined,
       useExp
     );
+  }
+  if (useExp) {
+    for (let i = 0; i < roadProfiles.length; i++) {
+      const p = roadProfiles[i];
+      if (!p.isBridge && !p.road.tunnel && p.road.roadClass <= MAX_VEHICULAR_ROAD_CLASS && p.count >= 3) {
+        const borderLock = buildBorderLockMask(p.xs, p.zs, tileSizeM, 20.0);
+        applyLongitudinalSlopeChangeLimiter(
+          p.ys,
+          p.leftYs,
+          p.rightYs,
+          p.dists,
+          ROAD_MAX_SLOPE_CHANGE_5M,
+          160,
+          true,
+          true,
+          borderLock
+        );
+        recomputeProfileNormals(p);
+      }
+    }
   }
   const bridgeWorldCtx = buildBridgeWorldContextForTile(
     tile,
@@ -10373,7 +10396,8 @@ export function buildTileNearGeometryBundle(
     obstacleIndex,
     junctionNetwork.junctions,
     corridorInfo,
-    bridgeSolve.modifiedAccessProfiles
+    bridgeSolve.modifiedAccessProfiles,
+    useExp
   );
   let wallSurfaceClip = clipWallPolylinesAgainstSurfaces(
     wallPolylines,
@@ -10429,7 +10453,8 @@ export function buildTileNearGeometryBundle(
       obstacleIndex,
       junctionNetwork.junctions,
       corridorInfo,
-      bridgeSolve.modifiedAccessProfiles
+      bridgeSolve.modifiedAccessProfiles,
+      useExp
     );
     wallSurfaceClip = clipWallPolylinesAgainstSurfaces(
       wallPolylines,

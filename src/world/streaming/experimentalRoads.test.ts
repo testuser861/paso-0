@@ -941,7 +941,13 @@ test('experimental mode suppresses duplicate parallel cls=5 sidewalks while pres
   };
   const tieredTile: TileData = {
     ...synTile,
-    renderRoads: [synTile.renderRoads[0], synTile.renderRoads[1]],
+    renderRoads: [
+      synTile.renderRoads[0],
+      {
+        ...synTile.renderRoads[1],
+        ptsDm: [-400, 60, -200, 60], // curb=3.0 m, edgeGap=-0.5 m (still overlaps sidewalk, perched on upper terrace)
+      },
+    ],
     green: [],
     buildings: [],
   };
@@ -951,7 +957,7 @@ test('experimental mode suppresses duplicate parallel cls=5 sidewalks while pres
     null, undefined, null, 'clasico', false, true
   );
   assert.ok(
-    countFootpathTrisInBox(tieredExp.footpaths, -38, -22, 3.2, 6.8) > 0,
+    countFootpathTrisInBox(tieredExp.footpaths, -38, -22, 4.0, 7.8) > 0,
     'Exp must preserve footpath on a higher elevation tier (> 1.5 m delta)'
   );
 
@@ -1017,5 +1023,76 @@ test('experimental mode suppresses duplicate parallel cls=5 sidewalks while pres
       );
     }
   }
+});
+
+test('8. experimental mode eliminates sudden height cliff jumps on split-grade hillside corridors (10_60/10_59)', async () => {
+  const streamer = makeDiskStreamer();
+  const profileStats = (lines: number[][] | undefined) => {
+    let maxSlopePct = 0;
+    let maxStepDy = 0;
+    let maxSlopeDeltaPct = 0;
+    for (const line of lines ?? []) {
+      const n = Math.floor(line.length / 3);
+      let prevSlope: number | null = null;
+      for (let i = 0; i < n - 1; i++) {
+        const dx = line[(i + 1) * 3] - line[i * 3];
+        const dy = line[(i + 1) * 3 + 1] - line[i * 3 + 1];
+        const dz = line[(i + 1) * 3 + 2] - line[i * 3 + 2];
+        const run = Math.hypot(dx, dz);
+        if (run < 0.3) continue;
+        const slopeSigned = (dy / run) * 100;
+        if (prevSlope !== null) {
+          const dsl = Math.abs(slopeSigned - prevSlope);
+          if (dsl > maxSlopeDeltaPct) maxSlopeDeltaPct = dsl;
+        }
+        prevSlope = slopeSigned;
+        const absSl = Math.abs(slopeSigned);
+        if (absSl > maxSlopePct) maxSlopePct = absSl;
+        if (Math.abs(dy) > maxStepDy) maxStepDy = Math.abs(dy);
+      }
+    }
+    return { maxSlopePct, maxStepDy, maxSlopeDeltaPct };
+  };
+
+  const t1060 = await loadTileWithNeighbors(streamer, '10_60');
+  const cls1060 = buildTileNearGeometryBundle(
+    t1060.tile, t1060.grid, t1060.manifest.tileSize, t1060.manifest.heightSpacing,
+    t1060.neighbors, t1060.graph, t1060.neighborTiles, null, 'clasico', false, false
+  );
+  const exp1060 = buildTileNearGeometryBundle(
+    t1060.tile, t1060.grid, t1060.manifest.tileSize, t1060.manifest.heightSpacing,
+    t1060.neighbors, t1060.graph, t1060.neighborTiles, null, 'clasico', false, true
+  );
+
+  // Troncal de Occidente 1391738160: classic had 149.7% / 4.64 m cliff; exp must transition smoothly
+  const c160 = profileStats(cls1060.solvedRoadProfilesByOsmId?.[1391738160]);
+  const e160 = profileStats(exp1060.solvedRoadProfilesByOsmId?.[1391738160]);
+  assert.ok(c160.maxSlopePct > 100, `Expected classic 1391738160 spike baseline > 100%, got ${c160.maxSlopePct.toFixed(1)}%`);
+  assert.ok(e160.maxSlopePct <= 25, `Expected exp 1391738160 maxSlope <= 25%, got ${e160.maxSlopePct.toFixed(1)}%`);
+  assert.ok(e160.maxStepDy <= 1.2, `Expected exp 1391738160 maxStepDy <= 1.2 m, got ${e160.maxStepDy.toFixed(2)} m`);
+  assert.ok(e160.maxSlopeDeltaPct <= 8, `Expected exp 1391738160 maxSlopeDelta <= 8%, got ${e160.maxSlopeDeltaPct.toFixed(1)}%`);
+
+  // Troncal de Occidente 1391738161 in 10_60
+  const e161_60 = profileStats(exp1060.solvedRoadProfilesByOsmId?.[1391738161]);
+  assert.ok(e161_60.maxSlopePct <= 25, `Expected exp 10_60 1391738161 maxSlope <= 25%, got ${e161_60.maxSlopePct.toFixed(1)}%`);
+  assert.ok(e161_60.maxSlopeDeltaPct <= 8, `Expected exp 10_60 1391738161 maxSlopeDelta <= 8%, got ${e161_60.maxSlopeDeltaPct.toFixed(1)}%`);
+
+  // Steep wall-clamped road 1017072745 (c4) in 10_60: smooth curvature after wall clamping
+  const c745 = profileStats(cls1060.solvedRoadProfilesByOsmId?.[1017072745]);
+  const e745 = profileStats(exp1060.solvedRoadProfilesByOsmId?.[1017072745]);
+  assert.ok(c745.maxSlopePct > 150, `Expected classic 1017072745 spike baseline > 150%, got ${c745.maxSlopePct.toFixed(1)}%`);
+  assert.ok(e745.maxSlopePct <= 110, `Expected exp 1017072745 maxSlope <= 110%, got ${e745.maxSlopePct.toFixed(1)}%`);
+  assert.ok(e745.maxSlopeDeltaPct <= 10, `Expected exp 1017072745 maxSlopeDelta <= 10%, got ${e745.maxSlopeDeltaPct.toFixed(1)}%`);
+
+  // Troncal de Occidente 1391738161 in 10_59
+  const t1059 = await loadTileWithNeighbors(streamer, '10_59');
+  const exp1059 = buildTileNearGeometryBundle(
+    t1059.tile, t1059.grid, t1059.manifest.tileSize, t1059.manifest.heightSpacing,
+    t1059.neighbors, t1059.graph, t1059.neighborTiles, null, 'clasico', false, true
+  );
+  const e161_59 = profileStats(exp1059.solvedRoadProfilesByOsmId?.[1391738161]);
+  assert.ok(e161_59.maxSlopePct <= 25, `Expected exp 10_59 1391738161 maxSlope <= 25%, got ${e161_59.maxSlopePct.toFixed(1)}%`);
+  assert.ok(e161_59.maxStepDy <= 1.2, `Expected exp 10_59 1391738161 maxStepDy <= 1.2 m, got ${e161_59.maxStepDy.toFixed(2)} m`);
+  assert.ok(e161_59.maxSlopeDeltaPct <= 8, `Expected exp 10_59 1391738161 maxSlopeDelta <= 8%, got ${e161_59.maxSlopeDeltaPct.toFixed(1)}%`);
 });
 

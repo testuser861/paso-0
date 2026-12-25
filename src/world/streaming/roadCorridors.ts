@@ -9,6 +9,14 @@ export const CORRIDOR_MAX_GAP_M = 6.0;
 export const CORRIDOR_MIN_OVERLAP_M = 30.0;
 /** Minimum gap width to paint median as grass rather than concrete (meters). */
 export const CORRIDOR_GRASS_MEDIAN_MIN_M = 2.5;
+/** Vertical separation above which paired carriageways begin tapering out of flat-deck harmonization (meters). */
+const CORRIDOR_VERT_FADE_START_M = 2.0;
+/** Vertical separation at or above which parallel carriageways stay on their own hillside terraces (meters). */
+const CORRIDOR_VERT_FADE_END_M = 3.5;
+/** Arc-length ramp distance over which corridor harmonization fades smoothly to zero at run/border edges (meters). */
+const CORRIDOR_TRANSITION_M = 32.0;
+/** Maximum vertical delta between facing edges for emitting a flat median and suppressing exterior walls/sidewalks (meters). */
+const CORRIDOR_MEDIAN_MAX_DY_M = 0.85;
 
 const CORRIDOR_COS_THRESH = Math.cos((CORRIDOR_MAX_ANGLE_DEG * Math.PI) / 180);
 
@@ -69,7 +77,8 @@ export function detectAndHarmonizeRoadCorridors(
   sampleCorridorHeightY: (lx: number, lz: number, roadClass: number) => number,
   recomputeNormals: (prof: ConformedRoadProfile) => void,
   tileSizeM?: number,
-  borderLockM = 20.0
+  borderLockM = 20.0,
+  smoothTransitions = false
 ): CorridorAnalysisResult {
   const pCount = profiles.length;
   const leftInterior: Array<Uint8Array | null> = new Array(pCount).fill(null);
@@ -129,19 +138,22 @@ export function detectAndHarmonizeRoadCorridors(
   const stationMidX: Array<Float32Array | null> = new Array(pCount).fill(null);
   const stationMidZ: Array<Float32Array | null> = new Array(pCount).fill(null);
   const stationMidW: Array<Float32Array | null> = new Array(pCount).fill(null);
+  const stationMaxVertDiff: Array<Float32Array | null> = new Array(pCount).fill(null);
   const stationCorridorCls = new Int32Array(pCount).fill(99);
   const harmonizedProfiles = new Set<number>();
 
-  const accumCenter = (pi: number, k: number, mx: number, mz: number, cls: number) => {
+  const accumCenter = (pi: number, k: number, mx: number, mz: number, cls: number, vertDiff = 0) => {
     const n = profiles[pi].count;
     if (!stationMidX[pi]) {
       stationMidX[pi] = new Float32Array(n);
       stationMidZ[pi] = new Float32Array(n);
       stationMidW[pi] = new Float32Array(n);
+      stationMaxVertDiff[pi] = new Float32Array(n);
     }
     stationMidX[pi]![k] += mx;
     stationMidZ[pi]![k] += mz;
     stationMidW[pi]![k] += 1;
+    if (vertDiff > stationMaxVertDiff[pi]![k]) stationMaxVertDiff[pi]![k] = vertDiff;
     if (cls < stationCorridorCls[pi]) stationCorridorCls[pi] = cls;
     harmonizedProfiles.add(pi);
   };
@@ -271,10 +283,11 @@ export function detectAndHarmonizeRoadCorridors(
 
       pairCount++;
       const sharedCls = Math.min(pi.road.roadClass, pj.road.roadClass);
-      const liMask = ensureMask(leftInterior, i, pi.count);
-      const riMask = ensureMask(rightInterior, i, pi.count);
-      const ljMask = ensureMask(leftInterior, j, pj.count);
-      const rjMask = ensureMask(rightInterior, j, pj.count);
+      let anyRunAdded = false;
+      const liMask = smoothTransitions ? null : ensureMask(leftInterior, i, pi.count);
+      const riMask = smoothTransitions ? null : ensureMask(rightInterior, i, pi.count);
+      const ljMask = smoothTransitions ? null : ensureMask(leftInterior, j, pj.count);
+      const rjMask = smoothTransitions ? null : ensureMask(rightInterior, j, pj.count);
 
       for (let ri = 0; ri < runs.length; ri++) {
         const run = runs[ri];
@@ -283,33 +296,45 @@ export function detectAndHarmonizeRoadCorridors(
         for (let k = run.s; k <= run.e; k++) {
           const h = hits[k];
           if (!h) continue;
-          runHits.push({ k, hit: h });
-          const dx = h.projX - pi.xs[k];
-          const dz = h.projZ - pi.zs[k];
-          const iLeftFacesJ = dx * pi.perpX[k] + dz * pi.perpZ[k] >= 0;
-          if (iLeftFacesJ) liMask[k] = 1;
-          else riMask[k] = 1;
-
-          // Flag facing side on profile j
           const oj = h.otherSegIdx;
-          if (h.otherSideIsLeft) {
-            ljMask[oj] = 1;
-            if (oj + 1 < pj.count) ljMask[oj + 1] = 1;
-          } else {
-            rjMask[oj] = 1;
-            if (oj + 1 < pj.count) rjMask[oj + 1] = 1;
+          const o1 = Math.min(pj.count - 1, oj + 1);
+          const otherY = pj.ys[oj] + (pj.ys[o1] - pj.ys[oj]) * h.otherT;
+          const vertDiff = Math.abs(pi.ys[k] - otherY);
+          // On steep hillsides, split-grade dual carriageways sit on separate terraces;
+          // forcing them onto a single height creates severe cuts/fills and step cliffs.
+          if (smoothTransitions && vertDiff >= CORRIDOR_VERT_FADE_END_M) continue;
+          runHits.push({ k, hit: h });
+          if (!smoothTransitions) {
+            const dx = h.projX - pi.xs[k];
+            const dz = h.projZ - pi.zs[k];
+            const iLeftFacesJ = dx * pi.perpX[k] + dz * pi.perpZ[k] >= 0;
+            if (iLeftFacesJ) liMask![k] = 1;
+            else riMask![k] = 1;
+
+            // Flag facing side on profile j
+            if (h.otherSideIsLeft) {
+              ljMask![oj] = 1;
+              if (oj + 1 < pj.count) ljMask![oj + 1] = 1;
+            } else {
+              rjMask![oj] = 1;
+              if (oj + 1 < pj.count) rjMask![oj + 1] = 1;
+            }
           }
 
-          accumCenter(i, k, h.cx, h.cz, sharedCls);
-          accumCenter(j, oj, h.cx, h.cz, sharedCls);
+          accumCenter(i, k, h.cx, h.cz, sharedCls, vertDiff);
+          accumCenter(j, oj, h.cx, h.cz, sharedCls, vertDiff);
           if (oj + 1 < pj.count) {
-            accumCenter(j, oj + 1, h.cx, h.cz, sharedCls);
+            accumCenter(j, oj + 1, h.cx, h.cz, sharedCls, vertDiff);
           }
           pairLinks.push({ aP: i, aK: k, bP: j, bS: oj, bT: h.otherT });
+          anyRunAdded = true;
         }
         if (runHits.length >= 2) {
           validatedRuns.push({ i, j, hits: runHits });
         }
+      }
+      if (smoothTransitions && !anyRunAdded) {
+        pairCount--;
       }
     }
   }
@@ -399,34 +424,135 @@ export function detectAndHarmonizeRoadCorridors(
     }
   }
 
+  const appliedBlends = smoothTransitions ? new Map<number, Float32Array>() : null;
+
   harmonizedProfiles.forEach((pi) => {
     const prof = profiles[pi];
     const wArr = stationMidW[pi];
+    const vdArr = stationMaxVertDiff[pi];
     const cur = baseHeights.get(pi);
     if (!wArr || !cur) return;
     const li = leftInterior[pi];
     const ri = rightInterior[pi];
     let changed = false;
 
-    for (let k = 0; k < prof.count; k++) {
-      if (wArr[k] <= 0) continue;
-      // Do not alter stations inside the 20 m border lock zone (keeps cross-border heights exact)
-      if (isLockedStation(prof, k)) continue;
-      const sharedBaseY = cur[k];
-      // Flatten facing interior edges to sharedBaseY so paired carriageways meet the median flush;
-      // preserve gentle cross-slope on exterior edges.
-      const curL = prof.leftYs[k] - prof.ys[k];
-      const curR = prof.rightYs[k] - prof.ys[k];
-      prof.ys[k] = sharedBaseY;
-      prof.leftYs[k] = li && li[k] ? sharedBaseY : sharedBaseY + curL;
-      prof.rightYs[k] = ri && ri[k] ? sharedBaseY : sharedBaseY + curR;
-      changed = true;
+    if (smoothTransitions) {
+      // Compute smooth arc-length fade (0 at unmatched/border-locked boundary -> 1 at >= CORRIDOR_TRANSITION_M)
+      const n = prof.count;
+      const distToBound = new Float32Array(n);
+      const isBound = (k: number) => wArr[k] <= 0 || isLockedStation(prof, k);
+      for (let k = 0; k < n; k++) {
+        distToBound[k] = isBound(k) ? 0 : Infinity;
+      }
+      for (let k = 1; k < n; k++) {
+        const d = distToBound[k - 1] + (prof.dists[k] - prof.dists[k - 1]);
+        if (d < distToBound[k]) distToBound[k] = d;
+      }
+      for (let k = n - 2; k >= 0; k--) {
+        const d = distToBound[k + 1] + (prof.dists[k + 1] - prof.dists[k]);
+        if (d < distToBound[k]) distToBound[k] = d;
+      }
+      const blendArr = new Float32Array(n);
+      for (let k = 0; k < n; k++) {
+        if (isBound(k)) continue;
+        const uEdge = Math.max(0, Math.min(1, distToBound[k] / CORRIDOR_TRANSITION_M));
+        const edgeW = uEdge * uEdge * (3 - 2 * uEdge);
+        const vd = vdArr ? vdArr[k] : 0;
+        let vertW = 1.0;
+        if (vd > CORRIDOR_VERT_FADE_START_M) {
+          const uV = Math.max(
+            0,
+            Math.min(1, (CORRIDOR_VERT_FADE_END_M - vd) / (CORRIDOR_VERT_FADE_END_M - CORRIDOR_VERT_FADE_START_M))
+          );
+          vertW = uV * uV * (3 - 2 * uV);
+        }
+        const blend = edgeW * vertW;
+        blendArr[k] = blend;
+        if (blend <= 1e-4) continue;
+        const origY = prof.ys[k];
+        const origL = prof.leftYs[k];
+        const origR = prof.rightYs[k];
+        const sharedBaseY = origY + (cur[k] - origY) * blend;
+        const dy = sharedBaseY - origY;
+        prof.ys[k] = sharedBaseY;
+        prof.leftYs[k] = origL + dy;
+        prof.rightYs[k] = origR + dy;
+        changed = true;
+      }
+      appliedBlends!.set(pi, blendArr);
+    } else {
+      for (let k = 0; k < prof.count; k++) {
+        if (wArr[k] <= 0) continue;
+        // Do not alter stations inside the 20 m border lock zone (keeps cross-border heights exact)
+        if (isLockedStation(prof, k)) continue;
+        const sharedBaseY = cur[k];
+        // Flatten facing interior edges to sharedBaseY so paired carriageways meet the median flush;
+        // preserve gentle cross-slope on exterior edges.
+        const curL = prof.leftYs[k] - prof.ys[k];
+        const curR = prof.rightYs[k] - prof.ys[k];
+        prof.ys[k] = sharedBaseY;
+        prof.leftYs[k] = li && li[k] ? sharedBaseY : sharedBaseY + curL;
+        prof.rightYs[k] = ri && ri[k] ? sharedBaseY : sharedBaseY + curR;
+        changed = true;
+      }
     }
 
     if (changed) {
       recomputeNormals(prof);
     }
   });
+
+  // In smoothTransitions mode, mark interior masks & flatten facing edges strictly where the
+  // two harmonized carriageways actually meet within CORRIDOR_MEDIAN_MAX_DY_M (avoids vertical
+  // grass cliffs or missing walls between separate-grade hillside terraces).
+  if (smoothTransitions) {
+    const touchedProfiles = new Set<number>();
+    for (let ri = 0; ri < validatedRuns.length; ri++) {
+      const { i, j, hits } = validatedRuns[ri];
+      const pi = profiles[i];
+      const pj = profiles[j];
+      const bi = appliedBlends?.get(i);
+      const bj = appliedBlends?.get(j);
+      for (let hi = 0; hi < hits.length; hi++) {
+        const { k, hit } = hits[hi];
+        const dx = hit.projX - pi.xs[k];
+        const dz = hit.projZ - pi.zs[k];
+        const iLeft = dx * pi.perpX[k] + dz * pi.perpZ[k] >= 0;
+        const iy = iLeft ? pi.leftYs[k] : pi.rightYs[k];
+        const o0 = hit.otherSegIdx;
+        const o1 = Math.min(pj.count - 1, o0 + 1);
+        const t = hit.otherT;
+        const oy = hit.otherSideIsLeft
+          ? pj.leftYs[o0] + (pj.leftYs[o1] - pj.leftYs[o0]) * t
+          : pj.rightYs[o0] + (pj.rightYs[o1] - pj.rightYs[o0]) * t;
+        if (Math.abs(iy - oy) > CORRIDOR_MEDIAN_MAX_DY_M) continue;
+        // Gently flatten interior edges to match the corridor center only when fully harmonized
+        const wI = bi ? bi[k] : 0;
+        const wJ = bj ? bj[o0] * (1 - t) + bj[o1] * t : 0;
+        if (wI > 0.5 && wJ > 0.5) {
+          const midY = 0.5 * (iy + oy);
+          const f = Math.min(1, (Math.min(wI, wJ) - 0.5) * 2);
+          if (iLeft) pi.leftYs[k] += (midY - pi.leftYs[k]) * f;
+          else pi.rightYs[k] += (midY - pi.rightYs[k]) * f;
+          touchedProfiles.add(i);
+          const liMask = ensureMask(leftInterior, i, pi.count);
+          const riMask = ensureMask(rightInterior, i, pi.count);
+          if (iLeft) liMask[k] = 1;
+          else riMask[k] = 1;
+          const ljMask = ensureMask(leftInterior, j, pj.count);
+          const rjMask = ensureMask(rightInterior, j, pj.count);
+          if (hit.otherSideIsLeft) {
+            ljMask[o0] = 1;
+            if (o1 < pj.count) ljMask[o1] = 1;
+          } else {
+            rjMask[o0] = 1;
+            if (o1 < pj.count) rjMask[o1] = 1;
+          }
+        }
+      }
+    }
+    touchedProfiles.forEach((pi) => recomputeNormals(profiles[pi]));
+  }
 
   // Build median quads strictly from validated corridor runs at the harmonized height
   for (let ri = 0; ri < validatedRuns.length; ri++) {
@@ -460,6 +586,11 @@ export function detectAndHarmonizeRoadCorridors(
       const ox = hit.projX + (hit.otherSideIsLeft ? olOffX : orOffX);
       const oz = hit.projZ + (hit.otherSideIsLeft ? olOffZ : orOffZ);
       const oy = hit.otherSideIsLeft ? oLeftY : oRightY;
+
+      if (smoothTransitions && Math.abs(iy - oy) > CORRIDOR_MEDIAN_MAX_DY_M) {
+        prev = null;
+        continue;
+      }
 
       // Median sits 1.5 cm below carriageway edge (flush without z-fighting)
       const cur = {
