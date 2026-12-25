@@ -1,0 +1,24 @@
+{
+  "_comentario": "Tolerancias para --comparar en tools/red-vial/audit.ts. Ajustable sin tocar código.",
+  "version": 1,
+  "por_defecto_pct": 1.0,
+  "invariantes": {
+    "I1": { "direccion": "menor", "modo": "absoluto", "max_empeoramiento_abs": 0 },
+    "I2": { "direccion": "menor", "modo": "porcentaje", "max_empeoramiento_pct": 1.0 },
+    "I3": { "direccion": "menor", "modo": "porcentaje", "max_empeoramiento_pct": 1.0 },
+    "I4": { "direccion": "menor", "modo": "porcentaje", "max_empeoramiento_pct": 1.0 },
+    "I5": { "direccion": "menor", "modo": "porcentaje", "max_empeoramiento_pct": 1.0 },
+    "I6": { "direccion": "mayor", "modo": "porcentaje", "max_empeoramiento_pct": 1.0 },
+    "I7": { "direccion": "menor", "modo": "absoluto", "max_empeoramiento_abs": 0 },
+    "I8": { "direccion": "menor", "modo": "absoluto", "max_empeoramiento_abs": 0 },
+    "I9": { "direccion": "menor", "modo": "porcentaje", "max_empeoramiento_pct": 1.0 },
+    "I10": { "direccion": "menor", "modo": "absoluto", "max_empeoramiento_abs": 0 },
+    "I11": { "direccion": "menor", "modo": "absoluto", "max_empeoramiento_abs": 0 },
+    "I12": { "direccion": "menor", "modo": "porcentaje", "max_empeoramiento_pct": 1.0 },
+    "I13": { "direccion": "menor", "modo": "porcentaje", "max_empeoramiento_pct": 1.0 },
+    "I14": { "direccion": "menor", "modo": "porcentaje", "max_empeoramiento_pct": 1.0 },
+    "I15": { "direccion": "mayor", "modo": "porcentaje", "max_empeoramiento_pct": 1.0 },
+    "I16": { "direccion": "menor", "modo": "porcentaje", "max_empeoramiento_pct": 1.0 },
+    "puentes_imposibles": { "direccion": "menor", "modo": "absoluto", "max_empeoramiento_abs": 0 }
+  }
+}

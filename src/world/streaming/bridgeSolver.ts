@@ -136,6 +136,29 @@ export interface BridgeImpossibleEntry {
   chainSides?: AccessChainSideDiag[];
 }
 
+export type BridgeCrossingKind = 'calzada' | 'via_ferrea' | 'agua' | 'puente';
+
+export interface BridgeUnderpassCrossing {
+  kind: BridgeCrossingKind;
+  osmId: number;
+  roadClass: number;
+  wx: number;
+  wz: number;
+  baseY: number;
+  requiredClearanceM: number;
+  requiredDeckY: number;
+  distToNearestAbutmentM: number;
+}
+
+export interface BridgeUnderpassRelation {
+  groupKey: string;
+  crossings: BridgeUnderpassCrossing[];
+  hasRoadOrRailCrossing: boolean;
+  hasWaterCrossing: boolean;
+  hasLowerBridgeCrossing: boolean;
+  groundOrWaterOnly: boolean;
+}
+
 export interface BridgeGroupInfo {
   groupKey: string;
   osmIds: number[];
@@ -150,6 +173,11 @@ export interface BridgeGroupInfo {
   impossible: boolean;
   impossibleCause: string | null;
   chainSides?: AccessChainSideDiag[];
+  underpassRelation?: BridgeUnderpassRelation;
+  /** True when experimental mode fell back to classic heights for this group because clearance could not be met. */
+  fallbackToClassic?: boolean;
+  /** Human-readable note when fallbackToClassic is true. */
+  pendingNote?: string;
   spanM: number;
   bboxMinX: number;
   bboxMaxX: number;
@@ -1346,7 +1374,9 @@ function sampleObstacleClearanceAtPoint(
           o.zs[k + 1],
           o.halfW,
           distToNearestAbutment,
-          abutmentOsmIds.has(o.osmId)
+          abutmentOsmIds.has(o.osmId),
+          px,
+          pz
         )
       ) {
         continue;
@@ -1962,9 +1992,16 @@ function solveSingleBridgeGroup(
       }
       return best;
     };
-    return (layerClearanceM: number, roadDepressMap?: ReadonlyMap<number, number>): { anyObstacle: boolean; minReqClr: number } => {
+    return (
+      layerClearanceM: number,
+      roadDepressMap?: ReadonlyMap<number, number>
+    ): { anyObstacle: boolean; minReqClr: number; relation: BridgeUnderpassRelation } => {
       let anyObstacle = false;
       let minReqClr = Infinity;
+      const crossingMap = new Map<string, BridgeUnderpassCrossing>();
+      let hasRoadOrRailCrossing = false;
+      let hasWaterCrossing = false;
+      let hasLowerBridgeCrossing = false;
       for (let i = 0; i < curNodes.length; i++) {
         curNodes[i].reqMinY = -Infinity;
         curNodes[i].reqBaseY = 0;
@@ -1990,8 +2027,10 @@ function solveSingleBridgeGroup(
           const px = -dz / l;
           const pz = dx / l;
           const dAbut = distToNearestAbut(nd.wx, nd.wz);
+          // In experimental mode probe the actual carriageway deck (no sidewalk overhang)
+          // so diagonal crossings under wide decks are caught without false hits on parallel streets.
           const offsets = experimental
-            ? [0]
+            ? [-er.seg.halfW * 0.85, -er.seg.halfW * 0.4, 0, er.seg.halfW * 0.4, er.seg.halfW * 0.85]
             : [-probeHalfW, -er.seg.halfW * 0.5, 0, er.seg.halfW * 0.5, probeHalfW];
           const btx = dx / l;
           const btz = dz / l;
@@ -2028,6 +2067,41 @@ function solveSingleBridgeGroup(
             if (res.hasObstacle) {
               anyObstacle = true;
               if (res.reqClr < minReqClr) minReqClr = res.reqClr;
+              const crossingKind: BridgeCrossingKind =
+                res.kind === 'calzada'
+                  ? 'calzada'
+                  : res.kind === 'via_ferrea'
+                    ? 'via_ferrea'
+                    : res.kind === 'agua'
+                      ? 'agua'
+                      : 'puente';
+              if (crossingKind === 'calzada' || crossingKind === 'via_ferrea') {
+                hasRoadOrRailCrossing = true;
+              } else if (crossingKind === 'agua') {
+                hasWaterCrossing = true;
+              } else {
+                hasLowerBridgeCrossing = true;
+              }
+              const ox = Number.isFinite(res.obstacleX) ? res.obstacleX : sx;
+              const oz = Number.isFinite(res.obstacleZ) ? res.obstacleZ : sz;
+              const dedupKey =
+                res.obstacleOsmId >= 0
+                  ? `${crossingKind}:${res.obstacleOsmId}`
+                  : `${crossingKind}:p:${Math.round(ox / 4)}:${Math.round(oz / 4)}`;
+              const prevCrossing = crossingMap.get(dedupKey);
+              if (!prevCrossing || res.minY > prevCrossing.requiredDeckY) {
+                crossingMap.set(dedupKey, {
+                  kind: crossingKind,
+                  osmId: res.obstacleOsmId,
+                  roadClass: res.obstacleRoadClass,
+                  wx: quantizeDm(ox),
+                  wz: quantizeDm(oz),
+                  baseY: Number(res.baseObstacleY.toFixed(3)),
+                  requiredClearanceM: res.reqClr,
+                  requiredDeckY: Number(res.minY.toFixed(3)),
+                  distToNearestAbutmentM: Number(dAbut.toFixed(2)),
+                });
+              }
               if (res.minY > nd.reqMinY) {
                 nd.reqMinY = res.minY;
                 nd.reqBaseY = res.baseObstacleY;
@@ -2043,7 +2117,21 @@ function solveSingleBridgeGroup(
           }
         }
       }
-      return { anyObstacle, minReqClr: minReqClr < Infinity ? minReqClr : 0 };
+      const crossings = Array.from(crossingMap.values()).sort((a, b) => {
+        if (a.kind !== b.kind) return a.kind < b.kind ? -1 : 1;
+        if (a.osmId !== b.osmId) return a.osmId - b.osmId;
+        if (a.wx !== b.wx) return a.wx - b.wx;
+        return a.wz - b.wz;
+      });
+      const relation: BridgeUnderpassRelation = {
+        groupKey: curRaw.groupKey,
+        crossings,
+        hasRoadOrRailCrossing,
+        hasWaterCrossing,
+        hasLowerBridgeCrossing,
+        groundOrWaterOnly: !hasRoadOrRailCrossing && !hasLowerBridgeCrossing,
+      };
+      return { anyObstacle, minReqClr: minReqClr < Infinity ? minReqClr : 0, relation };
     };
   };
 
@@ -2178,6 +2266,60 @@ function solveSingleBridgeGroup(
     }
   }
 
+  // Experimental fallback: when an explicit road/rail/lower-bridge crossing cannot reach its
+  // required clearance (or stays impossible) with the experimental solver, fall back to the classic
+  // solver's heights for this group and record it as pending. Side streets remain protected in
+  // applyBridgeConstraints.
+  if (
+    experimental &&
+    !clrInfo.relation.groundOrWaterOnly
+  ) {
+    let expHardMinClr = Infinity;
+    let expHasHardShortfall = impossible;
+    for (let i = 0; i < nodes.length; i++) {
+      const nd = nodes[i];
+      if (!nd.isBridge || !nd.hasObstacle) continue;
+      if (nd.obstacleKind === 'agua') continue;
+      const ach = nd.y - BRIDGE_DECK_THICKNESS_M - nd.reqBaseY;
+      if (ach < expHardMinClr) expHardMinClr = ach;
+      if (ach < nd.reqClr - 0.05) expHasHardShortfall = true;
+    }
+    if (expHasHardShortfall) {
+      const classicSolved = solveSingleBridgeGroup(
+        raw,
+        fingerprint,
+        roadGrid,
+        endpointGrid,
+        railGrid,
+        waterGrid,
+        lowerGroups,
+        sampleFieldY,
+        sampleTerrainY,
+        accessRoadHeightLookup,
+        coverage,
+        false
+      );
+      const classicClr = classicSolved.info.minClearanceM ?? -Infinity;
+      const expCmpClr = expHardMinClr < Infinity ? expHardMinClr : -Infinity;
+      if (
+        (!classicSolved.info.impossible && impossible) ||
+        classicClr > expCmpClr + 0.05
+      ) {
+        const expClrLabel = expCmpClr > -Infinity ? `${expCmpClr.toFixed(2)} m` : 'n/a';
+        const clsClrLabel = classicClr > -Infinity ? `${classicClr.toFixed(2)} m` : 'n/a';
+        return {
+          ...classicSolved,
+          info: {
+            ...classicSolved.info,
+            underpassRelation: clrInfo.relation,
+            fallbackToClassic: true,
+            pendingNote: `acceso corto/pendiente: usa alturas del clásico (gálibo ${expClrLabel} → ${clsClrLabel})`,
+          },
+        };
+      }
+    }
+  }
+
   let groupMinClearance: number | null = null;
   let groupMaxRampSlope = 0;
   let bboxMinX = Infinity, bboxMaxX = -Infinity, bboxMinZ = Infinity, bboxMaxZ = -Infinity;
@@ -2282,6 +2424,7 @@ function solveSingleBridgeGroup(
     impossible,
     impossibleCause,
     chainSides: activeRaw.chainSides,
+    ...(experimental ? { underpassRelation: clrInfo.relation } : {}),
     spanM: Number(activeRaw.totalBridgeLen.toFixed(1)),
     bboxMinX,
     bboxMaxX,

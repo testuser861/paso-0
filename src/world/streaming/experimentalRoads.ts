@@ -873,7 +873,9 @@ export function isRealRoadCrossingUnderBridge(
   roadBz: number,
   roadHalfW: number,
   distToNearestAbutmentM: number,
-  isAbutmentOsm: boolean
+  isAbutmentOsm: boolean,
+  probeX = bridgeCenterX,
+  probeZ = bridgeCenterZ
 ): boolean {
   // Never treat a road touching or branching near the abutment as an underpass obstacle
   const abutmentExcludeR = Math.max(roadHalfW + bridgeHalfW + 3.0, 9.0);
@@ -884,26 +886,27 @@ export function isRealRoadCrossingUnderBridge(
   const [rdx, rdz, rlen] = unitDir2D(roadBx - roadAx, roadBz - roadAz);
   if (rlen < 0.05) return false;
 
-  // Reject parallel or nearly parallel side streets (e.g., frontage/service roads beside a bridge)
+  const centerHit = pointToSegDist2D(bridgeCenterX, bridgeCenterZ, roadAx, roadAz, roadBx, roadBz);
   const crossMag = Math.abs(bridgeSegDirX * rdz - bridgeSegDirZ * rdx);
+
   if (crossMag < EXPERIMENTAL_BRIDGE_CROSSING_SIN_MIN) {
-    return false;
+    // Parallel or nearly parallel road beside a bridge: ignore frontage/service roads,
+    // EXCEPT when the bridge carriageway deck physically overlaps the road surface away from the abutment.
+    if (distToNearestAbutmentM <= 2.5) return false;
+    const probeHit = pointToSegDist2D(probeX, probeZ, roadAx, roadAz, roadBx, roadBz);
+    return probeHit.dist <= roadHalfW + 0.05;
   }
 
-  // Distance from the bridge CENTERLINE point to the road segment must fall inside the road width
-  // (plus a tiny tolerance), never a wide lateral probe touching an adjacent parallel street.
-  const hit = pointToSegDist2D(bridgeCenterX, bridgeCenterZ, roadAx, roadAz, roadBx, roadBz);
-  const maxCenterDist = Math.min(roadHalfW + 0.5, 4.5);
-  if (hit.dist > maxCenterDist) {
-    return false;
+  // True angular crossing: accept if it crosses under the bridge centerline (including short bridges),
+  // or under a deck-edge probe strictly away from the abutment corner (avoids grazing side streets at dA=0).
+  if (centerHit.dist <= roadHalfW + 0.5) {
+    return true;
   }
-
-  // Even for non-abutment side streets, skip if it merely clips the very tip of the abutment
   if (distToNearestAbutmentM <= 2.5) {
     return false;
   }
-
-  return true;
+  const probeHit = pointToSegDist2D(probeX, probeZ, roadAx, roadAz, roadBx, roadBz);
+  return probeHit.dist <= roadHalfW + 0.25;
 }
 
 /**

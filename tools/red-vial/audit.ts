@@ -25,9 +25,19 @@ import {
   type SolvedBridgeGroup,
 } from '../../src/world/streaming/bridgeSolver';
 import { decodeHeightBytes, decodeTileBytes } from '../../src/world/streaming/aburraReaders';
+import { GEOMETRY_GENERATOR_VERSION } from '../../src/world/streaming/geometryCache';
 import { createPackAwareFetchBytes } from '../../src/world/streaming/mapPacks';
 import { TileStreamer } from '../../src/world/streaming/TileStreamer';
 import type { DecodedHeightGrid, TileData } from '../../src/world/streaming/types';
+import {
+  compararContraBase,
+  esPeorPuntoQue,
+  formatearComparacion,
+  type BaseAuditoria,
+  type CoordEjemplo,
+  type MetricId,
+  type ToleranciasComparacionFile,
+} from './comparar';
 
 interface ThresholdEntry {
   nombre: string;
@@ -81,21 +91,36 @@ const rawSolo =
       ? args[soloArgIdx].slice('--solo='.length)
       : args[soloArgIdx + 1]
     : '';
-const soloSet: Set<InvariantId> | null = rawSolo
+const soloMetricSet: Set<MetricId> | null = rawSolo
   ? new Set(
       rawSolo
         .split(',')
         .map((s) => s.trim().toUpperCase())
-        .filter((s): s is InvariantId => /^I([1-9]|1[0-6])$/.test(s))
+        .map((s): MetricId | null => {
+          if (/^I([1-9]|1[0-6])$/.test(s)) return s as InvariantId;
+          if (s === 'PUENTES_IMPOSIBLES' || s === 'PUENTESIMPOSIBLES' || s === 'PUENTES') {
+            return 'puentes_imposibles';
+          }
+          return null;
+        })
+        .filter((s): s is MetricId => s !== null)
     )
   : null;
 const summaryOnly = args.includes('--resumen');
-const wantInv = (id: InvariantId): boolean => !soloSet || soloSet.has(id);
+const saveBase = args.includes('--guardar-base');
+const compareBase = args.includes('--comparar');
+const wantInv = (id: InvariantId): boolean => !soloMetricSet || soloMetricSet.has(id);
 
 const ROOT = process.cwd();
 const MAPS_ROOT = path.join(ROOT, 'public/maps/aburra');
 const UMBRALES_PATH = path.join(ROOT, 'tools/red-vial/umbrales.json');
 const PUNTOS_PATH = path.join(ROOT, 'tools/red-vial/puntos-control.json');
+const TOLERANCIAS_PATH = path.join(ROOT, 'tools/red-vial/tolerancias-comparacion.json');
+const BASE_PATH = path.join(
+  ROOT,
+  'tools/red-vial',
+  experimentalFlag ? 'base-experimental.json' : 'base-clasico.json'
+);
 const OUT_DIR = path.join(ROOT, 'docs/aburra/auditoria');
 
 const umbrales = JSON.parse(fs.readFileSync(UMBRALES_PATH, 'utf8')) as ThresholdsFile;
@@ -423,6 +448,29 @@ function evalPass(value: number, op: '<=' | '>=', threshold: number): boolean {
 }
 
 async function main() {
+  if (saveBase && soloMetricSet) {
+    console.error('[red-vial/audit] Error: --guardar-base no se puede combinar con --solo.');
+    process.exit(1);
+  }
+  let baseToCompare: BaseAuditoria | null = null;
+  let toleranciasCfg: ToleranciasComparacionFile | null = null;
+  if (compareBase) {
+    if (!fs.existsSync(BASE_PATH)) {
+      console.error(
+        `[red-vial/audit] Error: no existe la línea base ${path.relative(ROOT, BASE_PATH)}. Ejecuta primero con --guardar-base.`
+      );
+      process.exit(1);
+    }
+    if (!fs.existsSync(TOLERANCIAS_PATH)) {
+      console.error(
+        `[red-vial/audit] Error: no existe ${path.relative(ROOT, TOLERANCIAS_PATH)}.`
+      );
+      process.exit(1);
+    }
+    baseToCompare = JSON.parse(fs.readFileSync(BASE_PATH, 'utf8')) as BaseAuditoria;
+    toleranciasCfg = JSON.parse(fs.readFileSync(TOLERANCIAS_PATH, 'utf8')) as ToleranciasComparacionFile;
+  }
+
   const tStart = Date.now();
   const streamer = makeStreamer();
   await streamer.init();
@@ -468,6 +516,42 @@ async function main() {
   const cpTileSet = new Set(puntosCfg.puntos.map((p) => p.tile));
   const selectedSet = new Set(selectedKeys);
 
+  // Per-tile metrics & worst-point coordinates for baseline save/compare
+  const porTileBase: Record<string, Partial<Record<MetricId, number>>> = {};
+  const peorPuntoPorTile: Record<string, Partial<Record<MetricId, CoordEjemplo>>> = {};
+  const ensureTileEntry = (tileKey: string): Partial<Record<MetricId, number>> => {
+    let e = porTileBase[tileKey];
+    if (!e) {
+      e = {};
+      porTileBase[tileKey] = e;
+    }
+    return e;
+  };
+  const recordWorstPoint = (
+    tileKey: string,
+    metrica: MetricId,
+    x: number,
+    z: number,
+    valor?: number
+  ) => {
+    let pMap = peorPuntoPorTile[tileKey];
+    if (!pMap) {
+      pMap = {};
+      peorPuntoPorTile[tileKey] = pMap;
+    }
+    const prev = pMap[metrica];
+    if (!prev || esPeorPuntoQue(metrica, valor, prev.valor)) {
+      const entry: CoordEjemplo = {
+        x: Number(x.toFixed(2)),
+        z: Number(z.toFixed(2)),
+      };
+      if (valor !== undefined && Number.isFinite(valor)) {
+        entry.valor = Number(valor.toFixed(4));
+      }
+      pMap[metrica] = entry;
+    }
+  };
+
   // Build & audit selected tiles
   const borderPairsDone = new Set<string>();
   const addBorderResult = (br: BorderAuditResult) => {
@@ -484,15 +568,31 @@ async function main() {
         borderTotals.byLayer[ln].maxM = br.byLayer[ln].maxM;
       }
     }
-    if (br.violationsA.length > 0 && cpTileSet.has(br.tileA)) {
-      const list = tileViolations.get(br.tileA) ?? [];
-      list.push(...br.violationsA);
-      tileViolations.set(br.tileA, list);
+    if (br.violationsA.length > 0) {
+      const tEntryA = ensureTileEntry(br.tileA);
+      tEntryA.I1 = (tEntryA.I1 ?? 0) + br.violationsA.length;
+      for (let i = 0; i < br.violationsA.length; i++) {
+        const mk = br.violationsA[i];
+        recordWorstPoint(br.tileA, 'I1', mk.x, mk.z, mk.value);
+      }
+      if (cpTileSet.has(br.tileA)) {
+        const list = tileViolations.get(br.tileA) ?? [];
+        list.push(...br.violationsA);
+        tileViolations.set(br.tileA, list);
+      }
     }
-    if (br.violationsB.length > 0 && cpTileSet.has(br.tileB)) {
-      const list = tileViolations.get(br.tileB) ?? [];
-      list.push(...br.violationsB);
-      tileViolations.set(br.tileB, list);
+    if (br.violationsB.length > 0) {
+      const tEntryB = ensureTileEntry(br.tileB);
+      tEntryB.I1 = (tEntryB.I1 ?? 0) + br.violationsB.length;
+      for (let i = 0; i < br.violationsB.length; i++) {
+        const mk = br.violationsB[i];
+        recordWorstPoint(br.tileB, 'I1', mk.x, mk.z, mk.value);
+      }
+      if (cpTileSet.has(br.tileB)) {
+        const list = tileViolations.get(br.tileB) ?? [];
+        list.push(...br.violationsB);
+        tileViolations.set(br.tileB, list);
+      }
     }
   };
 
@@ -578,7 +678,7 @@ async function main() {
       ts,
       m.heightSpacing,
       loaded.neighbors,
-      { maxMarkers: cpTileSet.has(key) ? 8000 : 200, dsmGrid, dtmGrid }
+      { maxMarkers: cpTileSet.has(key) || saveBase || compareBase ? 8000 : 200, dsmGrid, dtmGrid }
     );
     addCounts(totals, res.counts);
     if (cpTileSet.has(key)) {
@@ -586,6 +686,48 @@ async function main() {
       existing.push(...res.violations);
       tileViolations.set(key, existing);
     }
+
+    const tEntry = ensureTileEntry(key);
+    tEntry.I1 = tEntry.I1 ?? 0;
+    tEntry.I2 = res.counts.i2Violations;
+    tEntry.I3 = Number(res.counts.i3OverlapAreaM2.toFixed(2));
+    tEntry.I4 = Number(res.counts.i4OverlapAreaM2.toFixed(2));
+    tEntry.I5 = res.counts.i5Violations;
+    tEntry.I6 =
+      res.counts.i6TotalSamples > 0
+        ? Number(((res.counts.i6OkSamples / res.counts.i6TotalSamples) * 100).toFixed(2))
+        : 100;
+    tEntry.I7 = res.counts.i7Violations;
+    tEntry.I8 = res.counts.i8Violations;
+    tEntry.I9 = res.counts.i9Violations;
+    tEntry.I10 = res.counts.i10Violations;
+    tEntry.I11 = res.counts.i11Violations;
+    tEntry.I12 = Number(res.counts.i12OverlapAreaM2.toFixed(2));
+    tEntry.I13 = res.counts.i13Violations;
+    tEntry.I14 = res.counts.i14Violations;
+    tEntry.I15 =
+      res.counts.i15OsmLengthM > 0
+        ? Number(((res.counts.i15DrawnLengthM / res.counts.i15OsmLengthM) * 100).toFixed(2))
+        : 100;
+    const tileDsmMean =
+      res.counts.i16UrbanWindowCount > 0
+        ? res.counts.i16DsmStdDevSum / res.counts.i16UrbanWindowCount
+        : 0;
+    const tileDtmMean =
+      res.counts.i16DtmWindowCount > 0
+        ? res.counts.i16DtmStdDevSum / res.counts.i16DtmWindowCount
+        : 0;
+    tEntry.I16 =
+      res.counts.i16DtmWindowCount > 0 && tileDsmMean > 0
+        ? Number((((tileDtmMean - tileDsmMean) / tileDsmMean) * 100).toFixed(2))
+        : 0;
+    tEntry.puentes_imposibles = tEntry.puentes_imposibles ?? 0;
+
+    for (let i = 0; i < res.violations.length; i++) {
+      const mk = res.violations[i];
+      recordWorstPoint(key, mk.invariant, mk.x, mk.z, mk.value);
+    }
+
     if (mode === 'muestra') {
       perTileStats.push({
         tile: key,
@@ -885,12 +1027,61 @@ async function main() {
     },
   };
 
-  const puentesImposibles = Array.from(impossibleBridgesMap.values()).sort(
-    (a, b) => a.layer - b.layer || a.groupKey.localeCompare(b.groupKey)
-  );
+  const puentesImposibles = Array.from(impossibleBridgesMap.values())
+    .map((imp) => ({ ...imp, tiles: [...imp.tiles].sort() }))
+    .sort((a, b) => a.layer - b.layer || a.groupKey.localeCompare(b.groupKey));
+
+  for (const imp of puentesImposibles) {
+    for (const tk of imp.tiles) {
+      const tEntry = ensureTileEntry(tk);
+      tEntry.puentes_imposibles = (tEntry.puentes_imposibles ?? 0) + 1;
+      const centerX = imp.centerX;
+      const centerZ = imp.centerZ;
+      recordWorstPoint(tk, 'puentes_imposibles', centerX, centerZ);
+    }
+  }
+
+  const sortedPorTileBase: Record<string, Partial<Record<MetricId, number>>> = {};
+  for (const tk of Object.keys(porTileBase).sort()) {
+    sortedPorTileBase[tk] = porTileBase[tk];
+  }
+  const sortedPeorPuntoPorTile: Record<string, Partial<Record<MetricId, CoordEjemplo>>> = {};
+  for (const tk of Object.keys(peorPuntoPorTile).sort()) {
+    sortedPeorPuntoPorTile[tk] = peorPuntoPorTile[tk];
+  }
 
   const today = new Date().toISOString().slice(0, 10);
+  const snapshotBase: BaseAuditoria = {
+    version_generador: GEOMETRY_GENERATOR_VERSION,
+    fecha: today,
+    modo: mode,
+    modo_vias: roadMode,
+    experimental: experimentalFlag,
+    tiles_auditados: selectedKeys.length,
+    invariantes: (Object.keys(metrics) as InvariantId[]).reduce(
+      (acc, id) => {
+        acc[id] = {
+          valor: metrics[id].valor,
+          unidad: metrics[id].unidad,
+          detalle: { ...metrics[id].detalle },
+        };
+        return acc;
+      },
+      {} as BaseAuditoria['invariantes']
+    ),
+    puentes_imposibles: {
+      valor: puentesImposibles.length,
+      unidad: 'puentes',
+      detalle: {
+        grupos: puentesImposibles.map((imp) => imp.groupKey),
+      },
+    },
+    por_tile: sortedPorTileBase,
+    peor_punto_por_tile: sortedPeorPuntoPorTile,
+  };
+
   const outReport = {
+    version_generador: GEOMETRY_GENERATOR_VERSION,
     fecha: today,
     modo: mode,
     modo_vias: roadMode,
@@ -910,11 +1101,11 @@ async function main() {
     roadMode === 'hibrido' ? '-hibrido' : roadMode === 'skylines' ? '-skylines' : '';
   const suffix = `${baseSuffix}${experimentalFlag ? '-experimental' : ''}`;
   const outPath = path.join(OUT_DIR, `${today}${suffix}.json`);
-  if (!soloSet) {
+  if (!soloMetricSet) {
     fs.writeFileSync(outPath, JSON.stringify(outReport, null, 2) + '\n', 'utf8');
   }
 
-  console.log(`\n=== RESUMEN INVARIANTES (--${mode}, modo_vias=${roadMode}${experimentalFlag ? ', experimental=true' : ''}, ${selectedKeys.length} tiles, ${outReport.duracion_s} s) ===`);
+  console.log(`\n=== RESUMEN INVARIANTES (--${mode}, modo_vias=${roadMode}${experimentalFlag ? ', experimental=true' : ''}, gen=${GEOMETRY_GENERATOR_VERSION}, ${selectedKeys.length} tiles, ${outReport.duracion_s} s) ===`);
   for (const id of Object.keys(metrics) as InvariantId[]) {
     if (!wantInv(id)) continue;
     const mm = metrics[id];
@@ -930,7 +1121,35 @@ async function main() {
     }
   }
 
+  if (saveBase) {
+    fs.mkdirSync(path.dirname(BASE_PATH), { recursive: true });
+    fs.writeFileSync(BASE_PATH, JSON.stringify(snapshotBase, null, 2) + '\n', 'utf8');
+    console.log(
+      `\nLínea base guardada en: ${path.relative(ROOT, BASE_PATH)} (gen=${GEOMETRY_GENERATOR_VERSION}, ${selectedKeys.length} tiles)`
+    );
+  }
+
+  let compareExitCode: 0 | 1 = 0;
+  if (compareBase && baseToCompare && toleranciasCfg) {
+    if (baseToCompare.modo !== mode) {
+      console.warn(
+        `[red-vial/audit] Aviso: la línea base fue generada con --${baseToCompare.modo} y la corrida actual es --${mode}.`
+      );
+    }
+    const comp = compararContraBase(snapshotBase, baseToCompare, toleranciasCfg, soloMetricSet, 5);
+    console.log(
+      formatearComparacion(comp, {
+        baseFecha: baseToCompare.fecha,
+        baseVersion: baseToCompare.version_generador,
+        actualVersion: GEOMETRY_GENERATOR_VERSION,
+        modoLabel: `${roadMode}${experimentalFlag ? ' experimental' : ''}, --${mode}`,
+      })
+    );
+    compareExitCode = comp.exitCode;
+  }
+
   if (summaryOnly) {
+    if (compareExitCode !== 0) process.exitCode = compareExitCode;
     return;
   }
 
@@ -963,6 +1182,7 @@ async function main() {
     );
   }
   console.log(`\nReporte guardado en: ${path.relative(ROOT, outPath)}`);
+  if (compareExitCode !== 0) process.exitCode = compareExitCode;
 }
 
 main().catch((err) => {

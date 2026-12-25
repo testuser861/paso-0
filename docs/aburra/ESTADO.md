@@ -457,3 +457,9 @@ Todas las 13 regiones de `docs/aburra/regions.json` (`caldas`..`bello`, `2 168` 
 - **`roadCorridors.ts`**: `smoothTrim` usa proyección angular sobre el rayo real de desplazamiento (`projI`/`projJ`), comprueba solape de bordes peraltados (`<= 1.6 m`) cuando los ejes difieren `> 1.8 m` (sin mezclar `seamY` entre niveles), y acota el clamp de cuerda de esquina escalonada a estaciones interiores (`k > 0 && k < count - 1`).
 - **`aburraGeometry.ts`**: en modo experimental, omite líneas de pare y cebras en patas sin calzada conectada (`!attached`), usa `markInteriorOnly = true` en `applyExperimentalBifurcationTrim` dejando el recorte a una única pasada de `smoothTrim`, y recorta aceras (`buildSidewalkClipIndex`, `tightSeam = true`) contra los triángulos del quad real renderizado (`lOff`/`rOff`) en vez de rectángulos sin ingletear.
 - **Verificación**: `9_63` (`I4: 0.61 -> 0.00 m²`, `I3: 3.70 -> 2.16 m²`, `ovRR=0`, `406666820` restaurada, sin marcas flotantes ni aceras sobre esquinas ingleteadas), `experimentalRoads.test.ts` **15/15 PASS**, auditoría 51 tiles: `I2=42964 (-40)`, `I3=133.25 m² (-9.12)`, `I4=302.44 m²`, `I5=12625`, `I6=90.27%`, `I14=978 (-163)`, `I15=99.62% (PASS)`.
+
+## Protocolo de rondas
+- Toda ronda que cambie vías termina con: `npx tsx tools/red-vial/audit.ts --muestra --experimental --comparar`.
+- Si dice `REGRESIONES`, se arregla antes de subir o se explica en la nota final por qué es aceptable.
+- La línea base solo se actualiza (`--guardar-base`) cuando el usuario lo pida.
+- Referencia del clásico original (antes del commit de pilares `a090e77`): I2 39 142, I3 70 m², I14 249, I7 2 de puente sobre calzada.
