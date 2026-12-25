@@ -461,6 +461,14 @@ Todas las 13 regiones de `docs/aburra/regions.json` (`caldas`..`bello`, `2 168` 
 ### `GEOMETRY_GENERATOR_VERSION = 43` — Corrección de regresión `1527720547[2]` en `9_65`
 - **`bridgeSolver.ts`**: en modo experimental (`solveSingleBridgeGroup`), cuando un puente `groundOrWaterOnly` (sin cruce vial/férreo/puente inferior) ya cumple el gálibo de agua (`>= 1.50 m`), se evita caer al fallback del solver clásico si este fabrica un viaducto desbocado por propagación desde ladera (`maxClassicBridgeLift > Math.max(4.5, maxReqDeckLift + 3.0)`). Corrige `1527720546` / `1527720547[2]` en `9_65` (evita el salto de `16.66 m` y la inclinación triangular de `2.29 m` al re-anclar contra `j_315640`), manteniendo `SIN REGRESIONES`, `puentes imposibles = 1` y `experimentalRoads.test.ts` **15/15 PASS**.
 
+### Modularización de `src/world/streaming/experimental/` (ronda de orden, sin cambios de comportamiento)
+- `experimental/topologiaCruces.ts` (`1 364` líneas): preprocesado de vías, cruces falsos en borde/continuaciones, ingleteado y armonización de grado 2, continuaciones pendientes y recorte de solapes transfronterizos.
+- `experimental/elevacionPuentes.ts` (`489` líneas): cruces reales bajo puentes, levantamiento en estribos, acceso directo, fallback al solver clásico, re-bloqueo a cruces y reconciliación de muros `cut`.
+- `experimental/recorteCalzadas.ts` (`685` líneas): recorte de bifurcaciones agudas, calzadas dobles solapadas, mezcla suave e interiores de corredores y sincronización de vértices de cruce recortados.
+- `experimental/andenes.ts` (`1 016` líneas): ahusamiento de aceras en accesos de puente, deduplicación de senderos `cls=5`, alturas suaves de bordillo y esquinas mixtas ahusadas.
+- `experimentalRoads.ts` (`51` líneas): re-exporta los cuatro módulos por compatibilidad. En `aburraGeometry.ts` (`12 132 → 10 931`, `-1 201`), `roadJunctions.ts` (`4 001 → 3 745`), `bridgeSolver.ts` (`4 063 → 3 879`) y `roadCorridors.ts` (`1 336 → 1 104`) solo quedan ganchos mínimos.
+- **Verificación**: `--huella` **51/51 tiles idénticos** en clásico (`bea21ae0…cdeb1`) y experimental (`17a5d224…943f`); ambos `--comparar` `0.00% | IGUAL` (`SIN REGRESIONES`, `gen=43`); tests `128/138` pass (los mismos 10 fallos viejos conocidos); `npx tsc --noEmit` limpio. Nota: `isAcuteMixedCornerAtLegSide` (`aburraGeometry.ts:7785,7800`) también se evalúa cuando `smoothSidewalkTransitions` es `false` (no se tocó para preservar el comportamiento).
+
 ## Protocolo de rondas
 - Toda ronda que cambie vías termina con:
   1. `npx tsx tools/red-vial/audit.ts --muestra --experimental --comparar`

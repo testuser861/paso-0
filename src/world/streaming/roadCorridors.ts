@@ -1,5 +1,10 @@
 import { MAX_VEHICULAR_ROAD_CLASS } from './roadJunctions';
 import type { ConformedRoadProfile } from './aburraGeometry';
+import {
+  applySmoothCorridorBlendExperimental,
+  markSmoothCorridorInteriorsAndFlattenExperimental,
+  syncTrimmedJunctionVertexExperimental,
+} from './experimental/recorteCalzadas';
 
 /** Maximum heading difference between nearly parallel carriageways (degrees). */
 export const CORRIDOR_MAX_ANGLE_DEG = 20.0;
@@ -451,49 +456,18 @@ export function detectAndHarmonizeRoadCorridors(
     let changed = false;
 
     if (smoothTransitions) {
-      // Compute smooth arc-length fade (0 at unmatched/border-locked boundary -> 1 at >= CORRIDOR_TRANSITION_M)
-      const n = prof.count;
-      const distToBound = new Float32Array(n);
-      const isBound = (k: number) => wArr[k] <= 0 || isLockedStation(prof, k);
-      for (let k = 0; k < n; k++) {
-        distToBound[k] = isBound(k) ? 0 : Infinity;
-      }
-      for (let k = 1; k < n; k++) {
-        const d = distToBound[k - 1] + (prof.dists[k] - prof.dists[k - 1]);
-        if (d < distToBound[k]) distToBound[k] = d;
-      }
-      for (let k = n - 2; k >= 0; k--) {
-        const d = distToBound[k + 1] + (prof.dists[k + 1] - prof.dists[k]);
-        if (d < distToBound[k]) distToBound[k] = d;
-      }
-      const blendArr = new Float32Array(n);
-      for (let k = 0; k < n; k++) {
-        if (isBound(k)) continue;
-        const uEdge = Math.max(0, Math.min(1, distToBound[k] / CORRIDOR_TRANSITION_M));
-        const edgeW = uEdge * uEdge * (3 - 2 * uEdge);
-        const vd = vdArr ? vdArr[k] : 0;
-        let vertW = 1.0;
-        if (vd > fadeStartM) {
-          const uV = Math.max(
-            0,
-            Math.min(1, (fadeEndM - vd) / (fadeEndM - fadeStartM))
-          );
-          vertW = uV * uV * (3 - 2 * uV);
-        }
-        const blend = edgeW * vertW;
-        blendArr[k] = blend;
-        if (blend <= 1e-4) continue;
-        const origY = prof.ys[k];
-        const origL = prof.leftYs[k];
-        const origR = prof.rightYs[k];
-        const sharedBaseY = origY + (cur[k] - origY) * blend;
-        const dy = sharedBaseY - origY;
-        prof.ys[k] = sharedBaseY;
-        prof.leftYs[k] = origL + dy;
-        prof.rightYs[k] = origR + dy;
-        changed = true;
-      }
-      appliedBlends!.set(pi, blendArr);
+      const res = applySmoothCorridorBlendExperimental(
+        prof,
+        wArr,
+        vdArr,
+        cur,
+        isLockedStation,
+        CORRIDOR_TRANSITION_M,
+        fadeStartM,
+        fadeEndM
+      );
+      appliedBlends!.set(pi, res.blendArr);
+      changed = res.changed;
     } else {
       for (let k = 0; k < prof.count; k++) {
         if (wArr[k] <= 0) continue;
@@ -520,71 +494,17 @@ export function detectAndHarmonizeRoadCorridors(
   // two harmonized carriageways actually meet within CORRIDOR_MEDIAN_MAX_DY_M (avoids vertical
   // grass cliffs or missing walls between separate-grade hillside terraces).
   if (smoothTransitions) {
-    const touchedProfiles = new Set<number>();
-    for (let ri = 0; ri < validatedRuns.length; ri++) {
-      const { i, j, hits } = validatedRuns[ri];
-      const pi = profiles[i];
-      const pj = profiles[j];
-      const bi = appliedBlends?.get(i);
-      const bj = appliedBlends?.get(j);
-      for (let hi = 0; hi < hits.length; hi++) {
-        const { k, hit } = hits[hi];
-        const dx = hit.projX - pi.xs[k];
-        const dz = hit.projZ - pi.zs[k];
-        const iLeft = dx * pi.perpX[k] + dz * pi.perpZ[k] >= 0;
-        const iy = iLeft ? pi.leftYs[k] : pi.rightYs[k];
-        const o0 = hit.otherSegIdx;
-        const o1 = Math.min(pj.count - 1, o0 + 1);
-        const t = hit.otherT;
-        const oy = hit.otherSideIsLeft
-          ? pj.leftYs[o0] + (pj.leftYs[o1] - pj.leftYs[o0]) * t
-          : pj.rightYs[o0] + (pj.rightYs[o1] - pj.rightYs[o0]) * t;
-        const edgeDy = Math.abs(iy - oy);
-        const isArterialPair = pi.road.roadClass <= 1 && pj.road.roadClass <= 1;
-        // Suppress interior concrete median walls between parallel arterial carriageways on hillsides
-        // (grassy embankment fills the narrow median naturally instead of a canyon wall).
-        if (isArterialPair && edgeDy <= CORRIDOR_WALL_SUPPRESS_MAX_DY_M) {
-          const liMask = ensureMask(leftInterior, i, pi.count);
-          const riMask = ensureMask(rightInterior, i, pi.count);
-          if (iLeft) liMask[k] = 1;
-          else riMask[k] = 1;
-          const ljMask = ensureMask(leftInterior, j, pj.count);
-          const rjMask = ensureMask(rightInterior, j, pj.count);
-          if (hit.otherSideIsLeft) {
-            ljMask[o0] = 1;
-            if (o1 < pj.count) ljMask[o1] = 1;
-          } else {
-            rjMask[o0] = 1;
-            if (o1 < pj.count) rjMask[o1] = 1;
-          }
-        }
-        if (edgeDy > CORRIDOR_MEDIAN_MAX_DY_M) continue;
-        // Gently flatten interior edges to match the corridor center only when fully harmonized
-        const wI = bi ? bi[k] : 0;
-        const wJ = bj ? bj[o0] * (1 - t) + bj[o1] * t : 0;
-        if (wI > 0.5 && wJ > 0.5) {
-          const midY = 0.5 * (iy + oy);
-          const f = Math.min(1, (Math.min(wI, wJ) - 0.5) * 2);
-          if (iLeft) pi.leftYs[k] += (midY - pi.leftYs[k]) * f;
-          else pi.rightYs[k] += (midY - pi.rightYs[k]) * f;
-          touchedProfiles.add(i);
-          const liMask = ensureMask(leftInterior, i, pi.count);
-          const riMask = ensureMask(rightInterior, i, pi.count);
-          if (iLeft) liMask[k] = 1;
-          else riMask[k] = 1;
-          const ljMask = ensureMask(leftInterior, j, pj.count);
-          const rjMask = ensureMask(rightInterior, j, pj.count);
-          if (hit.otherSideIsLeft) {
-            ljMask[o0] = 1;
-            if (o1 < pj.count) ljMask[o1] = 1;
-          } else {
-            rjMask[o0] = 1;
-            if (o1 < pj.count) rjMask[o1] = 1;
-          }
-        }
-      }
-    }
-    touchedProfiles.forEach((pi) => recomputeNormals(profiles[pi]));
+    markSmoothCorridorInteriorsAndFlattenExperimental(
+      profiles,
+      validatedRuns,
+      appliedBlends,
+      leftInterior,
+      rightInterior,
+      ensureMask,
+      recomputeNormals,
+      CORRIDOR_WALL_SUPPRESS_MAX_DY_M,
+      CORRIDOR_MEDIAN_MAX_DY_M
+    );
   }
 
   // Build median quads strictly from validated corridor runs at the harmonized height
@@ -1137,159 +1057,7 @@ export function trimOverlappingSameLayerCarriageways(
     const rCnt = seamRYCnt?.[i];
     const syncJunctionVertex = (k: number, oldOx: number, oldOz: number, newOx: number, newOz: number) => {
       if (!smoothTrim || !syncJunctionPolys) return;
-      const bindI = bindings?.[i];
-      const junc = (k === 0 ? bindI?.startJunction : k === p.count - 1 ? bindI?.endJunction : null) as
-        | {
-            polyX?: number[];
-            polyZ?: number[];
-            triIndices?: number[];
-            legs?: Array<{ angle: number }>;
-            corners?: Array<{ legIndexA: number; legIndexB: number; ptsX: number[]; ptsZ: number[] }>;
-          }
-        | null;
-      if (!junc || !junc.polyX || !junc.polyZ) return;
-      const px0 = p.xs[k] + oldOx;
-      const pz0 = p.zs[k] + oldOz;
-      const px1 = p.xs[k] + newOx;
-      const pz1 = p.zs[k] + newOz;
-      const pX = junc.polyX;
-      const pZ = junc.polyZ;
-      const matchVerts: number[] = [];
-      for (let v = 0; v < pX.length; v++) {
-        if (Math.hypot(pX[v] - px0, pZ[v] - pz0) <= 0.08) {
-          matchVerts.push(v);
-        }
-      }
-      if (matchVerts.length === 0) return;
-
-      // Save all poly edits (endpoint + straightened intermediate vertices of acute parallel corners)
-      const polyUpdates = new Map<number, [number, number]>();
-      const savedPoly = new Map<number, [number, number]>();
-      const cornerUpdates: Array<{ c: { ptsX: number[]; ptsZ: number[] }; oldX: number[]; oldZ: number[]; newX: number[]; newZ: number[] }> = [];
-      const cornerPolyVertSet = new Set<number>();
-      for (const v of matchVerts) {
-        savedPoly.set(v, [pX[v], pZ[v]]);
-        polyUpdates.set(v, [px1, pz1]);
-      }
-
-      if (junc.corners) {
-        for (const c of junc.corners) {
-          const cl = c.ptsX.length;
-          if (cl < 2) continue;
-          const hitStart = Math.hypot(c.ptsX[0] - px0, c.ptsZ[0] - pz0) <= 0.08;
-          const hitEnd = Math.hypot(c.ptsX[cl - 1] - px0, c.ptsZ[cl - 1] - pz0) <= 0.08;
-          if (!hitStart && !hitEnd) continue;
-          const oldCX = c.ptsX.slice();
-          const oldCZ = c.ptsZ.slice();
-          const newCX = c.ptsX.slice();
-          const newCZ = c.ptsZ.slice();
-          if (hitStart) {
-            newCX[0] = px1;
-            newCZ[0] = pz1;
-          }
-          if (hitEnd) {
-            newCX[cl - 1] = px1;
-            newCZ[cl - 1] = pz1;
-          }
-          // Straighten intermediate arc vertices of acute parallel corners onto the new shared seam chord
-          const legA = junc.legs?.[c.legIndexA];
-          const legB = junc.legs?.[c.legIndexB];
-          let isAcuteCorner = false;
-          if (legA && legB && cl > 2) {
-            let gap = legB.angle - legA.angle;
-            while (gap <= 0) gap += Math.PI * 2;
-            while (gap > Math.PI * 2) gap -= Math.PI * 2;
-            isAcuteCorner = gap < 0.65;
-          }
-          if (isAcuteCorner) {
-            for (const v of matchVerts) cornerPolyVertSet.add(v);
-            const cum = new Array<number>(cl).fill(0);
-            for (let m = 1; m < cl; m++) {
-              cum[m] = cum[m - 1] + Math.hypot(oldCX[m] - oldCX[m - 1], oldCZ[m] - oldCZ[m - 1]);
-            }
-            const total = cum[cl - 1] || 1;
-            for (let m = 1; m < cl - 1; m++) {
-              const alpha = cum[m] / total;
-              const nx = newCX[0] + (newCX[cl - 1] - newCX[0]) * alpha;
-              const nz = newCZ[0] + (newCZ[cl - 1] - newCZ[0]) * alpha;
-              newCX[m] = nx;
-              newCZ[m] = nz;
-              for (let v = 0; v < pX.length; v++) {
-                if (Math.hypot(pX[v] - oldCX[m], pZ[v] - oldCZ[m]) <= 0.08) {
-                  if (!savedPoly.has(v)) savedPoly.set(v, [pX[v], pZ[v]]);
-                  polyUpdates.set(v, [nx, nz]);
-                  cornerPolyVertSet.add(v);
-                }
-              }
-            }
-            // Include the opposite corner endpoint in the corner-tri set so collinear collapses are allowed
-            for (let v = 0; v < pX.length; v++) {
-              if (
-                Math.hypot(pX[v] - oldCX[0], pZ[v] - oldCZ[0]) <= 0.08 ||
-                Math.hypot(pX[v] - oldCX[cl - 1], pZ[v] - oldCZ[cl - 1]) <= 0.08
-              ) {
-                cornerPolyVertSet.add(v);
-              }
-            }
-          }
-          cornerUpdates.push({ c, oldX: oldCX, oldZ: oldCZ, newX: newCX, newZ: newCZ });
-        }
-      }
-
-      // Apply tentatively and verify no triangle in triIndices flips orientation
-      const tris = junc.triIndices;
-      if (tris && tris.length >= 3) {
-        const triArea = (a: number, b: number, c: number) =>
-          (pX[b] - pX[a]) * (pZ[c] - pZ[a]) - (pZ[b] - pZ[a]) * (pX[c] - pX[a]);
-        const oldAreas = new Array<number>(tris.length / 3);
-        for (let t = 0; t < tris.length; t += 3) {
-          oldAreas[t / 3] = triArea(tris[t], tris[t + 1], tris[t + 2]);
-        }
-        for (const [v, [nx, nz]] of polyUpdates) {
-          pX[v] = nx;
-          pZ[v] = nz;
-        }
-        let flipped = false;
-        for (let t = 0; t < tris.length; t += 3) {
-          const ta = tris[t];
-          const tb = tris[t + 1];
-          const tc = tris[t + 2];
-          const oa = oldAreas[t / 3];
-          const na = triArea(ta, tb, tc);
-          const allInCorner =
-            cornerPolyVertSet.size > 0 &&
-            cornerPolyVertSet.has(ta) &&
-            cornerPolyVertSet.has(tb) &&
-            cornerPolyVertSet.has(tc);
-          if (allInCorner) {
-            if (Math.abs(oa) > 1e-4 && oa * na < -1e-5) {
-              flipped = true;
-              break;
-            }
-          } else if (Math.abs(oa) > 1e-4 && oa * na <= 1e-6) {
-            flipped = true;
-            break;
-          }
-        }
-        if (flipped) {
-          for (const [v, [ox, oz]] of savedPoly) {
-            pX[v] = ox;
-            pZ[v] = oz;
-          }
-          return;
-        }
-      } else {
-        for (const [v, [nx, nz]] of polyUpdates) {
-          pX[v] = nx;
-          pZ[v] = nz;
-        }
-      }
-      for (const upd of cornerUpdates) {
-        for (let m = 0; m < upd.newX.length; m++) {
-          upd.c.ptsX[m] = upd.newX[m];
-          upd.c.ptsZ[m] = upd.newZ[m];
-        }
-      }
+      syncTrimmedJunctionVertexExperimental(p, bindings?.[i], k, oldOx, oldOz, newOx, newOz);
     };
     for (let k = 0; k < p.count; k++) {
       if (cL[k] < oL[k] - 0.01 && oL[k] > 1e-4) {

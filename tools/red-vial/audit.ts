@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
@@ -109,7 +110,71 @@ const soloMetricSet: Set<MetricId> | null = rawSolo
 const summaryOnly = args.includes('--resumen');
 const saveBase = args.includes('--guardar-base');
 const compareBase = args.includes('--comparar');
+const printHuella = args.includes('--huella');
 const wantInv = (id: InvariantId): boolean => !soloMetricSet || soloMetricSet.has(id);
+
+interface TileHuella {
+  terreno: string;
+  calzadas: string;
+  cruces: string;
+  andenes: string;
+  marcas: string;
+  muros: string;
+  puentes: string;
+  total: string;
+}
+
+function hashArrayLike(hash: crypto.Hash, label: string, arr: ArrayBufferView | null | undefined): void {
+  hash.update(label);
+  if (!arr) {
+    hash.update(':null;');
+    return;
+  }
+  hash.update(`:${arr.byteLength}:`);
+  hash.update(new Uint8Array(arr.buffer, arr.byteOffset, arr.byteLength));
+  hash.update(';');
+}
+
+function hashGeoBuffer(
+  geo:
+    | {
+        positions: Float32Array;
+        normals?: Float32Array;
+        colors?: Float32Array;
+        uvs?: Float32Array;
+        indices?: Uint32Array | Uint16Array;
+      }
+    | null
+    | undefined
+): string {
+  const h = crypto.createHash('sha256');
+  if (!geo) {
+    h.update('null');
+    return h.digest('hex').slice(0, 16);
+  }
+  hashArrayLike(h, 'pos', geo.positions);
+  hashArrayLike(h, 'nrm', geo.normals);
+  hashArrayLike(h, 'col', geo.colors);
+  hashArrayLike(h, 'uv', geo.uvs);
+  hashArrayLike(h, 'idx', geo.indices);
+  return h.digest('hex').slice(0, 16);
+}
+
+function computeTileHuella(bundle: TileNearGeometryBundle): TileHuella {
+  const terreno = hashGeoBuffer(bundle.terrain);
+  const calzadas = hashGeoBuffer(bundle.roads);
+  const cruces = hashGeoBuffer(bundle.intersections);
+  const andenes = hashGeoBuffer(bundle.sidewalks);
+  const marcas = hashGeoBuffer(bundle.roadMarkings);
+  const muros = hashGeoBuffer(bundle.retainingWalls);
+  const puentes = hashGeoBuffer(bundle.bridges);
+  const total = crypto
+    .createHash('sha256')
+    .update(`${terreno}|${calzadas}|${cruces}|${andenes}|${marcas}|${muros}|${puentes}`)
+    .digest('hex')
+    .slice(0, 16);
+  return { terreno, calzadas, cruces, andenes, marcas, muros, puentes, total };
+}
 
 const ROOT = process.cwd();
 const MAPS_ROOT = path.join(ROOT, 'public/maps/aburra');
@@ -628,11 +693,16 @@ async function main() {
   let globalDropMaxM = 0;
 
   const impossibleBridgesMap = new Map<string, BridgeImpossibleEntry & { tiles: string[] }>();
+  const huellasPorTile = new Map<string, TileHuella>();
 
   for (let idx = 0; idx < selectedKeys.length; idx++) {
     const key = selectedKeys[idx];
     const loaded = await loadBundleForKey(streamer, key);
     if (!loaded) continue;
+
+    if (printHuella) {
+      huellasPorTile.set(key, computeTileHuella(loaded.bundle));
+    }
 
     if (mode === 'muestra' || cpTileSet.has(key)) {
       bundleCache.set(key, loaded.bundle);
@@ -1146,6 +1216,20 @@ async function main() {
       })
     );
     compareExitCode = comp.exitCode;
+  }
+
+  if (printHuella) {
+    const sortedKeys = Array.from(huellasPorTile.keys()).sort();
+    const globalHash = crypto.createHash('sha256');
+    console.log(`\n=== HUELLAS GEOMETRIA (${sortedKeys.length} tiles, modo_vias=${roadMode}${experimentalFlag ? ', experimental=true' : ''}) ===`);
+    for (const tk of sortedKeys) {
+      const hh = huellasPorTile.get(tk)!;
+      globalHash.update(`${tk}:${hh.total}\n`);
+      console.log(
+        `HUELLA ${tk.padEnd(6)} terreno=${hh.terreno} calzadas=${hh.calzadas} cruces=${hh.cruces} andenes=${hh.andenes} marcas=${hh.marcas} muros=${hh.muros} puentes=${hh.puentes} total=${hh.total}`
+      );
+    }
+    console.log(`HUELLA_GLOBAL ${globalHash.digest('hex')}`);
   }
 
   if (summaryOnly) {

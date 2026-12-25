@@ -20,8 +20,10 @@ import type { ConformedRoadProfile } from './aburraGeometry';
 import {
   isDirectBridgeAccessContinuation,
   isRealRoadCrossingUnderBridge,
+  relockModifiedAccessRoadsToJunctionsExperimental,
   shouldLiftJunctionAtBridgeAbutmentExperimental,
-} from './experimentalRoads';
+  tryFallbackToClassicBridgeSolutionExperimental,
+} from './experimental/elevacionPuentes';
 
 const tileWaterProfileCache = new WeakMap<TileData, TileWaterProfiles>();
 
@@ -2272,127 +2274,28 @@ function solveSingleBridgeGroup(
   // solver's heights for this group and record it as pending. Side streets remain protected in
   // applyBridgeConstraints.
   if (experimental && clrInfo.anyObstacle) {
-    const isGroundOrWaterOnly = clrInfo.relation.groundOrWaterOnly;
-    let expMinClr = Infinity;
-    let expHasShortfall = impossible;
-    if (!isGroundOrWaterOnly) {
-      for (let i = 0; i < nodes.length; i++) {
-        const nd = nodes[i];
-        if (!nd.isBridge || !nd.hasObstacle) continue;
-        if (nd.obstacleKind === 'agua') continue;
-        const ach = nd.y - BRIDGE_DECK_THICKNESS_M - nd.reqBaseY;
-        if (ach < expMinClr) expMinClr = ach;
-        if (ach < nd.reqClr - 0.05) expHasShortfall = true;
-      }
-    } else if (impossible) {
-      for (let i = 0; i < nodes.length; i++) {
-        const nd = nodes[i];
-        if (!nd.isBridge || !nd.hasObstacle) continue;
-        const ach = nd.y - BRIDGE_DECK_THICKNESS_M - nd.reqBaseY;
-        if (ach < expMinClr) expMinClr = ach;
-      }
-    }
-    if (expHasShortfall) {
-      const classicSolved = solveSingleBridgeGroup(
-        raw,
-        fingerprint,
-        roadGrid,
-        endpointGrid,
-        railGrid,
-        waterGrid,
-        lowerGroups,
-        sampleFieldY,
-        sampleTerrainY,
-        accessRoadHeightLookup,
-        coverage,
-        false
-      );
-      const classicClr = classicSolved.info.minClearanceM ?? -Infinity;
-      const expCmpClr = expMinClr < Infinity ? expMinClr : -Infinity;
-      let isClassicRunawayViaduct = false;
-      if (isGroundOrWaterOnly && expCmpClr >= 1.5 - 0.05) {
-        let maxClassicBridgeLift = 0;
-        let maxReqDeckLift = 0;
-        for (let bi = 0; bi < classicSolved.bridgeEdges.length; bi++) {
-          const be = classicSolved.bridgeEdges[bi];
-          for (let k = 0; k < be.ys.length; k++) {
-            const lift = be.ys[k] - be.groundYs[k];
-            if (lift > maxClassicBridgeLift) maxClassicBridgeLift = lift;
-            if (Number.isFinite(be.reqMinYs[k]) && be.reqMinYs[k] > -1e8) {
-              const reqLift = be.reqMinYs[k] - be.groundYs[k];
-              if (reqLift > maxReqDeckLift) maxReqDeckLift = reqLift;
-            }
-          }
-        }
-        // Classic solver's slope envelope can propagate downhill from steep hillsides (>12%)
-        // right onto a low creek bridge, fabricating a huge viaduct above a stream that the
-        // experimental solver already clears cleanly.
-        isClassicRunawayViaduct = maxClassicBridgeLift > Math.max(4.5, maxReqDeckLift + 3.0);
-      }
-      const shouldFallback = isGroundOrWaterOnly
-        ? impossible && !classicSolved.info.impossible && !isClassicRunawayViaduct
-        : (!classicSolved.info.impossible && impossible) || classicClr > expCmpClr + 0.05;
-      if (shouldFallback) {
-        const expClrLabel = expCmpClr > -Infinity ? `${expCmpClr.toFixed(2)} m` : 'n/a';
-        const clsClrLabel = classicClr > -Infinity ? `${classicClr.toFixed(2)} m` : 'n/a';
-        let fbEdges = classicSolved.edges;
-        let fbAccessEdges = classicSolved.accessEdges;
-        let fbEdgesByOsmId = classicSolved.edgesByOsmId;
-        if (isGroundOrWaterOnly && classicSolved.accessEdges.length > 0) {
-          let bridgeMaxY = -Infinity;
-          let maxBridgeLift = 0;
-          for (let bi = 0; bi < classicSolved.bridgeEdges.length; bi++) {
-            const be = classicSolved.bridgeEdges[bi];
-            for (let k = 0; k < be.ys.length; k++) {
-              if (be.ys[k] > bridgeMaxY) bridgeMaxY = be.ys[k];
-              const lift = be.ys[k] - be.groundYs[k];
-              if (lift > maxBridgeLift) maxBridgeLift = lift;
-            }
-          }
-          const runawayLiftThresh = Math.max(2.0, maxBridgeLift + 2.0);
-          const droppedKeys = new Set<string>();
-          for (let ai = 0; ai < classicSolved.accessEdges.length; ai++) {
-            const ae = classicSolved.accessEdges[ai];
-            let maxLift = -Infinity;
-            let minLiftedY = Infinity;
-            for (let k = 0; k < ae.ys.length; k++) {
-              const lift = ae.ys[k] - ae.groundYs[k];
-              if (lift > maxLift) maxLift = lift;
-              if (lift > 2.0 && ae.ys[k] < minLiftedY) minLiftedY = ae.ys[k];
-            }
-            if (maxLift > runawayLiftThresh && minLiftedY > bridgeMaxY + 0.5) {
-              droppedKeys.add(ae.edgeKey);
-            }
-          }
-          if (droppedKeys.size > 0) {
-            fbAccessEdges = classicSolved.accessEdges.filter((ae) => !droppedKeys.has(ae.edgeKey));
-            fbEdges = classicSolved.edges.filter((e) => !droppedKeys.has(e.edgeKey));
-            fbEdgesByOsmId = new Map<number, SolvedGroupEdge[]>();
-            for (let ei = 0; ei < fbEdges.length; ei++) {
-              const e = fbEdges[ei];
-              let arr = fbEdgesByOsmId.get(e.osmId);
-              if (!arr) {
-                arr = [];
-                fbEdgesByOsmId.set(e.osmId, arr);
-              }
-              arr.push(e);
-            }
-          }
-        }
-        return {
-          ...classicSolved,
-          edges: fbEdges,
-          accessEdges: fbAccessEdges,
-          edgesByOsmId: fbEdgesByOsmId,
-          info: {
-            ...classicSolved.info,
-            underpassRelation: clrInfo.relation,
-            fallbackToClassic: true,
-            pendingNote: `acceso corto/pendiente: usa alturas del clásico (gálibo ${expClrLabel} → ${clsClrLabel})`,
-          },
-        };
-      }
-    }
+    const fallback = tryFallbackToClassicBridgeSolutionExperimental(
+      nodes,
+      impossible,
+      clrInfo.relation,
+      BRIDGE_DECK_THICKNESS_M,
+      () =>
+        solveSingleBridgeGroup(
+          raw,
+          fingerprint,
+          roadGrid,
+          endpointGrid,
+          railGrid,
+          waterGrid,
+          lowerGroups,
+          sampleFieldY,
+          sampleTerrainY,
+          accessRoadHeightLookup,
+          coverage,
+          false
+        )
+    );
+    if (fallback) return fallback;
   }
 
   let groupMinClearance: number | null = null;
@@ -3951,99 +3854,12 @@ export function solveBridgeProfilesFromApproaches(
   //     a vertical cliff right at the junction polygon edge. Smoothly re-lock any non-abutment
   //     junction-bound endpoint of a modified access profile back to the junction surface.
   if (experimental && modifiedAccessProfiles.size > 0) {
-    const smoothstep01 = (t: number): number => {
-      const c = t <= 0 ? 0 : t >= 1 ? 1 : t;
-      return c * c * (3 - 2 * c);
-    };
-    const isNearAnyBridgeEndpoint = (x: number, z: number): boolean => {
-      for (let bi = 0; bi < profiles.length; bi++) {
-        const bp = profiles[bi];
-        if (!bp.isBridge || bp.count < 2) continue;
-        if (Math.hypot(bp.xs[0] - x, bp.zs[0] - z) <= 2.0) return true;
-        const bl = bp.count - 1;
-        if (Math.hypot(bp.xs[bl] - x, bp.zs[bl] - z) <= 2.0) return true;
-      }
-      return false;
-    };
-    modifiedAccessProfiles.forEach((mi) => {
-      const ap = profiles[mi];
-      if (!ap || ap.isBridge || ap.road.tunnel || ap.count < 2) return;
-      const bind = bindings[mi];
-      if (!bind) return;
-      const last = ap.count - 1;
-      const totalLen = ap.dists[last];
-      const hasStart = Boolean(
-        bind.startJunction &&
-          bind.startLeg &&
-          (!experimental || (bind.startVirtualDistM ?? 0) === 0)
-      );
-      const hasEnd = Boolean(
-        bind.endJunction &&
-          bind.endLeg &&
-          (!experimental || (bind.endVirtualDistM ?? 0) === 0)
-      );
-      if (!hasStart && !hasEnd) return;
-      const startIsAbut = isNearAnyBridgeEndpoint(ap.xs[0], ap.zs[0]);
-      const endIsAbut = isNearAnyBridgeEndpoint(ap.xs[last], ap.zs[last]);
-      let changed = false;
-
-      const relock = (atStart: boolean) => {
-        const j = atStart ? bind.startJunction! : bind.endJunction!;
-        const leg = atStart ? bind.startLeg! : bind.endLeg!;
-        const endIdx = atStart ? 0 : last;
-        const targetC = evalJunctionSurfaceY(j, leg.cutX, leg.cutZ);
-        const targetL = evalJunctionSurfaceY(
-          j,
-          atStart ? leg.rightX : leg.leftX,
-          atStart ? leg.rightZ : leg.leftZ
-        );
-        const targetR = evalJunctionSurfaceY(
-          j,
-          atStart ? leg.leftX : leg.rightX,
-          atStart ? leg.leftZ : leg.rightZ
-        );
-        const dy = targetC - ap.ys[endIdx];
-        const dL = targetL - ap.leftYs[endIdx];
-        const dR = targetR - ap.rightYs[endIdx];
-        if (Math.abs(dy) <= 0.005 && Math.abs(dL) <= 0.005 && Math.abs(dR) <= 0.005) return;
-
-        const minL = Math.max(12.0, 2.0 * ap.road.widthM);
-        const slopeL = (1.5 * Math.abs(dy)) / 0.12;
-        const rawL = Math.max(minL, Math.min(48.0, slopeL));
-        const capLen = (hasStart && hasEnd) || (atStart ? endIsAbut : startIsAbut)
-          ? totalLen * 0.5
-          : totalLen;
-        const L = Math.min(capLen, rawL);
-
-        if (atStart) {
-          for (let k = 0; k < ap.count; k++) {
-            const d = ap.dists[k];
-            if (d > L) break;
-            const w = L > 1e-4 ? smoothstep01(1 - d / L) : 1;
-            ap.ys[k] += dy * w;
-            ap.leftYs[k] += dL * w;
-            ap.rightYs[k] += dR * w;
-          }
-        } else {
-          for (let k = last; k >= 0; k--) {
-            const d = totalLen - ap.dists[k];
-            if (d > L) break;
-            const w = L > 1e-4 ? smoothstep01(1 - d / L) : 1;
-            ap.ys[k] += dy * w;
-            ap.leftYs[k] += dL * w;
-            ap.rightYs[k] += dR * w;
-          }
-        }
-        ap.ys[endIdx] = targetC;
-        ap.leftYs[endIdx] = targetL;
-        ap.rightYs[endIdx] = targetR;
-        changed = true;
-      };
-
-      if (hasStart && !startIsAbut) relock(true);
-      if (hasEnd && !endIsAbut) relock(false);
-      if (changed) recomputeNormals(ap);
-    });
+    relockModifiedAccessRoadsToJunctionsExperimental(
+      profiles,
+      bindings,
+      modifiedAccessProfiles,
+      recomputeNormals
+    );
   }
 
   // Deterministic order of impossible bridges & groups
