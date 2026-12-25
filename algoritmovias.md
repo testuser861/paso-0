@@ -39,7 +39,7 @@ Al leer este archivo, **debes ejecutar automáticamente el flujo completo de la 
 | `src/world/streaming/aburraGeometry.ts` | Generador principal de geometría procedural: calzadas, perfiles conformados, aceras rectas (`emitSideSegment`), esquinas curvas (`emitCornerSidewalkFan`, `emitTaperedCornerSidewalk`), recorte (`buildSidewalkClipIndex`, `emitClippedSidewalkTopTri`) y muestreo de borde vecino (`sampleClampedSidewalkWidth`, `sampleMiteredEdgeHitOnSeg`). |
 | `src/world/streaming/experimentalRoads.ts` | Preprocesado y reglas aisladas del algoritmo experimental (`experimental: true`). |
 | `src/world/streaming/roadJunctions.ts` | Construcción del grafo y polígonos de intersecciones (`evalJunctionSurfaceY`, esquinas, patas). |
-| `src/world/streaming/geometryCache.ts` | Caché IndexedDB LRU (`GEOMETRY_GENERATOR_VERSION` actual: **`28`**). Separada con sufijo `:exp` para experimental. |
+| `src/world/streaming/geometryCache.ts` | Caché IndexedDB LRU (`GEOMETRY_GENERATOR_VERSION` actual: **`29`**). Separada con sufijo `:exp` para experimental. |
 | `src/world/streaming/experimentalRoads.test.ts` | Suite de regresión (6/6 tests): identidad byte a byte del clásico en `9_63`, bordes sin cruces falsos, puentes, laderas, costuras en `9_65` y transiciones suaves de aceras mixtas en `9_65`. |
 | `tools/red-vial/audit.ts` | Auditoría global de invariantes `I1..I16` sobre muestra representativa de 51 tiles (`--muestra --experimental --resumen`). |
 | `src/world/streaming/redVialAudit.ts` | Definición de invariantes `I1..I16` (solo lectura; no modificar). |
@@ -94,18 +94,22 @@ Al leer este archivo, **debes ejecutar automáticamente el flujo completo de la 
     - En `buildJunctionGeometryAndMarkings` (`fixWinding = true`), se omiten los triángulos degenerados colineales (`|area2| < 1e-4`) y los faldones de terraplén cuya normal exterior `0.25 m` caiga dentro de una calzada vehicular adyacente al mismo nivel (`|jY - roadY| <= 1.2 m`).
     - En `9_64` (`j_315192 c1`, `1308762946` ↔ `1308762947`), elimina la aleta curva saliente (`poly[5..9]`), el ensanche diagonal en `k=0`, el escalón de **`+5.3 cm`** (`R` vs `J`), los faldones inferiores (`d=0.446 m`) y el solape z-fighting (`#=0`, `R&J>5mm=0`, `R&R=0`, `innerHoles=0`, `skirts=0`, `0` píxeles z-fighting en raycast 3D). En 51 tiles baja **`I5`** de `13091` a **`12944`** (**`-147`**), **`I3`** de `214.41` a **`212.16 m²`** (**`-2.25 m²`**), **`I2`** de `42277` a **`42261`** (`-16`), **`I14`** de `1569` a **`1556`** (`-13`) e **`I12`** de `146.2` a **`146.1 m²`**.
 
+12. **No sobrescribir accesos de puente no elevados con la línea base de terreno crudo (`bridgeSolver.ts`):**
+    - En `solveBridgeProfilesFromApproaches` (`experimental = true`), se añade `projectOntoSolvedEdgeSample` (que devuelve `y` y `groundY`). Como `solveBridgeGroupsInWorld` usa el terreno crudo (`sampleTerrainY + 0.15`) como `groundY` cuando los tiles vecinos no aportan `sampleFieldY`, los tramos de acceso sin elevación real de rampa (`y - groundY <= 0.05 m`) ahora se omiten y conservan el campo suavizado de 8 vecinos; entre `0.05` y `0.50 m` se aplica mezcla lineal hacia `sample.y`, y a partir de `>= 0.50 m` se aplica el valor completo de la rampa.
+    - En `9_64 ↔ 9_65` (`Carrera 50` `1323551535`, ligada al puente `1323551536` a `128.5 m` dentro de `9_65`, fuera del margen `BRIDGE_TILE_MARGIN_M = 60 m` de `9_64`), elimina el escalón vertical de **`+53.8 cm`** en calzada y ambas aceras (**`0.04 cm`** final), el salto de terreno nivelado de `45.2 cm` (**`0.0 cm`** bajo calzada/aceras, **`7.2 cm`** junto al sendero), la brecha de la fila 8 en el raycast 3D (`0` huecos) y reduce el salto del sendero `1503819924` de `48.2 cm` a `12.05 cm`. En 51 tiles baja **`I1`** de `31` a **`29`** (`-2`), **`I5`** de `12944` a **`12939`** (`-5`), **`I9`** de `1558` a **`1555`** (`-3`) y sube **`I6`** a **`89.76%`** (`+0.13%`).
+
 ### Último baseline verificado
-- **`GEOMETRY_GENERATOR_VERSION`:** `28`
+- **`GEOMETRY_GENERATOR_VERSION`:** `29`
 - **Tests:** `npx tsx --test src/world/streaming/experimentalRoads.test.ts` → **6/6 PASS**
-- **Auditoría 51 tiles** (`npx tsx tools/red-vial/audit.ts --muestra --experimental --resumen`, `102.1 s`):
-  - `I1 = 31` (antes `40` en gen=24/23/22/21/20, `43` en gen=19, `52` en gen=18, `75` en gen=17; **`-9` / `-22.5%`**)
-  - `I2 = 42261` (antes `42277` en gen=27, `42278` en gen=26, `42308` en gen=25, `42331` en gen=24)
+- **Auditoría 51 tiles** (`npx tsx tools/red-vial/audit.ts --muestra --experimental --resumen`, `105.5 s`):
+  - `I1 = 29` (antes `31` en gen=28..25, `40` en gen=24..20, `43` en gen=19, `52` en gen=18, `75` en gen=17; **`-2` vs gen=28**)
+  - `I2 = 43344` (antes `42261` en gen=28, `42277` en gen=27, `42278` en gen=26)
   - `I3 = 212.16 m²` (antes `214.41 m²` en gen=27, `215.7 m²` en gen=26, `588.05 m²` en gen=25; **`-63.9%` vs gen=25**)
   - `I4 = 257.34 m²` (antes `257.09 m²` en gen=27, `279.4 m²` en gen=26/25, `311.21 m²` en gen=21; **`-7.9%` vs gen=26**)
-  - `I5 = 12944` (antes `13091` en gen=27, `13113` en gen=26, `13318` en gen=25, `13954` en gen=22; **`-147` / `-1.1%`**)
-  - `I6 = 89.63 %` (antes `89.67 %` en gen=27, `89.65 %` en gen=26)
-  - `I7 = 36` | `I8 = 29` | `I9 = 1558` (antes `1559` en gen=21) | `I10 = 18` | `I11 = 3`
-  - `I12 = 146.1 m²` (antes `146.2 m²` en gen=27, `147.69 m²` en gen=21) | `I13 = 16412` (antes `16416` en gen=24) | `I14 = 1556` (antes `1569` en gen=27, `1565` en gen=26, `1607` en gen=25) | `I15 = 99.61 % (PASS)` | `I16 = 0 %`
+  - `I5 = 12939` (antes `12944` en gen=28, `13091` en gen=27, `13113` en gen=26, `13318` en gen=25, `13954` en gen=22)
+  - `I6 = 89.76 %` (antes `89.63 %` en gen=28, `89.67 %` en gen=27, `89.65 %` en gen=26)
+  - `I7 = 36` | `I8 = 29` | `I9 = 1555` (antes `1558` en gen=28, `1559` en gen=21) | `I10 = 18` | `I11 = 3`
+  - `I12 = 146.1 m²` (antes `146.2 m²` en gen=27, `147.69 m²` en gen=21) | `I13 = 16414` (antes `16412` en gen=28) | `I14 = 1556` (antes `1569` en gen=27, `1565` en gen=26, `1607` en gen=25) | `I15 = 99.61 % (PASS)` | `I16 = 0 %`
 
 ---
 

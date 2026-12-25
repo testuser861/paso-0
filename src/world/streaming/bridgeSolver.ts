@@ -2877,28 +2877,42 @@ export function computeSmartBridgePillars(
 // Binding solved world groups onto a tile's local ConformedRoadProfile[]
 // ============================================================================
 
+function projectOntoSolvedEdgeSample(
+  wx: number,
+  wz: number,
+  edges: ReadonlyArray<SolvedGroupEdge>,
+  maxDistM = 2.0
+): { y: number; groundY: number } | null {
+  let bestDist = maxDistM;
+  let best: { y: number; groundY: number } | null = null;
+  for (let ei = 0; ei < edges.length; ei++) {
+    const e = edges[ei];
+    const xs = e.xs;
+    const zs = e.zs;
+    const ys = e.ys;
+    const groundYs = e.groundYs;
+    for (let k = 0; k < xs.length - 1; k++) {
+      const { dist, t } = pointToSegDistXZ(wx, wz, xs[k], zs[k], xs[k + 1], zs[k + 1]);
+      if (dist <= bestDist) {
+        bestDist = dist;
+        best = {
+          y: ys[k] * (1 - t) + ys[k + 1] * t,
+          groundY: groundYs[k] * (1 - t) + groundYs[k + 1] * t,
+        };
+      }
+    }
+  }
+  return best;
+}
+
 function projectOntoSolvedEdge(
   wx: number,
   wz: number,
   edges: ReadonlyArray<SolvedGroupEdge>,
   maxDistM = 2.0
 ): number | null {
-  let bestDist = maxDistM;
-  let bestY: number | null = null;
-  for (let ei = 0; ei < edges.length; ei++) {
-    const e = edges[ei];
-    const xs = e.xs;
-    const zs = e.zs;
-    const ys = e.ys;
-    for (let k = 0; k < xs.length - 1; k++) {
-      const { dist, t } = pointToSegDistXZ(wx, wz, xs[k], zs[k], xs[k + 1], zs[k + 1]);
-      if (dist <= bestDist) {
-        bestDist = dist;
-        bestY = ys[k] * (1 - t) + ys[k + 1] * t;
-      }
-    }
-  }
-  return bestY;
+  const s = projectOntoSolvedEdgeSample(wx, wz, edges, maxDistM);
+  return s ? s.y : null;
 }
 
 const appliedUnderpassDrops = new WeakMap<ConformedRoadProfile, Float32Array>();
@@ -3261,12 +3275,30 @@ export function solveBridgeProfilesFromApproaches(
             if (!matchesChain) continue;
           }
           const eList = g.accessEdges.filter((e) => e.osmId === p.road.osmId);
-          const sy = projectOntoSolvedEdge(wx, wz, eList, 1.5);
-          if (sy === null) continue;
-          const diff = sy - p.ys[k];
-          if (diff > 0.005 && diff > bestDiff) {
-            bestDiff = diff;
-            bestY = sy;
+          if (experimental) {
+            const sample = projectOntoSolvedEdgeSample(wx, wz, eList, 1.5);
+            if (!sample) continue;
+            // Only apply bridge-solver heights where the solver genuinely lifted the access
+            // above its raw-terrain baseline; otherwise preserve the smoothed 8-neighbor road
+            // field so neighboring tiles outside BRIDGE_TILE_MARGIN_M match seamlessly.
+            const solverLift = sample.y - sample.groundY;
+            if (solverLift <= 0.05) continue;
+            const rawDiff = sample.y - p.ys[k];
+            if (rawDiff <= 0.005) continue;
+            const blend = solverLift >= 0.5 ? 1.0 : (solverLift - 0.05) / 0.45;
+            const diff = rawDiff * blend;
+            if (diff > 0.005 && diff > bestDiff) {
+              bestDiff = diff;
+              bestY = p.ys[k] + diff;
+            }
+          } else {
+            const sy = projectOntoSolvedEdge(wx, wz, eList, 1.5);
+            if (sy === null) continue;
+            const diff = sy - p.ys[k];
+            if (diff > 0.005 && diff > bestDiff) {
+              bestDiff = diff;
+              bestY = sy;
+            }
           }
         }
         if (bestY !== null) {
