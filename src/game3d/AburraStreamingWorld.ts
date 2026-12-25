@@ -536,6 +536,7 @@ export class AburraStreamingWorld {
   private showInvariantColors = false;
   private roadMode: RoadNetworkMode = 'clasico';
   private experimentalRoads = false;
+  private experimentalRoadsGlobal = false;
   private experimentalActiveTileKeys = new Set<string>();
   private editStore: TileEditStore | null = null;
   private readonly tileMountedListeners = new Set<(tileKey: string) => void>();
@@ -2387,11 +2388,7 @@ export class AburraStreamingWorld {
     return this.streamer.getUseDtmFlag();
   }
 
-  /** Toggles between classic and experimental Skylines-style road network generation and rebuilds tiles. */
-  setRoadMode(mode: RoadNetworkMode, focusX?: number, focusZ?: number): void {
-    if (this.roadMode === mode) return;
-    this.roadMode = mode;
-
+  private resetAndRebuildAllTiles(focusX?: number, focusZ?: number): void {
     this.pendingAsyncBuilds.forEach((pending) => {
       pending.cancelled = true;
       if (pending.cacheTimerId !== null) {
@@ -2425,12 +2422,42 @@ export class AburraStreamingWorld {
     this.syncFromStreamer();
   }
 
+  /** Toggles between classic and experimental Skylines-style road network generation and rebuilds tiles. */
+  setRoadMode(mode: RoadNetworkMode, focusX?: number, focusZ?: number): void {
+    if (this.roadMode === mode) return;
+    this.roadMode = mode;
+    if (mode !== 'clasico' && this.experimentalRoadsGlobal) {
+      this.experimentalRoadsGlobal = false;
+    }
+    this.resetAndRebuildAllTiles(focusX, focusZ);
+  }
+
   getRoadMode(): RoadNetworkMode {
     return this.roadMode;
   }
 
+  /**
+   * In-game Dev Menu switch: applies the experimental road algorithm globally across all streamed
+   * tiles (forces classic road mode when enabled). Never writes to edits/ or classic cache.
+   */
+  setExperimentalRoadsGlobal(enabled: boolean, focusX?: number, focusZ?: number): void {
+    const needsClassic = enabled && this.roadMode !== 'clasico';
+    if (this.experimentalRoadsGlobal === enabled && !needsClassic) return;
+    this.experimentalRoadsGlobal = enabled;
+    if (needsClassic) {
+      this.roadMode = 'clasico';
+    }
+    this.resetAndRebuildAllTiles(focusX, focusZ);
+  }
+
+  getExperimentalRoadsGlobal(): boolean {
+    return this.experimentalRoadsGlobal;
+  }
+
   private isTileExperimental(key: string): boolean {
-    return this.experimentalRoads && this.roadMode === 'clasico' && this.experimentalActiveTileKeys.has(key);
+    if (this.roadMode !== 'clasico') return false;
+    if (this.experimentalRoadsGlobal) return true;
+    return this.experimentalRoads && this.experimentalActiveTileKeys.has(key);
   }
 
   private computeTileAndNeighbors(tileKey: string): string[] {
@@ -2916,9 +2943,11 @@ export class AburraStreamingWorld {
     const junctionSummaries: DiagnosticJunctionSummary[] = [];
     const bridgeInfosByOsmId = new Map<number, BridgeGroupInfo>();
     const loadedNearTiles: string[] = [];
-    const experimentalActiveTiles = this.experimentalRoads
-      ? Array.from(this.experimentalActiveTileKeys).sort()
-      : [];
+    const experimentalActiveTiles = this.experimentalRoadsGlobal
+      ? Array.from(this.tileRigs.keys()).sort()
+      : this.experimentalRoads
+        ? Array.from(this.experimentalActiveTileKeys).sort()
+        : [];
     const dtmAvailable = this.hasDtmAvailable();
     if (!manifest) {
       return {

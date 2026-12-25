@@ -562,6 +562,9 @@ export const CaldasWorld: React.FC<CaldasWorldProps> = ({
   const [showInvariantColors, setShowInvariantColors] = useState(false);
   const [useDtm, setUseDtm] = useState(true);
   const [roadMode, setRoadMode] = useState<'clasico' | 'skylines' | 'hibrido'>('clasico');
+  const [experimentalRoads, setExperimentalRoads] = useState(false);
+  const experimentalRoadsRef = useRef(false);
+  experimentalRoadsRef.current = experimentalRoads;
   const [labModeOpen, setLabModeOpen] = useState(false);
   const [labUiSnapshot, setLabUiSnapshot] = useState<LabUiSnapshot | null>(null);
   const labControllerRef = useRef<LabModeController | null>(null);
@@ -1661,14 +1664,33 @@ export const CaldasWorld: React.FC<CaldasWorldProps> = ({
   }, []);
 
   const handleDevToggleRoadMode = useCallback(() => {
-    setRoadMode((prev) => {
-      const next: 'clasico' | 'skylines' | 'hibrido' =
-        prev === 'clasico' ? 'skylines' : prev === 'skylines' ? 'hibrido' : 'clasico';
-      const adapter = engineRef.current?.getValleAdapter();
-      adapter?.setRoadMode(next);
-      return next;
-    });
-  }, []);
+    const adapter = engineRef.current?.getValleAdapter();
+    const current = adapter?.getRoadMode() ?? roadMode;
+    const next: 'clasico' | 'skylines' | 'hibrido' =
+      current === 'clasico' ? 'skylines' : current === 'skylines' ? 'hibrido' : 'clasico';
+    if (next !== 'clasico' && experimentalRoadsRef.current) {
+      experimentalRoadsRef.current = false;
+      setExperimentalRoads(false);
+    }
+    setRoadMode(next);
+    adapter?.setRoadMode(next);
+  }, [roadMode]);
+
+  const handleDevToggleExperimentalRoads = useCallback(() => {
+    const next = !experimentalRoadsRef.current;
+    experimentalRoadsRef.current = next;
+    setExperimentalRoads(next);
+    const adapter = engineRef.current?.getValleAdapter();
+    adapter?.setExperimentalRoadsGlobal(next);
+    if (next) {
+      setRoadMode('clasico');
+    }
+    showToast(
+      next
+        ? 'Algoritmo de vías nuevo (experimental) activado'
+        : 'Algoritmo de vías clásico restaurado'
+    );
+  }, [showToast]);
 
   const handleOpenLabMode = useCallback(() => {
     try {
@@ -3375,6 +3397,8 @@ export const CaldasWorld: React.FC<CaldasWorldProps> = ({
               onToggleUseDtm={handleDevToggleUseDtm}
               roadMode={roadMode}
               onToggleRoadMode={handleDevToggleRoadMode}
+              experimentalRoads={experimentalRoads}
+              onToggleExperimentalRoads={handleDevToggleExperimentalRoads}
               onOpenLabMode={handleOpenLabMode}
               onClearTreeCache={handleDevClearTreeCache}
               onClearGeometryCache={handleDevClearGeometryCache}

@@ -1199,3 +1199,173 @@ test('10. experimental mode balances secondary hillside road retaining walls to 
   assert.ok(walls910.length <= 1, `Expected exp 10_60 hairpin 910056576 to avoid double-sided trench walls (<= 1), got ${walls910.length}`);
 });
 
+test('11. experimental mode reconciles cut walls to graded terrain and sanitizes wing walls (10_61/10_60)', async () => {
+  const streamer = makeDiskStreamer();
+  for (const [key, maxTris, maxWalls] of [['10_61', 300, 2], ['10_60', 400, 2]] as const) {
+    const t = await loadTileWithNeighbors(streamer, key);
+    const exp = buildTileNearGeometryBundle(
+      t.tile, t.grid, t.manifest.tileSize, t.manifest.heightSpacing,
+      t.neighbors, t.graph, t.neighborTiles, null, 'clasico', false, true
+    );
+    const gGrid: DecodedHeightGrid = { ...t.grid, heightsY: exp.gradedHeightsY };
+    const walls = exp.retainingWallPolylines ?? [];
+    assert.ok(walls.length <= maxWalls, `Expected exp ${key} retaining wall count <= ${maxWalls}, got ${walls.length}`);
+    const rwTris = (exp.retainingWalls?.positions?.length ?? 0) / 9;
+    assert.ok(rwTris <= maxTris, `Expected exp ${key} retainingWalls tris <= ${maxTris}, got ${rwTris}`);
+
+    for (const wp of walls) {
+      if (wp.kind !== 'cut') continue;
+      for (let i = 0; i < wp.xs.length; i++) {
+        const x = wp.xs[i], z = wp.zs[i], nx = wp.nxs[i], nz = wp.nzs[i];
+        const behind = Math.max(
+          sampleLocalY(gGrid, t.manifest.tileSize, x + nx * 0.5, z + nz * 0.5),
+          sampleLocalY(gGrid, t.manifest.tileSize, x + nx * 1.5, z + nz * 1.5),
+          sampleLocalY(gGrid, t.manifest.tileSize, x + nx * 2.5, z + nz * 2.5),
+          sampleLocalY(gGrid, t.manifest.tileSize, x + nx * 3.5, z + nz * 3.5)
+        );
+        assert.ok(
+          wp.yTops[i] - behind <= 0.6,
+          `Expected exp ${key} cut wall top to stay flush with graded earth behind it (delta=${(wp.yTops[i] - behind).toFixed(2)} m)`
+        );
+      }
+    }
+
+    for (const seg of exp.retainingWallSegments ?? []) {
+      if (!seg.isWingWall) continue;
+      const wp = seg.polylineIndex !== undefined ? walls[seg.polylineIndex] : undefined;
+      const endH = wp
+        ? Math.max(wp.yTops[0] - wp.yBots[0], wp.yTops[wp.xs.length - 1] - wp.yBots[wp.xs.length - 1])
+        : 0;
+      const wingH = seg.yTop - seg.yBot;
+      assert.ok(
+        wingH <= endH + 1.0,
+        `Expected exp ${key} wing wall height (${wingH.toFixed(2)} m) <= wall end height (${endH.toFixed(2)} m) + 1.0 m`
+      );
+    }
+  }
+});
+
+test('12. experimental mode preserves bridge approach road stubs and transitions ground-to-bridge sidewalks smoothly (9_62)', async () => {
+  const streamer = makeDiskStreamer();
+  const t962 = await loadTileWithNeighbors(streamer, '9_62');
+
+  const exp = buildTileNearGeometryBundle(
+    t962.tile, t962.grid, t962.manifest.tileSize, t962.manifest.heightSpacing,
+    t962.neighbors, t962.graph, t962.neighborTiles, null, 'clasico', false, true
+  );
+  const cx = t962.tile.centerX;
+  const cz = t962.tile.centerZ;
+  const nearX = -5131.27 - cx;
+  const nearZ = 13432.13 - cz;
+  const farX = -5135.87 - cx;
+  const farZ = 13422.83 - cz;
+
+  // Classic mode stays unaffected (sanity check that both builds succeed and exp differs)
+  const cls = buildTileNearGeometryBundle(
+    t962.tile, t962.grid, t962.manifest.tileSize, t962.manifest.heightSpacing,
+    t962.neighbors, t962.graph, t962.neighborTiles, null, 'clasico', false, false
+  );
+  assert.ok(cls.roads && exp.roads, 'Expected roads geometry in both classic and experimental 9_62');
+  assert.ok(exp.sidewalks && exp.bridges, 'Expected sidewalks and bridges geometry in exp 9_62');
+
+  // 1) Near-end gap between bridge 406657856 and junction j_314356 must be closed by upward road triangles
+  const rPos = exp.roads.positions;
+  const rNrm = exp.roads.normals;
+  let stubTris = 0;
+  let minDistToBridgeNear = Infinity;
+  let nearRoadY = NaN;
+  for (let i = 0; i < rPos.length; i += 9) {
+    const ny = (rNrm[i + 1] + rNrm[i + 4] + rNrm[i + 7]) / 3;
+    if (ny < 0.85) continue;
+    const mx = (rPos[i] + rPos[i + 3] + rPos[i + 6]) / 3;
+    const my = (rPos[i + 1] + rPos[i + 4] + rPos[i + 7]) / 3;
+    const mz = (rPos[i + 2] + rPos[i + 5] + rPos[i + 8]) / 3;
+    const worldZ = mz + cz;
+    const worldX = mx + cx;
+    if (worldX >= -5135 && worldX <= -5126 && worldZ >= 13431 && worldZ <= 13436) {
+      stubTris++;
+      const d = Math.hypot(mx - nearX, mz - nearZ);
+      if (d < minDistToBridgeNear) {
+        minDistToBridgeNear = d;
+        nearRoadY = my;
+      }
+    }
+  }
+  assert.ok(stubTris >= 2, `Expected >= 2 upward road triangles closing 406656790 approach gap, got ${stubTris}`);
+  assert.ok(minDistToBridgeNear <= 2.5, `Expected approach road near bridge abutment <= 2.5 m, got ${minDistToBridgeNear.toFixed(2)} m`);
+  assert.ok(Math.abs(nearRoadY - 439.538) <= 0.6, `Expected approach road Y near bridge abutment (~439.54), got ${nearRoadY.toFixed(3)}`);
+
+  // 2) Ground sidewalks touching both ends of bridge 406657856 must stay at full curb height (not pinched to 0.001 m)
+  const swPos = exp.sidewalks.positions;
+  const swNrm = exp.sidewalks.normals;
+  const checkSidewalkEnd = (label: string, ex: number, ez: number, refRoadY: number, dirX: number, dirZ: number) => {
+    let maxTopY = -Infinity;
+    let maxSideWidth = 0;
+    for (let i = 0; i < swPos.length; i += 9) {
+      const ny = (swNrm[i + 1] + swNrm[i + 4] + swNrm[i + 7]) / 3;
+      if (ny < 0.85) continue;
+      const mx = (swPos[i] + swPos[i + 3] + swPos[i + 6]) / 3;
+      const mz = (swPos[i + 2] + swPos[i + 5] + swPos[i + 8]) / 3;
+      // Only consider points close to this bridge abutment
+      if (Math.hypot(mx - ex, mz - ez) > 6.5) continue;
+      for (let k = 0; k < 9; k += 3) {
+        const vx = swPos[i + k], vy = swPos[i + k + 1], vz = swPos[i + k + 2];
+        if (Math.hypot(vx - ex, vz - ez) > 5.5) continue;
+        // Project lateral distance perpendicular to bridge axis
+        const dx = vx - ex, dz = vz - ez;
+        const along = dx * dirX + dz * dirZ;
+        if (Math.abs(along) > 1.8) continue;
+        const lat = Math.abs(dx * -dirZ + dz * dirX);
+        if (lat >= 3.2 && lat <= 5.2) {
+          if (vy > maxTopY) maxTopY = vy;
+          const swW = lat - 3.5;
+          if (swW > maxSideWidth) maxSideWidth = swW;
+        }
+      }
+    }
+    assert.ok(
+      maxTopY >= refRoadY + 0.12,
+      `Expected ${label} sidewalk at bridge abutment to keep full curb height (>= ${(refRoadY + 0.12).toFixed(3)}), got ${maxTopY.toFixed(3)}`
+    );
+    assert.ok(
+      maxSideWidth >= 1.0 && maxSideWidth <= 2.1,
+      `Expected ${label} sidewalk width near bridge abutment in [1.0, 2.1] m, got ${maxSideWidth.toFixed(3)} m`
+    );
+  };
+
+  const bdx = farX - nearX;
+  const bdz = farZ - nearZ;
+  const blen = Math.hypot(bdx, bdz);
+  checkSidewalkEnd('near (406656790)', nearX, nearZ, 439.538, bdx / blen, bdz / blen);
+  checkSidewalkEnd('far (1411368543)', farX, farZ, 439.615, bdx / blen, bdz / blen);
+
+  // 3) Bridge parapet vertices (concrete mesh stored in tunnelPortals) right at the joined abutments must ramp smoothly from curb height instead of jumping to +0.85 m
+  assert.ok(exp.tunnelPortals, 'Expected tunnelPortals (bridge concrete parapets) geometry in exp 9_62');
+  const brPos = exp.tunnelPortals.positions;
+  let nearMinParapetTop = Infinity;
+  let farMinParapetTop = Infinity;
+  for (let i = 0; i < brPos.length; i += 3) {
+    const vx = brPos[i], vy = brPos[i + 1], vz = brPos[i + 2];
+    const dn = Math.hypot(vx - nearX, vz - nearZ);
+    if (dn <= 5.5 && vy > 439.538 + 0.05) {
+      const dx = vx - nearX, dz = vz - nearZ;
+      const lat = Math.abs(dx * -(bdz / blen) + dz * (bdx / blen));
+      if (lat >= 4.2 && lat <= 5.0 && vy < nearMinParapetTop) nearMinParapetTop = vy;
+    }
+    const df = Math.hypot(vx - farX, vz - farZ);
+    if (df <= 5.5 && vy > 439.615 + 0.05) {
+      const dx = vx - farX, dz = vz - farZ;
+      const lat = Math.abs(dx * -(bdz / blen) + dz * (bdx / blen));
+      if (lat >= 4.2 && lat <= 5.0 && vy < farMinParapetTop) farMinParapetTop = vy;
+    }
+  }
+  assert.ok(
+    nearMinParapetTop <= 439.538 + 0.18,
+    `Expected near parapet abutment to start flush near sidewalk top (<= ${(439.538 + 0.18).toFixed(3)}), got ${nearMinParapetTop.toFixed(3)}`
+  );
+  assert.ok(
+    farMinParapetTop <= 439.615 + 0.18,
+    `Expected far parapet abutment to start flush near sidewalk top (<= ${(439.615 + 0.18).toFixed(3)}), got ${farMinParapetTop.toFixed(3)}`
+  );
+});
+

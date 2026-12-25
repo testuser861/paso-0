@@ -2373,6 +2373,23 @@ export function splitAndTrimRoadsAtJunctions(
     return false;
   };
 
+  const touchesBridgeEndpoint = (x: number, z: number): boolean => {
+    for (let j = 0; j < roads.length; j++) {
+      const o = roads[j];
+      if (!o.bridge || o.tunnel) continue;
+      const op = o.ptsDm;
+      const on = Math.floor(op.length / 2);
+      if (on < 2) continue;
+      if (
+        Math.hypot(op[0] * 0.1 - x, op[1] * 0.1 - z) <= 1.5 ||
+        Math.hypot(op[(on - 1) * 2] * 0.1 - x, op[(on - 1) * 2 + 1] * 0.1 - z) <= 1.5
+      ) {
+        return true;
+      }
+    }
+    return false;
+  };
+
   interface PendingLegContinuation {
     junction: ComputedJunction;
     leg: JunctionLeg;
@@ -2630,10 +2647,13 @@ export function splitAndTrimRoadsAtJunctions(
           ((startLeg &&
             !endLeg &&
             (touchesOtherRoadEndpoint(i, runX[runX.length - 1], runZ[runZ.length - 1]) ||
+              touchesBridgeEndpoint(runX[runX.length - 1], runZ[runZ.length - 1]) ||
               isOnTileBorder(runX[runX.length - 1], runZ[runZ.length - 1]))) ||
             (endLeg &&
               !startLeg &&
-              (touchesOtherRoadEndpoint(i, runX[0], runZ[0]) || isOnTileBorder(runX[0], runZ[0]))));
+              (touchesOtherRoadEndpoint(i, runX[0], runZ[0]) ||
+                touchesBridgeEndpoint(runX[0], runZ[0]) ||
+                isOnTileBorder(runX[0], runZ[0]))));
         if (!keepConnected) {
           startIdx = endIdx;
           continue;

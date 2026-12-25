@@ -39,8 +39,8 @@ Al leer este archivo, **debes ejecutar automáticamente el flujo completo de la 
 | `src/world/streaming/aburraGeometry.ts` | Generador principal de geometría procedural: calzadas, perfiles conformados, aceras rectas (`emitSideSegment`), esquinas curvas (`emitCornerSidewalkFan`, `emitTaperedCornerSidewalk`), recorte (`buildSidewalkClipIndex`, `emitClippedSidewalkTopTri`) y muestreo de borde vecino (`sampleClampedSidewalkWidth`, `sampleMiteredEdgeHitOnSeg`). |
 | `src/world/streaming/experimentalRoads.ts` | Preprocesado y reglas aisladas del algoritmo experimental (`experimental: true`). |
 | `src/world/streaming/roadJunctions.ts` | Construcción del grafo y polígonos de intersecciones (`evalJunctionSurfaceY`, esquinas, patas). |
-| `src/world/streaming/geometryCache.ts` | Caché IndexedDB LRU (`GEOMETRY_GENERATOR_VERSION` actual: **`34`**). Separada con sufijo `:exp` para experimental. |
-| `src/world/streaming/experimentalRoads.test.ts` | Suite de regresión (10/10 tests): identidad byte a byte del clásico en `9_63`, bordes sin cruces falsos, puentes, laderas, costuras en `9_65`, transiciones suaves de aceras mixtas en `9_65`, deduplicación de aceras paralelas `cls=5` solapadas, corredores en ladera `10_60`/`10_59`, muros acotados en `10_61` y curva de `10_60` sin doble muro. |
+| `src/world/streaming/geometryCache.ts` | Caché IndexedDB LRU (`GEOMETRY_GENERATOR_VERSION` actual: **`36`**). Separada con sufijo `:exp` para experimental. |
+| `src/world/streaming/experimentalRoads.test.ts` | Suite de regresión (12/12 tests): identidad byte a byte del clásico en `9_63`, bordes sin cruces falsos, puentes, laderas, costuras en `9_65`, transiciones suaves de aceras mixtas en `9_65`, deduplicación de aceras paralelas `cls=5` solapadas, corredores en ladera `10_60`/`10_59`, muros acotados en `10_61`, curva de `10_60` sin doble muro, reconciliación de muros `cut`/aletas en `10_61`/`10_60`, y continuidad vial + transición suave de aceras y parapetos en accesos de puente (`9_62`). |
 | `tools/red-vial/audit.ts` | Auditoría global de invariantes `I1..I16` sobre muestra representativa de 51 tiles (`--muestra --experimental --resumen`). |
 | `src/world/streaming/redVialAudit.ts` | Definición de invariantes `I1..I16` (solo lectura; no modificar). |
 | `src/game3d/LabModeController.ts` | Controlador del Modo Laboratorio (cámara libre, toggle experimental, zoom mínimo `2.5 m`, `panSpeed` mínimo `4`). |
@@ -116,19 +116,21 @@ Al leer este archivo, **debes ejecutar automáticamente el flujo completo de la 
 
 16. **Equilibrio minimax de muros y separador arterial en ladera (`GEOMETRY_GENERATOR_VERSION = 33`):** en `clampProfilesForMaxWallHeight`, `detectAndHarmonizeRoadCorridors` (`roadCorridors.ts`) y los limitadores post-corredor, aplica equilibrio minimax por exceso `cut`/`fill` para no hundir cruces ni estaciones hacia un pozo de corte, evalúa el desnivel con terreno crudo en pares arteriales (`cls <= 1`, `edgeDy <= 8.5 m`) y abre linealmente la holgura de terreno `±3.5 m` hacia cruces bloqueados.
 17. **Equilibrio minimax más estricto en vías secundarias/locales sin ensuciar bordes (`aburraGeometry.ts`, `GEOMETRY_GENERATOR_VERSION = 34`):** mantiene los campos gaussianos `buildRoadHeightFields` puros y suaves (cero ruido de pendiente en bordes e `I1`), y en `clampProfilesForMaxWallHeight` (`smoothTransitions = true`) aplica `RETAINING_WALL_EXP_TARGET_HEIGHT_M = 4.0 m` totales (`3.0 m` visibles) únicamente a vías `roadClass >= 2` (y cruces conectados solo a `roadClass >= 2`), conservando `8.0 m` para arterias `roadClass <= 1`. Elimina trincheras curvas de doble muro en crestas y terrazas estrechas (`10_60`: `rwTris` `1460 → 470`, muros `8 → 3`, curva `910056576` `1350 → 330` vértices, relleno de `1497840402` eliminado; `10_61`: `rwTris` `1180 → 550`, muros `8 → 4`).
+18. **Reconciliación de muros de corte contra el terreno nivelado real y saneamiento de aletas (`aburraGeometry.ts`, `GEOMETRY_GENERATOR_VERSION = 35`):** en modo experimental (`useExp = true`), `reconcileCutWallsWithGradedTerrain` se ejecuta tras `gradeTerrainHeightsUnderRoads` (y antes de `nearWallFn` para que faldones y aceras coincidan con los muros finales) y recorta la corona de cada muro `cut` a la altura real del terreno nivelado detrás (`d=0.5..3.5 m`, `+0.25 m`), descartando tramos donde ya no queda tierra elevada que contener (`< 1.0 m` sobre la calzada y `< 2.0 m` de escalón). Además, `buildRetainingWallsMeshFromPolylines` (`sanitizeWingWalls = useExp`) omite aletas (`wing walls`) cuya punta cae bajo la base de la vía (en `cut`) o bajo el pie del muro (en `fill`), y acota `tipBot`/`tipTop` para impedir aletas más altas que el propio muro (`+1.0 m`). También pasa `useExp` a `clampProfilesForMaxWallHeight` en el anillo medio. Elimina los muros exentos frente a `938694529` y las aletas de `11.9–31.8 m` (`10_61`: muros `4 → 2`, `rwTris` `550 → 250`, segmentos visibles en la captura `0`; `10_60`: muros `3 → 2`, `rwTris` `470 → 350`; en 51 tiles: `cutWalls` `68 → 2`, `downWings` `79 → 0`, `tallWings6` `110 → 23`, `tallWalls8` `26 → 13`, `I10` `6 → 4`).
+19. **Preservación de accesos cortos a puente y transición suave de aceras y parapetos (`roadJunctions.ts` + `aburraGeometry.ts`, `GEOMETRY_GENERATOR_VERSION = 36`):** en modo experimental (`preserveConnectedShortRuns` / `smoothSkirts` / `smoothSidewalkTransitions`): (a) `splitAndTrimRoadsAtJunctions` añade `touchesBridgeEndpoint` (`<= 1.5 m`) a `keepConnected` para no eliminar tramos cortos (`< 3.0 m`) que conectan un cruce con un estribo de puente (cierra la brecha de `2.22 m` entre `j_314356` y `406657856` en `9_62`: `0.000 m` de hueco/escalón); (b) `hasContinuingSidewalkEndpoint` reconoce extremos de puente (`isBridge`, clases `1..3`) para no pellizcar la acera de tierra a `0.03 m / 0.001 m`, y `evalBridgeApproachWidthMul` ahúsa suavemente el ancho con `smoothstep01` de `2.0 m` a `1.16 m` (acera de puente `0.90 m` + parapeto `0.26 m`) manteniendo la altura completa de bordillo (`0.14 m`); (c) armoniza UV (`v = d/4`, `u = 0.225`) y color `(0.96, 0.94, 0.90)` de la acera del puente con la acera de tierra; (d) añade rampa suave de entrada al parapeto desde `0.14 m` hasta `0.85 m` en `<= 2.5 m` en extremos unidos (`bridgeJoinedStart`/`bridgeJoinedEnd`) y elimina la cuña asfáltica elevada `+0.03 m` redundante en empalmes rectos de puente (`dot < -0.92 && centerGap <= 0.35`, bajándola a `+0.005 m` en uniones angulares). En 51 tiles baja **`I8`** de `29` a **`14`** (**`-51.7%`**), **`I14`** de `1556` a **`1341`** (**`-13.8%`**), **`I2`** de `43314` a **`43184`** (`-130`) e **`I5`** de `13026` a **`12955`** (`-71`).
 
 ### Último baseline verificado
-- **`GEOMETRY_GENERATOR_VERSION`:** `34`
-- **Tests:** `npx tsx --test src/world/streaming/experimentalRoads.test.ts` → **10/10 PASS**
-- **Auditoría 51 tiles** (`npx tsx tools/red-vial/audit.ts --muestra --experimental --resumen`, `92.1 s`):
-  - `I1 = 29` (igual que `gen=33`)
-  - `I2 = 43314` (antes `43337` en gen=33, `43395` en gen=32)
-  - `I3 = 212.18 m²` (antes `212.21 m²` en gen=32)
-  - `I4 = 257.34 m²`
-  - `I5 = 13026` (antes `13066` en gen=33, `13764` en gen=32)
-  - `I6 = 90.21 %` (antes `90.14 %` en gen=33)
-  - `I7 = 36` | `I8 = 29` | `I9 = 1560` (antes `1519` en gen=33, `1565` en gen=32) | `I10 = 6` (antes `8` en gen=33, `12` en gen=32) | `I11 = 3`
-  - `I12 = 146.1 m²` | `I13 = 15052` (antes `15057` en gen=33) | `I14 = 1556` | `I15 = 99.62 % (PASS)` | `I16 = 0 %`
+- **`GEOMETRY_GENERATOR_VERSION`:** `36`
+- **Tests:** `npx tsx --test src/world/streaming/experimentalRoads.test.ts` → **12/12 PASS**
+- **Auditoría 51 tiles** (`npx tsx tools/red-vial/audit.ts --muestra --experimental --resumen`, `64.5 s`):
+  - `I1 = 29` (igual que `gen=35`)
+  - `I2 = 43184` (antes `43314` en `gen=35`, `-130`)
+  - `I3 = 212.16 m²` (antes `212.18 m²`)
+  - `I4 = 261.87 m²` (antes `257.34 m²`, `+4.53 m²`)
+  - `I5 = 12955` (antes `13026` en `gen=35`, `-71`)
+  - `I6 = 90.21 %` (igual que `gen=35`)
+  - `I7 = 36` | **`I8 = 14`** (antes `29` en `gen=35`, **`-51.7%`**) | `I9 = 1580` (antes `1579`) | `I10 = 4` (igual que `gen=35`) | `I11 = 3`
+  - `I12 = 146.1 m²` | `I13 = 15055` (antes `15052`) | **`I14 = 1341`** (antes `1556` en `gen=35`, **`-13.8%`**) | `I15 = 99.62 % (PASS)` | `I16 = 0 %`
 
 ---
 
