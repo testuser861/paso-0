@@ -1369,3 +1369,119 @@ test('12. experimental mode preserves bridge approach road stubs and transitions
   );
 });
 
+test('13. experimental mode isolates cross-layer corridors and smoothly transitions chained degree-2 height and width jumps (10_63)', async () => {
+  const streamer = makeDiskStreamer();
+  const t1063 = await loadTileWithNeighbors(streamer, '10_63');
+
+  const exp = buildTileNearGeometryBundle(
+    t1063.tile, t1063.grid, t1063.manifest.tileSize, t1063.manifest.heightSpacing,
+    t1063.neighbors, t1063.graph, t1063.neighborTiles, null, 'clasico', false, true
+  );
+
+  // 1) 1497243844 (L=0, w=8.4) -> 1391736773 (L=0, w=14.0) at (87.6, 33.0)
+  // Previously had a 1.12 m cliff because 1391736773 was pulled up by L=1 ramp 1497243848.
+  const pls1 = exp.solvedRoadProfilesByOsmId?.[1497243844] ?? [];
+  const pls4 = exp.solvedRoadProfilesByOsmId?.[1391736773] ?? [];
+  assert.ok(pls1.length >= 1 && pls4.length >= 1, 'Expected solved profiles for 1497243844 and 1391736773');
+  const p1End = pls1[pls1.length - 1];
+  const p4Start = pls4[0];
+  const y1End = p1End[p1End.length - 2];
+  const y4Start = p4Start[1];
+  assert.ok(
+    Math.abs(y1End - y4Start) <= 0.01,
+    `Expected <= 0.01 m vertical step between 1497243844 (${y1End.toFixed(3)}) and 1391736773 (${y4Start.toFixed(3)}), got ${Math.abs(y1End - y4Start).toFixed(3)} m`
+  );
+
+  // 2) 1497243848 (L=1 ramp) -> 661060553 (L=0 continuation) at (96.2, 117.8)
+  const plsRamp = exp.solvedRoadProfilesByOsmId?.[1497243848] ?? [];
+  const plsCont = exp.solvedRoadProfilesByOsmId?.[661060553] ?? [];
+  assert.ok(plsRamp.length >= 1 && plsCont.length >= 1, 'Expected solved profiles for 1497243848 and 661060553');
+  const rampEndY = plsRamp[0][plsRamp[0].length - 2];
+  const contStartY = plsCont[0][1];
+  assert.ok(
+    Math.abs(rampEndY - contStartY) <= 0.01,
+    `Expected <= 0.01 m vertical step between 1497243848 (${rampEndY.toFixed(3)}) and 661060553 (${contStartY.toFixed(3)}), got ${Math.abs(rampEndY - contStartY).toFixed(3)} m`
+  );
+
+  // 3) Smooth width flare on 1391736773: matches 8.4 m at z=33.0 and flares out past 13.0 m by z=52.0
+  assert.ok(exp.roads, 'Expected roads geometry in exp 10_63');
+  const rPos = exp.roads.positions;
+  const rNrm = exp.roads.normals;
+  const widthAtZ = (zc: number, minY: number, maxY: number) => {
+    let minX = Infinity;
+    let maxX = -Infinity;
+    for (let i = 0; i < rPos.length; i += 9) {
+      const ny = (rNrm[i + 1] + rNrm[i + 4] + rNrm[i + 7]) / 3;
+      if (ny < 0.85) continue;
+      for (let k = 0; k < 9; k += 3) {
+        const vx = rPos[i + k], vy = rPos[i + k + 1], vz = rPos[i + k + 2];
+        if (vx >= 79 && vx <= 95.5 && vy >= minY && vy <= maxY && Math.abs(vz - zc) <= 1.1) {
+          if (vx < minX) minX = vx;
+          if (vx > maxX) maxX = vx;
+        }
+      }
+    }
+    return maxX - minX;
+  };
+  const wAtSeam = widthAtZ(33, 444.5, 446.5);
+  const wFlared = widthAtZ(52, 444.5, 447.0);
+  assert.ok(
+    wAtSeam >= 8.2 && wAtSeam <= 8.6,
+    `Expected tapered width at z=33.0 seam near 8.4 m, got ${wAtSeam.toFixed(2)} m`
+  );
+  assert.ok(
+    wFlared >= 13.0,
+    `Expected flared width at z=52.0 >= 13.0 m, got ${wFlared.toFixed(2)} m`
+  );
+
+  // 4) Exact mitered 3D seam vertices and continuous left/right shoulder skirts at z≈33.0
+  // Previously a protruding 14 cm × 38 cm wedge and missing right skirt appeared on 1391736773.
+  const seamEdge = (isRight: boolean, side: 'before' | 'after') => {
+    let best: { x: number; y: number; z: number } | null = null;
+    for (let i = 0; i < rPos.length; i += 9) {
+      const ny = (rNrm[i + 1] + rNrm[i + 4] + rNrm[i + 7]) / 3;
+      if (ny < 0.85) continue;
+      const mz = (rPos[i + 2] + rPos[i + 5] + rPos[i + 8]) / 3;
+      if (side === 'before' && !(mz >= 29.0 && mz < 33.0)) continue;
+      if (side === 'after' && !(mz > 33.0 && mz <= 37.5)) continue;
+      for (let k = 0; k < 9; k += 3) {
+        const vx = rPos[i + k], vy = rPos[i + k + 1], vz = rPos[i + k + 2];
+        if (Math.abs(vz - 33.0) > 0.35 || vx < 82 || vx > 93) continue;
+        if (isRight ? vx < 89 : vx > 86) continue;
+        if (!best || Math.abs(vz - 33.0) < Math.abs(best.z - 33.0)) {
+          best = { x: vx, y: vy, z: vz };
+        }
+      }
+    }
+    return best;
+  };
+  const lBefore = seamEdge(false, 'before');
+  const lAfter = seamEdge(false, 'after');
+  const rBefore = seamEdge(true, 'before');
+  const rAfter = seamEdge(true, 'after');
+  assert.ok(lBefore && lAfter && rBefore && rAfter, 'Expected seam corner vertices on both sides of z≈33.0');
+  assert.ok(
+    Math.hypot(lBefore.x - lAfter.x, lBefore.y - lAfter.y, lBefore.z - lAfter.z) <= 0.005,
+    `Expected left mitered seam vertices to match within 5 mm, got ${Math.hypot(lBefore.x - lAfter.x, lBefore.y - lAfter.y, lBefore.z - lAfter.z).toFixed(4)} m`
+  );
+  assert.ok(
+    Math.hypot(rBefore.x - rAfter.x, rBefore.y - rAfter.y, rBefore.z - rAfter.z) <= 0.005,
+    `Expected right mitered seam vertices to match within 5 mm, got ${Math.hypot(rBefore.x - rAfter.x, rBefore.y - rAfter.y, rBefore.z - rAfter.z).toFixed(4)} m`
+  );
+
+  // Verify the right skirt immediately after z=33.0 is present and anchored to the exact seam corner
+  let hasRightSkirtAfter = false;
+  for (let i = 0; i < rPos.length; i += 9) {
+    const ny = (rNrm[i + 1] + rNrm[i + 4] + rNrm[i + 7]) / 3;
+    if (ny >= 0.8) continue;
+    const mx = (rPos[i] + rPos[i + 3] + rPos[i + 6]) / 3;
+    const mz = (rPos[i + 2] + rPos[i + 5] + rPos[i + 8]) / 3;
+    if (mx >= 91.5 && mx <= 93.0 && mz >= 33.5 && mz <= 36.8) {
+      hasRightSkirtAfter = true;
+      break;
+    }
+  }
+  assert.ok(hasRightSkirtAfter, 'Expected continuous right shoulder skirt on 1391736773 after z=33.0');
+});
+
+

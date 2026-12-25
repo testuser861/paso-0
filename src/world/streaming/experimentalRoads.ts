@@ -680,6 +680,8 @@ export function resolveOverlappingDualCarriageways(
   const elig = new Uint8Array(n);
   const capL: Array<Float32Array | null> = new Array(n).fill(null);
   const capR: Array<Float32Array | null> = new Array(n).fill(null);
+  const origL: Array<Float32Array | null> = new Array(n).fill(null);
+  const origR: Array<Float32Array | null> = new Array(n).fill(null);
 
   for (let i = 0; i < n; i++) {
     const p = profiles[i];
@@ -688,6 +690,8 @@ export function resolveOverlappingDualCarriageways(
     let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
     const cl = new Float32Array(p.count);
     const cr = new Float32Array(p.count);
+    const ol = new Float32Array(p.count);
+    const or = new Float32Array(p.count);
     for (let k = 0; k < p.count; k++) {
       const x = p.xs[k];
       const z = p.zs[k];
@@ -695,8 +699,12 @@ export function resolveOverlappingDualCarriageways(
       if (x > x1) x1 = x;
       if (z < z0) z0 = z;
       if (z > z1) z1 = z;
-      cl[k] = Math.hypot(p.lOffX[k], p.lOffZ[k]);
-      cr[k] = Math.hypot(p.rOffX[k], p.rOffZ[k]);
+      const mL = Math.hypot(p.lOffX[k], p.lOffZ[k]);
+      const mR = Math.hypot(p.rOffX[k], p.rOffZ[k]);
+      cl[k] = mL;
+      cr[k] = mR;
+      ol[k] = mL;
+      or[k] = mR;
     }
     minX[i] = x0;
     maxX[i] = x1;
@@ -704,6 +712,8 @@ export function resolveOverlappingDualCarriageways(
     maxZ[i] = z1;
     capL[i] = cl;
     capR[i] = cr;
+    origL[i] = ol;
+    origR[i] = or;
   }
 
   const PARALLEL_COS = Math.cos((28 * Math.PI) / 180);
@@ -716,6 +726,10 @@ export function resolveOverlappingDualCarriageways(
     const lockEnd = Boolean(bindI?.endJunction && bindI?.endLeg);
     const cl = capL[i]!;
     const cr = capR[i]!;
+    const oLI = origL[i]!;
+    const oRI = origR[i]!;
+    const oLJ = origL[j]!;
+    const oRJ = origR[j]!;
 
     for (let k = 0; k < pi.count; k++) {
       if ((k === 0 && lockStart) || (k === pi.count - 1 && lockEnd)) continue;
@@ -749,13 +763,20 @@ export function resolveOverlappingDualCarriageways(
         const cd = Math.hypot(vx, vz);
         if (cd < 0.25) continue;
 
-        const sumHalf = pi.halfW + pj.halfW;
-        if (cd >= sumHalf + EXPERIMENTAL_DUAL_MIN_SEPARATOR_M) continue;
-
         const facesLeft = vx * pi.perpX[k] + vz * pi.perpZ[k] >= 0;
+        const iHalf = facesLeft ? oLI[k] : oRI[k];
+        const jPerpX = pj.perpX[s] * (1 - tc) + pj.perpX[s + 1] * tc;
+        const jPerpZ = pj.perpZ[s] * (1 - tc) + pj.perpZ[s + 1] * tc;
+        const jFacesLeft = -vx * jPerpX - vz * jPerpZ >= 0;
+        const jHalf = jFacesLeft
+          ? oLJ[s] * (1 - tc) + oLJ[s + 1] * tc
+          : oRJ[s] * (1 - tc) + oRJ[s + 1] * tc;
+        const sumHalf = iHalf + jHalf;
+        if (sumHalf < 1e-3 || cd >= sumHalf + EXPERIMENTAL_DUAL_MIN_SEPARATOR_M) continue;
+
         const allowed = Math.max(
           EXPERIMENTAL_DUAL_MIN_HALF_W_M,
-          ((pi.halfW * cd) / sumHalf) - EXPERIMENTAL_DUAL_MIN_SEPARATOR_M * 0.5
+          ((iHalf * cd) / sumHalf) - EXPERIMENTAL_DUAL_MIN_SEPARATOR_M * 0.5
         );
         if (facesLeft) {
           if (allowed < cl[k]) {
@@ -1111,8 +1132,6 @@ export function miterDegree2RoadSeams(
     if (aRef.pIdx === bRef.pIdx) continue;
     const pA = profiles[aRef.pIdx];
     const pB = profiles[bRef.pIdx];
-    if (Math.abs(pA.halfW - pB.halfW) > 0.5) continue;
-
     const pax = pA.perpX[aRef.idx];
     const paz = pA.perpZ[aRef.idx];
     const pbxRaw = pB.perpX[bRef.idx];
@@ -1125,15 +1144,7 @@ export function miterDegree2RoadSeams(
     // Only miter true bends between ~1 deg and 60 deg
     if (alignDot < 0.5 || alignDot > 0.9999) continue;
 
-    const mxRaw = pax + pbx;
-    const mzRaw = paz + pbz;
-    const mLen = Math.hypot(mxRaw, mzRaw);
-    if (mLen < 1e-4) continue;
-    const mx = mxRaw / mLen;
-    const mz = mzRaw / mLen;
-    const cosHalf = Math.max(0.5, mx * pax + mz * paz);
-    const miterScale = Math.min(1.4, 1 / cosHalf);
-
+    // Compare actual rendered edge magnitudes (supports tapered degree-2 width transitions)
     const aMagL = Math.hypot(pA.lOffX[aRef.idx], pA.lOffZ[aRef.idx]);
     const aMagR = Math.hypot(pA.rOffX[aRef.idx], pA.rOffZ[aRef.idx]);
     const bMagL = signB > 0
@@ -1142,6 +1153,16 @@ export function miterDegree2RoadSeams(
     const bMagR = signB > 0
       ? Math.hypot(pB.rOffX[bRef.idx], pB.rOffZ[bRef.idx])
       : Math.hypot(pB.lOffX[bRef.idx], pB.lOffZ[bRef.idx]);
+    if (Math.abs(aMagL - bMagL) > 0.5 || Math.abs(aMagR - bMagR) > 0.5) continue;
+
+    const mxRaw = pax + pbx;
+    const mzRaw = paz + pbz;
+    const mLen = Math.hypot(mxRaw, mzRaw);
+    if (mLen < 1e-4) continue;
+    const mx = mxRaw / mLen;
+    const mz = mzRaw / mLen;
+    const cosHalf = Math.max(0.5, mx * pax + mz * paz);
+    const miterScale = Math.min(1.4, 1 / cosHalf);
 
     const halfWL = 0.5 * (aMagL + bMagL) * miterScale;
     const halfWR = 0.5 * (aMagR + bMagR) * miterScale;

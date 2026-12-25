@@ -1672,6 +1672,258 @@ function recomputeProfileNormals(prof: ConformedRoadProfile): void {
   }
 }
 
+/**
+ * Ensures vertical continuity and smooth lateral width transitions between chained non-bridge,
+ * non-tunnel vehicular road profiles meeting end-to-end at an un-junctioned degree-2 point
+ * strictly inside the tile (e.g. highway lane drops like 8.4 m -> 14.0 m, or L1 ramp -> L0 road).
+ * Leaves tile borders and junction-bound opposite endpoints completely untouched.
+ */
+function harmonizeChainedDegree2Transitions(
+  profiles: ReadonlyArray<ConformedRoadProfile>,
+  bindings: ReadonlyArray<ProfileEndpointBinding>,
+  tileSizeM: number,
+  recomputeNormals: (p: ConformedRoadProfile) => void,
+  corridorInfo?: CorridorAnalysisResult | null
+): number {
+  const n = profiles.length;
+  if (n < 2) return 0;
+
+  const halfTile = tileSizeM * 0.5;
+  const borderGuard = halfTile - 0.5;
+  interface FreeEnd {
+    pi: number;
+    isStart: boolean;
+    x: number;
+    z: number;
+    outX: number;
+    outZ: number;
+  }
+  const ends: FreeEnd[] = [];
+  for (let i = 0; i < n; i++) {
+    const p = profiles[i];
+    if (p.isBridge || p.road.tunnel || p.road.roadClass > MAX_VEHICULAR_ROAD_CLASS || p.count < 2) {
+      continue;
+    }
+    const b = bindings[i];
+    const last = p.count - 1;
+    if (!b?.startJunction) {
+      const sx = p.xs[0];
+      const sz = p.zs[0];
+      if (Math.abs(sx) < borderGuard && Math.abs(sz) < borderGuard) {
+        const dx = p.xs[1] - sx;
+        const dz = p.zs[1] - sz;
+        const len = Math.hypot(dx, dz);
+        if (len > 1e-4) {
+          ends.push({ pi: i, isStart: true, x: sx, z: sz, outX: dx / len, outZ: dz / len });
+        }
+      }
+    }
+    if (!b?.endJunction) {
+      const ex = p.xs[last];
+      const ez = p.zs[last];
+      if (Math.abs(ex) < borderGuard && Math.abs(ez) < borderGuard) {
+        const dx = p.xs[last - 1] - ex;
+        const dz = p.zs[last - 1] - ez;
+        const len = Math.hypot(dx, dz);
+        if (len > 1e-4) {
+          ends.push({ pi: i, isStart: false, x: ex, z: ez, outX: dx / len, outZ: dz / len });
+        }
+      }
+    }
+  }
+  if (ends.length < 2) return 0;
+
+  const cell = 1.5;
+  const buckets = new Map<number, number[]>();
+  const keyOf = (cx: number, cz: number) => (cx + 4096) * 8192 + (cz + 4096);
+  for (let i = 0; i < ends.length; i++) {
+    const cx = Math.floor(ends[i].x / cell);
+    const cz = Math.floor(ends[i].z / cell);
+    const key = keyOf(cx, cz);
+    let b = buckets.get(key);
+    if (!b) {
+      b = [];
+      buckets.set(key, b);
+    }
+    b.push(i);
+  }
+
+  const visited = new Uint8Array(ends.length);
+  const modified = new Uint8Array(n);
+  let pairsFixed = 0;
+
+  const applyEndTransition = (
+    p: ConformedRoadProfile,
+    isStart: boolean,
+    targetY: number,
+    targetSlopeWorld: number,
+    perpSign: number,
+    taperToHalfW: number | null
+  ) => {
+    const last = p.count - 1;
+    const totalLen = p.dists[last];
+    if (totalLen < 0.25) return;
+    const kEnd = isStart ? 0 : last;
+    const dy = targetY - p.ys[kEnd];
+    const maxFadeSafe = totalLen * 0.85;
+    const fadeY = Math.min(18.0, Math.max(0.5, Math.min(maxFadeSafe, totalLen * 0.45)));
+    const curOrigSlope = (p.leftYs[kEnd] - p.rightYs[kEnd]) / Math.max(1e-3, 2 * p.halfW);
+    const dSlope = targetSlopeWorld * perpSign - curOrigSlope;
+
+    const doTaper = taperToHalfW !== null && p.halfW - taperToHalfW >= 0.25;
+    const taperLen = doTaper
+      ? Math.min(20.0, Math.min(totalLen * 0.65, Math.max(8.0, (p.halfW - taperToHalfW!) * 6.0)))
+      : 0;
+
+    if (Math.abs(dy) < 0.005 && Math.abs(dSlope) < 0.001 && !doTaper) return;
+
+    for (let k = 0; k < p.count; k++) {
+      const d = isStart ? p.dists[k] : totalLen - p.dists[k];
+      if (d > fadeY && (!doTaper || d > taperLen)) continue;
+
+      if (d <= fadeY && (Math.abs(dy) >= 0.005 || Math.abs(dSlope) >= 0.001)) {
+        const w = 1 - smoothstep01(d / fadeY);
+        const shiftY = dy * w;
+        p.ys[k] += shiftY;
+        const extraBank = dSlope * w * p.halfW;
+        p.leftYs[k] += shiftY + extraBank;
+        p.rightYs[k] += shiftY - extraBank;
+      }
+
+      if (doTaper && d < taperLen) {
+        const t = smoothstep01(d / taperLen);
+        const newHW = taperToHalfW! + (p.halfW - taperToHalfW!) * t;
+        const curL = Math.hypot(p.lOffX[k], p.lOffZ[k]);
+        const curR = Math.hypot(p.rOffX[k], p.rOffZ[k]);
+        const scaleL = curL > 1e-4 ? Math.min(1, newHW / curL) : 1;
+        const scaleR = curR > 1e-4 ? Math.min(1, newHW / curR) : 1;
+        p.lOffX[k] *= scaleL;
+        p.lOffZ[k] *= scaleL;
+        p.rOffX[k] *= scaleR;
+        p.rOffZ[k] *= scaleR;
+        const yScaleL = p.halfW > 1e-4 ? Math.min(curL, newHW) / p.halfW : 1;
+        const yScaleR = p.halfW > 1e-4 ? Math.min(curR, newHW) / p.halfW : 1;
+        p.leftYs[k] = p.ys[k] + (p.leftYs[k] - p.ys[k]) * yScaleL;
+        p.rightYs[k] = p.ys[k] + (p.rightYs[k] - p.ys[k]) * yScaleR;
+        if (corridorInfo && (scaleL < 0.999 || scaleR < 0.999)) {
+          const pIdx = profiles.indexOf(p);
+          const lMask = pIdx >= 0 ? corridorInfo.leftInterior[pIdx] : null;
+          const rMask = pIdx >= 0 ? corridorInfo.rightInterior[pIdx] : null;
+          const clearSide = (isLeft: boolean): boolean => {
+            const ox = isLeft ? p.lOffX[k] : p.rOffX[k];
+            const oz = isLeft ? p.lOffZ[k] : p.rOffZ[k];
+            const iMag = Math.hypot(ox, oz);
+            const px = p.xs[k];
+            const pz = p.zs[k];
+            const py = p.ys[k];
+            for (let j = 0; j < n; j++) {
+              if (j === pIdx) continue;
+              const q = profiles[j];
+              if (q.road.tunnel || q.road.roadClass > MAX_VEHICULAR_ROAD_CLASS || q.road.osmId === p.road.osmId) continue;
+              for (let s = 0; s < q.count - 1; s++) {
+                const ax = q.xs[s];
+                const az = q.zs[s];
+                const bx = q.xs[s + 1];
+                const bz = q.zs[s + 1];
+                const dx = bx - ax;
+                const dz = bz - az;
+                const len2 = dx * dx + dz * dz;
+                if (len2 < 1e-4) continue;
+                const t = Math.max(0, Math.min(1, ((px - ax) * dx + (pz - az) * dz) / len2));
+                const qx = ax + dx * t;
+                const qz = az + dz * t;
+                const qy = q.ys[s] * (1 - t) + q.ys[s + 1] * t;
+                if (Math.abs(py - qy) > 2.2) continue;
+                const vx = qx - px;
+                const vz = qz - pz;
+                const cd = Math.hypot(vx, vz);
+                // Only check neighbors on this side of the centerline
+                if (vx * ox + vz * oz <= 0) continue;
+                const jPerpX = q.perpX[s] * (1 - t) + q.perpX[s + 1] * t;
+                const jPerpZ = q.perpZ[s] * (1 - t) + q.perpZ[s + 1] * t;
+                const jMag = -vx * jPerpX - vz * jPerpZ >= 0
+                  ? Math.hypot(q.lOffX[s], q.lOffZ[s]) * (1 - t) + Math.hypot(q.lOffX[s + 1], q.lOffZ[s + 1]) * t
+                  : Math.hypot(q.rOffX[s], q.rOffZ[s]) * (1 - t) + Math.hypot(q.rOffX[s + 1], q.rOffZ[s + 1]) * t;
+                if (cd < iMag + jMag + 0.35) return false;
+              }
+            }
+            return true;
+          };
+          if (lMask && lMask[k] && clearSide(true)) lMask[k] = 0;
+          if (rMask && rMask[k] && clearSide(false)) rMask[k] = 0;
+        }
+      }
+    }
+  };
+
+  for (let i = 0; i < ends.length; i++) {
+    if (visited[i]) continue;
+    const a = ends[i];
+    const cx = Math.floor(a.x / cell);
+    const cz = Math.floor(a.z / cell);
+    let matchIdx = -1;
+    let matchCount = 0;
+    for (let oz = -1; oz <= 1; oz++) {
+      for (let ox = -1; ox <= 1; ox++) {
+        const bList = buckets.get(keyOf(cx + ox, cz + oz));
+        if (!bList) continue;
+        for (let bi = 0; bi < bList.length; bi++) {
+          const j = bList[bi];
+          if (j === i) continue;
+          const b = ends[j];
+          if (b.pi === a.pi) continue;
+          const dx = b.x - a.x;
+          const dz = b.z - a.z;
+          if (dx * dx + dz * dz <= 0.35 * 0.35) {
+            matchCount++;
+            matchIdx = j;
+          }
+        }
+      }
+    }
+    if (matchCount !== 1 || matchIdx < 0 || visited[matchIdx]) continue;
+    const b = ends[matchIdx];
+    const outDot = a.outX * b.outX + a.outZ * b.outZ;
+    // Require straight end-to-end continuation (outward vectors point opposite)
+    if (outDot > -0.82) continue;
+
+    const pA = profiles[a.pi];
+    const pB = profiles[b.pi];
+    const kA = a.isStart ? 0 : pA.count - 1;
+    const kB = b.isStart ? 0 : pB.count - 1;
+    const yA = pA.ys[kA];
+    const yB = pB.ys[kB];
+    // Never glue an elevated viaduct end down onto a ground road far below
+    if (Math.abs(yA - yB) > 2.5) continue;
+
+    visited[i] = 1;
+    visited[matchIdx] = 1;
+
+    const sharedY = (yA * pA.halfW + yB * pB.halfW) / (pA.halfW + pB.halfW);
+    const perpDot = pA.perpX[kA] * pB.perpX[kB] + pA.perpZ[kA] * pB.perpZ[kB];
+    const bSign = perpDot >= 0 ? 1 : -1;
+    const slopeA = (pA.leftYs[kA] - pA.rightYs[kA]) / Math.max(1e-3, 2 * pA.halfW);
+    const slopeB = ((pB.leftYs[kB] - pB.rightYs[kB]) / Math.max(1e-3, 2 * pB.halfW)) * bSign;
+    const rawSharedSlope = 0.5 * (slopeA + slopeB);
+    const sharedSlope = Math.max(-0.085, Math.min(0.085, rawSharedSlope));
+
+    const widthDiff = Math.abs(pA.halfW - pB.halfW);
+    const taperA = widthDiff >= 0.25 && pA.halfW > pB.halfW ? pB.halfW : null;
+    const taperB = widthDiff >= 0.25 && pB.halfW > pA.halfW ? pA.halfW : null;
+
+    applyEndTransition(pA, a.isStart, sharedY, sharedSlope, 1, taperA);
+    applyEndTransition(pB, b.isStart, sharedY, sharedSlope, bSign, taperB);
+    modified[a.pi] = 1;
+    modified[b.pi] = 1;
+    pairsFixed++;
+  }
+
+  for (let i = 0; i < n; i++) {
+    if (modified[i]) recomputeNormals(profiles[i]);
+  }
+  return pairsFixed;
+}
+
 export function buildAllConformedRoadProfiles(
   roads: ReadonlyArray<RenderRoad>,
   grid: DecodedHeightGrid,
@@ -10802,6 +11054,9 @@ export function buildTileNearGeometryBundle(
       skipBridgeAndAccess,
       useExp
     );
+  }
+  if (useExp) {
+    harmonizeChainedDegree2Transitions(roadProfiles, bindings, tileSizeM, recomputeProfileNormals, corridorInfo);
   }
   const extraBorderSurfaceMaxY = buildExtraBorderSurfaceMaxY(
     tile,

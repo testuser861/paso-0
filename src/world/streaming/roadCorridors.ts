@@ -252,6 +252,8 @@ export function detectAndHarmonizeRoadCorridors(
       const pj = profiles[j];
       // Do not pair the same OSM way with itself
       if (pi.road.osmId === pj.road.osmId) continue;
+      // Never harmonize roads on different vertical layers (e.g. L0 ground arterial next to L1 viaduct ramp)
+      if (smoothTransitions && (pi.road.layer ?? 0) !== (pj.road.layer ?? 0)) continue;
 
       const pad = padI + pj.halfW;
       if (
@@ -868,8 +870,17 @@ export function trimOverlappingSameLayerCarriageways(
           const perpDist = Math.hypot(vx, vz);
           if (perpDist < 0.5) continue;
 
-          // Require true half-width overlap using symmetric untrimmed half-widths
-          const sumHalf = pi.halfW + pj.halfW;
+          const iFacesLeft = vx * pPerpX + vz * pPerpZ >= 0;
+          const jPerpX = pj.perpX[s] * (1 - tc) + pj.perpX[s + 1] * tc;
+          const jPerpZ = pj.perpZ[s] * (1 - tc) + pj.perpZ[s + 1] * tc;
+          const jFacesLeft = -vx * jPerpX - vz * jPerpZ >= 0;
+
+          // Require true half-width overlap using actual current edge magnitudes (respects degree-2 tapers)
+          const iCurHalf = iFacesLeft ? oLMagI[k] : oRMagI[k];
+          const jCurHalf = jFacesLeft
+            ? oLMagJ[s] * (1 - tc) + oLMagJ[s + 1] * tc
+            : oRMagJ[s] * (1 - tc) + oRMagJ[s + 1] * tc;
+          const sumHalf = iCurHalf + jCurHalf;
           if (sumHalf <= perpDist + 0.02) continue;
 
           // Avoid trimming a junction mouth against a different non-parallel leg
@@ -877,12 +888,7 @@ export function trimOverlappingSameLayerCarriageways(
             if (dot < 0.90) continue;
           }
 
-          const iFacesLeft = vx * pPerpX + vz * pPerpZ >= 0;
-          const jPerpX = pj.perpX[s] * (1 - tc) + pj.perpX[s + 1] * tc;
-          const jPerpZ = pj.perpZ[s] * (1 - tc) + pj.perpZ[s + 1] * tc;
-          const jFacesLeft = -vx * jPerpX - vz * jPerpZ >= 0;
-
-          const allowedMag = Math.max(0.9, (pi.halfW * perpDist) / sumHalf + 0.004);
+          const allowedMag = Math.max(0.9, (iCurHalf * perpDist) / sumHalf + 0.004);
           // Prefer exact longitudinal overlap (extM === 0), then smallest perpendicular distance
           if (
             extM < bestSmoothExtM - 0.01 ||
@@ -911,7 +917,7 @@ export function trimOverlappingSameLayerCarriageways(
         const jOrigMag = jFacesLeft
           ? oLMagJ[s] * (1 - tc) + oLMagJ[s + 1] * tc
           : oRMagJ[s] * (1 - tc) + oRMagJ[s + 1] * tc;
-        const jAllowed = Math.max(0.9, (pj.halfW * bestSmoothCd) / (pi.halfW + pj.halfW));
+        const jAllowed = Math.max(0.9, (jOrigMag * bestSmoothCd) / Math.max(1e-3, iOrigMag + jOrigMag));
         const iSc = iOrigMag > 1e-4 ? Math.min(1, allowedMag / iOrigMag) : 1;
         const jSc = jOrigMag > 1e-4 ? Math.min(1, jAllowed / jOrigMag) : 1;
         const iOrigEdgeY = iFacesLeft ? pi.leftYs[k] : pi.rightYs[k];
