@@ -47,7 +47,7 @@ Al leer este archivo, **debes ejecutar automáticamente el flujo completo de la 
 | `src/world/streaming/roadCorridors.ts` | Análisis de corredores paralelos y recorte de calzadas solapadas (`1 104` líneas; `smoothTrim` delega mezcla/interiores/sincronización a `experimental/recorteCalzadas.ts`). |
 | `src/world/streaming/roadJunctions.ts` | Construcción del grafo y polígonos de intersecciones (`3 745` líneas; `evalJunctionSurfaceY`, esquinas, patas; ganchos experimentales hacia `experimental/topologiaCruces.ts`). |
 | `src/world/streaming/bridgeSolver.ts` | Resolución global de puentes y rampas de acceso (`3 879` líneas; ganchos experimentales hacia `experimental/elevacionPuentes.ts`). |
-| `src/world/streaming/geometryCache.ts` | Caché IndexedDB LRU (`GEOMETRY_GENERATOR_VERSION` actual: **`43`**). Separada con sufijo `:exp` para experimental. |
+| `src/world/streaming/geometryCache.ts` | Caché IndexedDB LRU (`GEOMETRY_GENERATOR_VERSION` actual: **`44`**). Separada con sufijo `:exp` para experimental. |
 | `src/world/streaming/experimentalRoads.test.ts` | Suite de regresión experimental (15/15 tests): identidad byte a byte del clásico en `9_63`, bordes sin cruces falsos, puentes, laderas, costuras en `9_65`, transiciones suaves de aceras mixtas en `9_65`, deduplicación de aceras paralelas `cls=5` solapadas, corredores en ladera `10_60`/`10_59`, muros acotados en `10_61`, curva de `10_60` sin doble muro, reconciliación de muros `cut`/aletas en `10_61`/`10_60`, continuidad vial + transición suave de aceras/parapetos en puentes (`9_62`), aislamiento entre capas en corredores + transición suave de altura y ancho en empalmes de grado 2 (`10_63`), anchos reales en cruces de borde + eliminación de vértices rezagados tras corte + cierre al ras de bifurcaciones escalonadas (`10_62`), y preservación de calles de cruce en bifurcaciones + proyección angular sin grieta + marcas sin huérfanos + recorte de aceras contra quads ingleteados (`9_63`). |
 | `src/world/streaming/bridgeSolverExperimental.test.ts` | Tests sintéticos del solver de puentes en modo experimental (gálibos, fallbacks y protección de calles laterales). |
 | `tools/red-vial/audit.ts` | Auditoría global de invariantes `I1..I16` sobre muestra representativa de 51 tiles (`--muestra --experimental --comparar`, además de `--resumen`, `--huella`, `--solo` y `--guardar-base`). |
@@ -140,17 +140,35 @@ Al leer este archivo, **debes ejecutar automáticamente el flujo completo de la 
 
 25. **Guarda anti-viaducto desbocado en el fallback de puentes `groundOrWaterOnly` (`experimental/elevacionPuentes.ts` + `bridgeSolver.ts`, `GEOMETRY_GENERATOR_VERSION = 43`):** en modo experimental (`tryFallbackToClassicBridgeSolutionExperimental`), cuando un puente sin cruce vial/férreo/puente inferior (`groundOrWaterOnly`) ya alcanza el gálibo mínimo de agua (`>= 1.50 m`), evita caer al fallback del solver clásico si este fabrica un viaducto desbocado por propagación de pendiente desde ladera (`maxClassicBridgeLift > Math.max(4.5, maxReqDeckLift + 3.0)`). Corrige la regresión de `1527720546` / `1527720547[2]` en `9_65` manteniendo `puentes_imposibles = 1`.
 
-### Planta unificada (estado actual)
-- **Pendiente de implementación:** en el árbol actual de `src/world/streaming/experimental/` **no existe todavía** una regla de «planta unificada» (huella booleana 2D única). Por lo tanto, **las reglas 1–25 siguen todas activas** y **ninguna ha quedado reemplazada aún** por una planta unificada.
-- La arquitectura objetivo de huellas booleanas globales (`clipper2-js` + triangulación restringida) sigue documentada como Fase 4 del plan `docs/aburra/RED_VIAL.md` (capa `public/maps/aburra/net/`). Cuando se implemente una regla de planta unificada en `experimental/`, se deberán marcar aquí explícitamente las reglas anteriores que queden reemplazadas (típicamente recorte/esquinas/deduplicación local).
+26. **Andenes de suelo desde la planta unificada (`experimental/andenesPlanta.ts`, `GEOMETRY_GENERATOR_VERSION = 44`, Paso 4 Parte B):** en modo experimental (`useExp = true`), `aburraGeometry.ts` llama a `buildPlantaUnificadaForTile` antes de generar aceras y construye los andenes de suelo con `buildAndenesFromPlanta(...).geometry` (fusionados con `bridgeSidewalks`), **sin invocar `buildSidewalksGeometryData`**. El modo clásico (`experimental: false`) sigue sin cambios.
+    - **Regla geométrica (`clipper-lib`, enteros en mm, `PLANTA_SCALE = 1000`):** `andén = (ClipperOffset(eligibleAsphalt, sidewalkWidthM, jtMiter limit 1.25) - fullAsphalt) ∩ tileRect`. `eligibleAsphalt` agrupa `roadProfiles` de suelo (`!isBridge && !tunnel && 1 <= roadClass <= 3`) y `junctions` con pata elegible y sin autopista (`hasEligible && !hasMotorway`); `fullAsphalt` incluye la capa `suelo` de `plantaUnificada`, quads de suelo renderizados (`roadClass <= 4`), polígonos de `junctions` y vías de suelo de tiles vecinos (`cls 0..4`, **solo como máscara de resta**, nunca para generar andenes).
+    - **Alturas, costuras y triangulación:** reutiliza únicamente las cotas calculadas por la etapa de elevación (sin modificar alturas de vías), deduplica candidatos por `ownerId`, registra cruces de **línea central** en los 4 bordes del tile (`recordEdgeSeamCrossings`) con mezcla `smoothstep` sobre `SW_SEAM_BLEND_DIST_M = 2.0 m` (exacta en `<= 0.04 m`), subdivide el polígono en celdas alineadas de `16 m` antes de `THREE.ShapeUtils.triangulateShape`, aplica volteo de diagonales largas de Lawson (`flipLongInteriorDiagonals`, hasta 4 pasadas en cuadriláteros estrictamente convexos), omite astillas colineales (`areaXZ < 0.01 && maxHeight < 0.03 m`) y emite bordillos/faldones solo sobre los anillos exteriores/huecos sin cortar en el borde del tile ni cerca de muros (`nearWallFn`).
 
-### Último baseline verificado
-- **`GEOMETRY_GENERATOR_VERSION`:** `43` (línea base congelada en `tools/red-vial/base-experimental.json`, `2026-12-25`)
-- **Tests:** `npx tsx --test src/world/streaming/*.test.ts tools/red-vial/*.test.ts` → **128/138 PASS** (los mismos 10 fallos previos conocidos; `experimentalRoads.test.ts`: **15/15 PASS**, `comparar.test.ts`: **3/3 PASS**)
-- **Auditoría 51 tiles** (`npx tsx tools/red-vial/audit.ts --muestra --experimental --comparar`, `161.6 s`, **`SIN REGRESIONES`**, todo `0.00% | IGUAL` frente a `base-experimental.json` `gen=43`):
-  - `I1 = 34` | `I2 = 42425` | `I3 = 124.13 m²` | `I4 = 246.16 m²`
-  - `I5 = 12577` | `I6 = 90.13 %` | `I7 = 15` | `I8 = 17` | `I9 = 1581` | `I10 = 3` | `I11 = 2`
-  - `I12 = 145.08 m²` | `I13 = 15121` | `I14 = 978` | `I15 = 99.6 % (PASS)` | `I16 = 0 %` | `puentes_imposibles = 1`
+### Planta unificada y reglas de aceras reemplazadas (`experimental: true`)
+- **Activa en Paso 4, Parte B:** la generación de andenes de suelo desde la planta unificada (`src/world/streaming/experimental/andenesPlanta.ts`) reemplaza a `buildSidewalksGeometryData` en el camino experimental.
+- **Reglas viejas de aceras desactivadas/reemplazadas en modo experimental** (al no llamarse `buildSidewalksGeometryData` cuando `useExp = true`):
+  1. `buildSidewalkClipIndex` y `emitClippedSidewalkTopTri` (recorte por triángulo contra vías/cruces).
+  2. Filtrado `selfPoly` en `emitCornerSidewalkFan` (regla #9).
+  3. `emitCornerSidewalkFan` (abanicos de esquina ingleteados).
+  4. `emitTaperedCornerSidewalk` y `isAcuteMixedCornerAtLegSide` (ahusamiento de esquinas mixtas).
+  5. `sampleClampedSidewalkWidth` y `sampleMiteredEdgeHitOnSeg` (recorte/empalme por rayos Voronoi e ingleteado contra vías vecinas).
+  6. `computeSideTaperArrays` y `evalTaperAtDist` (ahusamientos y tapas en extremos de tramo).
+  7. `emitSideSegment`, `emitSidewalkQuadWithSkirts` y `emitSidewalkEndCap` (emisión de quads de acera por vía).
+- **Reglas que se mantienen intactas (por alcance distinto):**
+  - `computeSidewalkSkipMasks` sigue calculándose únicamente para alimentar `surfaceIndex` (`TileRoadSurfaceIndex`), no para `andenesPlanta.ts`.
+  - `buildDuplicateSidewalkChecker` (`dupSidewalkFn`, regla #13) solo aplica a senderos peatonales `cls=5` en `appendFootpathRibbon` (no a aceras procedurales); se conserva para no empeorar `I13` (`15121`).
+  - Los `bridgeSidewalks` se siguen fusionando sobre la malla de salida de `andenesPlanta`, lo que explica la mayor parte del residuo de `I3` (`15.07 m²`).
+
+### Último baseline y verificación actual (`gen=44`)
+- **`GEOMETRY_GENERATOR_VERSION`:** `44` (las líneas base congeladas en `tools/red-vial/base-experimental.json` y `base-clasico.json` siguen en `gen=43`, sin modificar).
+- **Tests:** `npx tsx --test src/world/streaming/*.test.ts tools/red-vial/*.test.ts` → **137/150 PASS** (`13` fallos: los 10 fallos previos conocidos + 3 tests en `experimentalRoads.test.ts` que verifican reglas de aceras anteriores reemplazadas por `andenesPlanta`: `#6` en `9_65`, `#12` en `9_62` —`0.903 m` en estribo de puente— y `#15` en `9_63`; `andenesPlanta.test.ts`: **5/5 PASS**; `plantaUnificada.test.ts`: **7/7 PASS**; `comparar.test.ts`: **3/3 PASS**).
+- **Auditoría 51 tiles** (`npx tsx tools/red-vial/audit.ts --muestra --experimental --comparar`, `199.4 s`, informe `docs/aburra/auditoria/2026-12-25-experimental.json`, **exit code `1`** por 3 deltas residuales):
+  - **Metas cumplidas:** **`I3 = 15.07 m²`** (`124.13 → 15.07`, **`-87.86% | MEJOR`**), **`I5 = 5519`** (`12577 → 5519`, **`-56.12% | MEJOR`**), **`I13 = 15121`** (`0.00% | IGUAL`), **`I14 = 761`** (`978 → 761`, **`-22.19% | MEJOR`**, `nan_inf: 0`).
+  - **Sin cambio (`0.00% | IGUAL`):** `I4 = 246.16 m²`, `I6 = 90.13 %`, `I7 = 15`, `I8 = 17`, `I9 = 1581`, `I11 = 2`, `I12 = 145.08 m²`, `I15 = 99.6 % (PASS)`, `I16 = 0 %`, `puentes_imposibles = 1`.
+  - **3 deltas residuales (`PEOR` frente a `base-experimental.json` `gen=43`):**
+    - `I1 = 47 pts > 1 cm` (`34 → 47`, `+38.24%`; se verifican `766` puntos de borde frente a `263` en la base por recorte exacto al tile; `sidewalks_gt1cm: 16` frente a `3`).
+    - `I2 = 44465 muestras` (`42425 → 44465`, `+4.81%`; total de muestras bajó de `7 839 681` a `7 774 365`; ~90% del delta está en la franja de `1 m` de borde: `14992 → 16823`).
+    - `I10 = 8 violaciones` (`3 → 8`, `+166.67%`; `cruzan_superficie: 0 → 4`, `lejos_05m: 3 → 4`, porque `retainingWallPolylines` en `aburraGeometry.ts` aún se derivan de la acera vieja `sidewalkSkipMasks`, no de `andenesPlanta`).
 
 ---
 
