@@ -1780,6 +1780,16 @@ export interface TileJunctionNetworkOptions {
   skipStraightSameWidthDeg2?: boolean;
   /** Override max fitted junction plane slope (defaults to JUNCTION_MAX_PLANE_SLOPE = 0.30). */
   maxPlaneSlope?: number;
+  /**
+   * Optional neighboring tile road lists (in world-offset coordinates relative to the neighbor's
+   * tile center). When provided, real matched RenderRoad widths are merged across center and
+   * neighbor tiles so border junctions use consistent real widths instead of roadClass defaults.
+   */
+  neighborRoadSources?: ReadonlyArray<{
+    centerX: number;
+    centerZ: number;
+    renderRoads: ReadonlyArray<RenderRoad>;
+  }>;
 }
 
 /**
@@ -1816,38 +1826,55 @@ export function computeTileJunctionNetwork(
   const nodeGradeSeen = new Map<number, Set<number>>();
 
   // Match VEHICULAR RenderRoad vertices (roadClass 0..4, within 0.35 m) to graph nodes to extract real widthM & grade isolation
-  for (let i = 0; i < renderRoads.length; i++) {
-    const r = renderRoads[i];
-    if (r.tunnel || r.roadClass > MAX_VEHICULAR_ROAD_CLASS) continue;
-    const pts = r.ptsDm;
-    const n = Math.floor(pts.length / 2);
-    if (n < 2) continue;
-    const grade = r.bridge ? 1000 + r.layer : r.layer;
-    const widthM = Math.max(3.0, r.widthM || defaultRoadWidthForClass(r.roadClass));
-    let prevNode = -1;
-    for (let k = 0; k < n; k++) {
-      const lx = pts[k * 2] * 0.1;
-      const lz = pts[k * 2 + 1] * 0.1;
-      const nid = matcher.match(lx, lz);
-      if (nid >= 0) {
-        let gSet = nodeGradeSeen.get(nid);
-        if (!gSet) {
-          gSet = new Set();
-          nodeGradeSeen.set(nid, gSet);
-        }
-        gSet.add(grade);
-        // Only record at-grade width for the global graph node
-        if (!r.bridge && r.layer === 0) {
-          const prevW = nodeMaxWidth.get(nid) ?? 0;
-          if (widthM > prevW) nodeMaxWidth.set(nid, widthM);
-          if (prevNode >= 0 && prevNode !== nid) {
-            const ek = edgeKey(prevNode, nid);
-            const cur = edgeWidthMap.get(ek) ?? 0;
-            if (widthM > cur) edgeWidthMap.set(ek, widthM);
+  const recordRoadWidths = (
+    roads: ReadonlyArray<RenderRoad>,
+    offsetX: number,
+    offsetZ: number,
+    recordGrades: boolean
+  ) => {
+    for (let i = 0; i < roads.length; i++) {
+      const r = roads[i];
+      if (r.tunnel || r.roadClass > MAX_VEHICULAR_ROAD_CLASS) continue;
+      const pts = r.ptsDm;
+      const n = Math.floor(pts.length / 2);
+      if (n < 2) continue;
+      const grade = r.bridge ? 1000 + r.layer : r.layer;
+      const widthM = Math.max(3.0, r.widthM || defaultRoadWidthForClass(r.roadClass));
+      let prevNode = -1;
+      for (let k = 0; k < n; k++) {
+        const lx = pts[k * 2] * 0.1 + offsetX;
+        const lz = pts[k * 2 + 1] * 0.1 + offsetZ;
+        const nid = matcher.match(lx, lz);
+        if (nid >= 0) {
+          if (recordGrades) {
+            let gSet = nodeGradeSeen.get(nid);
+            if (!gSet) {
+              gSet = new Set();
+              nodeGradeSeen.set(nid, gSet);
+            }
+            gSet.add(grade);
+          }
+          // Only record at-grade width for the global graph node
+          if (!r.bridge && r.layer === 0) {
+            const prevW = nodeMaxWidth.get(nid) ?? 0;
+            if (widthM > prevW) nodeMaxWidth.set(nid, widthM);
+            if (prevNode >= 0 && prevNode !== nid) {
+              const ek = edgeKey(prevNode, nid);
+              const cur = edgeWidthMap.get(ek) ?? 0;
+              if (widthM > cur) edgeWidthMap.set(ek, widthM);
+            }
           }
         }
+        prevNode = r.bridge || r.layer !== 0 ? -1 : nid;
       }
-      prevNode = r.bridge || r.layer !== 0 ? -1 : nid;
+    }
+  };
+  recordRoadWidths(renderRoads, 0, 0, true);
+  const useMergedNeighborWidths = Boolean(options?.neighborRoadSources && options.neighborRoadSources.length > 0);
+  if (options?.neighborRoadSources) {
+    for (let s = 0; s < options.neighborRoadSources.length; s++) {
+      const src = options.neighborRoadSources[s];
+      recordRoadWidths(src.renderRoads, src.centerX - tileCenterX, src.centerZ - tileCenterZ, false);
     }
   }
 
@@ -1869,10 +1896,12 @@ export function computeTileJunctionNetwork(
       if (topo.uRoadClass[k] < minCls) minCls = topo.uRoadClass[k];
     }
     // Any node within 45 m of a tile border (inside or outside) uses global roadClass default width
-    // so both neighboring tiles compute identical clustering, leg widths, trims, and surface planes.
+    // in classic mode so both neighboring tiles compute identical clustering, leg widths, trims, and surface planes.
+    // When neighborRoadSources are provided (experimental mode), matched real widths are already merged symmetrically.
     const w =
-      Math.abs(gx[nid] - tileCenterX) >= halfTile - 45 ||
-      Math.abs(gz[nid] - tileCenterZ) >= halfTile - 45
+      !useMergedNeighborWidths &&
+      (Math.abs(gx[nid] - tileCenterX) >= halfTile - 45 ||
+        Math.abs(gz[nid] - tileCenterZ) >= halfTile - 45)
         ? defaultRoadWidthForClass(minCls)
         : (nodeMaxWidth.get(nid) ?? defaultRoadWidthForClass(minCls));
     candidates.push(nid);
@@ -2031,9 +2060,10 @@ export function computeTileJunctionNetwork(
         if (len < 0.25) continue;
         const cls = topo.uRoadClass[k];
         if (cls < minRoadClass) minRoadClass = cls;
-        const widthM = isNearTileBorder
-          ? defaultRoadWidthForClass(cls)
-          : (edgeWidthMap.get(edgeKey(u, v)) ?? defaultRoadWidthForClass(cls));
+        const widthM =
+          isNearTileBorder && !useMergedNeighborWidths
+            ? defaultRoadWidthForClass(cls)
+            : (edgeWidthMap.get(edgeKey(u, v)) ?? defaultRoadWidthForClass(cls));
         const existingIdx = legByToNode.get(v);
         if (existingIdx !== undefined) {
           const prev = legs[existingIdx];
@@ -2345,11 +2375,33 @@ function matchLegOnJunction(
 export function splitAndTrimRoadsAtJunctions(
   roads: ReadonlyArray<RenderRoad>,
   network: TileJunctionNetwork,
-  options?: { preserveConnectedShortRuns?: boolean; tileSizeM?: number; trimCrossBorderOverlaps?: boolean }
+  options?: {
+    preserveConnectedShortRuns?: boolean;
+    tileSizeM?: number;
+    trimCrossBorderOverlaps?: boolean;
+    dropPostCutStubVertices?: boolean;
+  }
 ): SplitRoadSegment[] {
   const out: SplitRoadSegment[] = [];
   const { matcher, nodeToJunction } = network;
   const preserveConnectedShortRuns = Boolean(options?.preserveConnectedShortRuns);
+  const dropPostCutStubVertices = Boolean(options?.dropPostCutStubVertices);
+  const dropPostCutStubs = (rx: number[], rz: number[], leg: JunctionLeg, atStart: boolean) => {
+    if (!dropPostCutStubVertices || rx.length < 3) return;
+    while (rx.length >= 3) {
+      const idx = atStart ? 1 : rx.length - 2;
+      const vx = rx[idx] - leg.cutX;
+      const vz = rz[idx] - leg.cutZ;
+      const dist = Math.hypot(vx, vz);
+      const ahead = vx * leg.dirX + vz * leg.dirZ;
+      if (ahead < 1.8 || (dist > 1e-4 && dist < 4.5 && ahead < dist * 0.6)) {
+        rx.splice(idx, 1);
+        rz.splice(idx, 1);
+      } else {
+        break;
+      }
+    }
+  };
   const halfTile = options?.tileSizeM && options.tileSizeM > 0 ? options.tileSizeM * 0.5 : 0;
   const trimCrossBorderOverlaps = Boolean(options?.trimCrossBorderOverlaps) && halfTile > 0;
   const isOnTileBorder = (x: number, z: number): boolean =>
@@ -2568,6 +2620,7 @@ export function splitAndTrimRoadsAtJunctions(
           }
           runX[0] = startLeg.cutX;
           runZ[0] = startLeg.cutZ;
+          dropPostCutStubs(runX, runZ, startLeg, true);
         }
       }
 
@@ -2613,6 +2666,7 @@ export function splitAndTrimRoadsAtJunctions(
           const nl = runX.length - 1;
           runX[nl] = endLeg.cutX;
           runZ[nl] = endLeg.cutZ;
+          dropPostCutStubs(runX, runZ, endLeg, false);
         }
       }
 
@@ -2770,6 +2824,7 @@ export function splitAndTrimRoadsAtJunctions(
           }
           rx[0] = pending.leg.cutX;
           rz[0] = pending.leg.cutZ;
+          dropPostCutStubs(rx, rz, pending.leg, true);
           const newPtsDm: number[] = new Array(rx.length * 2);
           for (let q = 0; q < rx.length; q++) {
             newPtsDm[q * 2] = Math.round(rx[q] * 10);
@@ -2796,6 +2851,7 @@ export function splitAndTrimRoadsAtJunctions(
           const nl = rx.length - 1;
           rx[nl] = pending.leg.cutX;
           rz[nl] = pending.leg.cutZ;
+          dropPostCutStubs(rx, rz, pending.leg, false);
           const newPtsDm: number[] = new Array(rx.length * 2);
           for (let q = 0; q < rx.length; q++) {
             newPtsDm[q * 2] = Math.round(rx[q] * 10);

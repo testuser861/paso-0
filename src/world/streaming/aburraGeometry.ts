@@ -1767,28 +1767,30 @@ function harmonizeChainedDegree2Transitions(
     const dy = targetY - p.ys[kEnd];
     const maxFadeSafe = totalLen * 0.85;
     const fadeY = Math.min(18.0, Math.max(0.5, Math.min(maxFadeSafe, totalLen * 0.45)));
-    const curOrigSlope = (p.leftYs[kEnd] - p.rightYs[kEnd]) / Math.max(1e-3, 2 * p.halfW);
-    const dSlope = targetSlopeWorld * perpSign - curOrigSlope;
-
     const doTaper = taperToHalfW !== null && p.halfW - taperToHalfW >= 0.25;
     const taperLen = doTaper
       ? Math.min(20.0, Math.min(totalLen * 0.65, Math.max(8.0, (p.halfW - taperToHalfW!) * 6.0)))
       : 0;
 
-    if (Math.abs(dy) < 0.005 && Math.abs(dSlope) < 0.001 && !doTaper) return;
+    // Compute exact post-taper target edge elevations so asymmetric cross-sections
+    // (e.g. one edge previously flattened toward a corridor median) still meet flush at 0 mm.
+    const targetHW = doTaper ? taperToHalfW! : p.halfW;
+    const targetLeftY = targetY + targetSlopeWorld * perpSign * targetHW;
+    const targetRightY = targetY - targetSlopeWorld * perpSign * targetHW;
+    const endCurL = Math.hypot(p.lOffX[kEnd], p.lOffZ[kEnd]);
+    const endCurR = Math.hypot(p.rOffX[kEnd], p.rOffZ[kEnd]);
+    const endYScaleL = doTaper && p.halfW > 1e-4 ? Math.min(endCurL, taperToHalfW!) / p.halfW : 1;
+    const endYScaleR = doTaper && p.halfW > 1e-4 ? Math.min(endCurR, taperToHalfW!) / p.halfW : 1;
+    const postTaperEndL = p.ys[kEnd] + (p.leftYs[kEnd] - p.ys[kEnd]) * endYScaleL;
+    const postTaperEndR = p.ys[kEnd] + (p.rightYs[kEnd] - p.ys[kEnd]) * endYScaleR;
+    const dL = targetLeftY - postTaperEndL;
+    const dR = targetRightY - postTaperEndR;
+
+    if (Math.abs(dy) < 0.005 && Math.abs(dL) < 0.005 && Math.abs(dR) < 0.005 && !doTaper) return;
 
     for (let k = 0; k < p.count; k++) {
       const d = isStart ? p.dists[k] : totalLen - p.dists[k];
       if (d > fadeY && (!doTaper || d > taperLen)) continue;
-
-      if (d <= fadeY && (Math.abs(dy) >= 0.005 || Math.abs(dSlope) >= 0.001)) {
-        const w = 1 - smoothstep01(d / fadeY);
-        const shiftY = dy * w;
-        p.ys[k] += shiftY;
-        const extraBank = dSlope * w * p.halfW;
-        p.leftYs[k] += shiftY + extraBank;
-        p.rightYs[k] += shiftY - extraBank;
-      }
 
       if (doTaper && d < taperLen) {
         const t = smoothstep01(d / taperLen);
@@ -1852,6 +1854,13 @@ function harmonizeChainedDegree2Transitions(
           if (lMask && lMask[k] && clearSide(true)) lMask[k] = 0;
           if (rMask && rMask[k] && clearSide(false)) rMask[k] = 0;
         }
+      }
+
+      if (d <= fadeY && (Math.abs(dy) >= 0.005 || Math.abs(dL) >= 0.005 || Math.abs(dR) >= 0.005)) {
+        const w = 1 - smoothstep01(d / fadeY);
+        p.ys[k] += dy * w;
+        p.leftYs[k] += dL * w;
+        p.rightYs[k] += dR * w;
       }
     }
   };
@@ -6475,6 +6484,7 @@ function buildJunctionGeometryAndMarkings(
       const leg = j.legs[li];
       if (!leg.hasStopLine && !leg.hasCrosswalk) continue;
       const attached = legRoadMap?.get(`${j.id}:${leg.cutX.toFixed(2)}:${leg.cutZ.toFixed(2)}`) ?? null;
+      if (fixWinding && !attached) continue;
       const dirX = leg.dirX;
       const dirZ = leg.dirZ;
       const rx = -dirZ;
@@ -8302,7 +8312,22 @@ function buildSidewalkClipIndex(
     if (p.isBridge || p.road.tunnel || p.road.roadClass > MAX_VEHICULAR_ROAD_CLASS || p.count < 2) continue;
     const hw = p.halfW + pad;
     for (let k = 0; k < p.count - 1; k++) {
-      insert(segmentToConvexStripCCW(p.xs[k], p.zs[k], p.xs[k + 1], p.zs[k + 1], hw, segCapExt), undefined, i);
+      if (tightSeam) {
+        const lx0 = p.xs[k] + p.lOffX[k];
+        const lz0 = p.zs[k] + p.lOffZ[k];
+        const rx0 = p.xs[k] + p.rOffX[k];
+        const rz0 = p.zs[k] + p.rOffZ[k];
+        const rx1 = p.xs[k + 1] + p.rOffX[k + 1];
+        const rz1 = p.zs[k + 1] + p.rOffZ[k + 1];
+        const lx1 = p.xs[k + 1] + p.lOffX[k + 1];
+        const lz1 = p.zs[k + 1] + p.lOffZ[k + 1];
+        const t0 = ensureCCWXZ([[lx0, lz0], [rx0, rz0], [rx1, rz1]]);
+        const t1 = ensureCCWXZ([[lx0, lz0], [rx1, rz1], [lx1, lz1]]);
+        if (polygonAreaXZ(t0) > 1e-4) insert(t0, undefined, i);
+        if (polygonAreaXZ(t1) > 1e-4) insert(t1, undefined, i);
+      } else {
+        insert(segmentToConvexStripCCW(p.xs[k], p.zs[k], p.xs[k + 1], p.zs[k + 1], hw, segCapExt), undefined, i);
+      }
     }
   }
 
@@ -10848,6 +10873,12 @@ export function buildTileNearGeometryBundle(
   const roadFields = buildRoadHeightFields(grid, tileSizeM, neighbors);
   const sampleSmoothedH = (lx: number, lz: number, roadClass?: number): number =>
     sampleRoadHeightFieldY(roadFields, roadClass ?? 2, lx, lz);
+  const neighborRoadSources = useExp && neighborTiles
+    ? (['north', 'south', 'west', 'east', 'nw', 'ne', 'sw', 'se'] as const)
+        .map((k) => neighborTiles[k])
+        .filter((nt): nt is TileData => Boolean(nt && nt.renderRoads.length > 0))
+        .map((nt) => ({ centerX: nt.centerX, centerZ: nt.centerZ, renderRoads: nt.renderRoads }))
+    : undefined;
   const rawJunctionNetwork = computeTileJunctionNetwork(
     graph,
     effectiveRoads,
@@ -10860,7 +10891,12 @@ export function buildTileNearGeometryBundle(
     tile.crossings,
     sampleSmoothedH,
     useExp
-      ? { pruneSyntheticStubs: !hasGlobalGraph, skipStraightSameWidthDeg2: true, maxPlaneSlope: 0.12 }
+      ? {
+          pruneSyntheticStubs: !hasGlobalGraph,
+          skipStraightSameWidthDeg2: true,
+          maxPlaneSlope: 0.12,
+          neighborRoadSources,
+        }
       : hasGlobalGraph
         ? undefined
         : { pruneSyntheticStubs: true, skipStraightSameWidthDeg2: true }
@@ -10871,7 +10907,9 @@ export function buildTileNearGeometryBundle(
   const splitRuns = splitAndTrimRoadsAtJunctions(
     effectiveRoads,
     junctionNetwork,
-    useExp ? { preserveConnectedShortRuns: true, tileSizeM, trimCrossBorderOverlaps: true } : undefined
+    useExp
+      ? { preserveConnectedShortRuns: true, tileSizeM, trimCrossBorderOverlaps: true, dropPostCutStubVertices: true }
+      : undefined
   );
   clipServiceRoadsAtBuildings(splitRuns, tile.buildings);
   const roadProfiles: ConformedRoadProfile[] = [];
@@ -10952,8 +10990,7 @@ export function buildTileNearGeometryBundle(
     useExp ? (lx, lz) => sampleLocalTileHeightY(grid, tileSizeM, lx, lz) : undefined
   );
   if (useExp && expPre) {
-    applyExperimentalBifurcationTrim(roadProfiles, expPre.bifurcations, corridorInfo);
-    resolveOverlappingDualCarriageways(roadProfiles, bindings, corridorInfo);
+    applyExperimentalBifurcationTrim(roadProfiles, expPre.bifurcations, corridorInfo, true);
   }
   if (corridorInfo.pairCount > 0) {
     applyJunctionTransitionsToProfiles(
@@ -11211,6 +11248,7 @@ export function buildTileNearGeometryBundle(
     relockShortConnectorSeams(roadProfiles, bindings, (p) => recomputeProfileNormals(p as ConformedRoadProfile));
   }
   if (useExp && expPre) {
+    applyExperimentalBifurcationTrim(roadProfiles, expPre.bifurcations, corridorInfo, true);
     trimOverlappingSameLayerCarriageways(
       roadProfiles,
       bindings,
@@ -11219,8 +11257,6 @@ export function buildTileNearGeometryBundle(
       true,
       (p) => recomputeProfileNormals(p)
     );
-    applyExperimentalBifurcationTrim(roadProfiles, expPre.bifurcations, corridorInfo);
-    resolveOverlappingDualCarriageways(roadProfiles, bindings, corridorInfo);
     miterDegree2RoadSeams(roadProfiles, bindings, tileSizeM, (p) => recomputeProfileNormals(p));
   } else {
     trimOverlappingSameLayerCarriageways(roadProfiles, bindings, corridorInfo);

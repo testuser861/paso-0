@@ -665,7 +665,8 @@ export function trimOverlappingSameLayerCarriageways(
   corridorInfo?: CorridorAnalysisResult | null,
   minDot = 0.65,
   smoothTrim = false,
-  onModified?: (p: ConformedRoadProfile) => void
+  onModified?: (p: ConformedRoadProfile) => void,
+  syncJunctionPolys = true
 ): number {
   const n = profiles.length;
   if (n < 2) return 0;
@@ -753,10 +754,6 @@ export function trimOverlappingSameLayerCarriageways(
     for (let k = 0; k < pi.count; k++) {
       if (!smoothTrim) {
         if ((k === 0 && hasStartJI) || (k === pi.count - 1 && hasEndJI)) continue;
-      } else {
-        if ((k === 0 && hasStartJI && !sharesStartJ) || (k === pi.count - 1 && hasEndJI && !sharesEndJ)) {
-          continue;
-        }
       }
       const px = pi.xs[k];
       const pz = pi.zs[k];
@@ -852,7 +849,7 @@ export function trimOverlappingSameLayerCarriageways(
           // - Allow longitudinal overshoot for parallel sibling legs sharing a junction
           const isStaggeredEnd =
             sharesAnyJ &&
-            dot >= 0.90 &&
+            dot >= 0.80 &&
             ((s === 0 && t < 0) || (s === pj.count - 2 && t > 1));
           const maxStaggerM = sharesAnyJ ? Math.max(3.5, (pi.halfW + pj.halfW) * 1.4) : 3.5;
           const extM = t < 0 ? -t * olen : t > 1 ? (t - 1) * olen : 0;
@@ -860,7 +857,6 @@ export function trimOverlappingSameLayerCarriageways(
 
           const tc = t < 0 ? 0 : t > 1 ? 1 : t;
           const qy = pj.ys[s] * (1 - tc) + pj.ys[s + 1] * tc;
-          if (Math.abs(py - qy) > 1.8) continue;
 
           // Perpendicular vector from pi(px,pz) onto line of segment s
           const qLineX = ax + odx * olen * t;
@@ -874,6 +870,13 @@ export function trimOverlappingSameLayerCarriageways(
           const jPerpX = pj.perpX[s] * (1 - tc) + pj.perpX[s + 1] * tc;
           const jPerpZ = pj.perpZ[s] * (1 - tc) + pj.perpZ[s + 1] * tc;
           const jFacesLeft = -vx * jPerpX - vz * jPerpZ >= 0;
+          if (Math.abs(py - qy) > 1.8) {
+            const iEdgeY = iFacesLeft ? pi.leftYs[k] : pi.rightYs[k];
+            const jEdgeY = jFacesLeft
+              ? pj.leftYs[s] * (1 - tc) + pj.leftYs[s + 1] * tc
+              : pj.rightYs[s] * (1 - tc) + pj.rightYs[s + 1] * tc;
+            if (Math.abs(iEdgeY - jEdgeY) > 1.6) continue;
+          }
 
           // Require true half-width overlap using actual current edge magnitudes (respects degree-2 tapers)
           const iCurHalf = iFacesLeft ? oLMagI[k] : oRMagI[k];
@@ -885,10 +888,29 @@ export function trimOverlappingSameLayerCarriageways(
 
           // Avoid trimming a junction mouth against a different non-parallel leg
           if ((k === 0 && hasStartJI) || (k === pi.count - 1 && hasEndJI)) {
-            if (dot < 0.90) continue;
+            if (dot < 0.80) continue;
           }
 
-          const allowedMag = Math.max(0.9, (iCurHalf * perpDist) / sumHalf + 0.004);
+          // Solve along pi's actual offset ray (handles angled converging roads & skewed junction cuts)
+          // so r * projI / iCurHalf == (perpDist - r * projJ) / jCurHalf.
+          const iOffX = iFacesLeft ? pi.lOffX[k] : pi.rOffX[k];
+          const iOffZ = iFacesLeft ? pi.lOffZ[k] : pi.rOffZ[k];
+          const iOffLen = Math.hypot(iOffX, iOffZ);
+          let rawAllowed = (iCurHalf * perpDist) / sumHalf;
+          if (iOffLen > 1e-4 && perpDist > 1e-4) {
+            const uix = iOffX / iOffLen;
+            const uiz = iOffZ / iOffLen;
+            const iSign = iFacesLeft ? 1 : -1;
+            const nTowardJX = pPerpX * iSign;
+            const nTowardJZ = pPerpZ * iSign;
+            const projI = uix * nTowardJX + uiz * nTowardJZ;
+            const projJ = (uix * vx + uiz * vz) / perpDist;
+            const denom = jCurHalf * projI + iCurHalf * projJ;
+            if (projI > 0.25 && projJ > 0.25 && denom > 1e-4) {
+              rawAllowed = (iCurHalf * perpDist) / denom;
+            }
+          }
+          const allowedMag = Math.max(0.9, rawAllowed + 0.004);
           // Prefer exact longitudinal overlap (extM === 0), then smallest perpendicular distance
           if (
             extM < bestSmoothExtM - 0.01 ||
@@ -936,6 +958,8 @@ export function trimOverlappingSameLayerCarriageways(
           planeSlopeZ?: number;
           centerX?: number;
           centerZ?: number;
+          corners?: Array<{ legIndexA: number; legIndexB: number; ptsX: number[]; ptsZ: number[] }>;
+          legs?: Array<unknown>;
         };
         let sharedPlaneJ: JunctionPlaneLike | null = null;
         if (k === 0 && sharesStartJ) {
@@ -949,6 +973,80 @@ export function trimOverlappingSameLayerCarriageways(
             sharedPlaneJ = bindJ.endJunction as JunctionPlaneLike;
           }
         }
+        // In the staggered overlap zone between two sibling legs sharing a junction,
+        // the facing road edge should hug the junction corner chord connecting those two legs
+        // rather than cutting inside past the chord to an extrapolated centerline behind the other leg.
+        let effectiveAllowed = allowedMag;
+        if (k > 0 && k < pi.count - 1 && bestSmoothExtM > 0.25 && sharesAnyJ && sharedPlaneJ?.corners && sharedPlaneJ?.legs) {
+          const iLeg =
+            sharedPlaneJ === bindI?.startJunction
+              ? bindI?.startLeg
+              : sharedPlaneJ === bindI?.endJunction
+                ? bindI?.endLeg
+                : null;
+          const jLeg =
+            sharedPlaneJ === bindJ?.startJunction
+              ? bindJ?.startLeg
+              : sharedPlaneJ === bindJ?.endJunction
+                ? bindJ?.endLeg
+                : null;
+          const iLegIdx = iLeg ? sharedPlaneJ.legs.indexOf(iLeg) : -1;
+          const jLegIdx = jLeg ? sharedPlaneJ.legs.indexOf(jLeg) : -1;
+          if (iLegIdx >= 0 && jLegIdx >= 0) {
+            const rayOx = pi.xs[k];
+            const rayOz = pi.zs[k];
+            const offX = iFacesLeft ? pi.lOffX[k] : pi.rOffX[k];
+            const offZ = iFacesLeft ? pi.lOffZ[k] : pi.rOffZ[k];
+            const offLen = Math.hypot(offX, offZ);
+            if (offLen > 1e-4) {
+              const rdx = offX / offLen;
+              const rdz = offZ / offLen;
+              for (let ci = 0; ci < sharedPlaneJ.corners.length; ci++) {
+                const corner = sharedPlaneJ.corners[ci];
+                const matchPair =
+                  (corner.legIndexA === iLegIdx && corner.legIndexB === jLegIdx) ||
+                  (corner.legIndexA === jLegIdx && corner.legIndexB === iLegIdx);
+                if (!matchPair || corner.ptsX.length < 2) continue;
+                const ax = corner.ptsX[0];
+                const az = corner.ptsZ[0];
+                let bx = corner.ptsX[corner.ptsX.length - 1];
+                let bz = corner.ptsZ[corner.ptsZ.length - 1];
+                let cAx = ax;
+                let cAz = az;
+                const jEndIdx = s === 0 ? 0 : pj.count - 1;
+                const jEndOx = jFacesLeft ? pj.lOffX[jEndIdx] : pj.rOffX[jEndIdx];
+                const jEndOz = jFacesLeft ? pj.lOffZ[jEndIdx] : pj.rOffZ[jEndIdx];
+                const jRawEndX = pj.xs[jEndIdx] + jEndOx;
+                const jRawEndZ = pj.zs[jEndIdx] + jEndOz;
+                const jEstEndX = pj.xs[jEndIdx] + jEndOx * jSc;
+                const jEstEndZ = pj.zs[jEndIdx] + jEndOz * jSc;
+                if (Math.hypot(bx - jRawEndX, bz - jRawEndZ) < 0.15) {
+                  bx = jEstEndX;
+                  bz = jEstEndZ;
+                } else if (Math.hypot(cAx - jRawEndX, cAz - jRawEndZ) < 0.15) {
+                  cAx = jEstEndX;
+                  cAz = jEstEndZ;
+                }
+                const sdx = bx - cAx;
+                const sdz = bz - cAz;
+                const denom = rdx * sdz - rdz * sdx;
+                if (Math.abs(denom) > 1e-6) {
+                  const qpx = cAx - rayOx;
+                  const qpz = cAz - rayOz;
+                  const tRay = (qpx * sdz - qpz * sdx) / denom;
+                  const uSeg = (qpx * rdz - qpz * rdx) / denom;
+                  if (uSeg >= -0.05 && uSeg <= 1.05 && tRay >= 0.9) {
+                    const chordAllowed = Math.min(iOrigMag, Math.max(0.9, tRay + 0.02));
+                    if (chordAllowed > effectiveAllowed) {
+                      effectiveAllowed = chordAllowed;
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+        const effISc = iOrigMag > 1e-4 ? Math.min(1, effectiveAllowed / iOrigMag) : 1;
         if (
           sharedPlaneJ &&
           typeof sharedPlaneJ.surfaceY === 'number' &&
@@ -957,8 +1055,8 @@ export function trimOverlappingSameLayerCarriageways(
           typeof sharedPlaneJ.centerX === 'number' &&
           typeof sharedPlaneJ.centerZ === 'number'
         ) {
-          const ex = pi.xs[k] + (iFacesLeft ? pi.lOffX[k] : pi.rOffX[k]) * iSc;
-          const ez = pi.zs[k] + (iFacesLeft ? pi.lOffZ[k] : pi.rOffZ[k]) * iSc;
+          const ex = pi.xs[k] + (iFacesLeft ? pi.lOffX[k] : pi.rOffX[k]) * effISc;
+          const ez = pi.zs[k] + (iFacesLeft ? pi.lOffZ[k] : pi.rOffZ[k]) * effISc;
           seamY =
             sharedPlaneJ.surfaceY +
             sharedPlaneJ.planeSlopeX * (ex - sharedPlaneJ.centerX) +
@@ -966,9 +1064,9 @@ export function trimOverlappingSameLayerCarriageways(
         }
 
         if (iFacesLeft) {
-          if (allowedMag < cLMagI[k] + 0.01) {
-            if (allowedMag < cLMagI[k]) cLMagI[k] = allowedMag;
-            if (bestSmoothDot >= 0.85 && seamLYSum && seamLYCnt) {
+          if (effectiveAllowed < cLMagI[k] + 0.01) {
+            if (effectiveAllowed < cLMagI[k]) cLMagI[k] = effectiveAllowed;
+            if (bestSmoothDot >= 0.85 && Math.abs(py - bestSmoothQy) <= 1.8 && seamLYSum && seamLYCnt) {
               seamLYSum[i]![k] += seamY;
               seamLYCnt[i]![k]++;
             }
@@ -982,9 +1080,9 @@ export function trimOverlappingSameLayerCarriageways(
             }
           }
         } else {
-          if (allowedMag < cRMagI[k] + 0.01) {
-            if (allowedMag < cRMagI[k]) cRMagI[k] = allowedMag;
-            if (bestSmoothDot >= 0.85 && seamRYSum && seamRYCnt) {
+          if (effectiveAllowed < cRMagI[k] + 0.01) {
+            if (effectiveAllowed < cRMagI[k]) cRMagI[k] = effectiveAllowed;
+            if (bestSmoothDot >= 0.85 && Math.abs(py - bestSmoothQy) <= 1.8 && seamRYSum && seamRYCnt) {
               seamRYSum[i]![k] += seamY;
               seamRYCnt[i]![k]++;
             }
@@ -1038,7 +1136,7 @@ export function trimOverlappingSameLayerCarriageways(
     const rSum = seamRYSum?.[i];
     const rCnt = seamRYCnt?.[i];
     const syncJunctionVertex = (k: number, oldOx: number, oldOz: number, newOx: number, newOz: number) => {
-      if (!smoothTrim) return;
+      if (!smoothTrim || !syncJunctionPolys) return;
       const bindI = bindings?.[i];
       const junc = (k === 0 ? bindI?.startJunction : k === p.count - 1 ? bindI?.endJunction : null) as
         | {

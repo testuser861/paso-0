@@ -422,11 +422,11 @@ test('2. with experimental flag, 9_63 has no 2-leg same-way border junctions and
   }
   assert.ok(checkedBorderRoads > 0, 'Expected at least one road crossing the 9_63 / 9_62 border');
 
-  // Extra check: acute bifurcation trapped short segment 406666820 absorbed
+  // Extra check: real cross-street 406666820 (16 m long, beyond bifurcation overlap nose) is preserved
   const expPre = experimentalPreprocessRoads(s.tile.renderRoads);
   assert.ok(
-    !expPre.roads.some((r) => r.osmId === 406666820),
-    'Expected trapped short segment 406666820 inside acute bifurcation to be absorbed'
+    expPre.roads.some((r) => r.osmId === 406666820),
+    'Expected real cross-street 406666820 connecting separated junctions to be preserved'
   );
 });
 
@@ -1484,4 +1484,210 @@ test('13. experimental mode isolates cross-layer corridors and smoothly transiti
   assert.ok(hasRightSkirtAfter, 'Expected continuous right shoulder skirt on 1391736773 after z=33.0');
 });
 
+test('14. experimental mode prevents border junction width inflation, post-cut kinks, and staggered fork voids (10_62)', async () => {
+  const streamer = makeDiskStreamer();
+  const [d62, d63] = await Promise.all([
+    loadTileWithNeighbors(streamer, '10_62'),
+    loadTileWithNeighbors(streamer, '10_63'),
+  ]);
+  const b62 = buildTileNearGeometryBundle(
+    d62.tile,
+    d62.grid,
+    d62.manifest.tileSize,
+    d62.manifest.heightSpacing,
+    d62.neighbors,
+    d62.graph,
+    d62.neighborTiles,
+    null,
+    'clasico',
+    false,
+    true
+  );
+  const b63 = buildTileNearGeometryBundle(
+    d63.tile,
+    d63.grid,
+    d63.manifest.tileSize,
+    d63.manifest.heightSpacing,
+    d63.neighbors,
+    d63.graph,
+    d63.neighborTiles,
+    null,
+    'clasico',
+    false,
+    true
+  );
+  const j62 = b62.junctions?.find((j) => j.id === 'j_9846');
+  const j63 = b63.junctions?.find((j) => j.id === 'j_9846');
+  assert.ok(j62 && j63, 'Expected j_9846 on both 10_62 and 10_63');
+  const w62 = j62.legs.map((l) => l.widthM);
+  const w63 = j63.legs.map((l) => l.widthM);
+  assert.deepEqual(w62, [8.4, 4, 8.4], `Expected real leg widths [8.4, 4, 8.4] on 10_62, got ${JSON.stringify(w62)}`);
+  assert.deepEqual(w63, [8.4, 4, 8.4], `Expected symmetric real leg widths [8.4, 4, 8.4] on 10_63, got ${JSON.stringify(w63)}`);
 
+  const rPos = b62.roads?.positions;
+  const jPos = b62.intersections?.positions;
+  assert.ok(rPos && jPos, 'Expected road and intersection geometry on 10_62');
+
+  const hitCount = (pos: Float32Array, px: number, pz: number): number => {
+    let c = 0;
+    for (let i = 0; i < pos.length; i += 9) {
+      const ax = pos[i], az = pos[i + 2];
+      const bx = pos[i + 3], bz = pos[i + 5];
+      const cx = pos[i + 6], cz = pos[i + 8];
+      if (Math.min(ax, bx, cx) > px || Math.max(ax, bx, cx) < px || Math.min(az, bz, cz) > pz || Math.max(az, bz, cz) < pz) {
+        continue;
+      }
+      const d = (bz - cz) * (ax - cx) + (cx - bx) * (az - cz);
+      if (Math.abs(d) < 1e-9) continue;
+      const u = ((bz - cz) * (px - cx) + (cx - bx) * (pz - cz)) / d;
+      const v = ((cz - az) * (px - cx) + (ax - cx) * (pz - cz)) / d;
+      const ww = 1 - u - v;
+      if (u >= -1e-4 && v >= -1e-4 && ww >= -1e-4) c++;
+    }
+    return c;
+  };
+
+  for (const [tx, tz] of [
+    [104.76, 229.13],
+    [102.33, 224.88],
+    [105.19, 236.78],
+  ] as const) {
+    assert.ok(
+      hitCount(rPos, tx, tz) + hitCount(jPos, tx, tz) >= 1,
+      `Expected solid surface at 10_62 (${tx}, ${tz})`
+    );
+  }
+
+  let overlapRR = 0;
+  for (let z = 216; z <= 242; z += 0.5) {
+    for (let x = 98; x <= 112; x += 0.25) {
+      if (hitCount(rPos, x, z) >= 2) overlapRR++;
+    }
+  }
+  assert.ok(overlapRR <= 10, `Expected <= 10 R+R overlap samples in 10_62 z=216..242, got ${overlapRR}`);
+  for (const [hx, hz] of [
+    [99.5, 218.0],
+    [101.0, 219.0],
+    [102.0, 220.0],
+  ] as const) {
+    assert.ok(
+      hitCount(rPos, hx, hz) + hitCount(jPos, hx, hz) >= 1,
+      `Expected staggered fork wedge to be closed at (${hx}, ${hz})`
+    );
+  }
+});
+
+test('15. experimental mode preserves cross-street 406666820, eliminates diagonal overlap slit, skips orphaned markings, and clips mitered road quads (9_63)', async () => {
+  const streamer = makeDiskStreamer();
+  const s = await loadTileWithNeighbors(streamer, '9_63');
+  const bundle = buildTileNearGeometryBundle(
+    s.tile,
+    s.grid,
+    s.manifest.tileSize,
+    s.manifest.heightSpacing,
+    s.neighbors,
+    s.graph,
+    s.neighborTiles,
+    null,
+    'clasico',
+    false,
+    true
+  );
+
+  assert.ok(
+    Boolean(bundle.solvedRoadProfilesByOsmId?.[406666820]?.length),
+    'Expected real cross-street 406666820 to remain present in solvedRoadProfilesByOsmId'
+  );
+  assert.ok(
+    Boolean(bundle.solvedRoadProfilesByOsmId?.[406666049]?.length),
+    'Expected 406666049 to remain present in solvedRoadProfilesByOsmId'
+  );
+  assert.ok(
+    Boolean(bundle.solvedRoadProfilesByOsmId?.[1292294776]?.length),
+    'Expected 1292294776 to remain present in solvedRoadProfilesByOsmId'
+  );
+
+  const countTopHits = (mesh: { positions?: Float32Array; indices?: Uint32Array | Uint16Array } | null | undefined, px: number, pz: number): number => {
+    const p = mesh?.positions;
+    if (!p) return 0;
+    const idx = mesh?.indices;
+    const n = idx ? idx.length : p.length / 3;
+    let c = 0;
+    for (let i = 0; i < n; i += 3) {
+      const i0 = idx ? idx[i] : i;
+      const i1 = idx ? idx[i + 1] : i + 1;
+      const i2 = idx ? idx[i + 2] : i + 2;
+      const ax = p[i0 * 3], ay = p[i0 * 3 + 1], az = p[i0 * 3 + 2];
+      const bx = p[i1 * 3], by = p[i1 * 3 + 1], bz = p[i1 * 3 + 2];
+      const cx = p[i2 * 3], cy = p[i2 * 3 + 1], cz = p[i2 * 3 + 2];
+      if (Math.min(ax, bx, cx) > px || Math.max(ax, bx, cx) < px || Math.min(az, bz, cz) > pz || Math.max(az, bz, cz) < pz) {
+        continue;
+      }
+      const ux = bx - ax, uy = by - ay, uz = bz - az;
+      const vx = cx - ax, vy = cy - ay, vz = cz - az;
+      const nx = uy * vz - uz * vy;
+      const ny = uz * vx - ux * vz;
+      const nz = ux * vy - uy * vx;
+      const len = Math.hypot(nx, ny, nz);
+      if (len < 1e-6 || ny / len <= 0.85) continue;
+      const d = (bz - cz) * (ax - cx) + (cx - bx) * (az - cz);
+      if (Math.abs(d) < 1e-9) continue;
+      const u = ((bz - cz) * (px - cx) + (cx - bx) * (pz - cz)) / d;
+      const v = ((cz - az) * (px - cx) + (ax - cx) * (pz - cz)) / d;
+      const ww = 1 - u - v;
+      if (u >= -1e-4 && v >= -1e-4 && ww >= -1e-4) c++;
+    }
+    return c;
+  };
+
+  // Solid coverage along restored cross-street 406666820 and across the former diagonal slit
+  for (const [px, pz, label] of [
+    [188.5, 140.6, '406666820 midpoint'],
+    [192.5, 145.5, 'former slit upper'],
+    [193.2, 146.5, 'former slit mid'],
+    [194.2, 147.2, 'former slit lower'],
+  ] as const) {
+    assert.ok(
+      countTopHits(bundle.roads, px, pz) + countTopHits(bundle.intersections, px, pz) >= 1,
+      `Expected solid road/junction surface at ${label} (${px}, ${pz})`
+    );
+  }
+  // Zero bare-grass gap across the former 1.01 m diagonal canyon (allows sub-0.1 m staggered chord seam)
+  for (const [px, pz] of [
+    [192.5, 145.6],
+    [193.2, 146.4],
+    [194.0, 147.1],
+  ] as const) {
+    assert.ok(
+      countTopHits(bundle.roads, px, pz) +
+        countTopHits(bundle.intersections, px, pz) +
+        countTopHits(bundle.sidewalks, px, pz) >=
+        1,
+      `Expected no bare-grass void at (${px}, ${pz})`
+    );
+    assert.ok(
+      countTopHits(bundle.roads, px - 0.1, pz) + countTopHits(bundle.intersections, px - 0.1, pz) >= 1 &&
+        countTopHits(bundle.roads, px + 0.1, pz) + countTopHits(bundle.intersections, px + 0.1, pz) >= 1,
+      `Expected road/junction coverage within ±0.10 m of (${px}, ${pz})`
+    );
+  }
+
+  // Zero overlapping R+R top surfaces and zero sidewalk intrusion at former mitered corner overlap
+  let rrOverlaps = 0;
+  for (let z = 138; z <= 152; z += 0.5) {
+    for (let x = 186; x <= 198; x += 0.5) {
+      if (countTopHits(bundle.roads, x, z) >= 2) rrOverlaps++;
+    }
+  }
+  assert.equal(rrOverlaps, 0, `Expected 0 R+R top-surface overlaps in 9_63 Parque Principal, got ${rrOverlaps}`);
+  assert.equal(
+    countTopHits(bundle.sidewalks, 191.0, 145.5),
+    0,
+    'Expected sidewalk to be clipped cleanly outside mitered road corner at (191.0, 145.5)'
+  );
+  assert.equal(
+    countTopHits(bundle.sidewalks, 191.0, 144.75),
+    0,
+    'Expected sidewalk to be clipped cleanly outside mitered road corner at (191.0, 144.75)'
+  );
+});

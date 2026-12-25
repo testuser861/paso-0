@@ -347,9 +347,10 @@ export function experimentalPreprocessRoads(
               const angleDeg = (Math.acos(Math.max(-1, Math.min(1, dot))) * 180) / Math.PI;
               seenApexPair.add(pairKey);
 
-              // Absorb short vehicular segments (< 20 m) trapped inside the bifurcation overlap zone
-              // connecting the two diverging branches away from the apex itself.
-              const zoneRadius = Math.max(28.0, noseDistM + 12.0);
+              // Absorb short vehicular segments genuinely trapped inside the bifurcation overlap nose.
+              // Never delete a cross-street connecting branches that have already separated past reqSep.
+              const zoneRadius = noseDistM + 1.5;
+              const maxTrappedLen = Math.min(EXPERIMENTAL_TRAPPED_SEGMENT_MAX_LEN_M, reqSep + 1.0);
               const absorbedOsmIds: number[] = [];
               for (let k = 0; k < copied.length; k++) {
                 if (k === a.roadIdx || k === b.roadIdx || absorbedIndices.has(k)) continue;
@@ -357,7 +358,7 @@ export function experimentalPreprocessRoads(
                 if (rc.bridge || rc.tunnel || rc.roadClass > MAX_VEHICULAR_ROAD_CLASS) continue;
                 if (rc.osmId === ra.osmId || rc.osmId === rb.osmId) continue;
                 const lc = lengths[k];
-                if (lc <= 0.1 || lc >= EXPERIMENTAL_TRAPPED_SEGMENT_MAX_LEN_M) continue;
+                if (lc <= 0.1 || lc > maxTrappedLen) continue;
 
                 const nC = vCounts[k];
                 const c0x = rc.ptsDm[0] * 0.1;
@@ -524,7 +525,8 @@ export function filterExperimentalJunctionNetwork(
 export function applyExperimentalBifurcationTrim(
   profiles: ReadonlyArray<ConformedRoadProfile>,
   bifurcations: ReadonlyArray<AcuteBifurcationInfo>,
-  corridorInfo: CorridorAnalysisResult
+  corridorInfo: CorridorAnalysisResult,
+  markInteriorOnly = false
 ): number {
   if (bifurcations.length === 0 || profiles.length === 0) return 0;
   let adjusted = 0;
@@ -614,7 +616,7 @@ export function applyExperimentalBifurcationTrim(
               corridorInfo.leftInterior[selfIdx] = lMask;
             }
             lMask[k] = 1;
-            if (curMag > 1e-4) {
+            if (!markInteriorOnly && curMag > 1e-4) {
               const target = Math.max(
                 EXPERIMENTAL_DUAL_MIN_HALF_W_M,
                 Math.min(curMag, (self.halfW * Math.max(0.4, bestDist)) / Math.max(1e-3, sumHalf) - 0.1)
@@ -635,7 +637,7 @@ export function applyExperimentalBifurcationTrim(
               corridorInfo.rightInterior[selfIdx] = rMask;
             }
             rMask[k] = 1;
-            if (curMag > 1e-4) {
+            if (!markInteriorOnly && curMag > 1e-4) {
               const target = Math.max(
                 EXPERIMENTAL_DUAL_MIN_HALF_W_M,
                 Math.min(curMag, (self.halfW * Math.max(0.4, bestDist)) / Math.max(1e-3, sumHalf) - 0.1)
@@ -1141,8 +1143,8 @@ export function miterDegree2RoadSeams(
     const pbx = pbxRaw * signB;
     const pbz = pbzRaw * signB;
     const alignDot = Math.max(-1, Math.min(1, pax * pbx + paz * pbz));
-    // Only miter true bends between ~1 deg and 60 deg
-    if (alignDot < 0.5 || alignDot > 0.9999) continue;
+    // Miter bends up to 60 deg (including subtle <1 deg bends that leave cm-scale slits on wide roads)
+    if (alignDot < 0.5) continue;
 
     // Compare actual rendered edge magnitudes (supports tapered degree-2 width transitions)
     const aMagL = Math.hypot(pA.lOffX[aRef.idx], pA.lOffZ[aRef.idx]);
