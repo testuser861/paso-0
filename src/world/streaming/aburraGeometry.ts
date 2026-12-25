@@ -2881,6 +2881,67 @@ function smoothPolylineTopHeights(
  * bridges short < 8 m same-kind gaps on the same chain, discards runs < 8 m, smooths top heights
  * with a 6 m arc-length moving average (< 0.30 m / m slope), and computes smooth normals.
  */
+/**
+ * Computes the sidewalk width multiplier along a road approaching a connected bridge
+ * abutment in experimental mode so both sidewalks and retaining walls taper in lockstep
+ * toward the narrower bridge deck sidewalk + parapet width.
+ */
+function buildBridgeApproachSidewalkWidthMulFn(
+  profIdx: number,
+  profiles: ReadonlyArray<ConformedRoadProfile>,
+  enabled: boolean
+): ((d: number) => number) | null {
+  if (!enabled) return null;
+  const prof = profiles[profIdx];
+  if (!prof || prof.count < 2) return null;
+  const totalLen = prof.dists[prof.count - 1];
+  if (totalLen <= 0.05) return null;
+
+  const findConnectedBridgeSidewalkWidth = (x: number, z: number): number | null => {
+    let bestDist = 0.6;
+    let bestWidth: number | null = null;
+    for (let oi = 0; oi < profiles.length; oi++) {
+      if (oi === profIdx) continue;
+      const op = profiles[oi];
+      if (!op.isBridge || op.road.tunnel || op.count < 2) continue;
+      const d0 = Math.hypot(op.xs[0] - x, op.zs[0] - z);
+      const ol = op.count - 1;
+      const d1 = Math.hypot(op.xs[ol] - x, op.zs[ol] - z);
+      const d = Math.min(d0, d1);
+      if (d <= bestDist) {
+        bestDist = d;
+        const brSwW = op.road.roadClass >= 1 && op.road.roadClass <= 3 ? BRIDGE_SIDEWALK_WIDTH_M : 0.0;
+        bestWidth = brSwW + BRIDGE_PARAPET_THICKNESS_M;
+      }
+    }
+    return bestWidth;
+  };
+
+  const startBridgeTargetW = findConnectedBridgeSidewalkWidth(prof.xs[0], prof.zs[0]);
+  const endBridgeTargetW = findConnectedBridgeSidewalkWidth(prof.xs[prof.count - 1], prof.zs[prof.count - 1]);
+  if (startBridgeTargetW === null && endBridgeTargetW === null) return null;
+
+  const bridgeTaperStartLen =
+    startBridgeTargetW !== null ? Math.min(6.0, totalLen * (endBridgeTargetW !== null ? 0.45 : 0.90)) : 0;
+  const bridgeTaperEndLen =
+    endBridgeTargetW !== null ? Math.min(6.0, totalLen * (startBridgeTargetW !== null ? 0.45 : 0.90)) : 0;
+
+  return (d: number): number => {
+    let mul = 1;
+    if (startBridgeTargetW !== null && bridgeTaperStartLen > 0.05 && d < bridgeTaperStartLen) {
+      const u = Math.max(0, Math.min(1, d / bridgeTaperStartLen));
+      const targetMul = startBridgeTargetW / SIDEWALK_WIDTH_M;
+      mul = Math.min(mul, targetMul + (1 - targetMul) * smoothstep01(u));
+    }
+    if (endBridgeTargetW !== null && bridgeTaperEndLen > 0.05 && totalLen - d < bridgeTaperEndLen) {
+      const u = Math.max(0, Math.min(1, (totalLen - d) / bridgeTaperEndLen));
+      const targetMul = endBridgeTargetW / SIDEWALK_WIDTH_M;
+      mul = Math.min(mul, targetMul + (1 - targetMul) * smoothstep01(u));
+    }
+    return mul;
+  };
+}
+
 export function extractRetainingWallPolylines(
   profiles: ReadonlyArray<ConformedRoadProfile>,
   junctions: ReadonlyArray<ComputedJunction>,
@@ -2889,7 +2950,8 @@ export function extractRetainingWallPolylines(
   tileSizeM: number,
   waterProtection: WaterProtectionData | null = null,
   obstacleIndex: TaludObstacleIndex | null = null,
-  corridorInfo: CorridorAnalysisResult | null = null
+  corridorInfo: CorridorAnalysisResult | null = null,
+  smoothSidewalkTransitions = false
 ): RetainingWallPolyline[] {
   const pieces: BoundaryChainPiece[] = [];
   const halfTile = tileSizeM * 0.5;
@@ -2909,6 +2971,9 @@ export function extractRetainingWallPolylines(
     const bind = bindings?.[p];
     const hasSidewalk = prof.road.roadClass >= 1 && prof.road.roadClass <= 3;
     const outPad = hasSidewalk ? SIDEWALK_WIDTH_M : 0;
+    const bridgeWMulFn = hasSidewalk
+      ? buildBridgeApproachSidewalkWidthMulFn(p, profiles, smoothSidewalkTransitions)
+      : null;
     const curbLift = hasSidewalk ? SIDEWALK_CURB_HEIGHT_M : 0;
     const leftInt = corridorInfo?.leftInterior[p] ?? null;
     const rightInt = corridorInfo?.rightInterior[p] ?? null;
@@ -2951,8 +3016,9 @@ export function extractRetainingWallPolylines(
         const pz = prof.perpZ[k] * sign;
         const offX = side === 0 ? prof.lOffX[k] : prof.rOffX[k];
         const offZ = side === 0 ? prof.lOffZ[k] : prof.rOffZ[k];
-        const x = prof.xs[k] + offX + px * outPad;
-        const z = prof.zs[k] + offZ + pz * outPad;
+        const effOutPad = bridgeWMulFn ? outPad * bridgeWMulFn(prof.dists[k]) : outPad;
+        const x = prof.xs[k] + offX + px * effOutPad;
+        const z = prof.zs[k] + offZ + pz * effOutPad;
         const sY = (side === 0 ? prof.leftYs[k] : prof.rightYs[k]) + curbLift;
         const curPt = makeChainPt(x, z, px, pz, sY, rawGrid, tileSizeM, waterProtection, prof.road.osmId);
         if (!prevPt) {
@@ -3423,7 +3489,8 @@ function clampProfilesForMaxWallHeight(
     tileSizeM,
     waterProtection,
     obstacleIndex,
-    corridorInfo
+    corridorInfo,
+    smoothTransitions
   );
 
   const roadClassByOsm = new Map<number, number>();
@@ -3662,7 +3729,8 @@ function clampProfilesForMaxWallHeight(
       tileSizeM,
       waterProtection,
       obstacleIndex,
-      corridorInfo
+      corridorInfo,
+      smoothTransitions
     );
   }
 
@@ -8884,47 +8952,11 @@ function buildSidewalksGeometryData(
       return false;
     };
 
-    const findConnectedBridgeSidewalkWidth = (x: number, z: number, selfIdx: number): number | null => {
-      if (!smoothSidewalkTransitions) return null;
-      let bestDist = 0.6;
-      let bestWidth: number | null = null;
-      for (let oi = 0; oi < profiles.length; oi++) {
-        if (oi === selfIdx) continue;
-        const op = profiles[oi];
-        if (!op.isBridge || op.road.tunnel || op.count < 2) continue;
-        const d0 = Math.hypot(op.xs[0] - x, op.zs[0] - z);
-        const ol = op.count - 1;
-        const d1 = Math.hypot(op.xs[ol] - x, op.zs[ol] - z);
-        const d = Math.min(d0, d1);
-        if (d <= bestDist) {
-          bestDist = d;
-          const brSwW = op.road.roadClass >= 1 && op.road.roadClass <= 3 ? BRIDGE_SIDEWALK_WIDTH_M : 0.0;
-          bestWidth = brSwW + BRIDGE_PARAPET_THICKNESS_M;
-        }
-      }
-      return bestWidth;
-    };
-
-    const startBridgeTargetW = findConnectedBridgeSidewalkWidth(xs[0], zs[0], i);
-    const endBridgeTargetW = findConnectedBridgeSidewalkWidth(xs[count - 1], zs[count - 1], i);
-    const bridgeTaperStartLen =
-      startBridgeTargetW !== null ? Math.min(6.0, totalLen * (endBridgeTargetW !== null ? 0.45 : 0.90)) : 0;
-    const bridgeTaperEndLen =
-      endBridgeTargetW !== null ? Math.min(6.0, totalLen * (startBridgeTargetW !== null ? 0.45 : 0.90)) : 0;
-    const evalBridgeApproachWidthMul = (d: number): number => {
-      let mul = 1;
-      if (startBridgeTargetW !== null && bridgeTaperStartLen > 0.05 && d < bridgeTaperStartLen) {
-        const u = Math.max(0, Math.min(1, d / bridgeTaperStartLen));
-        const targetMul = startBridgeTargetW / SIDEWALK_WIDTH_M;
-        mul = Math.min(mul, targetMul + (1 - targetMul) * smoothstep01(u));
-      }
-      if (endBridgeTargetW !== null && bridgeTaperEndLen > 0.05 && totalLen - d < bridgeTaperEndLen) {
-        const u = Math.max(0, Math.min(1, (totalLen - d) / bridgeTaperEndLen));
-        const targetMul = endBridgeTargetW / SIDEWALK_WIDTH_M;
-        mul = Math.min(mul, targetMul + (1 - targetMul) * smoothstep01(u));
-      }
-      return mul;
-    };
+    const evalBridgeApproachWidthMul = buildBridgeApproachSidewalkWidthMulFn(
+      i,
+      profiles,
+      smoothSidewalkTransitions
+    );
 
     const isInsideJunctionOrSidewalkRoad = (x: number, z: number, selfIdx: number): boolean => {
       if (junctions && junctions.length > 0 && isPointInAnyJunctionPolygon(x, z, junctions, 0.35)) {
@@ -9058,7 +9090,7 @@ function buildSidewalksGeometryData(
     ): { wFactor: number; hFactor: number } => {
       let wFactor = 1;
       let hFactor = 1;
-      if (smoothSidewalkTransitions && (startBridgeTargetW !== null || endBridgeTargetW !== null)) {
+      if (evalBridgeApproachWidthMul) {
         wFactor = Math.min(wFactor, evalBridgeApproachWidthMul(dist));
       }
       if (!taper) return { wFactor, hFactor };

@@ -2266,25 +2266,33 @@ function solveSingleBridgeGroup(
     }
   }
 
-  // Experimental fallback: when an explicit road/rail/lower-bridge crossing cannot reach its
-  // required clearance (or stays impossible) with the experimental solver, fall back to the classic
+  // Experimental fallback: when an experimental bridge cannot reach its required clearance
+  // (including water-only bridges or bridges that become infeasible with short ramps) while
+  // the classic solver solves it cleanly or achieves higher clearance, fall back to the classic
   // solver's heights for this group and record it as pending. Side streets remain protected in
   // applyBridgeConstraints.
-  if (
-    experimental &&
-    !clrInfo.relation.groundOrWaterOnly
-  ) {
-    let expHardMinClr = Infinity;
-    let expHasHardShortfall = impossible;
-    for (let i = 0; i < nodes.length; i++) {
-      const nd = nodes[i];
-      if (!nd.isBridge || !nd.hasObstacle) continue;
-      if (nd.obstacleKind === 'agua') continue;
-      const ach = nd.y - BRIDGE_DECK_THICKNESS_M - nd.reqBaseY;
-      if (ach < expHardMinClr) expHardMinClr = ach;
-      if (ach < nd.reqClr - 0.05) expHasHardShortfall = true;
+  if (experimental && clrInfo.anyObstacle) {
+    const isGroundOrWaterOnly = clrInfo.relation.groundOrWaterOnly;
+    let expMinClr = Infinity;
+    let expHasShortfall = impossible;
+    if (!isGroundOrWaterOnly) {
+      for (let i = 0; i < nodes.length; i++) {
+        const nd = nodes[i];
+        if (!nd.isBridge || !nd.hasObstacle) continue;
+        if (nd.obstacleKind === 'agua') continue;
+        const ach = nd.y - BRIDGE_DECK_THICKNESS_M - nd.reqBaseY;
+        if (ach < expMinClr) expMinClr = ach;
+        if (ach < nd.reqClr - 0.05) expHasShortfall = true;
+      }
+    } else if (impossible) {
+      for (let i = 0; i < nodes.length; i++) {
+        const nd = nodes[i];
+        if (!nd.isBridge || !nd.hasObstacle) continue;
+        const ach = nd.y - BRIDGE_DECK_THICKNESS_M - nd.reqBaseY;
+        if (ach < expMinClr) expMinClr = ach;
+      }
     }
-    if (expHasHardShortfall) {
+    if (expHasShortfall) {
       const classicSolved = solveSingleBridgeGroup(
         raw,
         fingerprint,
@@ -2300,15 +2308,62 @@ function solveSingleBridgeGroup(
         false
       );
       const classicClr = classicSolved.info.minClearanceM ?? -Infinity;
-      const expCmpClr = expHardMinClr < Infinity ? expHardMinClr : -Infinity;
-      if (
-        (!classicSolved.info.impossible && impossible) ||
-        classicClr > expCmpClr + 0.05
-      ) {
+      const expCmpClr = expMinClr < Infinity ? expMinClr : -Infinity;
+      const shouldFallback = isGroundOrWaterOnly
+        ? impossible && !classicSolved.info.impossible
+        : (!classicSolved.info.impossible && impossible) || classicClr > expCmpClr + 0.05;
+      if (shouldFallback) {
         const expClrLabel = expCmpClr > -Infinity ? `${expCmpClr.toFixed(2)} m` : 'n/a';
         const clsClrLabel = classicClr > -Infinity ? `${classicClr.toFixed(2)} m` : 'n/a';
+        let fbEdges = classicSolved.edges;
+        let fbAccessEdges = classicSolved.accessEdges;
+        let fbEdgesByOsmId = classicSolved.edgesByOsmId;
+        if (isGroundOrWaterOnly && classicSolved.accessEdges.length > 0) {
+          let bridgeMaxY = -Infinity;
+          let maxBridgeLift = 0;
+          for (let bi = 0; bi < classicSolved.bridgeEdges.length; bi++) {
+            const be = classicSolved.bridgeEdges[bi];
+            for (let k = 0; k < be.ys.length; k++) {
+              if (be.ys[k] > bridgeMaxY) bridgeMaxY = be.ys[k];
+              const lift = be.ys[k] - be.groundYs[k];
+              if (lift > maxBridgeLift) maxBridgeLift = lift;
+            }
+          }
+          const runawayLiftThresh = Math.max(2.0, maxBridgeLift + 2.0);
+          const droppedKeys = new Set<string>();
+          for (let ai = 0; ai < classicSolved.accessEdges.length; ai++) {
+            const ae = classicSolved.accessEdges[ai];
+            let maxLift = -Infinity;
+            let minLiftedY = Infinity;
+            for (let k = 0; k < ae.ys.length; k++) {
+              const lift = ae.ys[k] - ae.groundYs[k];
+              if (lift > maxLift) maxLift = lift;
+              if (lift > 2.0 && ae.ys[k] < minLiftedY) minLiftedY = ae.ys[k];
+            }
+            if (maxLift > runawayLiftThresh && minLiftedY > bridgeMaxY + 0.5) {
+              droppedKeys.add(ae.edgeKey);
+            }
+          }
+          if (droppedKeys.size > 0) {
+            fbAccessEdges = classicSolved.accessEdges.filter((ae) => !droppedKeys.has(ae.edgeKey));
+            fbEdges = classicSolved.edges.filter((e) => !droppedKeys.has(e.edgeKey));
+            fbEdgesByOsmId = new Map<number, SolvedGroupEdge[]>();
+            for (let ei = 0; ei < fbEdges.length; ei++) {
+              const e = fbEdges[ei];
+              let arr = fbEdgesByOsmId.get(e.osmId);
+              if (!arr) {
+                arr = [];
+                fbEdgesByOsmId.set(e.osmId, arr);
+              }
+              arr.push(e);
+            }
+          }
+        }
         return {
           ...classicSolved,
+          edges: fbEdges,
+          accessEdges: fbAccessEdges,
+          edgesByOsmId: fbEdgesByOsmId,
           info: {
             ...classicSolved.info,
             underpassRelation: clrInfo.relation,
