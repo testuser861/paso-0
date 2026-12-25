@@ -69,6 +69,7 @@ import {
   type DiagnosticRoadInput,
 } from '../world/streaming/labDiagnosticCapture';
 import { filterDiagnosticJunctionsExperimental } from '../world/streaming/experimentalRoads';
+import type { PlantaUnificadaDebugData } from '../world/streaming/experimental/plantaUnificada';
 import { sampleHeightGridBilinear } from '../world/streaming/aburraReaders';
 import type { AburraLatLng, DecodedGraphBin, DecodedHeightGrid, SupertileRing, TileData, TileRing } from '../world/streaming/types';
 import type { AburraMaterialBundle } from './aburraWorldMaterials';
@@ -166,6 +167,9 @@ interface TileRig {
   solvedRoadProfilesByOsmId?: Record<number, number[][]>;
   debugGroup?: THREE.Group;
   debugGeometries?: THREE.BufferGeometry[];
+  plantaUnificadaDebug?: PlantaUnificadaDebugData;
+  plantaGroup?: THREE.Group;
+  plantaGeometries?: THREE.BufferGeometry[];
   invariantGroup?: THREE.Group;
   invariantGeometry?: THREE.BufferGeometry;
 }
@@ -533,6 +537,7 @@ export class AburraStreamingWorld {
   private buildsThisFlush = 0;
   private disposed = false;
   private showJunctions = false;
+  private showPlantaUnificada = false;
   private showInvariantColors = false;
   private roadMode: RoadNetworkMode = 'clasico';
   private experimentalRoads = false;
@@ -560,6 +565,30 @@ export class AburraStreamingWorld {
     depthTest: true,
     transparent: true,
     opacity: 0.96,
+  });
+  private readonly plantaGroundMat = new THREE.LineBasicMaterial({
+    color: 0x22d3ee,
+    depthTest: true,
+    transparent: true,
+    opacity: 0.95,
+  });
+  private readonly plantaBridge1Mat = new THREE.LineBasicMaterial({
+    color: 0xfb923c,
+    depthTest: true,
+    transparent: true,
+    opacity: 0.96,
+  });
+  private readonly plantaBridge2Mat = new THREE.LineBasicMaterial({
+    color: 0xfacc15,
+    depthTest: true,
+    transparent: true,
+    opacity: 0.96,
+  });
+  private readonly plantaTunnelMat = new THREE.LineBasicMaterial({
+    color: 0xc084fc,
+    depthTest: true,
+    transparent: true,
+    opacity: 0.92,
   });
   private readonly invariantOverlayMat = new THREE.MeshBasicMaterial({
     vertexColors: true,
@@ -1761,6 +1790,7 @@ export class AburraStreamingWorld {
     const gradedHeightsY: Float32Array = bundle.gradedHeightsY;
     let hasSurfaceIndex = false;
     let junctionDebug: JunctionDebugData | undefined;
+    let plantaUnificadaDebug: PlantaUnificadaDebugData | undefined;
     let junctionSummaries: DiagnosticJunctionSummary[] | undefined;
     let bridgeGroupInfoByOsmId: Record<number, BridgeGroupInfo> | undefined;
     let solvedRoadProfilesByOsmId: Record<number, number[][]> | undefined;
@@ -1778,6 +1808,7 @@ export class AburraStreamingWorld {
 
     if (ring === 'near' && bundle.ring === 'near') {
       junctionDebug = bundle.junctionDebug ?? undefined;
+      plantaUnificadaDebug = bundle.plantaUnificadaDebug ?? undefined;
       if (bundle.junctionSummaries && bundle.junctionSummaries.length > 0) {
         junctionSummaries = bundle.junctionSummaries.map((j) => ({
           id: j.id,
@@ -1923,12 +1954,16 @@ export class AburraStreamingWorld {
       shadowCasters,
       shadowsActive: this.lastShadowsEnabled,
       junctionDebug,
+      plantaUnificadaDebug,
       junctionSummaries,
       bridgeGroupInfoByOsmId,
       solvedRoadProfilesByOsmId,
     };
     if (this.showJunctions && junctionDebug) {
       this.attachJunctionDebug(rig);
+    }
+    if (this.showPlantaUnificada && plantaUnificadaDebug) {
+      this.attachPlantaUnificadaDebug(rig);
     }
     this.tileRigs.set(key, rig);
     this.cachedPickTargets = null;
@@ -1975,6 +2010,7 @@ export class AburraStreamingWorld {
     rig.textures.length = 0;
 
     this.detachJunctionDebug(rig);
+    this.detachPlantaUnificadaDebug(rig);
     this.detachInvariantOverlay(rig);
     if (this.invariantOverlayTileKey === key) {
       this.invariantOverlayTileKey = null;
@@ -2221,6 +2257,68 @@ export class AburraStreamingWorld {
 
   getShowJunctions(): boolean {
     return this.showJunctions;
+  }
+
+  private attachPlantaUnificadaDebug(rig: TileRig): void {
+    const dbg = rig.plantaUnificadaDebug;
+    if (!dbg || rig.plantaGroup || dbg.layers.length === 0) return;
+
+    const pg = new THREE.Group();
+    pg.name = 'planta-unificada-debug';
+    pg.renderOrder = 22;
+    const geos: THREE.BufferGeometry[] = [];
+
+    for (let i = 0; i < dbg.layers.length; i++) {
+      const layer = dbg.layers[i];
+      if (layer.lines.length === 0) continue;
+      const geo = this.trackGeometry(new THREE.BufferGeometry());
+      geo.setAttribute('position', new THREE.BufferAttribute(layer.lines, 3));
+      geos.push(geo);
+      const mat =
+        layer.kind === 'tunel'
+          ? this.plantaTunnelMat
+          : layer.kind === 'puente'
+            ? layer.level >= 2
+              ? this.plantaBridge2Mat
+              : this.plantaBridge1Mat
+            : this.plantaGroundMat;
+      const lines = new THREE.LineSegments(geo, mat);
+      lines.name = `planta-layer-${layer.key}`;
+      lines.renderOrder = layer.kind === 'puente' ? 24 : layer.kind === 'tunel' ? 21 : 22;
+      pg.add(lines);
+    }
+
+    if (geos.length === 0) return;
+    rig.group.add(pg);
+    rig.plantaGroup = pg;
+    rig.plantaGeometries = geos;
+  }
+
+  private detachPlantaUnificadaDebug(rig: TileRig): void {
+    if (!rig.plantaGroup) return;
+    rig.group.remove(rig.plantaGroup);
+    rig.plantaGroup.clear();
+    rig.plantaGroup = undefined;
+    if (rig.plantaGeometries) {
+      for (let i = 0; i < rig.plantaGeometries.length; i++) {
+        this.disposeGeometry(rig.plantaGeometries[i]);
+      }
+      rig.plantaGeometries = undefined;
+    }
+  }
+
+  /** Toggles the per-layer unified road footprint outline overlay (experimental Paso 4A). */
+  setShowPlantaUnificada(show: boolean): void {
+    if (this.showPlantaUnificada === show) return;
+    this.showPlantaUnificada = show;
+    this.tileRigs.forEach((rig) => {
+      if (show) this.attachPlantaUnificadaDebug(rig);
+      else this.detachPlantaUnificadaDebug(rig);
+    });
+  }
+
+  getShowPlantaUnificada(): boolean {
+    return this.showPlantaUnificada;
   }
 
   private detachInvariantOverlay(rig: TileRig): void {
@@ -3736,6 +3834,10 @@ export class AburraStreamingWorld {
 
     this.debugPolyMat.dispose();
     this.debugCutMat.dispose();
+    this.plantaGroundMat.dispose();
+    this.plantaBridge1Mat.dispose();
+    this.plantaBridge2Mat.dispose();
+    this.plantaTunnelMat.dispose();
     this.invariantOverlayMat.dispose();
     if (this.treeSystem) {
       this.rootGroup.remove(this.treeSystem.root);

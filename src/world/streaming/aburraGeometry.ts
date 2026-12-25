@@ -86,6 +86,12 @@ import {
   emitTaperedCornerSidewalk,
   isAcuteMixedCornerAtLegSide,
 } from './experimental/andenes';
+import {
+  buildPlantaUnificadaDebugData,
+  buildPlantaUnificadaForTile,
+  type PlantaUnificadaDebugData,
+  type PlantaUnificadaResult,
+} from './experimental/plantaUnificada';
 export { RETAINING_WALL_EXP_TARGET_HEIGHT_M };
 import {
   clipBuildingsAgainstRoads,
@@ -336,6 +342,10 @@ export interface TileNearGeometryBundle {
   bridgeGroupInfoByOsmId?: Record<number, BridgeGroupInfo>;
   /** Final solved road centerline polylines [x0,y0,z0,...] in local tile coords indexed by osmId (for Lab diagnostic captures). */
   solvedRoadProfilesByOsmId?: Record<number, number[][]>;
+  /** Passive Paso 4A unified road footprint per layer (experimental mode only; not yet used for geometry). */
+  plantaUnificada?: PlantaUnificadaResult | null;
+  /** Lightweight 3D contour lines for Lab Mode inspection of `plantaUnificada` (experimental mode only). */
+  plantaUnificadaDebug?: PlantaUnificadaDebugData | null;
   /** Optional Round-2 geometry diagnostics (omitted from serialized cache). */
   diagnostics?: {
     unjustifiedHighBridgeCount: number;
@@ -10233,6 +10243,50 @@ export function buildTileNearGeometryBundle(
     else solvedRoadProfilesByOsmId[prof.road.osmId] = [packed];
   }
 
+  let plantaUnificada: PlantaUnificadaResult | null = null;
+  let plantaUnificadaDebug: PlantaUnificadaDebugData | null = null;
+  if (useExp) {
+    plantaUnificada = buildPlantaUnificadaForTile({
+      tile,
+      tileSizeM,
+      neighborTiles,
+      overrideSelfRoads: effectiveRoads,
+      junctions: junctionNetwork.junctions,
+    });
+    const bridgeSamples: Array<{ x: number; z: number; y: number; layer: number }> = [];
+    for (let i = 0; i < roadProfiles.length; i++) {
+      const prof = roadProfiles[i];
+      if (!prof.road.bridge) continue;
+      const lvl = prof.road.layer >= 1 ? Math.round(prof.road.layer) : 1;
+      for (let k = 0; k < prof.count; k += 2) {
+        bridgeSamples.push({ x: prof.xs[k], z: prof.zs[k], y: prof.ys[k], layer: lvl });
+      }
+    }
+    plantaUnificadaDebug = buildPlantaUnificadaDebugData(plantaUnificada, (lx, lz, kind, level) => {
+      const groundY = sampleLocalTileHeightY(gradedGrid, tileSizeM, lx, lz);
+      if (kind === 'puente') {
+        let bestD2 = 18 * 18;
+        let bestY: number | null = null;
+        for (let i = 0; i < bridgeSamples.length; i++) {
+          const bs = bridgeSamples[i];
+          if (bs.layer !== level) continue;
+          const dx = bs.x - lx;
+          const dz = bs.z - lz;
+          const d2 = dx * dx + dz * dz;
+          if (d2 < bestD2) {
+            bestD2 = d2;
+            bestY = bs.y;
+          }
+        }
+        return (bestY ?? groundY + 5.0 * level) + 0.55;
+      }
+      if (kind === 'tunel') {
+        return groundY + 0.25;
+      }
+      return groundY + 0.45;
+    });
+  }
+
   return {
     terrain,
     roads,
@@ -10264,6 +10318,8 @@ export function buildTileNearGeometryBundle(
     bridgeGroups: bridgeSolve.groups,
     bridgeGroupInfoByOsmId,
     solvedRoadProfilesByOsmId,
+    plantaUnificada,
+    plantaUnificadaDebug,
     diagnostics: {
       unjustifiedHighBridgeCount,
       bridgeCount,

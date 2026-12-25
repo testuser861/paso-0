@@ -128,6 +128,7 @@ export interface LabUiSnapshot {
   undownloadedTiles: string[];
   auditSummary: { tileKey: string; counts: Partial<Record<InvariantId, number>>; total: number } | null;
   experimentalRoads: boolean;
+  showPlantaUnificada: boolean;
   experimentalComparison: {
     tileKey: string;
     classic: { junctions: number; conflicts: number; auditTotal: number; auditCounts: Partial<Record<InvariantId, number>> };
@@ -165,6 +166,7 @@ export class LabModeController {
   private showTileBorders = true;
   private showSlopeColors = false;
   private experimentalRoads = false;
+  private showPlantaUnificada = false;
   private experimentalComparison: LabUiSnapshot['experimentalComparison'] = null;
   private loadingTile = false;
 
@@ -775,7 +777,9 @@ export class LabModeController {
     // Restore visibility and guarantee experimental road algorithm turns OFF on exit
     if (this.experimentalRoads || this.adapter.world.getExperimentalRoads()) {
       this.experimentalRoads = false;
+      this.showPlantaUnificada = false;
       this.experimentalComparison = null;
+      this.adapter.world.setShowPlantaUnificada(false);
       this.adapter.world.setExperimentalRoads(false);
     }
     this.adapter.setBuildingsVisible(true);
@@ -1392,9 +1396,20 @@ export class LabModeController {
       this.refreshExperimentalComparison();
       this.setStatus(`Algoritmo experimental activado en ${this.activeTileKey} y sus 8 vecinos (temporal).`);
     } else {
+      this.showPlantaUnificada = false;
+      this.adapter.world.setShowPlantaUnificada(false);
       this.experimentalComparison = null;
       this.setStatus('Algoritmo clásico restaurado.');
     }
+    this.emitSnapshot(true);
+  }
+
+  toggleShowPlantaUnificada(): void {
+    if (!this.experimentalRoads) return;
+    const next = !this.showPlantaUnificada;
+    this.showPlantaUnificada = next;
+    this.adapter.world.setShowPlantaUnificada(next);
+    this.setStatus(next ? 'Contorno de planta unificada visible por capa.' : 'Contorno de planta unificada oculto.');
     this.emitSnapshot(true);
   }
 
@@ -3002,6 +3017,7 @@ export class LabModeController {
       undownloadedTiles: this.cachedUndownloadedTiles,
       auditSummary: this.auditSummary,
       experimentalRoads: this.experimentalRoads,
+      showPlantaUnificada: this.showPlantaUnificada,
       experimentalComparison: this.experimentalComparison,
       terrainBrushMode: this.terrainBrushMode,
       terrainBrushRadiusM: this.terrainBrushRadiusM,
@@ -3015,7 +3031,9 @@ export class LabModeController {
     this.disposed = true;
     if (this.experimentalRoads || this.adapter.world.getExperimentalRoads()) {
       this.experimentalRoads = false;
+      this.showPlantaUnificada = false;
       this.experimentalComparison = null;
+      this.adapter.world.setShowPlantaUnificada(false);
       this.adapter.world.setExperimentalRoads(false);
     }
     this.pendingPointerMove = null;

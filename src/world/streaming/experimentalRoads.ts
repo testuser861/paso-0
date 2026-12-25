@@ -49,3 +49,26 @@ export {
   emitTaperedCornerSidewalk,
   isAcuteMixedCornerAtLegSide,
 } from './experimental/andenes';
+
+export {
+  PLANTA_DEFAULT_MARGIN_M,
+  PLANTA_SCALE,
+  buildPlantaUnificadaDebugData,
+  buildPlantaUnificadaForTile,
+  classifyRoadLayer,
+  extractSeamIntervalsMm,
+  extractSeamVerticesMm,
+  fromIntMm,
+  toIntMm,
+  type BuildPlantaUnificadaInput,
+  type PlantaLayerKey,
+  type PlantaLayerKind,
+  type PlantaLayerResult,
+  type PlantaPolygonMm,
+  type PlantaRingMm,
+  type PlantaRoadSource,
+  type PlantaUnificadaDebugData,
+  type PlantaUnificadaLayerDebug,
+  type PlantaUnificadaResult,
+} from './experimental/plantaUnificada';
+

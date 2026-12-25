@@ -9,6 +9,7 @@ import type {
 } from './aburraGeometry';
 import type { BridgeGroupInfo } from './bridgeSolver';
 import type { ComputedJunction, JunctionDebugData } from './roadJunctions';
+import type { PlantaUnificadaDebugData } from './experimental/plantaUnificada';
 import { TileRoadSurfaceIndex } from './roadSurfaceIndex';
 
 /**
@@ -98,6 +99,7 @@ export interface SerializableTileNearBundle {
   junctionSummaries?: SerializedJunctionSummary[] | null;
   bridgeGroupInfoByOsmId?: Record<number, BridgeGroupInfo> | null;
   solvedRoadProfilesByOsmId?: Record<number, number[][]> | null;
+  plantaUnificadaDebug?: PlantaUnificadaDebugData | null;
 }
 
 export interface SerializableTileMidBundle {
@@ -319,6 +321,7 @@ export function toSerializableNearBundle(bundle: TileNearGeometryBundle): Serial
     junctionSummaries: buildSerializedJunctionSummaries(bundle.junctions),
     bridgeGroupInfoByOsmId: bundle.bridgeGroupInfoByOsmId ?? null,
     solvedRoadProfilesByOsmId: bundle.solvedRoadProfilesByOsmId ?? null,
+    plantaUnificadaDebug: bundle.plantaUnificadaDebug ?? null,
   };
 }
 
@@ -429,6 +432,15 @@ export function estimateSerializedBundleBytes(bundle: SerializableTileBundle): n
         total += bundle.junctionDebug.cutPointMarkers.byteLength;
       }
     }
+    if (bundle.plantaUnificadaDebug) {
+      for (let i = 0; i < bundle.plantaUnificadaDebug.layers.length; i++) {
+        const lines = bundle.plantaUnificadaDebug.layers[i].lines;
+        if (!seen.has(lines.buffer)) {
+          seen.add(lines.buffer);
+          total += lines.byteLength;
+        }
+      }
+    }
     total += bundle.metroStations.length * 96;
   } else {
     total += addNonIndexedBytes(bundle.buildingsSimple, seen);
@@ -520,6 +532,11 @@ export function collectBundleTransferables(bundle: SerializableTileBundle): Arra
     if (bundle.junctionDebug) {
       pushBufferUnique(bundle.junctionDebug.polygonLines.buffer, seen, out);
       pushBufferUnique(bundle.junctionDebug.cutPointMarkers.buffer, seen, out);
+    }
+    if (bundle.plantaUnificadaDebug) {
+      for (let i = 0; i < bundle.plantaUnificadaDebug.layers.length; i++) {
+        pushBufferUnique(bundle.plantaUnificadaDebug.layers[i].lines.buffer, seen, out);
+      }
     }
   } else {
     collectNonIndexedTransferables(bundle.buildingsSimple, seen, out);
@@ -626,6 +643,15 @@ export function cloneSerializableBundle(bundle: SerializableTileBundle): Seriali
       solvedRoadProfilesByOsmId: bundle.solvedRoadProfilesByOsmId
         ? { ...bundle.solvedRoadProfilesByOsmId }
         : null,
+      plantaUnificadaDebug: bundle.plantaUnificadaDebug
+        ? {
+            computeMs: bundle.plantaUnificadaDebug.computeMs,
+            layers: bundle.plantaUnificadaDebug.layers.map((l) => ({
+              ...l,
+              lines: new Float32Array(l.lines),
+            })),
+          }
+        : null,
     };
   }
 
@@ -690,6 +716,10 @@ interface EnvelopeHeader {
     sameGraded: boolean;
   };
   hasJunctionDebug?: boolean;
+  plantaUnificadaMeta?: {
+    computeMs: number;
+    layers: Array<{ key: string; kind: 'suelo' | 'puente' | 'tunel'; level: number; areaM2: number; polygonCount: number; holeCount: number; chunkIdx: number }>;
+  };
   junctionSummaries?: SerializedJunctionSummary[];
   bridgeGroupInfoByOsmId?: Record<number, BridgeGroupInfo>;
   solvedRoadProfilesByOsmId?: Record<number, number[][]>;
@@ -987,6 +1017,20 @@ export async function encodeGeometryBundleForCache(
     if (bundle.solvedRoadProfilesByOsmId) {
       header.solvedRoadProfilesByOsmId = bundle.solvedRoadProfilesByOsmId;
     }
+    if (bundle.plantaUnificadaDebug && bundle.plantaUnificadaDebug.layers.length > 0) {
+      header.plantaUnificadaMeta = {
+        computeMs: bundle.plantaUnificadaDebug.computeMs,
+        layers: bundle.plantaUnificadaDebug.layers.map((l) => ({
+          key: l.key,
+          kind: l.kind,
+          level: l.level,
+          areaM2: l.areaM2,
+          polygonCount: l.polygonCount,
+          holeCount: l.holeCount,
+          chunkIdx: pushView(l.lines, 'f32'),
+        })),
+      };
+    }
   } else {
     addLayer('buildingsSimple', bundle.buildingsSimple);
   }
@@ -1147,6 +1191,20 @@ export async function decodeGeometryBundleFromCache(
       junctionSummaries: header.junctionSummaries ?? null,
       bridgeGroupInfoByOsmId: header.bridgeGroupInfoByOsmId ?? null,
       solvedRoadProfilesByOsmId: header.solvedRoadProfilesByOsmId ?? null,
+      plantaUnificadaDebug: header.plantaUnificadaMeta
+        ? {
+            computeMs: header.plantaUnificadaMeta.computeMs,
+            layers: header.plantaUnificadaMeta.layers.map((lm) => ({
+              key: lm.key,
+              kind: lm.kind,
+              level: lm.level,
+              areaM2: lm.areaM2,
+              polygonCount: lm.polygonCount,
+              holeCount: lm.holeCount,
+              lines: readChunk(lm.chunkIdx) as Float32Array,
+            })),
+          }
+        : null,
     };
   }
 

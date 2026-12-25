@@ -748,6 +748,54 @@ export const LabModeOverlay: React.FC<LabModeOverlayProps> = ({
               </span>
             </button>
 
+            {snapshot.experimentalRoads && (
+              <div className="space-y-1.5">
+                <button
+                  type="button"
+                  onClick={() => controller.toggleShowPlantaUnificada()}
+                  className={`w-full flex items-center justify-between gap-2 py-2 px-3 rounded-xl border text-xs font-semibold transition-all cursor-pointer ${
+                    snapshot.showPlantaUnificada
+                      ? 'bg-cyan-500/25 border-cyan-400/70 text-cyan-100'
+                      : 'bg-white/5 hover:bg-white/10 border-white/15 text-slate-200'
+                  }`}
+                >
+                  <span className="flex items-center gap-2">
+                    <Grid className="w-3.5 h-3.5" />
+                    <span>Ver planta unificada</span>
+                  </span>
+                  <span
+                    className={`px-1.5 py-0.5 rounded text-[10px] font-bold uppercase ${
+                      snapshot.showPlantaUnificada
+                        ? 'bg-cyan-400/30 text-cyan-100'
+                        : 'bg-white/10 text-slate-400'
+                    }`}
+                  >
+                    {snapshot.showPlantaUnificada ? 'ON' : 'OFF'}
+                  </span>
+                </button>
+                {snapshot.showPlantaUnificada && (
+                  <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 px-2 text-[10px] text-slate-300">
+                    <span className="inline-flex items-center gap-1">
+                      <span className="w-2.5 h-0.5 bg-cyan-400 rounded-full" />
+                      Suelo
+                    </span>
+                    <span className="inline-flex items-center gap-1">
+                      <span className="w-2.5 h-0.5 bg-orange-400 rounded-full" />
+                      Puente L1
+                    </span>
+                    <span className="inline-flex items-center gap-1">
+                      <span className="w-2.5 h-0.5 bg-yellow-400 rounded-full" />
+                      Puente L2+
+                    </span>
+                    <span className="inline-flex items-center gap-1">
+                      <span className="w-2.5 h-0.5 bg-purple-400 rounded-full" />
+                      Túnel
+                    </span>
+                  </div>
+                )}
+              </div>
+            )}
+
             {snapshot.experimentalComparison && (
               <div className="rounded-xl bg-black/35 border border-white/10 p-2.5 space-y-1.5 text-[11px]">
                 <div className="flex items-center justify-between text-slate-300">
