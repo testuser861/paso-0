@@ -39,8 +39,8 @@ Al leer este archivo, **debes ejecutar automáticamente el flujo completo de la 
 | `src/world/streaming/aburraGeometry.ts` | Generador principal de geometría procedural: calzadas, perfiles conformados, aceras rectas (`emitSideSegment`), esquinas curvas (`emitCornerSidewalkFan`, `emitTaperedCornerSidewalk`), recorte (`buildSidewalkClipIndex`, `emitClippedSidewalkTopTri`) y muestreo de borde vecino (`sampleClampedSidewalkWidth`, `sampleMiteredEdgeHitOnSeg`). |
 | `src/world/streaming/experimentalRoads.ts` | Preprocesado y reglas aisladas del algoritmo experimental (`experimental: true`). |
 | `src/world/streaming/roadJunctions.ts` | Construcción del grafo y polígonos de intersecciones (`evalJunctionSurfaceY`, esquinas, patas). |
-| `src/world/streaming/geometryCache.ts` | Caché IndexedDB LRU (`GEOMETRY_GENERATOR_VERSION` actual: **`29`**). Separada con sufijo `:exp` para experimental. |
-| `src/world/streaming/experimentalRoads.test.ts` | Suite de regresión (6/6 tests): identidad byte a byte del clásico en `9_63`, bordes sin cruces falsos, puentes, laderas, costuras en `9_65` y transiciones suaves de aceras mixtas en `9_65`. |
+| `src/world/streaming/geometryCache.ts` | Caché IndexedDB LRU (`GEOMETRY_GENERATOR_VERSION` actual: **`30`**). Separada con sufijo `:exp` para experimental. |
+| `src/world/streaming/experimentalRoads.test.ts` | Suite de regresión (7/7 tests): identidad byte a byte del clásico en `9_63`, bordes sin cruces falsos, puentes, laderas, costuras en `9_65`, transiciones suaves de aceras mixtas en `9_65` y deduplicación de aceras paralelas `cls=5` solapadas. |
 | `tools/red-vial/audit.ts` | Auditoría global de invariantes `I1..I16` sobre muestra representativa de 51 tiles (`--muestra --experimental --resumen`). |
 | `src/world/streaming/redVialAudit.ts` | Definición de invariantes `I1..I16` (solo lectura; no modificar). |
 | `src/game3d/LabModeController.ts` | Controlador del Modo Laboratorio (cámara libre, toggle experimental, zoom mínimo `2.5 m`, `panSpeed` mínimo `4`). |
@@ -98,18 +98,24 @@ Al leer este archivo, **debes ejecutar automáticamente el flujo completo de la 
     - En `solveBridgeProfilesFromApproaches` (`experimental = true`), se añade `projectOntoSolvedEdgeSample` (que devuelve `y` y `groundY`). Como `solveBridgeGroupsInWorld` usa el terreno crudo (`sampleTerrainY + 0.15`) como `groundY` cuando los tiles vecinos no aportan `sampleFieldY`, los tramos de acceso sin elevación real de rampa (`y - groundY <= 0.05 m`) ahora se omiten y conservan el campo suavizado de 8 vecinos; entre `0.05` y `0.50 m` se aplica mezcla lineal hacia `sample.y`, y a partir de `>= 0.50 m` se aplica el valor completo de la rampa.
     - En `9_64 ↔ 9_65` (`Carrera 50` `1323551535`, ligada al puente `1323551536` a `128.5 m` dentro de `9_65`, fuera del margen `BRIDGE_TILE_MARGIN_M = 60 m` de `9_64`), elimina el escalón vertical de **`+53.8 cm`** en calzada y ambas aceras (**`0.04 cm`** final), el salto de terreno nivelado de `45.2 cm` (**`0.0 cm`** bajo calzada/aceras, **`7.2 cm`** junto al sendero), la brecha de la fila 8 en el raycast 3D (`0` huecos) y reduce el salto del sendero `1503819924` de `48.2 cm` a `12.05 cm`. En 51 tiles baja **`I1`** de `31` a **`29`** (`-2`), **`I5`** de `12944` a **`12939`** (`-5`), **`I9`** de `1558` a **`1555`** (`-3`) y sube **`I6`** a **`89.76%`** (`+0.13%`).
 
+13. **Deduplicación de aceras paralelas `cls=5` solapadas con la acera procedural de vías `cls=1..3` (`buildDuplicateSidewalkChecker` + `appendFootpathRibbon` en `aburraGeometry.ts`):**
+    - En modo experimental (`smoothSkirts = true`), se construye un índice espacial de segmentos vehiculares a nivel de suelo (`!isBridge && !tunnel && 1 <= roadClass <= 3`) y de polígonos separadores (`green`, `plazas`, `buildings`). `appendFootpathRibbon` suprime un segmento peatonal `cls=5` únicamente cuando se cumplen **todas** estas condiciones: (a) paralelo (`|dot| >= 0.88`, `~28.4°`), (b) solapa genuinamente la acera procedural de `SIDEWALK_WIDTH_M = 2.0 m` (`edgeGap = curbDist - 2.0 - fpHalfW <= -0.15 m`), (c) mismo nivel vertical (`|(roadY + 0.14) - fpY| <= 1.5 m`), (d) el punto medio entre el bordillo y el eje del sendero no cae en `green`, `plazas`, `buildings` ni `nearWallFn`, y (e) no es un sendero de parque bordeando el exterior (`!(curbDist > 1.5 && inGreen(mx, mz))`).
+    - Además, una segunda pasada conservadora suprime giros cortos en chaflán (`segLen <= 3.5 m`) que queden **emparedados** entre dos segmentos paralelos ya suprimidos de la misma polilínea y sigan solapando la acera vehicular al mismo nivel sin separador, evitando dejar triángulos huérfanos en esquinas.
+    - Preserva intactos los senderos perpendiculares/en ángulo (cruces, callejones), separados lateralmente (`edgeGap > -0.15 m`), en otro nivel de terraza (`> 1.5 m`) o separados por zonas verdes, plazas, edificios o muros de contención. Además evita violaciones de `I13` (los `footpaths` permanecen a `+0.03 m` del terreno sin elevarse a `sidewalkY`).
+    - En `9_64 ↔ 9_65` (`Carrera 50` `1323551535`, vista en perspectiva `gen=29` donde `1503819924` aparecía como una segunda acera ~`50 cm` más baja): el raycast 3D pasa de `S=119, F=116` a **`S=131, F=0`**, manteniendo intactos los senderos realmente separados (`1512349999` en `9_64`: `8 → 8`, `1503819939` en `9_65`: `13 → 13`). En 51 tiles baja **`I13`** de `16414` a **`15091`** (**`-1323`, `-8.1%`**) sin regresiones en `I1..I12, I14..I16`.
+
 ### Último baseline verificado
-- **`GEOMETRY_GENERATOR_VERSION`:** `29`
-- **Tests:** `npx tsx --test src/world/streaming/experimentalRoads.test.ts` → **6/6 PASS**
-- **Auditoría 51 tiles** (`npx tsx tools/red-vial/audit.ts --muestra --experimental --resumen`, `105.5 s`):
-  - `I1 = 29` (antes `31` en gen=28..25, `40` en gen=24..20, `43` en gen=19, `52` en gen=18, `75` en gen=17; **`-2` vs gen=28**)
+- **`GEOMETRY_GENERATOR_VERSION`:** `30`
+- **Tests:** `npx tsx --test src/world/streaming/experimentalRoads.test.ts` → **7/7 PASS**
+- **Auditoría 51 tiles** (`npx tsx tools/red-vial/audit.ts --muestra --experimental --resumen`, `95.7 s`):
+  - `I1 = 29` (antes `31` en gen=28..25, `40` en gen=24..20, `43` en gen=19, `52` en gen=18, `75` en gen=17)
   - `I2 = 43344` (antes `42261` en gen=28, `42277` en gen=27, `42278` en gen=26)
   - `I3 = 212.16 m²` (antes `214.41 m²` en gen=27, `215.7 m²` en gen=26, `588.05 m²` en gen=25; **`-63.9%` vs gen=25**)
   - `I4 = 257.34 m²` (antes `257.09 m²` en gen=27, `279.4 m²` en gen=26/25, `311.21 m²` en gen=21; **`-7.9%` vs gen=26**)
   - `I5 = 12939` (antes `12944` en gen=28, `13091` en gen=27, `13113` en gen=26, `13318` en gen=25, `13954` en gen=22)
   - `I6 = 89.76 %` (antes `89.63 %` en gen=28, `89.67 %` en gen=27, `89.65 %` en gen=26)
   - `I7 = 36` | `I8 = 29` | `I9 = 1555` (antes `1558` en gen=28, `1559` en gen=21) | `I10 = 18` | `I11 = 3`
-  - `I12 = 146.1 m²` (antes `146.2 m²` en gen=27, `147.69 m²` en gen=21) | `I13 = 16414` (antes `16412` en gen=28) | `I14 = 1556` (antes `1569` en gen=27, `1565` en gen=26, `1607` en gen=25) | `I15 = 99.61 % (PASS)` | `I16 = 0 %`
+  - `I12 = 146.1 m²` (antes `146.2 m²` en gen=27, `147.69 m²` en gen=21) | `I13 = 15091` (antes `16414` en gen=29, `16412` en gen=28; **`-1323`, `-8.1%`**) | `I14 = 1556` (antes `1569` en gen=27, `1565` en gen=26, `1607` en gen=25) | `I15 = 99.61 % (PASS)` | `I16 = 0 %`
 
 ---
 

@@ -745,3 +745,277 @@ test('experimental tile 9_65 tapers mixed sidewalk transitions smoothly without 
     'Expected both-sidewalk junction j_315475 to retain full sidewalk geometry'
   );
 });
+
+test('experimental mode suppresses duplicate parallel cls=5 sidewalks while preserving genuinely separate footpaths', async () => {
+  const tileSize = 100;
+  const spacing = 5;
+  const n = Math.round(tileSize / spacing) + 1;
+  const makeGrid = (heightFn: (lx: number, lz: number) => number): DecodedHeightGrid => {
+    const heightsY = new Float32Array(n * n);
+    const heightsDm = new Int16Array(n * n);
+    let minGameY = Infinity;
+    let maxGameY = -Infinity;
+    for (let r = 0; r < n; r++) {
+      const lz = -tileSize * 0.5 + r * spacing;
+      for (let c = 0; c < n; c++) {
+        const lx = -tileSize * 0.5 + c * spacing;
+        const y = heightFn(lx, lz);
+        heightsY[r * n + c] = y;
+        heightsDm[r * n + c] = Math.round(y * 10);
+        if (y < minGameY) minGameY = y;
+        if (y > maxGameY) maxGameY = y;
+      }
+    }
+    return { samplesPerSide: n, heightBase: 0, heightsDm, heightsY, minGameY, maxGameY };
+  };
+
+  const countFootpathTrisInBox = (
+    geo: RawNonIndexedGeometryData | null | undefined,
+    minX: number,
+    maxX: number,
+    minZ: number,
+    maxZ: number
+  ): number => {
+    if (!geo) return 0;
+    const p = geo.positions;
+    let cnt = 0;
+    for (let i = 0; i < p.length; i += 9) {
+      const mx = (p[i] + p[i + 3] + p[i + 6]) / 3;
+      const mz = (p[i + 2] + p[i + 5] + p[i + 8]) / 3;
+      if (mx >= minX && mx <= maxX && mz >= minZ && mz <= maxZ) cnt++;
+    }
+    return cnt;
+  };
+
+  // Synthetic flat tile: one ground cls=2 street along z=0 (width 6 m -> halfW 3 m, sidewalk out to |z|=5 m)
+  // Plus cls=5 footpaths (halfW=1.5 m; inner edge stays outside asphalt |z|=3 m so classic emits them):
+  //  - A (z=5.0, curbGap=2.0, edgeGap=-1.5): overlapping duplicate -> suppress in exp, keep in classic
+  //  - B (z=8.0, curbGap=5.0, edgeGap=+1.5): laterally separated -> keep in both
+  //  - C (z=-5.8, green strip at z=-3.2..-4.5): green-separated -> keep in both
+  //  - D (x=15, z=-20..-6 -> perpendicular): keep in both
+  //  - E (z=5.8, building at z=3.2..4.5): bld-separated -> keep in both
+  //  - F (z=5.0 -> 5.8 -> 5.0 chamfer corner turn <= 3.5 m between two dup parallel runs): suppress in exp
+  const flatGrid = makeGrid(() => 10);
+  const synTile: TileData = {
+    ix: 0,
+    iz: 0,
+    centerX: 0,
+    centerZ: 0,
+    renderRoads: [
+      {
+        osmId: 100,
+        roadClass: 2,
+        widthM: 6,
+        oneway: 0,
+        bridge: false,
+        tunnel: false,
+        layer: 0,
+        ptsDm: [-400, 0, 400, 0],
+      },
+      {
+        osmId: 201,
+        roadClass: 5,
+        widthM: 3,
+        oneway: 0,
+        bridge: false,
+        tunnel: false,
+        layer: 0,
+        ptsDm: [-380, 50, -220, 50], // A: overlapping duplicate parallel sidewalk
+      },
+      {
+        osmId: 202,
+        roadClass: 5,
+        widthM: 3,
+        oneway: 0,
+        bridge: false,
+        tunnel: false,
+        layer: 0,
+        ptsDm: [-380, 80, -220, 80], // B: laterally separated
+      },
+      {
+        osmId: 203,
+        roadClass: 5,
+        widthM: 3,
+        oneway: 0,
+        bridge: false,
+        tunnel: false,
+        layer: 0,
+        ptsDm: [-380, -58, -220, -58], // C: separated by green strip between curb (-3.0) and centerline (-5.8)
+      },
+      {
+        osmId: 204,
+        roadClass: 5,
+        widthM: 3,
+        oneway: 0,
+        bridge: false,
+        tunnel: false,
+        layer: 0,
+        ptsDm: [150, -200, 150, -60], // D: perpendicular approach
+      },
+      {
+        osmId: 205,
+        roadClass: 5,
+        widthM: 3,
+        oneway: 0,
+        bridge: false,
+        tunnel: false,
+        layer: 0,
+        ptsDm: [220, 58, 380, 58], // E: separated by building between curb (3.0) and centerline (5.8)
+      },
+      {
+        osmId: 206,
+        roadClass: 5,
+        widthM: 3,
+        oneway: 0,
+        bridge: false,
+        tunnel: false,
+        layer: 0,
+        ptsDm: [-120, 50, -20, 50, -10, 62, 90, 62], // F: 1.56 m chamfer between two overlapping parallel segments
+      },
+    ],
+    green: [
+      {
+        kind: 'park',
+        ptsDm: [-400, -48, -200, -48, -200, -32, -400, -32],
+      },
+    ],
+    buildings: [
+      {
+        hDm: 60,
+        baseDm: 100,
+        kind: 1,
+        polyDm: [200, 32, 400, 32, 400, 48, 200, 48],
+      },
+    ],
+    plazas: [],
+    water: [],
+    rail: [],
+    bridges: [],
+    tunnels: [],
+    trees: [],
+    streetLamps: [],
+    trafficSignals: [],
+    crossings: [],
+    pois: [],
+  } as unknown as TileData;
+
+  const synClassic = buildTileNearGeometryBundle(
+    synTile, flatGrid, tileSize, spacing,
+    { north: null, south: null, west: null, east: null, nw: null, ne: null, sw: null, se: null },
+    null, undefined, null, 'clasico', false, false
+  );
+  const synExp = buildTileNearGeometryBundle(
+    synTile, flatGrid, tileSize, spacing,
+    { north: null, south: null, west: null, east: null, nw: null, ne: null, sw: null, se: null },
+    null, undefined, null, 'clasico', false, true
+  );
+
+  assert.ok(countFootpathTrisInBox(synClassic.footpaths, -38, -22, 3.2, 6.8) > 0, 'Classic must keep overlapping footpath A');
+  assert.equal(countFootpathTrisInBox(synExp.footpaths, -38, -22, 3.2, 6.8), 0, 'Exp must suppress overlapping duplicate footpath A');
+  assert.ok(countFootpathTrisInBox(synExp.footpaths, -38, -22, 6.5, 9.5) > 0, 'Exp must preserve laterally separated footpath B');
+  assert.ok(countFootpathTrisInBox(synExp.footpaths, -38, -22, -7.5, -4.0) > 0, 'Exp must preserve green-separated footpath C');
+  assert.ok(countFootpathTrisInBox(synExp.footpaths, 13, 17, -20, -6) > 0, 'Exp must preserve perpendicular footpath D');
+  assert.ok(countFootpathTrisInBox(synExp.footpaths, 22, 38, 4.0, 7.5) > 0, 'Exp must preserve building-separated footpath E');
+  assert.equal(countFootpathTrisInBox(synExp.footpaths, -12, 9, 3.2, 7.8), 0, 'Exp must suppress sandwiched short chamfer turn F');
+
+  // Elevation tier check: footpath perched > 1.5 m above road surface must be preserved
+  const tSpacing = 2;
+  const tn = Math.round(tileSize / tSpacing) + 1;
+  const tHeightsY = new Float32Array(tn * tn);
+  const tHeightsDm = new Int16Array(tn * tn);
+  for (let r = 0; r < tn; r++) {
+    const lz = -tileSize * 0.5 + r * tSpacing;
+    for (let c = 0; c < tn; c++) {
+      const y = lz >= 4.0 ? 30.0 : 10.0;
+      tHeightsY[r * tn + c] = y;
+      tHeightsDm[r * tn + c] = Math.round(y * 10);
+    }
+  }
+  const tieredGrid: DecodedHeightGrid = {
+    samplesPerSide: tn,
+    heightBase: 0,
+    heightsDm: tHeightsDm,
+    heightsY: tHeightsY,
+    minGameY: 10.0,
+    maxGameY: 30.0,
+  };
+  const tieredTile: TileData = {
+    ...synTile,
+    renderRoads: [synTile.renderRoads[0], synTile.renderRoads[1]],
+    green: [],
+    buildings: [],
+  };
+  const tieredExp = buildTileNearGeometryBundle(
+    tieredTile, tieredGrid, tileSize, tSpacing,
+    { north: null, south: null, west: null, east: null, nw: null, ne: null, sw: null, se: null },
+    null, undefined, null, 'clasico', false, true
+  );
+  assert.ok(
+    countFootpathTrisInBox(tieredExp.footpaths, -38, -22, 3.2, 6.8) > 0,
+    'Exp must preserve footpath on a higher elevation tier (> 1.5 m delta)'
+  );
+
+  // Real tiles 9_64 & 9_65: duplicate 1503819924 footpath removed while separate 1512349999 & 1503819939 remain intact
+  const streamer = makeDiskStreamer();
+  for (const [key, sepOsmId] of [['9_64', 1512349999], ['9_65', 1503819939]] as const) {
+    const t = await loadTileWithNeighbors(streamer, key);
+    const c = buildTileNearGeometryBundle(
+      t.tile, t.grid, t.manifest.tileSize, t.manifest.heightSpacing,
+      t.neighbors, t.graph, t.neighborTiles, null, 'clasico', false, false
+    );
+    const e = buildTileNearGeometryBundle(
+      t.tile, t.grid, t.manifest.tileSize, t.manifest.heightSpacing,
+      t.neighbors, t.graph, t.neighborTiles, null, 'clasico', false, true
+    );
+    const dupRoad = t.tile.renderRoads.find((r) => r.osmId === 1503819924 && r.roadClass === 5);
+    assert.ok(dupRoad, `Expected duplicate footpath 1503819924 in ${key}`);
+    const dupTrisNear = (geo: RawNonIndexedGeometryData | null | undefined) => {
+      if (!geo) return 0;
+      const p = geo.positions;
+      const np = dupRoad.ptsDm.length >> 1;
+      let total = 0;
+      for (let i = 0; i < np - 1; i++) {
+        const mx = (dupRoad.ptsDm[i * 2] + dupRoad.ptsDm[(i + 1) * 2]) * 0.05;
+        const mz = (dupRoad.ptsDm[i * 2 + 1] + dupRoad.ptsDm[(i + 1) * 2 + 1]) * 0.05;
+        total += countFootpathTrisInBox(geo, mx - 1.0, mx + 1.0, mz - 1.0, mz + 1.0);
+      }
+      return total;
+    };
+    assert.equal(dupTrisNear(e.footpaths), 0, `Expected duplicate footpath 1503819924 removed in exp ${key}`);
+
+    const countFootpathTrisInRadius = (
+      geo: RawNonIndexedGeometryData | null | undefined,
+      cx: number,
+      cz: number,
+      r: number
+    ): number => {
+      if (!geo) return 0;
+      const p = geo.positions;
+      let cnt = 0;
+      for (let i = 0; i < p.length; i += 9) {
+        const mx = (p[i] + p[i + 3] + p[i + 6]) / 3;
+        const mz = (p[i + 2] + p[i + 5] + p[i + 8]) / 3;
+        if (Math.hypot(mx - cx, mz - cz) <= r) cnt++;
+      }
+      return cnt;
+    };
+    const sepRoad = t.tile.renderRoads.find((r) => r.osmId === sepOsmId && r.roadClass === 5);
+    assert.ok(sepRoad, `Expected separate footpath ${sepOsmId} in ${key}`);
+    const np = sepRoad.ptsDm.length >> 1;
+    // Note: in 9_64, 1512349999 seg 11 runs 0.6 deg parallel overlapping Carrera 50's sidewalk (curb=2.74 m),
+    // so only genuinely separated segments (3..10 in 9_64, all emitted segs in 9_65) must remain untouched.
+    const maxSeg = key === '9_64' && sepOsmId === 1512349999 ? np - 2 : np - 1;
+    for (let i = 0; i < maxSeg; i++) {
+      const smx: number = (sepRoad.ptsDm[i * 2] + sepRoad.ptsDm[(i + 1) * 2]) * 0.05;
+      const smz: number = (sepRoad.ptsDm[i * 2 + 1] + sepRoad.ptsDm[(i + 1) * 2 + 1]) * 0.05;
+      const cPresent: boolean = countFootpathTrisInRadius(c.footpaths, smx, smz, 0.8) > 0;
+      const ePresent: boolean = countFootpathTrisInRadius(e.footpaths, smx, smz, 0.8) > 0;
+      assert.equal(
+        ePresent,
+        cPresent,
+        `Expected separate footpath ${sepOsmId} seg ${i} in ${key} to keep identical presence`
+      );
+    }
+  }
+});
+

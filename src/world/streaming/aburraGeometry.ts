@@ -5071,6 +5071,238 @@ function buildPlazaPolygonChecker(
   };
 }
 
+interface DupSidewalkRoadSeg {
+  ax: number;
+  az: number;
+  vx: number;
+  vz: number;
+  invLenSq: number;
+  dx: number;
+  dz: number;
+  halfW: number;
+  ya: number;
+  yb: number;
+}
+
+/**
+ * Spatial checker for experimental mode (`smoothSkirts === true`) that detects
+ * class-5 footpath segments which are duplicate parallel OSM sidewalks overlapping
+ * a ground class-1..3 road's procedural sidewalk (`SIDEWALK_WIDTH_M = 2.0 m`).
+ *
+ * Strictly preserves genuinely separate footpaths:
+ * - non-parallel paths (angle > ~28 deg: crossings, stairs, alleys, park entrances)
+ * - paths separated laterally beyond a real gap (edgeGap > -0.15 m)
+ * - paths on a different elevation tier (|roadY + curb - fpY| > 1.5 m)
+ * - paths separated by green areas, plazas, buildings, or retaining walls
+ * - paths alongside class-4 service roads, bridges, or tunnels
+ */
+function buildDuplicateSidewalkChecker(
+  profiles: ReadonlyArray<ConformedRoadProfile>,
+  gradedGrid: DecodedHeightGrid,
+  tileSizeM: number,
+  green: ReadonlyArray<TileGreenArea> | undefined,
+  plazas: ReadonlyArray<TilePlaza> | undefined,
+  buildings: ReadonlyArray<TileBuilding> | undefined,
+  nearWallFn: ((x: number, z: number) => boolean) | null | undefined
+): ((ax: number, az: number, bx: number, bz: number, fpHalfW: number, ignoreAngle?: boolean) => boolean) | null {
+  const cell = 16.0;
+  const invCell = 1 / cell;
+  const half = tileSizeM * 0.5 + 32.0;
+  const dim = Math.max(1, Math.ceil((half * 2) / cell));
+  const buckets: Array<DupSidewalkRoadSeg[] | null> = new Array(dim * dim).fill(null);
+  let hasAny = false;
+
+  for (let i = 0; i < profiles.length; i++) {
+    const p = profiles[i];
+    if (p.isBridge || p.road.tunnel || p.road.roadClass < 1 || p.road.roadClass > 3 || p.count < 2) continue;
+    for (let k = 0; k < p.count - 1; k++) {
+      const ax = p.xs[k];
+      const az = p.zs[k];
+      const vx = p.xs[k + 1] - ax;
+      const vz = p.zs[k + 1] - az;
+      const lenSq = vx * vx + vz * vz;
+      if (lenSq < 1e-4) continue;
+      const len = Math.sqrt(lenSq);
+      const seg: DupSidewalkRoadSeg = {
+        ax,
+        az,
+        vx,
+        vz,
+        invLenSq: 1 / lenSq,
+        dx: vx / len,
+        dz: vz / len,
+        halfW: p.halfW,
+        ya: p.ys[k],
+        yb: p.ys[k + 1],
+      };
+      const padR = p.halfW + SIDEWALK_WIDTH_M + 3.5;
+      const c0 = Math.max(0, Math.min(dim - 1, Math.floor((Math.min(ax, ax + vx) - padR + half) * invCell)));
+      const c1 = Math.max(0, Math.min(dim - 1, Math.floor((Math.max(ax, ax + vx) + padR + half) * invCell)));
+      const r0 = Math.max(0, Math.min(dim - 1, Math.floor((Math.min(az, az + vz) - padR + half) * invCell)));
+      const r1 = Math.max(0, Math.min(dim - 1, Math.floor((Math.max(az, az + vz) + padR + half) * invCell)));
+      for (let r = r0; r <= r1; r++) {
+        for (let c = c0; c <= c1; c++) {
+          const idx = r * dim + c;
+          let b = buckets[idx];
+          if (!b) { b = []; buckets[idx] = b; }
+          b.push(seg);
+        }
+      }
+      hasAny = true;
+    }
+  }
+  if (!hasAny) return null;
+
+  // Lightweight spatial index for separating polygons (all green areas, plazas, buildings)
+  type SepPoly = { xs: Float32Array; zs: Float32Array; minX: number; maxX: number; minZ: number; maxZ: number };
+  const sepCell = 24.0;
+  const invSepCell = 1 / sepCell;
+  const sepDim = Math.max(1, Math.ceil((half * 2) / sepCell));
+  const buildPolyIndex = (dms: ReadonlyArray<ReadonlyArray<number>>): ((x: number, z: number) => boolean) | null => {
+    const pBuckets: Array<SepPoly[] | null> = new Array(sepDim * sepDim).fill(null);
+    let anyPoly = false;
+    for (let i = 0; i < dms.length; i++) {
+      const dm = dms[i];
+      const n = Math.floor(dm.length / 2);
+      if (n < 3) continue;
+      const xs = new Float32Array(n);
+      const zs = new Float32Array(n);
+      let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+      for (let k = 0; k < n; k++) {
+        const x = dm[k * 2] * 0.1;
+        const z = dm[k * 2 + 1] * 0.1;
+        xs[k] = x; zs[k] = z;
+        if (x < minX) minX = x; if (x > maxX) maxX = x;
+        if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
+      }
+      const poly: SepPoly = { xs, zs, minX, maxX, minZ, maxZ };
+      const c0 = Math.max(0, Math.min(sepDim - 1, Math.floor((minX + half) * invSepCell)));
+      const c1 = Math.max(0, Math.min(sepDim - 1, Math.floor((maxX + half) * invSepCell)));
+      const r0 = Math.max(0, Math.min(sepDim - 1, Math.floor((minZ + half) * invSepCell)));
+      const r1 = Math.max(0, Math.min(sepDim - 1, Math.floor((maxZ + half) * invSepCell)));
+      for (let r = r0; r <= r1; r++) {
+        for (let c = c0; c <= c1; c++) {
+          const idx = r * sepDim + c;
+          let b = pBuckets[idx];
+          if (!b) { b = []; pBuckets[idx] = b; }
+          b.push(poly);
+        }
+      }
+      anyPoly = true;
+    }
+    if (!anyPoly) return null;
+    return (x: number, z: number): boolean => {
+      const c = Math.max(0, Math.min(sepDim - 1, Math.floor((x + half) * invSepCell)));
+      const r = Math.max(0, Math.min(sepDim - 1, Math.floor((z + half) * invSepCell)));
+      const b = pBuckets[r * sepDim + c];
+      if (!b) return false;
+      for (let i = 0; i < b.length; i++) {
+        const p = b[i];
+        if (x < p.minX || x > p.maxX || z < p.minZ || z > p.maxZ) continue;
+        if (pointInPolyXZ(x, z, p.xs, p.zs)) return true;
+      }
+      return false;
+    };
+  };
+
+  const greenDms: Array<ReadonlyArray<number>> = [];
+  if (green) {
+    for (let i = 0; i < green.length; i++) {
+      if (green[i].ptsDm && green[i].ptsDm.length >= 6) greenDms.push(green[i].ptsDm);
+    }
+  }
+  const plazaDms: Array<ReadonlyArray<number>> = [];
+  if (plazas) {
+    for (let i = 0; i < plazas.length; i++) {
+      if (plazas[i].ptsDm && plazas[i].ptsDm.length >= 6) plazaDms.push(plazas[i].ptsDm);
+    }
+  }
+  const bldDms: Array<ReadonlyArray<number>> = [];
+  if (buildings) {
+    for (let i = 0; i < buildings.length; i++) {
+      if (buildings[i].polyDm && buildings[i].polyDm.length >= 6) bldDms.push(buildings[i].polyDm);
+    }
+  }
+  const inGreen = buildPolyIndex(greenDms);
+  const inPlaza = buildPolyIndex(plazaDms);
+  const inBld = buildPolyIndex(bldDms);
+
+  const PARALLEL_COS_MIN = 0.88; // ~28.4 deg max angle
+  const MIN_OVERLAP_M = 0.15; // edgeGap <= -0.15 m (must genuinely overlap the 2.0 m sidewalk)
+  const MAX_TIER_DELTA_M = 1.5; // keep hillside terrace footpaths separated by walls/cliffs
+  const FOOTPATH_LIFT_M = 0.03;
+
+  return (ax: number, az: number, bx: number, bz: number, fpHalfW: number, ignoreAngle = false): boolean => {
+    const fdx = bx - ax;
+    const fdz = bz - az;
+    const flen = Math.hypot(fdx, fdz);
+    if (flen < 0.25) return false;
+    const ux = fdx / flen;
+    const uz = fdz / flen;
+    const mx = 0.5 * (ax + bx);
+    const mz = 0.5 * (az + bz);
+    const c = Math.max(0, Math.min(dim - 1, Math.floor((mx + half) * invCell)));
+    const r = Math.max(0, Math.min(dim - 1, Math.floor((mz + half) * invCell)));
+    const b = buckets[r * dim + c];
+    if (!b) return false;
+
+    const fpY = sampleLocalTileHeightY(gradedGrid, tileSizeM, mx, mz) + FOOTPATH_LIFT_M;
+
+    let bestEdgeGap = Infinity;
+    let bestCurbDist = 0;
+    let bestRoadY = 0;
+    let bestCx = 0;
+    let bestCz = 0;
+    let bestHalfW = 0;
+    let bestDist = 0;
+    let found = false;
+
+    for (let i = 0; i < b.length; i++) {
+      const s = b[i];
+      if (!ignoreAngle && Math.abs(ux * s.dx + uz * s.dz) < PARALLEL_COS_MIN) continue;
+      let t = ((mx - s.ax) * s.vx + (mz - s.az) * s.vz) * s.invLenSq;
+      if (t < 0) t = 0;
+      else if (t > 1) t = 1;
+      const cx = s.ax + t * s.vx;
+      const cz = s.az + t * s.vz;
+      const dist = Math.hypot(mx - cx, mz - cz);
+      const curbDist = dist - s.halfW;
+      const edgeGap = curbDist - SIDEWALK_WIDTH_M - fpHalfW;
+      if (edgeGap > -MIN_OVERLAP_M) continue;
+      const roadY = s.ya + t * (s.yb - s.ya);
+      if (Math.abs((roadY + SIDEWALK_CURB_HEIGHT_M) - fpY) > MAX_TIER_DELTA_M) continue;
+      if (edgeGap < bestEdgeGap) {
+        bestEdgeGap = edgeGap;
+        bestCurbDist = curbDist;
+        bestRoadY = roadY;
+        bestCx = cx;
+        bestCz = cz;
+        bestHalfW = s.halfW;
+        bestDist = dist;
+        found = true;
+      }
+    }
+    if (!found) return false;
+
+    // Preserve footpaths separated from the road curb by a green median, plaza, building, or retaining wall
+    if (bestCurbDist > 0.25 && bestDist > 1e-4) {
+      const nx = (mx - bestCx) / bestDist;
+      const nz = (mz - bestCz) / bestDist;
+      const sepX = bestCx + nx * (bestHalfW + 0.5 * bestCurbDist);
+      const sepZ = bestCz + nz * (bestHalfW + 0.5 * bestCurbDist);
+      if (inGreen && inGreen(sepX, sepZ)) return false;
+      if (inPlaza && inPlaza(sepX, sepZ)) return false;
+      if (inBld && inBld(sepX, sepZ)) return false;
+      if (nearWallFn && nearWallFn(sepX, sepZ)) return false;
+    }
+    // Preserve park paths skirting just outside the main curb edge
+    if (bestCurbDist > SIDEWALK_WIDTH_M * 0.75 && inGreen && inGreen(mx, mz)) return false;
+    // Double-check elevation tier sanity against NaN/outliers
+    if (!Number.isFinite(bestRoadY)) return false;
+    return true;
+  };
+}
+
 /**
  * Emits a pedestrian footpath (roadClass 5) flush with the graded terrain (+3 cm),
  * no lane lines, no white edges, no skirts/curbs, skipping any portion inside plazas or vehicular roadways.
@@ -5081,13 +5313,35 @@ function appendFootpathRibbon(
   gradedGrid: DecodedHeightGrid,
   tileSizeM: number,
   pedClipFn: ((x: number, z: number) => boolean) | null,
-  plazaClipFn: ((x: number, z: number) => boolean) | null
+  plazaClipFn: ((x: number, z: number) => boolean) | null,
+  dupSidewalkFn?: ((ax: number, az: number, bx: number, bz: number, fpHalfW: number, ignoreAngle?: boolean) => boolean) | null
 ): void {
   const { count, xs, zs, lOffX, lOffZ, rOffX, rOffZ, dists, nxs, nys, nzs } = prof;
   const rCol = 0.84, gCol = 0.81, bCol = 0.76; // light stone/concrete cobble tint
   const FOOTPATH_LIFT_M = 0.03;
 
+  let skipDup: Uint8Array | null = null;
+  if (dupSidewalkFn && count >= 2) {
+    skipDup = new Uint8Array(count - 1);
+    for (let i = 0; i < count - 1; i++) {
+      if (dupSidewalkFn(xs[i], zs[i], xs[i + 1], zs[i + 1], prof.halfW)) {
+        skipDup[i] = 1;
+      }
+    }
+    // Also suppress short corner-chamfer turns (<= 3.5 m) sandwiched between two
+    // suppressed parallel duplicate sidewalks when they still overlap the road sidewalk.
+    for (let i = 1; i < count - 2; i++) {
+      if (skipDup[i] === 0 && skipDup[i - 1] === 1 && skipDup[i + 1] === 1) {
+        const segLen = Math.hypot(xs[i + 1] - xs[i], zs[i + 1] - zs[i]);
+        if (segLen <= 3.5 && dupSidewalkFn(xs[i], zs[i], xs[i + 1], zs[i + 1], prof.halfW, true)) {
+          skipDup[i] = 1;
+        }
+      }
+    }
+  }
+
   for (let i = 0; i < count - 1; i++) {
+    if (skipDup && skipDup[i] === 1) continue;
     const lx0 = xs[i] + lOffX[i];
     const lz0 = zs[i] + lOffZ[i];
     const rx0 = xs[i] + rOffX[i];
@@ -5180,7 +5434,8 @@ function buildRoadAndTunnelData(
   green?: ReadonlyArray<TileGreenArea>,
   corridorInfo?: CorridorAnalysisResult | null,
   bridgePillarsByProfile?: Map<number, BridgePillarSpec[]> | null,
-  smoothSkirts = false
+  smoothSkirts = false,
+  buildings?: ReadonlyArray<TileBuilding>
 ): {
   roads: RawNonIndexedGeometryData | null;
   footpaths: RawNonIndexedGeometryData | null;
@@ -5215,6 +5470,9 @@ function buildRoadAndTunnelData(
   const pedClipFn = buildPedestrianClipChecker(profiles, tileSizeM, junctions);
   const plazaClipFn = buildPlazaPolygonChecker(plazas, green);
   const terrainForFootpaths = gradedGrid ?? grid;
+  const dupSidewalkFn = smoothSkirts
+    ? buildDuplicateSidewalkChecker(profiles, terrainForFootpaths, tileSizeM, green, plazas, buildings, nearWallFn)
+    : null;
 
   // Detect shared bridge endpoints (bridge-to-bridge or bridge-to-road meets) so we suppress blocking
   // abutment end caps and emit a clean asphalt deck cap connecting angled meeting roads.
@@ -5307,7 +5565,7 @@ function buildRoadAndTunnelData(
       );
     } else if (prof.road.roadClass > MAX_VEHICULAR_ROAD_CLASS) {
       // Footpaths (roadClass 5) go ONLY in the separate `footpaths` layer, never in `roads` or markings.
-      appendFootpathRibbon(footpathBuf, prof, terrainForFootpaths, tileSizeM, pedClipFn, plazaClipFn);
+      appendFootpathRibbon(footpathBuf, prof, terrainForFootpaths, tileSizeM, pedClipFn, plazaClipFn, dupSidewalkFn);
     } else {
       appendConformedRoadRibbon(
         roadBuf,
@@ -10321,7 +10579,8 @@ export function buildTileNearGeometryBundle(
     tile.green,
     corridorInfo,
     bridgeSolve.pillarsByProfile,
-    useExp
+    useExp,
+    tile.buildings
   );
   const sidewalks = mergeRawNonIndexedGeometry(
     buildSidewalksGeometryData(
@@ -10975,7 +11234,8 @@ export function buildTileMidGeometryBundle(
     tile.green,
     corridorInfo,
     bridgeSolve.pillarsByProfile,
-    useExp
+    useExp,
+    tile.buildings
   );
   const sidewalks = mergeRawNonIndexedGeometry(
     buildSidewalksGeometryData(
