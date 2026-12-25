@@ -36,12 +36,22 @@ Al leer este archivo, **debes ejecutar automáticamente el flujo completo de la 
 
 | Archivo | Propósito |
 | --- | --- |
-| `src/world/streaming/aburraGeometry.ts` | Generador principal de geometría procedural: calzadas, perfiles conformados, aceras rectas (`emitSideSegment`), esquinas curvas (`emitCornerSidewalkFan`, `emitTaperedCornerSidewalk`), recorte (`buildSidewalkClipIndex`, `emitClippedSidewalkTopTri`) y muestreo de borde vecino (`sampleClampedSidewalkWidth`, `sampleMiteredEdgeHitOnSeg`). |
-| `src/world/streaming/experimentalRoads.ts` | Preprocesado y reglas aisladas del algoritmo experimental (`experimental: true`). |
-| `src/world/streaming/roadJunctions.ts` | Construcción del grafo y polígonos de intersecciones (`evalJunctionSurfaceY`, esquinas, patas). |
-| `src/world/streaming/geometryCache.ts` | Caché IndexedDB LRU (`GEOMETRY_GENERATOR_VERSION` actual: **`41`**). Separada con sufijo `:exp` para experimental. |
-| `src/world/streaming/experimentalRoads.test.ts` | Suite de regresión (15/15 tests): identidad byte a byte del clásico en `9_63`, bordes sin cruces falsos, puentes, laderas, costuras en `9_65`, transiciones suaves de aceras mixtas en `9_65`, deduplicación de aceras paralelas `cls=5` solapadas, corredores en ladera `10_60`/`10_59`, muros acotados en `10_61`, curva de `10_60` sin doble muro, reconciliación de muros `cut`/aletas en `10_61`/`10_60`, continuidad vial + transición suave de aceras/parapetos en puentes (`9_62`), aislamiento entre capas en corredores + transición suave de altura y ancho en empalmes de grado 2 (`10_63`), anchos reales en cruces de borde + eliminación de vértices rezagados tras corte + cierre al ras de bifurcaciones escalonadas (`10_62`), y preservación de calles de cruce en bifurcaciones + proyección angular sin grieta + marcas sin huérfanos + recorte de aceras contra quads ingleteados (`9_63`). |
-| `tools/red-vial/audit.ts` | Auditoría global de invariantes `I1..I16` sobre muestra representativa de 51 tiles (`--muestra --experimental --resumen`). |
+| `src/world/streaming/aburraGeometry.ts` | Generador principal de geometría procedural (`10 931` líneas): calzadas, perfiles conformados, aceras rectas (`emitSideSegment`), esquinas curvas (`emitCornerSidewalkFan`), recorte (`buildSidewalkClipIndex`, `emitClippedSidewalkTopTri`) y muestreo de borde vecino (`sampleClampedSidewalkWidth`, `sampleMiteredEdgeHitOnSeg`). Delega la lógica experimental a `src/world/streaming/experimental/*`. |
+| `src/world/streaming/experimentalRoads.ts` | Barril fino de compatibilidad (`51` líneas) que re-exporta los cuatro módulos de `src/world/streaming/experimental/`. |
+| `src/world/streaming/experimental/topologiaCruces.ts` | Módulo experimental (`1 364` líneas): preprocesado de vías (`experimentalPreprocessRoads`), cruces falsos en borde/continuaciones (`isFalseContinuationJunction`, `filterExperimentalJunctionNetwork`), ingleteado y armonización de grado 2 (`miterDegree2RoadSeams`, `harmonizeChainedDegree2Transitions`), continuaciones pendientes (`applyPendingLegContinuationsExperimental`) y recorte de solapes transfronterizos (`trimCrossBorderJunctionOverlapsExperimental`). |
+| `src/world/streaming/experimental/elevacionPuentes.ts` | Módulo experimental (`489` líneas): cruces reales bajo puentes (`isRealRoadCrossingUnderBridge`), levantamiento en estribos (`shouldLiftJunctionAtBridgeAbutmentExperimental`), acceso directo (`isDirectBridgeAccessContinuation`), fallback al solver clásico con guarda anti-viaducto desbocado (`tryFallbackToClassicBridgeSolutionExperimental`), re-bloqueo a cruces (`relockModifiedAccessRoadsToJunctionsExperimental`) y reconciliación de muros `cut` contra terreno nivelado (`reconcileCutWallsWithGradedTerrain`). |
+| `src/world/streaming/experimental/recorteCalzadas.ts` | Módulo experimental (`685` líneas): recorte de bifurcaciones agudas (`applyExperimentalBifurcationTrim`), calzadas dobles solapadas (`resolveOverlappingDualCarriageways`), mezcla suave e interiores de corredores (`applySmoothCorridorBlendExperimental`, `markSmoothCorridorInteriorsAndFlattenExperimental`) y sincronización de vértices de cruce recortados (`syncTrimmedJunctionVertexExperimental`). |
+| `src/world/streaming/experimental/andenes.ts` | Módulo experimental (`1 016` líneas): ahusamiento de aceras en accesos de puente (`buildBridgeApproachSidewalkWidthMulFn`), deduplicación de senderos `cls=5` paralelos solapados (`buildDuplicateSidewalkChecker`), alturas suaves de bordillo (`computeSmoothSidewalkCurbHeight`), detección de esquinas mixtas agudas (`isAcuteMixedCornerAtLegSide`) y esquinas mixtas ahusadas (`emitTaperedCornerSidewalk`). |
+| `src/world/streaming/roadCorridors.ts` | Análisis de corredores paralelos y recorte de calzadas solapadas (`1 104` líneas; `smoothTrim` delega mezcla/interiores/sincronización a `experimental/recorteCalzadas.ts`). |
+| `src/world/streaming/roadJunctions.ts` | Construcción del grafo y polígonos de intersecciones (`3 745` líneas; `evalJunctionSurfaceY`, esquinas, patas; ganchos experimentales hacia `experimental/topologiaCruces.ts`). |
+| `src/world/streaming/bridgeSolver.ts` | Resolución global de puentes y rampas de acceso (`3 879` líneas; ganchos experimentales hacia `experimental/elevacionPuentes.ts`). |
+| `src/world/streaming/geometryCache.ts` | Caché IndexedDB LRU (`GEOMETRY_GENERATOR_VERSION` actual: **`43`**). Separada con sufijo `:exp` para experimental. |
+| `src/world/streaming/experimentalRoads.test.ts` | Suite de regresión experimental (15/15 tests): identidad byte a byte del clásico en `9_63`, bordes sin cruces falsos, puentes, laderas, costuras en `9_65`, transiciones suaves de aceras mixtas en `9_65`, deduplicación de aceras paralelas `cls=5` solapadas, corredores en ladera `10_60`/`10_59`, muros acotados en `10_61`, curva de `10_60` sin doble muro, reconciliación de muros `cut`/aletas en `10_61`/`10_60`, continuidad vial + transición suave de aceras/parapetos en puentes (`9_62`), aislamiento entre capas en corredores + transición suave de altura y ancho en empalmes de grado 2 (`10_63`), anchos reales en cruces de borde + eliminación de vértices rezagados tras corte + cierre al ras de bifurcaciones escalonadas (`10_62`), y preservación de calles de cruce en bifurcaciones + proyección angular sin grieta + marcas sin huérfanos + recorte de aceras contra quads ingleteados (`9_63`). |
+| `src/world/streaming/bridgeSolverExperimental.test.ts` | Tests sintéticos del solver de puentes en modo experimental (gálibos, fallbacks y protección de calles laterales). |
+| `tools/red-vial/audit.ts` | Auditoría global de invariantes `I1..I16` sobre muestra representativa de 51 tiles (`--muestra --experimental --comparar`, además de `--resumen`, `--huella`, `--solo` y `--guardar-base`). |
+| `tools/red-vial/comparar.ts` / `comparar.test.ts` | Comparación automática contra línea base por invariante y top 5 de tiles con regresión (3/3 tests). |
+| `tools/red-vial/base-clasico.json` / `base-experimental.json` | Líneas base congeladas de la muestra de 51 tiles (`gen=43`, fecha `2026-12-25`). |
+| `tools/red-vial/tolerancias-comparacion.json` | Tolerancias por invariante (`I1..I16` y `puentes_imposibles`) usadas por `--comparar`. |
 | `src/world/streaming/redVialAudit.ts` | Definición de invariantes `I1..I16` (solo lectura; no modificar). |
 | `src/game3d/LabModeController.ts` | Controlador del Modo Laboratorio (cámara libre, toggle experimental, zoom mínimo `2.5 m`, `panSpeed` mínimo `4`). |
 | `src/components/LabModeOverlay.tsx` | HUD del Modo Laboratorio y comparativa lado a lado Clásico vs Experimental. |
@@ -126,14 +136,19 @@ Al leer este archivo, **debes ejecutar automáticamente el flujo completo de la 
 
 24. **Preservación de calles reales en bifurcaciones agudas, recorte angular continuo, marcas sin pata huérfana y recorte de aceras contra quads ingleteados (`experimentalRoads.ts` + `roadCorridors.ts` + `aburraGeometry.ts`, `GEOMETRY_GENERATOR_VERSION = 41`):** en modo experimental: (a) `experimentalPreprocessRoads` acota la absorción de tramos atrapados estrictamente al morro real de solape (`d0, d1 <= noseDistM + 1.5` y `len <= reqSep + 1.0`, en lugar de `Math.max(28, noseDistM + 12)`), evitando borrar calles reales que conectan cruces ya separados como `406666820` (`16 m` en Parque Principal de Caldas, `9_63`); (b) `buildJunctionGeometryAndMarkings` (`fixWinding = true`) omite líneas de pare y cebras en patas sin calzada conectada (`!attached`) para que nunca floten sobre pasto; (c) `applyExperimentalBifurcationTrim` recibe `markInteriorOnly = true` desde `buildTileNearGeometryBundle` para no pre-encoger con `-0.1 m` ni distancia euclídea ingenua, dejando el recorte geométrico exclusivamente a `trimOverlappingSameLayerCarriageways(..., smoothTrim = true)`; (d) `smoothTrim` proyecta el recorte a lo largo del rayo real de desplazamiento (`projI`/`projJ`) para cerrar calzadas convergentes en ángulo (`25°`) o con cortes oblicuos sin abrir grietas diagonales (`1.01 m → 0 m`), comprueba también el solape vertical real de los bordes peraltados (`<= 1.6 m`) cuando los ejes superan `1.8 m` (sin mezclar cotas `seamY` entre niveles > `1.8 m`), y limita el acotado por cuerda de esquina escalonada a estaciones interiores (`k > 0 && k < count - 1`) para que los extremos de cruce no se bloqueen en su propia esquina sin recortar; (e) `buildSidewalkClipIndex` (`tightSeam = true`) inserta los dos triángulos CCW del quad real renderizado (`lOff`/`rOff`) en lugar de un rectángulo sin ingletear, eliminando solapes de acera sobre esquinas ingleteadas (`9_63` `I3`: `3.70 → 2.16 m²`, `I4`: `0.61 → 0.00 m²`, `ovRR=0`). En 51 tiles baja **`I3`** (`142.37 → 133.25 m²`, **`-6.4%`**), **`I14`** (`1141 → 978`, **`-14.3%`**) e **`I2`** (`43004 → 42964`, `-40`).
 
+25. **Guarda anti-viaducto desbocado en el fallback de puentes `groundOrWaterOnly` (`experimental/elevacionPuentes.ts` + `bridgeSolver.ts`, `GEOMETRY_GENERATOR_VERSION = 43`):** en modo experimental (`tryFallbackToClassicBridgeSolutionExperimental`), cuando un puente sin cruce vial/férreo/puente inferior (`groundOrWaterOnly`) ya alcanza el gálibo mínimo de agua (`>= 1.50 m`), evita caer al fallback del solver clásico si este fabrica un viaducto desbocado por propagación de pendiente desde ladera (`maxClassicBridgeLift > Math.max(4.5, maxReqDeckLift + 3.0)`). Corrige la regresión de `1527720546` / `1527720547[2]` en `9_65` manteniendo `puentes_imposibles = 1`.
+
+### Planta unificada (estado actual)
+- **Pendiente de implementación:** en el árbol actual de `src/world/streaming/experimental/` **no existe todavía** una regla de «planta unificada» (huella booleana 2D única). Por lo tanto, **las reglas 1–25 siguen todas activas** y **ninguna ha quedado reemplazada aún** por una planta unificada.
+- La arquitectura objetivo de huellas booleanas globales (`clipper2-js` + triangulación restringida) sigue documentada como Fase 4 del plan `docs/aburra/RED_VIAL.md` (capa `public/maps/aburra/net/`). Cuando se implemente una regla de planta unificada en `experimental/`, se deberán marcar aquí explícitamente las reglas anteriores que queden reemplazadas (típicamente recorte/esquinas/deduplicación local).
+
 ### Último baseline verificado
-- **`GEOMETRY_GENERATOR_VERSION`:** `41`
-- **Tests:** `npx tsx --test src/world/streaming/experimentalRoads.test.ts` → **15/15 PASS**
-- **Auditoría 51 tiles** (`npx tsx tools/red-vial/audit.ts --muestra --experimental --resumen`, `83.3 s`):
-  - `I1 = 34` | **`I2 = 42964`** (antes `43004`, **`-40`**) | **`I3 = 133.25 m²`** (antes `142.37`, **`-9.12 m²`**) | `I4 = 302.44 m²` (antes `271.19`)
-  - `I5 = 12625` (antes `12540`)
-  - **`I6 = 90.27 %`** (`+0.03%`) | `I7 = 34` | `I8 = 17` | `I9 = 1579` | `I10 = 3` | `I11 = 2`
-  - `I12 = 145.08 m²` | `I13 = 15124` | **`I14 = 978`** (antes `1141`, **`-163`, `-14.3%`**) | `I15 = 99.62 % (PASS)` | `I16 = 0 %`
+- **`GEOMETRY_GENERATOR_VERSION`:** `43` (línea base congelada en `tools/red-vial/base-experimental.json`, `2026-12-25`)
+- **Tests:** `npx tsx --test src/world/streaming/*.test.ts tools/red-vial/*.test.ts` → **128/138 PASS** (los mismos 10 fallos previos conocidos; `experimentalRoads.test.ts`: **15/15 PASS**, `comparar.test.ts`: **3/3 PASS**)
+- **Auditoría 51 tiles** (`npx tsx tools/red-vial/audit.ts --muestra --experimental --comparar`, `161.6 s`, **`SIN REGRESIONES`**, todo `0.00% | IGUAL` frente a `base-experimental.json` `gen=43`):
+  - `I1 = 34` | `I2 = 42425` | `I3 = 124.13 m²` | `I4 = 246.16 m²`
+  - `I5 = 12577` | `I6 = 90.13 %` | `I7 = 15` | `I8 = 17` | `I9 = 1581` | `I10 = 3` | `I11 = 2`
+  - `I12 = 145.08 m²` | `I13 = 15121` | `I14 = 978` | `I15 = 99.6 % (PASS)` | `I16 = 0 %` | `puentes_imposibles = 1`
 
 ---
 
@@ -204,11 +219,18 @@ const [center, north, south, west, east, nw, ne, sw, se] = await Promise.all([
   load(`${ix - 1}_${iz}`), load(`${ix + 1}_${iz}`), load(`${ix - 1}_${iz - 1}`),
   load(`${ix + 1}_${iz - 1}`), load(`${ix - 1}_${iz + 1}`), load(`${ix + 1}_${iz + 1}`),
 ]);
-const neighbors = { north: north?.grid ?? null, south: south?.grid ?? null, west: west?.grid ?? null, east: east?.grid ?? null };
-const neighborTiles = [
-  [0, -1, north], [0, 1, south], [-1, 0, west], [1, 0, east],
-  [-1, -1, nw], [1, -1, ne], [-1, 1, sw], [1, 1, se],
-].filter((x) => x[2]).map(([, dx, dz, e]: any) => ({ tile: e.tile, grid: e.grid, offsetX: dx * manifest.tileSize, offsetZ: dz * manifest.tileSize }));
+const neighbors = {
+  north: north?.grid ?? null, south: south?.grid ?? null,
+  west: west?.grid ?? null, east: east?.grid ?? null,
+  nw: nw?.grid ?? null, ne: ne?.grid ?? null,
+  sw: sw?.grid ?? null, se: se?.grid ?? null,
+};
+const neighborTiles = {
+  north: north?.tile ?? null, south: south?.tile ?? null,
+  west: west?.tile ?? null, east: east?.tile ?? null,
+  nw: nw?.tile ?? null, ne: ne?.tile ?? null,
+  sw: sw?.tile ?? null, se: se?.tile ?? null,
+};
 
 const res = buildTileNearGeometryBundle(
   center!.tile, center!.grid, manifest.tileSize, manifest.heightSpacing,
@@ -223,16 +245,16 @@ const res = buildTileNearGeometryBundle(
 3. **Diseñar el fix general** dentro de `aburraGeometry.ts` o `experimentalRoads.ts`, **siempre condicionado a `smoothSidewalkTransitions` / `experimental: true`**.
 4. **Invalidar caché de geometría:** incrementa `GEOMETRY_GENERATOR_VERSION` en `src/world/streaming/geometryCache.ts`.
 5. **Re-verificar el caso exacto** con el mismo script de inspección/raycast y comprobar numéricamente que el gap/escalón desapareció (idealmente `< 1 mm`).
-6. **Correr pruebas de regresión:**
+6. **Correr auditoría de 51 tiles contra la línea base:**
    ```bash
-   npx tsx --test src/world/streaming/experimentalRoads.test.ts
+   npx tsx tools/red-vial/audit.ts --muestra --experimental --comparar
    ```
-   Confirmar **6/6 PASS** (especialmente el test #1 de identidad byte a byte del clásico en `9_63`).
-7. **Correr auditoría de 51 tiles:**
+   Verificar que el veredicto sea `SIN REGRESIONES` (código de salida `0`). Si reporta `REGRESIONES`, corregir antes de cerrar o justificar explícitamente en `docs/aburra/ESTADO.md`. Solo actualizar la línea base (`--guardar-base`) cuando el usuario lo pida.
+7. **Correr todos los tests de `src/world/streaming` y `tools/red-vial`:**
    ```bash
-   npx tsx tools/red-vial/audit.ts --muestra --experimental --resumen
+   npx tsx --test src/world/streaming/*.test.ts tools/red-vial/*.test.ts
    ```
-   Comparar `I1..I16` contra el baseline de la sección 4 (y evitar regresiones grandes; si algo empeora, investigar la causa antes de cerrar).
+   Confirmar que **ningún test que pasaba falle** (baseline actual: **128/138 PASS**, con `experimentalRoads.test.ts` 15/15 y `comparar.test.ts` 3/3; los mismos 10 fallos previos conocidos no deben aumentar).
 8. **Actualizar `docs/aburra/ESTADO.md`** (resumen de la nueva regla, versión de `GEOMETRY_GENERATOR_VERSION` y números de auditoría actualizados) y también actualizar el baseline de la sección 4 de este archivo `algoritmovias.md` si cambió de forma relevante.
 9. **Verificar build y tipos** antes de responder:
    - Ejecutar compilación (`npm run build` / `compile_applet`) y lint (`tsc --noEmit` / `lint_applet`) juntos.
