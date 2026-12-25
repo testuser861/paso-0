@@ -2160,7 +2160,7 @@ export interface TaludObstacleIndex {
   ): boolean;
 }
 
-function pointInPolyXZ(px: number, pz: number, xs: Float32Array, zs: Float32Array): boolean {
+function pointInPolyXZ(px: number, pz: number, xs: ArrayLike<number>, zs: ArrayLike<number>): boolean {
   const n = xs.length;
   let inside = false;
   for (let i = 0, j = n - 1; i < n; j = i++) {
@@ -5490,6 +5490,9 @@ function buildJunctionGeometryAndMarkings(
       const bz = polyZ[ib];
       const cx = polyX[ic];
       const cz = polyZ[ic];
+      if (fixWinding && Math.abs((bx - ax) * (cz - az) - (bz - az) * (cx - ax)) < 1e-4) {
+        continue;
+      }
       const ay = evalJunctionSurfaceY(j, ax, az);
       const by = evalJunctionSurfaceY(j, bx, bz);
       const cy = evalJunctionSurfaceY(j, cx, cz);
@@ -5514,6 +5517,30 @@ function buildJunctionGeometryAndMarkings(
     const pCount = polyX.length;
     const jHasSw = j.legs.some((l) => l.roadClass >= 1 && l.roadClass <= 3);
     const jSwPad = jHasSw ? SIDEWALK_WIDTH_M : 0;
+    const hitsAdjacentRoadDeck = (sx: number, sz: number, refY: number): boolean => {
+      if (!fixWinding || !roadProfiles) return false;
+      for (let pi = 0; pi < roadProfiles.length; pi++) {
+        const pr = roadProfiles[pi];
+        if (!pr || pr.isBridge || pr.road.tunnel || pr.road.roadClass > MAX_VEHICULAR_ROAD_CLASS || pr.count < 2) continue;
+        for (let k = 0; k < pr.count - 1; k++) {
+          const l0x = pr.xs[k] + pr.lOffX[k], l0z = pr.zs[k] + pr.lOffZ[k];
+          const r0x = pr.xs[k] + pr.rOffX[k], r0z = pr.zs[k] + pr.rOffZ[k];
+          const l1x = pr.xs[k + 1] + pr.lOffX[k + 1], l1z = pr.zs[k + 1] + pr.lOffZ[k + 1];
+          const r1x = pr.xs[k + 1] + pr.rOffX[k + 1], r1z = pr.zs[k + 1] + pr.rOffZ[k + 1];
+          const minX = Math.min(l0x, r0x, l1x, r1x) - 0.1;
+          const maxX = Math.max(l0x, r0x, l1x, r1x) + 0.1;
+          if (sx < minX || sx > maxX) continue;
+          const minZ = Math.min(l0z, r0z, l1z, r1z) - 0.1;
+          const maxZ = Math.max(l0z, r0z, l1z, r1z) + 0.1;
+          if (sz < minZ || sz > maxZ) continue;
+          if (Math.abs(0.5 * (pr.ys[k] + pr.ys[k + 1]) - refY) > 1.2) continue;
+          const qx = [l0x, l1x, r1x, r0x];
+          const qz = [l0z, l1z, r1z, r0z];
+          if (pointInPolyXZ(sx, sz, qx, qz)) return true;
+        }
+      }
+      return false;
+    };
     for (let e = 0; e < pCount; e++) {
       if (polyEdgeIsLeg[e]) continue;
       const e1 = (e + 1) % pCount;
@@ -5521,6 +5548,7 @@ function buildJunctionGeometryAndMarkings(
       const az = polyZ[e];
       const bx = polyX[e1];
       const bz = polyZ[e1];
+      if (fixWinding && Math.hypot(bx - ax, bz - az) < 0.02) continue;
       const yA = evalJunctionSurfaceY(j, ax, az);
       const yB = evalJunctionSurfaceY(j, bx, bz);
       const tA = sampleLocalTileHeightY(gradedGrid, tileSizeM, ax, az);
@@ -5537,6 +5565,12 @@ function buildJunctionGeometryAndMarkings(
       if (nx * mx + nz * mz < 0) {
         nx = -nx;
         nz = -nz;
+      }
+      if (
+        fixWinding &&
+        hitsAdjacentRoadDeck(0.5 * (ax + bx) + nx * 0.25, 0.5 * (az + bz) + nz * 0.25, 0.5 * (yA + yB))
+      ) {
+        continue;
       }
       if (
         nearWallFn &&
@@ -6482,7 +6516,8 @@ function emitCornerSidewalkFan(
   clipIndex?: SidewalkClipIndex | null,
   ignoreJunctionIndex?: number,
   flatOuterY = false,
-  smoothCornerPlane = false
+  smoothCornerPlane = false,
+  selfPoly?: { polyX: ArrayLike<number>; polyZ: ArrayLike<number> }
 ): boolean {
   const pCount = c.ptsX.length;
   if (pCount < 2) return false;
@@ -6496,6 +6531,17 @@ function emitCornerSidewalkFan(
   gap = legB.angle - legA.angle;
   while (gap <= 0) gap += Math.PI * 2;
   while (gap > Math.PI * 2) gap -= Math.PI * 2;
+
+  const hasSelfPoly = Boolean(smoothCornerPlane && selfPoly && selfPoly.polyX.length >= 3);
+  if (hasSelfPoly) {
+    const spX = selfPoly!.polyX;
+    const spZ = selfPoly!.polyZ;
+    const o0In = pointInPolyXZ(i0x + n0x * 0.5, i0z + n0z * 0.5, spX, spZ);
+    const o1In = pointInPolyXZ(i1x + n1x * 0.5, i1z + n1z * 0.5, spX, spZ);
+    // Acute corner whose outward normal points back into its own junction polygon
+    // (typical when parallel/overlapping legs leave no exterior sidewalk pocket).
+    if (gap < 0.65 && (o0In || o1In)) return false;
+  }
 
   // Clamp acute corner sidewalk widths to the exact Voronoi bisector between leg A and leg B curbs
   // so nearly-parallel corner offsets never shoot across the neighboring carriageway.
@@ -6616,6 +6662,11 @@ function emitCornerSidewalkFan(
   let emitted = 0;
   for (let ti = 0; ti < tris.length; ti++) {
     const [ax, az, bx, bz, cx, cz] = tris[ti];
+    if (hasSelfPoly) {
+      const mx = (ax + bx + cx) / 3;
+      const mz = (az + bz + cz) / 3;
+      if (pointInPolyXZ(mx, mz, selfPoly!.polyX, selfPoly!.polyZ)) continue;
+    }
     const ay = evalFanVertY(ax, az) + SIDEWALK_CURB_HEIGHT_M;
     const by = evalFanVertY(bx, bz) + SIDEWALK_CURB_HEIGHT_M;
     const cy = evalFanVertY(cx, cz) + SIDEWALK_CURB_HEIGHT_M;
@@ -6635,6 +6686,10 @@ function emitCornerSidewalkFan(
     }
   }
 
+  // In experimental mode, if every top triangle was clipped/rejected because the corner lies inside road asphalt,
+  // skip emitting stray vertical curbs or outer skirts across the carriageway.
+  if (hasSelfPoly && emitted === 0) return false;
+
   // Inner curb along corner curve (with dynamic outward-winding guard)
   let vDist = 0;
   for (let s = 0; s < last; s++) {
@@ -6643,14 +6698,22 @@ function emitCornerSidewalkFan(
     const sl = Math.hypot(px1 - px0, pz1 - pz0);
     if (sl < 0.02) continue;
     if (nearWallFn && (nearWallFn(px0, pz0) || nearWallFn(px1, pz1))) continue;
+    const nx = 0.5 * (c.outNX[s] + c.outNX[s + 1]);
+    const nz = 0.5 * (c.outNZ[s] + c.outNZ[s + 1]);
+    if (hasSelfPoly) {
+      const mx = 0.5 * (px0 + px1) + nx * 0.2;
+      const mz = 0.5 * (pz0 + pz1) + nz * 0.2;
+      if (pointInPolyXZ(mx, mz, selfPoly!.polyX, selfPoly!.polyZ) || hitsRoadOrJunc(mx, mz, 0.1)) {
+        vDist += sl;
+        continue;
+      }
+    }
     const e0 = evalEdgeY(px0, pz0);
     const e1 = evalEdgeY(px1, pz1);
     const yTop0 = e0 + SIDEWALK_CURB_HEIGHT_M;
     const yTop1 = e1 + SIDEWALK_CURB_HEIGHT_M;
     const yBot0 = e0 - 0.15;
     const yBot1 = e1 - 0.15;
-    const nx = 0.5 * (c.outNX[s] + c.outNX[s + 1]);
-    const nz = 0.5 * (c.outNZ[s] + c.outNZ[s + 1]);
     const v0 = vDist / 4;
     vDist += sl;
     const v1 = vDist / 4;
@@ -6672,15 +6735,18 @@ function emitCornerSidewalkFan(
       const dx = ox1 - ox0, dz = oz1 - oz0;
       const dl = Math.hypot(dx, dz);
       if (dl < 0.05) continue;
+      const midX = 0.5 * (ox0 + ox1);
+      const midZ = 0.5 * (oz0 + oz1);
+      if (hasSelfPoly && pointInPolyXZ(midX, midZ, selfPoly!.polyX, selfPoly!.polyZ)) {
+        continue;
+      }
       if (
         nearWallFn &&
-        (nearWallFn(ox0, oz0) || nearWallFn(ox1, oz1) || nearWallFn(0.5 * (ox0 + ox1), 0.5 * (oz0 + oz1)))
+        (nearWallFn(ox0, oz0) || nearWallFn(ox1, oz1) || nearWallFn(midX, midZ))
       ) {
         continue;
       }
       // Skip outer skirt if the edge is just bridging an acute seam inside the adjacent sidewalk pocket
-      const midX = 0.5 * (ox0 + ox1);
-      const midZ = 0.5 * (oz0 + oz1);
       const alongA = (midX - i0x) * legA.dirX + (midZ - i0z) * legA.dirZ;
       const alongB = (midX - i1x) * legB.dirX + (midZ - i1z) * legB.dirZ;
       if (alongA > 0.05 && alongB > 0.05) continue;
@@ -8350,7 +8416,7 @@ function buildSidewalksGeometryData(
         // corner fan wrapping out to the intersection of the two legs' outer sidewalk lines so no
         // triangular green holes open between the curved curb fillet and the straight sidewalks.
         if (legA && legB && gap < Math.PI - 0.15) {
-          emitCornerSidewalkFan(buf, c, legA, legB, evalEdgeY, hitsRoadOrJunc, jnx, jny, jnz, nearWallFn, clipIndex, ji, smoothSidewalkTransitions, smoothSidewalkTransitions);
+          emitCornerSidewalkFan(buf, c, legA, legB, evalEdgeY, hitsRoadOrJunc, jnx, jny, jnz, nearWallFn, clipIndex, ji, smoothSidewalkTransitions, smoothSidewalkTransitions, smoothSidewalkTransitions ? j : undefined);
           continue;
         }
 
@@ -8421,7 +8487,7 @@ function buildSidewalksGeometryData(
           buf.norm.length = savedNormLen;
           buf.uv.length = savedUvLen;
           buf.col.length = savedColLen;
-          emitCornerSidewalkFan(buf, c, legA, legB, evalEdgeY, hitsRoadOrJunc, jnx, jny, jnz, nearWallFn, clipIndex, ji, smoothSidewalkTransitions, smoothSidewalkTransitions);
+          emitCornerSidewalkFan(buf, c, legA, legB, evalEdgeY, hitsRoadOrJunc, jnx, jny, jnz, nearWallFn, clipIndex, ji, smoothSidewalkTransitions, smoothSidewalkTransitions, smoothSidewalkTransitions ? j : undefined);
         }
       }
     }
@@ -10180,12 +10246,21 @@ export function buildTileNearGeometryBundle(
   if (useExp) {
     relockShortConnectorSeams(roadProfiles, bindings, (p) => recomputeProfileNormals(p as ConformedRoadProfile));
   }
-  trimOverlappingSameLayerCarriageways(roadProfiles, bindings, corridorInfo);
-  trimOverlappingSameLayerCarriageways(roadProfiles, bindings, corridorInfo);
   if (useExp && expPre) {
+    trimOverlappingSameLayerCarriageways(
+      roadProfiles,
+      bindings,
+      corridorInfo,
+      0.65,
+      true,
+      (p) => recomputeProfileNormals(p)
+    );
     applyExperimentalBifurcationTrim(roadProfiles, expPre.bifurcations, corridorInfo);
     resolveOverlappingDualCarriageways(roadProfiles, bindings, corridorInfo);
     miterDegree2RoadSeams(roadProfiles, bindings, tileSizeM, (p) => recomputeProfileNormals(p));
+  } else {
+    trimOverlappingSameLayerCarriageways(roadProfiles, bindings, corridorInfo);
+    trimOverlappingSameLayerCarriageways(roadProfiles, bindings, corridorInfo);
   }
   // Count any bridge decks > 12 m above raw terrain without real obstacle underneath
   let bridgeCount = 0;

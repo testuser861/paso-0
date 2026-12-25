@@ -39,7 +39,7 @@ Al leer este archivo, **debes ejecutar automáticamente el flujo completo de la 
 | `src/world/streaming/aburraGeometry.ts` | Generador principal de geometría procedural: calzadas, perfiles conformados, aceras rectas (`emitSideSegment`), esquinas curvas (`emitCornerSidewalkFan`, `emitTaperedCornerSidewalk`), recorte (`buildSidewalkClipIndex`, `emitClippedSidewalkTopTri`) y muestreo de borde vecino (`sampleClampedSidewalkWidth`, `sampleMiteredEdgeHitOnSeg`). |
 | `src/world/streaming/experimentalRoads.ts` | Preprocesado y reglas aisladas del algoritmo experimental (`experimental: true`). |
 | `src/world/streaming/roadJunctions.ts` | Construcción del grafo y polígonos de intersecciones (`evalJunctionSurfaceY`, esquinas, patas). |
-| `src/world/streaming/geometryCache.ts` | Caché IndexedDB LRU (`GEOMETRY_GENERATOR_VERSION` actual: **`24`**). Separada con sufijo `:exp` para experimental. |
+| `src/world/streaming/geometryCache.ts` | Caché IndexedDB LRU (`GEOMETRY_GENERATOR_VERSION` actual: **`28`**). Separada con sufijo `:exp` para experimental. |
 | `src/world/streaming/experimentalRoads.test.ts` | Suite de regresión (6/6 tests): identidad byte a byte del clásico en `9_63`, bordes sin cruces falsos, puentes, laderas, costuras en `9_65` y transiciones suaves de aceras mixtas en `9_65`. |
 | `tools/red-vial/audit.ts` | Auditoría global de invariantes `I1..I16` sobre muestra representativa de 51 tiles (`--muestra --experimental --resumen`). |
 | `src/world/streaming/redVialAudit.ts` | Definición de invariantes `I1..I16` (solo lectura; no modificar). |
@@ -74,18 +74,38 @@ Al leer este archivo, **debes ejecutar automáticamente el flujo completo de la 
    - Conforma los vértices de cebras y líneas de pare a la calzada real (`sampleProfileDeckY`) en lugar del plano rígido del cruce, y omite marcas sobre conectores cortos entre cruces (`< 4.0 m` sin semáforo) o cuando no caben en la pata.
    - En modo experimental (`smoothSkirts = true` / `fixWinding = true`), deja de omitir el faldón de hombro en los tramos `i=0` / `i=count-2` que tocan un cruce (`touchJ`) y amplía la caída máxima de `ROAD_SKIRT_DROP_M = 0.40` a **`2.5 m`** tanto en vías como en cruces (manteniendo intactos `nearWallFn` y `leftInterior`/`rightInterior`). Elimina los cortes laterales junto a las intersecciones y las placas flotantes en laderas (ej. `560407400`/`j_306292` y `1306137620`/`1306137625`/`j_306334` en `8_63`).
 
+8. **No sobrescribir bordes de tile con cruces virtuales al resolver accesos de puente (`bridgeSolver.ts`):**
+   - En modo experimental (`experimental: true`), los dos re-bloqueos de extremo a cruce dentro de `solveBridgeProfilesFromApproaches` (incluido el bucle `relock` tras elevar cruces) comprueban `(bind.startVirtualDistM ?? 0) === 0` / `(bind.endVirtualDistM ?? 0) === 0`.
+   - Impide que un acceso de puente con enlace virtual transfronterizo (`> 0 m` hasta un cruce ubicado en el tile vecino) copie las cotas del corte de pata remoto sobre el vértice del borde del tile. En `9_64 ↔ 9_65` (`Carrera 54` `392798640` junto a `j_315192`), elimina los escalones de **`24.13 cm`** y **`13.96 cm`** y la rendija verde en perspectiva (`0.00 cm` / `0.03 cm` de diferencia final); en 51 tiles baja **`I1`** de `40` a **`31`** (**`-22.5%`**).
+
+9. **No emitir aceras, bordillos ni faldones de esquina dentro del propio polígono del cruce (`selfPoly` en `emitCornerSidewalkFan` de `aburraGeometry.ts`):**
+   - En modo experimental (`smoothCornerPlane = true` / `smoothSidewalkTransitions = true`), `emitCornerSidewalkFan` recibe `selfPoly` (el propio polígono del cruce `j`), ya que `emitClippedSidewalkTopTri` ignora `ignoreJunctionIndex = ji` al recortar.
+   - Si una esquina es aguda (`gap < 0.65 rad`) y cualquiera de las normales exteriores desplazadas `0.5 m` cae dentro de `selfPoly` (p. ej. patas paralelas/solapadas cuya normal se invierte hacia el asfalto del cruce), descarta la esquina completa. Además, omite triángulos del abanico cuyo centroide caiga dentro de `selfPoly`, evita emitir bordillos/faldones si `emitted === 0`, salta segmentos de bordillo cuya normal exterior `0.2 m` caiga dentro de `selfPoly` o `hitsRoadOrJunc(0.1)` y omite aristas de faldón exterior con punto medio dentro de `selfPoly`.
+   - En `9_64` (`j_315192 c1`, `gap=9°`, patas paralelas `1308762946`/`1308762947`), elimina por completo la losa de acera de **`2.18 m²`**, el faldón diagonal y el bordillo vertical que cruzaban el centro del cruce (`0` triángulos de acera dentro de `j_315192`). En 51 tiles baja **`I3`** de `588.05` a **`215.7 m²`** (**`-63.3%`**), `I5` de `13318` a **`13113`** (`-205`), `I14` de `1607` a **`1565`** (`-42`) e `I2` de `42308` a **`42278`** (`-30`).
+
+10. **Recorte recto, continuo y sin torsión de calzadas paralelas solapadas (`smoothTrim` en `trimOverlappingSameLayerCarriageways` de `roadCorridors.ts`):**
+   - En modo experimental (`useExp = true`), `aburraGeometry.ts` ejecuta `trimOverlappingSameLayerCarriageways(..., 0.65, true, recomputeProfileNormals)` una sola vez (dejando el modo clásico con sus dos llamadas intactas).
+   - Usa distancia perpendicular real a la recta del segmento vecino (en lugar de distancia euclídea al extremo recortado), divide proporcionalmente con `halfW` sin recortar más un micro-solape de **`+4 mm`** (elimina la grieta de `12 cm` del modo clásico `-0.06 m`), recorta también el borde interior enfrentado en extremos bloqueados de patas paralelas que comparten cruce (sincronizando `polyX`/`polyZ` y extremos de `corners` si ningún triángulo en `triIndices` invierte su orientación) y promedia simétricamente la cota `leftYs`/`rightYs` de la costura con `recomputeProfileNormals`.
+   - En `9_64` (`1308762946` ↔ `1308762947`, `Calle 136 Sur`, `j_315185 ↔ j_315192`), elimina el serrucho/moño, la grieta central, la torsión transversal y los solapes z-fighting (`0` celdas con `>= 2` capas viales y `0` huecos en el raycast 3D de las filas `10..16`). En 51 tiles baja **`I4`** de `279.4` a **`257.09 m²`** (**`-8.0%`**), `I5` de `13113` a **`13091`** (`-22`) e `I3` de `215.7` a **`214.41 m²`**.
+
+11. **Alineación completa de esquinas agudas escalonadas entre patas paralelas (`smoothTrim` en `roadCorridors.ts` + `fixWinding` en `aburraGeometry.ts`):**
+    - En `trimOverlappingSameLayerCarriageways` (`smoothTrim = true`), los extremos escalonados de patas paralelas que comparten un cruce amplían su alcance longitudinal de `3.5 m` a `max(3.5, (halfW_i + halfW_j) * 1.4)` para recortar también el vértice de entrada desfasado; en las estaciones situadas sobre el cruce compartido (o dentro de la cuerda escalonada entre ambos cortes), la cota de la costura se fija exactamente al plano del cruce (`surfaceY + planeSlopeX*dx + planeSlopeZ*dz`) evitando escalones de ~`5 cm`.
+    - Al mover un extremo de una esquina aguda (`gap < 0.65 rad`) en `syncJunctionVertex`, todos los vértices intermedios del arco (`corners[ci]` y sus correspondientes en `polyX`/`polyZ`) se alinean linealmente sobre la nueva cuerda recta compartida (permitiendo el colapso colineal de triángulos internos de la propia esquina sin aceptar inversiones de signo ni afectar triángulos exteriores).
+    - En `buildJunctionGeometryAndMarkings` (`fixWinding = true`), se omiten los triángulos degenerados colineales (`|area2| < 1e-4`) y los faldones de terraplén cuya normal exterior `0.25 m` caiga dentro de una calzada vehicular adyacente al mismo nivel (`|jY - roadY| <= 1.2 m`).
+    - En `9_64` (`j_315192 c1`, `1308762946` ↔ `1308762947`), elimina la aleta curva saliente (`poly[5..9]`), el ensanche diagonal en `k=0`, el escalón de **`+5.3 cm`** (`R` vs `J`), los faldones inferiores (`d=0.446 m`) y el solape z-fighting (`#=0`, `R&J>5mm=0`, `R&R=0`, `innerHoles=0`, `skirts=0`, `0` píxeles z-fighting en raycast 3D). En 51 tiles baja **`I5`** de `13091` a **`12944`** (**`-147`**), **`I3`** de `214.41` a **`212.16 m²`** (**`-2.25 m²`**), **`I2`** de `42277` a **`42261`** (`-16`), **`I14`** de `1569` a **`1556`** (`-13`) e **`I12`** de `146.2` a **`146.1 m²`**.
+
 ### Último baseline verificado
-- **`GEOMETRY_GENERATOR_VERSION`:** `24`
+- **`GEOMETRY_GENERATOR_VERSION`:** `28`
 - **Tests:** `npx tsx --test src/world/streaming/experimentalRoads.test.ts` → **6/6 PASS**
-- **Auditoría 51 tiles** (`npx tsx tools/red-vial/audit.ts --muestra --experimental --resumen`, `98.3 s`):
-  - `I1 = 40` (antes `40` en gen=23/22/21/20, `43` en gen=19, `52` en gen=18, `75` en gen=17)
-  - `I2 = 42331` (igual)
-  - `I3 = 588.05 m²` (igual; antes `592.28 m²` en gen=21)
-  - `I4 = 279.4 m²` (igual; antes `311.21 m²` en gen=21)
-  - `I5 = 13316` (igual; antes `13954` en gen=22, **`-638` / `-4.6%`**)
-  - `I6 = 89.65 %`
+- **Auditoría 51 tiles** (`npx tsx tools/red-vial/audit.ts --muestra --experimental --resumen`, `102.1 s`):
+  - `I1 = 31` (antes `40` en gen=24/23/22/21/20, `43` en gen=19, `52` en gen=18, `75` en gen=17; **`-9` / `-22.5%`**)
+  - `I2 = 42261` (antes `42277` en gen=27, `42278` en gen=26, `42308` en gen=25, `42331` en gen=24)
+  - `I3 = 212.16 m²` (antes `214.41 m²` en gen=27, `215.7 m²` en gen=26, `588.05 m²` en gen=25; **`-63.9%` vs gen=25**)
+  - `I4 = 257.34 m²` (antes `257.09 m²` en gen=27, `279.4 m²` en gen=26/25, `311.21 m²` en gen=21; **`-7.9%` vs gen=26**)
+  - `I5 = 12944` (antes `13091` en gen=27, `13113` en gen=26, `13318` en gen=25, `13954` en gen=22; **`-147` / `-1.1%`**)
+  - `I6 = 89.63 %` (antes `89.67 %` en gen=27, `89.65 %` en gen=26)
   - `I7 = 36` | `I8 = 29` | `I9 = 1558` (antes `1559` en gen=21) | `I10 = 18` | `I11 = 3`
-  - `I12 = 146.2 m²` (antes `147.69 m²` en gen=21) | `I13 = 16416` | `I14 = 1607` (antes `1572`, `+35` astillas de faldón `< 0.01 m²` en segmentos muy cortos junto a cruce) | `I15 = 99.61 % (PASS)` | `I16 = 0 %`
+  - `I12 = 146.1 m²` (antes `146.2 m²` en gen=27, `147.69 m²` en gen=21) | `I13 = 16412` (antes `16416` en gen=24) | `I14 = 1556` (antes `1569` en gen=27, `1565` en gen=26, `1607` en gen=25) | `I15 = 99.61 % (PASS)` | `I16 = 0 %`
 
 ---
 

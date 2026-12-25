@@ -3312,7 +3312,11 @@ export function solveBridgeProfilesFromApproaches(
     }
     if (changed) {
       const bind = bindings[i];
-      if (bind?.startJunction && bind?.startLeg) {
+      if (
+        bind?.startJunction &&
+        bind?.startLeg &&
+        (!experimental || (bind.startVirtualDistM ?? 0) === 0)
+      ) {
         const sj = bind.startJunction;
         const sl = bind.startLeg;
         const jY = evalJunctionSurfaceY(sj, p.xs[0], p.zs[0]);
@@ -3327,7 +3331,11 @@ export function solveBridgeProfilesFromApproaches(
           }
         }
       }
-      if (bind?.endJunction && bind?.endLeg) {
+      if (
+        bind?.endJunction &&
+        bind?.endLeg &&
+        (!experimental || (bind.endVirtualDistM ?? 0) === 0)
+      ) {
         const last = p.count - 1;
         const ej = bind.endJunction;
         const el = bind.endLeg;
@@ -3714,8 +3722,16 @@ export function solveBridgeProfilesFromApproaches(
       if (!bind) return;
       const last = ap.count - 1;
       const totalLen = ap.dists[last];
-      const hasStart = Boolean(bind.startJunction && bind.startLeg);
-      const hasEnd = Boolean(bind.endJunction && bind.endLeg);
+      const hasStart = Boolean(
+        bind.startJunction &&
+          bind.startLeg &&
+          (!experimental || (bind.startVirtualDistM ?? 0) === 0)
+      );
+      const hasEnd = Boolean(
+        bind.endJunction &&
+          bind.endLeg &&
+          (!experimental || (bind.endVirtualDistM ?? 0) === 0)
+      );
       if (!hasStart && !hasEnd) return;
       const startIsAbut = isNearAnyBridgeEndpoint(ap.xs[0], ap.zs[0]);
       const endIsAbut = isNearAnyBridgeEndpoint(ap.xs[last], ap.zs[last]);

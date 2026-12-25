@@ -499,7 +499,9 @@ export function trimOverlappingSameLayerCarriageways(
   profiles: ReadonlyArray<ConformedRoadProfile>,
   bindings?: ReadonlyArray<{ startJunction: unknown | null; endJunction: unknown | null; startLeg: unknown | null; endLeg: unknown | null }>,
   corridorInfo?: CorridorAnalysisResult | null,
-  minDot = 0.65
+  minDot = 0.65,
+  smoothTrim = false,
+  onModified?: (p: ConformedRoadProfile) => void
 ): number {
   const n = profiles.length;
   if (n < 2) return 0;
@@ -514,6 +516,11 @@ export function trimOverlappingSameLayerCarriageways(
   const origRMag: Array<Float32Array | null> = new Array(n).fill(null);
   const capLMag: Array<Float32Array | null> = new Array(n).fill(null);
   const capRMag: Array<Float32Array | null> = new Array(n).fill(null);
+  const seamLYSum: Array<Float32Array | null> | null = smoothTrim ? new Array(n).fill(null) : null;
+  const seamLYCnt: Array<Uint16Array | null> | null = smoothTrim ? new Array(n).fill(null) : null;
+  const seamRYSum: Array<Float32Array | null> | null = smoothTrim ? new Array(n).fill(null) : null;
+  const seamRYCnt: Array<Uint16Array | null> | null = smoothTrim ? new Array(n).fill(null) : null;
+  const touched: Uint8Array | null = smoothTrim ? new Uint8Array(n) : null;
 
   for (let i = 0; i < n; i++) {
     const p = profiles[i];
@@ -546,14 +553,32 @@ export function trimOverlappingSameLayerCarriageways(
     origRMag[i] = rm;
     capLMag[i] = cl;
     capRMag[i] = cr;
+    if (smoothTrim && seamLYSum && seamLYCnt && seamRYSum && seamRYCnt) {
+      seamLYSum[i] = new Float32Array(p.count);
+      seamLYCnt[i] = new Uint16Array(p.count);
+      seamRYSum[i] = new Float32Array(p.count);
+      seamRYCnt[i] = new Uint16Array(p.count);
+    }
   }
 
   const trimOneWay = (i: number, j: number) => {
     const pi = profiles[i];
     const pj = profiles[j];
     const bindI = bindings?.[i];
+    const bindJ = bindings?.[j];
     const hasStartJI = Boolean(bindI?.startJunction && bindI?.startLeg);
     const hasEndJI = Boolean(bindI?.endJunction && bindI?.endLeg);
+    const sharesStartJ = Boolean(
+      hasStartJI &&
+      bindJ &&
+      (bindJ.startJunction === bindI!.startJunction || bindJ.endJunction === bindI!.startJunction)
+    );
+    const sharesEndJ = Boolean(
+      hasEndJI &&
+      bindJ &&
+      (bindJ.startJunction === bindI!.endJunction || bindJ.endJunction === bindI!.endJunction)
+    );
+    const sharesAnyJ = sharesStartJ || sharesEndJ;
     const oLMagI = origLMag[i]!;
     const oRMagI = origRMag[i]!;
     const oLMagJ = origLMag[j]!;
@@ -562,7 +587,13 @@ export function trimOverlappingSameLayerCarriageways(
     const cRMagI = capRMag[i]!;
 
     for (let k = 0; k < pi.count; k++) {
-      if ((k === 0 && hasStartJI) || (k === pi.count - 1 && hasEndJI)) continue;
+      if (!smoothTrim) {
+        if ((k === 0 && hasStartJI) || (k === pi.count - 1 && hasEndJI)) continue;
+      } else {
+        if ((k === 0 && hasStartJI && !sharesStartJ) || (k === pi.count - 1 && hasEndJI && !sharesEndJ)) {
+          continue;
+        }
+      }
       const px = pi.xs[k];
       const pz = pi.zs[k];
       const py = pi.ys[k];
@@ -571,6 +602,16 @@ export function trimOverlappingSameLayerCarriageways(
       const [tx, tz] = unitDir(pi.xs[k1] - pi.xs[k0], pi.zs[k1] - pi.zs[k0]);
       const pPerpX = pi.perpX[k];
       const pPerpZ = pi.perpZ[k];
+
+      let bestSmoothSeg = -1;
+      let bestSmoothExtM = Infinity;
+      let bestSmoothCd = Infinity;
+      let bestSmoothTc = 0;
+      let bestSmoothIFacesLeft = false;
+      let bestSmoothJFacesLeft = false;
+      let bestSmoothAllowed = Infinity;
+      let bestSmoothQy = py;
+      let bestSmoothDot = 0;
 
       for (let s = 0; s < pj.count - 1; s++) {
         const ax = pj.xs[s];
@@ -584,39 +625,185 @@ export function trimOverlappingSameLayerCarriageways(
         if (dot < minDot) continue;
 
         const t = ((px - ax) * odx + (pz - az) * odz) / olen;
-        if (t < -0.05 || t > 1.05) continue;
-        const tc = t < 0 ? 0 : t > 1 ? 1 : t;
-        const qx = ax + odx * olen * tc;
-        const qz = az + odz * olen * tc;
-        const qy = pj.ys[s] * (1 - tc) + pj.ys[s + 1] * tc;
-        // Same-layer vertical tolerance (matches I4's 1.5 m window with margin)
-        if (Math.abs(py - qy) > 1.8) continue;
+        if (!smoothTrim) {
+          if (t < -0.05 || t > 1.05) continue;
+          const tc = t < 0 ? 0 : t > 1 ? 1 : t;
+          const qx = ax + odx * olen * tc;
+          const qz = az + odz * olen * tc;
+          const qy = pj.ys[s] * (1 - tc) + pj.ys[s + 1] * tc;
+          // Same-layer vertical tolerance (matches I4's 1.5 m window with margin)
+          if (Math.abs(py - qy) > 1.8) continue;
 
-        const vx = qx - px;
-        const vz = qz - pz;
-        const cd = Math.hypot(vx, vz);
-        if (cd < 0.5) continue;
+          const vx = qx - px;
+          const vz = qz - pz;
+          const cd = Math.hypot(vx, vz);
+          if (cd < 0.5) continue;
 
-        // Which side of pi faces pj?
-        const iFacesLeft = vx * pPerpX + vz * pPerpZ >= 0;
-        const iCurMag = iFacesLeft ? oLMagI[k] : oRMagI[k];
-        // Which side of pj faces pi?
-        const jPerpX = pj.perpX[s] * (1 - tc) + pj.perpX[s + 1] * tc;
-        const jPerpZ = pj.perpZ[s] * (1 - tc) + pj.perpZ[s + 1] * tc;
-        const jFacesLeft = -vx * jPerpX - vz * jPerpZ >= 0;
-        const jCurMag = jFacesLeft
+          // Which side of pi faces pj?
+          const iFacesLeft = vx * pPerpX + vz * pPerpZ >= 0;
+          const iCurMag = iFacesLeft ? oLMagI[k] : oRMagI[k];
+          // Which side of pj faces pi?
+          const jPerpX = pj.perpX[s] * (1 - tc) + pj.perpX[s + 1] * tc;
+          const jPerpZ = pj.perpZ[s] * (1 - tc) + pj.perpZ[s + 1] * tc;
+          const jFacesLeft = -vx * jPerpX - vz * jPerpZ >= 0;
+          const jCurMag = jFacesLeft
+            ? oLMagJ[s] * (1 - tc) + oLMagJ[s + 1] * tc
+            : oRMagJ[s] * (1 - tc) + oRMagJ[s + 1] * tc;
+
+          const sumMag = iCurMag + jCurMag;
+          if (sumMag <= cd + 0.02) continue;
+
+          // Project onto perpendicular normal between the two parallel carriageways
+          // Proportional split avoids starving wide carriageways and is symmetric between i and j.
+          const allowedMag = Math.max(0.9, (iCurMag * cd) / sumMag - 0.06);
+          if (iFacesLeft) {
+            if (allowedMag < cLMagI[k]) {
+              cLMagI[k] = allowedMag;
+              if (corridorInfo) {
+                let mask = corridorInfo.leftInterior[i];
+                if (!mask) {
+                  mask = new Uint8Array(pi.count);
+                  corridorInfo.leftInterior[i] = mask;
+                }
+                mask[k] = 1;
+              }
+            }
+          } else {
+            if (allowedMag < cRMagI[k]) {
+              cRMagI[k] = allowedMag;
+              if (corridorInfo) {
+                let mask = corridorInfo.rightInterior[i];
+                if (!mask) {
+                  mask = new Uint8Array(pi.count);
+                  corridorInfo.rightInterior[i] = mask;
+                }
+                mask[k] = 1;
+              }
+            }
+          }
+        } else {
+          // Smooth experimental trim:
+          // - True perpendicular distance to segment line (no endpoint Euclidean inflation)
+          // - Symmetric untrimmed halfW ratio with 0 m seam gap (no 12 cm crack)
+          // - Allow longitudinal overshoot for parallel sibling legs sharing a junction
+          const isStaggeredEnd =
+            sharesAnyJ &&
+            dot >= 0.90 &&
+            ((s === 0 && t < 0) || (s === pj.count - 2 && t > 1));
+          const maxStaggerM = sharesAnyJ ? Math.max(3.5, (pi.halfW + pj.halfW) * 1.4) : 3.5;
+          const extM = t < 0 ? -t * olen : t > 1 ? (t - 1) * olen : 0;
+          if (extM > (isStaggeredEnd ? maxStaggerM : 0.25)) continue;
+
+          const tc = t < 0 ? 0 : t > 1 ? 1 : t;
+          const qy = pj.ys[s] * (1 - tc) + pj.ys[s + 1] * tc;
+          if (Math.abs(py - qy) > 1.8) continue;
+
+          // Perpendicular vector from pi(px,pz) onto line of segment s
+          const qLineX = ax + odx * olen * t;
+          const qLineZ = az + odz * olen * t;
+          const vx = qLineX - px;
+          const vz = qLineZ - pz;
+          const perpDist = Math.hypot(vx, vz);
+          if (perpDist < 0.5) continue;
+
+          // Require true half-width overlap using symmetric untrimmed half-widths
+          const sumHalf = pi.halfW + pj.halfW;
+          if (sumHalf <= perpDist + 0.02) continue;
+
+          // Avoid trimming a junction mouth against a different non-parallel leg
+          if ((k === 0 && hasStartJI) || (k === pi.count - 1 && hasEndJI)) {
+            if (dot < 0.90) continue;
+          }
+
+          const iFacesLeft = vx * pPerpX + vz * pPerpZ >= 0;
+          const jPerpX = pj.perpX[s] * (1 - tc) + pj.perpX[s + 1] * tc;
+          const jPerpZ = pj.perpZ[s] * (1 - tc) + pj.perpZ[s + 1] * tc;
+          const jFacesLeft = -vx * jPerpX - vz * jPerpZ >= 0;
+
+          const allowedMag = Math.max(0.9, (pi.halfW * perpDist) / sumHalf + 0.004);
+          // Prefer exact longitudinal overlap (extM === 0), then smallest perpendicular distance
+          if (
+            extM < bestSmoothExtM - 0.01 ||
+            (Math.abs(extM - bestSmoothExtM) <= 0.01 && perpDist < bestSmoothCd)
+          ) {
+            bestSmoothSeg = s;
+            bestSmoothExtM = extM;
+            bestSmoothCd = perpDist;
+            bestSmoothTc = tc;
+            bestSmoothIFacesLeft = iFacesLeft;
+            bestSmoothJFacesLeft = jFacesLeft;
+            bestSmoothAllowed = allowedMag;
+            bestSmoothQy = qy;
+            bestSmoothDot = dot;
+          }
+        }
+      }
+
+      if (smoothTrim && bestSmoothSeg >= 0) {
+        const s = bestSmoothSeg;
+        const tc = bestSmoothTc;
+        const iFacesLeft = bestSmoothIFacesLeft;
+        const jFacesLeft = bestSmoothJFacesLeft;
+        const allowedMag = bestSmoothAllowed;
+        const iOrigMag = iFacesLeft ? oLMagI[k] : oRMagI[k];
+        const jOrigMag = jFacesLeft
           ? oLMagJ[s] * (1 - tc) + oLMagJ[s + 1] * tc
           : oRMagJ[s] * (1 - tc) + oRMagJ[s + 1] * tc;
+        const jAllowed = Math.max(0.9, (pj.halfW * bestSmoothCd) / (pi.halfW + pj.halfW));
+        const iSc = iOrigMag > 1e-4 ? Math.min(1, allowedMag / iOrigMag) : 1;
+        const jSc = jOrigMag > 1e-4 ? Math.min(1, jAllowed / jOrigMag) : 1;
+        const iOrigEdgeY = iFacesLeft ? pi.leftYs[k] : pi.rightYs[k];
+        const jOrigEdgeY = jFacesLeft
+          ? pj.leftYs[s] * (1 - tc) + pj.leftYs[s + 1] * tc
+          : pj.rightYs[s] * (1 - tc) + pj.rightYs[s + 1] * tc;
+        const iTrimY = pi.ys[k] + (iOrigEdgeY - pi.ys[k]) * iSc;
+        const jTrimY = bestSmoothQy + (jOrigEdgeY - bestSmoothQy) * jSc;
+        let seamY = 0.5 * (iTrimY + jTrimY);
 
-        const sumMag = iCurMag + jCurMag;
-        if (sumMag <= cd + 0.02) continue;
+        // When a station sits on a junction shared with the parallel sibling (or along the staggered
+        // chord between the two junction cuts), keep its trimmed seam edge flush with the junction plane.
+        type JunctionPlaneLike = {
+          surfaceY?: number;
+          planeSlopeX?: number;
+          planeSlopeZ?: number;
+          centerX?: number;
+          centerZ?: number;
+        };
+        let sharedPlaneJ: JunctionPlaneLike | null = null;
+        if (k === 0 && sharesStartJ) {
+          sharedPlaneJ = bindI!.startJunction as JunctionPlaneLike;
+        } else if (k === pi.count - 1 && sharesEndJ) {
+          sharedPlaneJ = bindI!.endJunction as JunctionPlaneLike;
+        } else if (bestSmoothExtM > 0.25 && sharesAnyJ) {
+          if (s === 0 && bindJ?.startJunction && (bindJ.startJunction === bindI?.startJunction || bindJ.startJunction === bindI?.endJunction)) {
+            sharedPlaneJ = bindJ.startJunction as JunctionPlaneLike;
+          } else if (s === pj.count - 2 && bindJ?.endJunction && (bindJ.endJunction === bindI?.startJunction || bindJ.endJunction === bindI?.endJunction)) {
+            sharedPlaneJ = bindJ.endJunction as JunctionPlaneLike;
+          }
+        }
+        if (
+          sharedPlaneJ &&
+          typeof sharedPlaneJ.surfaceY === 'number' &&
+          typeof sharedPlaneJ.planeSlopeX === 'number' &&
+          typeof sharedPlaneJ.planeSlopeZ === 'number' &&
+          typeof sharedPlaneJ.centerX === 'number' &&
+          typeof sharedPlaneJ.centerZ === 'number'
+        ) {
+          const ex = pi.xs[k] + (iFacesLeft ? pi.lOffX[k] : pi.rOffX[k]) * iSc;
+          const ez = pi.zs[k] + (iFacesLeft ? pi.lOffZ[k] : pi.rOffZ[k]) * iSc;
+          seamY =
+            sharedPlaneJ.surfaceY +
+            sharedPlaneJ.planeSlopeX * (ex - sharedPlaneJ.centerX) +
+            sharedPlaneJ.planeSlopeZ * (ez - sharedPlaneJ.centerZ);
+        }
 
-        // Project onto perpendicular normal between the two parallel carriageways
-        // Proportional split avoids starving wide carriageways and is symmetric between i and j.
-        const allowedMag = Math.max(0.9, (iCurMag * cd) / sumMag - 0.06);
         if (iFacesLeft) {
-          if (allowedMag < cLMagI[k]) {
-            cLMagI[k] = allowedMag;
+          if (allowedMag < cLMagI[k] + 0.01) {
+            if (allowedMag < cLMagI[k]) cLMagI[k] = allowedMag;
+            if (bestSmoothDot >= 0.85 && seamLYSum && seamLYCnt) {
+              seamLYSum[i]![k] += seamY;
+              seamLYCnt[i]![k]++;
+            }
             if (corridorInfo) {
               let mask = corridorInfo.leftInterior[i];
               if (!mask) {
@@ -627,8 +814,12 @@ export function trimOverlappingSameLayerCarriageways(
             }
           }
         } else {
-          if (allowedMag < cRMagI[k]) {
-            cRMagI[k] = allowedMag;
+          if (allowedMag < cRMagI[k] + 0.01) {
+            if (allowedMag < cRMagI[k]) cRMagI[k] = allowedMag;
+            if (bestSmoothDot >= 0.85 && seamRYSum && seamRYCnt) {
+              seamRYSum[i]![k] += seamY;
+              seamRYCnt[i]![k]++;
+            }
             if (corridorInfo) {
               let mask = corridorInfo.rightInterior[i];
               if (!mask) {
@@ -674,19 +865,204 @@ export function trimOverlappingSameLayerCarriageways(
     const oR = origRMag[i]!;
     const cL = capLMag[i]!;
     const cR = capRMag[i]!;
+    const lSum = seamLYSum?.[i];
+    const lCnt = seamLYCnt?.[i];
+    const rSum = seamRYSum?.[i];
+    const rCnt = seamRYCnt?.[i];
+    const syncJunctionVertex = (k: number, oldOx: number, oldOz: number, newOx: number, newOz: number) => {
+      if (!smoothTrim) return;
+      const bindI = bindings?.[i];
+      const junc = (k === 0 ? bindI?.startJunction : k === p.count - 1 ? bindI?.endJunction : null) as
+        | {
+            polyX?: number[];
+            polyZ?: number[];
+            triIndices?: number[];
+            legs?: Array<{ angle: number }>;
+            corners?: Array<{ legIndexA: number; legIndexB: number; ptsX: number[]; ptsZ: number[] }>;
+          }
+        | null;
+      if (!junc || !junc.polyX || !junc.polyZ) return;
+      const px0 = p.xs[k] + oldOx;
+      const pz0 = p.zs[k] + oldOz;
+      const px1 = p.xs[k] + newOx;
+      const pz1 = p.zs[k] + newOz;
+      const pX = junc.polyX;
+      const pZ = junc.polyZ;
+      const matchVerts: number[] = [];
+      for (let v = 0; v < pX.length; v++) {
+        if (Math.hypot(pX[v] - px0, pZ[v] - pz0) <= 0.08) {
+          matchVerts.push(v);
+        }
+      }
+      if (matchVerts.length === 0) return;
+
+      // Save all poly edits (endpoint + straightened intermediate vertices of acute parallel corners)
+      const polyUpdates = new Map<number, [number, number]>();
+      const savedPoly = new Map<number, [number, number]>();
+      const cornerUpdates: Array<{ c: { ptsX: number[]; ptsZ: number[] }; oldX: number[]; oldZ: number[]; newX: number[]; newZ: number[] }> = [];
+      const cornerPolyVertSet = new Set<number>();
+      for (const v of matchVerts) {
+        savedPoly.set(v, [pX[v], pZ[v]]);
+        polyUpdates.set(v, [px1, pz1]);
+      }
+
+      if (junc.corners) {
+        for (const c of junc.corners) {
+          const cl = c.ptsX.length;
+          if (cl < 2) continue;
+          const hitStart = Math.hypot(c.ptsX[0] - px0, c.ptsZ[0] - pz0) <= 0.08;
+          const hitEnd = Math.hypot(c.ptsX[cl - 1] - px0, c.ptsZ[cl - 1] - pz0) <= 0.08;
+          if (!hitStart && !hitEnd) continue;
+          const oldCX = c.ptsX.slice();
+          const oldCZ = c.ptsZ.slice();
+          const newCX = c.ptsX.slice();
+          const newCZ = c.ptsZ.slice();
+          if (hitStart) {
+            newCX[0] = px1;
+            newCZ[0] = pz1;
+          }
+          if (hitEnd) {
+            newCX[cl - 1] = px1;
+            newCZ[cl - 1] = pz1;
+          }
+          // Straighten intermediate arc vertices of acute parallel corners onto the new shared seam chord
+          const legA = junc.legs?.[c.legIndexA];
+          const legB = junc.legs?.[c.legIndexB];
+          let isAcuteCorner = false;
+          if (legA && legB && cl > 2) {
+            let gap = legB.angle - legA.angle;
+            while (gap <= 0) gap += Math.PI * 2;
+            while (gap > Math.PI * 2) gap -= Math.PI * 2;
+            isAcuteCorner = gap < 0.65;
+          }
+          if (isAcuteCorner) {
+            for (const v of matchVerts) cornerPolyVertSet.add(v);
+            const cum = new Array<number>(cl).fill(0);
+            for (let m = 1; m < cl; m++) {
+              cum[m] = cum[m - 1] + Math.hypot(oldCX[m] - oldCX[m - 1], oldCZ[m] - oldCZ[m - 1]);
+            }
+            const total = cum[cl - 1] || 1;
+            for (let m = 1; m < cl - 1; m++) {
+              const alpha = cum[m] / total;
+              const nx = newCX[0] + (newCX[cl - 1] - newCX[0]) * alpha;
+              const nz = newCZ[0] + (newCZ[cl - 1] - newCZ[0]) * alpha;
+              newCX[m] = nx;
+              newCZ[m] = nz;
+              for (let v = 0; v < pX.length; v++) {
+                if (Math.hypot(pX[v] - oldCX[m], pZ[v] - oldCZ[m]) <= 0.08) {
+                  if (!savedPoly.has(v)) savedPoly.set(v, [pX[v], pZ[v]]);
+                  polyUpdates.set(v, [nx, nz]);
+                  cornerPolyVertSet.add(v);
+                }
+              }
+            }
+            // Include the opposite corner endpoint in the corner-tri set so collinear collapses are allowed
+            for (let v = 0; v < pX.length; v++) {
+              if (
+                Math.hypot(pX[v] - oldCX[0], pZ[v] - oldCZ[0]) <= 0.08 ||
+                Math.hypot(pX[v] - oldCX[cl - 1], pZ[v] - oldCZ[cl - 1]) <= 0.08
+              ) {
+                cornerPolyVertSet.add(v);
+              }
+            }
+          }
+          cornerUpdates.push({ c, oldX: oldCX, oldZ: oldCZ, newX: newCX, newZ: newCZ });
+        }
+      }
+
+      // Apply tentatively and verify no triangle in triIndices flips orientation
+      const tris = junc.triIndices;
+      if (tris && tris.length >= 3) {
+        const triArea = (a: number, b: number, c: number) =>
+          (pX[b] - pX[a]) * (pZ[c] - pZ[a]) - (pZ[b] - pZ[a]) * (pX[c] - pX[a]);
+        const oldAreas = new Array<number>(tris.length / 3);
+        for (let t = 0; t < tris.length; t += 3) {
+          oldAreas[t / 3] = triArea(tris[t], tris[t + 1], tris[t + 2]);
+        }
+        for (const [v, [nx, nz]] of polyUpdates) {
+          pX[v] = nx;
+          pZ[v] = nz;
+        }
+        let flipped = false;
+        for (let t = 0; t < tris.length; t += 3) {
+          const ta = tris[t];
+          const tb = tris[t + 1];
+          const tc = tris[t + 2];
+          const oa = oldAreas[t / 3];
+          const na = triArea(ta, tb, tc);
+          const allInCorner =
+            cornerPolyVertSet.size > 0 &&
+            cornerPolyVertSet.has(ta) &&
+            cornerPolyVertSet.has(tb) &&
+            cornerPolyVertSet.has(tc);
+          if (allInCorner) {
+            if (Math.abs(oa) > 1e-4 && oa * na < -1e-5) {
+              flipped = true;
+              break;
+            }
+          } else if (Math.abs(oa) > 1e-4 && oa * na <= 1e-6) {
+            flipped = true;
+            break;
+          }
+        }
+        if (flipped) {
+          for (const [v, [ox, oz]] of savedPoly) {
+            pX[v] = ox;
+            pZ[v] = oz;
+          }
+          return;
+        }
+      } else {
+        for (const [v, [nx, nz]] of polyUpdates) {
+          pX[v] = nx;
+          pZ[v] = nz;
+        }
+      }
+      for (const upd of cornerUpdates) {
+        for (let m = 0; m < upd.newX.length; m++) {
+          upd.c.ptsX[m] = upd.newX[m];
+          upd.c.ptsZ[m] = upd.newZ[m];
+        }
+      }
+    };
     for (let k = 0; k < p.count; k++) {
       if (cL[k] < oL[k] - 0.01 && oL[k] > 1e-4) {
         const sc = cL[k] / oL[k];
+        const oldOx = p.lOffX[k];
+        const oldOz = p.lOffZ[k];
         p.lOffX[k] *= sc;
         p.lOffZ[k] *= sc;
+        if (k === 0 || k === p.count - 1) {
+          syncJunctionVertex(k, oldOx, oldOz, p.lOffX[k], p.lOffZ[k]);
+        }
+        if (smoothTrim && lCnt && lSum && lCnt[k] > 0) {
+          p.leftYs[k] = lSum[k] / lCnt[k];
+        } else if (smoothTrim) {
+          p.leftYs[k] = p.ys[k] + (p.leftYs[k] - p.ys[k]) * sc;
+        }
+        if (touched) touched[i] = 1;
         trimmedStations++;
       }
       if (cR[k] < oR[k] - 0.01 && oR[k] > 1e-4) {
         const sc = cR[k] / oR[k];
+        const oldOx = p.rOffX[k];
+        const oldOz = p.rOffZ[k];
         p.rOffX[k] *= sc;
         p.rOffZ[k] *= sc;
+        if (k === 0 || k === p.count - 1) {
+          syncJunctionVertex(k, oldOx, oldOz, p.rOffX[k], p.rOffZ[k]);
+        }
+        if (smoothTrim && rCnt && rSum && rCnt[k] > 0) {
+          p.rightYs[k] = rSum[k] / rCnt[k];
+        } else if (smoothTrim) {
+          p.rightYs[k] = p.ys[k] + (p.rightYs[k] - p.ys[k]) * sc;
+        }
+        if (touched) touched[i] = 1;
         trimmedStations++;
       }
+    }
+    if (smoothTrim && touched && touched[i] && onModified) {
+      onModified(p);
     }
   }
   return trimmedStations;
