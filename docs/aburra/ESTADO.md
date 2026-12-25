@@ -458,8 +458,13 @@ Todas las 13 regiones de `docs/aburra/regions.json` (`caldas`..`bello`, `2 168` 
 - **`aburraGeometry.ts`**: en modo experimental, omite líneas de pare y cebras en patas sin calzada conectada (`!attached`), usa `markInteriorOnly = true` en `applyExperimentalBifurcationTrim` dejando el recorte a una única pasada de `smoothTrim`, y recorta aceras (`buildSidewalkClipIndex`, `tightSeam = true`) contra los triángulos del quad real renderizado (`lOff`/`rOff`) en vez de rectángulos sin ingletear.
 - **Verificación**: `9_63` (`I4: 0.61 -> 0.00 m²`, `I3: 3.70 -> 2.16 m²`, `ovRR=0`, `406666820` restaurada, sin marcas flotantes ni aceras sobre esquinas ingleteadas), `experimentalRoads.test.ts` **15/15 PASS**, auditoría 51 tiles: `I2=42964 (-40)`, `I3=133.25 m² (-9.12)`, `I4=302.44 m²`, `I5=12625`, `I6=90.27%`, `I14=978 (-163)`, `I15=99.62% (PASS)`.
 
+### `GEOMETRY_GENERATOR_VERSION = 43` — Corrección de regresión `1527720547[2]` en `9_65`
+- **`bridgeSolver.ts`**: en modo experimental (`solveSingleBridgeGroup`), cuando un puente `groundOrWaterOnly` (sin cruce vial/férreo/puente inferior) ya cumple el gálibo de agua (`>= 1.50 m`), se evita caer al fallback del solver clásico si este fabrica un viaducto desbocado por propagación desde ladera (`maxClassicBridgeLift > Math.max(4.5, maxReqDeckLift + 3.0)`). Corrige `1527720546` / `1527720547[2]` en `9_65` (evita el salto de `16.66 m` y la inclinación triangular de `2.29 m` al re-anclar contra `j_315640`), manteniendo `SIN REGRESIONES`, `puentes imposibles = 1` y `experimentalRoads.test.ts` **15/15 PASS**.
+
 ## Protocolo de rondas
-- Toda ronda que cambie vías termina con: `npx tsx tools/red-vial/audit.ts --muestra --experimental --comparar`.
-- Si dice `REGRESIONES`, se arregla antes de subir o se explica en la nota final por qué es aceptable.
+- Toda ronda que cambie vías termina con:
+  1. `npx tsx tools/red-vial/audit.ts --muestra --experimental --comparar`
+  2. Correr todos los tests de `src/world/streaming` y `tools/red-vial`; ningún test que pasaba puede fallar.
+- Si `--comparar` dice `REGRESIONES`, se arregla antes de subir o se explica en la nota final por qué es aceptable.
 - La línea base solo se actualiza (`--guardar-base`) cuando el usuario lo pida.
 - Referencia del clásico original (antes del commit de pilares `a090e77`): I2 39 142, I3 70 m², I14 249, I7 2 de puente sobre calzada.

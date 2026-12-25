@@ -2309,8 +2309,28 @@ function solveSingleBridgeGroup(
       );
       const classicClr = classicSolved.info.minClearanceM ?? -Infinity;
       const expCmpClr = expMinClr < Infinity ? expMinClr : -Infinity;
+      let isClassicRunawayViaduct = false;
+      if (isGroundOrWaterOnly && expCmpClr >= 1.5 - 0.05) {
+        let maxClassicBridgeLift = 0;
+        let maxReqDeckLift = 0;
+        for (let bi = 0; bi < classicSolved.bridgeEdges.length; bi++) {
+          const be = classicSolved.bridgeEdges[bi];
+          for (let k = 0; k < be.ys.length; k++) {
+            const lift = be.ys[k] - be.groundYs[k];
+            if (lift > maxClassicBridgeLift) maxClassicBridgeLift = lift;
+            if (Number.isFinite(be.reqMinYs[k]) && be.reqMinYs[k] > -1e8) {
+              const reqLift = be.reqMinYs[k] - be.groundYs[k];
+              if (reqLift > maxReqDeckLift) maxReqDeckLift = reqLift;
+            }
+          }
+        }
+        // Classic solver's slope envelope can propagate downhill from steep hillsides (>12%)
+        // right onto a low creek bridge, fabricating a huge viaduct above a stream that the
+        // experimental solver already clears cleanly.
+        isClassicRunawayViaduct = maxClassicBridgeLift > Math.max(4.5, maxReqDeckLift + 3.0);
+      }
       const shouldFallback = isGroundOrWaterOnly
-        ? impossible && !classicSolved.info.impossible
+        ? impossible && !classicSolved.info.impossible && !isClassicRunawayViaduct
         : (!classicSolved.info.impossible && impossible) || classicClr > expCmpClr + 0.05;
       if (shouldFallback) {
         const expClrLabel = expCmpClr > -Infinity ? `${expCmpClr.toFixed(2)} m` : 'n/a';
