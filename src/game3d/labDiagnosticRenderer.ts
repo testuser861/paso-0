@@ -1,5 +1,10 @@
 import * as THREE from 'three';
 import type { BridgeGroupInfo } from '../world/streaming/bridgeSolver';
+import {
+  computeDesnivelDecisions,
+  formatDesnivelCrossingLine,
+  type DesnivelRoadInput,
+} from '../world/streaming/experimental/decisionDesnivel';
 import { filterDiagnosticJunctionsExperimental } from '../world/streaming/experimentalRoads';
 import { GEOMETRY_GENERATOR_VERSION } from '../world/streaming/geometryCache';
 import type { JunctionDebugData } from '../world/streaming/roadJunctions';
@@ -634,6 +639,42 @@ export function renderLabDiagnosticCapture(params: LabDiagnosticCaptureParams): 
   });
   const bridgeDumpLines = nearbyBridgeGroups.map((bi) => formatBridgeGroupSummaryLine(bi));
 
+  const desnivelDumpLines: Array<{ text: string; mode: string }> = [];
+  if (experimentalRoads && params.roads.length > 0) {
+    const desnivelInputs: DesnivelRoadInput[] = [];
+    for (let i = 0; i < params.roads.length; i++) {
+      const r = params.roads[i];
+      if (r.roadClass > 4 || r.points.length < 2) continue;
+      const worldXZ = new Float64Array(r.points.length * 2);
+      for (let pi = 0; pi < r.points.length; pi++) {
+        worldXZ[pi * 2] = r.points[pi].x;
+        worldXZ[pi * 2 + 1] = r.points[pi].z;
+      }
+      desnivelInputs.push({
+        osmId: r.osmId,
+        roadClass: r.roadClass,
+        widthM: r.widthM,
+        name: r.name,
+        bridge: Boolean(r.bridge),
+        tunnel: Boolean(r.tunnel),
+        layer: r.layer ?? 0,
+        worldXZ,
+      });
+    }
+    const analysis = computeDesnivelDecisions(desnivelInputs);
+    for (let i = 0; i < analysis.crossings.length; i++) {
+      const c = analysis.crossings[i];
+      if (
+        c.wx >= bridgeZoneMinX &&
+        c.wx <= bridgeZoneMaxX &&
+        c.wz >= bridgeZoneMinZ &&
+        c.wz <= bridgeZoneMaxZ
+      ) {
+        desnivelDumpLines.push({ text: formatDesnivelCrossingLine(c), mode: c.mode });
+      }
+    }
+  }
+
   // Measure footer layout (up to maxDumpRoads lines shown visually in PNG; full textDump always includes ALL!)
   const maxVisualRoads = 70;
   const shownRoadLines = fullDumpLines.slice(0, maxVisualRoads);
@@ -649,6 +690,17 @@ export function renderLabDiagnosticCapture(params: LabDiagnosticCaptureParams): 
   if (overlapDumpLines.length > 0) {
     sectionLines.push({ text: `--- CONFLICTOS (${overlapDumpLines.length}) ---`, color: '#fb7185', bold: true });
     for (const l of overlapDumpLines.slice(0, 14)) sectionLines.push({ text: l, color: '#fecdd3' });
+  }
+  if (desnivelDumpLines.length > 0) {
+    sectionLines.push({
+      text: `--- DESNIVELES DECISION (${desnivelDumpLines.length}) ---`,
+      color: '#67e8f9',
+      bold: true,
+    });
+    for (const dl of desnivelDumpLines.slice(0, 14)) {
+      const color = dl.mode === 'elevado' ? '#a5f3fc' : '#fcd34d';
+      sectionLines.push({ text: dl.text, color });
+    }
   }
   if (bridgeDumpLines.length > 0) {
     sectionLines.push({ text: `--- PUENTES EN ZONA (${bridgeDumpLines.length}) ---`, color: '#fdba74', bold: true });
@@ -1022,6 +1074,9 @@ export function renderLabDiagnosticCapture(params: LabDiagnosticCaptureParams): 
     ...(geoLine ? [geoLine] : []),
     legendLine,
     ...(overlapDumpLines.length > 0 ? [`--- CONFLICTOS (${overlapDumpLines.length}) ---`, ...overlapDumpLines] : []),
+    ...(desnivelDumpLines.length > 0
+      ? [`--- DESNIVELES DECISION (${desnivelDumpLines.length}) ---`, ...desnivelDumpLines.map((d) => d.text)]
+      : []),
     ...(bridgeDumpLines.length > 0 ? [`--- PUENTES EN ZONA (${bridgeDumpLines.length}) ---`, ...bridgeDumpLines] : []),
     ...(junctionDumpLines.length > 0 ? [`--- CRUCES (${junctionDumpLines.length}) ---`, ...junctionDumpLines] : []),
     `--- VIAS VISIBLES (${visibleEntries.length}) ---`,
