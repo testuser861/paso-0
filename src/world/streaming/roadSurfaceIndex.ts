@@ -53,7 +53,8 @@ export function sampleTerrainTriangleInPlace(
   spacingM: number,
   lx: number,
   lz: number,
-  out: { y: number; nx: number; ny: number; nz: number }
+  out: { y: number; nx: number; ny: number; nz: number },
+  legacyRawBorders = false
 ): void {
   const half = tileSizeM * 0.5;
   const maxCell = srcN - 2;
@@ -74,10 +75,10 @@ export function sampleTerrainTriangleInPlace(
   if (v < 0) v = 0;
   else if (v > 1) v = 1;
 
-  const rBorder0 = r === 0;
-  const rBorder1 = r + 1 === srcN - 1;
-  const cBorder0 = c === 0;
-  const cBorder1 = c + 1 === srcN - 1;
+  const rBorder0 = legacyRawBorders && r === 0;
+  const rBorder1 = legacyRawBorders && r + 1 === srcN - 1;
+  const cBorder0 = legacyRawBorders && c === 0;
+  const cBorder1 = legacyRawBorders && c + 1 === srcN - 1;
 
   const iA = r * srcN + c;
   const iB = iA + 1;
@@ -122,7 +123,8 @@ export function sampleTerrainTriangleY(
   tileSizeM: number,
   spacingM: number,
   lx: number,
-  lz: number
+  lz: number,
+  legacyRawBorders = false
 ): number {
   const half = tileSizeM * 0.5;
   const maxCell = srcN - 2;
@@ -143,10 +145,10 @@ export function sampleTerrainTriangleY(
   if (v < 0) v = 0;
   else if (v > 1) v = 1;
 
-  const rBorder0 = r === 0;
-  const rBorder1 = r + 1 === srcN - 1;
-  const cBorder0 = c === 0;
-  const cBorder1 = c + 1 === srcN - 1;
+  const rBorder0 = legacyRawBorders && r === 0;
+  const rBorder1 = legacyRawBorders && r + 1 === srcN - 1;
+  const cBorder0 = legacyRawBorders && c === 0;
+  const cBorder1 = legacyRawBorders && c + 1 === srcN - 1;
 
   const iA = r * srcN + c;
   const iB = iA + 1;

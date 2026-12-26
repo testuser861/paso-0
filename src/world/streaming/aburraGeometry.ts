@@ -97,6 +97,7 @@ import {
   buildAndenesFromPlanta,
   computeAndenesPlantaPolygonsMm,
 } from './experimental/andenesPlanta';
+import { lowerTerrainUnderFinalSurfaces } from './experimental/terrenoPlanta';
 export { RETAINING_WALL_EXP_TARGET_HEIGHT_M };
 import {
   clipBuildingsAgainstRoads,
@@ -1843,7 +1844,8 @@ export function enforceZeroClippingPostLift(
   srcN: number,
   tileSizeM: number,
   spacingM: number,
-  bindings?: ReadonlyArray<ProfileEndpointBinding>
+  bindings?: ReadonlyArray<ProfileEndpointBinding>,
+  legacyRawBorders = true
 ): number {
   let totalLiftedStations = 0;
 
@@ -1874,11 +1876,11 @@ export function enforceZeroClippingPostLift(
       const ly = leftYs[i];
       const ry = rightYs[i];
 
-      const hL = sampleTerrainTriangleY(rawHeightsY, gradedHeightsY, srcN, tileSizeM, spacingM, lx, lz);
-      const hLC = sampleTerrainTriangleY(rawHeightsY, gradedHeightsY, srcN, tileSizeM, spacingM, 0.5 * (lx + cx), 0.5 * (lz + cz));
-      const hC = sampleTerrainTriangleY(rawHeightsY, gradedHeightsY, srcN, tileSizeM, spacingM, cx, cz);
-      const hCR = sampleTerrainTriangleY(rawHeightsY, gradedHeightsY, srcN, tileSizeM, spacingM, 0.5 * (cx + rx), 0.5 * (cz + rz));
-      const hR = sampleTerrainTriangleY(rawHeightsY, gradedHeightsY, srcN, tileSizeM, spacingM, rx, rz);
+      const hL = sampleTerrainTriangleY(rawHeightsY, gradedHeightsY, srcN, tileSizeM, spacingM, lx, lz, legacyRawBorders);
+      const hLC = sampleTerrainTriangleY(rawHeightsY, gradedHeightsY, srcN, tileSizeM, spacingM, 0.5 * (lx + cx), 0.5 * (lz + cz), legacyRawBorders);
+      const hC = sampleTerrainTriangleY(rawHeightsY, gradedHeightsY, srcN, tileSizeM, spacingM, cx, cz, legacyRawBorders);
+      const hCR = sampleTerrainTriangleY(rawHeightsY, gradedHeightsY, srcN, tileSizeM, spacingM, 0.5 * (cx + rx), 0.5 * (cz + rz), legacyRawBorders);
+      const hR = sampleTerrainTriangleY(rawHeightsY, gradedHeightsY, srcN, tileSizeM, spacingM, rx, rz, legacyRawBorders);
 
       const d0 = hL - ly;
       const d1 = hLC - 0.5 * (ly + cy);
@@ -1910,11 +1912,11 @@ export function enforceZeroClippingPostLift(
         const ly = leftYs[i] * omt + leftYs[i + 1] * t;
         const ry = rightYs[i] * omt + rightYs[i + 1] * t;
 
-        const hL = sampleTerrainTriangleY(rawHeightsY, gradedHeightsY, srcN, tileSizeM, spacingM, lx, lz);
-        const hLC = sampleTerrainTriangleY(rawHeightsY, gradedHeightsY, srcN, tileSizeM, spacingM, 0.5 * (lx + cx), 0.5 * (lz + cz));
-        const hC = sampleTerrainTriangleY(rawHeightsY, gradedHeightsY, srcN, tileSizeM, spacingM, cx, cz);
-        const hCR = sampleTerrainTriangleY(rawHeightsY, gradedHeightsY, srcN, tileSizeM, spacingM, 0.5 * (cx + rx), 0.5 * (cz + rz));
-        const hR = sampleTerrainTriangleY(rawHeightsY, gradedHeightsY, srcN, tileSizeM, spacingM, rx, rz);
+        const hL = sampleTerrainTriangleY(rawHeightsY, gradedHeightsY, srcN, tileSizeM, spacingM, lx, lz, legacyRawBorders);
+        const hLC = sampleTerrainTriangleY(rawHeightsY, gradedHeightsY, srcN, tileSizeM, spacingM, 0.5 * (lx + cx), 0.5 * (lz + cz), legacyRawBorders);
+        const hC = sampleTerrainTriangleY(rawHeightsY, gradedHeightsY, srcN, tileSizeM, spacingM, cx, cz, legacyRawBorders);
+        const hCR = sampleTerrainTriangleY(rawHeightsY, gradedHeightsY, srcN, tileSizeM, spacingM, 0.5 * (cx + rx), 0.5 * (cz + rz), legacyRawBorders);
+        const hR = sampleTerrainTriangleY(rawHeightsY, gradedHeightsY, srcN, tileSizeM, spacingM, rx, rz, legacyRawBorders);
         const deficit = Math.max(hL - ly, hLC - 0.5 * (ly + cy), hC - cy, hCR - 0.5 * (cy + ry), hR - ry);
         if (deficit > liftTrigger) {
           const needed = deficit + liftMargin;
@@ -10171,15 +10173,17 @@ export function buildTileNearGeometryBundle(
     useExp
   );
 
-  const terrain = buildTileTerrainGeometryDataCore(
-    grid,
-    gradedHeightsY,
-    tileSizeM,
-    heightSpacingM,
-    neighbors,
-    hasUrban,
-    TERRAIN_NEAR_SAMPLE_STEP
-  );
+  const terrainClassic = !useExp
+    ? buildTileTerrainGeometryDataCore(
+        grid,
+        gradedHeightsY,
+        tileSizeM,
+        heightSpacingM,
+        neighbors,
+        hasUrban,
+        TERRAIN_NEAR_SAMPLE_STEP
+      )
+    : null;
   const { roads, footpaths, bridges, tunnelPortals, bridgeSidewalks, bridgeMarkings } = buildRoadAndTunnelData(
     baseRoads,
     grid,
@@ -10228,10 +10232,36 @@ export function buildTileNearGeometryBundle(
         ),
     bridgeSidewalks
   );
+  let finalGradedHeightsY = gradedHeightsY;
+  let finalGradedGrid = gradedGrid;
+  if (useExp) {
+    const lowered = lowerTerrainUnderFinalSurfaces({
+      rawHeightsY: grid.heightsY,
+      gradedHeightsY,
+      srcN: grid.samplesPerSide,
+      tileSizeM,
+      spacingM: heightSpacingM,
+      roads,
+      intersections: junctionBuilt.geometry,
+      sidewalks,
+      wallPolylines,
+    });
+    finalGradedHeightsY = lowered.heightsY;
+    finalGradedGrid = finalGradedHeightsY === grid.heightsY ? grid : { ...grid, heightsY: finalGradedHeightsY };
+  }
+  const terrain = terrainClassic ?? buildTileTerrainGeometryDataCore(
+    grid,
+    finalGradedHeightsY,
+    tileSizeM,
+    heightSpacingM,
+    neighbors,
+    hasUrban,
+    TERRAIN_NEAR_SAMPLE_STEP
+  );
   const surfaceIndex = buildTileRoadSurfaceIndex(
     tile,
     grid,
-    gradedHeightsY,
+    finalGradedHeightsY,
     tileSizeM,
     heightSpacingM,
     roadProfiles,
@@ -10243,14 +10273,14 @@ export function buildTileNearGeometryBundle(
   );
   const retainingWallBuilt = buildRetainingWallsMeshFromPolylines(
     wallPolylines,
-    gradedGrid,
+    finalGradedGrid,
     tileSizeM,
     wallSurfaceClip.hitsSurface,
     useExp
   );
-  const water = buildWaterGeometryData(tile.water, grid, tileSizeM, gradedGrid, waterProfiles);
-  const green = buildGreenGeometryData(tile.green, gradedGrid, tileSizeM, 4.0, corridorInfo, 6);
-  const plazas = buildPlazasGeometryData(tile.plazas ?? [], tile.green, gradedGrid, tileSizeM, 16.0, corridorInfo);
+  const water = buildWaterGeometryData(tile.water, grid, tileSizeM, finalGradedGrid, waterProfiles);
+  const green = buildGreenGeometryData(tile.green, finalGradedGrid, tileSizeM, 4.0, corridorInfo, 6);
+  const plazas = buildPlazasGeometryData(tile.plazas ?? [], tile.green, finalGradedGrid, tileSizeM, 16.0, corridorInfo);
   const rail = buildRailGeometryData(tile.rail, grid, tileSizeM);
   const { metroStationPlatforms, metroStations } = buildMetroStationsData(
     tile.pois,
@@ -10272,7 +10302,7 @@ export function buildTileNearGeometryBundle(
     else if (clipped[i].isBridgeBuilding) bridgeBuildingCount++;
     else if (clipped[i].wasClipped) clippedBuildingCount++;
   }
-  const props = buildTilePropPlacements(tile, gradedGrid, tileSizeM);
+  const props = buildTilePropPlacements(tile, finalGradedGrid, tileSizeM);
   const junctionDebug = buildJunctionDebugData(junctionNetwork.junctions);
 
   const bridgeGroupInfoByOsmId: Record<number, BridgeGroupInfo> = {};
@@ -10307,7 +10337,7 @@ export function buildTileNearGeometryBundle(
       }
     }
     plantaUnificadaDebug = buildPlantaUnificadaDebugData(plantaUnificada, (lx, lz, kind, level) => {
-      const groundY = sampleLocalTileHeightY(gradedGrid, tileSizeM, lx, lz);
+      const groundY = sampleLocalTileHeightY(finalGradedGrid, tileSizeM, lx, lz);
       if (kind === 'puente') {
         let bestD2 = 18 * 18;
         let bestY: number | null = null;
@@ -10354,7 +10384,7 @@ export function buildTileNearGeometryBundle(
     roofs,
     windows,
     props,
-    gradedHeightsY,
+    gradedHeightsY: finalGradedHeightsY,
     surfaceIndex,
     junctionDebug,
     junctions: junctionNetwork.junctions,

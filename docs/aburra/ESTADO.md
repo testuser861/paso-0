@@ -469,6 +469,8 @@ Todas las 13 regiones de `docs/aburra/regions.json` (`caldas`..`bello`, `2 168` 
 - `experimentalRoads.ts` (`51` líneas): re-exporta los cuatro módulos por compatibilidad. En `aburraGeometry.ts` (`12 132 → 10 931`, `-1 201`), `roadJunctions.ts` (`4 001 → 3 745`), `bridgeSolver.ts` (`4 063 → 3 879`) y `roadCorridors.ts` (`1 336 → 1 104`) solo quedan ganchos mínimos.
 - **Verificación**: `--huella` **51/51 tiles idénticos** en clásico (`bea21ae0…cdeb1`) y experimental (`17a5d224…943f`); ambos `--comparar` `0.00% | IGUAL` (`SIN REGRESIONES`, `gen=43`); tests `128/138` pass (los mismos 10 fallos viejos conocidos); `npx tsc --noEmit` limpio. Nota: `isAcuteMixedCornerAtLegSide` (`aburraGeometry.ts:7785,7800`) también se evalúa cuando `smoothSidewalkTransitions` es `false` (no se tocó para preservar el comportamiento).
 
+- **Paso 4, Parte D (`gen=46`, `experimental/terrenoPlanta.ts` + `roadSurfaceIndex.ts` + `aburraGeometry.ts`, 2026-12-26):** base experimental actualizada a `gen=45`, corregido `sampleTerrainTriangleY`/`sampleTerrainTriangleInPlace` para leer `gradedHeightsY` en bordes (con `legacyRawBorders=true` en `enforceZeroClippingPostLift` para preservar clásico) y añadida `lowerTerrainUnderFinalSurfaces` (`>= 5.5 cm` bajo toda calzada, cruce y andén final + relajación hacia abajo de saltos `> 4 m` en modo experimental). **`--comparar` `SIN REGRESIONES`**: **`I2: 47176 → 0`** (`PASS`, `borde: 0`), `I9: 1580 → 1578`, `I13: 15121 → 15028`, `I10: 3 → 3`, `I1: 34 → 34`; tests **`144/154` PASS** (`+4` en `terrenoPlanta.test.ts`), `npx tsc --noEmit` limpio, `76.3 s` / `1.50 s/tile` en `--solo=I2,I9,I10`.
+
 ## Protocolo de rondas
 - Toda ronda que cambie vías termina con:
   1. `npx tsx tools/red-vial/audit.ts --muestra --experimental --comparar`
