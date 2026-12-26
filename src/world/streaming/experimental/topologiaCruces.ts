@@ -628,7 +628,8 @@ export function miterDegree2RoadSeams(
   profiles: ReadonlyArray<ConformedRoadProfile>,
   bindings: ReadonlyArray<ProfileEndpointBinding>,
   tileSizeM: number,
-  recomputeNormals: (prof: ConformedRoadProfile) => void
+  recomputeNormals: (prof: ConformedRoadProfile) => void,
+  skipProfiles?: ReadonlySet<number>
 ): number {
   if (profiles.length < 2) return 0;
   const half = tileSizeM * 0.5;
@@ -783,8 +784,10 @@ export function miterDegree2RoadSeams(
       pB.perpZ[bRef.idx] = -mz;
     }
 
-    // Match elevation & bank seamlessly when heights are within 0.5 m
-    if (Math.abs(pA.ys[aRef.idx] - pB.ys[bRef.idx]) <= 0.5) {
+    // Match elevation & bank seamlessly when heights are within 0.5 m (never re-lift depressed roads)
+    const skipElev =
+      Boolean(skipProfiles && (skipProfiles.has(aRef.pIdx) || skipProfiles.has(bRef.pIdx)));
+    if (!skipElev && Math.abs(pA.ys[aRef.idx] - pB.ys[bRef.idx]) <= 0.5) {
       const avgY = 0.5 * (pA.ys[aRef.idx] + pB.ys[bRef.idx]);
       const bLY = signB > 0 ? pB.leftYs[bRef.idx] : pB.rightYs[bRef.idx];
       const bRY = signB > 0 ? pB.rightYs[bRef.idx] : pB.leftYs[bRef.idx];

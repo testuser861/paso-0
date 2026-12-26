@@ -3252,12 +3252,14 @@ export function bindShortConnectorContinuations(
 export function relockShortConnectorSeams(
   profiles: ReadonlyArray<MinimalRoadProfile>,
   bindings: ReadonlyArray<ProfileEndpointBinding>,
-  recomputeNormals: (prof: MinimalRoadProfile) => void
+  recomputeNormals: (prof: MinimalRoadProfile) => void,
+  skipProfiles?: ReadonlySet<number>
 ): number {
   let fixed = 0;
   const handled = new Set<string>();
 
   for (let i = 0; i < profiles.length; i++) {
+    if (skipProfiles && skipProfiles.has(i)) continue;
     const c = profiles[i];
     const cb = bindings[i];
     if (!c || !cb || c.isBridge || c.road.tunnel || c.count < 2) continue;
@@ -3277,6 +3279,7 @@ export function relockShortConnectorSeams(
 
     for (let j = 0; j < profiles.length; j++) {
       if (j === i) continue;
+      if (skipProfiles && skipProfiles.has(j)) continue;
       const o = profiles[j];
       const ob = bindings[j];
       if (!o || !ob || o.isBridge || o.road.tunnel || o.count < 2) continue;

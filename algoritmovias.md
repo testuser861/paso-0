@@ -193,7 +193,34 @@ Al leer este archivo, **debes ejecutar automáticamente el flujo completo de la 
       - Muros de trinchera creados: **`10`** en `19_31` (`29592868`: `31.1/18.0/24.4 m`; `35137022`: `16.1/22.2/74.0 m`; `907971338`: `18.9/14.3/37.1/31.7 m`) y **`4`** en `20_31` (`35137022`: `37.9/22.7/30.3 m`; `907971338`: `15.8 m`).
       - `i10cross=1` en `19_31` `(221.13, -199.66)` es un falso positivo 2D XZ: el muro de trinchera `29592868` (`y=181.1..186.6 m`) pasa bajo la acera aérea de Bolivariana `972130366` (`y=197.24 m`, 11 m arriba).
 
-### Último baseline y verificación actual (`gen=49`)
+33. **Rampas de vías hundidas ≤ 8 % (máx. 12 %), sin quiebres por promedio de corredor, descenso de cruces en zona de rampa y blindaje en pasadas posteriores (`experimental/elevacionPuentes.ts` + `bridgeSolver.ts` + `roadJunctions.ts` + `experimental/topologiaCruces.ts` + `aburraGeometry.ts`, `GEOMETRY_GENERATOR_VERSION = 50`):** corrige las rampas empinadas de vías con decisión `hunde` manteniendo el modo clásico **byte a byte idéntico**:
+    - **No relajar 8 % → 12 % por laderas externas (`propagateEnvelopeForComp`):** solo propaga hacia abajo desde nodos genuinamente deprimidos (`u.envY < u.groundY - 1e-4 || u.targetMaxY < u.groundY - 1e-4`). En `19_31`/`20_31`, una calle superficial en ladera (`29592981`, `-9.1%`/`-10.7%`) tras el punto de empalme obligaba antes a relajar `907971338` de `8 %` a `12 %`.
+    - **Aplicación local sin quiebre (`applyDepressedProfileAndRampCapExperimental`):** sustituye el corte `blend = (drop - 0.02) / 0.48` del paso 1b de `bridgeSolver.ts` (que comprimía el desfase `+0.30..+0.85 m` entre `p.ys` promediado de corredor y `sample.groundY` en 1–2 tramos, creando quiebres de `17–25 %`). Propaga hacia abajo sobre `p.dists` con tope `<= 8 %` (o `<= 12 %` si el solver relajó esa arista) en pasadas ida y vuelta (`pass >= 1 && !changed`, asegurando que la pasada inversa siempre corra aunque la directa no modifique nada).
+    - **Cruces dentro de zona de rampa (`lowerJunctionsForDepressedRampsExperimental`, paso 2e):** baja cruces no-puente que unen vía(s) hundida(s) con calle(s) lateral(es)/paralela(s) usando `desnivelDepressedEdges` en coordenadas de mundo (paridad exacta en bordes) y empalma únicamente el primer tramo de la calle lateral a `<= 12 %` sin forzar pendientes si falta longitud (`insufficientSideStreets`).
+    - **Reporte de longitud insuficiente (`insufficientLengthRoads`, paso 8b):** reporta extremos abiertos/anclados de vías hundidas sin longitud para bajar `6.7 m` al `12 %` (`< 55.8 m`), midiendo `achievedSlopePct` únicamente sobre tramos deprimidos.
+    - **Blindaje de `depressedProfiles` en todas las pasadas posteriores:** se pasa `skipProfiles` a `relockBridgeAbutmentSeams`, `relockShortConnectorSeams`, `miterDegree2RoadSeams`, `skipBridgeAndAccess` / `skipBridgeProfiles` en `aburraGeometry.ts` (pasadas *near* y *mid*), se evita el relock de extremo de cruce en el paso 1b de `bridgeSolver.ts` y se refresca `expDepressedProfiles` tras re-ejecutar `solveBridgeProfilesFromApproaches` cuando `lifted > 0`.
+    - **Resultados en Rotonda Bulerías (`19_31` / `20_31`):**
+      - `19_31` `29592868#0` (Salida Av. Nutibara): **`8.28%`** (antes `8.28%`, solver `8.00%`).
+      - `19_31` `35137022#0` (Av. 33): **`8.12%`** (antes `8.18%`, solver `8.00%`).
+      - `19_31` `35137022#1` (Av. 33): **`8.22%`** (antes **`16.95%`**, solver `8.00%`).
+      - `19_31` `907971338#0` (Av. 33): **`8.19%`** (antes **`12.36%`**, solver `8.00%`).
+      - `20_31` `35137022#0` (Av. 33): **`8.24%`** (antes **`24.52%`**, solver `8.00%`).
+      - `20_31` `907971338#0` (Av. 33): **`8.23%`** (antes **`12.17%`**, solver `8.45%` fuera de la zona hundida).
+      - Paridad en borde `19_31`/`20_31`: `35137022` `178.55 m = 178.55 m`, `907971338` `180.24 m = 180.24 m`.
+      - **Verificación de Bolivariana (`bg_4b450feb35805f71 [29595526, 972130366]`):** los 4 tableros-puente tienen pendiente `<= 8.00%` (`7.57–8.00%`). El `rSl=21.63%` proviene exclusivamente de la vía de acceso lejana `906498190` en `20_30` `(404.5, -2805.1)` (`k=3`, `lift=-0.44..+0.27 m` sobre ladera natural de `26.1%`), por lo que no se tocó.
+
+### Último baseline y verificación actual (`gen=50`)
+- **`GEOMETRY_GENERATOR_VERSION`:** `50` (base experimental **NO actualizada**, sigue en `gen=47`; clásico en `gen=46`).
+- **Auditoría 51 tiles** (`npx tsx tools/red-vial/audit.ts --muestra --experimental --comparar` frente a base `gen=47`, reporte en `docs/aburra/auditoria/2026-12-26-experimental.json`):
+  - `I1: 34 → 36 (+5.88%, PEOR)` — igual que `gen=49` (`36`).
+  - **`I2: 0 → 0` (`7 812 761` muestras, `borde: 0`, `PASS`, IGUAL)**.
+  - **`i2_puentes: 0 → 0` (`78 863` muestras, `borde: 0`, `PASS`, IGUAL)**.
+  - `I3: 20.46 → 24.53 m² (+19.89%, PEOR)` — igual que `gen=49` (`24.53`).
+  - **`I4: 246.16 → 230.31 m² (-6.44%, MEJOR)`**, `I5: 5424 → 5439 (IGUAL)`, **`I6: 90.13 → 90.15% (+0.02%, MEJOR)`**, `I7: 15 → 15`, `I8: 17 → 17`, `I9: 1577 → 1586 (+0.57% vs gen=47, +2 vs gen=49=1584)`, `I10: 3 → 3`, `I11: 2 → 2`, `I12: 145.08 → 145.08 m²`, **`I13: 15141 → 15140 (MEJOR)`**, `I14: 259 → 259`, **`I15: 99.6 → 99.62% (MEJOR)`**, `I16: 0 → 0%`, `puentes_imposibles: 1 → 1`.
+  - Puntos de control: `13/25 ok en sus vigilados`.
+- **Tests y verificación:** `decisionDesnivel.test.ts` **`13/13 PASS`** (4 tests nuevos `gen=50` + aserciones `<= 8.5%` en Bulerías), `npx tsc --noEmit` **0 errores**, clásico `--huella` **idéntico** byte a byte (`bea21ae0ea33af00e7c8e27c87f6cd6ed0bbf5a132d5c1f68d9238a5462cdeb1`).
+
+### Histórico previo (`gen=49`)
 - **`GEOMETRY_GENERATOR_VERSION`:** `49` (base experimental **NO actualizada**, sigue en `gen=47` porque `--comparar` reportó `REGRESIONES EN: I1, I3`; clásico en `gen=46`).
 - **Auditoría 51 tiles** (`npx tsx tools/red-vial/audit.ts --muestra --experimental --comparar` frente a base `gen=47`, reporte en `docs/aburra/auditoria/2026-12-26-experimental.json`):
   - `I1: 34 → 36 (+5.88%, PEOR)` — `18_21/19_21`: `0→1` (`3.15 cm`, preexistente de `gen=48`); `19_31/20_31`: `2→3` (`maxM=7.1226`, cruce `j_99329` propiedad de `19_31` volando sobre Av. 33 hundida + extremo sesgado de `972130363` `0.1279 m`; mientras `roads` bajó a `0` pts > 1 cm, `maxM=0.0043 m` y `sidewalks` `maxM=0.0035 m`).

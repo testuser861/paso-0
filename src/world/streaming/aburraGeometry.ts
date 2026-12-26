@@ -9921,6 +9921,9 @@ export function buildTileNearGeometryBundle(
   );
   if (bridgeSolve.raisedJunctionIds && bridgeSolve.raisedJunctionIds.size > 0) {
     const skipBridgeAndAccess = new Set<number>(bridgeSolve.modifiedAccessProfiles);
+    if (useExp && bridgeSolve.depressedProfiles) {
+      bridgeSolve.depressedProfiles.forEach((pi) => skipBridgeAndAccess.add(pi));
+    }
     for (let pi = 0; pi < roadProfiles.length; pi++) {
       if (roadProfiles[pi].isBridge) skipBridgeAndAccess.add(pi);
     }
@@ -9954,7 +9957,7 @@ export function buildTileNearGeometryBundle(
     neighborTiles
   );
   const obstacleIndex = buildTaludObstacleIndex(tile.buildings, roadProfiles, tileSizeM);
-  const expDepressedProfiles = useExp ? bridgeSolve.depressedProfiles : undefined;
+  let expDepressedProfiles = useExp ? bridgeSolve.depressedProfiles : undefined;
   const wallProtectedProfiles =
     expDepressedProfiles && expDepressedProfiles.size > 0
       ? new Set<number>([...bridgeSolve.modifiedAccessProfiles, ...expDepressedProfiles])
@@ -10007,6 +10010,9 @@ export function buildTileNearGeometryBundle(
   );
   if (lifted > 0) {
     const skipBridgeProfiles = new Set<number>(bridgeSolve.modifiedAccessProfiles);
+    if (useExp && expDepressedProfiles) {
+      expDepressedProfiles.forEach((pi) => skipBridgeProfiles.add(pi));
+    }
     for (let pi = 0; pi < roadProfiles.length; pi++) {
       if (roadProfiles[pi].isBridge) skipBridgeProfiles.add(pi);
     }
@@ -10096,6 +10102,9 @@ export function buildTileNearGeometryBundle(
       tile,
       useExp
     );
+    if (useExp && bridgeSolve.depressedProfiles) {
+      expDepressedProfiles = bridgeSolve.depressedProfiles;
+    }
   }
   snapBorderProfilesToUnownedJunctions(
     roadProfiles,
@@ -10104,9 +10113,20 @@ export function buildTileNearGeometryBundle(
     (p) => recomputeProfileNormals(p as ConformedRoadProfile),
     expDepressedProfiles
   );
-  relockBridgeAbutmentSeams(roadProfiles, bindings, recomputeProfileNormals, tileSizeM);
+  relockBridgeAbutmentSeams(
+    roadProfiles,
+    bindings,
+    recomputeProfileNormals,
+    tileSizeM,
+    useExp ? expDepressedProfiles : undefined
+  );
   if (useExp) {
-    relockShortConnectorSeams(roadProfiles, bindings, (p) => recomputeProfileNormals(p as ConformedRoadProfile));
+    relockShortConnectorSeams(
+      roadProfiles,
+      bindings,
+      (p) => recomputeProfileNormals(p as ConformedRoadProfile),
+      expDepressedProfiles
+    );
   }
   if (useExp && expPre) {
     applyExperimentalBifurcationTrim(roadProfiles, expPre.bifurcations, corridorInfo, true);
@@ -10118,7 +10138,13 @@ export function buildTileNearGeometryBundle(
       true,
       (p) => recomputeProfileNormals(p)
     );
-    miterDegree2RoadSeams(roadProfiles, bindings, tileSizeM, (p) => recomputeProfileNormals(p));
+    miterDegree2RoadSeams(
+      roadProfiles,
+      bindings,
+      tileSizeM,
+      (p) => recomputeProfileNormals(p),
+      expDepressedProfiles
+    );
   } else {
     trimOverlappingSameLayerCarriageways(roadProfiles, bindings, corridorInfo);
     trimOverlappingSameLayerCarriageways(roadProfiles, bindings, corridorInfo);
@@ -10786,6 +10812,9 @@ export function buildTileMidGeometryBundle(
   );
   if (bridgeSolve.raisedJunctionIds && bridgeSolve.raisedJunctionIds.size > 0) {
     const skipBridgeAndAccess = new Set<number>(bridgeSolve.modifiedAccessProfiles);
+    if (useExp && bridgeSolve.depressedProfiles) {
+      bridgeSolve.depressedProfiles.forEach((pi) => skipBridgeAndAccess.add(pi));
+    }
     for (let pi = 0; pi < roadProfiles.length; pi++) {
       if (roadProfiles[pi].isBridge) skipBridgeAndAccess.add(pi);
     }
@@ -10809,7 +10838,7 @@ export function buildTileMidGeometryBundle(
     neighborTiles
   );
   const obstacleIndex = buildTaludObstacleIndex(tile.buildings, roadProfiles, tileSizeM);
-  const expDepressedProfiles = useExp ? bridgeSolve.depressedProfiles : undefined;
+  let expDepressedProfiles = useExp ? bridgeSolve.depressedProfiles : undefined;
   const wallProtectedProfiles =
     expDepressedProfiles && expDepressedProfiles.size > 0
       ? new Set<number>([...bridgeSolve.modifiedAccessProfiles, ...expDepressedProfiles])
@@ -10862,6 +10891,9 @@ export function buildTileMidGeometryBundle(
   );
   if (lifted > 0) {
     const skipBridgeProfiles = new Set<number>(bridgeSolve.modifiedAccessProfiles);
+    if (useExp && expDepressedProfiles) {
+      expDepressedProfiles.forEach((pi) => skipBridgeProfiles.add(pi));
+    }
     for (let pi = 0; pi < roadProfiles.length; pi++) {
       if (roadProfiles[pi].isBridge) skipBridgeProfiles.add(pi);
     }
@@ -10951,6 +10983,9 @@ export function buildTileMidGeometryBundle(
       tile,
       useExp
     );
+    if (useExp && bridgeSolve.depressedProfiles) {
+      expDepressedProfiles = bridgeSolve.depressedProfiles;
+    }
   }
   snapBorderProfilesToUnownedJunctions(
     roadProfiles,
@@ -10959,10 +10994,27 @@ export function buildTileMidGeometryBundle(
     (p) => recomputeProfileNormals(p as ConformedRoadProfile),
     expDepressedProfiles
   );
-  relockBridgeAbutmentSeams(roadProfiles, bindings, recomputeProfileNormals);
+  relockBridgeAbutmentSeams(
+    roadProfiles,
+    bindings,
+    recomputeProfileNormals,
+    undefined,
+    useExp ? expDepressedProfiles : undefined
+  );
   if (useExp) {
-    relockShortConnectorSeams(roadProfiles, bindings, (p) => recomputeProfileNormals(p as ConformedRoadProfile));
-    miterDegree2RoadSeams(roadProfiles, bindings, tileSizeM, (p) => recomputeProfileNormals(p));
+    relockShortConnectorSeams(
+      roadProfiles,
+      bindings,
+      (p) => recomputeProfileNormals(p as ConformedRoadProfile),
+      expDepressedProfiles
+    );
+    miterDegree2RoadSeams(
+      roadProfiles,
+      bindings,
+      tileSizeM,
+      (p) => recomputeProfileNormals(p),
+      expDepressedProfiles
+    );
   }
   const gradedGrid: DecodedHeightGrid =
     gradedHeightsY === grid.heightsY ? grid : { ...grid, heightsY: gradedHeightsY };

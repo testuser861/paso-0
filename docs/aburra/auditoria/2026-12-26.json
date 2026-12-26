@@ -1,5 +1,5 @@
 {
-  "version_generador": 49,
+  "version_generador": 50,
   "fecha": "2026-12-26",
   "modo": "muestra",
   "modo_vias": "clasico",
@@ -23,7 +23,7 @@
     "23_32",
     "9_63"
   ],
-  "duracion_s": 90.4,
+  "duracion_s": 107.8,
   "bajada_dtm": {
     "disponible": false,
     "tiles_con_dtm": 0,
@@ -277,7 +277,435 @@
       ]
     }
   ],
-  "puntos_control": [],
+  "puntos_control": [
+    {
+      "tile": "21_38",
+      "x": 239.6,
+      "z": 163.3,
+      "vigilados": [
+        "I4",
+        "I7"
+      ],
+      "fallan_en_radio": [
+        "I14",
+        "I3",
+        "I4",
+        "I5",
+        "I6",
+        "I8"
+      ],
+      "vigilados_ok": false,
+      "total_violaciones_radio": 42
+    },
+    {
+      "tile": "22_38",
+      "x": -161.2,
+      "z": 195.2,
+      "vigilados": [
+        "I6",
+        "I7",
+        "I8"
+      ],
+      "fallan_en_radio": [
+        "I2",
+        "I6"
+      ],
+      "vigilados_ok": false,
+      "total_violaciones_radio": 19
+    },
+    {
+      "tile": "22_39",
+      "x": 18.5,
+      "z": -217.3,
+      "vigilados": [
+        "I7",
+        "I8"
+      ],
+      "fallan_en_radio": [
+        "I13",
+        "I5",
+        "I6"
+      ],
+      "vigilados_ok": true,
+      "total_violaciones_radio": 38
+    },
+    {
+      "tile": "23_39",
+      "x": -220.3,
+      "z": -107.6,
+      "vigilados": [
+        "I1",
+        "I5"
+      ],
+      "fallan_en_radio": [
+        "I13",
+        "I3",
+        "I4",
+        "I5",
+        "I6"
+      ],
+      "vigilados_ok": false,
+      "total_violaciones_radio": 34
+    },
+    {
+      "tile": "23_39",
+      "x": -134.2,
+      "z": -77.6,
+      "vigilados": [
+        "I3",
+        "I8"
+      ],
+      "fallan_en_radio": [
+        "I14",
+        "I4",
+        "I5",
+        "I6"
+      ],
+      "vigilados_ok": true,
+      "total_violaciones_radio": 16
+    },
+    {
+      "tile": "23_39",
+      "x": -163.8,
+      "z": -12.5,
+      "vigilados": [
+        "I7",
+        "I8"
+      ],
+      "fallan_en_radio": [
+        "I10",
+        "I13",
+        "I14",
+        "I15",
+        "I3",
+        "I4",
+        "I5",
+        "I6",
+        "I9"
+      ],
+      "vigilados_ok": true,
+      "total_violaciones_radio": 64
+    },
+    {
+      "tile": "22_39",
+      "x": 218.5,
+      "z": 238.3,
+      "vigilados": [
+        "I10",
+        "I1"
+      ],
+      "fallan_en_radio": [
+        "I13",
+        "I15",
+        "I4",
+        "I6",
+        "I9"
+      ],
+      "vigilados_ok": true,
+      "total_violaciones_radio": 51
+    },
+    {
+      "tile": "22_39",
+      "x": 235.9,
+      "z": 248.4,
+      "vigilados": [
+        "I1"
+      ],
+      "fallan_en_radio": [
+        "I13",
+        "I15",
+        "I4",
+        "I6"
+      ],
+      "vigilados_ok": true,
+      "total_violaciones_radio": 32
+    },
+    {
+      "tile": "23_40",
+      "x": -226.7,
+      "z": -200.7,
+      "vigilados": [
+        "I3",
+        "I5"
+      ],
+      "fallan_en_radio": [
+        "I13",
+        "I14",
+        "I3",
+        "I4",
+        "I5",
+        "I6"
+      ],
+      "vigilados_ok": false,
+      "total_violaciones_radio": 89
+    },
+    {
+      "tile": "23_40",
+      "x": -91.3,
+      "z": -130.4,
+      "vigilados": [
+        "I12"
+      ],
+      "fallan_en_radio": [
+        "I13",
+        "I6"
+      ],
+      "vigilados_ok": true,
+      "total_violaciones_radio": 6
+    },
+    {
+      "tile": "23_40",
+      "x": -89,
+      "z": -65.4,
+      "vigilados": [
+        "I3",
+        "I5"
+      ],
+      "fallan_en_radio": [
+        "I10",
+        "I13",
+        "I14",
+        "I4",
+        "I5",
+        "I6"
+      ],
+      "vigilados_ok": false,
+      "total_violaciones_radio": 80
+    },
+    {
+      "tile": "22_40",
+      "x": -86.1,
+      "z": 131.5,
+      "vigilados": [
+        "I7",
+        "I12"
+      ],
+      "fallan_en_radio": [
+        "I13",
+        "I14",
+        "I3",
+        "I4",
+        "I5",
+        "I6",
+        "I8"
+      ],
+      "vigilados_ok": true,
+      "total_violaciones_radio": 82
+    },
+    {
+      "tile": "22_40",
+      "x": -87.5,
+      "z": 246.3,
+      "vigilados": [
+        "I4",
+        "I7"
+      ],
+      "fallan_en_radio": [
+        "I10",
+        "I13",
+        "I4",
+        "I5",
+        "I6"
+      ],
+      "vigilados_ok": false,
+      "total_violaciones_radio": 56
+    },
+    {
+      "tile": "22_41",
+      "x": -132,
+      "z": -228.7,
+      "vigilados": [
+        "I7",
+        "I8"
+      ],
+      "fallan_en_radio": [
+        "I10",
+        "I13",
+        "I14",
+        "I3",
+        "I5",
+        "I6"
+      ],
+      "vigilados_ok": true,
+      "total_violaciones_radio": 110
+    },
+    {
+      "tile": "22_41",
+      "x": -157,
+      "z": -146.4,
+      "vigilados": [
+        "I7"
+      ],
+      "fallan_en_radio": [
+        "I13",
+        "I14",
+        "I3",
+        "I5",
+        "I6"
+      ],
+      "vigilados_ok": true,
+      "total_violaciones_radio": 105
+    },
+    {
+      "tile": "21_42",
+      "x": 145.7,
+      "z": -31.2,
+      "vigilados": [
+        "I3",
+        "I5"
+      ],
+      "fallan_en_radio": [
+        "I13",
+        "I2",
+        "I5",
+        "I6"
+      ],
+      "vigilados_ok": false,
+      "total_violaciones_radio": 38
+    },
+    {
+      "tile": "22_43",
+      "x": -187.9,
+      "z": -161.4,
+      "vigilados": [
+        "I11"
+      ],
+      "fallan_en_radio": [
+        "I14",
+        "I3",
+        "I5"
+      ],
+      "vigilados_ok": true,
+      "total_violaciones_radio": 84
+    },
+    {
+      "tile": "22_43",
+      "x": -134.8,
+      "z": -44.4,
+      "vigilados": [
+        "I3",
+        "I4"
+      ],
+      "fallan_en_radio": [
+        "I13",
+        "I14",
+        "I3",
+        "I4",
+        "I5",
+        "I6"
+      ],
+      "vigilados_ok": false,
+      "total_violaciones_radio": 94
+    },
+    {
+      "tile": "23_43",
+      "x": -118.6,
+      "z": -160,
+      "vigilados": [
+        "I9"
+      ],
+      "fallan_en_radio": [],
+      "vigilados_ok": true,
+      "total_violaciones_radio": 0
+    },
+    {
+      "tile": "10_54",
+      "x": -170.3,
+      "z": 35.8,
+      "vigilados": [
+        "I7"
+      ],
+      "fallan_en_radio": [
+        "I14",
+        "I5",
+        "I6",
+        "I8"
+      ],
+      "vigilados_ok": true,
+      "total_violaciones_radio": 8
+    },
+    {
+      "tile": "14_46",
+      "x": 142.4,
+      "z": -88.3,
+      "vigilados": [
+        "I12"
+      ],
+      "fallan_en_radio": [
+        "I13",
+        "I15",
+        "I4",
+        "I5",
+        "I6"
+      ],
+      "vigilados_ok": true,
+      "total_violaciones_radio": 58
+    },
+    {
+      "tile": "10_55",
+      "x": 240.7,
+      "z": -187.8,
+      "vigilados": [
+        "I10"
+      ],
+      "fallan_en_radio": [
+        "I6",
+        "I9"
+      ],
+      "vigilados_ok": true,
+      "total_violaciones_radio": 5
+    },
+    {
+      "tile": "10_50",
+      "x": -228.9,
+      "z": -204.7,
+      "vigilados": [
+        "I5"
+      ],
+      "fallan_en_radio": [
+        "I14",
+        "I15",
+        "I3",
+        "I5"
+      ],
+      "vigilados_ok": false,
+      "total_violaciones_radio": 26
+    },
+    {
+      "tile": "23_32",
+      "x": -237.7,
+      "z": 190.6,
+      "vigilados": [
+        "I1",
+        "I2"
+      ],
+      "fallan_en_radio": [
+        "I1",
+        "I10",
+        "I4",
+        "I5",
+        "I6",
+        "I9"
+      ],
+      "vigilados_ok": false,
+      "total_violaciones_radio": 68
+    },
+    {
+      "tile": "9_63",
+      "x": 129,
+      "z": 88,
+      "vigilados": [
+        "I13"
+      ],
+      "fallan_en_radio": [
+        "I13",
+        "I3",
+        "I5"
+      ],
+      "vigilados_ok": false,
+      "total_violaciones_radio": 27
+    }
+  ],
   "por_tile": [
     {
       "tile": "10_22",

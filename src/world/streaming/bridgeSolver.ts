@@ -23,13 +23,16 @@ import {
   type DesnivelAnalysisResult,
 } from './experimental/decisionDesnivel';
 import {
+  applyDepressedProfileAndRampCapExperimental,
   isDirectBridgeAccessContinuation,
   isRealRoadCrossingUnderBridge,
+  lowerJunctionsForDepressedRampsExperimental,
   relockModifiedAccessRoadsToJunctionsExperimental,
   shouldLiftJunctionAtBridgeAbutmentExperimental,
   solveDepressedRoadsFromDecisions,
   straightenANivelBridgeNodes,
   tryFallbackToClassicBridgeSolutionExperimental,
+  type DepressedSideStreetShortfall,
 } from './experimental/elevacionPuentes';
 
 const tileWaterProfileCache = new WeakMap<TileData, TileWaterProfiles>();
@@ -296,6 +299,12 @@ export interface BridgeSolveResult {
   raisedJunctionIds?: Set<string>;
   /** Non-bridge profile indices depressed by decisionDesnivel (experimental only). */
   depressedProfiles?: Set<number>;
+  /** Junction IDs lowered to follow a depressed road ramp (experimental only). */
+  loweredJunctionIds?: Set<string>;
+  /** Non-depressed side-street profile indices blended into a lowered ramp junction (experimental only). */
+  modifiedSideStreetProfiles?: Set<number>;
+  /** Side streets lacking length to blend into a lowered ramp junction at <= 12% (experimental only). */
+  insufficientDepressedSideStreets?: DepressedSideStreetShortfall[];
 }
 
 // ============================================================================
@@ -3230,7 +3239,8 @@ export function relockBridgeAbutmentSeams(
   profiles: ReadonlyArray<ConformedRoadProfile>,
   bindings: ReadonlyArray<ProfileEndpointBinding>,
   recomputeNormals: (prof: ConformedRoadProfile) => void,
-  tileSizeM?: number
+  tileSizeM?: number,
+  skipProfiles?: ReadonlySet<number>
 ): void {
   const half = tileSizeM ? tileSizeM * 0.5 : Infinity;
   const findLocalAccess = (lx: number, lz: number, bridgeIdx: number) => {
@@ -3241,6 +3251,7 @@ export function relockBridgeAbutmentSeams(
     let best: { idx: number; endIdx: number; y: number } | null = null;
     for (let j = 0; j < profiles.length; j++) {
       if (j === bridgeIdx) continue;
+      if (skipProfiles && skipProfiles.has(j)) continue;
       const o = profiles[j];
       if (o.isBridge || o.road.tunnel || o.count < 2) continue;
       const isVehicularO = o.road.roadClass <= MAX_VEHICULAR_ROAD_CLASS;
@@ -3567,32 +3578,16 @@ export function solveBridgeProfilesFromApproaches(
     let changed = false;
     let isDepressedByDesnivel = false;
     if (desnivelDepEdges && desnivelDepEdges.length > 0) {
-      for (let k = 0; k < p.count; k++) {
-        const wx = p.xs[k] + tileCenterX;
-        const wz = p.zs[k] + tileCenterZ;
-        let bestTargetY: number | null = null;
-        let bestBlend = 0;
-        for (let ei = 0; ei < desnivelDepEdges.length; ei++) {
-          const sample = projectOntoSolvedEdgeSample(wx, wz, [desnivelDepEdges[ei]], 1.5);
-          if (!sample) continue;
-          const drop = sample.groundY - sample.y;
-          if (drop <= 0.02) continue;
-          const blend = drop >= 0.5 ? 1.0 : (drop - 0.02) / 0.48;
-          const targetY = p.ys[k] - (p.ys[k] - sample.y) * blend;
-          if (targetY < p.ys[k] - 0.005 && (bestTargetY === null || targetY < bestTargetY)) {
-            bestTargetY = targetY;
-            bestBlend = blend;
-          }
-        }
-        if (bestTargetY !== null) {
-          p.ys[k] = bestTargetY;
-          p.leftYs[k] = p.leftYs[k] * (1 - bestBlend) + bestTargetY * bestBlend;
-          p.rightYs[k] = p.rightYs[k] * (1 - bestBlend) + bestTargetY * bestBlend;
-          changed = true;
-          isDepressedByDesnivel = true;
-        }
-      }
-      if (isDepressedByDesnivel) {
+      const applied = applyDepressedProfileAndRampCapExperimental(
+        p,
+        desnivelDepEdges,
+        tileCenterX,
+        tileCenterZ,
+        (wx, wz, edge, maxDistM) => projectOntoSolvedEdgeSample(wx, wz, [edge], maxDistM)
+      );
+      if (applied) {
+        changed = true;
+        isDepressedByDesnivel = true;
         depressedProfiles.add(i);
       }
     }
@@ -3711,43 +3706,45 @@ export function solveBridgeProfilesFromApproaches(
       }
     }
     if (changed) {
-      const bind = bindings[i];
-      if (
-        bind?.startJunction &&
-        bind?.startLeg &&
-        (!experimental || (bind.startVirtualDistM ?? 0) === 0)
-      ) {
-        const sj = bind.startJunction;
-        const sl = bind.startLeg;
-        const jY = evalJunctionSurfaceY(sj, p.xs[0], p.zs[0]);
-        if (p.ys[0] <= jY + 0.5 && p.ys[0] >= jY - 0.1) {
-          p.ys[0] = jY;
-          if (experimental) {
-            p.leftYs[0] = evalJunctionSurfaceY(sj, sl.rightX, sl.rightZ);
-            p.rightYs[0] = evalJunctionSurfaceY(sj, sl.leftX, sl.leftZ);
-          } else {
-            p.leftYs[0] = jY;
-            p.rightYs[0] = jY;
+      if (!(experimental && isDepressedByDesnivel)) {
+        const bind = bindings[i];
+        if (
+          bind?.startJunction &&
+          bind?.startLeg &&
+          (!experimental || (bind.startVirtualDistM ?? 0) === 0)
+        ) {
+          const sj = bind.startJunction;
+          const sl = bind.startLeg;
+          const jY = evalJunctionSurfaceY(sj, p.xs[0], p.zs[0]);
+          if (p.ys[0] <= jY + 0.5 && p.ys[0] >= jY - 0.1) {
+            p.ys[0] = jY;
+            if (experimental) {
+              p.leftYs[0] = evalJunctionSurfaceY(sj, sl.rightX, sl.rightZ);
+              p.rightYs[0] = evalJunctionSurfaceY(sj, sl.leftX, sl.leftZ);
+            } else {
+              p.leftYs[0] = jY;
+              p.rightYs[0] = jY;
+            }
           }
         }
-      }
-      if (
-        bind?.endJunction &&
-        bind?.endLeg &&
-        (!experimental || (bind.endVirtualDistM ?? 0) === 0)
-      ) {
-        const last = p.count - 1;
-        const ej = bind.endJunction;
-        const el = bind.endLeg;
-        const jY = evalJunctionSurfaceY(ej, p.xs[last], p.zs[last]);
-        if (p.ys[last] <= jY + 0.5 && p.ys[last] >= jY - 0.1) {
-          p.ys[last] = jY;
-          if (experimental) {
-            p.leftYs[last] = evalJunctionSurfaceY(ej, el.leftX, el.leftZ);
-            p.rightYs[last] = evalJunctionSurfaceY(ej, el.rightX, el.rightZ);
-          } else {
-            p.leftYs[last] = jY;
-            p.rightYs[last] = jY;
+        if (
+          bind?.endJunction &&
+          bind?.endLeg &&
+          (!experimental || (bind.endVirtualDistM ?? 0) === 0)
+        ) {
+          const last = p.count - 1;
+          const ej = bind.endJunction;
+          const el = bind.endLeg;
+          const jY = evalJunctionSurfaceY(ej, p.xs[last], p.zs[last]);
+          if (p.ys[last] <= jY + 0.5 && p.ys[last] >= jY - 0.1) {
+            p.ys[last] = jY;
+            if (experimental) {
+              p.leftYs[last] = evalJunctionSurfaceY(ej, el.leftX, el.leftZ);
+              p.rightYs[last] = evalJunctionSurfaceY(ej, el.rightX, el.rightZ);
+            } else {
+              p.leftYs[last] = jY;
+              p.rightYs[last] = jY;
+            }
           }
         }
       }
@@ -4121,6 +4118,33 @@ export function solveBridgeProfilesFromApproaches(
     );
   }
 
+  // 2e. Experimental-only: lower any non-bridge junction sitting inside a depressed road's
+  //     ramp zone so side/parallel streets blend smoothly (<= 12%) instead of pinning the
+  //     depressed road up to street level.
+  let loweredJunctionIds: Set<string> | undefined;
+  let modifiedSideStreetProfiles: Set<number> | undefined;
+  let insufficientDepressedSideStreets: DepressedSideStreetShortfall[] | undefined;
+  if (experimental && depressedProfiles.size > 0 && junctions && junctions.length > 0) {
+    const rampLowerRes = lowerJunctionsForDepressedRampsExperimental(
+      profiles,
+      bindings,
+      junctions,
+      depressedProfiles,
+      tileCenterX,
+      tileCenterZ,
+      recomputeNormals,
+      desnivelDepByOsm
+    );
+    if (rampLowerRes.loweredJunctionIds.size > 0) {
+      loweredJunctionIds = rampLowerRes.loweredJunctionIds;
+      modifiedSideStreetProfiles = rampLowerRes.modifiedSideStreetProfiles;
+      rampLowerRes.modifiedSideStreetProfiles.forEach((pi) => modifiedAccessProfiles.add(pi));
+    }
+    if (rampLowerRes.insufficientSideStreets.length > 0) {
+      insufficientDepressedSideStreets = rampLowerRes.insufficientSideStreets;
+    }
+  }
+
   // Deterministic order of impossible bridges & groups
   groupsList.sort((a, b) => a.layer - b.layer || a.groupKey.localeCompare(b.groupKey));
   impossibleBridges.sort((a, b) => a.layer - b.layer || a.groupKey.localeCompare(b.groupKey));
@@ -4135,5 +4159,8 @@ export function solveBridgeProfilesFromApproaches(
     solvedGroups,
     raisedJunctionIds,
     ...(experimental && depressedProfiles.size > 0 ? { depressedProfiles } : {}),
+    ...(loweredJunctionIds ? { loweredJunctionIds } : {}),
+    ...(modifiedSideStreetProfiles ? { modifiedSideStreetProfiles } : {}),
+    ...(insufficientDepressedSideStreets ? { insufficientDepressedSideStreets } : {}),
   };
 }

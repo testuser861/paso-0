@@ -1,5 +1,5 @@
 {
-  "version_generador": 49,
+  "version_generador": 50,
   "fecha": "2026-12-26",
   "modo": "muestra",
   "modo_vias": "clasico",
@@ -23,7 +23,7 @@
     "23_32",
     "9_63"
   ],
-  "duracion_s": 214,
+  "duracion_s": 223.9,
   "bajada_dtm": {
     "disponible": false,
     "tiles_con_dtm": 0,
@@ -55,7 +55,7 @@
       "unidad": "muestras",
       "pasa": true,
       "detalle": {
-        "muestras": 7812648,
+        "muestras": 7812761,
         "borde": 0
       }
     },
@@ -64,7 +64,7 @@
       "unidad": "m²",
       "pasa": false,
       "detalle": {
-        "total_anden_m2": 698310.2,
+        "total_anden_m2": 698334,
         "pct": 0.0035
       }
     },
@@ -75,7 +75,7 @@
       "detalle": {}
     },
     "I5": {
-      "valor": 5436,
+      "valor": 5439,
       "unidad": "violaciones",
       "pasa": false,
       "detalle": {
@@ -85,11 +85,11 @@
       }
     },
     "I6": {
-      "valor": 90.11,
+      "valor": 90.15,
       "unidad": "%",
       "pasa": false,
       "detalle": {
-        "ok": 43918,
+        "ok": 43939,
         "total": 48738
       }
     },
@@ -113,7 +113,7 @@
       }
     },
     "I9": {
-      "valor": 1584,
+      "valor": 1586,
       "unidad": "aristas",
       "pasa": false,
       "detalle": {}
@@ -1050,10 +1050,10 @@
       "i2_puentes": 0,
       "i3": 0,
       "i4": 14.16,
-      "i5": 120,
+      "i5": 123,
       "i7": 0,
       "i8": 0,
-      "i9": 6,
+      "i9": 8,
       "i10": 0,
       "i11": 0,
       "i12": 0,

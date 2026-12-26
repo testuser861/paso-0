@@ -2,7 +2,12 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
-import { buildTileNearGeometryBundle, type NeighborHeightGrids, type NeighborTileData } from './aburraGeometry';
+import {
+  buildTileNearGeometryBundle,
+  type ConformedRoadProfile,
+  type NeighborHeightGrids,
+  type NeighborTileData,
+} from './aburraGeometry';
 import { decodeHeightBytes, decodeTileBytes } from './aburraReaders';
 import {
   solveBridgeGroupsInWorld,
@@ -16,7 +21,14 @@ import {
   DESNIVEL_LEVEL_STEP_M,
   type DesnivelRoadInput,
 } from './experimental/decisionDesnivel';
+import {
+  applyDepressedProfileAndRampCapExperimental,
+  lowerJunctionsForDepressedRampsExperimental,
+  solveDepressedRoadsFromDecisions,
+  type DepressedRoadSegInput,
+} from './experimental/elevacionPuentes';
 import { createPackAwareFetchBytes } from './mapPacks';
+import type { ComputedJunction, ProfileEndpointBinding } from './roadJunctions';
 import type { DecodedHeightGrid, RenderRoad, TileData } from './types';
 
 const SYNTH_TILE_SIZE_M = 500;
@@ -613,4 +625,343 @@ test('real Rotonda Bulerías (19_31 / 20_31) geometry: ring <= 8%, Av. 33 -6.7 m
       `expected Bolivariana ${bolId} ~6.7 m above roundabout ${underId}, got gap=${crossingGap.toFixed(2)}m`
     );
   }
+
+  // 5. Gen 50: all depressed roads in Rotonda Bulerías stay <= 8.5% (well under 12%)
+  for (const [label, b, ids] of [
+    ['19_31', b19, [35137022, 907971338, 29592868]],
+    ['20_31', b20, [35137022, 907971338]],
+  ] as const) {
+    for (const id of ids) {
+      const flats = b.solvedRoadProfilesByOsmId?.[id] ?? [];
+      assert.ok(flats.length > 0, `expected depressed road ${id} in ${label}`);
+      for (let pi = 0; pi < flats.length; pi++) {
+        const sl = maxProfileSlopePct(flats[pi]);
+        assert.ok(
+          sl.maxPct <= 8.5,
+          `expected depressed road ${id}#${pi} in ${label} slope <= 8.5%, got ${sl.maxPct.toFixed(2)}%`
+        );
+      }
+    }
+  }
 });
+
+function makeSyntheticProfile(
+  osmId: number,
+  xs: number[],
+  zs: number[],
+  ys: number[],
+  halfW = 3.5
+): ConformedRoadProfile {
+  const n = xs.length;
+  const dists = new Float32Array(n);
+  for (let i = 1; i < n; i++) {
+    dists[i] = dists[i - 1] + Math.hypot(xs[i] - xs[i - 1], zs[i] - zs[i - 1]);
+  }
+  const fxs = new Float32Array(xs);
+  const fzs = new Float32Array(zs);
+  const fys = new Float32Array(ys);
+  const leftYs = new Float32Array(ys);
+  const rightYs = new Float32Array(ys);
+  const zero = new Float32Array(n);
+  const one = new Float32Array(n).fill(1);
+  return {
+    road: {
+      osmId,
+      roadClass: 2,
+      widthM: halfW * 2,
+      oneway: 0,
+      name: `Via ${osmId}`,
+      bridge: false,
+      tunnel: false,
+      layer: 0,
+      ptsDm: [],
+    },
+    isBridge: false,
+    count: n,
+    xs: fxs,
+    zs: fzs,
+    ys: fys,
+    leftYs,
+    rightYs,
+    groundYs: new Float32Array(ys),
+    dists,
+    halfW,
+    nxs: zero,
+    nzs: one,
+    leftX: fxs,
+    leftZ: fzs,
+    rightX: fxs,
+    rightZ: fzs,
+  } as unknown as ConformedRoadProfile;
+}
+
+test('gen 50: applyDepressedProfileAndRampCapExperimental avoids kink when backward pass runs first', () => {
+  // Simulates 20_31 Av. 33 (35137022#0): profile runs from ground (k=0..14) down into the
+  // depressed ramp (k=15..30), with p.ys lifted +0.9 m above the solver's sample.groundY.
+  const n = 31;
+  const stepM = 4.0;
+  const xs: number[] = [];
+  const zs: number[] = [];
+  const ys: number[] = [];
+  const edgeXs = new Float64Array(n);
+  const edgeZs = new Float64Array(n);
+  const edgeYs = new Float64Array(n);
+  const edgeGs = new Float64Array(n);
+  const edgeDs = new Float64Array(n);
+  for (let k = 0; k < n; k++) {
+    const x = -k * stepM;
+    xs.push(x);
+    zs.push(0);
+    // Corridor-averaged road surface sits +0.9 m above solver raw groundY
+    ys.push(185.0);
+    edgeXs[k] = x;
+    edgeZs[k] = 0;
+    edgeGs[k] = 184.1;
+    edgeDs[k] = k * stepM;
+    edgeYs[k] = k < 15 ? 184.1 : Math.max(178.5, 184.1 - (k - 14) * 0.30);
+  }
+  const p = makeSyntheticProfile(35137022, xs, zs, ys);
+  const depEdge: SolvedGroupEdge = {
+    edgeKey: 'dep:synth:0',
+    osmId: 35137022,
+    tileKey: '0_0',
+    roadIdx: 0,
+    isBridge: false,
+    layer: 0,
+    roadClass: 2,
+    halfW: 3.5,
+    xs: edgeXs,
+    zs: edgeZs,
+    ys: edgeYs,
+    groundYs: edgeGs,
+    dists: edgeDs,
+    reqMinYs: edgeYs,
+    totalLen: (n - 1) * stepM,
+    minClearanceM: null,
+  };
+  const applied = applyDepressedProfileAndRampCapExperimental(
+    p,
+    [depEdge],
+    0,
+    0,
+    (wx, wz, e, maxD) => {
+      let bestK = -1;
+      let bestD = maxD;
+      for (let k = 0; k < e.xs.length; k++) {
+        const d = Math.hypot(wx - e.xs[k], wz - e.zs[k]);
+        if (d <= bestD) {
+          bestD = d;
+          bestK = k;
+        }
+      }
+      return bestK >= 0 ? { y: e.ys[bestK], groundY: e.groundYs[bestK] } : null;
+    }
+  );
+  assert.equal(applied, true);
+  let maxSl = 0;
+  for (let k = 1; k < n; k++) {
+    const ds = p.dists[k] - p.dists[k - 1];
+    const sl = Math.abs(p.ys[k] - p.ys[k - 1]) / ds;
+    if (sl > maxSl) maxSl = sl;
+  }
+  assert.ok(maxSl <= 0.081, `expected kink-free ramp slope <= 8.1%, got ${(maxSl * 100).toFixed(2)}%`);
+  // Backward ramp must have lowered k=14 below its original 185.0 m
+  assert.ok(p.ys[14] < 184.3, `expected k=14 pulled down by backward ramp pass, got ${p.ys[14].toFixed(2)}`);
+});
+
+test('gen 50: ramp-zone junction lowers with depressed road, side street blends <= 12%, reports shortfall', () => {
+  const depXs = [0, 10, 20, 30];
+  const depZs = [0, 0, 0, 0];
+  const depYs = [100, 99.2, 98.4, 97.6];
+  const depP = makeSyntheticProfile(1001, depXs, depZs, depYs);
+
+  // Side street long enough (60 m) to absorb 2.4 m drop at <= 12%
+  const sideXs = [30, 30, 30, 30, 30, 30, 30];
+  const sideZs = [0, 10, 20, 30, 40, 50, 60];
+  const sideYs = [100, 100, 100, 100, 100, 100, 100];
+  const sideP = makeSyntheticProfile(2001, sideXs, sideZs, sideYs);
+
+  // Short side street (10 m) cannot absorb 2.4 m drop at <= 12% (needs 20 m)
+  const shortXs = [30, 30, 30];
+  const shortZs = [0, -5, -10];
+  const shortYs = [100, 100, 100];
+  const shortP = makeSyntheticProfile(2002, shortXs, shortZs, shortYs);
+
+  const j: ComputedJunction = {
+    id: 'j_ramp',
+    centerX: 30,
+    centerZ: 0,
+    surfaceY: 100,
+    slopeX: 0,
+    slopeZ: 0,
+    planeSlopeX: 0,
+    planeSlopeZ: 0,
+    legs: [],
+    ownedByTile: '0_0',
+  } as unknown as ComputedJunction;
+
+  const mkLeg = (cutX: number, cutZ: number) => ({
+    cutX,
+    cutZ,
+    leftX: cutX,
+    leftZ: cutZ,
+    rightX: cutX,
+    rightZ: cutZ,
+    isBridge: false,
+    widthM: 7,
+    osmId: 0,
+  });
+
+  const bindings: ProfileEndpointBinding[] = [
+    { startJunction: null, startLeg: null, endJunction: j, endLeg: mkLeg(30, 0), endVirtualDistM: 0 } as unknown as ProfileEndpointBinding,
+    { startJunction: j, startLeg: mkLeg(30, 0), endJunction: null, endLeg: null, startVirtualDistM: 0 } as unknown as ProfileEndpointBinding,
+    { startJunction: j, startLeg: mkLeg(30, 0), endJunction: null, endLeg: null, startVirtualDistM: 0 } as unknown as ProfileEndpointBinding,
+  ];
+
+  const res = lowerJunctionsForDepressedRampsExperimental(
+    [depP, sideP, shortP],
+    bindings,
+    [j],
+    new Set([0]),
+    0,
+    0,
+    () => {},
+    undefined,
+    0.12
+  );
+
+  assert.ok(res.loweredJunctionIds.has('j_ramp'));
+  assert.ok(Math.abs(j.surfaceY - 97.6) <= 0.02, `expected junction lowered to 97.6 m, got ${j.surfaceY}`);
+  assert.equal(sideP.ys[0], j.surfaceY);
+  // Check long side street slope <= 12% everywhere
+  for (let k = 1; k < sideP.count; k++) {
+    const sl = Math.abs(sideP.ys[k] - sideP.ys[k - 1]) / (sideP.dists[k] - sideP.dists[k - 1]);
+    assert.ok(sl <= 0.121, `side street segment ${k} exceeded 12%: ${(sl * 100).toFixed(2)}%`);
+  }
+  // Check short side street was reported without forcing a steeper slope
+  assert.equal(res.insufficientSideStreets.length, 1);
+  assert.equal(res.insufficientSideStreets[0].osmId, 2002);
+  for (let k = 1; k < shortP.count; k++) {
+    const sl = Math.abs(shortP.ys[k] - shortP.ys[k - 1]) / (shortP.dists[k] - shortP.dists[k - 1]);
+    assert.ok(sl <= 0.121, `short side street slope must not be forced past 12%, got ${(sl * 100).toFixed(2)}%`);
+  }
+});
+
+test('gen 50: short depressed road reports insufficientLengthRoads and keeps slope <= 12%', () => {
+  const inputs: DesnivelRoadInput[] = [
+    makeRoad(101, [-20, 0, -8, 0], { bridge: false, layer: 0 }),
+    makeRoad(102, [-8, 0, 8, 0], { bridge: true, layer: 1 }),
+    makeRoad(103, [8, 0, 20, 0], { bridge: false, layer: 0 }),
+    // Lower road extends only 30 m each side of the crossing (< 55.8 m needed for 6.7 m @ 12%)
+    makeRoad(201, [0, -30, 0, 30], { bridge: false, layer: 0 }),
+  ];
+  const des = computeDesnivelDecisions(inputs);
+  const allRoads: DepressedRoadSegInput[] = inputs.map((inp, ri) => {
+    const m = inp.worldXZ.length >> 1;
+    const xs = new Float64Array(m);
+    const zs = new Float64Array(m);
+    const dists = new Float64Array(m);
+    let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity, d = 0;
+    for (let i = 0; i < m; i++) {
+      xs[i] = inp.worldXZ[i * 2];
+      zs[i] = inp.worldXZ[i * 2 + 1];
+      if (i > 0) d += Math.hypot(xs[i] - xs[i - 1], zs[i] - zs[i - 1]);
+      dists[i] = d;
+      if (xs[i] < minX) minX = xs[i];
+      if (xs[i] > maxX) maxX = xs[i];
+      if (zs[i] < minZ) minZ = zs[i];
+      if (zs[i] > maxZ) maxZ = zs[i];
+    }
+    return {
+      id: `0_0:${ri}`,
+      tileKey: '0_0',
+      roadIdx: ri,
+      osmId: inp.osmId,
+      layer: inp.layer,
+      roadClass: inp.roadClass,
+      isBridge: inp.bridge,
+      isTunnel: inp.tunnel,
+      halfW: inp.widthM * 0.5,
+      xs,
+      zs,
+      dists,
+      totalLen: d,
+      minX,
+      maxX,
+      minZ,
+      maxZ,
+      startX: xs[0],
+      startZ: zs[0],
+      endX: xs[m - 1],
+      endZ: zs[m - 1],
+    };
+  });
+  const res = solveDepressedRoadsFromDecisions(des, allRoads, () => 100);
+  assert.ok(res.insufficientLengthRoads && res.insufficientLengthRoads.length > 0, 'expected insufficientLengthRoads report');
+  assert.equal(res.insufficientLengthRoads[0].osmId, 201);
+  assert.ok(res.insufficientLengthRoads[0].achievedSlopePct <= 12.1);
+});
+
+test('gen 50: border parity across tiles for depressed ramp-zone junction using world depressed edges', () => {
+  // Same junction sitting right on a tile border x = 250 between tile A (center 0) and tile B (center 500)
+  const worldDepEdge: SolvedGroupEdge = {
+    edgeKey: 'dep:border:0',
+    osmId: 3001,
+    tileKey: '0_0',
+    roadIdx: 0,
+    isBridge: false,
+    layer: 0,
+    roadClass: 2,
+    halfW: 3.5,
+    xs: new Float64Array([220, 250, 280]),
+    zs: new Float64Array([0, 0, 0]),
+    ys: new Float64Array([95.0, 97.4, 99.8]),
+    groundYs: new Float64Array([100, 100, 100]),
+    dists: new Float64Array([0, 30, 60]),
+    reqMinYs: new Float64Array([95.0, 97.4, 99.8]),
+    totalLen: 60,
+    minClearanceM: null,
+  };
+  const worldMap = new Map<number, ReadonlyArray<SolvedGroupEdge>>([[3001, [worldDepEdge]]]);
+
+  const runSide = (centerX: number, localDepY: number) => {
+    const depLocal = makeSyntheticProfile(3001, [220 - centerX, 250 - centerX], [0, 0], [95.0, localDepY]);
+    const sideLocal = makeSyntheticProfile(3002, [250 - centerX, 250 - centerX, 250 - centerX], [0, 20, 40], [100, 100, 100]);
+    const j: ComputedJunction = {
+      id: 'j_seam',
+      centerX: 250 - centerX,
+      centerZ: 0,
+      surfaceY: 100,
+      slopeX: 0,
+      slopeZ: 0,
+      planeSlopeX: 0,
+      planeSlopeZ: 0,
+      legs: [],
+      ownedByTile: '0_0',
+    } as unknown as ComputedJunction;
+    const leg = { cutX: 250 - centerX, cutZ: 0, leftX: 250 - centerX, leftZ: 0, rightX: 250 - centerX, rightZ: 0, isBridge: false, widthM: 7, osmId: 0 };
+    const bindings: ProfileEndpointBinding[] = [
+      { startJunction: null, startLeg: null, endJunction: j, endLeg: leg, endVirtualDistM: 0 } as unknown as ProfileEndpointBinding,
+      { startJunction: j, startLeg: leg, endJunction: null, endLeg: null, startVirtualDistM: 0 } as unknown as ProfileEndpointBinding,
+    ];
+    lowerJunctionsForDepressedRampsExperimental(
+      [depLocal, sideLocal],
+      bindings,
+      [j],
+      new Set([0]),
+      centerX,
+      0,
+      () => {},
+      worldMap,
+      0.12
+    );
+    return { jY: j.surfaceY, sideY0: sideLocal.ys[0] };
+  };
+
+  // Even with slightly different local pre-sync heights, worldDepEdge guarantees identical junction height
+  const sideA = runSide(0, 97.6);
+  const sideB = runSide(500, 97.45);
+  assert.ok(Math.abs(sideA.jY - sideB.jY) <= 1e-4, `border parity mismatch: A=${sideA.jY} B=${sideB.jY}`);
+  assert.ok(Math.abs(sideA.jY - 97.4) <= 1e-4, `expected world depressed edge height 97.4, got ${sideA.jY}`);
+});
+

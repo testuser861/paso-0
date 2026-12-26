@@ -529,12 +529,24 @@ export interface DepressedRoadSegInput {
   maxZ: number;
 }
 
+export interface InsufficientDepressedRampReport {
+  osmId: number;
+  tileKey: string;
+  edgeKey: string;
+  distToAnchorM: number;
+  maxDropM: number;
+  requiredLen12M: number;
+  achievedSlopePct: number;
+}
+
 export interface DepressedRoadsSolveResult {
   edges: SolvedGroupEdge[];
   edgesByOsmId: Map<number, SolvedGroupEdge[]>;
   edgesByUpperOsmId: Map<number, SolvedGroupEdge[]>;
   /** Set of osmIds that have at least one depressed edge segment. */
   depressedOsmIds: Set<number>;
+  /** Depressed edges that lacked length to return to street level at <= 12% slope. */
+  insufficientLengthRoads?: InsufficientDepressedRampReport[];
 }
 
 interface DepEndpointRef {
@@ -1168,6 +1180,10 @@ export function solveDepressedRoadsFromDecisions(
       const step = fwd ? 1 : -1;
       for (let k = start; k !== end; k += step) {
         const u = nodes[compIndices[k]];
+        // Only propagate downward from genuinely depressed nodes so unrelated steep
+        // surface roads (e.g. a 9-11% hill past the ramp merge point) never force an
+        // unnecessary 8% -> 12% relaxation on the depressed ramp itself.
+        if (u.envY >= u.groundY - 1e-4 && u.targetMaxY >= u.groundY - 1e-4) continue;
         for (let e = 0; e < u.neighbors.length; e++) {
           const nb = u.neighbors[e];
           const v = nodes[nb.to];
@@ -1365,7 +1381,411 @@ export function solveDepressedRoadsFromDecisions(
     }
   }
 
-  return { edges, edgesByOsmId, edgesByUpperOsmId, depressedOsmIds };
+  // 8b. Report depressed edges that ran out of length to return to ground at <= 12% slope
+  const insufficientLengthRoads: InsufficientDepressedRampReport[] = [];
+  for (let ei = 0; ei < edgeRefs.length; ei++) {
+    const er = edgeRefs[ei];
+    const idxs = er.nodeIndices;
+    const m = idxs.length;
+    if (m < 2) continue;
+    let maxDrop = 0;
+    let worstDistToCrossing = Infinity;
+    let hasShortfallEnd = false;
+    for (let k = 0; k < m; k++) {
+      const nd = nodes[idxs[k]];
+      const drop = nd.groundY - nd.y;
+      if (drop > maxDrop) maxDrop = drop;
+      const isEnd = k === 0 || k === m - 1;
+      const isOpenTerminal =
+        isEnd && (nd.isAnchor || nd.neighbors.length <= 1) && !nd.isCrossing;
+      if (isOpenTerminal && drop > 0.15 && nd.distFromCrossing < minAnchorDist12) {
+        hasShortfallEnd = true;
+        if (nd.distFromCrossing < worstDistToCrossing) {
+          worstDistToCrossing = nd.distFromCrossing;
+        }
+      }
+    }
+    if (!hasShortfallEnd || maxDrop <= 0.15) continue;
+    let maxSl = 0;
+    for (let k = 1; k < m; k++) {
+      const ds = er.dists[k] - er.dists[k - 1];
+      if (ds < 0.25) continue;
+      const u = nodes[idxs[k - 1]];
+      const v = nodes[idxs[k]];
+      if (u.y >= u.groundY - 0.05 && v.y >= v.groundY - 0.05) continue;
+      const sl = Math.abs(v.y - u.y) / ds;
+      if (sl > maxSl) maxSl = sl;
+    }
+    insufficientLengthRoads.push({
+      osmId: er.seg.osmId,
+      tileKey: er.seg.tileKey,
+      edgeKey: `dep:${er.seg.id}`,
+      distToAnchorM: Number((Number.isFinite(worstDistToCrossing) ? worstDistToCrossing : er.dists[m - 1]).toFixed(1)),
+      maxDropM: Number(maxDrop.toFixed(2)),
+      requiredLen12M: Number((maxDrop / maxSlopeRelaxed).toFixed(1)),
+      achievedSlopePct: Number((maxSl * 100).toFixed(2)),
+    });
+  }
+
+  return {
+    edges,
+    edgesByOsmId,
+    edgesByUpperOsmId,
+    depressedOsmIds,
+    ...(insufficientLengthRoads.length > 0 ? { insufficientLengthRoads } : {}),
+  };
+}
+
+// ============================================================================
+// Kink-free depressed profile application & ramp-zone junction lowering (exp)
+// ============================================================================
+
+export interface DepressedSideStreetShortfall {
+  junctionId: string;
+  osmId: number;
+  dropM: number;
+  availableLenM: number;
+  requiredLen12M: number;
+}
+
+export interface LowerRampJunctionsResult {
+  loweredJunctionIds: Set<string>;
+  modifiedSideStreetProfiles: Set<number>;
+  insufficientSideStreets: DepressedSideStreetShortfall[];
+}
+
+function edgeMaxSlope(edge: SolvedGroupEdge): number {
+  let maxSl = 0;
+  for (let k = 1; k < edge.ys.length; k++) {
+    const ds = edge.dists[k] - edge.dists[k - 1];
+    if (ds < 0.25) continue;
+    const uDep = edge.ys[k - 1] < edge.groundYs[k - 1] - 0.05;
+    const vDep = edge.ys[k] < edge.groundYs[k] - 0.05;
+    if (!uDep && !vDep) continue;
+    const sl = Math.abs(edge.ys[k] - edge.ys[k - 1]) / ds;
+    if (sl > maxSl) maxSl = sl;
+  }
+  return maxSl;
+}
+
+/**
+ * Applies solved world-space depressed road heights to a local `ConformedRoadProfile`
+ * without introducing blend-cutoff kinks where the road's smoothed surface (`p.ys`) sits
+ * above the solver's `sample.groundY` (e.g. from corridor averaging across carriageways).
+ *
+ * Enforces the solver's ramp slope cap (`<= 8%`, or `<= 12%` if the solver itself relaxed
+ * this edge beyond `8%`) directly along `p.dists` while propagating strictly downward so
+ * underpass clearances are never reduced.
+ */
+export function applyDepressedProfileAndRampCapExperimental(
+  p: ConformedRoadProfile,
+  desnivelDepEdges: ReadonlyArray<SolvedGroupEdge>,
+  tileCenterX: number,
+  tileCenterZ: number,
+  sampleEdge: (
+    wx: number,
+    wz: number,
+    edge: SolvedGroupEdge,
+    maxDistM: number
+  ) => { y: number; groundY: number } | null
+): boolean {
+  const n = p.count;
+  if (n < 2 || desnivelDepEdges.length === 0) return false;
+
+  const origY = new Float32Array(n);
+  const origL = new Float32Array(n);
+  const origR = new Float32Array(n);
+  const targetY = new Float64Array(n);
+  const isDepStation = new Uint8Array(n);
+  let anyDep = false;
+  let usedRelaxed = false;
+
+  for (let k = 0; k < n; k++) {
+    origY[k] = p.ys[k];
+    origL[k] = p.leftYs[k];
+    origR[k] = p.rightYs[k];
+    targetY[k] = p.ys[k];
+    const wx = p.xs[k] + tileCenterX;
+    const wz = p.zs[k] + tileCenterZ;
+    let bestY: number | null = null;
+    for (let ei = 0; ei < desnivelDepEdges.length; ei++) {
+      const edge = desnivelDepEdges[ei];
+      const sample = sampleEdge(wx, wz, edge, 1.5);
+      if (!sample) continue;
+      const drop = sample.groundY - sample.y;
+      if (drop <= 0.02) continue;
+      if (edgeMaxSlope(edge) > DESNIVEL_MAX_RAMP_SLOPE + 0.005) {
+        usedRelaxed = true;
+      }
+      if (sample.y < origY[k] - 0.005 && (bestY === null || sample.y < bestY)) {
+        bestY = sample.y;
+      }
+    }
+    if (bestY !== null) {
+      targetY[k] = bestY;
+      isDepStation[k] = 1;
+      anyDep = true;
+    }
+  }
+  if (!anyDep) return false;
+
+  // Enforce the ramp slope cap (8% base, 12% only if the solver edge relaxed) strictly
+  // downward along the actual local profile stations `p.dists` so any offset between
+  // `origY` and `sample.groundY` fades out smoothly instead of snapping in one segment.
+  const maxSl = usedRelaxed ? 0.12 : DESNIVEL_MAX_RAMP_SLOPE;
+  const maxPasses = Math.min(Math.max(n * 2, 16), 120);
+  for (let pass = 0; pass < maxPasses; pass++) {
+    let changed = false;
+    const fwd = (pass & 1) === 0;
+    const start = fwd ? 0 : n - 1;
+    const end = fwd ? n - 1 : 0;
+    const step = fwd ? 1 : -1;
+    for (let k = start; k !== end; k += step) {
+      const nk = k + step;
+      if (targetY[k] >= origY[k] - 0.01 && !isDepStation[k]) continue;
+      const ds = Math.abs(p.dists[nk] - p.dists[k]);
+      if (ds < 0.05) continue;
+      const allowed = targetY[k] + maxSl * ds;
+      if (allowed < targetY[nk] - 1e-5) {
+        targetY[nk] = allowed;
+        changed = true;
+      }
+    }
+    if (pass >= 1 && !changed) break;
+  }
+
+  let anyModified = false;
+  for (let k = 0; k < n; k++) {
+    const ny = Math.min(origY[k], targetY[k]);
+    const delta = origY[k] - ny;
+    if (delta <= 0.005) continue;
+    const blend = delta >= 0.5 ? 1.0 : delta / 0.5;
+    p.ys[k] = ny;
+    p.leftYs[k] = ny + (origL[k] - origY[k]) * (1 - blend);
+    p.rightYs[k] = ny + (origR[k] - origY[k]) * (1 - blend);
+    anyModified = true;
+  }
+  return anyModified;
+}
+
+/**
+ * Lowers any non-bridge junction that sits inside a depressed road's ramp zone (joining
+ * at least one depressed vehicular road with at least one non-depressed, non-bridge side
+ * or parallel street), and blends only the first stretch of each connected side street
+ * smoothly at <= 12% slope so the junction never pins the depressed road up to street level.
+ *
+ * Uses world-space `desnivelDepressedEdges` whenever available so lowered junction heights
+ * are identical on both sides of any tile border.
+ */
+export function lowerJunctionsForDepressedRampsExperimental(
+  profiles: ReadonlyArray<ConformedRoadProfile>,
+  bindings: ReadonlyArray<ProfileEndpointBinding>,
+  junctions: ReadonlyArray<ComputedJunction>,
+  depressedProfiles: ReadonlySet<number>,
+  tileCenterX: number,
+  tileCenterZ: number,
+  recomputeNormals: (p: ConformedRoadProfile) => void,
+  worldDepressedEdgesByOsm?: ReadonlyMap<number, ReadonlyArray<SolvedGroupEdge>>,
+  maxSideSlope = 0.12
+): LowerRampJunctionsResult {
+  const loweredJunctionIds = new Set<string>();
+  const modifiedSideStreetProfiles = new Set<number>();
+  const insufficientSideStreets: DepressedSideStreetShortfall[] = [];
+  if (depressedProfiles.size === 0 || junctions.length === 0) {
+    return { loweredJunctionIds, modifiedSideStreetProfiles, insufficientSideStreets };
+  }
+
+  interface BoundLegEntry {
+    pi: number;
+    atStart: boolean;
+    endIdx: number;
+    cutX: number;
+    cutZ: number;
+    leftX: number;
+    leftZ: number;
+    rightX: number;
+    rightZ: number;
+    isBridge: boolean;
+    isDepressed: boolean;
+  }
+
+  const legsByJunc = new Map<ComputedJunction, BoundLegEntry[]>();
+  for (let pi = 0; pi < profiles.length; pi++) {
+    const p = profiles[pi];
+    if (!p || p.count < 2 || p.road.tunnel || p.road.roadClass > MAX_VEHICULAR_ROAD_CLASS) continue;
+    const b = bindings[pi];
+    if (!b) continue;
+    const isDep = depressedProfiles.has(pi);
+    if (b.startJunction && b.startLeg && (b.startVirtualDistM ?? 0) === 0) {
+      let arr = legsByJunc.get(b.startJunction);
+      if (!arr) {
+        arr = [];
+        legsByJunc.set(b.startJunction, arr);
+      }
+      arr.push({
+        pi,
+        atStart: true,
+        endIdx: 0,
+        cutX: b.startLeg.cutX,
+        cutZ: b.startLeg.cutZ,
+        leftX: b.startLeg.leftX,
+        leftZ: b.startLeg.leftZ,
+        rightX: b.startLeg.rightX,
+        rightZ: b.startLeg.rightZ,
+        isBridge: p.isBridge,
+        isDepressed: isDep,
+      });
+    }
+    if (b.endJunction && b.endLeg && (b.endVirtualDistM ?? 0) === 0) {
+      let arr = legsByJunc.get(b.endJunction);
+      if (!arr) {
+        arr = [];
+        legsByJunc.set(b.endJunction, arr);
+      }
+      arr.push({
+        pi,
+        atStart: false,
+        endIdx: p.count - 1,
+        cutX: b.endLeg.cutX,
+        cutZ: b.endLeg.cutZ,
+        leftX: b.endLeg.leftX,
+        leftZ: b.endLeg.leftZ,
+        rightX: b.endLeg.rightX,
+        rightZ: b.endLeg.rightZ,
+        isBridge: p.isBridge,
+        isDepressed: isDep,
+      });
+    }
+  }
+
+  const sampleWorldDepY = (osmId: number, wx: number, wz: number): number | null => {
+    const list = worldDepressedEdgesByOsm?.get(osmId);
+    if (!list || list.length === 0) return null;
+    let bestD = 1.5;
+    let bestY: number | null = null;
+    for (let ei = 0; ei < list.length; ei++) {
+      const e = list[ei];
+      for (let k = 0; k < e.xs.length - 1; k++) {
+        const ax = e.xs[k];
+        const az = e.zs[k];
+        const bx = e.xs[k + 1];
+        const bz = e.zs[k + 1];
+        const vx = bx - ax;
+        const vz = bz - az;
+        const l2 = vx * vx + vz * vz;
+        const t = l2 > 1e-8 ? Math.max(0, Math.min(1, ((wx - ax) * vx + (wz - az) * vz) / l2)) : 0;
+        const d = Math.hypot(wx - (ax + vx * t), wz - (az + vz * t));
+        if (d <= bestD) {
+          const drop = (e.groundYs[k] + (e.groundYs[k + 1] - e.groundYs[k]) * t) - (e.ys[k] + (e.ys[k + 1] - e.ys[k]) * t);
+          if (drop > 0.02) {
+            bestD = d;
+            bestY = e.ys[k] + (e.ys[k + 1] - e.ys[k]) * t;
+          }
+        }
+      }
+    }
+    return bestY;
+  };
+
+  for (let ji = 0; ji < junctions.length; ji++) {
+    const j = junctions[ji];
+    const entries = legsByJunc.get(j);
+    if (!entries || entries.length < 2) continue;
+    // Never lower a junction carrying a bridge deck
+    if (entries.some((e) => e.isBridge)) continue;
+    const depEntries = entries.filter((e) => e.isDepressed);
+    const sideEntries = entries.filter((e) => !e.isDepressed);
+    if (depEntries.length === 0 || sideEntries.length === 0) continue;
+
+    // Lower junction strictly to match the lowest depressed leg's solved elevation there
+    let minDelta = 0;
+    for (let di = 0; di < depEntries.length; di++) {
+      const de = depEntries[di];
+      const dp = profiles[de.pi];
+      const worldY = sampleWorldDepY(dp.road.osmId, de.cutX + tileCenterX, de.cutZ + tileCenterZ);
+      const depY = worldY !== null ? Math.min(worldY, dp.ys[de.endIdx]) : dp.ys[de.endIdx];
+      const curJY = evalJunctionSurfaceY(j, de.cutX, de.cutZ);
+      const delta = depY - curJY;
+      if (delta < minDelta) minDelta = delta;
+    }
+    if (minDelta >= -0.05) continue;
+
+    (j as { surfaceY: number }).surfaceY += minDelta;
+    loweredJunctionIds.add(j.id);
+
+    // Blend only the first stretch of each non-depressed side/parallel street at <= 12%
+    for (let si = 0; si < sideEntries.length; si++) {
+      const se = sideEntries[si];
+      const sp = profiles[se.pi];
+      const sb = bindings[se.pi];
+      const last = sp.count - 1;
+      const totalLen = sp.dists[last];
+      const otherBound = se.atStart
+        ? Boolean(sb?.endJunction && sb?.endLeg && (sb.endVirtualDistM ?? 0) === 0)
+        : Boolean(sb?.startJunction && sb?.startLeg && (sb.startVirtualDistM ?? 0) === 0);
+      const availLen = otherBound ? totalLen * 0.5 : totalLen;
+
+      const targetC = evalJunctionSurfaceY(j, se.cutX, se.cutZ);
+      const targetL = evalJunctionSurfaceY(
+        j,
+        se.atStart ? se.rightX : se.leftX,
+        se.atStart ? se.rightZ : se.leftZ
+      );
+      const targetR = evalJunctionSurfaceY(
+        j,
+        se.atStart ? se.leftX : se.rightX,
+        se.atStart ? se.leftZ : se.rightZ
+      );
+
+      const dropM = sp.ys[se.endIdx] - targetC;
+      if (Math.abs(dropM) <= 0.005) continue;
+
+      const reqLen12 = Math.abs(dropM) / maxSideSlope;
+      if (reqLen12 > availLen + 0.05) {
+        insufficientSideStreets.push({
+          junctionId: j.id,
+          osmId: sp.road.osmId,
+          dropM: Number(Math.abs(dropM).toFixed(2)),
+          availableLenM: Number(availLen.toFixed(1)),
+          requiredLen12M: Number(reqLen12.toFixed(1)),
+        });
+      }
+
+      // Linear <= 12% ramp from the lowered junction endpoint, strictly limited to the
+      // first stretch up to `availLen` without forcing a steeper slope if too short.
+      const sign = dropM > 0 ? 1 : -1;
+      const origEndC = sp.ys[se.endIdx];
+      const origEndL = sp.leftYs[se.endIdx];
+      const origEndR = sp.rightYs[se.endIdx];
+      const dC = targetC - origEndC;
+      const dL = targetL - origEndL;
+      const dR = targetR - origEndR;
+      const absDC = Math.abs(dC) || 1;
+
+      sp.ys[se.endIdx] = targetC;
+      sp.leftYs[se.endIdx] = targetL;
+      sp.rightYs[se.endIdx] = targetR;
+
+      for (let step = 1; step < sp.count; step++) {
+        const k = se.atStart ? step : last - step;
+        const dFromEnd = se.atStart ? sp.dists[k] : totalLen - sp.dists[k];
+        if (dFromEnd > availLen) break;
+        const maxReach = targetC + sign * maxSideSlope * dFromEnd;
+        const shouldAdjust = sign > 0 ? sp.ys[k] > maxReach + 1e-4 : sp.ys[k] < maxReach - 1e-4;
+        if (!shouldAdjust) break;
+        const appliedDeltaC = maxReach - sp.ys[k];
+        const ratio = Math.max(0, Math.min(1, Math.abs(appliedDeltaC) / absDC));
+        sp.ys[k] = maxReach;
+        sp.leftYs[k] += dL * ratio;
+        sp.rightYs[k] += dR * ratio;
+      }
+
+      modifiedSideStreetProfiles.add(se.pi);
+      recomputeNormals(sp);
+    }
+  }
+
+  return { loweredJunctionIds, modifiedSideStreetProfiles, insufficientSideStreets };
 }
 
 // ============================================================================
