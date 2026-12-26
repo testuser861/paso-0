@@ -18,10 +18,16 @@ import type { TileWaterProfiles } from './waterProfile';
 import { buildTileWaterProfiles, evalLinearWaterY, evalWaterProfileAt } from './waterProfile';
 import type { ConformedRoadProfile } from './aburraGeometry';
 import {
+  collectDesnivelRoadInputsFromTiles,
+  computeDesnivelDecisions,
+  type DesnivelAnalysisResult,
+} from './experimental/decisionDesnivel';
+import {
   isDirectBridgeAccessContinuation,
   isRealRoadCrossingUnderBridge,
   relockModifiedAccessRoadsToJunctionsExperimental,
   shouldLiftJunctionAtBridgeAbutmentExperimental,
+  solveDepressedRoadsFromDecisions,
   tryFallbackToClassicBridgeSolutionExperimental,
 } from './experimental/elevacionPuentes';
 
@@ -180,6 +186,10 @@ export interface BridgeGroupInfo {
   fallbackToClassic?: boolean;
   /** Human-readable note when fallbackToClassic is true. */
   pendingNote?: string;
+  /** Experimental grade-separation decision role applied to this bridge group. */
+  desnivelRole?: 'a_nivel' | 'sube' | 'hunde';
+  /** Experimental grade-separation offset relative to street level (m). */
+  desnivelOffsetM?: number;
   spanM: number;
   bboxMinX: number;
   bboxMaxX: number;
@@ -260,6 +270,8 @@ export interface SolvedBridgeGroup {
   bboxMaxZ: number;
   /** Optional lower-road depressions applied in relaxation step (iii). */
   underpassDepressions?: UnderpassDepression[];
+  /** Optional world-space depressed road edges solved from decisionDesnivel (experimental only). */
+  desnivelDepressedEdges?: SolvedGroupEdge[];
 }
 
 export interface BridgeSolveResult {
@@ -279,6 +291,8 @@ export interface BridgeSolveResult {
   solvedGroups: Map<string, SolvedBridgeGroup>;
   /** Junction IDs whose plane height was raised to meet an abutting bridge/ramp. */
   raisedJunctionIds?: Set<string>;
+  /** Non-bridge profile indices depressed by decisionDesnivel (experimental only). */
+  depressedProfiles?: Set<number>;
 }
 
 // ============================================================================
@@ -817,7 +831,8 @@ function traceAccessChainsForComponent(
   sampleFieldY: (wx: number, wz: number, roadClass: number) => number,
   sampleTerrainY: (wx: number, wz: number) => number,
   maxChainM: number,
-  coverage?: LoadedTileCoverage
+  coverage?: LoadedTileCoverage,
+  experimental = false
 ): {
   accessSegs: WorldRoadSeg[];
   anchorKeys: Set<string>;
@@ -839,6 +854,8 @@ function traceAccessChainsForComponent(
   const checkAbutment = (seg: WorldRoadSeg, atStart: boolean) => {
     const ex = atStart ? seg.startX : seg.endX;
     const ez = atStart ? seg.startZ : seg.endZ;
+    const oppX = atStart ? seg.endX : seg.startX;
+    const oppZ = atStart ? seg.endZ : seg.startZ;
     const nx = atStart ? seg.xs[1] : seg.xs[seg.xs.length - 2];
     const nz = atStart ? seg.zs[1] : seg.zs[seg.zs.length - 2];
     const dirLen = Math.hypot(ex - nx, ez - nz) || 1;
@@ -851,6 +868,13 @@ function traceAccessChainsForComponent(
       const nb = nearScratch[j];
       if (nb.seg === seg && nb.atStart === atStart) continue;
       if (compSet.has(nb.seg)) {
+        if (experimental) {
+          if (nb.seg === seg) continue;
+          const nbx = nb.atStart ? nb.seg.startX : nb.seg.endX;
+          const nbz = nb.atStart ? nb.seg.startZ : nb.seg.endZ;
+          const dOpp = Math.hypot(nbx - oppX, nbz - oppZ);
+          if (nb.dist > dOpp) continue;
+        }
         hasSameCompBridge = true;
         break;
       }
@@ -1096,7 +1120,8 @@ function buildBridgeGroups(
   endpointGrid: EndpointSpatialGrid,
   sampleFieldY: (wx: number, wz: number, roadClass: number) => number,
   sampleTerrainY: (wx: number, wz: number) => number,
-  coverage?: LoadedTileCoverage
+  coverage?: LoadedTileCoverage,
+  experimental = false
 ): RawBridgeGroup[] {
   const n = bridgeRoads.length;
   if (n === 0) return [];
@@ -1154,7 +1179,8 @@ function buildBridgeGroups(
       sampleFieldY,
       sampleTerrainY,
       BRIDGE_APPROACH_MAX_CHAIN_M,
-      coverage
+      coverage,
+      experimental
     );
 
     groups.push({
@@ -1305,7 +1331,9 @@ function sampleObstacleClearanceAtPoint(
   bridgeCenterX = px,
   bridgeCenterZ = pz,
   bridgeSegDirX = 1,
-  bridgeSegDirZ = 0
+  bridgeSegDirZ = 0,
+  desnivelSkipLowerOsmIds?: ReadonlySet<number>,
+  desnivelDepressedLookup?: ReadonlyMap<number, ReadonlyArray<SolvedGroupEdge>>
 ): {
   minY: number;
   hasObstacle: boolean;
@@ -1356,6 +1384,8 @@ function sampleObstacleClearanceAtPoint(
     const o = roadScratch[i];
     if (o.isBridge || o.isTunnel || o.roadClass > MAX_VEHICULAR_ROAD_CLASS) continue;
     if (selfOsmIds.has(o.osmId)) continue;
+    // Skip lower roads that decisionDesnivel decided to sink beneath this at-grade upper span
+    if (desnivelSkipLowerOsmIds && desnivelSkipLowerOsmIds.has(o.osmId)) continue;
     // Only skip a directly-connected abutment approach right inside the abutment zone
     if (abutmentOsmIds.has(o.osmId) && distToNearestAbutment <= Math.max(o.halfW + selfHalfW + 1.5, 5.0)) {
       continue;
@@ -1392,6 +1422,11 @@ function sampleObstacleClearanceAtPoint(
             const sy = evalEdgeSurfaceAtPoint(qx, qz, solved, 0.5, selfGroupKey);
             if (sy !== null && sy > ry) ry = sy;
           }
+        }
+        const depEdges = desnivelDepressedLookup?.get(o.osmId);
+        if (depEdges && depEdges.length > 0) {
+          const depSample = projectOntoSolvedEdgeSample(qx, qz, depEdges, 2.5);
+          if (depSample && depSample.y < ry) ry = depSample.y;
         }
         const dep = roadDepressMap?.get(o.osmId) ?? 0;
         if (dep > 0) ry -= dep;
@@ -1971,7 +2006,14 @@ function solveSingleBridgeGroup(
   sampleTerrainY: (wx: number, wz: number) => number,
   accessRoadHeightLookup?: Map<number, Array<{ groupKey: string; edge: SolvedGroupEdge }>>,
   coverage?: LoadedTileCoverage,
-  experimental = false
+  experimental = false,
+  desnivelOpts?: {
+    role: 'a_nivel' | 'sube' | 'hunde';
+    offsetM: number;
+    skipLowerOsmIds: ReadonlySet<number>;
+    depressedLookup: ReadonlyMap<number, ReadonlyArray<SolvedGroupEdge>>;
+    depressedEdges: SolvedGroupEdge[];
+  }
 ): SolvedBridgeGroup {
   const selfOsmIds = new Set<number>(raw.osmIds);
   let activeRaw = raw;
@@ -2064,7 +2106,9 @@ function solveSingleBridgeGroup(
               nd.wx,
               nd.wz,
               btx,
-              btz
+              btz,
+              desnivelOpts?.skipLowerOsmIds,
+              desnivelOpts?.depressedLookup
             );
             if (res.hasObstacle) {
               anyObstacle = true;
@@ -2170,7 +2214,8 @@ function solveSingleBridgeGroup(
       sampleFieldY,
       sampleTerrainY,
       BRIDGE_APPROACH_EXTENDED_CHAIN_M,
-      coverage
+      coverage,
+      experimental
     );
     if (ext.accessSegs.length > activeRaw.accessSegs.length || ext.chainSides.some((s, i) => s.lengthM > (activeRaw.chainSides[i]?.lengthM ?? 0) + 1.0)) {
       extendedChain = true;
@@ -2273,7 +2318,7 @@ function solveSingleBridgeGroup(
   // the classic solver solves it cleanly or achieves higher clearance, fall back to the classic
   // solver's heights for this group and record it as pending. Side streets remain protected in
   // applyBridgeConstraints.
-  if (experimental && clrInfo.anyObstacle) {
+  if (experimental && clrInfo.anyObstacle && !desnivelOpts) {
     const fallback = tryFallbackToClassicBridgeSolutionExperimental(
       nodes,
       impossible,
@@ -2403,6 +2448,7 @@ function solveSingleBridgeGroup(
     impossibleCause,
     chainSides: activeRaw.chainSides,
     ...(experimental ? { underpassRelation: clrInfo.relation } : {}),
+    ...(desnivelOpts ? { desnivelRole: desnivelOpts.role, desnivelOffsetM: desnivelOpts.offsetM } : {}),
     spanM: Number(activeRaw.totalBridgeLen.toFixed(1)),
     bboxMinX,
     bboxMaxX,
@@ -2424,6 +2470,10 @@ function solveSingleBridgeGroup(
     bboxMinZ,
     bboxMaxZ,
     underpassDepressions: underpassDepressions.length > 0 ? underpassDepressions : undefined,
+    desnivelDepressedEdges:
+      desnivelOpts && desnivelOpts.depressedEdges.length > 0
+        ? desnivelOpts.depressedEdges
+        : undefined,
   };
 }
 
@@ -2582,20 +2632,141 @@ export function solveBridgeGroupsInWorld(
   experimental = false
 ): Map<string, SolvedBridgeGroup> {
   const { sampleTerrainY, sampleFieldY } = makeWorldTerrainSampler(ctx);
-  const { bridgeRoads, roadGrid, endpointGrid, railGrid, waterGrid } =
+  const { allRoads, bridgeRoads, roadGrid, endpointGrid, railGrid, waterGrid } =
     buildWorldSegmentsAndObstacles(ctx, sampleTerrainY);
   const result = new Map<string, SolvedBridgeGroup>();
   if (bridgeRoads.length === 0) return result;
 
   const coverage = buildLoadedTileCoverage(ctx);
-  const rawGroups = buildBridgeGroups(bridgeRoads, endpointGrid, sampleFieldY, sampleTerrainY, coverage);
+  const rawGroups = buildBridgeGroups(bridgeRoads, endpointGrid, sampleFieldY, sampleTerrainY, coverage, experimental);
   if (rawGroups.length === 0) return result;
 
-  const tileEntries = Array.from(ctx.tiles.values());
+  const tileEntries = Array.from(ctx.tiles.values()).sort((a, b) => a.key.localeCompare(b.key));
   const halfTileSizeM = ctx.tileSizeM * 0.5;
+
+  // Experimental-only: compute grade-separation decisions & depressed-road world profiles
+  let desnivel: DesnivelAnalysisResult | null = null;
+  let depressedRes: ReturnType<typeof solveDepressedRoadsFromDecisions> | null = null;
+  const desnivelOptsByGroup = new Array<{
+    role: 'a_nivel' | 'sube' | 'hunde';
+    offsetM: number;
+    skipLowerOsmIds: ReadonlySet<number>;
+    depressedLookup: ReadonlyMap<number, ReadonlyArray<SolvedGroupEdge>>;
+    depressedEdges: SolvedGroupEdge[];
+  } | undefined>(rawGroups.length);
+
+  if (experimental) {
+    desnivel = computeDesnivelDecisions(collectDesnivelRoadInputsFromTiles(tileEntries));
+    if (desnivel.crossings.length > 0) {
+      depressedRes = solveDepressedRoadsFromDecisions(desnivel, allRoads, sampleFieldY, {
+        hasCoverageAt: coverage.hasAt,
+      });
+      for (let i = 0; i < rawGroups.length; i++) {
+        const rg = rawGroups[i];
+        let gMinX = Infinity, gMaxX = -Infinity, gMinZ = Infinity, gMaxZ = -Infinity;
+        for (let si = 0; si < rg.bridgeSegs.length; si++) {
+          const s = rg.bridgeSegs[si];
+          if (s.minX < gMinX) gMinX = s.minX;
+          if (s.maxX > gMaxX) gMaxX = s.maxX;
+          if (s.minZ < gMinZ) gMinZ = s.minZ;
+          if (s.maxZ > gMaxZ) gMaxZ = s.maxZ;
+        }
+        const matchedNodes: DesnivelAnalysisResult['nodes'][number][] = [];
+        for (let ni = 0; ni < desnivel.nodes.length; ni++) {
+          const nd = desnivel.nodes[ni];
+          if (!nd.isBridgeSpan) continue;
+          if (
+            nd.bboxMaxX + 2.0 < gMinX || nd.bboxMinX - 2.0 > gMaxX ||
+            nd.bboxMaxZ + 2.0 < gMinZ || nd.bboxMinZ - 2.0 > gMaxZ
+          ) {
+            continue;
+          }
+          if (!rg.osmIds.some((id) => nd.osmIds.includes(id))) continue;
+          matchedNodes.push(nd);
+        }
+        if (matchedNodes.length === 0) continue;
+
+        const hasSube = matchedNodes.some((nd) => nd.role === 'sube');
+        const hasHunde = matchedNodes.some((nd) => nd.role === 'hunde');
+        const role: 'a_nivel' | 'sube' | 'hunde' = hasSube ? 'sube' : hasHunde ? 'hunde' : 'a_nivel';
+        let offsetM = matchedNodes[0].offsetM;
+        for (let mi = 1; mi < matchedNodes.length; mi++) {
+          if (matchedNodes[mi].offsetM > offsetM) offsetM = matchedNodes[mi].offsetM;
+        }
+
+        const aNivelKeys = new Set<string>();
+        for (let mi = 0; mi < matchedNodes.length; mi++) {
+          if (matchedNodes[mi].role === 'a_nivel') aNivelKeys.add(matchedNodes[mi].key);
+        }
+        const skipLowerOsmIds = new Set<number>();
+        if (aNivelKeys.size > 0) {
+          for (let ci = 0; ci < desnivel.crossings.length; ci++) {
+            const c = desnivel.crossings[ci];
+            if (
+              aNivelKeys.has(c.upperKey) &&
+              (c.mode === 'deprimido' || c.mode === 'tunel_o_capa_neg')
+            ) {
+              for (let li = 0; li < c.lowerOsmIds.length; li++) {
+                skipLowerOsmIds.add(c.lowerOsmIds[li]);
+              }
+            }
+          }
+        }
+
+        const depEdgeSet = new Set<SolvedGroupEdge>();
+        for (let oi = 0; oi < rg.osmIds.length; oi++) {
+          const list = depressedRes.edgesByUpperOsmId.get(rg.osmIds[oi]);
+          if (!list) continue;
+          for (let ei = 0; ei < list.length; ei++) depEdgeSet.add(list[ei]);
+        }
+
+        desnivelOptsByGroup[i] = {
+          role,
+          offsetM,
+          skipLowerOsmIds,
+          depressedLookup: depressedRes.edgesByOsmId,
+          depressedEdges: Array.from(depEdgeSet),
+        };
+      }
+    }
+  }
+
+  const hasDesnivel = Boolean(experimental && desnivel && desnivel.crossings.length > 0);
   const groupFingerprints = new Array<string>(rawGroups.length);
   for (let i = 0; i < rawGroups.length; i++) {
-    groupFingerprints[i] = computeRawGroupFingerprint(rawGroups[i], tileEntries, halfTileSizeM);
+    let fp = computeRawGroupFingerprint(rawGroups[i], tileEntries, halfTileSizeM);
+    if (hasDesnivel) {
+      const opts = desnivelOptsByGroup[i];
+      if (opts && opts.depressedEdges.length > 0) {
+        let dMinX = Infinity, dMaxX = -Infinity, dMinZ = Infinity, dMaxZ = -Infinity;
+        for (let ei = 0; ei < opts.depressedEdges.length; ei++) {
+          const e = opts.depressedEdges[ei];
+          for (let k = 0; k < e.xs.length; k++) {
+            const x = e.xs[k];
+            const z = e.zs[k];
+            if (x < dMinX) dMinX = x;
+            if (x > dMaxX) dMaxX = x;
+            if (z < dMinZ) dMinZ = z;
+            if (z > dMaxZ) dMaxZ = z;
+          }
+        }
+        const extraKeys = new Set<string>(fp === 'empty' ? [] : fp.split(','));
+        for (let ti = 0; ti < tileEntries.length; ti++) {
+          const te = tileEntries[ti];
+          if (
+            te.centerX + halfTileSizeM >= dMinX - BRIDGE_TILE_MARGIN_M &&
+            te.centerX - halfTileSizeM <= dMaxX + BRIDGE_TILE_MARGIN_M &&
+            te.centerZ + halfTileSizeM >= dMinZ - BRIDGE_TILE_MARGIN_M &&
+            te.centerZ - halfTileSizeM <= dMaxZ + BRIDGE_TILE_MARGIN_M
+          ) {
+            extraKeys.add(te.key);
+          }
+        }
+        fp = extraKeys.size > 0 ? Array.from(extraKeys).sort().join(',') : fp;
+      }
+      fp = `${fp}:d1`;
+    }
+    groupFingerprints[i] = fp;
   }
 
   // Per-group cache lookup (shared across neighboring tiles & workers via group-local fingerprint)
@@ -2684,7 +2855,8 @@ export function solveBridgeGroupsInWorld(
         sampleTerrainY,
         prevAccessLookup,
         coverage,
-        experimental
+        experimental,
+        desnivelOptsByGroup[i]
       );
       nextList.push(solved);
       const prev = prevByKey.get(rg.groupKey);
@@ -3250,6 +3422,7 @@ export function solveBridgeProfilesFromApproaches(
   const pillarsByProfile = new Map<number, BridgePillarSpec[]>();
   const justifiedHighBridge = new Set<number>();
   const modifiedAccessProfiles = new Set<number>();
+  const depressedProfiles = new Set<number>();
   const raisedJunctionIds = new Set<string>();
   const groupInfoByOsmId = new Map<number, BridgeGroupInfo>();
   const groupsList: BridgeGroupInfo[] = [];
@@ -3350,16 +3523,68 @@ export function solveBridgeProfilesFromApproaches(
     }
   });
 
+  // 1a. Collect depressed-road world profiles from decisionDesnivel (experimental only)
+  const desnivelDepByOsm = new Map<number, SolvedGroupEdge[]>();
+  if (experimental) {
+    const seenDepEdgeKey = new Set<string>();
+    solvedGroups.forEach((sg) => {
+      if (!sg.desnivelDepressedEdges) return;
+      for (let i = 0; i < sg.desnivelDepressedEdges.length; i++) {
+        const edge = sg.desnivelDepressedEdges[i];
+        if (seenDepEdgeKey.has(edge.edgeKey)) continue;
+        seenDepEdgeKey.add(edge.edgeKey);
+        let arr = desnivelDepByOsm.get(edge.osmId);
+        if (!arr) {
+          arr = [];
+          desnivelDepByOsm.set(edge.osmId, arr);
+        }
+        arr.push(edge);
+      }
+    });
+  }
+
   // 1b. Apply solved ramp profiles AND underpass depressions to NON-BRIDGE road profiles in this tile
   for (let i = 0; i < profiles.length; i++) {
     const p = profiles[i];
     if (p.isBridge || p.road.tunnel || p.count < 2) continue;
+    const desnivelDepEdges = experimental ? desnivelDepByOsm.get(p.road.osmId) : undefined;
     const grps = accessGroupByOsm.get(p.road.osmId);
     const deps = underpassDepsByOsm.get(p.road.osmId);
-    if ((!grps || grps.length === 0) && (!deps || deps.length === 0)) continue;
+    if ((!desnivelDepEdges || desnivelDepEdges.length === 0) && (!grps || grps.length === 0) && (!deps || deps.length === 0)) continue;
 
     let changed = false;
-    if (grps && grps.length > 0) {
+    let isDepressedByDesnivel = false;
+    if (desnivelDepEdges && desnivelDepEdges.length > 0) {
+      for (let k = 0; k < p.count; k++) {
+        const wx = p.xs[k] + tileCenterX;
+        const wz = p.zs[k] + tileCenterZ;
+        let bestTargetY: number | null = null;
+        let bestBlend = 0;
+        for (let ei = 0; ei < desnivelDepEdges.length; ei++) {
+          const sample = projectOntoSolvedEdgeSample(wx, wz, [desnivelDepEdges[ei]], 1.5);
+          if (!sample) continue;
+          const drop = sample.groundY - sample.y;
+          if (drop <= 0.02) continue;
+          const blend = drop >= 0.5 ? 1.0 : (drop - 0.02) / 0.48;
+          const targetY = p.ys[k] - (p.ys[k] - sample.y) * blend;
+          if (targetY < p.ys[k] - 0.005 && (bestTargetY === null || targetY < bestTargetY)) {
+            bestTargetY = targetY;
+            bestBlend = blend;
+          }
+        }
+        if (bestTargetY !== null) {
+          p.ys[k] = bestTargetY;
+          p.leftYs[k] = p.leftYs[k] * (1 - bestBlend) + bestTargetY * bestBlend;
+          p.rightYs[k] = p.rightYs[k] * (1 - bestBlend) + bestTargetY * bestBlend;
+          changed = true;
+          isDepressedByDesnivel = true;
+        }
+      }
+      if (isDepressedByDesnivel) {
+        depressedProfiles.add(i);
+      }
+    }
+    if (!isDepressedByDesnivel && grps && grps.length > 0) {
       for (let k = 0; k < p.count; k++) {
         const wx = p.xs[k] + tileCenterX;
         const wz = p.zs[k] + tileCenterZ;
@@ -3672,6 +3897,9 @@ export function solveBridgeProfilesFromApproaches(
             adz / al
           );
         }
+        if (experimental && depressedProfiles.has(acc.idx)) {
+          return;
+        }
         if (!allowLiftAcc) {
           return;
         }
@@ -3768,6 +3996,7 @@ export function solveBridgeProfilesFromApproaches(
   modifiedAccessProfiles.forEach((mi) => {
     const ap = profiles[mi];
     if (!ap || ap.isBridge || ap.count < 3) return;
+    if (experimental && depressedProfiles.has(mi)) return;
     const bind = bindings[mi];
     const lockStart =
       Boolean(bind?.startJunction && bind?.startLeg) || lockedBorderOrAbutment(ap, 0);
@@ -3805,6 +4034,7 @@ export function solveBridgeProfilesFromApproaches(
     for (let i = 0; i < profiles.length; i++) {
       const bp = profiles[i];
       if (!bp.isBridge || bp.count < 2) continue;
+      const isPedBridge = bp.road.roadClass > MAX_VEHICULAR_ROAD_CLASS;
       if (experimental) {
         const bpInfo = groupInfoByOsmId.get(bp.road.osmId);
         if (bpInfo && !bpInfo.hasObstacle) continue;
@@ -3822,13 +4052,19 @@ export function solveBridgeProfilesFromApproaches(
         const bl = Math.hypot(bdx, bdz) || 1;
         const bind = bindings[i];
         const boundJ = e === 0 ? bind?.startJunction : bind?.endJunction;
-        if (!experimental || (boundJ && shouldLiftJunctionAtBridgeAbutmentExperimental(boundJ, bdx / bl, bdz / bl))) {
+        if (
+          !experimental ||
+          (boundJ &&
+            !(isPedBridge && boundJ.legs.some((l) => l.roadClass <= MAX_VEHICULAR_ROAD_CLASS)) &&
+            shouldLiftJunctionAtBridgeAbutmentExperimental(boundJ, bdx / bl, bdz / bl))
+        ) {
           considerJunc(boundJ, ex, ez, ey);
         }
         // Also catch un-bound junctions whose polygon / leg cut sits within 6 m of the bridge abutment
         for (let ji = 0; ji < junctions.length; ji++) {
           const j = junctions[ji];
           if (Math.hypot(j.centerX - ex, j.centerZ - ez) > 20) continue;
+          if (experimental && isPedBridge && j.legs.some((l) => l.roadClass <= MAX_VEHICULAR_ROAD_CLASS)) continue;
           if (experimental && !shouldLiftJunctionAtBridgeAbutmentExperimental(j, bdx / bl, bdz / bl)) continue;
           let near = false;
           for (let li = 0; li < j.legs.length; li++) {
@@ -3858,7 +4094,8 @@ export function solveBridgeProfilesFromApproaches(
       profiles,
       bindings,
       modifiedAccessProfiles,
-      recomputeNormals
+      recomputeNormals,
+      depressedProfiles
     );
   }
 
@@ -3875,5 +4112,6 @@ export function solveBridgeProfilesFromApproaches(
     impossibleBridges,
     solvedGroups,
     raisedJunctionIds,
+    ...(experimental && depressedProfiles.size > 0 ? { depressedProfiles } : {}),
   };
 }

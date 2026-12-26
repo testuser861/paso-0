@@ -1,8 +1,14 @@
 import type { ConformedRoadProfile, RetainingWallPolyline } from '../aburraGeometry';
 import type { SolvedBridgeGroup, SolvedGroupEdge } from '../bridgeSolver';
 import type { ComputedJunction, ProfileEndpointBinding } from '../roadJunctions';
-import { evalJunctionSurfaceY } from '../roadJunctions';
+import { evalJunctionSurfaceY, MAX_VEHICULAR_ROAD_CLASS } from '../roadJunctions';
 import type { DecodedHeightGrid } from '../types';
+import {
+  DESNIVEL_CONNECT_TOL_M,
+  DESNIVEL_LEVEL_STEP_M,
+  DESNIVEL_MAX_RAMP_SLOPE,
+  type DesnivelAnalysisResult,
+} from './decisionDesnivel';
 import { pointToSegDist2D, unitDir2D } from './topologiaCruces';
 
 /**
@@ -273,7 +279,8 @@ export function relockModifiedAccessRoadsToJunctionsExperimental(
   profiles: ReadonlyArray<ConformedRoadProfile>,
   bindings: ReadonlyArray<ProfileEndpointBinding>,
   modifiedAccessProfiles: ReadonlySet<number>,
-  recomputeNormals: (p: ConformedRoadProfile) => void
+  recomputeNormals: (p: ConformedRoadProfile) => void,
+  skipProfiles?: ReadonlySet<number>
 ): void {
   const smoothstep01 = (t: number): number => {
     const c = t <= 0 ? 0 : t >= 1 ? 1 : t;
@@ -290,6 +297,7 @@ export function relockModifiedAccessRoadsToJunctionsExperimental(
     return false;
   };
   modifiedAccessProfiles.forEach((mi) => {
+    if (skipProfiles && skipProfiles.has(mi)) return;
     const ap = profiles[mi];
     if (!ap || ap.isBridge || ap.road.tunnel || ap.count < 2) return;
     const bind = bindings[mi];
@@ -487,3 +495,871 @@ export function reconcileCutWallsWithGradedTerrain(
 
   return out;
 }
+
+// ============================================================================
+// Grade-separation depressed-road world-space solver (experimental only)
+// ============================================================================
+
+export interface DepressedRoadSegInput {
+  id: string;
+  tileKey: string;
+  roadIdx: number;
+  osmId: number;
+  isBridge: boolean;
+  isTunnel: boolean;
+  layer: number;
+  roadClass: number;
+  halfW: number;
+  xs: Float64Array;
+  zs: Float64Array;
+  dists: Float64Array;
+  totalLen: number;
+  startX: number;
+  startZ: number;
+  endX: number;
+  endZ: number;
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+}
+
+export interface DepressedRoadsSolveResult {
+  edges: SolvedGroupEdge[];
+  edgesByOsmId: Map<number, SolvedGroupEdge[]>;
+  edgesByUpperOsmId: Map<number, SolvedGroupEdge[]>;
+  /** Set of osmIds that have at least one depressed edge segment. */
+  depressedOsmIds: Set<number>;
+}
+
+interface DepEndpointRef {
+  seg: DepressedRoadSegInput;
+  atStart: boolean;
+  x: number;
+  z: number;
+}
+
+function depSnapKey(x: number, z: number, cellM: number): string {
+  return `${Math.round(x / cellM)}_${Math.round(z / cellM)}`;
+}
+
+function depBboxOverlap(
+  aMinX: number, aMaxX: number, aMinZ: number, aMaxZ: number,
+  bMinX: number, bMaxX: number, bMinZ: number, bMaxZ: number,
+  pad = 2.0
+): boolean {
+  return !(aMaxX + pad < bMinX || bMaxX + pad < aMinX || aMaxZ + pad < bMinZ || bMaxZ + pad < aMinZ);
+}
+
+function depEndDir(seg: DepressedRoadSegInput, atStart: boolean): { x: number; z: number } {
+  const n = seg.xs.length;
+  const ex = atStart ? seg.startX : seg.endX;
+  const ez = atStart ? seg.startZ : seg.endZ;
+  const px = atStart ? seg.xs[1] : seg.xs[n - 2];
+  const pz = atStart ? seg.zs[1] : seg.zs[n - 2];
+  const len = Math.hypot(ex - px, ez - pz) || 1;
+  return { x: (ex - px) / len, z: (ez - pz) / len };
+}
+
+/**
+ * Computes smooth, border-invariant, world-space depressed road profiles from `decisionDesnivel`
+ * decisions (experimental only).
+ *
+ * General rules (no OSM IDs, no hardcoded coordinates):
+ * - Lowers every crossing road marked `role === 'hunde'` (`deprimido` / `tunel_o_capa_neg`) to
+ *   `upperGroundY - gapM` (typically `6.7 m` below the street-level upper road).
+ * - Bridges closely-spaced crossings on the same connected road (`<= 2 * minRampLen`) as a
+ *   smooth flat trench with no rollercoaster hump.
+ * - Traces outward ONLY along each depressed road's direct collinear continuation (`same osmId`
+ *   first, else `dot >= 0.50`) so orthogonal surface side streets are NEVER dragged down.
+ * - Protects ground roads connected directly to any `a_nivel` bridge span abutment (e.g. a
+ *   street-level roundabout ring) so they can never be pulled into a trench.
+ * - Links `hunde`-to-`hunde` T-junctions inside the depressed zone so ramps/exits entering
+ *   inside the trench sink smoothly with the main road.
+ * - Enforces ramps `<= 8%`, relaxing per connected component to `<= 12%` only when a pin/dead-end
+ *   cannot be reached within `8%`, plus `4% / 5 m` vertical-curve smoothing.
+ */
+export function solveDepressedRoadsFromDecisions(
+  desnivel: DesnivelAnalysisResult,
+  allRoads: ReadonlyArray<DepressedRoadSegInput>,
+  sampleFieldY: (wx: number, wz: number, roadClass: number) => number,
+  options?: {
+    hasCoverageAt?: (wx: number, wz: number) => boolean;
+    maxSlopeBase?: number;
+    maxSlopeRelaxed?: number;
+    maxTraceM?: number;
+    spacingM?: number;
+    roadSurfaceLiftM?: number;
+  }
+): DepressedRoadsSolveResult {
+  const empty: DepressedRoadsSolveResult = {
+    edges: [],
+    edgesByOsmId: new Map(),
+    edgesByUpperOsmId: new Map(),
+    depressedOsmIds: new Set(),
+  };
+
+  const depressCrossings = desnivel.crossings.filter(
+    (c) => c.mode === 'deprimido' || c.mode === 'tunel_o_capa_neg'
+  );
+  if (depressCrossings.length === 0 || allRoads.length === 0) return empty;
+
+  const maxSlopeBase = options?.maxSlopeBase ?? DESNIVEL_MAX_RAMP_SLOPE; // 0.08
+  const maxSlopeRelaxed = options?.maxSlopeRelaxed ?? 0.12;
+  const maxTraceM = options?.maxTraceM ?? 250.0;
+  const spacingM = options?.spacingM ?? 2.0;
+  const roadSurfaceLiftM = options?.roadSurfaceLiftM ?? 0.15;
+  const hasCoverageAt = options?.hasCoverageAt;
+  const connectTol = DESNIVEL_CONNECT_TOL_M;
+
+  // 1. Identify all `a_nivel` bridge span abutments so any surface road attached to them is protected
+  const aNivelBridgeAbutments: Array<{ x: number; z: number }> = [];
+  const aNivelBridgeOsmSet = new Set<number>();
+  for (let i = 0; i < desnivel.nodes.length; i++) {
+    const nd = desnivel.nodes[i];
+    if (nd.isBridgeSpan && nd.role === 'a_nivel') {
+      for (let oi = 0; oi < nd.osmIds.length; oi++) aNivelBridgeOsmSet.add(nd.osmIds[oi]);
+    }
+  }
+  const bridgeSegsANivel: DepressedRoadSegInput[] = [];
+  for (let i = 0; i < allRoads.length; i++) {
+    const s = allRoads[i];
+    if (s.isBridge && aNivelBridgeOsmSet.has(s.osmId)) {
+      bridgeSegsANivel.push(s);
+    }
+  }
+  for (let i = 0; i < bridgeSegsANivel.length; i++) {
+    const s = bridgeSegsANivel[i];
+    const pts: Array<[number, number]> = [
+      [s.startX, s.startZ],
+      [s.endX, s.endZ],
+    ];
+    for (let e = 0; e < 2; e++) {
+      const [ex, ez] = pts[e];
+      let touchesOtherBridge = false;
+      for (let j = 0; j < bridgeSegsANivel.length; j++) {
+        if (i === j) continue;
+        const o = bridgeSegsANivel[j];
+        if (
+          Math.hypot(o.startX - ex, o.startZ - ez) <= connectTol ||
+          Math.hypot(o.endX - ex, o.endZ - ez) <= connectTol
+        ) {
+          touchesOtherBridge = true;
+          break;
+        }
+      }
+      if (!touchesOtherBridge) aNivelBridgeAbutments.push({ x: ex, z: ez });
+    }
+  }
+
+  // Build spatial grid of all non-bridge vehicular road endpoints
+  const epCellM = 4.0;
+  const epBuckets = new Map<string, DepEndpointRef[]>();
+  const insertEp = (ref: DepEndpointRef) => {
+    const k = `${Math.floor(ref.x / epCellM)}_${Math.floor(ref.z / epCellM)}`;
+    let arr = epBuckets.get(k);
+    if (!arr) {
+      arr = [];
+      epBuckets.set(k, arr);
+    }
+    arr.push(ref);
+  };
+  const findNearEp = (wx: number, wz: number, tol: number): DepEndpointRef[] => {
+    const out: DepEndpointRef[] = [];
+    const c0 = Math.floor((wx - tol) / epCellM);
+    const c1 = Math.floor((wx + tol) / epCellM);
+    const r0 = Math.floor((wz - tol) / epCellM);
+    const r1 = Math.floor((wz + tol) / epCellM);
+    const tolSq = tol * tol;
+    for (let r = r0; r <= r1; r++) {
+      for (let c = c0; c <= c1; c++) {
+        const list = epBuckets.get(`${c}_${r}`);
+        if (!list) continue;
+        for (let i = 0; i < list.length; i++) {
+          const ref = list[i];
+          const dx = ref.x - wx;
+          const dz = ref.z - wz;
+          if (dx * dx + dz * dz <= tolSq) out.push(ref);
+        }
+      }
+    }
+    out.sort((a, b) => a.seg.osmId - b.seg.osmId || a.seg.id.localeCompare(b.seg.id));
+    return out;
+  };
+
+  // Identify pinned ground nodes & hunde nodes
+  const hundeNodes = desnivel.nodes.filter((nd) => !nd.isBridgeSpan && nd.role === 'hunde' && nd.offsetM < -0.05);
+  if (hundeNodes.length === 0) return empty;
+  const pinnedNodes = desnivel.nodes.filter((nd) => !nd.isBridgeSpan && nd.pinnedGround);
+
+  const hundeNodeBySeg = new Map<DepressedRoadSegInput, typeof hundeNodes[number]>();
+  const protectedSegs = new Set<DepressedRoadSegInput>();
+  const groundVehSegs: DepressedRoadSegInput[] = [];
+
+  for (let i = 0; i < allRoads.length; i++) {
+    const s = allRoads[i];
+    if (s.isBridge || s.roadClass > MAX_VEHICULAR_ROAD_CLASS) continue;
+    // Check pinned ground
+    let isPinned = false;
+    for (let ni = 0; ni < pinnedNodes.length; ni++) {
+      const pn = pinnedNodes[ni];
+      if (
+        pn.layer === s.layer &&
+        pn.osmIds.includes(s.osmId) &&
+        depBboxOverlap(s.minX, s.maxX, s.minZ, s.maxZ, pn.bboxMinX, pn.bboxMaxX, pn.bboxMinZ, pn.bboxMaxZ, 1.0)
+      ) {
+        isPinned = true;
+        break;
+      }
+    }
+    // Check hunde match
+    let matchedHunde: typeof hundeNodes[number] | null = null;
+    if (!isPinned) {
+      for (let ni = 0; ni < hundeNodes.length; ni++) {
+        const hn = hundeNodes[ni];
+        if (
+          hn.layer === s.layer &&
+          hn.osmIds.includes(s.osmId) &&
+          depBboxOverlap(s.minX, s.maxX, s.minZ, s.maxZ, hn.bboxMinX, hn.bboxMaxX, hn.bboxMinZ, hn.bboxMaxZ, 1.0)
+        ) {
+          matchedHunde = hn;
+          break;
+        }
+      }
+    }
+    // Check if attached to an a_nivel bridge abutment (never drag street-level roundabout ring)
+    let touchesANivelAbut = false;
+    if (!matchedHunde) {
+      for (let ai = 0; ai < aNivelBridgeAbutments.length; ai++) {
+        const ab = aNivelBridgeAbutments[ai];
+        if (
+          Math.hypot(s.startX - ab.x, s.startZ - ab.z) <= connectTol ||
+          Math.hypot(s.endX - ab.x, s.endZ - ab.z) <= connectTol
+        ) {
+          touchesANivelAbut = true;
+          break;
+        }
+      }
+    }
+    if (isPinned || touchesANivelAbut) {
+      protectedSegs.add(s);
+    } else if (matchedHunde) {
+      hundeNodeBySeg.set(s, matchedHunde);
+    }
+    groundVehSegs.push(s);
+    if (!s.isTunnel) {
+      insertEp({ seg: s, atStart: true, x: s.startX, z: s.startZ });
+      insertEp({ seg: s, atStart: false, x: s.endX, z: s.endZ });
+    }
+  }
+
+  const hundeSegs = Array.from(hundeNodeBySeg.keys()).sort((a, b) => a.osmId - b.osmId || a.id.localeCompare(b.id));
+  if (hundeSegs.length === 0) return empty;
+
+  // 2. Trace outward from open ends of hundeSegs along direct collinear continuations ONLY
+  const includedSet = new Set<DepressedRoadSegInput>(hundeSegs);
+  const farAnchorKeys = new Set<string>();
+
+  const traceFromEnd = (startSeg: DepressedRoadSegInput, atStart: boolean) => {
+    const startX = atStart ? startSeg.startX : startSeg.endX;
+    const startZ = atStart ? startSeg.startZ : startSeg.endZ;
+    const out = depEndDir(startSeg, atStart);
+
+    const nearInit = findNearEp(startX, startZ, connectTol);
+    const sameHundeConnected = nearInit.some(
+      (r) => r.seg !== startSeg && hundeNodeBySeg.has(r.seg)
+    );
+    if (sameHundeConnected) return;
+
+    const cands: Array<{ seg: DepressedRoadSegInput; atStart: boolean; dot: number; sameOsm: boolean }> = [];
+    for (let i = 0; i < nearInit.length; i++) {
+      const nb = nearInit[i];
+      if (nb.seg === startSeg || nb.seg.isBridge || protectedSegs.has(nb.seg)) continue;
+      const inDir = depEndDir(nb.seg, nb.atStart);
+      const dot = inDir.x * out.x + inDir.z * out.z;
+      const sameOsm = nb.seg.osmId === startSeg.osmId;
+      if (!sameOsm && dot < 0.5) continue;
+      cands.push({ seg: nb.seg, atStart: nb.atStart, dot, sameOsm });
+    }
+    if (cands.length === 0) return;
+
+    cands.sort((a, b) => {
+      if (a.sameOsm !== b.sameOsm) return a.sameOsm ? -1 : 1;
+      if (b.dot !== a.dot) return b.dot - a.dot;
+      return a.seg.osmId - b.seg.osmId;
+    });
+
+    const seen = new Set<DepressedRoadSegInput>([startSeg]);
+    let cur = cands[0];
+    let distSoFar = 0;
+    while (cur && distSoFar < maxTraceM) {
+      if (seen.has(cur.seg)) break;
+      seen.add(cur.seg);
+      includedSet.add(cur.seg);
+      distSoFar += cur.seg.totalLen;
+      const exitAtStart = !cur.atStart;
+      const ox = exitAtStart ? cur.seg.startX : cur.seg.endX;
+      const oz = exitAtStart ? cur.seg.startZ : cur.seg.endZ;
+      if (distSoFar >= maxTraceM) {
+        farAnchorKeys.add(depSnapKey(ox, oz, 0.5));
+        break;
+      }
+      if (hasCoverageAt) {
+        const probes: Array<[number, number]> = [[ox + 3, oz], [ox - 3, oz], [ox, oz + 3], [ox, oz - 3]];
+        if (probes.some(([px, pz]) => !hasCoverageAt(px, pz))) {
+          farAnchorKeys.add(depSnapKey(ox, oz, 0.5));
+          break;
+        }
+      }
+      const fwd = depEndDir(cur.seg, exitAtStart);
+      const nextNear = findNearEp(ox, oz, connectTol);
+      const nextCands: Array<{ seg: DepressedRoadSegInput; atStart: boolean; dot: number; sameOsm: boolean }> = [];
+      for (let i = 0; i < nextNear.length; i++) {
+        const nb = nextNear[i];
+        if (nb.seg === cur.seg || nb.seg.isBridge || protectedSegs.has(nb.seg) || seen.has(nb.seg)) continue;
+        const inDir = depEndDir(nb.seg, nb.atStart);
+        const dot = inDir.x * fwd.x + inDir.z * fwd.z;
+        const sameOsm = nb.seg.osmId === cur.seg.osmId;
+        if (!sameOsm && dot < 0.5) continue;
+        nextCands.push({ seg: nb.seg, atStart: nb.atStart, dot, sameOsm });
+      }
+      if (nextCands.length === 0) {
+        farAnchorKeys.add(depSnapKey(ox, oz, 0.5));
+        break;
+      }
+      nextCands.sort((a, b) => {
+        if (a.sameOsm !== b.sameOsm) return a.sameOsm ? -1 : 1;
+        if (b.dot !== a.dot) return b.dot - a.dot;
+        return a.seg.osmId - b.seg.osmId;
+      });
+      cur = nextCands[0];
+    }
+  };
+
+  for (let i = 0; i < hundeSegs.length; i++) {
+    traceFromEnd(hundeSegs[i], true);
+    traceFromEnd(hundeSegs[i], false);
+  }
+
+  const includedSegs = Array.from(includedSet).sort((a, b) => a.osmId - b.osmId || a.id.localeCompare(b.id));
+
+  // 3. Sample all included segments every `spacingM` into a unified 1D graph
+  interface DepNode {
+    idx: number;
+    wx: number;
+    wz: number;
+    groundY: number;
+    targetMaxY: number;
+    envY: number;
+    y: number;
+    isCrossing: boolean;
+    isAnchor: boolean;
+    distFromCrossing: number;
+    neighbors: Array<{ to: number; ds: number }>;
+    osmIds: Set<number>;
+  }
+  interface DepEdgeRef {
+    seg: DepressedRoadSegInput;
+    nodeIndices: number[];
+    dists: number[];
+  }
+
+  const nodes: DepNode[] = [];
+  const nodeMap = new Map<string, number>();
+  const getOrCreateNode = (wx: number, wz: number, roadClass: number, osmId: number): number => {
+    const key = depSnapKey(wx, wz, 0.25);
+    const existing = nodeMap.get(key);
+    if (existing !== undefined) {
+      nodes[existing].osmIds.add(osmId);
+      return existing;
+    }
+    const groundY = sampleFieldY(wx, wz, roadClass) + roadSurfaceLiftM;
+    const idx = nodes.length;
+    nodes.push({
+      idx,
+      wx: Math.round(wx * 10) * 0.1,
+      wz: Math.round(wz * 10) * 0.1,
+      groundY,
+      targetMaxY: groundY,
+      envY: groundY,
+      y: groundY,
+      isCrossing: false,
+      isAnchor: false,
+      distFromCrossing: Infinity,
+      neighbors: [],
+      osmIds: new Set([osmId]),
+    });
+    nodeMap.set(key, idx);
+    return idx;
+  };
+
+  const edgeRefs: DepEdgeRef[] = [];
+  for (let si = 0; si < includedSegs.length; si++) {
+    const seg = includedSegs[si];
+    const outX: number[] = [];
+    const outZ: number[] = [];
+    const outD: number[] = [];
+    for (let i = 0; i < seg.xs.length - 1; i++) {
+      const ax = seg.xs[i];
+      const az = seg.zs[i];
+      const bx = seg.xs[i + 1];
+      const bz = seg.zs[i + 1];
+      const d0 = seg.dists[i];
+      const segLen = Math.hypot(bx - ax, bz - az);
+      const steps = Math.max(1, Math.ceil(segLen / spacingM));
+      for (let s = 0; s < steps; s++) {
+        const t = s / steps;
+        outX.push(ax + (bx - ax) * t);
+        outZ.push(az + (bz - az) * t);
+        outD.push(d0 + segLen * t);
+      }
+    }
+    outX.push(seg.xs[seg.xs.length - 1]);
+    outZ.push(seg.zs[seg.zs.length - 1]);
+    outD.push(seg.dists[seg.dists.length - 1]);
+
+    const idxs: number[] = [];
+    const ds: number[] = [];
+    for (let k = 0; k < outX.length; k++) {
+      const ni = getOrCreateNode(outX[k], outZ[k], seg.roadClass, seg.osmId);
+      if (idxs.length === 0 || idxs[idxs.length - 1] !== ni) {
+        idxs.push(ni);
+        ds.push(outD[k]);
+      }
+    }
+    if (idxs.length < 2) continue;
+    edgeRefs.push({ seg, nodeIndices: idxs, dists: ds });
+    for (let k = 0; k < idxs.length - 1; k++) {
+      const a = nodes[idxs[k]];
+      const b = nodes[idxs[k + 1]];
+      const segDs = Math.max(0.05, ds[k + 1] - ds[k]);
+      a.neighbors.push({ to: b.idx, ds: segDs });
+      b.neighbors.push({ to: a.idx, ds: segDs });
+    }
+  }
+
+  // 3b. Connect hunde-to-hunde T-junctions where an endpoint of one depressed road joins
+  //     the interior of another depressed road (e.g. a ramp exiting from an underpass).
+  for (let ei = 0; ei < edgeRefs.length; ei++) {
+    const er = edgeRefs[ei];
+    if (!hundeNodeBySeg.has(er.seg)) continue;
+    const endNodes = [er.nodeIndices[0], er.nodeIndices[er.nodeIndices.length - 1]];
+    for (let eIdx = 0; eIdx < 2; eIdx++) {
+      const nA = nodes[endNodes[eIdx]];
+      let bestNode = -1;
+      let bestDist = Infinity;
+      for (let ej = 0; ej < edgeRefs.length; ej++) {
+        if (ei === ej) continue;
+        const other = edgeRefs[ej];
+        if (!hundeNodeBySeg.has(other.seg)) continue;
+        if (other.seg.osmId === er.seg.osmId) continue;
+        const tol = Math.max(other.seg.halfW + 1.5, 4.0);
+        if (
+          nA.wx < other.seg.minX - tol || nA.wx > other.seg.maxX + tol ||
+          nA.wz < other.seg.minZ - tol || nA.wz > other.seg.maxZ + tol
+        ) {
+          continue;
+        }
+        for (let k = 0; k < other.nodeIndices.length; k++) {
+          const nB = nodes[other.nodeIndices[k]];
+          const d = Math.hypot(nA.wx - nB.wx, nA.wz - nB.wz);
+          if (d <= tol && d < bestDist) {
+            bestDist = d;
+            bestNode = nB.idx;
+          }
+        }
+      }
+      if (bestNode >= 0 && bestNode !== nA.idx) {
+        const alreadyLinked = nA.neighbors.some((nb) => nb.to === bestNode);
+        if (!alreadyLinked) {
+          const linkDs = Math.max(0.1, bestDist);
+          nA.neighbors.push({ to: bestNode, ds: linkDs });
+          nodes[bestNode].neighbors.push({ to: nA.idx, ds: linkDs });
+        }
+      }
+    }
+  }
+
+  // 4. Apply exact crossing depression targets from `decisionDesnivel`
+  const crossingNodeIdxs: number[] = [];
+  const upperWidthByOsm = new Map<number, number>();
+  for (let i = 0; i < allRoads.length; i++) {
+    const s = allRoads[i];
+    const prev = upperWidthByOsm.get(s.osmId) ?? 0;
+    if (s.halfW * 2 > prev) upperWidthByOsm.set(s.osmId, s.halfW * 2);
+  }
+
+  for (let ci = 0; ci < depressCrossings.length; ci++) {
+    const c = depressCrossings[ci];
+    const upperRefY = sampleFieldY(c.wx, c.wz, 2) + roadSurfaceLiftM;
+    const gapM = Math.max(DESNIVEL_LEVEL_STEP_M, c.upperOffsetM - c.lowerOffsetM);
+    const targetY = upperRefY - gapM;
+    let upperHalfW = 4.0;
+    for (let oi = 0; oi < c.upperOsmIds.length; oi++) {
+      const w = upperWidthByOsm.get(c.upperOsmIds[oi]);
+      if (w !== undefined && w * 0.5 > upperHalfW) upperHalfW = w * 0.5;
+    }
+    const flatHalfM = Math.max(5.0, Math.min(12.0, upperHalfW + 3.0));
+    const lowerOsmSet = new Set<number>(c.lowerOsmIds);
+
+    for (let i = 0; i < nodes.length; i++) {
+      const nd = nodes[i];
+      let matchesLower = false;
+      for (const oid of nd.osmIds) {
+        if (lowerOsmSet.has(oid)) {
+          matchesLower = true;
+          break;
+        }
+      }
+      if (!matchesLower) continue;
+      const d = Math.hypot(nd.wx - c.wx, nd.wz - c.wz);
+      if (d <= flatHalfM) {
+        const clampedTarget = Math.min(nd.groundY - 0.1, targetY);
+        if (clampedTarget < nd.targetMaxY) {
+          nd.targetMaxY = clampedTarget;
+        }
+        if (!nd.isCrossing) {
+          nd.isCrossing = true;
+          crossingNodeIdxs.push(i);
+        }
+      }
+    }
+  }
+
+  if (crossingNodeIdxs.length === 0) return empty;
+
+  // 4b. Flat-trench gap-fill between crossings on the same road within 2 * minRampLen (167.5 m)
+  //     so closely-spaced crossings (e.g. both sides of a roundabout) don't form a hump.
+  const gapFillMaxDistM = 2.0 * (DESNIVEL_LEVEL_STEP_M / maxSlopeBase);
+  const crossingSet = new Set<number>(crossingNodeIdxs);
+  for (let sIdx = 0; sIdx < crossingNodeIdxs.length; sIdx++) {
+    const start = crossingNodeIdxs[sIdx];
+    const startNode = nodes[start];
+    const dist = new Float64Array(nodes.length);
+    dist.fill(Infinity);
+    const prev = new Int32Array(nodes.length);
+    prev.fill(-1);
+    dist[start] = 0;
+    const queue: number[] = [start];
+    const inQ = new Uint8Array(nodes.length);
+    inQ[start] = 1;
+    for (let qi = 0; qi < queue.length; qi++) {
+      const uIdx = queue[qi];
+      inQ[uIdx] = 0;
+      const u = nodes[uIdx];
+      if (dist[uIdx] >= gapFillMaxDistM) continue;
+      for (let e = 0; e < u.neighbors.length; e++) {
+        const nb = u.neighbors[e];
+        // Follow only nodes sharing an osmId to avoid dragging orthogonal branches flat
+        let sharesOsm = false;
+        for (const oid of startNode.osmIds) {
+          if (nodes[nb.to].osmIds.has(oid)) {
+            sharesOsm = true;
+            break;
+          }
+        }
+        if (!sharesOsm) continue;
+        const nd = dist[uIdx] + nb.ds;
+        if (nd <= gapFillMaxDistM && nd < dist[nb.to] - 1e-6) {
+          dist[nb.to] = nd;
+          prev[nb.to] = uIdx;
+          if (!inQ[nb.to]) {
+            inQ[nb.to] = 1;
+            queue.push(nb.to);
+          }
+        }
+      }
+    }
+    for (let tIdx = 0; tIdx < crossingNodeIdxs.length; tIdx++) {
+      const end = crossingNodeIdxs[tIdx];
+      if (end <= start) continue;
+      if (!Number.isFinite(dist[end]) || dist[end] <= 0.1 || dist[end] > gapFillMaxDistM) continue;
+      const endNode = nodes[end];
+      const totalD = dist[end];
+      let cur = prev[end];
+      while (cur >= 0 && cur !== start) {
+        const t = dist[cur] / totalD;
+        const interp = startNode.targetMaxY * (1 - t) + endNode.targetMaxY * t;
+        const capped = Math.min(nodes[cur].groundY - 0.1, interp);
+        if (capped < nodes[cur].targetMaxY) {
+          nodes[cur].targetMaxY = capped;
+        }
+        cur = prev[cur];
+      }
+    }
+  }
+
+  // 5. Distance from nearest crossing node (SPFA) to decide far-end ground anchors
+  const spfaQ: number[] = [];
+  const inSpfa = new Uint8Array(nodes.length);
+  for (let i = 0; i < crossingNodeIdxs.length; i++) {
+    const idx = crossingNodeIdxs[i];
+    nodes[idx].distFromCrossing = 0;
+    spfaQ.push(idx);
+    inSpfa[idx] = 1;
+  }
+  for (let qi = 0; qi < spfaQ.length; qi++) {
+    const uIdx = spfaQ[qi];
+    inSpfa[uIdx] = 0;
+    const u = nodes[uIdx];
+    for (let e = 0; e < u.neighbors.length; e++) {
+      const nb = u.neighbors[e];
+      const nd = u.distFromCrossing + nb.ds;
+      if (nd < nodes[nb.to].distFromCrossing - 1e-6) {
+        nodes[nb.to].distFromCrossing = nd;
+        if (!inSpfa[nb.to]) {
+          inSpfa[nb.to] = 1;
+          spfaQ.push(nb.to);
+        }
+      }
+    }
+  }
+
+  const minAnchorDist12 = DESNIVEL_LEVEL_STEP_M / maxSlopeRelaxed; // ~55.8 m
+  for (let i = 0; i < nodes.length; i++) {
+    const nd = nodes[i];
+    if (crossingSet.has(i) || nd.targetMaxY < nd.groundY - 0.1) continue;
+    const isFarTagged = farAnchorKeys.has(depSnapKey(nd.wx, nd.wz, 0.5));
+    if (isFarTagged && nd.distFromCrossing >= minAnchorDist12) {
+      nd.isAnchor = true;
+    }
+  }
+
+  // 6. Solve each connected component independently: <= 8% first, relax to <= 12% only if needed
+  const compId = new Int32Array(nodes.length);
+  compId.fill(-1);
+  let numComps = 0;
+  for (let i = 0; i < nodes.length; i++) {
+    if (compId[i] >= 0) continue;
+    const q = [i];
+    compId[i] = numComps;
+    for (let qi = 0; qi < q.length; qi++) {
+      const u = nodes[q[qi]];
+      for (let e = 0; e < u.neighbors.length; e++) {
+        const to = u.neighbors[e].to;
+        if (compId[to] < 0) {
+          compId[to] = numComps;
+          q.push(to);
+        }
+      }
+    }
+    numComps++;
+  }
+
+  const maxPasses = Math.min(Math.max(nodes.length * 2, 64), 480);
+  const compSlopes = new Float64Array(numComps);
+  compSlopes.fill(maxSlopeBase);
+
+  const propagateEnvelopeForComp = (cid: number, compIndices: number[], slope: number): boolean => {
+    for (let k = 0; k < compIndices.length; k++) {
+      const nd = nodes[compIndices[k]];
+      nd.envY = nd.targetMaxY;
+    }
+    for (let pass = 0; pass < maxPasses; pass++) {
+      let changed = false;
+      const fwd = (pass & 1) === 0;
+      const start = fwd ? 0 : compIndices.length - 1;
+      const end = fwd ? compIndices.length : -1;
+      const step = fwd ? 1 : -1;
+      for (let k = start; k !== end; k += step) {
+        const u = nodes[compIndices[k]];
+        for (let e = 0; e < u.neighbors.length; e++) {
+          const nb = u.neighbors[e];
+          const v = nodes[nb.to];
+          if (compId[nb.to] !== cid) continue;
+          const cand = u.envY + slope * nb.ds;
+          if (cand < v.envY - 1e-6) {
+            v.envY = cand;
+            changed = true;
+          }
+        }
+      }
+      if (!changed) break;
+    }
+    for (let k = 0; k < compIndices.length; k++) {
+      const nd = nodes[compIndices[k]];
+      if (nd.isAnchor && nd.envY < nd.groundY - 0.15) {
+        return false;
+      }
+    }
+    return true;
+  };
+
+  const compNodesList: number[][] = Array.from({ length: numComps }, () => []);
+  for (let i = 0; i < nodes.length; i++) compNodesList[compId[i]].push(i);
+
+  for (let cid = 0; cid < numComps; cid++) {
+    const idxs = compNodesList[cid];
+    const hasDepression = idxs.some((idx) => nodes[idx].targetMaxY < nodes[idx].groundY - 0.05);
+    if (!hasDepression) continue;
+    const fitsBase = propagateEnvelopeForComp(cid, idxs, maxSlopeBase);
+    if (!fitsBase) {
+      compSlopes[cid] = maxSlopeRelaxed;
+      propagateEnvelopeForComp(cid, idxs, maxSlopeRelaxed);
+    }
+  }
+
+  for (let i = 0; i < nodes.length; i++) {
+    nodes[i].y = nodes[i].envY;
+  }
+
+  // 7. Gentle smoothing + curvature limiter (<= 4% / 5 m) while respecting y <= targetMaxY & y <= groundY
+  const triples: Array<{ a: number; b: number; c: number; ds1: number; ds2: number; maxSlope: number }> = [];
+  for (let ei = 0; ei < edgeRefs.length; ei++) {
+    const er = edgeRefs[ei];
+    const idxs = er.nodeIndices;
+    const ds = er.dists;
+    const sl = compSlopes[compId[idxs[0]]];
+    for (let k = 1; k < idxs.length - 1; k++) {
+      triples.push({
+        a: idxs[k - 1],
+        b: idxs[k],
+        c: idxs[k + 1],
+        ds1: Math.max(0.1, ds[k] - ds[k - 1]),
+        ds2: Math.max(0.1, ds[k + 1] - ds[k]),
+        maxSlope: sl,
+      });
+    }
+  }
+
+  const clampDepSlopes = (passes: number) => {
+    for (let pass = 0; pass < passes; pass++) {
+      let changed = false;
+      const fwd = (pass & 1) === 0;
+      const start = fwd ? 0 : nodes.length - 1;
+      const end = fwd ? nodes.length : -1;
+      const step = fwd ? 1 : -1;
+      for (let i = start; i !== end; i += step) {
+        const u = nodes[i];
+        const maxSl = compSlopes[compId[i]];
+        for (let e = 0; e < u.neighbors.length; e++) {
+          const nb = u.neighbors[e];
+          const v = nodes[nb.to];
+          const isDep = u.y < u.groundY - 0.05 || v.y < v.groundY - 0.05;
+          if (!isDep) continue;
+          const maxDiff = maxSl * nb.ds;
+          const dy = v.y - u.y;
+          if (dy > maxDiff + 1e-5) {
+            v.y = Math.min(v.targetMaxY, u.y + maxDiff);
+            changed = true;
+          } else if (-dy > maxDiff + 1e-5) {
+            u.y = Math.min(u.targetMaxY, v.y + maxDiff);
+            changed = true;
+          }
+        }
+      }
+      if (!changed) break;
+    }
+  };
+
+  for (let iter = 0; iter < 24; iter++) {
+    const fwd = (iter & 1) === 0;
+    const start = fwd ? 0 : triples.length - 1;
+    const end = fwd ? triples.length : -1;
+    const step = fwd ? 1 : -1;
+    for (let ti = start; ti !== end; ti += step) {
+      const tr = triples[ti];
+      const b = nodes[tr.b];
+      if (b.isCrossing || b.isAnchor) continue;
+      if (b.envY >= b.groundY - 0.05) continue;
+      const linY = (nodes[tr.a].y * tr.ds2 + nodes[tr.c].y * tr.ds1) / (tr.ds1 + tr.ds2);
+      const nextY = Math.min(b.targetMaxY, Math.max(b.envY - 0.25, b.y + 0.45 * (linY - b.y)));
+      b.y = Math.min(b.groundY, nextY);
+    }
+    clampDepSlopes(4);
+  }
+  // Final hard clamp guaranteeing crossing clearance and slope cap
+  for (let i = 0; i < nodes.length; i++) {
+    const nd = nodes[i];
+    if (nd.y > nd.targetMaxY) nd.y = nd.targetMaxY;
+    if (nd.y > nd.groundY) nd.y = nd.groundY;
+    if (nd.isAnchor) nd.y = nd.groundY;
+  }
+  clampDepSlopes(Math.min(Math.max(nodes.length, 32), 200));
+
+  // 8. Export solved depressed edges
+  const edges: SolvedGroupEdge[] = [];
+  const edgesByOsmId = new Map<number, SolvedGroupEdge[]>();
+  const depressedOsmIds = new Set<number>();
+
+  for (let ei = 0; ei < edgeRefs.length; ei++) {
+    const er = edgeRefs[ei];
+    const idxs = er.nodeIndices;
+    const m = idxs.length;
+    let maxDrop = 0;
+    for (let k = 0; k < m; k++) {
+      const d = nodes[idxs[k]].groundY - nodes[idxs[k]].y;
+      if (d > maxDrop) maxDrop = d;
+    }
+    if (maxDrop <= 0.02) continue;
+
+    const xs = new Float64Array(m);
+    const zs = new Float64Array(m);
+    const ys = new Float64Array(m);
+    const groundYs = new Float64Array(m);
+    const dists = new Float64Array(m);
+    const reqMinYs = new Float64Array(m);
+    for (let k = 0; k < m; k++) {
+      const nd = nodes[idxs[k]];
+      xs[k] = nd.wx;
+      zs[k] = nd.wz;
+      ys[k] = nd.y;
+      groundYs[k] = nd.groundY;
+      dists[k] = er.dists[k];
+      reqMinYs[k] = nd.targetMaxY;
+    }
+    const se: SolvedGroupEdge = {
+      edgeKey: `dep:${er.seg.id}`,
+      osmId: er.seg.osmId,
+      tileKey: er.seg.tileKey,
+      roadIdx: er.seg.roadIdx,
+      isBridge: false,
+      layer: er.seg.layer,
+      roadClass: er.seg.roadClass,
+      halfW: er.seg.halfW,
+      xs,
+      zs,
+      ys,
+      groundYs,
+      dists,
+      reqMinYs,
+      totalLen: dists[m - 1],
+      minClearanceM: null,
+    };
+    edges.push(se);
+    depressedOsmIds.add(se.osmId);
+    let arr = edgesByOsmId.get(se.osmId);
+    if (!arr) {
+      arr = [];
+      edgesByOsmId.set(se.osmId, arr);
+    }
+    arr.push(se);
+  }
+
+  // Map each crossing's upper OSM IDs to all depressed edges belonging to its lower OSM IDs
+  const edgesByUpperOsmId = new Map<number, SolvedGroupEdge[]>();
+  for (let ci = 0; ci < depressCrossings.length; ci++) {
+    const c = depressCrossings[ci];
+    const depSet = new Set<SolvedGroupEdge>();
+    for (let li = 0; li < c.lowerOsmIds.length; li++) {
+      const list = edgesByOsmId.get(c.lowerOsmIds[li]);
+      if (!list) continue;
+      for (let k = 0; k < list.length; k++) depSet.add(list[k]);
+    }
+    if (depSet.size === 0) continue;
+    for (let ui = 0; ui < c.upperOsmIds.length; ui++) {
+      const uOsm = c.upperOsmIds[ui];
+      let arr = edgesByUpperOsmId.get(uOsm);
+      if (!arr) {
+        arr = [];
+        edgesByUpperOsmId.set(uOsm, arr);
+      }
+      depSet.forEach((e) => {
+        if (!arr!.includes(e)) arr!.push(e);
+      });
+    }
+  }
+
+  return { edges, edgesByOsmId, edgesByUpperOsmId, depressedOsmIds };
+}
+

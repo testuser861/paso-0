@@ -1845,11 +1845,13 @@ export function enforceZeroClippingPostLift(
   tileSizeM: number,
   spacingM: number,
   bindings?: ReadonlyArray<ProfileEndpointBinding>,
-  legacyRawBorders = true
+  legacyRawBorders = true,
+  skipProfiles?: ReadonlySet<number>
 ): number {
   let totalLiftedStations = 0;
 
   for (let p = 0; p < profiles.length; p++) {
+    if (skipProfiles && skipProfiles.has(p)) continue;
     const prof = profiles[p];
     if (prof.isBridge || prof.count < 2) continue;
     const bind = bindings?.[p];
@@ -3475,10 +3477,12 @@ export function gradeTerrainHeightsUnderRoads(
   wallPolylines?: ReadonlyArray<RetainingWallPolyline>,
   waterProtection?: WaterProtectionData | null,
   waterProfiles?: TileWaterProfiles | null,
-  extraBorderSurfaceMaxY?: Float32Array | null
+  extraBorderSurfaceMaxY?: Float32Array | null,
+  skipProfiles?: ReadonlySet<number>
 ): Float32Array {
   let hasGroundRoad = false;
   for (let i = 0; i < profiles.length; i++) {
+    if (skipProfiles && skipProfiles.has(i)) continue;
     if (!profiles[i].isBridge) {
       hasGroundRoad = true;
       break;
@@ -3682,6 +3686,7 @@ export function gradeTerrainHeightsUnderRoads(
   };
 
   for (let p = 0; p < profiles.length; p++) {
+    if (skipProfiles && skipProfiles.has(p)) continue;
     const prof = profiles[p];
     if (prof.isBridge) continue;
     const isPed = prof.road.roadClass > MAX_VEHICULAR_ROAD_CLASS;
@@ -9927,7 +9932,14 @@ export function buildTileNearGeometryBundle(
     );
   }
   if (useExp) {
-    harmonizeChainedDegree2Transitions(roadProfiles, bindings, tileSizeM, recomputeProfileNormals, corridorInfo);
+    harmonizeChainedDegree2Transitions(
+      roadProfiles,
+      bindings,
+      tileSizeM,
+      recomputeProfileNormals,
+      corridorInfo,
+      bridgeSolve.depressedProfiles
+    );
   }
   const extraBorderSurfaceMaxY = buildExtraBorderSurfaceMaxY(
     tile,
@@ -9960,6 +9972,7 @@ export function buildTileNearGeometryBundle(
     corridorInfo
   );
   wallPolylines = wallSurfaceClip.polylines;
+  const expDepressedProfiles = useExp ? bridgeSolve.depressedProfiles : undefined;
   let gradedHeightsY = gradeTerrainHeightsUnderRoads(
     grid.heightsY,
     grid.samplesPerSide,
@@ -9971,7 +9984,8 @@ export function buildTileNearGeometryBundle(
     wallPolylines,
     waterProtection,
     waterProfiles,
-    extraBorderSurfaceMaxY
+    extraBorderSurfaceMaxY,
+    expDepressedProfiles
   );
   const lifted = enforceZeroClippingPostLift(
     roadProfiles,
@@ -9980,7 +9994,9 @@ export function buildTileNearGeometryBundle(
     grid.samplesPerSide,
     tileSizeM,
     heightSpacingM,
-    bindings
+    bindings,
+    true,
+    expDepressedProfiles
   );
   if (lifted > 0) {
     const skipBridgeProfiles = new Set<number>(bridgeSolve.modifiedAccessProfiles);
@@ -10028,7 +10044,8 @@ export function buildTileNearGeometryBundle(
       wallPolylines,
       waterProtection,
       waterProfiles,
-      extraBorderSurfaceMaxY
+      extraBorderSurfaceMaxY,
+      expDepressedProfiles
     );
     const lifted2 = enforceZeroClippingPostLift(
       roadProfiles,
@@ -10037,7 +10054,9 @@ export function buildTileNearGeometryBundle(
       grid.samplesPerSide,
       tileSizeM,
       heightSpacingM,
-      bindings
+      bindings,
+      true,
+      expDepressedProfiles
     );
     if (lifted2 > 0) {
       applyJunctionTransitionsToProfiles(
@@ -10235,6 +10254,53 @@ export function buildTileNearGeometryBundle(
   let finalGradedHeightsY = gradedHeightsY;
   let finalGradedGrid = gradedGrid;
   if (useExp) {
+    const depSet = bridgeSolve.depressedProfiles;
+    const depProfs: ConformedRoadProfile[] = [];
+    if (depSet && depSet.size > 0) {
+      depSet.forEach((pi) => {
+        const dp = roadProfiles[pi];
+        if (dp && dp.count >= 2) depProfs.push(dp);
+      });
+    }
+    const skipTriangle =
+      depProfs.length > 0
+        ? (
+            ax: number,
+            ay: number,
+            az: number,
+            bx: number,
+            by: number,
+            bz: number,
+            cx: number,
+            cy: number,
+            cz: number,
+            isBridge: boolean
+          ): boolean => {
+            if (isBridge) return false;
+            const mx = (ax + bx + cx) / 3;
+            const my = (ay + by + cy) / 3;
+            const mz = (az + bz + cz) / 3;
+            const gY = sampleLocalTileHeightY(gradedGrid, tileSizeM, mx, mz);
+            if (my >= gY - 0.5) return false;
+            for (let di = 0; di < depProfs.length; di++) {
+              const dp = depProfs[di];
+              const pad = dp.halfW + 1.0;
+              const padSq = pad * pad;
+              for (let k = 0; k < dp.count - 1; k++) {
+                const vx = dp.xs[k + 1] - dp.xs[k];
+                const vz = dp.zs[k + 1] - dp.zs[k];
+                const l2 = vx * vx + vz * vz;
+                let t = l2 > 1e-8 ? ((mx - dp.xs[k]) * vx + (mz - dp.zs[k]) * vz) / l2 : 0;
+                if (t < 0) t = 0;
+                else if (t > 1) t = 1;
+                const dx = mx - (dp.xs[k] + vx * t);
+                const dz = mz - (dp.zs[k] + vz * t);
+                if (dx * dx + dz * dz <= padSq) return true;
+              }
+            }
+            return false;
+          }
+        : undefined;
     const lowered = lowerTerrainUnderFinalSurfaces({
       rawHeightsY: grid.heightsY,
       gradedHeightsY,
@@ -10246,6 +10312,7 @@ export function buildTileNearGeometryBundle(
       sidewalks,
       bridges,
       wallPolylines,
+      skipTriangle,
     });
     finalGradedHeightsY = lowered.heightsY;
     finalGradedGrid = finalGradedHeightsY === grid.heightsY ? grid : { ...grid, heightsY: finalGradedHeightsY };
@@ -10779,6 +10846,7 @@ export function buildTileMidGeometryBundle(
     corridorInfo
   );
   wallPolylines = wallSurfaceClip.polylines;
+  const expDepressedProfiles = useExp ? bridgeSolve.depressedProfiles : undefined;
   let gradedHeightsY = gradeTerrainHeightsUnderRoads(
     grid.heightsY,
     grid.samplesPerSide,
@@ -10790,7 +10858,8 @@ export function buildTileMidGeometryBundle(
     wallPolylines,
     waterProtection,
     waterProfiles,
-    extraBorderSurfaceMaxY
+    extraBorderSurfaceMaxY,
+    expDepressedProfiles
   );
   const lifted = enforceZeroClippingPostLift(
     roadProfiles,
@@ -10799,7 +10868,9 @@ export function buildTileMidGeometryBundle(
     grid.samplesPerSide,
     tileSizeM,
     heightSpacingM,
-    bindings
+    bindings,
+    true,
+    expDepressedProfiles
   );
   if (lifted > 0) {
     const skipBridgeProfiles = new Set<number>(bridgeSolve.modifiedAccessProfiles);
@@ -10847,7 +10918,8 @@ export function buildTileMidGeometryBundle(
       wallPolylines,
       waterProtection,
       waterProfiles,
-      extraBorderSurfaceMaxY
+      extraBorderSurfaceMaxY,
+      expDepressedProfiles
     );
     const lifted2 = enforceZeroClippingPostLift(
       roadProfiles,
@@ -10856,7 +10928,9 @@ export function buildTileMidGeometryBundle(
       grid.samplesPerSide,
       tileSizeM,
       heightSpacingM,
-      bindings
+      bindings,
+      true,
+      expDepressedProfiles
     );
     if (lifted2 > 0) {
       applyJunctionTransitionsToProfiles(

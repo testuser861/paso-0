@@ -26,6 +26,13 @@ export interface LowerTerrainInput {
   bridgeGroundThresholdM?: number;
   /** Optional symmetric border surface max Y cap computed independently of interior relaxation. */
   neighborBorderMaxY?: Float32Array | null;
+  /** Optional predicate to skip lowering terrain beneath specific surface triangles (e.g. un-excavated depressed roads). */
+  skipTriangle?: (
+    ax: number, ay: number, az: number,
+    bx: number, by: number, bz: number,
+    cx: number, cy: number, cz: number,
+    isBridge: boolean
+  ) => boolean;
 }
 
 interface Pt2 {
@@ -184,6 +191,7 @@ export function lowerTerrainUnderFinalSurfaces(input: LowerTerrainInput): {
     clearanceM = TERRAIN_SURFACE_CLEARANCE_M,
     bridgeGroundThresholdM = TERRAIN_BRIDGE_GROUND_THRESHOLD_M,
     neighborBorderMaxY = null,
+    skipTriangle,
   } = input;
 
   const total = srcN * srcN;
@@ -313,6 +321,7 @@ export function lowerTerrainUnderFinalSurfaces(input: LowerTerrainInput): {
       const cx = pos[i + 6];
       const cy = pos[i + 7];
       const cz = pos[i + 8];
+      if (skipTriangle && skipTriangle(ax, ay, az, bx, by, bz, cx, cy, cz, isBridge)) continue;
 
       const surfDet = (bz - cz) * (ax - cx) + (cx - bx) * (az - cz);
       if (Math.abs(surfDet) < 2e-6) continue; // area < 1e-6

@@ -206,15 +206,16 @@ test('b) synthetic bridge over a road with long approaches achieves >= 5.5 m cle
   );
 });
 
-test('c) synthetic bridge over a road with short approaches falls back to classic heights and is marked pending', () => {
-  // Short pinned approaches on a slight saddle where experimental solver hits a clearance shortfall
-  // while the classic solver reaches higher clearance — experimental must adopt classic heights and mark pending.
+test('c) synthetic bridge over a road with short approaches stays at street level and depresses lower road ~6.7 m', () => {
+  // With decisionDesnivel integrated, a short-approach bridge (62 m < 83.75 m on each side)
+  // stays at street level (`a_nivel`) while the crossing road below is depressed ~6.7 m.
   const tile = makeTile([
     makeRoad(301, [[-70, 0], [-8, 0]], { roadClass: 2 }),
     makeRoad(302, [[-8, 0], [8, 0]], { roadClass: 2, bridge: true, layer: 1 }),
     makeRoad(303, [[8, 0], [70, 0]], { roadClass: 2 }),
     makeRoad(304, [[0, -60], [0, 60]], { roadClass: 2, widthM: 8 }),
-    makeRoad(305, [[-80, 4.2], [80, 4.2]], { roadClass: 2, widthM: 4 }),
+    // Parallel road outside the bridge deck footprint (does not physically sit under 302)
+    makeRoad(305, [[-80, 12.0], [80, 12.0]], { roadClass: 2, widthM: 4 }),
   ]);
   const heightsY = new Float32Array(SAMPLES_PER_SIDE * SAMPLES_PER_SIDE);
   const heightsDm = new Int16Array(SAMPLES_PER_SIDE * SAMPLES_PER_SIDE);
@@ -238,30 +239,28 @@ test('c) synthetic bridge over a road with short approaches falls back to classi
     minGameY: minY,
     maxGameY: maxY,
   };
-  const ctxClassic = makeWorldCtx(tile, grid);
   const ctxExp = makeWorldCtx(tile, grid);
-
-  const classicSolved = getSingleGroup(solveBridgeGroupsInWorld(ctxClassic, false));
   const expSolved = getSingleGroup(solveBridgeGroupsInWorld(ctxExp, true));
 
-  const rel = expSolved.info.underpassRelation;
-  assert.ok(rel && rel.hasRoadOrRailCrossing, 'Expected road crossing in underpassRelation');
-
-  assert.equal(expSolved.info.fallbackToClassic, true, 'Expected short-approach bridge to fall back to classic');
-  assert.ok(
-    typeof expSolved.info.pendingNote === 'string' && expSolved.info.pendingNote.length > 0,
-    'Expected pendingNote explaining the fallback'
-  );
-  assert.equal(expSolved.bridgeEdges.length, classicSolved.bridgeEdges.length);
+  assert.equal(expSolved.info.desnivelRole, 'a_nivel', 'Expected short-approach bridge to stay a_nivel');
+  assert.equal(expSolved.info.hasObstacle, false, 'Expected depressed lower road to be skipped as obstacle');
   const eb = expSolved.bridgeEdges[0];
-  const cb = classicSolved.bridgeEdges[0];
-  assert.equal(eb.ys.length, cb.ys.length);
   for (let i = 0; i < eb.ys.length; i++) {
     assert.ok(
-      Math.abs(eb.ys[i] - cb.ys[i]) < 1e-6,
-      `Expected classic height match at sample ${i}: exp=${eb.ys[i]} cls=${cb.ys[i]}`
+      Math.abs(eb.ys[i] - eb.groundYs[i]) <= 0.15,
+      `Expected a_nivel bridge at ground level at sample ${i}: y=${eb.ys[i]} groundY=${eb.groundYs[i]}`
     );
   }
+  const depEdges = expSolved.desnivelDepressedEdges?.filter((e) => e.osmId === 304) ?? [];
+  assert.ok(depEdges.length > 0, 'Expected depressed edges for lower road 304');
+  let maxDrop = 0;
+  for (const de of depEdges) {
+    for (let i = 0; i < de.ys.length; i++) {
+      const d = de.groundYs[i] - de.ys[i];
+      if (d > maxDrop) maxDrop = d;
+    }
+  }
+  assert.ok(maxDrop >= 6.4 && maxDrop <= 7.2, `Expected lower road drop ~6.7 m, got ${maxDrop.toFixed(2)} m`);
 });
 
 test('d) synthetic side street connected to a bridge ramp is NOT lifted in experimental mode', () => {

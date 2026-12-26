@@ -2,7 +2,14 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
-import { decodeTileBytes } from './aburraReaders';
+import { buildTileNearGeometryBundle, type NeighborHeightGrids, type NeighborTileData } from './aburraGeometry';
+import { decodeHeightBytes, decodeTileBytes } from './aburraReaders';
+import {
+  solveBridgeGroupsInWorld,
+  type BridgeWorldContext,
+  type BridgeWorldTileEntry,
+  type SolvedGroupEdge,
+} from './bridgeSolver';
 import {
   collectDesnivelRoadInputsFromTiles,
   computeDesnivelDecisions,
@@ -10,7 +17,135 @@ import {
   type DesnivelRoadInput,
 } from './experimental/decisionDesnivel';
 import { createPackAwareFetchBytes } from './mapPacks';
-import type { TileData } from './types';
+import type { DecodedHeightGrid, RenderRoad, TileData } from './types';
+
+const SYNTH_TILE_SIZE_M = 500;
+const SYNTH_SPACING_M = 5;
+const SYNTH_N = Math.round(SYNTH_TILE_SIZE_M / SYNTH_SPACING_M) + 1;
+const SYNTH_BASE_Y = 100;
+
+function makeFlatGrid(y = SYNTH_BASE_Y): DecodedHeightGrid {
+  const heightsY = new Float32Array(SYNTH_N * SYNTH_N);
+  heightsY.fill(y);
+  const heightsDm = new Int16Array(SYNTH_N * SYNTH_N);
+  heightsDm.fill(Math.round(y * 10));
+  return {
+    samplesPerSide: SYNTH_N,
+    heightBase: 1400,
+    heightsY,
+    heightsDm,
+    minGameY: y,
+    maxGameY: y,
+  };
+}
+
+function toRenderRoad(input: DesnivelRoadInput, cx = 0, cz = 0): RenderRoad {
+  const ptsDm: number[] = [];
+  for (let i = 0; i < input.worldXZ.length; i += 2) {
+    ptsDm.push(Math.round((input.worldXZ[i] - cx) * 10), Math.round((input.worldXZ[i + 1] - cz) * 10));
+  }
+  return {
+    osmId: input.osmId,
+    roadClass: input.roadClass,
+    widthM: input.widthM,
+    oneway: 0,
+    name: input.name ?? `Via ${input.osmId}`,
+    bridge: input.bridge,
+    tunnel: input.tunnel,
+    layer: input.layer,
+    ptsDm,
+  };
+}
+
+function makeSynthCtx(inputs: DesnivelRoadInput[]): BridgeWorldContext {
+  const grid = makeFlatGrid(SYNTH_BASE_Y);
+  const tile: TileData = {
+    id: '0_0',
+    ix: 0,
+    iz: 0,
+    centerX: 0,
+    centerZ: 0,
+    region: 'synthetic',
+    renderRoads: inputs.map((r) => toRenderRoad(r, 0, 0)),
+    graphEdges: [],
+    buildings: [],
+    water: [],
+    green: [],
+    rail: [],
+    pois: [],
+    boundaryGrid: { cellSizeM: 50, cols: 1, rows: 1, municipalityIds: [0], barrioIds: [0] },
+  };
+  const tiles = new Map<string, BridgeWorldTileEntry>([
+    ['0_0', { key: '0_0', centerX: 0, centerZ: 0, tile, grid }],
+  ]);
+  return {
+    tiles,
+    tileSizeM: SYNTH_TILE_SIZE_M,
+    heightSpacingM: SYNTH_SPACING_M,
+    originTileKey: '0_0',
+  };
+}
+
+function maxEdgeSlope(edge: SolvedGroupEdge): number {
+  let maxSl = 0;
+  for (let k = 1; k < edge.ys.length; k++) {
+    const ds = Math.hypot(edge.xs[k] - edge.xs[k - 1], edge.zs[k] - edge.zs[k - 1]);
+    if (ds < 0.25) continue;
+    const sl = Math.abs(edge.ys[k] - edge.ys[k - 1]) / ds;
+    if (sl > maxSl) maxSl = sl;
+  }
+  return maxSl;
+}
+
+function edgeYAt(edge: SolvedGroupEdge, wx: number, wz: number): { y: number; groundY: number; dist: number } {
+  let best = { y: edge.ys[0], groundY: edge.groundYs[0], dist: Infinity };
+  for (let k = 0; k < edge.xs.length; k++) {
+    const d = Math.hypot(edge.xs[k] - wx, edge.zs[k] - wz);
+    if (d < best.dist) best = { y: edge.ys[k], groundY: edge.groundYs[k], dist: d };
+  }
+  return best;
+}
+
+function maxProfileSlopePct(flat: ArrayLike<number>): { maxPct: number; lenM: number; minY: number; maxY: number } {
+  let maxPct = 0;
+  let lenM = 0;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  const n = Math.floor(flat.length / 3);
+  for (let k = 0; k < n; k++) {
+    const y = flat[k * 3 + 1];
+    if (y < minY) minY = y;
+    if (y > maxY) maxY = y;
+    if (k > 0) {
+      const ds = Math.hypot(flat[k * 3] - flat[(k - 1) * 3], flat[k * 3 + 2] - flat[(k - 1) * 3 + 2]);
+      lenM += ds;
+      if (ds >= 0.5) {
+        const pct = (Math.abs(y - flat[(k - 1) * 3 + 1]) / ds) * 100;
+        if (pct > maxPct) maxPct = pct;
+      }
+    }
+  }
+  return { maxPct, lenM, minY, maxY };
+}
+
+function profileSampleNearWorld(
+  flat: ArrayLike<number>,
+  tileCx: number,
+  tileCz: number,
+  wx: number,
+  wz: number
+): { y: number; dist: number } {
+  let bestY = NaN;
+  let bestD = Infinity;
+  for (let k = 0; k < flat.length; k += 3) {
+    const d = Math.hypot(flat[k] + tileCx - wx, flat[k + 2] + tileCz - wz);
+    if (d < bestD) {
+      bestD = d;
+      bestY = flat[k + 1];
+    }
+  }
+  return { y: bestY, dist: bestD };
+}
 
 function makeRoad(
   osmId: number,
@@ -204,4 +339,271 @@ test('real Rotonda Bulerías (19_31 / 20_31): ring at 0 m, Av. 33 & Nutibara at 
   assert.equal(cBolNB.lowerOffsetM, 0);
   assert.equal(cBolSB.upperOffsetM, DESNIVEL_LEVEL_STEP_M);
   assert.equal(cBolNB.upperOffsetM, DESNIVEL_LEVEL_STEP_M);
+});
+
+test('synthetic geometry: (a) short bridge stays at ground level, lower sinks ~6.7 m with ramps <= 12%, side street untouched', () => {
+  const inputs: DesnivelRoadInput[] = [
+    makeRoad(101, [-25, 0, -10, 0], { bridge: false, layer: 0 }),
+    makeRoad(102, [-10, 0, 10, 0], { bridge: true, layer: 1 }),
+    makeRoad(103, [10, 0, 25, 0], { bridge: false, layer: 0 }),
+    makeRoad(201, [0, -150, 0, 150], { bridge: false, layer: 0 }),
+    // Orthogonal side street near the depressed ramp should NOT be dragged down
+    makeRoad(202, [0, -60, 40, -60], { bridge: false, layer: 0 }),
+  ];
+
+  const solved = solveBridgeGroupsInWorld(makeSynthCtx(inputs), true);
+  assert.equal(solved.size, 1);
+  const sg = solved.values().next().value!;
+  assert.equal(sg.info.desnivelRole, 'a_nivel');
+  assert.equal(sg.info.hasObstacle, false);
+  for (const be of sg.bridgeEdges) {
+    for (let k = 0; k < be.ys.length; k++) {
+      assert.ok(
+        Math.abs(be.ys[k] - be.groundYs[k]) <= 0.1,
+        `expected a_nivel bridge at ground level, got diff ${(be.ys[k] - be.groundYs[k]).toFixed(3)} m`
+      );
+    }
+  }
+  assert.ok(sg.desnivelDepressedEdges && sg.desnivelDepressedEdges.length > 0, 'expected depressed edges for 201');
+  const lowerEdges = sg.desnivelDepressedEdges.filter((e) => e.osmId === 201);
+  assert.ok(lowerEdges.length > 0);
+  const atCrossing = edgeYAt(lowerEdges[0], 0, 0);
+  const dropM = atCrossing.groundY - atCrossing.y;
+  assert.ok(dropM >= 6.4 && dropM <= 7.2, `expected lower road drop ~6.7 m, got ${dropM.toFixed(2)} m`);
+  for (const le of lowerEdges) {
+    const maxSl = maxEdgeSlope(le);
+    assert.ok(maxSl <= 0.125, `expected depressed ramp slope <= 12%, got ${(maxSl * 100).toFixed(2)}%`);
+  }
+  assert.equal(
+    sg.desnivelDepressedEdges.filter((e) => e.osmId === 202).length,
+    0,
+    'orthogonal side street must not be dragged down'
+  );
+});
+
+test('synthetic geometry: (b) long viaduct rises ~6.7 m above street level & (c) 3-level stack puts viaduct ~6.7 m above middle', () => {
+  const inputsB: DesnivelRoadInput[] = [
+    makeRoad(301, [-160, 0, -40, 0], { bridge: false, layer: 0 }),
+    makeRoad(302, [-40, 0, 40, 0], { bridge: true, layer: 1 }),
+    makeRoad(303, [40, 0, 160, 0], { bridge: false, layer: 0 }),
+    makeRoad(401, [0, -150, 0, 150], { bridge: false, layer: 0 }),
+  ];
+  const solvedB = solveBridgeGroupsInWorld(makeSynthCtx(inputsB), true);
+  assert.equal(solvedB.size, 1);
+  const sgB = solvedB.values().next().value!;
+  assert.equal(sgB.info.desnivelRole, 'sube');
+  const midB = edgeYAt(sgB.bridgeEdges[0], 0, 0);
+  const liftB = midB.y - midB.groundY;
+  assert.ok(liftB >= 6.5 && liftB <= 7.5, `expected viaduct lift ~6.7 m, got ${liftB.toFixed(2)} m`);
+  assert.ok(!sgB.desnivelDepressedEdges || sgB.desnivelDepressedEdges.length === 0);
+
+  const inputsC: DesnivelRoadInput[] = [
+    makeRoad(501, [0, -200, 0, 200], { layer: 0, name: 'Inferior' }),
+    makeRoad(601, [-35, 0, -10, 0], { bridge: false, layer: 0, name: 'Glorieta' }),
+    makeRoad(602, [-10, 0, 10, 0], { bridge: true, layer: 1, name: 'Glorieta' }),
+    makeRoad(603, [10, 0, 35, 0], { bridge: false, layer: 0, name: 'Glorieta' }),
+    makeRoad(701, [-200, -100, -60, -30], { bridge: false, layer: 0, name: 'Viaducto' }),
+    makeRoad(702, [-60, -30, 60, 30], { bridge: true, layer: 2, name: 'Viaducto' }),
+    makeRoad(703, [60, 30, 200, 100], { bridge: false, layer: 0, name: 'Viaducto' }),
+  ];
+  const solvedC = solveBridgeGroupsInWorld(makeSynthCtx(inputsC), true);
+  const groupsC = Array.from(solvedC.values());
+  const midGrp = groupsC.find((g) => g.info.osmIds.includes(602));
+  const topGrp = groupsC.find((g) => g.info.osmIds.includes(702));
+  assert.ok(midGrp && topGrp);
+  assert.equal(midGrp.info.desnivelRole, 'a_nivel');
+  assert.equal(topGrp.info.desnivelRole, 'sube');
+  const midDeck = edgeYAt(midGrp.bridgeEdges[0], 0, 0);
+  assert.ok(Math.abs(midDeck.y - midDeck.groundY) <= 0.1, 'middle bridge must remain at ground level');
+  const topDeck = edgeYAt(topGrp.bridgeEdges[0], 0, 0);
+  const topLift = topDeck.y - topDeck.groundY;
+  assert.ok(topLift >= 6.4 && topLift <= 7.8, `expected top viaduct ~+6.7 m (not +12 m), got ${topLift.toFixed(2)} m`);
+});
+
+test('real Rotonda Bulerías (19_31 / 20_31) geometry: ring <= 8%, Av. 33 -6.7 m below ring, Bolivariana +6.7 m above ring, border parity', async () => {
+  const fetcher = createPackAwareFetchBytes(async (url) => {
+    const rel = url.replace(/^\/maps\/aburra\//, '');
+    const buf = fs.readFileSync(path.join(MAPS_ROOT, rel));
+    return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+  });
+
+  const manifest = JSON.parse(fs.readFileSync(path.join(MAPS_ROOT, 'manifest.json'), 'utf8')) as {
+    tileSize: number;
+    heightSpacing: number;
+    heightBase: number;
+  };
+  const samplesPerSide = Math.round(manifest.tileSize / manifest.heightSpacing) + 1;
+  const keys = ['18_30', '19_30', '20_30', '21_30', '18_31', '19_31', '20_31', '21_31', '18_32', '19_32', '20_32', '21_32'];
+  const tileMap = new Map<string, TileData>();
+  const gridMap = new Map<string, DecodedHeightGrid>();
+  for (const k of keys) {
+    const t = await loadDiskTile(k, fetcher);
+    const hb = await fetcher(`/maps/aburra/tiles/h_${k}.bin.gz`);
+    const g = await decodeHeightBytes(hb, samplesPerSide, manifest.heightBase);
+    tileMap.set(k, t);
+    gridMap.set(k, g);
+  }
+
+  const worldTiles = new Map<string, BridgeWorldTileEntry>();
+  for (const k of keys) {
+    const t = tileMap.get(k)!;
+    const g = gridMap.get(k)!;
+    worldTiles.set(k, { key: k, centerX: t.centerX, centerZ: t.centerZ, tile: t, grid: g });
+  }
+  const bridgeWorldCtx: BridgeWorldContext = {
+    tiles: worldTiles,
+    tileSizeM: manifest.tileSize,
+    heightSpacingM: manifest.heightSpacing,
+    groupCache: new Map(),
+  };
+
+  const buildOne = (key: string) => {
+    const t = tileMap.get(key)!;
+    const g = gridMap.get(key)!;
+    const off = (dx: number, dz: number) => `${t.ix + dx}_${t.iz + dz}`;
+    const nGrids: NeighborHeightGrids = {
+      north: gridMap.get(off(0, -1)) ?? null,
+      south: gridMap.get(off(0, 1)) ?? null,
+      west: gridMap.get(off(-1, 0)) ?? null,
+      east: gridMap.get(off(1, 0)) ?? null,
+      nw: gridMap.get(off(-1, -1)) ?? null,
+      ne: gridMap.get(off(1, -1)) ?? null,
+      sw: gridMap.get(off(-1, 1)) ?? null,
+      se: gridMap.get(off(1, 1)) ?? null,
+    };
+    const nTiles: NeighborTileData = {
+      north: tileMap.get(off(0, -1)) ?? null,
+      south: tileMap.get(off(0, 1)) ?? null,
+      west: tileMap.get(off(-1, 0)) ?? null,
+      east: tileMap.get(off(1, 0)) ?? null,
+      nw: tileMap.get(off(-1, -1)) ?? null,
+      ne: tileMap.get(off(1, -1)) ?? null,
+      sw: tileMap.get(off(-1, 1)) ?? null,
+      se: tileMap.get(off(1, 1)) ?? null,
+    };
+    return buildTileNearGeometryBundle(
+      t,
+      g,
+      manifest.tileSize,
+      manifest.heightSpacing,
+      nGrids,
+      undefined,
+      nTiles,
+      bridgeWorldCtx,
+      'clasico',
+      false,
+      true
+    );
+  };
+
+  const b19 = buildOne('19_31');
+  const b20 = buildOne('20_31');
+  const t19 = tileMap.get('19_31')!;
+  const t20 = tileMap.get('20_31')!;
+
+  // 1. Roundabout ring bridge spans stay at terrain height (within 0.35 m of raw DEM, NOT +7 m)
+  //    and the 265.3% cliff on 972130364 is eliminated (now <= raw terrain slope 27.6%).
+  const sampleRawAt = (g: DecodedHeightGrid, cx: number, cz: number, wx: number, wz: number): number => {
+    const half = manifest.tileSize * 0.5;
+    const fx = Math.max(0, Math.min(samplesPerSide - 1.001, (wx - cx + half) / manifest.heightSpacing));
+    const fz = Math.max(0, Math.min(samplesPerSide - 1.001, (wz - cz + half) / manifest.heightSpacing));
+    const c0 = Math.floor(fx), r0 = Math.floor(fz), tx = fx - c0, tz = fz - r0;
+    const h = g.heightsY;
+    return (h[r0 * samplesPerSide + c0] * (1 - tx) + h[r0 * samplesPerSide + c0 + 1] * tx) * (1 - tz) +
+      (h[(r0 + 1) * samplesPerSide + c0] * (1 - tx) + h[(r0 + 1) * samplesPerSide + c0 + 1] * tx) * tz;
+  };
+  const ringBridgeIds = [972130362, 972130363, 972130365];
+  for (const [label, b, t, g] of [
+    ['19_31', b19, t19, gridMap.get('19_31')!],
+    ['20_31', b20, t20, gridMap.get('20_31')!],
+  ] as const) {
+    const profMap = b.solvedRoadProfilesByOsmId ?? {};
+    for (const id of ringBridgeIds) {
+      const flats = profMap[id];
+      if (!flats) continue;
+      for (const flat of flats) {
+        for (let k = 0; k < flat.length; k += 3) {
+          const rY = sampleRawAt(g, t.centerX, t.centerZ, flat[k] + t.centerX, flat[k + 2] + t.centerZ);
+          const diff = Math.abs(flat[k + 1] - rY);
+          assert.ok(
+            diff <= 0.35,
+            `ring bridge osm ${id} in ${label} expected at terrain height (diff <= 0.35 m), got y=${flat[k + 1].toFixed(2)} raw=${rY.toFixed(2)}`
+          );
+        }
+      }
+    }
+  }
+  const p972130362 = maxProfileSlopePct((b19.solvedRoadProfilesByOsmId?.[972130362] ?? [])[0]);
+  assert.ok(p972130362.maxPct <= 8.5, `expected 972130362 slope <= 8.5%, got ${p972130362.maxPct.toFixed(1)}%`);
+  const p972130364 = maxProfileSlopePct((b19.solvedRoadProfilesByOsmId?.[972130364] ?? [])[0]);
+  assert.ok(p972130364.maxPct <= 25.0, `expected 972130364 cliff removed (<= 25%), got ${p972130364.maxPct.toFixed(1)}%`);
+
+  // 2. Border parity for split bridge 972130363 across 19_31 / 20_31
+  const p19_363 = (b19.solvedRoadProfilesByOsmId?.[972130363] ?? [])[0];
+  const p20_363 = (b20.solvedRoadProfilesByOsmId?.[972130363] ?? [])[0];
+  assert.ok(p19_363 && p20_363, 'expected 972130363 in both 19_31 and 20_31');
+  const seamX = t19.centerX + 250; // border between 19_31 and 20_31
+  let best19 = { y: NaN, d: Infinity, wz: 0 };
+  for (let k = 0; k < p19_363.length; k += 3) {
+    const wx = p19_363[k] + t19.centerX;
+    const d = Math.abs(wx - seamX);
+    if (d < best19.d) best19 = { y: p19_363[k + 1], d, wz: p19_363[k + 2] + t19.centerZ };
+  }
+  const match20 = profileSampleNearWorld(p20_363, t20.centerX, t20.centerZ, seamX, best19.wz);
+  assert.ok(
+    Math.abs(best19.y - match20.y) <= 0.05,
+    `972130363 border mismatch: 19_31=${best19.y.toFixed(3)}m vs 20_31=${match20.y.toFixed(3)}m`
+  );
+
+  // 3. Av. 33 (35137022) under west roundabout bridge (972130362) is ~6.7 m below it
+  const westRingFlats = b19.solvedRoadProfilesByOsmId?.[972130362] ?? [];
+  const av33Flats = b19.solvedRoadProfilesByOsmId?.[35137022] ?? [];
+  assert.ok(westRingFlats.length > 0 && av33Flats.length > 0);
+  let minGapAv33 = Infinity;
+  for (const wf of westRingFlats) {
+    for (let k = 0; k < wf.length; k += 3) {
+      const wx = wf[k] + t19.centerX;
+      const wz = wf[k + 2] + t19.centerZ;
+      for (const af of av33Flats) {
+        const near = profileSampleNearWorld(af, t19.centerX, t19.centerZ, wx, wz);
+        if (near.dist <= 6.0) {
+          const gap = wf[k + 1] - near.y;
+          if (gap < minGapAv33) minGapAv33 = gap;
+        }
+      }
+    }
+  }
+  // Av. 33 connects directly into the lower eastern crossing under 972130363 (~185.3-187.0 m vs
+  // 972130362 at ~192.2-192.5 m), so the continuous depressed profile reaches ~8.3 m below 972130362.
+  assert.ok(
+    minGapAv33 >= 5.5 && minGapAv33 <= 8.5,
+    `expected Av. 33 ~6.7-8.3 m below west roundabout bridge 972130362, got gap=${minGapAv33.toFixed(2)}m`
+  );
+
+  // 4. Bolivariana (972130366 / 972130367) is ~6.7 m above roundabout (972130361)
+  for (const [bolId, underId] of [[972130366, 972130361], [972130367, 972130361]] as const) {
+    const bolFlats = b19.solvedRoadProfilesByOsmId?.[bolId] ?? [];
+    const underFlats = b19.solvedRoadProfilesByOsmId?.[underId] ?? [];
+    assert.ok(bolFlats.length > 0 && underFlats.length > 0, `expected ${bolId} and ${underId} in 19_31`);
+    let crossingGap = NaN;
+    let bestD = Infinity;
+    for (const bf of bolFlats) {
+      for (let k = 0; k < bf.length; k += 3) {
+        const wx = bf[k] + t19.centerX;
+        const wz = bf[k + 2] + t19.centerZ;
+        for (const uf of underFlats) {
+          const near = profileSampleNearWorld(uf, t19.centerX, t19.centerZ, wx, wz);
+          if (near.dist < bestD) {
+            bestD = near.dist;
+            crossingGap = bf[k + 1] - near.y;
+          }
+        }
+      }
+    }
+    assert.ok(bestD <= 5.0, `expected crossing between ${bolId} and ${underId}, minDist=${bestD.toFixed(2)}m`);
+    assert.ok(
+      crossingGap >= 5.5 && crossingGap <= 8.2,
+      `expected Bolivariana ${bolId} ~6.7 m above roundabout ${underId}, got gap=${crossingGap.toFixed(2)}m`
+    );
+  }
 });

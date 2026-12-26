@@ -825,7 +825,8 @@ export function harmonizeChainedDegree2Transitions(
   bindings: ReadonlyArray<ProfileEndpointBinding>,
   tileSizeM: number,
   recomputeNormals: (p: ConformedRoadProfile) => void,
-  corridorInfo?: CorridorAnalysisResult | null
+  corridorInfo?: CorridorAnalysisResult | null,
+  skipProfiles?: ReadonlySet<number> | null
 ): number {
   const n = profiles.length;
   if (n < 2) return 0;
@@ -842,6 +843,7 @@ export function harmonizeChainedDegree2Transitions(
   }
   const ends: FreeEnd[] = [];
   for (let i = 0; i < n; i++) {
+    if (skipProfiles && skipProfiles.has(i)) continue;
     const p = profiles[i];
     if (p.isBridge || p.road.tunnel || p.road.roadClass > MAX_VEHICULAR_ROAD_CLASS || p.count < 2) {
       continue;
