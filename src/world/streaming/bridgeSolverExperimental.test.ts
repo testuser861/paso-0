@@ -245,11 +245,18 @@ test('c) synthetic bridge over a road with short approaches stays at street leve
   assert.equal(expSolved.info.desnivelRole, 'a_nivel', 'Expected short-approach bridge to stay a_nivel');
   assert.equal(expSolved.info.hasObstacle, false, 'Expected depressed lower road to be skipped as obstacle');
   const eb = expSolved.bridgeEdges[0];
-  for (let i = 0; i < eb.ys.length; i++) {
-    assert.ok(
-      Math.abs(eb.ys[i] - eb.groundYs[i]) <= 0.15,
-      `Expected a_nivel bridge at ground level at sample ${i}: y=${eb.ys[i]} groundY=${eb.groundYs[i]}`
-    );
+  // Gen 49: a_nivel bridge stays straight between its street-level abutments (<= 8% slope)
+  // rather than copying an interior terrain hump or depression.
+  assert.ok(
+    Math.abs(eb.ys[0] - eb.groundYs[0]) <= 0.25 &&
+      Math.abs(eb.ys[eb.ys.length - 1] - eb.groundYs[eb.groundYs.length - 1]) <= 0.25,
+    `Expected a_nivel abutments near ground level: start=${eb.ys[0]}/${eb.groundYs[0]} end=${eb.ys[eb.ys.length - 1]}/${eb.groundYs[eb.groundYs.length - 1]}`
+  );
+  for (let i = 1; i < eb.ys.length; i++) {
+    const ds = eb.dists[i] - eb.dists[i - 1];
+    if (ds < 0.25) continue;
+    const slope = Math.abs(eb.ys[i] - eb.ys[i - 1]) / ds;
+    assert.ok(slope <= 0.08, `Expected straight a_nivel bridge slope <= 8%, got ${(slope * 100).toFixed(2)}%`);
   }
   const depEdges = expSolved.desnivelDepressedEdges?.filter((e) => e.osmId === 304) ?? [];
   assert.ok(depEdges.length > 0, 'Expected depressed edges for lower road 304');

@@ -407,6 +407,11 @@ export function reconcileCutWallsWithGradedTerrain(
       out.push(wp);
       continue;
     }
+    // Trench walls are derived directly from ungraded rawGrid and must fade out down to ~0.5 m on ramps.
+    if (wp.isTrench) {
+      out.push(wp);
+      continue;
+    }
     const n = wp.xs.length;
     if (n < 2) continue;
 
@@ -1363,3 +1368,577 @@ export function solveDepressedRoadsFromDecisions(
   return { edges, edgesByOsmId, edgesByUpperOsmId, depressedOsmIds };
 }
 
+// ============================================================================
+// Depressed-road trench retaining walls (experimental only)
+// ============================================================================
+
+export const TRENCH_WALL_MIN_DEPTH_M = 0.5;
+
+export interface BuildTrenchWallsInput {
+  profiles: ReadonlyArray<ConformedRoadProfile>;
+  depressedProfiles: ReadonlySet<number>;
+  rawGrid: DecodedHeightGrid;
+  tileSizeM: number;
+  sampleRawHeightY: (grid: DecodedHeightGrid, tileSizeM: number, lx: number, lz: number) => number;
+  sidewalkWidthM: number;
+  footBuryM: number;
+  minLengthM: number;
+  minDepthM?: number;
+}
+
+interface TrenchWallStation {
+  x: number;
+  z: number;
+  nx: number;
+  nz: number;
+  baseY: number;
+  natY: number;
+  depth: number;
+  osmId: number;
+  keep: boolean;
+}
+
+interface TrenchWallChainPiece {
+  pts: TrenchWallStation[];
+  startKey: string;
+  endKey: string;
+  osmId: number;
+}
+
+/**
+ * Generates vertical retaining walls (`RetainingWallPolyline`, `kind: 'cut'`, `isTrench: true`)
+ * along both outer sides of depressed (`hunde`) roads, extending from the road/sidewalk outer
+ * edge up to ungraded natural terrain (`rawGrid`).
+ *
+ * General geometric rules:
+ * - Derived strictly from `rawGrid` so walls are identical across tile borders.
+ * - Suppresses interior median stations where another depressed road occupies the same trench.
+ * - Fades smoothly down on ramps and disappears where `natY - baseY < minDepthM` (~0.5 m).
+ * - Chains adjacent depressed segments sharing endpoints before enforcing `minLengthM` (8 m).
+ */
+export function buildTrenchRetainingWalls(input: BuildTrenchWallsInput): RetainingWallPolyline[] {
+  const {
+    profiles,
+    depressedProfiles,
+    rawGrid,
+    tileSizeM,
+    sampleRawHeightY,
+    sidewalkWidthM,
+    footBuryM,
+    minLengthM,
+    minDepthM = TRENCH_WALL_MIN_DEPTH_M,
+  } = input;
+
+  if (!depressedProfiles || depressedProfiles.size === 0 || profiles.length === 0) return [];
+  const half = tileSizeM * 0.5;
+  const maxCoord = half - 0.02;
+
+  // Precollect all depressed road segments for interior-median suppression
+  interface DepSeg {
+    ax: number;
+    az: number;
+    bx: number;
+    bz: number;
+    ay: number;
+    by: number;
+    halfSpan: number;
+    pi: number;
+    osmId: number;
+  }
+  const depSegs: DepSeg[] = [];
+  depressedProfiles.forEach((pi) => {
+    const p = profiles[pi];
+    if (!p || p.count < 2 || p.isBridge || p.road.tunnel || p.road.roadClass > MAX_VEHICULAR_ROAD_CLASS) return;
+    const swW = p.road.roadClass >= 1 && p.road.roadClass <= 3 ? sidewalkWidthM : 0;
+    const halfSpan = p.halfW + swW + 1.0;
+    for (let k = 0; k < p.count - 1; k++) {
+      depSegs.push({
+        ax: p.xs[k],
+        az: p.zs[k],
+        bx: p.xs[k + 1],
+        bz: p.zs[k + 1],
+        ay: p.ys[k],
+        by: p.ys[k + 1],
+        halfSpan,
+        pi,
+        osmId: p.road.osmId,
+      });
+    }
+  });
+  if (depSegs.length === 0) return [];
+
+  const isInsideOtherDepressedTrench = (
+    wx: number,
+    wz: number,
+    baseY: number,
+    selfPi: number,
+    selfOsmId: number
+  ): boolean => {
+    for (let i = 0; i < depSegs.length; i++) {
+      const s = depSegs[i];
+      if (s.pi === selfPi || s.osmId === selfOsmId) continue;
+      const pad = s.halfSpan;
+      const minX = (s.ax < s.bx ? s.ax : s.bx) - pad;
+      const maxX = (s.ax > s.bx ? s.ax : s.bx) + pad;
+      const minZ = (s.az < s.bz ? s.az : s.bz) - pad;
+      const maxZ = (s.az > s.bz ? s.az : s.bz) + pad;
+      if (wx < minX || wx > maxX || wz < minZ || wz > maxZ) continue;
+      const vx = s.bx - s.ax;
+      const vz = s.bz - s.az;
+      const l2 = vx * vx + vz * vz;
+      let t = l2 > 1e-8 ? ((wx - s.ax) * vx + (wz - s.az) * vz) / l2 : 0;
+      if (t < 0) t = 0;
+      else if (t > 1) t = 1;
+      const px = s.ax + vx * t;
+      const pz = s.az + vz * t;
+      const dist = Math.hypot(wx - px, wz - pz);
+      if (dist <= pad) {
+        const otherY = s.ay + (s.by - s.ay) * t;
+        if (Math.abs(otherY - baseY) <= 2.75) {
+          return true;
+        }
+      }
+    }
+    return false;
+  };
+
+  const snapKey = (x: number, z: number): string => `${Math.round(x * 2)}_${Math.round(z * 2)}`;
+  const pieces: TrenchWallChainPiece[] = [];
+  const sortedPi = Array.from(depressedProfiles).sort((a, b) => a - b);
+
+  for (let spi = 0; spi < sortedPi.length; spi++) {
+    const pi = sortedPi[spi];
+    const p = profiles[pi];
+    if (!p || p.count < 2 || p.isBridge || p.road.tunnel || p.road.roadClass > MAX_VEHICULAR_ROAD_CLASS) continue;
+    const swW = p.road.roadClass >= 1 && p.road.roadClass <= 3 ? sidewalkWidthM : 0;
+
+    for (let side = 0; side < 2; side++) {
+      const isLeft = side === 0;
+      const stations: TrenchWallStation[] = [];
+      for (let k = 0; k < p.count; k++) {
+        const ox = isLeft ? p.lOffX[k] : p.rOffX[k];
+        const oz = isLeft ? p.lOffZ[k] : p.rOffZ[k];
+        const oLen = Math.hypot(ox, oz) || 1;
+        const nx = ox / oLen;
+        const nz = oz / oLen;
+        const wx = p.xs[k] + ox + nx * swW;
+        const wz = p.zs[k] + oz + nz * swW;
+        const baseY = isLeft ? p.leftYs[k] : p.rightYs[k];
+
+        // Sample raw terrain clamped to tile bounds so border vertices are strictly symmetric
+        const cx = Math.max(-half, Math.min(half, wx));
+        const cz = Math.max(-half, Math.min(half, wz));
+        const raw0 = sampleRawHeightY(rawGrid, tileSizeM, cx, cz);
+        const bx1 = Math.max(-half, Math.min(half, wx + nx * 1.0));
+        const bz1 = Math.max(-half, Math.min(half, wz + nz * 1.0));
+        const raw1 = sampleRawHeightY(rawGrid, tileSizeM, bx1, bz1);
+        const natY = Math.max(raw0, raw1);
+        const depth = natY - baseY;
+
+        const inBounds = Math.abs(wx) <= maxCoord && Math.abs(wz) <= maxCoord;
+        const isMedian = inBounds && isInsideOtherDepressedTrench(wx, wz, baseY, pi, p.road.osmId);
+        const keep = inBounds && !isMedian && depth >= minDepthM;
+
+        stations.push({
+          x: wx,
+          z: wz,
+          nx,
+          nz,
+          baseY,
+          natY,
+          depth,
+          osmId: p.road.osmId,
+          keep,
+        });
+      }
+
+      // Extract contiguous kept runs from this profile-side
+      let runStart = -1;
+      const flush = (a: number, b: number) => {
+        if (b - a < 1) return;
+        const sub = stations.slice(a, b + 1);
+        pieces.push({
+          pts: sub,
+          startKey: snapKey(sub[0].x, sub[0].z),
+          endKey: snapKey(sub[sub.length - 1].x, sub[sub.length - 1].z),
+          osmId: p.road.osmId,
+        });
+      };
+      for (let k = 0; k < stations.length; k++) {
+        if (stations[k].keep) {
+          if (runStart < 0) runStart = k;
+        } else if (runStart >= 0) {
+          flush(runStart, k - 1);
+          runStart = -1;
+        }
+      }
+      if (runStart >= 0) flush(runStart, stations.length - 1);
+    }
+  }
+
+  if (pieces.length === 0) return [];
+
+  // Chain compatible pieces whose endpoints meet within 0.6 m with aligned outward normals
+  const adj = new Map<string, number[]>();
+  const addAdj = (key: string, idx: number) => {
+    let arr = adj.get(key);
+    if (!arr) {
+      arr = [];
+      adj.set(key, arr);
+    }
+    arr.push(idx);
+  };
+  for (let i = 0; i < pieces.length; i++) {
+    addAdj(pieces[i].startKey, i);
+    addAdj(pieces[i].endKey, i);
+  }
+
+  const used = new Uint8Array(pieces.length);
+  const out: RetainingWallPolyline[] = [];
+
+  const trace = (seedIdx: number, seedRev: boolean) => {
+    const chain: TrenchWallStation[] = [];
+    const osmSet = new Set<number>();
+    let cur = seedIdx;
+    let rev = seedRev;
+    while (cur >= 0 && !used[cur]) {
+      used[cur] = 1;
+      const pc = pieces[cur];
+      osmSet.add(pc.osmId);
+      const pts = pc.pts;
+      if (!rev) {
+        for (let k = 0; k < pts.length; k++) {
+          if (chain.length > 0 && k === 0) {
+            const prev = chain[chain.length - 1];
+            if (Math.hypot(pts[k].x - prev.x, pts[k].z - prev.z) < 0.05) continue;
+          }
+          chain.push(pts[k]);
+        }
+      } else {
+        for (let k = pts.length - 1; k >= 0; k--) {
+          if (chain.length > 0 && k === pts.length - 1) {
+            const prev = chain[chain.length - 1];
+            if (Math.hypot(pts[k].x - prev.x, pts[k].z - prev.z) < 0.05) continue;
+          }
+          chain.push(pts[k]);
+        }
+      }
+      const exitKey = rev ? pc.startKey : pc.endKey;
+      const last = chain[chain.length - 1];
+      const candidates = adj.get(exitKey);
+      let nextIdx = -1;
+      let nextRev = false;
+      if (candidates) {
+        for (let ci = 0; ci < candidates.length; ci++) {
+          const cand = candidates[ci];
+          if (used[cand]) continue;
+          const cp = pieces[cand];
+          const candRev = cp.endKey === exitKey && cp.startKey !== exitKey;
+          const entry = candRev ? cp.pts[cp.pts.length - 1] : cp.pts[0];
+          if (Math.hypot(last.x - entry.x, last.z - entry.z) > 0.65) continue;
+          if (last.nx * entry.nx + last.nz * entry.nz < 0.3) continue;
+          nextIdx = cand;
+          nextRev = candRev;
+          break;
+        }
+      }
+      cur = nextIdx;
+      rev = nextRev;
+    }
+
+    if (chain.length < 2) return;
+    let totalLen = 0;
+    for (let i = 1; i < chain.length; i++) {
+      totalLen += Math.hypot(chain[i].x - chain[i - 1].x, chain[i].z - chain[i - 1].z);
+    }
+    if (totalLen < minLengthM) return;
+
+    const m = chain.length;
+    const xs = new Float32Array(m);
+    const zs = new Float32Array(m);
+    const nxs = new Float32Array(m);
+    const nzs = new Float32Array(m);
+    const yTops = new Float32Array(m);
+    const yBots = new Float32Array(m);
+    for (let i = 0; i < m; i++) {
+      const st = chain[i];
+      xs[i] = st.x;
+      zs[i] = st.z;
+      nxs[i] = st.nx;
+      nzs[i] = st.nz;
+      const copingFade = Math.max(0, Math.min(1, (st.depth - minDepthM) / 1.0));
+      const yBot = st.baseY - footBuryM;
+      const yTop = Math.max(yBot + 0.3, st.natY + 0.15 * copingFade);
+      yBots[i] = yBot;
+      yTops[i] = yTop;
+    }
+
+    out.push({
+      kind: 'cut',
+      closed: false,
+      xs,
+      zs,
+      nxs,
+      nzs,
+      yTops,
+      yBots,
+      lengthM: totalLen,
+      sourceRoadOsmIds: Array.from(osmSet),
+      isTrench: true,
+    });
+  };
+
+  for (let i = 0; i < pieces.length; i++) {
+    if (used[i]) continue;
+    const ds = adj.get(pieces[i].startKey)?.length ?? 0;
+    const de = adj.get(pieces[i].endKey)?.length ?? 0;
+    if (ds <= 1) trace(i, false);
+    else if (de <= 1) trace(i, true);
+  }
+  for (let i = 0; i < pieces.length; i++) {
+    if (!used[i]) trace(i, false);
+  }
+
+  return out;
+}
+
+// ============================================================================
+// Straighten street-level (`a_nivel`) bridge decks over terrain dips / trenches
+// ============================================================================
+
+export interface StraightenANivelNodeLike {
+  y: number;
+  groundY: number;
+  isBridge: boolean;
+  neighbors: ReadonlyArray<{ to: number; ds: number }>;
+}
+
+export interface StraightenANivelEdgeLike {
+  seg: { isBridge: boolean };
+  nodeIndices: ReadonlyArray<number>;
+  dists: ReadonlyArray<number>;
+}
+
+/**
+ * Replaces raw `groundY` copying on street-level (`a_nivel`) bridge decks with smooth,
+ * border-invariant linear/harmonic interpolation between abutment anchors so the deck never
+ * dips into a DSM depression carved by an underpass beneath it.
+ *
+ * If the straight chord between abutments still exceeds `maxSlopeBase` (8%), gently relaxes
+ * and smooths the connected `a_nivel` access edges (keeping far-end anchors fixed at `groundY`)
+ * using `maxSlopeBase` first, falling back to `maxSlopeRelaxed` (12%) if needed.
+ *
+ * Returns `true` if any non-bridge access node was adjusted (so callers apply those smoothed
+ * access profiles to prevent abutment steps).
+ */
+export function straightenANivelBridgeNodes(
+  nodes: ReadonlyArray<StraightenANivelNodeLike>,
+  edgeRefs: ReadonlyArray<StraightenANivelEdgeLike>,
+  maxSlopeBase = 0.08,
+  maxSlopeRelaxed = 0.12,
+  maxAccessDeltaM = 3.5
+): { adjustedAccess: boolean; maxBridgeSlope: number } {
+  const n = nodes.length;
+  if (n === 0 || edgeRefs.length === 0) return { adjustedAccess: false, maxBridgeSlope: 0 };
+
+  // Start all nodes on their smoothed street-level groundY
+  for (let i = 0; i < n; i++) {
+    nodes[i].y = nodes[i].groundY;
+  }
+
+  // Classify bridge edges vs access edges, and detect abutment / far-end anchor nodes
+  const onBridge = new Uint8Array(n);
+  const onAccess = new Uint8Array(n);
+  for (let ei = 0; ei < edgeRefs.length; ei++) {
+    const er = edgeRefs[ei];
+    const flag = er.seg.isBridge ? onBridge : onAccess;
+    for (let k = 0; k < er.nodeIndices.length; k++) {
+      flag[er.nodeIndices[k]] = 1;
+    }
+  }
+
+  // A node is a bridge anchor if it lies on a bridge edge AND either touches an access edge
+  // or is a bridge-only terminal (degree <= 1 among bridge-graph neighbors).
+  const isBridgeAnchor = new Uint8Array(n);
+  for (let i = 0; i < n; i++) {
+    if (!onBridge[i]) continue;
+    if (onAccess[i] || nodes[i].neighbors.length <= 1) {
+      isBridgeAnchor[i] = 1;
+    }
+  }
+
+  const harmonicSmooth = (movable: Uint8Array, iters: number) => {
+    for (let iter = 0; iter < iters; iter++) {
+      let maxChg = 0;
+      const fwd = (iter & 1) === 0;
+      const start = fwd ? 0 : n - 1;
+      const end = fwd ? n : -1;
+      const step = fwd ? 1 : -1;
+      for (let i = start; i !== end; i += step) {
+        if (!movable[i]) continue;
+        const u = nodes[i];
+        let sumW = 0;
+        let sumWY = 0;
+        for (let e = 0; e < u.neighbors.length; e++) {
+          const nb = u.neighbors[e];
+          const w = 1 / Math.max(0.05, nb.ds);
+          sumW += w;
+          sumWY += w * nodes[nb.to].y;
+        }
+        if (sumW > 0) {
+          const next = sumWY / sumW;
+          const chg = Math.abs(next - u.y);
+          if (chg > maxChg) maxChg = chg;
+          u.y = next;
+        }
+      }
+      if (maxChg < 1e-4) break;
+    }
+  };
+
+  const computeMaxBridgeSlope = (): number => {
+    let worst = 0;
+    for (let ei = 0; ei < edgeRefs.length; ei++) {
+      const er = edgeRefs[ei];
+      if (!er.seg.isBridge) continue;
+      for (let k = 1; k < er.nodeIndices.length; k++) {
+        const ds = er.dists[k] - er.dists[k - 1];
+        if (ds < 0.25) continue;
+        const sl = Math.abs(nodes[er.nodeIndices[k]].y - nodes[er.nodeIndices[k - 1]].y) / ds;
+        if (sl > worst) worst = sl;
+      }
+    }
+    return worst;
+  };
+
+  // Phase 1: straight harmonic interpolation on interior bridge nodes with abutments fixed at groundY
+  const bridgeInterior = new Uint8Array(n);
+  for (let i = 0; i < n; i++) {
+    if (onBridge[i] && !isBridgeAnchor[i]) bridgeInterior[i] = 1;
+  }
+  harmonicSmooth(bridgeInterior, 240);
+
+  const chordSlope = computeMaxBridgeSlope();
+  if (chordSlope <= maxSlopeRelaxed + 1e-4) {
+    return { adjustedAccess: false, maxBridgeSlope: chordSlope };
+  }
+
+  // Phase 2: chord between abutments exceeds maxSlopeBase (e.g. steep natural slope across a short span).
+  // Gently allow interior abutment & access nodes to smooth symmetrically while holding far-end
+  // access terminals fixed at groundY so no step opens where the access road meets neighboring streets.
+  const isFarAnchor = new Uint8Array(n);
+  for (let i = 0; i < n; i++) {
+    if (!onBridge[i] && onAccess[i] && nodes[i].neighbors.length <= 1) {
+      isFarAnchor[i] = 1;
+    }
+  }
+  const hasMovableAccess = (() => {
+    for (let i = 0; i < n; i++) {
+      if (onAccess[i] && !isFarAnchor[i]) return true;
+    }
+    return false;
+  })();
+  if (!hasMovableAccess) {
+    return { adjustedAccess: false, maxBridgeSlope: chordSlope };
+  }
+
+  // Save Phase 1 bridge-only straight result in case Phase 2 has no access flexibility
+  const savedPhase1 = new Float64Array(n);
+  for (let i = 0; i < n; i++) savedPhase1[i] = nodes[i].y;
+
+  const movableAll = new Uint8Array(n);
+  for (let i = 0; i < n; i++) {
+    if (!isFarAnchor[i] && (onBridge[i] || onAccess[i])) {
+      movableAll[i] = 1;
+    }
+  }
+
+  const solveWithSlopeCap = (cap: number): number => {
+    for (let i = 0; i < n; i++) nodes[i].y = savedPhase1[i];
+    const maxIters = 180;
+    for (let iter = 0; iter < maxIters; iter++) {
+      let maxChg = 0;
+      const fwd = (iter & 1) === 0;
+      const start = fwd ? 0 : n - 1;
+      const end = fwd ? n : -1;
+      const step = fwd ? 1 : -1;
+      // Enforce edge slope cap symmetrically between movable neighbors
+      for (let i = start; i !== end; i += step) {
+        const u = nodes[i];
+        for (let e = 0; e < u.neighbors.length; e++) {
+          const nb = u.neighbors[e];
+          const j = nb.to;
+          if (j <= i) continue;
+          const v = nodes[j];
+          const maxDiff = cap * nb.ds;
+          const dy = v.y - u.y;
+          const absDy = Math.abs(dy);
+          if (absDy <= maxDiff + 1e-6) continue;
+          const excess = absDy - maxDiff;
+          const sign = dy > 0 ? 1 : -1;
+          const mU = movableAll[i] === 1;
+          const mV = movableAll[j] === 1;
+          if (mU && mV) {
+            const halfEx = excess * 0.5;
+            u.y += sign * halfEx;
+            v.y -= sign * halfEx;
+            if (halfEx > maxChg) maxChg = halfEx;
+          } else if (mU) {
+            u.y += sign * excess;
+            if (excess > maxChg) maxChg = excess;
+          } else if (mV) {
+            v.y -= sign * excess;
+            if (excess > maxChg) maxChg = excess;
+          }
+          if (mU && !onBridge[i]) {
+            u.y = Math.max(u.groundY - maxAccessDeltaM, Math.min(u.groundY + maxAccessDeltaM, u.y));
+          }
+          if (mV && !onBridge[j]) {
+            v.y = Math.max(v.groundY - maxAccessDeltaM, Math.min(v.groundY + maxAccessDeltaM, v.y));
+          }
+        }
+      }
+      // Harmonic pass keeps bridge span straight & ramps smooth
+      for (let i = start; i !== end; i += step) {
+        if (!movableAll[i]) continue;
+        const u = nodes[i];
+        let sumW = 0;
+        let sumWY = 0;
+        for (let e = 0; e < u.neighbors.length; e++) {
+          const nb = u.neighbors[e];
+          const w = 1 / Math.max(0.05, nb.ds);
+          sumW += w;
+          sumWY += w * nodes[nb.to].y;
+        }
+        if (sumW > 0) {
+          const rawTarget = sumWY / sumW;
+          const target = onBridge[i]
+            ? rawTarget
+            : Math.max(u.groundY - maxAccessDeltaM, Math.min(u.groundY + maxAccessDeltaM, rawTarget));
+          const next = u.y + 0.5 * (target - u.y);
+          const chg = Math.abs(next - u.y);
+          if (chg > maxChg) maxChg = chg;
+          u.y = next;
+        }
+      }
+      if (maxChg < 1e-4) break;
+    }
+    return computeMaxBridgeSlope();
+  };
+
+  let bestSlope = solveWithSlopeCap(maxSlopeBase);
+  if (bestSlope > maxSlopeBase + 0.005) {
+    const relaxedSlope = solveWithSlopeCap(maxSlopeRelaxed);
+    if (relaxedSlope < bestSlope) bestSlope = relaxedSlope;
+    else solveWithSlopeCap(maxSlopeBase);
+  }
+
+  let adjustedAccess = false;
+  for (let i = 0; i < n; i++) {
+    if (onAccess[i] && Math.abs(nodes[i].y - nodes[i].groundY) > 0.01) {
+      adjustedAccess = true;
+      break;
+    }
+  }
+  return { adjustedAccess, maxBridgeSlope: bestSlope };
+}

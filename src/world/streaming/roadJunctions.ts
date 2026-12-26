@@ -3387,7 +3387,8 @@ export function snapBorderProfilesToUnownedJunctions(
   profiles: ReadonlyArray<MinimalRoadProfile>,
   junctions: ReadonlyArray<ComputedJunction>,
   tileSizeM: number,
-  recomputeNormals: (prof: MinimalRoadProfile) => void
+  recomputeNormals: (prof: MinimalRoadProfile) => void,
+  skipProfiles?: ReadonlySet<number>
 ): number {
   if (junctions.length === 0 || profiles.length === 0) return 0;
   const half = tileSizeM * 0.5;
@@ -3435,6 +3436,7 @@ export function snapBorderProfilesToUnownedJunctions(
 
   let snapped = 0;
   for (let i = 0; i < profiles.length; i++) {
+    if (skipProfiles && skipProfiles.has(i)) continue;
     const prof = profiles[i];
     if (prof.count < 2 || prof.road.tunnel || prof.road.bridge || prof.road.roadClass > MAX_VEHICULAR_ROAD_CLASS) continue;
     const { count, xs, zs, ys, leftYs, rightYs, lOffX, lOffZ, rOffX, rOffZ, dists } = prof;

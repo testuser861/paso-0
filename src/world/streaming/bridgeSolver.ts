@@ -28,6 +28,7 @@ import {
   relockModifiedAccessRoadsToJunctionsExperimental,
   shouldLiftJunctionAtBridgeAbutmentExperimental,
   solveDepressedRoadsFromDecisions,
+  straightenANivelBridgeNodes,
   tryFallbackToClassicBridgeSolutionExperimental,
 } from './experimental/elevacionPuentes';
 
@@ -190,6 +191,8 @@ export interface BridgeGroupInfo {
   desnivelRole?: 'a_nivel' | 'sube' | 'hunde';
   /** Experimental grade-separation offset relative to street level (m). */
   desnivelOffsetM?: number;
+  /** True when an `a_nivel` bridge span smoothed connected access edges to meet <= 8-12% slope. */
+  aNivelSmoothed?: boolean;
   spanM: number;
   bboxMinX: number;
   bboxMaxX: number;
@@ -2307,9 +2310,17 @@ function solveSingleBridgeGroup(
   // Experimental Rule 2: if a bridge has NO real crossing obstacle underneath (no road/rail/water),
   // seat it directly on the smoothed road/terrain surface so neither abutment floats in the air
   // and no neighboring street is ever dragged upward.
+  // For `a_nivel` grade-separation decks over a depressed road, interpolate straight between
+  // abutment anchors instead of copying the DSM depression hole.
+  let aNivelSmoothed = false;
   if (experimental && !clrInfo.anyObstacle) {
-    for (let i = 0; i < nodes.length; i++) {
-      nodes[i].y = nodes[i].groundY;
+    if (desnivelOpts?.role === 'a_nivel') {
+      const straight = straightenANivelBridgeNodes(nodes, edgeRefs);
+      aNivelSmoothed = straight.adjustedAccess;
+    } else {
+      for (let i = 0; i < nodes.length; i++) {
+        nodes[i].y = nodes[i].groundY;
+      }
     }
   }
 
@@ -2449,6 +2460,7 @@ function solveSingleBridgeGroup(
     chainSides: activeRaw.chainSides,
     ...(experimental ? { underpassRelation: clrInfo.relation } : {}),
     ...(desnivelOpts ? { desnivelRole: desnivelOpts.role, desnivelOffsetM: desnivelOpts.offsetM } : {}),
+    ...(aNivelSmoothed ? { aNivelSmoothed: true } : {}),
     spanM: Number(activeRaw.totalBridgeLen.toFixed(1)),
     bboxMinX,
     bboxMaxX,
@@ -3592,7 +3604,7 @@ export function solveBridgeProfilesFromApproaches(
         let bestDiff = -1;
         for (let gi = 0; gi < grps.length; gi++) {
           const g = grps[gi];
-          if (experimental && !g.info.hasObstacle) continue;
+          if (experimental && !g.info.hasObstacle && !g.info.aNivelSmoothed) continue;
           if (experimental && !g.info.osmIds.includes(p.road.osmId)) {
             const p0 = k > 0 ? k - 1 : k;
             const p1 = k < p.count - 1 ? k + 1 : k;
@@ -3624,6 +3636,16 @@ export function solveBridgeProfilesFromApproaches(
           if (experimental) {
             const sample = projectOntoSolvedEdgeSample(wx, wz, eList, 1.5);
             if (!sample) continue;
+            if (g.info.aNivelSmoothed) {
+              const solverDelta = sample.y - sample.groundY;
+              if (Math.abs(solverDelta) <= 0.01) continue;
+              const absDiff = Math.abs(sample.y - p.ys[k]);
+              if (absDiff > 0.005 && absDiff > bestDiff) {
+                bestDiff = absDiff;
+                bestY = sample.y;
+              }
+              continue;
+            }
             // Only apply bridge-solver heights where the solver genuinely lifted the access
             // above its raw-terrain baseline; otherwise preserve the smoothed 8-neighbor road
             // field so neighboring tiles outside BRIDGE_TILE_MARGIN_M match seamlessly.

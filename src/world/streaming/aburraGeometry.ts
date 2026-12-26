@@ -73,6 +73,7 @@ import {
 } from './experimental/topologiaCruces';
 import {
   RETAINING_WALL_EXP_TARGET_HEIGHT_M,
+  buildTrenchRetainingWalls,
   reconcileCutWallsWithGradedTerrain,
 } from './experimental/elevacionPuentes';
 import {
@@ -307,6 +308,8 @@ export interface RetainingWallPolyline {
   lengthM: number;
   /** Contributing vehicular road osmIds */
   sourceRoadOsmIds: number[];
+  /** True for vertical retaining walls excavated along depressed (`hunde`) roads. */
+  isTrench?: boolean;
 }
 
 export interface TileNearGeometryBundle {
@@ -9951,6 +9954,11 @@ export function buildTileNearGeometryBundle(
     neighborTiles
   );
   const obstacleIndex = buildTaludObstacleIndex(tile.buildings, roadProfiles, tileSizeM);
+  const expDepressedProfiles = useExp ? bridgeSolve.depressedProfiles : undefined;
+  const wallProtectedProfiles =
+    expDepressedProfiles && expDepressedProfiles.size > 0
+      ? new Set<number>([...bridgeSolve.modifiedAccessProfiles, ...expDepressedProfiles])
+      : bridgeSolve.modifiedAccessProfiles;
   let wallPolylines = clampProfilesForMaxWallHeight(
     roadProfiles,
     bindings,
@@ -9960,7 +9968,7 @@ export function buildTileNearGeometryBundle(
     obstacleIndex,
     junctionNetwork.junctions,
     corridorInfo,
-    bridgeSolve.modifiedAccessProfiles,
+    wallProtectedProfiles,
     useExp
   );
   let wallSurfaceClip = clipWallPolylinesAgainstSurfaces(
@@ -9972,7 +9980,6 @@ export function buildTileNearGeometryBundle(
     corridorInfo
   );
   wallPolylines = wallSurfaceClip.polylines;
-  const expDepressedProfiles = useExp ? bridgeSolve.depressedProfiles : undefined;
   let gradedHeightsY = gradeTerrainHeightsUnderRoads(
     grid.heightsY,
     grid.samplesPerSide,
@@ -10021,7 +10028,7 @@ export function buildTileNearGeometryBundle(
       obstacleIndex,
       junctionNetwork.junctions,
       corridorInfo,
-      bridgeSolve.modifiedAccessProfiles,
+      wallProtectedProfiles,
       useExp
     );
     wallSurfaceClip = clipWallPolylinesAgainstSurfaces(
@@ -10094,7 +10101,8 @@ export function buildTileNearGeometryBundle(
     roadProfiles,
     junctionNetwork.junctions,
     tileSizeM,
-    (p) => recomputeProfileNormals(p as ConformedRoadProfile)
+    (p) => recomputeProfileNormals(p as ConformedRoadProfile),
+    expDepressedProfiles
   );
   relockBridgeAbutmentSeams(roadProfiles, bindings, recomputeProfileNormals, tileSizeM);
   if (useExp) {
@@ -10154,6 +10162,30 @@ export function buildTileNearGeometryBundle(
     : null;
   const expAndenesNestedMm = expAndenesInput ? computeAndenesPlantaPolygonsMm(expAndenesInput) : null;
   if (useExp && expAndenesNestedMm) {
+    if (expDepressedProfiles && expDepressedProfiles.size > 0) {
+      const trenchWalls = buildTrenchRetainingWalls({
+        profiles: roadProfiles,
+        depressedProfiles: expDepressedProfiles,
+        rawGrid: grid,
+        tileSizeM,
+        sampleRawHeightY: sampleLocalTileHeightY,
+        sidewalkWidthM: SIDEWALK_WIDTH_M,
+        footBuryM: RETAINING_WALL_FOOT_BURY_M,
+        minLengthM: RETAINING_WALL_MIN_LENGTH_M,
+      });
+      if (trenchWalls.length > 0) {
+        const depOsmIds = new Set<number>();
+        expDepressedProfiles.forEach((pi) => {
+          const dp = roadProfiles[pi];
+          if (dp) depOsmIds.add(dp.road.osmId);
+        });
+        wallPolylines = wallPolylines.filter((wp) => {
+          if (wp.kind !== 'cut' || wp.isTrench) return true;
+          return wp.sourceRoadOsmIds.some((oid) => !depOsmIds.has(oid));
+        });
+        wallPolylines.push(...trenchWalls);
+      }
+    }
     const aligned = alignAndClipWallsToFootprint(
       wallPolylines,
       expAndenesNestedMm,
@@ -10254,53 +10286,6 @@ export function buildTileNearGeometryBundle(
   let finalGradedHeightsY = gradedHeightsY;
   let finalGradedGrid = gradedGrid;
   if (useExp) {
-    const depSet = bridgeSolve.depressedProfiles;
-    const depProfs: ConformedRoadProfile[] = [];
-    if (depSet && depSet.size > 0) {
-      depSet.forEach((pi) => {
-        const dp = roadProfiles[pi];
-        if (dp && dp.count >= 2) depProfs.push(dp);
-      });
-    }
-    const skipTriangle =
-      depProfs.length > 0
-        ? (
-            ax: number,
-            ay: number,
-            az: number,
-            bx: number,
-            by: number,
-            bz: number,
-            cx: number,
-            cy: number,
-            cz: number,
-            isBridge: boolean
-          ): boolean => {
-            if (isBridge) return false;
-            const mx = (ax + bx + cx) / 3;
-            const my = (ay + by + cy) / 3;
-            const mz = (az + bz + cz) / 3;
-            const gY = sampleLocalTileHeightY(gradedGrid, tileSizeM, mx, mz);
-            if (my >= gY - 0.5) return false;
-            for (let di = 0; di < depProfs.length; di++) {
-              const dp = depProfs[di];
-              const pad = dp.halfW + 1.0;
-              const padSq = pad * pad;
-              for (let k = 0; k < dp.count - 1; k++) {
-                const vx = dp.xs[k + 1] - dp.xs[k];
-                const vz = dp.zs[k + 1] - dp.zs[k];
-                const l2 = vx * vx + vz * vz;
-                let t = l2 > 1e-8 ? ((mx - dp.xs[k]) * vx + (mz - dp.zs[k]) * vz) / l2 : 0;
-                if (t < 0) t = 0;
-                else if (t > 1) t = 1;
-                const dx = mx - (dp.xs[k] + vx * t);
-                const dz = mz - (dp.zs[k] + vz * t);
-                if (dx * dx + dz * dz <= padSq) return true;
-              }
-            }
-            return false;
-          }
-        : undefined;
     const lowered = lowerTerrainUnderFinalSurfaces({
       rawHeightsY: grid.heightsY,
       gradedHeightsY,
@@ -10312,7 +10297,6 @@ export function buildTileNearGeometryBundle(
       sidewalks,
       bridges,
       wallPolylines,
-      skipTriangle,
     });
     finalGradedHeightsY = lowered.heightsY;
     finalGradedGrid = finalGradedHeightsY === grid.heightsY ? grid : { ...grid, heightsY: finalGradedHeightsY };
@@ -10825,6 +10809,11 @@ export function buildTileMidGeometryBundle(
     neighborTiles
   );
   const obstacleIndex = buildTaludObstacleIndex(tile.buildings, roadProfiles, tileSizeM);
+  const expDepressedProfiles = useExp ? bridgeSolve.depressedProfiles : undefined;
+  const wallProtectedProfiles =
+    expDepressedProfiles && expDepressedProfiles.size > 0
+      ? new Set<number>([...bridgeSolve.modifiedAccessProfiles, ...expDepressedProfiles])
+      : bridgeSolve.modifiedAccessProfiles;
   let wallPolylines = clampProfilesForMaxWallHeight(
     roadProfiles,
     bindings,
@@ -10834,7 +10823,7 @@ export function buildTileMidGeometryBundle(
     obstacleIndex,
     junctionNetwork.junctions,
     corridorInfo,
-    bridgeSolve.modifiedAccessProfiles,
+    wallProtectedProfiles,
     useExp
   );
   let wallSurfaceClip = clipWallPolylinesAgainstSurfaces(
@@ -10846,7 +10835,6 @@ export function buildTileMidGeometryBundle(
     corridorInfo
   );
   wallPolylines = wallSurfaceClip.polylines;
-  const expDepressedProfiles = useExp ? bridgeSolve.depressedProfiles : undefined;
   let gradedHeightsY = gradeTerrainHeightsUnderRoads(
     grid.heightsY,
     grid.samplesPerSide,
@@ -10895,7 +10883,7 @@ export function buildTileMidGeometryBundle(
       obstacleIndex,
       junctionNetwork.junctions,
       corridorInfo,
-      bridgeSolve.modifiedAccessProfiles,
+      wallProtectedProfiles,
       useExp
     );
     wallSurfaceClip = clipWallPolylinesAgainstSurfaces(
@@ -10968,7 +10956,8 @@ export function buildTileMidGeometryBundle(
     roadProfiles,
     junctionNetwork.junctions,
     tileSizeM,
-    (p) => recomputeProfileNormals(p as ConformedRoadProfile)
+    (p) => recomputeProfileNormals(p as ConformedRoadProfile),
+    expDepressedProfiles
   );
   relockBridgeAbutmentSeams(roadProfiles, bindings, recomputeProfileNormals);
   if (useExp) {
@@ -10998,6 +10987,30 @@ export function buildTileMidGeometryBundle(
     : null;
   const midExpAndenesNestedMm = midExpAndenesInput ? computeAndenesPlantaPolygonsMm(midExpAndenesInput) : null;
   if (useExp && midExpAndenesNestedMm) {
+    if (expDepressedProfiles && expDepressedProfiles.size > 0) {
+      const trenchWalls = buildTrenchRetainingWalls({
+        profiles: roadProfiles,
+        depressedProfiles: expDepressedProfiles,
+        rawGrid: grid,
+        tileSizeM,
+        sampleRawHeightY: sampleLocalTileHeightY,
+        sidewalkWidthM: SIDEWALK_WIDTH_M,
+        footBuryM: RETAINING_WALL_FOOT_BURY_M,
+        minLengthM: RETAINING_WALL_MIN_LENGTH_M,
+      });
+      if (trenchWalls.length > 0) {
+        const depOsmIds = new Set<number>();
+        expDepressedProfiles.forEach((pi) => {
+          const dp = roadProfiles[pi];
+          if (dp) depOsmIds.add(dp.road.osmId);
+        });
+        wallPolylines = wallPolylines.filter((wp) => {
+          if (wp.kind !== 'cut' || wp.isTrench) return true;
+          return wp.sourceRoadOsmIds.some((oid) => !depOsmIds.has(oid));
+        });
+        wallPolylines.push(...trenchWalls);
+      }
+    }
     const aligned = alignAndClipWallsToFootprint(
       wallPolylines,
       midExpAndenesNestedMm,

@@ -522,12 +522,19 @@ test('real Rotonda Bulerías (19_31 / 20_31) geometry: ring <= 8%, Av. 33 -6.7 m
       const flats = profMap[id];
       if (!flats) continue;
       for (const flat of flats) {
+        // Gen 49: a_nivel ring bridges go straight across the depression (<= 12% slope)
+        // instead of dipping into the DSM trough.
+        const sl = maxProfileSlopePct(flat);
+        assert.ok(
+          sl.maxPct <= 12.0,
+          `ring bridge osm ${id} in ${label} expected straight slope <= 12%, got ${sl.maxPct.toFixed(1)}%`
+        );
         for (let k = 0; k < flat.length; k += 3) {
           const rY = sampleRawAt(g, t.centerX, t.centerZ, flat[k] + t.centerX, flat[k + 2] + t.centerZ);
           const diff = Math.abs(flat[k + 1] - rY);
           assert.ok(
-            diff <= 0.35,
-            `ring bridge osm ${id} in ${label} expected at terrain height (diff <= 0.35 m), got y=${flat[k + 1].toFixed(2)} raw=${rY.toFixed(2)}`
+            diff <= 2.5,
+            `ring bridge osm ${id} in ${label} expected near street level (diff <= 2.5 m), got y=${flat[k + 1].toFixed(2)} raw=${rY.toFixed(2)}`
           );
         }
       }

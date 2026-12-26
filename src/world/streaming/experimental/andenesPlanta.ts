@@ -1745,6 +1745,8 @@ export interface RetainingWallPolylineLike {
   yBots: Float32Array;
   lengthM: number;
   sourceRoadOsmIds: number[];
+  /** True for vertical retaining walls excavated along depressed (`hunde`) roads. */
+  isTrench?: boolean;
 }
 
 interface ExtBoundarySeg {
