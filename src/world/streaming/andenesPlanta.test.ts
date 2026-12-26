@@ -5,6 +5,7 @@ import {
   type AndenesPlantaProfile,
 } from './experimental/andenesPlanta';
 import type { RenderRoad, TileData } from './types';
+import type { ComputedJunction } from './roadJunctions';
 
 function makeStraightProfile(
   osmId: number,
@@ -238,4 +239,214 @@ test('andenesPlanta: adjacent tiles match across shared vertical border seam', (
     return [...zs].sort((a, b) => a - b);
   };
   assert.deepEqual(borderZs(resW.geometry, 50), borderZs(resE.geometry, -50));
+});
+
+test('andenesPlanta: crossing eligible roads separated by 7 m in Y keep separate vertical bands without stretched triangles', () => {
+  const lower = makeStraightProfile(101, -30, 0, 30, 0, 3.0, 2, 180.15, 180.15, false);
+  const upper = makeStraightProfile(102, 0, -30, 0, 30, 3.0, 2, 187.15, 187.15, false);
+  const res = buildAndenesFromPlanta({
+    plantaUnificada: null,
+    profiles: [lower, upper],
+    tileSizeM: 120,
+    sidewalkWidthM: 2.0,
+    sidewalkCurbHeightM: 0.14,
+  });
+  assert.ok(res.geometry);
+  checkValidMesh(res.geometry);
+  const { positions: p, normals: n } = res.geometry;
+  let lowerCount = 0;
+  let upperCount = 0;
+  let maxTriDy = 0;
+  for (let i = 0; i < p.length; i += 9) {
+    const ny = (n[i + 1] + n[i + 4] + n[i + 7]) / 3;
+    if (ny < 0.05) continue;
+    const ys = [p[i + 1], p[i + 4], p[i + 7]];
+    const minY = Math.min(...ys);
+    const maxY = Math.max(...ys);
+    const dy = maxY - minY;
+    if (dy > maxTriDy) maxTriDy = dy;
+    assert.ok(
+      dy <= 1.0,
+      `unexpected stretched sidewalk triangle with dy=${dy.toFixed(3)} m (y=${minY.toFixed(2)}..${maxY.toFixed(2)}, ny=${ny.toFixed(2)})`
+    );
+    const avgY = (ys[0] + ys[1] + ys[2]) / 3;
+    if (Math.abs(avgY - 180.29) < 0.15) lowerCount++;
+    else if (Math.abs(avgY - 187.29) < 0.15) upperCount++;
+    else assert.fail(`top triangle avgY=${avgY.toFixed(3)} m not near 180.29 or 187.29`);
+  }
+  assert.ok(lowerCount > 0 && upperCount > 0, `expected both levels (lower=${lowerCount}, upper=${upperCount})`);
+  assert.ok(maxTriDy < 0.2, `expected flat bands, got maxTriDy=${maxTriDy.toFixed(3)} m`);
+});
+
+test('andenesPlanta: border seam with two vertical levels rejects averaged sampleSeamFieldY', () => {
+  const tileSize = 100;
+  // Both roads terminate at the east tile border (x = +50) at overlapping Z with 7 m vertical separation.
+  const lower = makeStraightProfile(201, 20, 0, 50, 0, 3.0, 2, 180.15, 180.15, false);
+  const upper = makeStraightProfile(202, 20, 2.0, 50, 2.0, 3.0, 2, 187.15, 187.15, false);
+  // Simulated averaged field returns 183.65 m (|diff| = 3.5 m <= old 4.0 m tolerance!).
+  const res = buildAndenesFromPlanta({
+    plantaUnificada: null,
+    profiles: [lower, upper],
+    tileSizeM: tileSize,
+    sidewalkWidthM: 2.0,
+    sidewalkCurbHeightM: 0.14,
+    sampleSeamFieldY: () => 183.65,
+  });
+  assert.ok(res.geometry);
+  checkValidMesh(res.geometry);
+  const { positions: p, normals: n } = res.geometry;
+  let borderLower = 0;
+  let borderUpper = 0;
+  for (let i = 0; i < p.length; i += 9) {
+    const ny = (n[i + 1] + n[i + 4] + n[i + 7]) / 3;
+    if (ny < 0.05) continue;
+    const ys = [p[i + 1], p[i + 4], p[i + 7]];
+    const dy = Math.max(...ys) - Math.min(...ys);
+    assert.ok(dy <= 0.5, `border stretched sidewalk tri dy=${dy.toFixed(3)} m`);
+    for (let v = 0; v < 3; v++) {
+      const x = p[i + v * 3];
+      const y = p[i + v * 3 + 1];
+      if (Math.abs(x - 50) < 0.05) {
+        if (Math.abs(y - 180.29) < 0.2) borderLower++;
+        else if (Math.abs(y - 187.29) < 0.2) borderUpper++;
+        else assert.fail(`border vertex y=${y.toFixed(3)} m pulled toward averaged field 183.65 m`);
+      }
+    }
+  }
+  assert.ok(
+    borderLower > 0 && borderUpper > 0,
+    `expected border vertices on both tiers (lower=${borderLower}, upper=${borderUpper})`
+  );
+});
+
+test('andenesPlanta: junction clippedHoles and extraClippedPolys produce hole sidewalks and cover extra asphalt cleanly', () => {
+  // Large ground junction polygon [-14, 14] x [-14, 14] with a central hole [-5, 5] x [-5, 5]
+  // plus a separate disconnected extraClippedPoly [22, 30] x [-4, 4].
+  const j: ComputedJunction = {
+    id: 'j_hole_extra',
+    worldCenterX: 0,
+    worldCenterZ: 0,
+    centerX: 0,
+    centerZ: 0,
+    ownedByTile: true,
+    nodeIds: [1],
+    minRoadClass: 2,
+    legs: [
+      {
+        fromNode: 1,
+        toNode: 2,
+        dirX: 1,
+        dirZ: 0,
+        angle: 0,
+        widthM: 6,
+        roadClass: 2,
+        edgeLenM: 20,
+        cornerRadiusM: 4,
+        trimDistM: 14,
+        originX: 0,
+        originZ: 0,
+        cutX: 14,
+        cutZ: 0,
+        leftX: 14,
+        leftZ: -3,
+        rightX: 14,
+        rightZ: 3,
+        hasStopLine: false,
+        hasCrosswalk: false,
+      },
+    ],
+    corners: [],
+    polyX: [-14, 14, 14, -14],
+    polyZ: [-14, -14, 14, 14],
+    polyEdgeIsLeg: [false, false, false, false],
+    surfaceY: 100.0,
+    planeSlopeX: 0,
+    planeSlopeZ: 0,
+    minX: -14,
+    maxX: 30,
+    minZ: -14,
+    maxZ: 14,
+    usedConvexHull: false,
+    triIndices: [],
+    clippedHoles: [{ x: [-5, -5, 5, 5], z: [-5, 5, 5, -5] }],
+    extraClippedPolys: [
+      {
+        polyX: [22, 30, 30, 22],
+        polyZ: [-4, -4, 4, 4],
+        polyEdgeIsLeg: [false, false, false, false],
+        triIndices: [0, 1, 2, 0, 2, 3],
+      },
+    ],
+  };
+  const res = buildAndenesFromPlanta({
+    plantaUnificada: null,
+    profiles: [],
+    junctions: [j],
+    tileSizeM: 120,
+    sidewalkWidthM: 2.0,
+    sidewalkCurbHeightM: 0.14,
+  });
+  assert.ok(res.geometry);
+  checkValidMesh(res.geometry);
+
+  // Sidewalk must NOT overlap the main junction ring (outside hole) or the extraClippedPoly.
+  checkNoOverlapWithRects(res.geometry, [
+    [-14, 14, 5, 14],
+    [-14, 14, -14, -5],
+    [-14, -5, -5, 5],
+    [5, 14, -5, 5],
+    [22, 30, -4, 4],
+  ], 0.05);
+
+  // Verify sidewalk vertices exist inside the clippedHole (ring around [-5..5]x[-5..5]) and around extraClippedPoly.
+  const { positions: p, normals: n } = res.geometry;
+  let insideHoleTris = 0;
+  let extraSidewalkTris = 0;
+  for (let i = 0; i < p.length; i += 9) {
+    const ny = (n[i + 1] + n[i + 4] + n[i + 7]) / 3;
+    if (ny < 0.7) continue;
+    const cx = (p[i] + p[i + 3] + p[i + 6]) / 3;
+    const cz = (p[i + 2] + p[i + 5] + p[i + 8]) / 3;
+    if (Math.abs(cx) < 4.95 && Math.abs(cz) < 4.95) insideHoleTris++;
+    if (cx > 19.5 && cx < 32.5 && Math.abs(cz) < 6.5) extraSidewalkTris++;
+  }
+  assert.ok(insideHoleTris > 0, `expected sidewalk inside clippedHoles, got ${insideHoleTris}`);
+  assert.ok(extraSidewalkTris > 0, `expected sidewalk around extraClippedPolys, got ${extraSidewalkTris}`);
+});
+
+test('andenesPlanta: co-level road meeting a conflicted lower road subtracts asphalt cleanly across bands', () => {
+  // roadA (y=180) crosses under roadC (y=187, conflict > 3.5 m).
+  // roadB meets roadA at y=180 (dy=0) on the side where roadA's band differs from roadC's.
+  const roadA = makeStraightProfile(301, -30, 0, 30, 0, 3.0, 2, 180.0, 180.0, false);
+  const roadC = makeStraightProfile(302, 0, -30, 0, 30, 3.0, 2, 187.0, 187.0, false);
+  const roadB = makeStraightProfile(303, 18, 0, 18, 25, 3.0, 3, 180.0, 180.0, false);
+  const res = buildAndenesFromPlanta({
+    plantaUnificada: null,
+    profiles: [roadA, roadC, roadB],
+    tileSizeM: 120,
+    sidewalkWidthM: 2.0,
+    sidewalkCurbHeightM: 0.14,
+  });
+  assert.ok(res.geometry);
+  checkValidMesh(res.geometry);
+
+  const { positions: p, normals: n } = res.geometry;
+  for (let i = 0; i < p.length; i += 9) {
+    const ny = (n[i + 1] + n[i + 4] + n[i + 7]) / 3;
+    if (ny < 0.05) continue;
+    const ys = [p[i + 1], p[i + 4], p[i + 7]];
+    const dy = Math.max(...ys) - Math.min(...ys);
+    assert.ok(dy <= 0.5, `unexpected stretched tri dy=${dy.toFixed(3)} m`);
+    const avgY = (ys[0] + ys[1] + ys[2]) / 3;
+    const cx = (p[i] + p[i + 3] + p[i + 6]) / 3;
+    const cz = (p[i + 2] + p[i + 5] + p[i + 8]) / 3;
+    if (Math.abs(avgY - 180.14) < 0.25) {
+      // Lower sidewalk must never overlap roadA or roadB asphalt.
+      assert.equal(pointInAxisRect(cx, cz, -30, 30, -3, 3, 0.05), false, `lower sidewalk overlaps roadA at (${cx.toFixed(2)}, ${cz.toFixed(2)})`);
+      assert.equal(pointInAxisRect(cx, cz, 15, 21, 0, 25, 0.05), false, `lower sidewalk overlaps roadB at (${cx.toFixed(2)}, ${cz.toFixed(2)})`);
+    } else if (Math.abs(avgY - 187.14) < 0.25) {
+      // Upper sidewalk must never overlap roadC asphalt.
+      assert.equal(pointInAxisRect(cx, cz, -3, 3, -30, 30, 0.05), false, `upper sidewalk overlaps roadC at (${cx.toFixed(2)}, ${cz.toFixed(2)})`);
+    }
+  }
 });

@@ -231,7 +231,26 @@ Al leer este archivo, **debes ejecutar automáticamente el flujo completo de la 
       - `33614286#2`: eje central **`25.7% → 10.6%`** (`186.250 → 187.090 m`, clásico `12.0%`); peor triángulo superior **`46.2% → 18.3%`** (`c=(200.84, -227.22)`).
       - `908403554#0`: `5.4%` (`186.470 → 186.840 m`); `972130365#0`: `11.4%`.
 
-### Último baseline y verificación actual (`gen=52`)
+36. **Separación de andenes por bandas verticales para eliminar estiramientos diagonales entre niveles (`experimental/andenesPlanta.ts`, `GEOMETRY_GENERATOR_VERSION = 53`):** evita que vías y cruces de distintos niveles (ej. trinchera vs anillo o calle superior) se unan en 2D plano o promedien sus alturas, manteniendo `alignAndClipWallsToFootprint` intacto y el modo clásico **byte a byte idéntico**:
+    - **Bandas verticales por grafo de conflicto (`assignVerticalBands`):** separa tramos vehiculares de suelo y sub-polígonos de cruce (`j.polyX/Z`, `j.clippedHoles` y `j.extraClippedPolys`) cuyas cajas XZ acolchadas con `2 * sidewalkWidthM + 0.6` se solapan con `|ΔY| > 3.5 m` evaluado en el centro del solape (`samplePrimY`), ordenando semillas de forma canónica `(y, worldX, worldZ)` para simetría de borde. Propaga niveles vía `compatAdj` (mismo dueño primero, y solo cruces/calles a `|ΔY| <= 1.5 m` para no dividir laderas).
+    - **Unión y sustracción co-nivel por banda (`computeAndenesPlantaPolygonsMm`):** ejecuta `offset`, `difference` y recorte al tile de forma independiente por `bandId`, pero añade además máscaras de asfalto de otras bandas (`extraSubtractRoadBands`/`extraSubtractJuncBands`) cuando `|ΔY| <= 1.5 m` o sus intervalos verticales se acercan a `<= 1.5 m` (`intervalGap <= 1.5 m`), evitando solapes `I3` en laderas (de `57 705 m²` en prueba intermedia a `27.26 m²`) sin perforar andenes bajo/sobre otro nivel.
+    - **Altura ligada a la banda y borde sin promediado (`evalSidewalkY`):** filtra candidatos (incluidos otros `elig === true`) a `|ΔY| <= 1.5 m` respecto a la vía dueña dentro de la misma banda, e incluye `clippedHoles` y `extraClippedPolys` en distancias y cruces de borde. En bordes (`minBorderD < 2.0 m`), `pickSeamY` filtra por `bandId` y `|ΔY| <= 1.5 m` respecto a `interiorY`, y `sampleSeamFieldY` solo se acepta cuando `|fieldY - interiorY| <= 1.5 m` y `|fieldY - crossY| <= 1.5 m` (`SW_SEAM_FIELD_TOL_M = 1.5 m`), evitando que un campo suavizado intermedio estire esquinas entre niveles.
+    - **Resultados en Rotonda Bulerías (`19_31` / `20_31`):**
+      - `19_31` triángulos superiores (`ny >= 0.05`) con `dy > 2.0 m`: **`125 → 6`** (`maxDy: 8.98 → 3.14 m`, cero saltos ~7 m en `j_4`/`j_190`/`j_198`/`j_247`/`j_44`).
+      - `20_31` triángulos superiores (`ny >= 0.05`) con `dy > 2.0 m`: **`29 → 7`** (`maxDy: 7.15 → 3.10 m`, cero saltos ~7 m cerca de `j_29` ni en `-210..-196`).
+      - Borde `19_31` / `20_31` (andenes): **`gt1cm = 0 / 23`** (`maxM = 3.4 mm`).
+
+### Último baseline y verificación actual (`gen=53`)
+- **`GEOMETRY_GENERATOR_VERSION`:** `53` (base experimental **NO actualizada**, sigue en `gen=47`; clásico en `gen=46`).
+- **Auditoría 51 tiles** (`npx tsx tools/red-vial/audit.ts --muestra --experimental --comparar` frente a base `gen=47`, reporte en `docs/aburra/auditoria/2026-12-26-experimental.json`):
+  - `I1: 34 → 37 (+8.82%, PEOR; sidewalks_gt1cm: 3 → 6, 21_16/21_17 0→2, 18_21/19_21 0→1, 19_31 2→3)`.
+  - `I2: 0 → 0 (7 831 075 muestras, PASS, IGUAL)`, `i2_puentes: 0 → 0 (78 863 muestras, PASS, IGUAL)`.
+  - `I3: 20.46 → 27.26 m² (+33.24%, PEOR; 0.0039% de 702 229.5 m²; 19_31: 0.33 → 7.14 m² en contexto auditoría; en contexto 12 tiles 19_31: 0.89 m², 20_31: 0.04 m²)`.
+  - **`I4: 246.16 → 230.31 m² (-6.44%, MEJOR)`**, `I5: 5424 → 6216 (+14.60%, PEOR)`, **`I6: 90.13 → 90.17% (+0.04%, MEJOR)`**, `I7: 15 → 15`, `I8: 17 → 17`, `I9: 1577 → 1585 (+0.51%, IGUAL)`, **`I10: 3 → 1 (-66.67%, MEJOR)`**, `I11: 2 → 2`, `I12: 145.08 → 145.08 m²`, **`I13: 15141 → 15135 (-0.04%, MEJOR)`**, `I14: 259 → 262 (+1.16%, igual que gen=52; nan_inf=0, normales_abajo=0, cruces_autointersectados=0)`, **`I15: 99.6 → 99.62% (+0.02%, MEJOR)`**, `I16: 0 → 0%`, `puentes_imposibles: 1 → 1`.
+  - Puntos de control: `13/25 ok en sus vigilados`.
+- **Tests y verificación:** `andenesPlanta.test.ts` **`9/9 PASS`** (incluye 4 tests nuevos de bandas verticales, borde con `sampleSeamFieldY` promediado, `clippedHoles`/`extraClippedPolys` y sustracción co-nivel entre bandas), `decisionDesnivel.test.ts` **`18/18 PASS`**, `trincheraANivel.test.ts` **`6/6 PASS`**, `npx tsc --noEmit` **0 errores**, clásico `--huella` **idéntico** byte a byte (`bea21ae0ea33af00e7c8e27c87f6cd6ed0bbf5a132d5c1f68d9238a5462cdeb1`).
+
+### Histórico previo (`gen=52`)
 - **`GEOMETRY_GENERATOR_VERSION`:** `52` (base experimental **NO actualizada**, sigue en `gen=47`; clásico en `gen=46`).
 - **Auditoría 51 tiles** (`npx tsx tools/red-vial/audit.ts --muestra --experimental --comparar` frente a base `gen=47`, reporte en `docs/aburra/auditoria/2026-12-26-experimental.json`):
   - `I1: 34 → 34 (0.00%, IGUAL)`, `I2: 0 → 0 (7 816 583 muestras, PASS, IGUAL)`, `i2_puentes: 0 → 0 (78 863 muestras, PASS, IGUAL)`.
