@@ -157,6 +157,233 @@ export function collectOverpassAndClosingWallPolylines(
   return out;
 }
 
+export interface DepressedTrenchProfileLike {
+  xs: ReadonlyArray<number> | Float32Array;
+  zs: ReadonlyArray<number> | Float32Array;
+  ys: ReadonlyArray<number> | Float32Array;
+  lOffX: ReadonlyArray<number> | Float32Array;
+  lOffZ: ReadonlyArray<number> | Float32Array;
+  rOffX: ReadonlyArray<number> | Float32Array;
+  rOffZ: ReadonlyArray<number> | Float32Array;
+  leftYs: ReadonlyArray<number> | Float32Array;
+  rightYs: ReadonlyArray<number> | Float32Array;
+  halfW: number;
+  count: number;
+  isBridge: boolean;
+  road: { osmId: number; roadClass: number; tunnel?: boolean };
+}
+
+export interface DepressedTrenchContainmentInput {
+  profiles: ReadonlyArray<DepressedTrenchProfileLike>;
+  depressedProfiles: ReadonlySet<number>;
+  rawHeightsY: Float32Array;
+  srcN: number;
+  tileSizeM: number;
+  spacingM: number;
+  sidewalkWidthM: number;
+  /** Minimum cut depth (rawY - roadY) on a depressed side to emit a containment barrier (defaults to 2.0 m). */
+  minDepthM?: number;
+  /** Maximum vehicular road class eligible for depressed trench containment (defaults to 5). */
+  maxRoadClass?: number;
+}
+
+function sampleRawGridBilinear(
+  rawHeightsY: Float32Array,
+  srcN: number,
+  tileSizeM: number,
+  spacingM: number,
+  lx: number,
+  lz: number
+): number {
+  const half = tileSizeM * 0.5;
+  const cx = lx < -half ? -half : lx > half ? half : lx;
+  const cz = lz < -half ? -half : lz > half ? half : lz;
+  const fc = (cx + half) / spacingM;
+  const fr = (cz + half) / spacingM;
+  const maxIdx = srcN - 2;
+  const c0 = fc < 0 ? 0 : fc > maxIdx ? maxIdx : Math.floor(fc);
+  const r0 = fr < 0 ? 0 : fr > maxIdx ? maxIdx : Math.floor(fr);
+  const tx = Math.max(0, Math.min(1, fc - c0));
+  const tz = Math.max(0, Math.min(1, fr - r0));
+  const row0 = r0 * srcN;
+  const row1 = row0 + srcN;
+  const h00 = rawHeightsY[row0 + c0];
+  const h10 = rawHeightsY[row0 + c0 + 1];
+  const h01 = rawHeightsY[row1 + c0];
+  const h11 = rawHeightsY[row1 + c0 + 1];
+  return (h00 * (1 - tx) + h10 * tx) * (1 - tz) + (h01 * (1 - tx) + h11 * tx) * tz;
+}
+
+/**
+ * Emits continuous 2D barrier polylines on both outer sides of every depressed road profile
+ * wherever `rawY - roadY > minDepthM` (default 2.0 m), including stations extending slightly
+ * past tile borders (`±(half + spacingM)`) so `buildWallEdgeMasks` seals adjacent tiles
+ * symmetrically underneath overpasses, grade-level roundabouts, and border seams.
+ *
+ * Interior median stations shared with another co-level depressed carriageway (`|ΔY| <= 2.75 m`)
+ * are suppressed so multi-carriageway trenches form one unified outer containment perimeter.
+ */
+export function collectDepressedTrenchContainmentPolylines(
+  input: DepressedTrenchContainmentInput
+): SimpleWallPolyline2D[] {
+  const {
+    profiles,
+    depressedProfiles,
+    rawHeightsY,
+    srcN,
+    tileSizeM,
+    spacingM,
+    sidewalkWidthM,
+    minDepthM = 2.0,
+    maxRoadClass = 5,
+  } = input;
+
+  if (!depressedProfiles || depressedProfiles.size === 0 || profiles.length === 0) return [];
+  const half = tileSizeM * 0.5;
+  const boundLimit = half + spacingM;
+
+  interface DepSeg {
+    ax: number;
+    az: number;
+    bx: number;
+    bz: number;
+    ay: number;
+    by: number;
+    halfSpan: number;
+    pi: number;
+    osmId: number;
+  }
+  const depSegs: DepSeg[] = [];
+  depressedProfiles.forEach((pi) => {
+    const p = profiles[pi];
+    if (!p || p.count < 2 || p.isBridge || p.road.tunnel || p.road.roadClass > maxRoadClass) return;
+    const swW = p.road.roadClass >= 1 && p.road.roadClass <= 3 ? sidewalkWidthM : 0;
+    const halfSpan = p.halfW + swW + 1.0;
+    for (let k = 0; k < p.count - 1; k++) {
+      depSegs.push({
+        ax: p.xs[k],
+        az: p.zs[k],
+        bx: p.xs[k + 1],
+        bz: p.zs[k + 1],
+        ay: p.ys[k],
+        by: p.ys[k + 1],
+        halfSpan,
+        pi,
+        osmId: p.road.osmId,
+      });
+    }
+  });
+  if (depSegs.length === 0) return [];
+
+  const isInsideOtherDepressedTrench = (
+    wx: number,
+    wz: number,
+    baseY: number,
+    selfPi: number,
+    selfOsmId: number
+  ): boolean => {
+    for (let i = 0; i < depSegs.length; i++) {
+      const s = depSegs[i];
+      if (s.pi === selfPi || s.osmId === selfOsmId) continue;
+      const pad = s.halfSpan;
+      if (
+        wx < (s.ax < s.bx ? s.ax : s.bx) - pad ||
+        wx > (s.ax > s.bx ? s.ax : s.bx) + pad ||
+        wz < (s.az < s.bz ? s.az : s.bz) - pad ||
+        wz > (s.az > s.bz ? s.az : s.bz) + pad
+      ) {
+        continue;
+      }
+      const vx = s.bx - s.ax;
+      const vz = s.bz - s.az;
+      const l2 = vx * vx + vz * vz;
+      let t = l2 > 1e-8 ? ((wx - s.ax) * vx + (wz - s.az) * vz) / l2 : 0;
+      if (t < 0) t = 0;
+      else if (t > 1) t = 1;
+      const px = s.ax + vx * t;
+      const pz = s.az + vz * t;
+      if (Math.hypot(wx - px, wz - pz) <= pad) {
+        const otherY = s.ay + (s.by - s.ay) * t;
+        if (Math.abs(otherY - baseY) <= 2.75) return true;
+      }
+    }
+    return false;
+  };
+
+  const out: SimpleWallPolyline2D[] = [];
+  const sortedPi = Array.from(depressedProfiles).sort((a, b) => a - b);
+
+  for (let spi = 0; spi < sortedPi.length; spi++) {
+    const pi = sortedPi[spi];
+    const p = profiles[pi];
+    if (!p || p.count < 2 || p.isBridge || p.road.tunnel || p.road.roadClass > maxRoadClass) continue;
+    const swW = p.road.roadClass >= 1 && p.road.roadClass <= 3 ? sidewalkWidthM : 0;
+
+    for (let side = 0; side < 2; side++) {
+      const isLeft = side === 0;
+      const xs = new Array<number>(p.count);
+      const zs = new Array<number>(p.count);
+      const deep = new Uint8Array(p.count);
+      const eligible = new Uint8Array(p.count);
+
+      for (let k = 0; k < p.count; k++) {
+        const ox = isLeft ? p.lOffX[k] : p.rOffX[k];
+        const oz = isLeft ? p.lOffZ[k] : p.rOffZ[k];
+        const oLen = Math.hypot(ox, oz) || 1;
+        const nx = ox / oLen;
+        const nz = oz / oLen;
+        const wx = p.xs[k] + ox + nx * swW;
+        const wz = p.zs[k] + oz + nz * swW;
+        xs[k] = wx;
+        zs[k] = wz;
+        if (Math.abs(wx) > boundLimit || Math.abs(wz) > boundLimit) continue;
+        const baseY = isLeft ? p.leftYs[k] : p.rightYs[k];
+        if (isInsideOtherDepressedTrench(wx, wz, baseY, pi, p.road.osmId)) continue;
+        eligible[k] = 1;
+        const raw0 = sampleRawGridBilinear(rawHeightsY, srcN, tileSizeM, spacingM, wx, wz);
+        const raw1 = sampleRawGridBilinear(rawHeightsY, srcN, tileSizeM, spacingM, wx + nx * 1.0, wz + nz * 1.0);
+        const natY = raw0 > raw1 ? raw0 : raw1;
+        if (natY - baseY > minDepthM) {
+          deep[k] = 1;
+        }
+      }
+
+      // Emit contiguous deep runs, expanding by 1 eligible station on each end so ramp transitions seal cleanly.
+      let runStart = -1;
+      const flush = (a: number, b: number) => {
+        const extA = a > 0 && eligible[a - 1] ? a - 1 : a;
+        const extB = b + 1 < p.count && eligible[b + 1] ? b + 1 : b;
+        if (extB - extA < 1) return;
+        const segX: number[] = [];
+        const segZ: number[] = [];
+        for (let k = extA; k <= extB; k++) {
+          if (!eligible[k]) {
+            if (segX.length >= 2) out.push({ xs: segX.slice(), zs: segZ.slice() });
+            segX.length = 0;
+            segZ.length = 0;
+            continue;
+          }
+          segX.push(xs[k]);
+          segZ.push(zs[k]);
+        }
+        if (segX.length >= 2) out.push({ xs: segX, zs: segZ });
+      };
+
+      for (let k = 0; k < p.count; k++) {
+        if (deep[k]) {
+          if (runStart < 0) runStart = k;
+        } else if (runStart >= 0) {
+          flush(runStart, k - 1);
+          runStart = -1;
+        }
+      }
+      if (runStart >= 0) flush(runStart, p.count - 1);
+    }
+  }
+
+  return out;
+}
+
 interface Pt2 {
   x: number;
   z: number;
@@ -329,6 +556,8 @@ export function lowerTerrainUnderFinalSurfaces(input: LowerTerrainInput): {
   const total = srcN * srcN;
   const maxY = new Float32Array(gradedHeightsY);
   const pinned = new Uint8Array(total);
+  const upperTerraceY = new Float32Array(total);
+  upperTerraceY.fill(Infinity);
   if (neighborBorderMaxY && neighborBorderMaxY.length === total) {
     for (let i = 0; i < srcN; i++) {
       const idxs = [i, (srcN - 1) * srcN + i, i * srcN, i * srcN + (srcN - 1)];
@@ -404,6 +633,18 @@ export function lowerTerrainUnderFinalSurfaces(input: LowerTerrainInput): {
 
       // For bridges, never touch terrain under high decks that clear obstacles (> bridgeGroundThresholdM).
       if (isBridge && surfY - terrY > bridgeGroundThresholdM) continue;
+
+      // Track upper surface support at every covered terrain vertex whose un-lowered elevation
+      // sits close to the surface so downward relaxation from a nearby trench cannot collapse it.
+      if (w0 > epsBary && surfY >= y0 - 1.5 && surfY <= y0 + bridgeGroundThresholdM && surfY < upperTerraceY[i0]) {
+        upperTerraceY[i0] = surfY;
+      }
+      if (w1 > epsBary && surfY >= y1 - 1.5 && surfY <= y1 + bridgeGroundThresholdM && surfY < upperTerraceY[i1]) {
+        upperTerraceY[i1] = surfY;
+      }
+      if (w2 > epsBary && surfY >= y2 - 1.5 && surfY <= y2 + bridgeGroundThresholdM && surfY < upperTerraceY[i2]) {
+        upperTerraceY[i2] = surfY;
+      }
 
       const deficit = terrY - (surfY - clearanceM);
       if (deficit <= 0) continue;
@@ -549,10 +790,14 @@ export function lowerTerrainUnderFinalSurfaces(input: LowerTerrainInput): {
     const excess = grDiff - limit;
     if (excess <= 0) return 0;
     const hi = gI > gJ ? i : j;
+    const gLo = gI > gJ ? gJ : gI;
     const rHi = gI > gJ ? rI : rJ;
     const cHi = gI > gJ ? cI : cJ;
     // Only lower interior non-border vertices (never raise lo, never break border symmetry)
     if (rHi <= 0 || rHi >= srcN - 1 || cHi <= 0 || cHi >= srcN - 1) return 0;
+    // Never lower pinned vertices or vertices supporting an upper surface >= 3.0 m above the drop.
+    if (pinned[hi]) return 0;
+    if (upperTerraceY[hi] < Infinity && upperTerraceY[hi] - gLo >= 3.0) return 0;
     maxY[hi] -= excess;
     return excess;
   };

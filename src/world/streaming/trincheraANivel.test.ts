@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import type { ConformedRoadProfile, RawNonIndexedGeometryData } from './aburraGeometry';
+import {
+  resolveTrafficSignalElevationY,
+  type ConformedRoadProfile,
+  type RawNonIndexedGeometryData,
+} from './aburraGeometry';
 import {
   alignAndClipWallsToFootprint,
   computeAndenesPlantaPolygonsMm,
@@ -20,7 +24,11 @@ import {
   reconcileLegEndpointsWithClippedJunctionsExperimental,
 } from './experimental/topologiaCruces';
 import type { SolvedGroupEdge } from './bridgeSolver';
-import { lowerTerrainUnderFinalSurfaces, TERRAIN_SURFACE_CLEARANCE_M } from './experimental/terrenoPlanta';
+import {
+  collectDepressedTrenchContainmentPolylines,
+  lowerTerrainUnderFinalSurfaces,
+  TERRAIN_SURFACE_CLEARANCE_M,
+} from './experimental/terrenoPlanta';
 import type { ComputedJunction, ProfileEndpointBinding } from './roadJunctions';
 import type { DecodedHeightGrid } from './types';
 
@@ -888,4 +896,140 @@ test('buildOverpassAbutmentsForTrenchExperimental skips non-overpass viaducts, o
   assert.equal(specs.length, 0, `expected 0 abutments for viaduct/border/tall overpasses, got ${specs.length}`);
 });
 
+test('collectDepressedTrenchContainmentPolylines + lowerTerrainUnderFinalSurfaces keep upper terrace intact and trenchReferenceGrid preserves wall tops', () => {
+  const tileSizeM = 64;
+  const spacingM = 4;
+  const rawGrid = makeFlatGrid(tileSizeM, spacingM, 100);
+  const preLowerGraded = makeFlatGrid(tileSizeM, spacingM, 100);
+  const sps = rawGrid.samplesPerSide;
+  const half = tileSizeM * 0.5;
+
+  // Depressed road along z = 0 at y = 93 (-7 m below flat 100 m terrain)
+  const depProf = makeStraightDepressedProfile(9601, -30, 30, 0, 3.5, 1, 31, () => 7.0, 100);
+  const walls = buildTrenchRetainingWalls({
+    profiles: [depProf],
+    depressedProfiles: new Set([0]),
+    rawGrid,
+    tileSizeM,
+    sampleRawHeightY: sampleConstGrid,
+    sidewalkWidthM: 2.0,
+    footBuryM: 1.0,
+    minLengthM: 8.0,
+  });
+  assert.equal(walls.length, 2, 'expected north and south trench walls');
+
+  const containment = collectDepressedTrenchContainmentPolylines({
+    profiles: [depProf],
+    depressedProfiles: new Set([0]),
+    rawHeightsY: rawGrid.heightsY,
+    srcN: sps,
+    tileSizeM,
+    spacingM,
+    sidewalkWidthM: 2.0,
+    minDepthM: 2.0,
+  });
+  assert.equal(containment.length, 2, 'expected continuous containment barrier on both sides');
+
+  // Depressed trench carriageway floor at y = 93.0 (z in [-3.5, 3.5])
+  const trenchRoad = makeFlatUpwardQuad(-24, -3.5, 24, 3.5, 93.0);
+  // Grade-level road / terrace at y = 100.0 north of the trench (z in [-14, -6])
+  const upperRoad = makeFlatUpwardQuad(-20, -14, 20, -6, 100.0);
+  const roads: RawNonIndexedGeometryData = {
+    positions: new Float32Array([...trenchRoad.positions, ...upperRoad.positions]),
+    normals: new Float32Array([...trenchRoad.normals!, ...upperRoad.normals!]),
+    uvs: new Float32Array([...trenchRoad.uvs, ...upperRoad.uvs]),
+    colors: new Float32Array([...trenchRoad.colors!, ...upperRoad.colors!]),
+  };
+
+  // Even without retaining wall meshes passed in, containment + upper-terrace protection must hold
+  const res = lowerTerrainUnderFinalSurfaces({
+    rawHeightsY: rawGrid.heightsY,
+    gradedHeightsY: new Float32Array(preLowerGraded.heightsY),
+    srcN: sps,
+    tileSizeM,
+    spacingM,
+    roads,
+    wallPolylines: [],
+    extraWallPolylines: containment,
+  });
+
+  const idxAt = (x: number, z: number) =>
+    Math.round((z + half) / spacingM) * sps + Math.round((x + half) / spacingM);
+
+  // Trench floor at (0, 0) must be excavated below 93.0 - clearance
+  assert.ok(
+    res.heightsY[idxAt(0, 0)] <= 93.0 - TERRAIN_SURFACE_CLEARANCE_M + 1e-4,
+    `expected trench floor <= ${(93.0 - TERRAIN_SURFACE_CLEARANCE_M).toFixed(3)}, got ${res.heightsY[idxAt(0, 0)].toFixed(3)}`
+  );
+  // Grade-level terrace under upperRoad at (0, -8) and (0, -12) must remain at 100.0 (not collapse -7 m)
+  assert.ok(
+    res.heightsY[idxAt(0, -8)] >= 99.9,
+    `expected upper terrace at (0,-8) intact near 100.0, got ${res.heightsY[idxAt(0, -8)].toFixed(3)}`
+  );
+  assert.ok(
+    res.heightsY[idxAt(0, -12)] >= 99.9,
+    `expected upper terrace at (0,-12) intact near 100.0, got ${res.heightsY[idxAt(0, -12)].toFixed(3)}`
+  );
+
+  // Simulate post-lowering terrain collapsed down to 95.5 right behind the trench walls
+  const collapsedGrid = makeFlatGrid(tileSizeM, spacingM, 95.5);
+  const sampleBilinear = (g: DecodedHeightGrid, ts: number, lx: number, lz: number) => {
+    const h = ts * 0.5;
+    const sp = ts / (g.samplesPerSide - 1);
+    const c = Math.max(0, Math.min(g.samplesPerSide - 1, Math.round((lx + h) / sp)));
+    const r = Math.max(0, Math.min(g.samplesPerSide - 1, Math.round((lz + h) / sp)));
+    return g.heightsY[r * g.samplesPerSide + c];
+  };
+  const reconciled = reconcileCutWallsWithGradedTerrain(
+    walls,
+    collapsedGrid,
+    tileSizeM,
+    sampleBilinear,
+    1.0,
+    8.0,
+    preLowerGraded
+  );
+  assert.equal(reconciled.length, 2, 'trench walls must remain intact against pre-lowering reference grid');
+  for (const w of reconciled) {
+    for (let i = 0; i < w.yTops.length; i++) {
+      assert.ok(
+        w.yTops[i] >= 100.0,
+        `expected trench wall top preserved >= 100.0 using trenchReferenceGrid, got ${w.yTops[i].toFixed(3)}`
+      );
+    }
+  }
+});
+
+test('resolveTrafficSignalElevationY anchors signal to matching road level instead of trench floor or high viaduct', () => {
+  const tileSizeM = 64;
+  const rawGrid = makeFlatGrid(tileSizeM, 4, 186.8);
+  const trench = makeStraightDepressedProfile(9701, -20, 20, 4, 3.5, 1, 21, () => 6.6, 186.8);
+  const upperRoad = makeStraightDepressedProfile(9702, -20, 20, -4, 3.5, 1, 21, () => -0.2, 186.8);
+  const viaduct = makeStraightDepressedProfile(9703, -20, 20, 0, 3.5, 1, 21, () => -6.5, 186.8);
+  viaduct.isBridge = true;
+
+  // Signal near (0, -1) with raw OSM y = 186.8 above excavated trench terrain y = 180.3
+  const ySolved = resolveTrafficSignalElevationY(0, -1, 1868, 180.3, tileSizeM, {
+    roadProfiles: [trench, upperRoad, viaduct],
+    rawGrid,
+    sidewalkWidthM: 2.0,
+  });
+  assert.ok(Math.abs(ySolved - 187.0) < 0.05, `expected signal at upper road ~187.0, got ${ySolved.toFixed(3)}`);
+
+  // If only trench + high viaduct exist (no matching road near 186.8), never jump onto viaduct
+  const yNoViaduct = resolveTrafficSignalElevationY(0, -1, 1868, 180.3, tileSizeM, {
+    roadProfiles: [trench, viaduct],
+    rawGrid,
+    sidewalkWidthM: 2.0,
+  });
+  assert.equal(yNoViaduct, 180.3, 'must not lift ground signal onto high viaduct');
+
+  // If graded terrain already matches the upper road within 0.35 m, keep gradedY unchanged
+  const yFlush = resolveTrafficSignalElevationY(0, -1, 1868, 186.8, tileSizeM, {
+    roadProfiles: [upperRoad],
+    rawGrid,
+    sidewalkWidthM: 2.0,
+  });
+  assert.equal(yFlush, 186.8, 'must keep gradedY when terrain already matches road');
+});
 

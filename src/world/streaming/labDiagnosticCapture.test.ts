@@ -87,6 +87,41 @@ test('detectVisibleJunctionsAndOverlaps finds shared junctions, T-junctions, acu
   assert.ok(!res.overlaps.some((o) => o.osmA === 4 || o.osmB === 4));
 });
 
+test('detectVisibleJunctionsAndOverlaps ignores !OVERLAP pairs separated by |ΔY| > 2.5 m (including solvedPolylines trench)', () => {
+  // 1) Raw height separation of 3.0 m (> 2.5 m, < 4.2 m) must be ignored for both acute crossing and parallel overlap
+  const ground = mkRoad(10, [{ x: -30, z: 0, y: 10 }, { x: 30, z: 0, y: 10 }], { widthM: 7 });
+  const acute3m = mkRoad(11, [{ x: -30, z: -5, y: 13.0 }, { x: 30, z: 5, y: 13.0 }], { widthM: 7 });
+  const par3m = mkRoad(12, [{ x: -30, z: 2, y: 7.0 }, { x: 30, z: 2, y: 7.0 }], { widthM: 7 });
+  const res3m = detectVisibleJunctionsAndOverlaps([ground, acute3m, par3m], ['#1', '#2', '#3'], () => 10);
+  assert.equal(res3m.overlaps.length, 0);
+
+  // 2) Same-level raw terrain (y=185), but solvedPolylines separated by ~6.7 m (overpass above trench)
+  const overpass = mkRoad(
+    29592981,
+    [{ x: -30, z: -4, y: 185 }, { x: 30, z: 4, y: 185 }],
+    {
+      widthM: 7,
+      solvedPolylines: [[{ x: -30, y: 186.96, z: -4 }, { x: 30, y: 186.96, z: 4 }]],
+    }
+  );
+  const trench = mkRoad(
+    907971338,
+    [{ x: -30, z: 0, y: 185 }, { x: 30, z: 0, y: 185 }],
+    {
+      widthM: 7,
+      solvedPolylines: [[{ x: -30, y: 180.24, z: 0 }, { x: 30, y: 180.24, z: 0 }]],
+    }
+  );
+  const resTrench = detectVisibleJunctionsAndOverlaps([overpass, trench], ['#1', '#2'], () => 185);
+  assert.equal(resTrench.overlaps.length, 0);
+
+  // 3) Separation of 2.4 m (<= 2.5 m) must still be flagged as a conflict
+  const near24m = mkRoad(13, [{ x: -30, z: 2, y: 12.4 }, { x: 30, z: 2, y: 12.4 }], { widthM: 7 });
+  const res24m = detectVisibleJunctionsAndOverlaps([ground, near24m], ['#1', '#2'], () => 10);
+  assert.equal(res24m.overlaps.length, 1);
+  assert.equal(res24m.overlaps[0].kind, 'overlap');
+});
+
 test('formatRoadOverlayLines and formatRoadFullDumpLine include complete construction metadata', () => {
   const road = mkRoad(
     -99,

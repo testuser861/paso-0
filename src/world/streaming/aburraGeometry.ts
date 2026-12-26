@@ -105,6 +105,7 @@ import {
   computeAndenesPlantaPolygonsMm,
 } from './experimental/andenesPlanta';
 import {
+  collectDepressedTrenchContainmentPolylines,
   collectOverpassAndClosingWallPolylines,
   lowerTerrainUnderFinalSurfaces,
 } from './experimental/terrenoPlanta';
@@ -8735,10 +8736,90 @@ function findNearestRoadOrientation(
   return bestRotY;
 }
 
+export interface TrafficSignalElevationContext {
+  roadProfiles: ReadonlyArray<ConformedRoadProfile>;
+  rawGrid: DecodedHeightGrid;
+  sidewalkWidthM: number;
+  maxVehicularRoadClass?: number;
+}
+
+/**
+ * Resolves a traffic signal's base elevation against nearby solved vehicular road profiles
+ * when the graded terrain underneath has been excavated (e.g. a trench under a grade-level
+ * roundabout) or cut downward. Uses the ungraded reference height (`sg.yDm * 0.1` or `rawGrid`)
+ * to disambiguate vertically stacked layers without lifting ground signals onto high viaducts.
+ */
+export function resolveTrafficSignalElevationY(
+  x: number,
+  z: number,
+  sgYDm: number | undefined,
+  gradedY: number,
+  tileSizeM: number,
+  ctx: TrafficSignalElevationContext
+): number {
+  const maxCls = ctx.maxVehicularRoadClass ?? MAX_VEHICULAR_ROAD_CLASS;
+  const rawY = sampleLocalTileHeightY(ctx.rawGrid, tileSizeM, x, z);
+  const refY = typeof sgYDm === 'number' && Number.isFinite(sgYDm) && sgYDm !== 0 ? sgYDm * 0.1 : rawY;
+
+  let bestY: number | null = null;
+  let bestDeltaRef = Infinity;
+  let bestDist = Infinity;
+
+  for (let i = 0; i < ctx.roadProfiles.length; i++) {
+    const prof = ctx.roadProfiles[i];
+    if (!prof || prof.count < 2 || prof.road.tunnel || prof.road.roadClass > maxCls) continue;
+    const swW = prof.road.roadClass >= 1 && prof.road.roadClass <= 3 ? ctx.sidewalkWidthM : 0;
+    const maxDist = prof.halfW + swW + 3.0;
+    const maxDistSq = maxDist * maxDist;
+
+    let profBestDistSq = Infinity;
+    let profBestY = 0;
+    for (let k = 0; k < prof.count - 1; k++) {
+      const ax = prof.xs[k];
+      const az = prof.zs[k];
+      const bx = prof.xs[k + 1];
+      const bz = prof.zs[k + 1];
+      const vx = bx - ax;
+      const vz = bz - az;
+      const lenSq = vx * vx + vz * vz;
+      let t = lenSq > 1e-8 ? ((x - ax) * vx + (z - az) * vz) / lenSq : 0;
+      if (t < 0) t = 0;
+      else if (t > 1) t = 1;
+      const px = ax + vx * t;
+      const pz = az + vz * t;
+      const dSq = (x - px) * (x - px) + (z - pz) * (z - pz);
+      if (dSq < profBestDistSq) {
+        profBestDistSq = dSq;
+        profBestY = prof.ys[k] + (prof.ys[k + 1] - prof.ys[k]) * t;
+      }
+    }
+    if (profBestDistSq > maxDistSq) continue;
+
+    const deltaRef = Math.abs(profBestY - refY);
+    if (deltaRef > 2.5) continue;
+    const dist = Math.sqrt(profBestDistSq);
+    if (
+      bestY === null ||
+      deltaRef < bestDeltaRef - 0.5 ||
+      (Math.abs(deltaRef - bestDeltaRef) <= 0.5 && dist < bestDist)
+    ) {
+      bestY = profBestY;
+      bestDeltaRef = deltaRef;
+      bestDist = dist;
+    }
+  }
+
+  if (bestY !== null && bestY > gradedY + 0.35) {
+    return bestY;
+  }
+  return gradedY;
+}
+
 export function buildTilePropPlacements(
   tile: TileData,
   grid: DecodedHeightGrid,
-  tileSizeM: number
+  tileSizeM: number,
+  signalElevContext?: TrafficSignalElevationContext
 ): TilePropPlacements {
   const trees: TileTreeInstance[] = [];
   const rawTrees = tile.trees ?? [];
@@ -8815,9 +8896,13 @@ export function buildTilePropPlacements(
     const sg = rawSignals[i];
     const x = sg.xDm * 0.1;
     const z = sg.zDm * 0.1;
+    const grdY = sampleLocalTileHeightY(grid, tileSizeM, x, z);
+    const y = signalElevContext
+      ? resolveTrafficSignalElevationY(x, z, sg.yDm, grdY, tileSizeM, signalElevContext)
+      : grdY;
     trafficSignals.push({
       x,
-      y: sampleLocalTileHeightY(grid, tileSizeM, x, z),
+      y,
       z,
       rotY: findNearestRoadOrientation(x, z, tile.renderRoads, 'along'),
     });
@@ -10829,6 +10914,21 @@ export function buildTileNearGeometryBundle(
       junctionNetwork.junctions,
       preAbutmentSpecs
     );
+    if (expDepressedProfiles && expDepressedProfiles.size > 0) {
+      extraWallPolylines.push(
+        ...collectDepressedTrenchContainmentPolylines({
+          profiles: roadProfiles,
+          depressedProfiles: expDepressedProfiles,
+          rawHeightsY: grid.heightsY,
+          srcN: grid.samplesPerSide,
+          tileSizeM,
+          spacingM: heightSpacingM,
+          sidewalkWidthM: SIDEWALK_WIDTH_M,
+          minDepthM: 2.0,
+          maxRoadClass: MAX_VEHICULAR_ROAD_CLASS,
+        })
+      );
+    }
     const lowered = lowerTerrainUnderFinalSurfaces({
       rawHeightsY: grid.heightsY,
       gradedHeightsY,
@@ -10851,7 +10951,8 @@ export function buildTileNearGeometryBundle(
         tileSizeM,
         sampleLocalTileHeightY,
         RETAINING_WALL_FOOT_BURY_M,
-        RETAINING_WALL_MIN_LENGTH_M
+        RETAINING_WALL_MIN_LENGTH_M,
+        gradedGrid
       );
     }
   }
@@ -10957,7 +11058,19 @@ export function buildTileNearGeometryBundle(
     else if (clipped[i].isBridgeBuilding) bridgeBuildingCount++;
     else if (clipped[i].wasClipped) clippedBuildingCount++;
   }
-  const props = buildTilePropPlacements(tile, finalGradedGrid, tileSizeM);
+  const props = buildTilePropPlacements(
+    tile,
+    finalGradedGrid,
+    tileSizeM,
+    useExp
+      ? {
+          roadProfiles,
+          rawGrid: grid,
+          sidewalkWidthM: SIDEWALK_WIDTH_M,
+          maxVehicularRoadClass: MAX_VEHICULAR_ROAD_CLASS,
+        }
+      : undefined
+  );
   const junctionDebug = buildJunctionDebugData(junctionNetwork.junctions);
 
   const bridgeGroupInfoByOsmId: Record<number, BridgeGroupInfo> = {};

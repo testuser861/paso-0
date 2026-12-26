@@ -423,7 +423,8 @@ export function reconcileCutWallsWithGradedTerrain(
   tileSizeM: number,
   sampleLocalTileHeightY: (grid: DecodedHeightGrid, tileSizeM: number, lx: number, lz: number) => number,
   footBuryM: number,
-  minLengthM: number
+  minLengthM: number,
+  trenchReferenceGrid?: DecodedHeightGrid
 ): RetainingWallPolyline[] {
   if (polylines.length === 0) return [];
   const out: RetainingWallPolyline[] = [];
@@ -437,6 +438,7 @@ export function reconcileCutWallsWithGradedTerrain(
       continue;
     }
     const isTrench = Boolean(wp.isTrench);
+    const refGrid = isTrench && trenchReferenceGrid ? trenchReferenceGrid : gradedGrid;
     const retainMinM = isTrench ? TRENCH_WALL_MIN_DEPTH_M : CUT_RETAIN_MIN_M;
     const n = wp.xs.length;
     if (n < 2) continue;
@@ -451,11 +453,11 @@ export function reconcileCutWallsWithGradedTerrain(
       const z = wp.zs[i];
       const nx = wp.nxs[i];
       const nz = wp.nzs[i];
-      const gIn = sampleLocalTileHeightY(gradedGrid, tileSizeM, x - nx * 0.5, z - nz * 0.5);
-      const g05 = sampleLocalTileHeightY(gradedGrid, tileSizeM, x + nx * 0.5, z + nz * 0.5);
-      const g15 = sampleLocalTileHeightY(gradedGrid, tileSizeM, x + nx * 1.5, z + nz * 1.5);
-      const g25 = sampleLocalTileHeightY(gradedGrid, tileSizeM, x + nx * 2.5, z + nz * 2.5);
-      const g35 = sampleLocalTileHeightY(gradedGrid, tileSizeM, x + nx * 3.5, z + nz * 3.5);
+      const gIn = sampleLocalTileHeightY(refGrid, tileSizeM, x - nx * 0.5, z - nz * 0.5);
+      const g05 = sampleLocalTileHeightY(refGrid, tileSizeM, x + nx * 0.5, z + nz * 0.5);
+      const g15 = sampleLocalTileHeightY(refGrid, tileSizeM, x + nx * 1.5, z + nz * 1.5);
+      const g25 = sampleLocalTileHeightY(refGrid, tileSizeM, x + nx * 2.5, z + nz * 2.5);
+      const g35 = sampleLocalTileHeightY(refGrid, tileSizeM, x + nx * 3.5, z + nz * 3.5);
       const actualBehind = Math.max(g05, g15, g25, g35);
       const roadEdgeY = wp.yBots[i] + footBuryM;
       const depthBehind = actualBehind - roadEdgeY;

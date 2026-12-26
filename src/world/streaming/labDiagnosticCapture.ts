@@ -10,6 +10,9 @@ import {
 
 export const DIAG_METERS_PER_DEG_LAT = 110574;
 
+/** Maximum vertical separation (m) for two roads to be flagged as a same-level !OVERLAP conflict. */
+export const DIAG_OVERLAP_MAX_DELTA_Y_M = 2.5;
+
 /** Converts world-space (x, z) meters back to WGS84 (lat, lng) using the same formula as aburraRouting.ts. */
 export function worldXZToLatLng(
   x: number,
@@ -513,6 +516,33 @@ export function formatBridgeGroupSummaryLine(bi: BridgeGroupInfo): string {
   );
 }
 
+/** Samples a road's solved 3D centerline height near (x, z) when available, falling back to raw/terrain Y. */
+function sampleRoadOverlapY(
+  road: DiagnosticRoadInput,
+  x: number,
+  z: number,
+  fallbackY: number
+): number {
+  const polys = road.solvedPolylines;
+  if (!polys || polys.length === 0) return fallbackY;
+  const maxDist = Math.max(8, road.widthM * 1.2);
+  let bestDist = Infinity;
+  let bestY = fallbackY;
+  for (let pi = 0; pi < polys.length; pi++) {
+    const line = polys[pi];
+    for (let k = 0; k < line.length - 1; k++) {
+      const a = line[k];
+      const b = line[k + 1];
+      const hit = closestPointOnSegmentXZ(x, z, a.x, a.z, b.x, b.z);
+      if (hit.dist < bestDist) {
+        bestDist = hit.dist;
+        bestY = a.y + (b.y - a.y) * hit.t;
+      }
+    }
+  }
+  return bestDist <= maxDist && Number.isFinite(bestY) ? bestY : fallbackY;
+}
+
 /**
  * Analyzes visible roads to identify junction clusters (J1, J2, ...) and
  * same-level overlapping / acute (< 18°) / stacked micro-segment conflicts.
@@ -689,9 +719,9 @@ export function detectVisibleJunctionsAndOverlaps(
           // Interior X-crossing check
           const hit = segmentIntersectionXZ(a0, a1, b0, b1);
           if (hit) {
-            const yA = ay0 + (ay1 - ay0) * hit.t;
-            const yB = by0 + (by1 - by0) * hit.u;
-            if (Math.abs(yA - yB) < LAB_SAME_LEVEL_CLEARANCE_M && angleDeg < 18) {
+            const yA = sampleRoadOverlapY(rA, hit.x, hit.z, ay0 + (ay1 - ay0) * hit.t);
+            const yB = sampleRoadOverlapY(rB, hit.x, hit.z, by0 + (by1 - by0) * hit.u);
+            if (Math.abs(yA - yB) <= DIAG_OVERLAP_MAX_DELTA_Y_M && angleDeg < 18) {
               bestConflict = {
                 osmA: rA.osmId,
                 osmB: rB.osmId,
@@ -716,15 +746,17 @@ export function detectVisibleJunctionsAndOverlaps(
           if (angleDeg < 22) {
             const mx = (a0.x + a1.x) * 0.5;
             const mz = (a0.z + a1.z) * 0.5;
-            const my = (ay0 + ay1) * 0.5;
+            const my = sampleRoadOverlapY(rA, mx, mz, (ay0 + ay1) * 0.5);
             const ux = bx / blen;
             const uz = bz / blen;
             const proj = (mx - b0.x) * ux + (mz - b0.z) * uz;
             if (proj >= 0 && proj <= blen) {
               const t = proj / blen;
-              const cy = by0 + (by1 - by0) * t;
-              if (Math.abs(my - cy) < LAB_SAME_LEVEL_CLEARANCE_M) {
-                const dist = Math.hypot(mx - (b0.x + ux * proj), mz - (b0.z + uz * proj));
+              const cx = b0.x + ux * proj;
+              const cz = b0.z + uz * proj;
+              const cy = sampleRoadOverlapY(rB, cx, cz, by0 + (by1 - by0) * t);
+              if (Math.abs(my - cy) <= DIAG_OVERLAP_MAX_DELTA_Y_M) {
+                const dist = Math.hypot(mx - cx, mz - cz);
                 if (dist < halfSum * 0.72) {
                   const isStackedShort = Math.min(lenA, lenB) < 14;
                   // Experimental diagnostic mode: a short pedestrian/path border stub (cls >= 5, < 14 m)
