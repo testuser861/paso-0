@@ -339,8 +339,9 @@ export function relockModifiedAccessRoadsToJunctionsExperimental(
       const dR = targetR - ap.rightYs[endIdx];
       if (Math.abs(dy) <= 0.005 && Math.abs(dL) <= 0.005 && Math.abs(dR) <= 0.005) return;
 
+      const maxEdgeDelta = Math.max(Math.abs(dy), Math.abs(dL), Math.abs(dR));
       const minL = Math.max(12.0, 2.0 * ap.road.widthM);
-      const slopeL = (1.5 * Math.abs(dy)) / 0.12;
+      const slopeL = (1.5 * maxEdgeDelta) / 0.12;
       const rawL = Math.max(minL, Math.min(48.0, slopeL));
       const capLen = (hasStart && hasEnd) || (atStart ? endIsAbut : startIsAbut)
         ? totalLen * 0.5
@@ -374,6 +375,34 @@ export function relockModifiedAccessRoadsToJunctionsExperimental(
 
     if (hasStart && !startIsAbut) relock(true);
     if (hasEnd && !endIsAbut) relock(false);
+    // On short segments locked between two ground junctions, two half-length smoothstep
+    // blends can pin raw-terrain banking in the middle and twist the inner edge of a curve.
+    // Linearly interpolate cross-slope between the two endpoint planes across the full length.
+    if (hasStart && hasEnd && totalLen > 0.25 && totalLen <= 24.0) {
+      const sBankL = ap.leftYs[0] - ap.ys[0];
+      const sBankR = ap.rightYs[0] - ap.ys[0];
+      const eBankL = ap.leftYs[last] - ap.ys[last];
+      const eBankR = ap.rightYs[last] - ap.ys[last];
+      let maxBankDrift = 0;
+      for (let k = 1; k < last; k++) {
+        const u = ap.dists[k] / totalLen;
+        const targetBL = sBankL + (eBankL - sBankL) * u;
+        const targetBR = sBankR + (eBankR - sBankR) * u;
+        const drift = Math.max(
+          Math.abs((ap.leftYs[k] - ap.ys[k]) - targetBL),
+          Math.abs((ap.rightYs[k] - ap.ys[k]) - targetBR)
+        );
+        if (drift > maxBankDrift) maxBankDrift = drift;
+      }
+      if (maxBankDrift > 0.05) {
+        for (let k = 1; k < last; k++) {
+          const u = ap.dists[k] / totalLen;
+          ap.leftYs[k] = ap.ys[k] + sBankL + (eBankL - sBankL) * u;
+          ap.rightYs[k] = ap.ys[k] + sBankR + (eBankR - sBankR) * u;
+        }
+        changed = true;
+      }
+    }
     if (changed) recomputeNormals(ap);
   });
 }

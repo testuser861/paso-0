@@ -24,11 +24,13 @@ import {
 import {
   applyDepressedProfileAndRampCapExperimental,
   lowerJunctionsForDepressedRampsExperimental,
+  relockModifiedAccessRoadsToJunctionsExperimental,
   solveDepressedRoadsFromDecisions,
   type DepressedRoadSegInput,
 } from './experimental/elevacionPuentes';
 import { clipJunctionsAgainstLowerLevelRoadsExperimental } from './experimental/topologiaCruces';
 import { createPackAwareFetchBytes } from './mapPacks';
+import { trimOverlappingSameLayerCarriageways } from './roadCorridors';
 import { evalJunctionSurfaceY, type ComputedJunction, type ProfileEndpointBinding } from './roadJunctions';
 import type { DecodedHeightGrid, RenderRoad, TileData } from './types';
 
@@ -556,7 +558,57 @@ test('real Rotonda Bulerías (19_31 / 20_31) geometry: ring <= 8%, Av. 33 -6.7 m
   const p972130362 = maxProfileSlopePct((b19.solvedRoadProfilesByOsmId?.[972130362] ?? [])[0]);
   assert.ok(p972130362.maxPct <= 8.5, `expected 972130362 slope <= 8.5%, got ${p972130362.maxPct.toFixed(1)}%`);
   const p972130364 = maxProfileSlopePct((b19.solvedRoadProfilesByOsmId?.[972130364] ?? [])[0]);
-  assert.ok(p972130364.maxPct <= 25.0, `expected 972130364 cliff removed (<= 25%), got ${p972130364.maxPct.toFixed(1)}%`);
+  assert.ok(p972130364.maxPct <= 12.5, `expected 972130364 centerline slope <= 12.5%, got ${p972130364.maxPct.toFixed(1)}%`);
+  const p33614286_2 = maxProfileSlopePct((b19.solvedRoadProfilesByOsmId?.[33614286] ?? [])[2]);
+  assert.ok(p33614286_2.maxPct <= 12.0, `expected 33614286#2 centerline slope <= 12.0%, got ${p33614286_2.maxPct.toFixed(1)}%`);
+
+  // Gen 52: top asphalt triangles on 972130364#0 and 33614286#2 must not exhibit
+  // trim-induced 68.9% or inner-curve twist 86.4% / 46.2% spikes.
+  const worstTopTriSlopeInBox = (
+    mesh: { positions: Float32Array; normals: Float32Array; indices?: Uint32Array | Uint16Array | null },
+    xMin: number,
+    xMax: number,
+    zMin: number,
+    zMax: number
+  ): number => {
+    const pos = mesh.positions;
+    const nor = mesh.normals;
+    const idx = mesh.indices;
+    const triCount = idx ? idx.length / 3 : pos.length / 9;
+    let worst = 0;
+    for (let ti = 0; ti < triCount; ti++) {
+      const i0 = idx ? idx[ti * 3] : ti * 3;
+      const i1 = idx ? idx[ti * 3 + 1] : ti * 3 + 1;
+      const i2 = idx ? idx[ti * 3 + 2] : ti * 3 + 2;
+      if (nor[i0 * 3 + 1] < 0.99) continue;
+      const x0 = pos[i0 * 3], y0 = pos[i0 * 3 + 1], z0 = pos[i0 * 3 + 2];
+      const x1 = pos[i1 * 3], y1 = pos[i1 * 3 + 1], z1 = pos[i1 * 3 + 2];
+      const x2 = pos[i2 * 3], y2 = pos[i2 * 3 + 1], z2 = pos[i2 * 3 + 2];
+      const cx = (x0 + x1 + x2) / 3;
+      const cz = (z0 + z1 + z2) / 3;
+      if (cx < xMin || cx > xMax || cz < zMin || cz > zMax) continue;
+      const ux = x1 - x0, uy = y1 - y0, uz = z1 - z0;
+      const vx = x2 - x0, vy = y2 - y0, vz = z2 - z0;
+      const nx = uy * vz - uz * vy;
+      const ny = uz * vx - ux * vz;
+      const nz = ux * vy - uy * vx;
+      if (Math.hypot(nx, ny, nz) < 1e-4 || ny <= 0) continue;
+      const sl = (Math.hypot(nx, nz) / ny) * 100;
+      if (sl > worst) worst = sl;
+    }
+    return worst;
+  };
+  assert.ok(b19.roads, 'expected roads mesh in 19_31');
+  const worstTri972130364 = worstTopTriSlopeInBox(b19.roads, 170, 185, -207, -197);
+  assert.ok(
+    worstTri972130364 <= 25.0,
+    `expected 972130364#0 worst top asphalt triangle <= 25%, got ${worstTri972130364.toFixed(1)}%`
+  );
+  const worstTri33614286_2 = worstTopTriSlopeInBox(b19.roads, 190, 206, -234, -222);
+  assert.ok(
+    worstTri33614286_2 <= 22.0,
+    `expected 33614286#2 worst top asphalt triangle <= 22%, got ${worstTri33614286_2.toFixed(1)}%`
+  );
 
   // 2. Border parity for split bridge 972130363 across 19_31 / 20_31
   const p19_363 = (b19.solvedRoadProfilesByOsmId?.[972130363] ?? [])[0];
@@ -1186,6 +1238,156 @@ test('gen 51: border-straddling junction clipped identically on both sides of a 
     assert.ok(Math.abs(wxA - wxB) <= 1e-3, `world X mismatch at v${i}: ${wxA} vs ${wxB}`);
     assert.ok(Math.abs(jA.polyZ[i] - jB.polyZ[i]) <= 1e-3, `world Z mismatch at v${i}: ${jA.polyZ[i]} vs ${jB.polyZ[i]}`);
     assert.equal(jA.polyEdgeIsLeg[i], jB.polyEdgeIsLeg[i], `leg flag mismatch at e${i}`);
+  }
+});
+
+test('gen 52: trimOverlappingSameLayerCarriageways(smoothTrim) does not trim sequential end-to-end roads across a shared junction', () => {
+  const sharedJ = {
+    id: 'j_seq',
+    centerX: 0,
+    centerZ: 0,
+    surfaceY: 190,
+    planeSlopeX: 0,
+    planeSlopeZ: 0,
+    corners: [],
+    legs: [],
+  };
+  const legIn = { dirX: 0, dirZ: -1 };
+  const legOut = { dirX: 0, dirZ: 1 };
+  sharedJ.legs = [legIn, legOut] as never[];
+
+  const makeRoadProfile = (
+    osmId: number,
+    xs: number[],
+    ys: number[],
+    zs: number[],
+    halfW: number
+  ): ConformedRoadProfile => {
+    const count = xs.length;
+    const dists = new Float32Array(count);
+    const lOffX = new Float32Array(count);
+    const lOffZ = new Float32Array(count);
+    const rOffX = new Float32Array(count);
+    const rOffZ = new Float32Array(count);
+    const perpX = new Float32Array(count);
+    const perpZ = new Float32Array(count);
+    const leftYs = new Float32Array(count);
+    const rightYs = new Float32Array(count);
+    for (let k = 0; k < count; k++) {
+      if (k > 0) dists[k] = dists[k - 1] + Math.hypot(xs[k] - xs[k - 1], zs[k] - zs[k - 1]);
+      const k0 = Math.max(0, k - 1);
+      const k1 = Math.min(count - 1, k + 1);
+      const dx = xs[k1] - xs[k0];
+      const dz = zs[k1] - zs[k0];
+      const len = Math.hypot(dx, dz) || 1;
+      const px = -dz / len;
+      const pz = dx / len;
+      perpX[k] = px;
+      perpZ[k] = pz;
+      lOffX[k] = px * halfW;
+      lOffZ[k] = pz * halfW;
+      rOffX[k] = -px * halfW;
+      rOffZ[k] = -pz * halfW;
+      leftYs[k] = ys[k];
+      rightYs[k] = ys[k];
+    }
+    return {
+      road: { osmId, roadClass: 1, widthM: halfW * 2, oneway: 1, name: '', bridge: false, tunnel: false, layer: 0, ptsDm: new Int32Array() },
+      count,
+      isBridge: false,
+      halfW,
+      xs: Float32Array.from(xs),
+      ys: Float32Array.from(ys),
+      zs: Float32Array.from(zs),
+      dists,
+      perpX,
+      perpZ,
+      lOffX,
+      lOffZ,
+      rOffX,
+      rOffZ,
+      leftYs,
+      rightYs,
+    } as unknown as ConformedRoadProfile;
+  };
+
+  const pIn = makeRoadProfile(100, [-5, -3.5, -2.0, -0.5], [189.4, 189.6, 189.7, 189.8], [-15, -11, -7, -2], 3.5);
+  const pOut = makeRoadProfile(101, [0.5, 1.8, 3.0, 4.2, 5.4], [190.2, 190.4, 190.5, 190.7, 190.9], [3, 5, 7, 9, 11], 7.0);
+
+  const bindings = [
+    { startJunction: null, startLeg: null, endJunction: sharedJ, endLeg: legIn },
+    { startJunction: sharedJ, startLeg: legOut, endJunction: null, endLeg: null },
+  ];
+
+  const trimmed = trimOverlappingSameLayerCarriageways([pIn, pOut], bindings, null, 0.65, true, undefined, false);
+  assert.equal(trimmed, 0, 'sequential opposite-side roads across a junction must not be trimmed');
+  for (let k = 0; k < pOut.count; k++) {
+    const lMag = Math.hypot(pOut.lOffX[k], pOut.lOffZ[k]);
+    const rMag = Math.hypot(pOut.rOffX[k], pOut.rOffZ[k]);
+    assert.ok(Math.abs(lMag - 7.0) < 1e-3 && Math.abs(rMag - 7.0) < 1e-3, `expected full 7.0 m halfW at k=${k}, got L=${lMag.toFixed(2)} R=${rMag.toFixed(2)}`);
+  }
+});
+
+test('gen 52: relockModifiedAccessRoadsToJunctionsExperimental linearly interpolates banking across short two-junction segments', () => {
+  const jStart = {
+    id: 'j_s',
+    centerX: 0,
+    centerZ: 0,
+    surfaceY: 190.0,
+    planeSlopeX: -0.05,
+    planeSlopeZ: 0,
+  } as unknown as ComputedJunction;
+  const jEnd = {
+    id: 'j_e',
+    centerX: 0,
+    centerZ: 9,
+    surfaceY: 191.0,
+    planeSlopeX: 0.08,
+    planeSlopeZ: 0,
+  } as unknown as ComputedJunction;
+  const legS = { cutX: 0, cutZ: 0, rightX: -7, rightZ: 0, leftX: 7, leftZ: 0 };
+  const legE = { cutX: 0, cutZ: 9, leftX: -7, leftZ: 9, rightX: 7, rightZ: 9 };
+
+  const count = 6;
+  const zs = Float32Array.from([0, 2, 2.6, 3.2, 3.8, 9]);
+  const dists = zs.slice();
+  const ys = Float32Array.from([190.0, 190.2, 190.3, 190.35, 190.4, 191.0]);
+  const leftYs = Float32Array.from([190.35, 190.8, 190.9, 190.95, 191.0, 190.44]);
+  const rightYs = Float32Array.from([189.65, 189.6, 189.7, 189.75, 189.8, 191.56]);
+  const prof = {
+    road: { osmId: 200, roadClass: 1, widthM: 14, oneway: 1, name: '', bridge: false, tunnel: false, layer: 0, ptsDm: new Int32Array() },
+    count,
+    isBridge: false,
+    halfW: 7,
+    xs: new Float32Array(count),
+    ys,
+    zs,
+    dists,
+    leftYs,
+    rightYs,
+  } as unknown as ConformedRoadProfile;
+
+  const bind = {
+    startJunction: jStart,
+    startLeg: legS,
+    startVirtualDistM: 0,
+    endJunction: jEnd,
+    endLeg: legE,
+    endVirtualDistM: 0,
+  } as unknown as ProfileEndpointBinding;
+
+  relockModifiedAccessRoadsToJunctionsExperimental([prof], [bind], new Set([0]), () => {});
+
+  const sBankL = prof.leftYs[0] - prof.ys[0];
+  const eBankL = prof.leftYs[count - 1] - prof.ys[count - 1];
+  for (let k = 1; k < count - 1; k++) {
+    const u = prof.dists[k] / prof.dists[count - 1];
+    const expectedBL = sBankL + (eBankL - sBankL) * u;
+    const actualBL = prof.leftYs[k] - prof.ys[k];
+    assert.ok(
+      Math.abs(actualBL - expectedBL) < 1e-3,
+      `expected linear banking at k=${k}: ${expectedBL.toFixed(3)} vs ${actualBL.toFixed(3)}`
+    );
   }
 });
 

@@ -3445,6 +3445,7 @@ export function solveBridgeProfilesFromApproaches(
   const pillarsByProfile = new Map<number, BridgePillarSpec[]>();
   const justifiedHighBridge = new Set<number>();
   const modifiedAccessProfiles = new Set<number>();
+  const aNivelModifiedProfiles = new Set<number>();
   const depressedProfiles = new Set<number>();
   const raisedJunctionIds = new Set<string>();
   const groupInfoByOsmId = new Map<number, BridgeGroupInfo>();
@@ -3597,6 +3598,7 @@ export function solveBridgeProfilesFromApproaches(
         const wz = p.zs[k] + tileCenterZ;
         let bestY: number | null = null;
         let bestDiff = -1;
+        let bestFromANivel = false;
         for (let gi = 0; gi < grps.length; gi++) {
           const g = grps[gi];
           if (experimental && !g.info.hasObstacle && !g.info.aNivelSmoothed) continue;
@@ -3638,6 +3640,7 @@ export function solveBridgeProfilesFromApproaches(
               if (absDiff > 0.005 && absDiff > bestDiff) {
                 bestDiff = absDiff;
                 bestY = sample.y;
+                bestFromANivel = true;
               }
               continue;
             }
@@ -3670,6 +3673,7 @@ export function solveBridgeProfilesFromApproaches(
           p.leftYs[k] += dy;
           p.rightYs[k] += dy;
           changed = true;
+          if (bestFromANivel) aNivelModifiedProfiles.add(i);
         }
       }
     }
@@ -4096,6 +4100,33 @@ export function solveBridgeProfilesFromApproaches(
           if (near) considerJunc(j, ex, ez, ey);
         }
       }
+    }
+
+    if (experimental && aNivelModifiedProfiles.size > 0) {
+      const MAX_ANIVEL_JUNC_LIFT_M = 2.5;
+      const depressedJunctions = new Set<ComputedJunction>();
+      depressedProfiles.forEach((pi) => {
+        const db = bindings[pi];
+        if (db?.startJunction && (db.startVirtualDistM ?? 0) === 0) depressedJunctions.add(db.startJunction);
+        if (db?.endJunction && (db.endVirtualDistM ?? 0) === 0) depressedJunctions.add(db.endJunction);
+      });
+      aNivelModifiedProfiles.forEach((mi) => {
+        const ap = profiles[mi];
+        if (!ap || ap.isBridge || ap.road.tunnel || ap.count < 2) return;
+        const bind = bindings[mi];
+        if (!bind) return;
+        const last = ap.count - 1;
+        const checkANivelJ = (j: ComputedJunction | null | undefined, vDist: number | undefined, x: number, z: number, y: number) => {
+          if (!j || (vDist ?? 0) !== 0 || depressedJunctions.has(j)) return;
+          const curY = evalJunctionSurfaceY(j, x, z);
+          const delta = y - curY;
+          if (delta <= 0.05 || delta > MAX_ANIVEL_JUNC_LIFT_M) return;
+          const prev = jLiftTarget.get(j) ?? 0;
+          if (delta > prev) jLiftTarget.set(j, delta);
+        };
+        checkANivelJ(bind.startJunction, bind.startVirtualDistM, ap.xs[0], ap.zs[0], ap.ys[0]);
+        checkANivelJ(bind.endJunction, bind.endVirtualDistM, ap.xs[last], ap.zs[last], ap.ys[last]);
+      });
     }
 
     jLiftTarget.forEach((delta, j) => {

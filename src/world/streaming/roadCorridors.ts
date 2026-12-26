@@ -653,16 +653,47 @@ export function trimOverlappingSameLayerCarriageways(
     const bindJ = bindings?.[j];
     const hasStartJI = Boolean(bindI?.startJunction && bindI?.startLeg);
     const hasEndJI = Boolean(bindI?.endJunction && bindI?.endLeg);
-    const sharesStartJ = Boolean(
+    const sharesStartJRaw = Boolean(
       hasStartJI &&
       bindJ &&
       (bindJ.startJunction === bindI!.startJunction || bindJ.endJunction === bindI!.startJunction)
     );
-    const sharesEndJ = Boolean(
+    const sharesEndJRaw = Boolean(
       hasEndJI &&
       bindJ &&
       (bindJ.startJunction === bindI!.endJunction || bindJ.endJunction === bindI!.endJunction)
     );
+    const isSameSideSibling = (legA: unknown, legB: unknown): boolean => {
+      const a = legA as { dirX?: number; dirZ?: number } | null | undefined;
+      const b = legB as { dirX?: number; dirZ?: number } | null | undefined;
+      if (
+        typeof a?.dirX !== 'number' ||
+        typeof a?.dirZ !== 'number' ||
+        typeof b?.dirX !== 'number' ||
+        typeof b?.dirZ !== 'number'
+      ) {
+        return true;
+      }
+      return a.dirX * b.dirX + a.dirZ * b.dirZ > 0.25;
+    };
+    const sharesStartJ = smoothTrim
+      ? Boolean(
+          sharesStartJRaw &&
+          isSameSideSibling(
+            bindI!.startLeg,
+            bindJ!.startJunction === bindI!.startJunction ? bindJ!.startLeg : bindJ!.endLeg
+          )
+        )
+      : sharesStartJRaw;
+    const sharesEndJ = smoothTrim
+      ? Boolean(
+          sharesEndJRaw &&
+          isSameSideSibling(
+            bindI!.endLeg,
+            bindJ!.startJunction === bindI!.endJunction ? bindJ!.startLeg : bindJ!.endLeg
+          )
+        )
+      : sharesEndJRaw;
     const sharesAnyJ = sharesStartJ || sharesEndJ;
     const oLMagI = origLMag[i]!;
     const oRMagI = origRMag[i]!;

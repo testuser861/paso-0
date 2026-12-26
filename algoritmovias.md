@@ -222,7 +222,25 @@ Al leer este archivo, **debes ejecutar automáticamente el flujo completo de la 
       - `j_99507`, `j_99421` y `j_99515` (`19_31`): recortados limpiamente sobre `907971338`. Cruces solapando vías hundidas (`jY - rY > +1.5 m`): **`4 → 0`**.
       - Huecos en calzada (`19_31` / `20_31`): `35137022` **`42 → 0`**, `29592868` **`18 → 0`**; bordes expuestos junto a cruces recortados: `972130364` `0 → 13`, `626255222` `1 → 8`, `29592981` `0 → 3`.
 
-### Último baseline y verificación actual (`gen=51`)
+35. **Corrección de pendientes en anillo de pasos a desnivel: no recortar vías secuenciales a través de cruces, elevar cruces de accesos `a_nivel` suavizados e interpolar peralte en tramos cortos entre dos cruces (`roadCorridors.ts` + `bridgeSolver.ts` + `experimental/elevacionPuentes.ts`, `GEOMETRY_GENERATOR_VERSION = 52`):** elimina la regresión de pendiente en `972130364#0` y `33614286#2` sin tocar andenes, muros, cierres ni terreno, y manteniendo el modo clásico **byte a byte idéntico**:
+    - **Recorte entre calzadas hermanas (`trimOverlappingSameLayerCarriageways`, `smoothTrim = true`):** al evaluar si dos vías comparten un cruce para habilitar extrapolación escalonada (`isStaggeredEnd`), exige que las direcciones salientes de ambas patas en ese cruce apunten al mismo semiplano (`dirA · dirB > 0.25`). Evita que dos vías secuenciales extremo-a-extremo (ej. `1058860766#0` entrando por el sur y `972130364#0` saliendo por el norte de `j_247`) se extrapolen a través del cruce y recorten la calzada ancha de `7.0 m` a `3.09 m` inyectando elevaciones ajenas (`68.9%` en `(177.0, -203.0)`).
+    - **Elevación de cruces de accesos `a_nivel` suavizados (`bridgeSolver.ts`, paso 2c):** rastrea los perfiles no-puente efectivamente modificados por grupos `aNivelSmoothed` (`aNivelModifiedProfiles`) y considera sus extremos unidos a cruces no virtuales (que no contengan patas hundidas) para elevar el plano del cruce hasta `<= 2.5 m`. Evita que el paso 2d hunda el extremo del acceso `33614286#2` (`-0.57 m`) de vuelta al plano previo del cruce sobre `totalLen * 0.5 = 4.09 m`.
+    - **Interpolación lineal de peralte en accesos cortos entre dos cruces (`relockModifiedAccessRoadsToJunctionsExperimental`):** incluye `dL` y `dR` en el cálculo de longitud de transición `L` (antes solo usaba `|dy|`) y, cuando un tramo corto (`<= 24 m`) tiene ambos extremos fijos a cruces de suelo y deriva de peralte `> 0.05 m`, interpola linealmente `(leftYs - ys, rightYs - ys)` de extremo a extremo. Elimina el giro brusco de peralte (`-0.33 m → +1.11 m` en `3.8 m`) que en el borde interior de curvas cerradas (`k=2→3`, `Δs = 0.14 m`) generaba triángulos de `86.4%`.
+    - **Resultados en Rotonda Bulerías (`19_31`):**
+      - `972130364#0`: eje central **`12.1%`** (`190.240 → 191.100 m`, sin recorte `68.9%` en `(177.0, -203.0)`); triángulo superior en `(179.47, -202.49)` **`86.4% → 11.4%`** (antes `60.9%` en clásico); peor triángulo superior de `972130364#0` **`22.6%`**.
+      - `33614286#2`: eje central **`25.7% → 10.6%`** (`186.250 → 187.090 m`, clásico `12.0%`); peor triángulo superior **`46.2% → 18.3%`** (`c=(200.84, -227.22)`).
+      - `908403554#0`: `5.4%` (`186.470 → 186.840 m`); `972130365#0`: `11.4%`.
+
+### Último baseline y verificación actual (`gen=52`)
+- **`GEOMETRY_GENERATOR_VERSION`:** `52` (base experimental **NO actualizada**, sigue en `gen=47`; clásico en `gen=46`).
+- **Auditoría 51 tiles** (`npx tsx tools/red-vial/audit.ts --muestra --experimental --comparar` frente a base `gen=47`, reporte en `docs/aburra/auditoria/2026-12-26-experimental.json`):
+  - `I1: 34 → 34 (0.00%, IGUAL)`, `I2: 0 → 0 (7 816 583 muestras, PASS, IGUAL)`, `i2_puentes: 0 → 0 (78 863 muestras, PASS, IGUAL)`.
+  - `I3: 20.46 → 23.31 m² (+13.93%, PEOR vs gen=47, idéntico a gen=51; 19_31: 0.33 → 3.18)`.
+  - **`I4: 246.16 → 230.31 m² (-6.44%, MEJOR)`**, `I5: 5424 → 5443 (+0.35%, IGUAL)`, **`I6: 90.13 → 90.17% (+0.04%, MEJOR)`**, `I7: 15 → 15`, `I8: 17 → 17`, `I9: 1577 → 1587 (+0.63%, IGUAL)`, `I10: 3 → 3`, `I11: 2 → 2`, `I12: 145.08 → 145.08 m²`, **`I13: 15141 → 15136 (-0.03%, MEJOR)`**, `I14: 259 → 262 (+1.16%, PEOR: 17_35 7→9, 14_48 4→5, 19_45 8→9, 24_36 9→10; nan_inf=0, normales_abajo=0, cruces_autointersectados=0)`, **`I15: 99.6 → 99.62% (+0.02%, MEJOR)`**, `I16: 0 → 0%`, `puentes_imposibles: 1 → 1`.
+  - Puntos de control: `13/25 ok en sus vigilados`.
+- **Tests y verificación:** `decisionDesnivel.test.ts` **`18/18 PASS`** (incluye 2 tests sintéticos `gen=52` + aserciones de malla real en `19_31`), `bridgeSolverExperimental.test.ts` + `experimentalRoads.test.ts` **`35/35 PASS`** junto con `decisionDesnivel.test.ts`, clásico `--huella` **idéntico** byte a byte (`bea21ae0ea33af00e7c8e27c87f6cd6ed0bbf5a132d5c1f68d9238a5462cdeb1`).
+
+### Histórico previo (`gen=51`)
 - **`GEOMETRY_GENERATOR_VERSION`:** `51` (base experimental **NO actualizada**, sigue en `gen=47`; clásico en `gen=46`).
 - **Auditoría 51 tiles** (`npx tsx tools/red-vial/audit.ts --muestra --experimental --comparar` frente a base `gen=47`, reporte en `docs/aburra/auditoria/2026-12-26-experimental.json`):
   - **`I1: 34 → 34 (0.00%, IGUAL)`** — bajó desde `36` en `gen=50` (`pares: 50, puntos: 758, gt1cm: 34, gt2cm: 23, gt5cm: 15, maxM: 2.2772, roads_gt1cm: 19, intersections_gt1cm: 2, sidewalks_gt1cm: 3, bridges_gt1cm: 10`).
