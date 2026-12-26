@@ -3,17 +3,26 @@ import * as THREE from 'three';
 import type { ArchLayerBuffer } from '../../../game3d/buildingArchitecture';
 import { evalJunctionSurfaceY, MAX_VEHICULAR_ROAD_CLASS, type ComputedJunction } from '../roadJunctions';
 import type { DecodedHeightGrid, RenderRoad, TileData } from '../types';
+import {
+  buildBridgeApproachSidewalkWidthMulFn,
+  computeCornerArcLength,
+  computeSmoothSidewalkCurbHeight,
+  MIN_MIXED_CORNER_TAPER_ARC_M,
+} from './andenes';
 import { PLANTA_SCALE, type PlantaUnificadaResult } from './plantaUnificada';
 
 const SW_DEFAULT_WIDTH_M = 2.0;
 const SW_DEFAULT_CURB_HEIGHT_M = 0.14;
 const SW_DEFAULT_SKIRT_DROP_M = 0.19;
+const SW_DEFAULT_BRIDGE_SIDEWALK_WIDTH_M = 0.9;
+const SW_DEFAULT_BRIDGE_PARAPET_THICKNESS_M = 0.26;
 const SW_OFFSET_MARGIN_M = 24;
 const SW_MIN_HALF_WIDTH_M = 1.5;
 const SW_CLEAN_TOLERANCE_MM = 15; // 1.5 cm cleanup (keeps curb flush for zero I3 overlap)
 const SW_MAX_EDGE_SUBDIV_M = 4.0;
 const SW_CELL_SIZE_M = 16; // World-aligned grid cell size (fast clipping; Lawson flip keeps diagonals short)
-const SW_SEAM_GRID_M = 4.0; // Fixed world grid station spacing along cell/tile borders (prevents T-junctions)
+const SW_SEAM_GRID_M = 4.0; // Fixed world grid station spacing along cell borders (prevents T-junctions)
+const SW_SEAM_BORDER_GRID_M = 2.0; // Finer shared station spacing along tile borders (prevents seam chord steps)
 const SW_SEAM_END_MARGIN_M = 0.5; // Avoid inserting grid stations too close to existing endpoints (prevents slivers)
 const SW_MIN_POLY_AREA_MM2 = 50_000; // 0.05 m²
 const SW_MIN_HOLE_AREA_MM2 = 15_000; // 0.015 m²
@@ -82,9 +91,15 @@ export interface BuildAndenesPlantaInput {
   nearWallFn?: ((x: number, z: number) => boolean) | null;
   gradedGrid?: DecodedHeightGrid | null;
   sampleLocalHeightY?: ((lx: number, lz: number) => number) | null;
+  /** World-symmetric smooth road height field sampled near tile borders for exact I1 continuity. */
+  sampleSeamFieldY?: ((lx: number, lz: number) => number) | null;
   sidewalkWidthM?: number;
   sidewalkCurbHeightM?: number;
   sidewalkSkirtDropM?: number;
+  bridgeSidewalkWidthM?: number;
+  bridgeParapetThicknessM?: number;
+  /** Optional precomputed boolean sidewalk polygons (in tile-local mm) from computeAndenesPlantaPolygonsMm. */
+  precomputedNestedMm?: NestedPolyMm[] | null;
 }
 
 export interface AndenesPlantaPolygon {
@@ -214,16 +229,245 @@ function makeRoundCapMm(cx: number, cz: number, radiusM: number, segments = 8): 
   return ensureOrientation(path, true);
 }
 
-function junctionWantsSidewalkOffset(j: ComputedJunction): boolean {
-  if (!j.legs || j.legs.length === 0) return false;
+export interface MixedCornerTaperInfo {
+  srcX: number[];
+  srcZ: number[];
+  srcNX: number[];
+  srcNZ: number[];
+  srcD: number[];
+  arcLen: number;
+  startW: number;
+  leadIn: number;
+  taperEnd: number;
+  taperSpan: number;
+}
+
+function smoothstep01Sw(t: number): number {
+  const c = t < 0 ? 0 : t > 1 ? 1 : t;
+  return c * c * (3 - 2 * c);
+}
+
+function isEligibleRoadClass(cls: number): boolean {
+  return cls >= 1 && cls <= 3;
+}
+
+function classifyJunctionForSidewalk(j: ComputedJunction): 'pure' | 'mixed' | 'none' {
+  if (!j.legs || j.legs.length === 0) return 'none';
   let hasEligible = false;
+  let hasIneligible = false;
   let hasMotorway = false;
   for (let i = 0; i < j.legs.length; i++) {
     const cls = j.legs[i].roadClass;
-    if (cls >= 1 && cls <= 3) hasEligible = true;
+    if (isEligibleRoadClass(cls)) hasEligible = true;
+    else hasIneligible = true;
     if (cls === 0) hasMotorway = true;
   }
-  return hasEligible && !hasMotorway;
+  if (!hasEligible || hasMotorway) return 'none';
+  return hasIneligible ? 'mixed' : 'pure';
+}
+
+function junctionWantsSidewalkOffset(j: ComputedJunction): boolean {
+  return classifyJunctionForSidewalk(j) === 'pure';
+}
+
+function buildMixedCornerTaperInfo(
+  j: ComputedJunction,
+  c: ComputedJunction['corners'][number],
+  sidewalkWidthM: number
+): MixedCornerTaperInfo | null {
+  const legA = j.legs[c.legIndexA];
+  const legB = j.legs[c.legIndexB];
+  if (!legA || !legB) return null;
+  const eligA = isEligibleRoadClass(legA.roadClass);
+  const eligB = isEligibleRoadClass(legB.roadClass);
+  if (eligA === eligB) return null;
+  const pCount = c.ptsX.length;
+  if (pCount < 2) return null;
+  const arcLen = computeCornerArcLength(c);
+  if (arcLen < MIN_MIXED_CORNER_TAPER_ARC_M) return null;
+
+  const sidewalkAtStart = eligA;
+  const srcX = new Array<number>(pCount);
+  const srcZ = new Array<number>(pCount);
+  const srcNX = new Array<number>(pCount);
+  const srcNZ = new Array<number>(pCount);
+  const srcD = new Array<number>(pCount);
+  srcD[0] = 0;
+  for (let k = 0; k < pCount; k++) {
+    const idx = sidewalkAtStart ? k : pCount - 1 - k;
+    srcX[k] = c.ptsX[idx];
+    srcZ[k] = c.ptsZ[idx];
+    srcNX[k] = c.outNX[idx];
+    srcNZ[k] = c.outNZ[idx];
+    if (k > 0) {
+      srcD[k] = srcD[k - 1] + Math.hypot(srcX[k] - srcX[k - 1], srcZ[k] - srcZ[k - 1]);
+    }
+  }
+
+  let gap = legB.angle - legA.angle;
+  while (gap <= 0) gap += Math.PI * 2;
+  while (gap > Math.PI * 2) gap -= Math.PI * 2;
+
+  const otherLeg = sidewalkAtStart ? legB : legA;
+  const distToLegRay = (px: number, pz: number, ox: number, oz: number, dx: number, dz: number): number => {
+    const t = Math.max(0, (px - ox) * dx + (pz - oz) * dz);
+    return Math.hypot(px - (ox + t * dx), pz - (oz + t * dz));
+  };
+  let startW = sidewalkWidthM;
+  if (gap < 1.45) {
+    const ix = srcX[0], iz = srcZ[0];
+    const nx = srcNX[0], nz = srcNZ[0];
+    const ox = srcX[pCount - 1], oz = srcZ[pCount - 1];
+    const d0 = distToLegRay(ix, iz, ox, oz, otherLeg.dirX, otherLeg.dirZ);
+    const d1 = distToLegRay(ix + nx * 0.25, iz + nz * 0.25, ox, oz, otherLeg.dirX, otherLeg.dirZ);
+    if (
+      d1 < d0 - 0.01 &&
+      distToLegRay(ix + nx * sidewalkWidthM, iz + nz * sidewalkWidthM, ox, oz, otherLeg.dirX, otherLeg.dirZ) < sidewalkWidthM
+    ) {
+      let lo = 0;
+      let hi = sidewalkWidthM;
+      for (let it = 0; it < 8; it++) {
+        const mid = 0.5 * (lo + hi);
+        if (distToLegRay(ix + nx * mid, iz + nz * mid, ox, oz, otherLeg.dirX, otherLeg.dirZ) > mid) lo = mid;
+        else hi = mid;
+      }
+      startW = Math.max(0.04, lo);
+    }
+  }
+  if (startW < 0.22 && arcLen < 2.2) return null;
+
+  const isAcute = gap < 1.05 || arcLen < 2.0;
+  const leadIn = isAcute ? 0 : arcLen <= 6.0 ? 0 : Math.min(1.8, arcLen * 0.15);
+  const taperEnd = isAcute
+    ? arcLen
+    : arcLen <= 6.0
+      ? arcLen
+      : Math.min(arcLen, leadIn + Math.max(4.5, Math.min(8.0, arcLen * 0.5)));
+  const taperSpan = Math.max(0.2, taperEnd - leadIn);
+
+  return { srcX, srcZ, srcNX, srcNZ, srcD, arcLen, startW, leadIn, taperEnd, taperSpan };
+}
+
+function sampleMixedCornerAtArc(
+  info: MixedCornerTaperInfo,
+  d: number
+): { ix: number; iz: number; nx: number; nz: number; width: number } {
+  const n = info.srcX.length;
+  let ix: number, iz: number, nx: number, nz: number;
+  if (d <= 0) {
+    ix = info.srcX[0];
+    iz = info.srcZ[0];
+    nx = info.srcNX[0];
+    nz = info.srcNZ[0];
+  } else if (d >= info.arcLen) {
+    ix = info.srcX[n - 1];
+    iz = info.srcZ[n - 1];
+    nx = info.srcNX[n - 1];
+    nz = info.srcNZ[n - 1];
+  } else {
+    let lo = 0;
+    while (lo < n - 2 && info.srcD[lo + 1] < d) lo++;
+    const segLen = Math.max(1e-6, info.srcD[lo + 1] - info.srcD[lo]);
+    const t = Math.max(0, Math.min(1, (d - info.srcD[lo]) / segLen));
+    ix = info.srcX[lo] + (info.srcX[lo + 1] - info.srcX[lo]) * t;
+    iz = info.srcZ[lo] + (info.srcZ[lo + 1] - info.srcZ[lo]) * t;
+    nx = info.srcNX[lo] + (info.srcNX[lo + 1] - info.srcNX[lo]) * t;
+    nz = info.srcNZ[lo] + (info.srcNZ[lo + 1] - info.srcNZ[lo]) * t;
+    const nl = Math.hypot(nx, nz);
+    if (nl > 1e-5) {
+      nx /= nl;
+      nz /= nl;
+    } else {
+      nx = info.srcNX[lo];
+      nz = info.srcNZ[lo];
+    }
+  }
+  const u = (d - info.leadIn) / info.taperSpan;
+  const width = d >= info.taperEnd ? 0 : info.startW * (1 - smoothstep01Sw(u));
+  return { ix, iz, nx, nz, width };
+}
+
+function appendTaperedCornerStripMm(
+  info: MixedCornerTaperInfo,
+  outPaths: IntPath[]
+): void {
+  const stepM = 0.8;
+  const steps = Math.max(4, Math.ceil(info.taperEnd / stepM));
+  for (let s = 0; s < steps; s++) {
+    const d0 = (s / steps) * info.taperEnd;
+    const d1 = ((s + 1) / steps) * info.taperEnd;
+    const a = sampleMixedCornerAtArc(info, d0);
+    const b = sampleMixedCornerAtArc(info, d1);
+    const w0 = Math.max(0, a.width);
+    const w1 = Math.max(0, b.width);
+    if (w0 < 0.02 && w1 < 0.02) continue;
+    // Slight inward overlap (-0.05 m) seals against the junction curb cleanly before fullAsphalt subtraction.
+    const iax = a.ix - a.nx * 0.05;
+    const iaz = a.iz - a.nz * 0.05;
+    const ibx = b.ix - b.nx * 0.05;
+    const ibz = b.iz - b.nz * 0.05;
+    const oax = a.ix + a.nx * w0;
+    const oaz = a.iz + a.nz * w0;
+    const obx = b.ix + b.nx * w1;
+    const obz = b.iz + b.nz * w1;
+    const q = makeQuadMm(iax, iaz, oax, oaz, obx, obz, ibx, ibz);
+    if (q) outPaths.push(q);
+  }
+}
+
+function buildMixedCornerTaperList(
+  junctions: ReadonlyArray<ComputedJunction> | undefined,
+  sidewalkWidthM: number
+): MixedCornerTaperInfo[] {
+  const list: MixedCornerTaperInfo[] = [];
+  if (!junctions) return list;
+  for (let ji = 0; ji < junctions.length; ji++) {
+    const j = junctions[ji];
+    if (classifyJunctionForSidewalk(j) !== 'mixed') continue;
+    for (let ci = 0; ci < j.corners.length; ci++) {
+      const info = buildMixedCornerTaperInfo(j, j.corners[ci], sidewalkWidthM);
+      if (info) list.push(info);
+    }
+  }
+  return list;
+}
+
+function evalMixedCornerCurbHeightM(
+  x: number,
+  z: number,
+  tapers: ReadonlyArray<MixedCornerTaperInfo>,
+  curbHeightM: number
+): number | null {
+  let bestD = Infinity;
+  let bestH: number | null = null;
+  for (let ti = 0; ti < tapers.length; ti++) {
+    const info = tapers[ti];
+    const n = info.srcX.length;
+    for (let k = 0; k < n - 1; k++) {
+      const ax = info.srcX[k], az = info.srcZ[k];
+      const bx = info.srcX[k + 1], bz = info.srcZ[k + 1];
+      const vx = bx - ax, vz = bz - az;
+      const l2 = vx * vx + vz * vz;
+      if (l2 < 1e-8) continue;
+      let t = ((x - ax) * vx + (z - az) * vz) / l2;
+      if (t < 0) t = 0;
+      else if (t > 1) t = 1;
+      const px = ax + vx * t;
+      const pz = az + vz * t;
+      const d = Math.hypot(x - px, z - pz);
+      if (d > info.startW + 0.35 || d >= bestD) continue;
+      // Only match points on the outward side of the corner curve.
+      const nx = info.srcNX[k] + (info.srcNX[k + 1] - info.srcNX[k]) * t;
+      const nz = info.srcNZ[k] + (info.srcNZ[k + 1] - info.srcNZ[k]) * t;
+      if ((x - px) * nx + (z - pz) * nz < -0.15) continue;
+      const arcD = info.srcD[k] + (info.srcD[k + 1] - info.srcD[k]) * t;
+      const u = (arcD - info.leadIn) / info.taperSpan;
+      const w = arcD >= info.taperEnd ? 0 : info.startW * (1 - smoothstep01Sw(u));
+      bestD = d;
+      bestH = computeSmoothSidewalkCurbHeight(w, 1.0, curbHeightM);
+    }
+  }
+  return bestH;
 }
 
 function collectPolysFromPolyTree(
@@ -326,69 +570,70 @@ function appendNeighborGroundRoads(
   }
 }
 
+function getProfileDists(p: AndenesPlantaProfile): Float32Array {
+  const anyP = p as AndenesPlantaProfile & { dists?: Float32Array };
+  if (anyP.dists && anyP.dists.length === p.count) return anyP.dists;
+  const dists = new Float32Array(p.count);
+  for (let k = 1; k < p.count; k++) {
+    dists[k] = dists[k - 1] + Math.hypot(p.xs[k] - p.xs[k - 1], p.zs[k] - p.zs[k - 1]);
+  }
+  return dists;
+}
+
 /**
  * Pure boolean sidewalk band builder using integer-mm ClipperLib operations:
- * `sidewalk = (offset(eligibleAsphalt, widthM) - fullAsphalt) ∩ tileRect`.
+ * `sidewalk = ((offset(eligibleAsphalt, widthM) ∪ taperedStrips) - fullAsphalt - exclusions) ∩ tileRect`.
  *
- * Guarantees zero overlap between emitted ground sidewalk polygons and any asphalt
- * in `plantaUnificada` `suelo` plus rendered ground road profiles and junctions.
+ * Subtracts exact rendered ground road quads, junctions, and neighbor ground roads (NOT
+ * untrimmed `plantaUnificada` capsules) so trimmed road seams never leave bare-grass voids.
+ * Mixed junctions (cls 1..3 meeting cls 4) and bridge abutments taper smoothly in width.
  */
 export function computeAndenesPlantaPolygonsMm(input: BuildAndenesPlantaInput): NestedPolyMm[] {
   const {
-    plantaUnificada,
     profiles,
     junctions,
     tileSizeM,
     neighborTiles,
     sidewalkWidthM = SW_DEFAULT_WIDTH_M,
+    bridgeSidewalkWidthM = SW_DEFAULT_BRIDGE_SIDEWALK_WIDTH_M,
+    bridgeParapetThicknessM = SW_DEFAULT_BRIDGE_PARAPET_THICKNESS_M,
   } = input;
 
   const halfM = tileSizeM * 0.5;
   const maxBoundM = halfM + SW_OFFSET_MARGIN_M;
-  const centerXMm = Math.round((input.tileCenterX ?? plantaUnificada?.tileCenterX ?? 0) * PLANTA_SCALE);
-  const centerZMm = Math.round((input.tileCenterZ ?? plantaUnificada?.tileCenterZ ?? 0) * PLANTA_SCALE);
 
   const eligiblePaths: IntPath[] = [];
   const fullAsphaltPaths: IntPath[] = [];
+  const taperedBandPaths: IntPath[] = [];
+  const exclusionMasks: IntPath[] = [];
 
-  // 1. Seed full asphalt from plantaUnificada `suelo` layer (world mm -> tile-local mm).
-  if (plantaUnificada) {
-    const suelo = plantaUnificada.layers.find((l) => l.kind === 'suelo' && l.level === 0);
-    if (suelo) {
-      for (let pi = 0; pi < suelo.polygons.length; pi++) {
-        const poly = suelo.polygons[pi];
-        const outer: IntPath = [];
-        for (let i = 0; i < poly.outer.ptsMm.length; i += 2) {
-          outer.push({
-            X: poly.outer.ptsMm[i] - centerXMm,
-            Y: poly.outer.ptsMm[i + 1] - centerZMm,
-          });
-        }
-        if (outer.length >= 3) {
-          fullAsphaltPaths.push(ensureOrientation(outer, true));
-        }
-        for (let hi = 0; hi < poly.holes.length; hi++) {
-          const h = poly.holes[hi];
-          const hole: IntPath = [];
-          for (let i = 0; i < h.ptsMm.length; i += 2) {
-            hole.push({
-              X: h.ptsMm[i] - centerXMm,
-              Y: h.ptsMm[i + 1] - centerZMm,
-            });
-          }
-          if (hole.length >= 3) {
-            fullAsphaltPaths.push(ensureOrientation(hole, false));
-          }
-        }
-      }
-    }
-  }
-
-  // 2. Add exact rendered ground road quads (lOff/rOff) so trimmed/mitered edges match 1:1.
+  // 1. Add exact rendered ground road quads (lOff/rOff) so trimmed/mitered edges match 1:1.
+  //    Eligible profiles approaching a connected bridge abutment emit exact tapered strips
+  //    instead of full-width offset rectangles, with an outer wedge mask so adjacent segments
+  //    do not spill past the bridge parapet width.
+  const hasBridgeProfile = profiles.some((op) => op.isBridge && !op.road.tunnel && op.count >= 2);
+  const profilesForBridgeCheck = hasBridgeProfile
+    ? profiles.map((op) =>
+        (op as { dists?: Float32Array }).dists ? op : { ...op, dists: getProfileDists(op) }
+      )
+    : null;
   for (let i = 0; i < profiles.length; i++) {
     const p = profiles[i];
     if (p.isBridge || p.road.tunnel || p.road.roadClass > MAX_VEHICULAR_ROAD_CLASS || p.count < 2) continue;
-    const isElig = p.road.roadClass >= 1 && p.road.roadClass <= 3;
+    const isElig = isEligibleRoadClass(p.road.roadClass);
+    const bridgeWMulFn =
+      isElig && profilesForBridgeCheck
+        ? buildBridgeApproachSidewalkWidthMulFn(
+            i,
+            profilesForBridgeCheck as never,
+            true,
+            bridgeSidewalkWidthM,
+            bridgeParapetThicknessM,
+            sidewalkWidthM
+          )
+        : null;
+    const dists = bridgeWMulFn ? getProfileDists(p) : null;
+
     for (let k = 0; k < p.count - 1; k++) {
       const lx0 = p.xs[k] + p.lOffX[k];
       const lz0 = p.zs[k] + p.lOffZ[k];
@@ -401,11 +646,65 @@ export function computeAndenesPlantaPolygonsMm(input: BuildAndenesPlantaInput): 
       const q = makeQuadMm(lx0, lz0, rx0, rz0, rx1, rz1, lx1, lz1);
       if (!q) continue;
       fullAsphaltPaths.push(q);
-      if (isElig) eligiblePaths.push(q);
+      if (!isElig) continue;
+
+      if (bridgeWMulFn && dists) {
+        const m0 = bridgeWMulFn(dists[k]);
+        const m1 = bridgeWMulFn(dists[k + 1]);
+        if (m0 < 0.999 || m1 < 0.999) {
+          const w0 = sidewalkWidthM * m0;
+          const w1 = sidewalkWidthM * m1;
+          const lenL = Math.hypot(p.lOffX[k], p.lOffZ[k]) || 1;
+          const lenR = Math.hypot(p.rOffX[k], p.rOffZ[k]) || 1;
+          const lenL1 = Math.hypot(p.lOffX[k + 1], p.lOffZ[k + 1]) || 1;
+          const lenR1 = Math.hypot(p.rOffX[k + 1], p.rOffZ[k + 1]) || 1;
+          const lnx0 = p.lOffX[k] / lenL, lnz0 = p.lOffZ[k] / lenL;
+          const rnx0 = p.rOffX[k] / lenR, rnz0 = p.rOffZ[k] / lenR;
+          const lnx1 = p.lOffX[k + 1] / lenL1, lnz1 = p.lOffZ[k + 1] / lenL1;
+          const rnx1 = p.rOffX[k + 1] / lenR1, rnz1 = p.rOffZ[k + 1] / lenR1;
+
+          const lStrip = makeQuadMm(
+            lx0, lz0,
+            lx0 + lnx0 * w0, lz0 + lnz0 * w0,
+            lx1 + lnx1 * w1, lz1 + lnz1 * w1,
+            lx1, lz1
+          );
+          if (lStrip) taperedBandPaths.push(lStrip);
+          const rStrip = makeQuadMm(
+            rx0, rz0,
+            rx1, rz1,
+            rx1 + rnx1 * w1, rz1 + rnz1 * w1,
+            rx0 + rnx0 * w0, rz0 + rnz0 * w0
+          );
+          if (rStrip) taperedBandPaths.push(rStrip);
+
+          // Mask out the outer wedge between tapered width and full sidewalk width (+0.5 m margin).
+          const outerPad = sidewalkWidthM + 0.55;
+          const lMask = makeQuadMm(
+            lx0 + lnx0 * (w0 + 0.01), lz0 + lnz0 * (w0 + 0.01),
+            lx0 + lnx0 * outerPad, lz0 + lnz0 * outerPad,
+            lx1 + lnx1 * outerPad, lz1 + lnz1 * outerPad,
+            lx1 + lnx1 * (w1 + 0.01), lz1 + lnz1 * (w1 + 0.01)
+          );
+          if (lMask) exclusionMasks.push(lMask);
+          const rMask = makeQuadMm(
+            rx0 + rnx0 * (w0 + 0.01), rz0 + rnz0 * (w0 + 0.01),
+            rx1 + rnx1 * (w1 + 0.01), rz1 + rnz1 * (w1 + 0.01),
+            rx1 + rnx1 * outerPad, rz1 + rnz1 * outerPad,
+            rx0 + rnx0 * outerPad, rz0 + rnz0 * outerPad
+          );
+          if (rMask) exclusionMasks.push(rMask);
+          continue;
+        }
+      }
+      eligiblePaths.push(q);
     }
   }
 
-  // 3. Add exact rendered ground junction polygons.
+  // 2. Add exact rendered ground junction polygons.
+  //    - Pure eligible junctions (all legs cls 1..3): offset whole junction polygon.
+  //    - Mixed junctions (cls 1..3 meeting cls 4, no motorway): emit tapered corner strips
+  //      and mask ineligible leg mouths so no blunt slab juts across cls 4 entrances.
   if (junctions && junctions.length > 0) {
     for (let ji = 0; ji < junctions.length; ji++) {
       const j = junctions[ji];
@@ -427,41 +726,94 @@ export function computeAndenesPlantaPolygonsMm(input: BuildAndenesPlantaInput): 
       if (Math.abs(area) < 100) continue;
       const ccw = area > 0 ? path : path.slice().reverse();
       fullAsphaltPaths.push(ccw);
-      if (junctionWantsSidewalkOffset(j)) {
+
+      const jKind = classifyJunctionForSidewalk(j);
+      if (jKind === 'pure') {
         eligiblePaths.push(ccw);
+      } else if (jKind === 'mixed') {
+        for (let ci = 0; ci < j.corners.length; ci++) {
+          const c = j.corners[ci];
+          const legA = j.legs[c.legIndexA];
+          const legB = j.legs[c.legIndexB];
+          const eligA = isEligibleRoadClass(legA?.roadClass ?? 99);
+          const eligB = isEligibleRoadClass(legB?.roadClass ?? 99);
+          if (eligA && eligB) {
+            for (let s = 0; s < c.ptsX.length - 1; s++) {
+              const q = makeQuadMm(
+                c.ptsX[s] - c.outNX[s] * 0.05, c.ptsZ[s] - c.outNZ[s] * 0.05,
+                c.ptsX[s] + c.outNX[s] * sidewalkWidthM, c.ptsZ[s] + c.outNZ[s] * sidewalkWidthM,
+                c.ptsX[s + 1] + c.outNX[s + 1] * sidewalkWidthM, c.ptsZ[s + 1] + c.outNZ[s + 1] * sidewalkWidthM,
+                c.ptsX[s + 1] - c.outNX[s + 1] * 0.05, c.ptsZ[s + 1] - c.outNZ[s + 1] * 0.05
+              );
+              if (q) taperedBandPaths.push(q);
+            }
+          } else if (eligA !== eligB) {
+            const info = buildMixedCornerTaperInfo(j, c, sidewalkWidthM);
+            if (info) appendTaperedCornerStripMm(info, taperedBandPaths);
+          }
+        }
+        // Mask out the front of every ineligible (cls=4/0) leg mouth so no adjacent eligible offset spills across it.
+        const mouthPadOut = sidewalkWidthM + 0.6;
+        const mouthPadSide = 0.55;
+        for (let li = 0; li < j.legs.length; li++) {
+          const leg = j.legs[li];
+          if (isEligibleRoadClass(leg.roadClass)) continue;
+          const hw = Math.max(1.5, (leg.widthM ?? 4.0) * 0.5) + mouthPadSide;
+          const dx = leg.dirX;
+          const dz = leg.dirZ;
+          const px = -dz;
+          const pz = dx;
+          const mx = leg.cutX;
+          const mz = leg.cutZ;
+          const mQuad = makeQuadMm(
+            mx - px * hw - dx * 0.25, mz - pz * hw - dz * 0.25,
+            mx + px * hw - dx * 0.25, mz + pz * hw - dz * 0.25,
+            mx + px * hw + dx * mouthPadOut, mz + pz * hw + dz * mouthPadOut,
+            mx - px * hw + dx * mouthPadOut, mz - pz * hw + dz * mouthPadOut
+          );
+          if (mQuad) exclusionMasks.push(mQuad);
+        }
       }
     }
   }
 
-  // 4. Add neighbor ground roads ONLY to fullAsphaltPaths (subtraction mask), NOT eligiblePaths.
+  // 3. Add neighbor ground roads ONLY to fullAsphaltPaths (subtraction mask), NOT eligiblePaths.
   // Offsetting neighbor-only roads across a tile border creates phantom sidewalk strips whose
   // heights cannot match the neighbor's conformed road profiles (causing I1/I2 border steps).
   appendNeighborGroundRoads(neighborTiles, tileSizeM, maxBoundM, [], fullAsphaltPaths);
 
-  if (eligiblePaths.length === 0) return [];
+  if (eligiblePaths.length === 0 && taperedBandPaths.length === 0) return [];
 
-  // 5. Union eligible asphalt and clean before offsetting.
-  const eligibleUnionRaw = unionPathsToPaths(eligiblePaths);
-  if (eligibleUnionRaw.length === 0) return [];
-  const eligibleClean = ClipperLib.Clipper.CleanPolygons(eligibleUnionRaw, SW_CLEAN_TOLERANCE_MM);
+  // 4. Build combined sidewalk band = offset(eligibleAsphalt, sidewalkWidthM) ∪ taperedBandPaths.
+  const combinedBandInputs: IntPath[] = [];
+  if (eligiblePaths.length > 0) {
+    const eligibleUnionRaw = unionPathsToPaths(eligiblePaths);
+    if (eligibleUnionRaw.length > 0) {
+      const eligibleClean = ClipperLib.Clipper.CleanPolygons(eligibleUnionRaw, SW_CLEAN_TOLERANCE_MM);
+      const offset = new ClipperLib.ClipperOffset(1.25, 80);
+      offset.AddPaths(
+        eligibleClean,
+        ClipperLib.JoinType.jtMiter,
+        ClipperLib.EndType.etClosedPolygon
+      );
+      const bandPaths: IntPath[] = [];
+      offset.Execute(bandPaths, Math.round(sidewalkWidthM * PLANTA_SCALE));
+      for (let i = 0; i < bandPaths.length; i++) combinedBandInputs.push(bandPaths[i]);
+    }
+  }
+  for (let i = 0; i < taperedBandPaths.length; i++) combinedBandInputs.push(taperedBandPaths[i]);
+  if (combinedBandInputs.length === 0) return [];
 
-  // 6. Offset outward by sidewalkWidthM (miter limit 1.25 keeps corners tight inside graded corridors).
-  const offset = new ClipperLib.ClipperOffset(1.25, 80);
-  offset.AddPaths(
-    eligibleClean,
-    ClipperLib.JoinType.jtMiter,
-    ClipperLib.EndType.etClosedPolygon
+  // 5. Subtract full asphalt union + taper/mouth exclusion masks.
+  const bandUnion = unionPathsToPaths(combinedBandInputs);
+  if (bandUnion.length === 0) return [];
+  const subtractAll = unionPathsToPaths(
+    exclusionMasks.length > 0 ? fullAsphaltPaths.concat(exclusionMasks) : fullAsphaltPaths
   );
-  const bandPaths: IntPath[] = [];
-  offset.Execute(bandPaths, Math.round(sidewalkWidthM * PLANTA_SCALE));
-  if (bandPaths.length === 0) return [];
-
-  // 7. Subtract full asphalt union (all vehicular cls 0..4 + junctions + plantaUnificada suelo).
-  const fullAsphaltUnion = unionPathsToPaths(fullAsphaltPaths);
   const diffClipper = new ClipperLib.Clipper();
-  diffClipper.AddPaths(bandPaths, ClipperLib.PolyType.ptSubject, true);
-  if (fullAsphaltUnion.length > 0) {
-    diffClipper.AddPaths(fullAsphaltUnion, ClipperLib.PolyType.ptClip, true);
+  diffClipper.AddPaths(bandUnion, ClipperLib.PolyType.ptSubject, true);
+  if (subtractAll.length > 0) {
+    diffClipper.AddPaths(subtractAll, ClipperLib.PolyType.ptClip, true);
   }
   const diffPaths: IntPath[] = [];
   diffClipper.Execute(
@@ -472,7 +824,7 @@ export function computeAndenesPlantaPolygonsMm(input: BuildAndenesPlantaInput): 
   );
   if (diffPaths.length === 0) return [];
 
-  // 8. Intersect with exact tile bounds in integer mm to form clean tile seams.
+  // 6. Intersect with exact tile bounds in integer mm to form clean tile seams.
   const halfMm = toMm(halfM);
   const tileRect: IntPath = [
     { X: -halfMm, Y: -halfMm },
@@ -502,7 +854,9 @@ function buildElevationSampler(
   junctions: ReadonlyArray<ComputedJunction> | undefined,
   tileSizeM: number,
   sampleLocalHeightY: ((lx: number, lz: number) => number) | null | undefined,
-  curbHeightM: number
+  sampleSeamFieldY: ((lx: number, lz: number) => number) | null | undefined,
+  curbHeightM: number,
+  mixedCornerTapers: ReadonlyArray<MixedCornerTaperInfo>
 ): {
   evalSidewalkY: (x: number, z: number) => number;
   distToAsphaltEdge: (x: number, z: number) => number;
@@ -753,29 +1107,60 @@ function buildElevationSampler(
   };
 
   const evalSidewalkY = (x: number, z: number): number => {
-    // Check distance to the closest tile border and its road/junction seam crossing Y.
+    // Check distance to the closest tile border and evaluate the world-symmetric continuous
+    // road height field (fallback to seam crossings when no field sampler is provided).
     // Smoothstep over [0, SW_SEAM_BLEND_DIST_M] guarantees exact neighbor match at the border
-    // without creating a vertical cliff 5-10 cm inside the tile (fixes I1 and border I2).
+    // with zero step-function jumps between nearby crossings (fixes I1).
     const dEast = Math.abs(tileHalfM - x);
     const dWest = Math.abs(x + tileHalfM);
     const dSouth = Math.abs(tileHalfM - z);
     const dNorth = Math.abs(z + tileHalfM);
     const minBorderD = Math.min(dEast, dWest, dSouth, dNorth);
+    const localCurbH =
+      mixedCornerTapers.length > 0
+        ? (evalMixedCornerCurbHeightM(x, z, mixedCornerTapers, curbHeightM) ?? curbHeightM)
+        : curbHeightM;
     let seamY: number | null = null;
     if (minBorderD < SW_SEAM_BLEND_DIST_M) {
-      if (minBorderD === dEast) seamY = pickSeamY(seamEast, z);
-      else if (minBorderD === dWest) seamY = pickSeamY(seamWest, z);
-      else if (minBorderD === dSouth) seamY = pickSeamY(seamSouth, x);
-      else seamY = pickSeamY(seamNorth, x);
-      if (seamY !== null && minBorderD <= SW_TILE_BORDER_EPS_M) {
-        return seamY + curbHeightM;
+      let crossY: number | null = null;
+      if (minBorderD === dEast) crossY = pickSeamY(seamEast, z);
+      else if (minBorderD === dWest) crossY = pickSeamY(seamWest, z);
+      else if (minBorderD === dSouth) crossY = pickSeamY(seamSouth, x);
+      else crossY = pickSeamY(seamNorth, x);
+      let fieldY: number | null = null;
+      if (sampleSeamFieldY) {
+        const fy = sampleSeamFieldY(x, z);
+        if (Number.isFinite(fy)) fieldY = fy;
+      }
+      // Prefer the world-symmetric smoothed road height field so neighbor tiles agree to <1 cm.
+      // Only fall back to the actual border crossing Y when the road sits far (> 4 m) from the
+      // smoothed terrain field (e.g., elevated/cut road corridor), avoiding a multi-meter cliff
+      // at the tile edge while keeping the branch symmetric between both tiles.
+      if (fieldY !== null && (crossY === null || Math.abs(fieldY - crossY) <= 4.0)) {
+        seamY = fieldY;
+      } else if (crossY !== null) {
+        seamY = crossY;
+      } else {
+        seamY = fieldY;
       }
     }
-    const cands = gatherCandidates(x, z);
-    if (cands.length === 0) {
-      if (seamY !== null) return seamY + curbHeightM;
+    const rawCands = gatherCandidates(x, z);
+    if (rawCands.length === 0) {
+      if (seamY !== null) return seamY + localCurbH;
       return sampleFallbackY(x, z);
     }
+    // Find the closest eligible (sidewalk-owning) candidate; ignore ineligible roads on a
+    // different vertical tier (> 1.2 m away) so a lower alley/ramp cannot fold an upper street's
+    // sidewalk edge downward along a retaining wall (keeps mixed at-grade junctions intact).
+    let bestElig: { d: number; y: number; elig: boolean } | null = null;
+    for (let i = 0; i < rawCands.length; i++) {
+      const c = rawCands[i];
+      if (!c.elig) continue;
+      if (!bestElig || c.d < bestElig.d) bestElig = c;
+    }
+    const cands = bestElig
+      ? rawCands.filter((c) => c.elig || Math.abs(c.y - bestElig!.y) <= 1.2)
+      : rawCands;
     let best = cands[0];
     for (let i = 1; i < cands.length; i++) {
       const c = cands[i];
@@ -795,13 +1180,16 @@ function buildElevationSampler(
       ySum += w * c.y;
     }
     const interiorY = wSum > 0 ? ySum / wSum : best.y;
-    if (seamY !== null && minBorderD < SW_SEAM_BLEND_DIST_M && Math.abs(seamY - interiorY) <= 1.5) {
+    if (seamY !== null && minBorderD < SW_SEAM_BLEND_DIST_M) {
+      if (minBorderD <= SW_TILE_BORDER_EPS_M) {
+        return seamY + localCurbH;
+      }
       const u = minBorderD / SW_SEAM_BLEND_DIST_M;
       const t = u * u * (3 - 2 * u);
       const blended = seamY * (1 - t) + interiorY * t;
-      return (Number.isFinite(blended) ? blended : 0) + curbHeightM;
+      return (Number.isFinite(blended) ? blended : 0) + localCurbH;
     }
-    return (Number.isFinite(interiorY) ? interiorY : 0) + curbHeightM;
+    return (Number.isFinite(interiorY) ? interiorY : 0) + localCurbH;
   };
 
   const distToAsphaltEdge = (x: number, z: number): number => {
@@ -827,7 +1215,8 @@ function subdivideRingLocalM(
   maxEdgeM: number,
   worldCenterX: number,
   worldCenterZ: number,
-  snapLineMm?: (valMm: number, isX: boolean) => boolean
+  snapLineMm?: (valMm: number, isX: boolean) => boolean,
+  borderHalfMm?: number
 ): Array<[number, number]> {
   const out: Array<[number, number]> = [];
   const n = path.length;
@@ -850,14 +1239,16 @@ function subdivideRingLocalM(
     pushPt(ax, az);
 
     if (snapLineMm && a.X === b.X && snapLineMm(a.X, true)) {
+      const isTileBorder = borderHalfMm !== undefined && Math.abs(Math.abs(a.X) - borderHalfMm) <= 2;
+      const step = isTileBorder ? SW_SEAM_BORDER_GRID_M : SW_SEAM_GRID_M;
       const z0 = a.Y * inv + worldCenterZ;
       const z1 = b.Y * inv + worldCenterZ;
       if (Math.abs(z1 - z0) > SW_SEAM_END_MARGIN_M * 2) {
         const dir = z1 > z0 ? 1 : -1;
         const first = dir > 0
-          ? Math.floor(z0 / SW_SEAM_GRID_M) * SW_SEAM_GRID_M + SW_SEAM_GRID_M
-          : Math.ceil(z0 / SW_SEAM_GRID_M) * SW_SEAM_GRID_M - SW_SEAM_GRID_M;
-        for (let wz = first; dir > 0 ? wz < z1 - SW_SEAM_END_MARGIN_M : wz > z1 + SW_SEAM_END_MARGIN_M; wz += dir * SW_SEAM_GRID_M) {
+          ? Math.floor(z0 / step) * step + step
+          : Math.ceil(z0 / step) * step - step;
+        for (let wz = first; dir > 0 ? wz < z1 - SW_SEAM_END_MARGIN_M : wz > z1 + SW_SEAM_END_MARGIN_M; wz += dir * step) {
           if (Math.abs(wz - z0) >= SW_SEAM_END_MARGIN_M) {
             pushPt(ax, wz - worldCenterZ);
           }
@@ -866,14 +1257,16 @@ function subdivideRingLocalM(
       continue;
     }
     if (snapLineMm && a.Y === b.Y && snapLineMm(a.Y, false)) {
+      const isTileBorder = borderHalfMm !== undefined && Math.abs(Math.abs(a.Y) - borderHalfMm) <= 2;
+      const step = isTileBorder ? SW_SEAM_BORDER_GRID_M : SW_SEAM_GRID_M;
       const x0 = a.X * inv + worldCenterX;
       const x1 = b.X * inv + worldCenterX;
       if (Math.abs(x1 - x0) > SW_SEAM_END_MARGIN_M * 2) {
         const dir = x1 > x0 ? 1 : -1;
         const first = dir > 0
-          ? Math.floor(x0 / SW_SEAM_GRID_M) * SW_SEAM_GRID_M + SW_SEAM_GRID_M
-          : Math.ceil(x0 / SW_SEAM_GRID_M) * SW_SEAM_GRID_M - SW_SEAM_GRID_M;
-        for (let wx = first; dir > 0 ? wx < x1 - SW_SEAM_END_MARGIN_M : wx > x1 + SW_SEAM_END_MARGIN_M; wx += dir * SW_SEAM_GRID_M) {
+          ? Math.floor(x0 / step) * step + step
+          : Math.ceil(x0 / step) * step - step;
+        for (let wx = first; dir > 0 ? wx < x1 - SW_SEAM_END_MARGIN_M : wx > x1 + SW_SEAM_END_MARGIN_M; wx += dir * step) {
           if (Math.abs(wx - x0) >= SW_SEAM_END_MARGIN_M) {
             pushPt(wx - worldCenterX, az);
           }
@@ -1112,25 +1505,29 @@ function flipLongInteriorDiagonals(verts: ReadonlyArray<[number, number]>, tris:
  * Elevations are sampled strictly from the existing elevation stage (`profiles` & `junctions`).
  */
 export function buildAndenesFromPlanta(input: BuildAndenesPlantaInput): BuildAndenesPlantaResult {
-  const nested = computeAndenesPlantaPolygonsMm(input);
+  const nested = input.precomputedNestedMm ?? computeAndenesPlantaPolygonsMm(input);
   if (nested.length === 0) {
     return { geometry: null, polygons: [], totalAreaM2: 0 };
   }
 
   const curbHeightM = input.sidewalkCurbHeightM ?? SW_DEFAULT_CURB_HEIGHT_M;
   const skirtDropM = input.sidewalkSkirtDropM ?? SW_DEFAULT_SKIRT_DROP_M;
+  const sidewalkWidthM = input.sidewalkWidthM ?? SW_DEFAULT_WIDTH_M;
   const halfM = input.tileSizeM * 0.5;
   const halfMm = toMm(halfM);
   const worldCenterX = input.tileCenterX ?? input.plantaUnificada?.tileCenterX ?? 0;
   const worldCenterZ = input.tileCenterZ ?? input.plantaUnificada?.tileCenterZ ?? 0;
   const nearWallFn = input.nearWallFn ?? null;
+  const mixedCornerTapers = buildMixedCornerTaperList(input.junctions, sidewalkWidthM);
 
   const { evalSidewalkY, distToAsphaltEdge } = buildElevationSampler(
     input.profiles,
     input.junctions,
     input.tileSizeM,
     input.sampleLocalHeightY,
-    curbHeightM
+    input.sampleSeamFieldY,
+    curbHeightM,
+    mixedCornerTapers
   );
 
   const buf: ArchLayerBuffer = { pos: [], norm: [], uv: [], col: [], matParams: [] };
@@ -1217,9 +1614,9 @@ export function buildAndenesFromPlanta(input: BuildAndenesPlantaInput): BuildAnd
     });
 
     // Curb / skirt vertical faces come ONLY from the un-gridded outer/hole rings (never internal cell cuts).
-    emitRingEdges(subdivideRingLocalM(poly.outer, SW_MAX_EDGE_SUBDIV_M, worldCenterX, worldCenterZ, snapTileBorderMm), false);
+    emitRingEdges(subdivideRingLocalM(poly.outer, SW_MAX_EDGE_SUBDIV_M, worldCenterX, worldCenterZ, snapTileBorderMm, halfMm), false);
     for (let hi = 0; hi < poly.holes.length; hi++) {
-      emitRingEdges(subdivideRingLocalM(poly.holes[hi], SW_MAX_EDGE_SUBDIV_M, worldCenterX, worldCenterZ, snapTileBorderMm), true);
+      emitRingEdges(subdivideRingLocalM(poly.holes[hi], SW_MAX_EDGE_SUBDIV_M, worldCenterX, worldCenterZ, snapTileBorderMm, halfMm), true);
     }
 
     const bb = computePathBBoxMm(poly.outer);
@@ -1282,11 +1679,11 @@ export function buildAndenesFromPlanta(input: BuildAndenesPlantaInput): BuildAnd
 
     for (let i = 0; i < cellNested.length; i++) {
       const cp = cellNested[i];
-      const outerPts = subdivideRingLocalM(cp.outer, SW_MAX_EDGE_SUBDIV_M, worldCenterX, worldCenterZ, snapCellEdgeMm);
+      const outerPts = subdivideRingLocalM(cp.outer, SW_MAX_EDGE_SUBDIV_M, worldCenterX, worldCenterZ, snapCellEdgeMm, halfMm);
       if (outerPts.length < 3) continue;
       const holesPts: Array<Array<[number, number]>> = [];
       for (let hi = 0; hi < cp.holes.length; hi++) {
-        const hp = subdivideRingLocalM(cp.holes[hi], SW_MAX_EDGE_SUBDIV_M, worldCenterX, worldCenterZ, snapCellEdgeMm);
+        const hp = subdivideRingLocalM(cp.holes[hi], SW_MAX_EDGE_SUBDIV_M, worldCenterX, worldCenterZ, snapCellEdgeMm, halfMm);
         if (hp.length >= 3) holesPts.push(hp);
       }
 
@@ -1335,4 +1732,342 @@ export function buildAndenesFromPlanta(input: BuildAndenesPlantaInput): BuildAnd
     polygons: outPolys,
     totalAreaM2,
   };
+}
+
+export interface RetainingWallPolylineLike {
+  kind: 'cut' | 'fill';
+  closed: boolean;
+  xs: Float32Array;
+  zs: Float32Array;
+  nxs: Float32Array;
+  nzs: Float32Array;
+  yTops: Float32Array;
+  yBots: Float32Array;
+  lengthM: number;
+  sourceRoadOsmIds: number[];
+}
+
+interface ExtBoundarySeg {
+  ax: number;
+  az: number;
+  bx: number;
+  bz: number;
+  vx: number;
+  vz: number;
+  invLenSq: number;
+  nx: number;
+  nz: number;
+}
+
+/**
+ * Derives retaining wall positions directly from the exterior boundary of the unified
+ * road + junction + new-sidewalk footprint (`andenesPlanta`) in experimental mode:
+ * - Snaps wall vertices onto the nearest true exterior edge within `snapMaxDistM`.
+ * - Clips out any vertex/run strictly inside the footprint (> `interiorInsetM`) so no wall
+ *   ever crosses a sidewalk, road, or junction.
+ * - Discards resulting open sub-runs shorter than `minLengthM`.
+ * Also returns a `hitsSurface` checker for the mesh builder that uses the same unified footprint.
+ */
+export function alignAndClipWallsToFootprint<T extends RetainingWallPolylineLike>(
+  wallPolylines: ReadonlyArray<T>,
+  andenesNestedMm: ReadonlyArray<NestedPolyMm>,
+  profiles: ReadonlyArray<AndenesPlantaProfile>,
+  junctions: ReadonlyArray<ComputedJunction> | undefined,
+  tileSizeM: number,
+  minLengthM = 8.0,
+  snapMaxDistM = 3.2,
+  interiorInsetM = 0.22
+): {
+  polylines: T[];
+  hitsSurface: (x: number, z: number, excludeOsmIds: ReadonlyArray<number>) => boolean;
+} {
+  const halfM = tileSizeM * 0.5;
+  const footInputs: IntPath[] = [];
+
+  for (let i = 0; i < profiles.length; i++) {
+    const p = profiles[i];
+    if (p.isBridge || p.road.tunnel || p.road.roadClass > MAX_VEHICULAR_ROAD_CLASS || p.count < 2) continue;
+    for (let k = 0; k < p.count - 1; k++) {
+      const q = makeQuadMm(
+        p.xs[k] + p.lOffX[k], p.zs[k] + p.lOffZ[k],
+        p.xs[k] + p.rOffX[k], p.zs[k] + p.rOffZ[k],
+        p.xs[k + 1] + p.rOffX[k + 1], p.zs[k + 1] + p.rOffZ[k + 1],
+        p.xs[k + 1] + p.lOffX[k + 1], p.zs[k + 1] + p.lOffZ[k + 1]
+      );
+      if (q) footInputs.push(q);
+    }
+  }
+  if (junctions) {
+    for (let ji = 0; ji < junctions.length; ji++) {
+      const j = junctions[ji];
+      const n = j.polyX.length;
+      if (n < 3) continue;
+      const path: IntPath = [];
+      for (let i = 0; i < n; i++) {
+        const X = toMm(j.polyX[i]);
+        const Y = toMm(j.polyZ[i]);
+        if (path.length === 0 || path[path.length - 1].X !== X || path[path.length - 1].Y !== Y) {
+          path.push({ X, Y });
+        }
+      }
+      if (path.length >= 2 && path[0].X === path[path.length - 1].X && path[0].Y === path[path.length - 1].Y) {
+        path.pop();
+      }
+      if (path.length < 3) continue;
+      const area = ringSignedAreaMm2(path);
+      if (Math.abs(area) < 100) continue;
+      footInputs.push(area > 0 ? path : path.slice().reverse());
+    }
+  }
+  for (let i = 0; i < andenesNestedMm.length; i++) {
+    const poly = andenesNestedMm[i];
+    footInputs.push(poly.outer);
+    for (let hi = 0; hi < poly.holes.length; hi++) footInputs.push(poly.holes[hi]);
+  }
+
+  if (footInputs.length === 0) {
+    return { polylines: wallPolylines.slice(), hitsSurface: () => false };
+  }
+
+  const clipper = new ClipperLib.Clipper();
+  clipper.AddPaths(footInputs, ClipperLib.PolyType.ptSubject, true);
+  const footTree = new ClipperLib.PolyTree();
+  clipper.Execute(
+    ClipperLib.ClipType.ctUnion,
+    footTree,
+    ClipperLib.PolyFillType.pftNonZero,
+    ClipperLib.PolyFillType.pftNonZero
+  );
+  const footNested: NestedPolyMm[] = [];
+  collectPolysFromPolyTree(footTree, footNested, 10_000, 10_000);
+  if (footNested.length === 0) {
+    return { polylines: wallPolylines.slice(), hitsSurface: () => false };
+  }
+
+  // Extract all exterior boundary segments (excluding tile-border edges) into a fast spatial grid.
+  const cellSize = 12.0;
+  const invCell = 1 / cellSize;
+  const padHalf = halfM + 24.0;
+  const dim = Math.max(1, Math.ceil((padHalf * 2) / cellSize));
+  const segBuckets: Array<ExtBoundarySeg[] | null> = new Array(dim * dim).fill(null);
+  const invScale = 1 / PLANTA_SCALE;
+
+  const insertSeg = (seg: ExtBoundarySeg) => {
+    const pad = snapMaxDistM + 0.5;
+    const c0 = Math.max(0, Math.min(dim - 1, Math.floor((Math.min(seg.ax, seg.bx) - pad + padHalf) * invCell)));
+    const c1 = Math.max(0, Math.min(dim - 1, Math.floor((Math.max(seg.ax, seg.bx) + pad + padHalf) * invCell)));
+    const r0 = Math.max(0, Math.min(dim - 1, Math.floor((Math.min(seg.az, seg.bz) - pad + padHalf) * invCell)));
+    const r1 = Math.max(0, Math.min(dim - 1, Math.floor((Math.max(seg.az, seg.bz) + pad + padHalf) * invCell)));
+    for (let r = r0; r <= r1; r++) {
+      for (let c = c0; c <= c1; c++) {
+        const idx = r * dim + c;
+        let b = segBuckets[idx];
+        if (!b) {
+          b = [];
+          segBuckets[idx] = b;
+        }
+        b.push(seg);
+      }
+    }
+  };
+
+  const addRingSegs = (ring: IntPath) => {
+    const n = ring.length;
+    for (let i = 0; i < n; i++) {
+      const a = ring[i];
+      const b = ring[(i + 1) % n];
+      const ax = a.X * invScale;
+      const az = a.Y * invScale;
+      const bx = b.X * invScale;
+      const bz = b.Y * invScale;
+      if (isSameTileBorderEdge(ax, az, bx, bz, halfM)) continue;
+      const vx = bx - ax;
+      const vz = bz - az;
+      const lenSq = vx * vx + vz * vz;
+      if (lenSq < 1e-6) continue;
+      const len = Math.sqrt(lenSq);
+      // CCW outer / CW hole: outward normal points to the right of (vx, vz) -> (vz/len, -vx/len).
+      insertSeg({
+        ax, az, bx, bz, vx, vz, invLenSq: 1 / lenSq,
+        nx: vz / len, nz: -vx / len,
+      });
+    }
+  };
+
+  // Spatial bucket of footprint polygons for fast point-in-footprint checks.
+  interface FootPolyBBox {
+    poly: NestedPolyMm;
+    minX: number;
+    maxX: number;
+    minZ: number;
+    maxZ: number;
+  }
+  const polyBoxes: FootPolyBBox[] = [];
+  for (let i = 0; i < footNested.length; i++) {
+    const fp = footNested[i];
+    addRingSegs(fp.outer);
+    for (let hi = 0; hi < fp.holes.length; hi++) addRingSegs(fp.holes[hi]);
+    const bb = computePathBBoxMm(fp.outer);
+    polyBoxes.push({
+      poly: fp,
+      minX: bb.minX * invScale,
+      maxX: bb.maxX * invScale,
+      minZ: bb.minY * invScale,
+      maxZ: bb.maxY * invScale,
+    });
+  }
+
+  const findClosestBoundary = (
+    x: number,
+    z: number,
+    maxDist: number
+  ): { x: number; z: number; nx: number; nz: number; dist: number } | null => {
+    const c = Math.max(0, Math.min(dim - 1, Math.floor((x + padHalf) * invCell)));
+    const r = Math.max(0, Math.min(dim - 1, Math.floor((z + padHalf) * invCell)));
+    const list = segBuckets[r * dim + c];
+    if (!list) return null;
+    let bestD = maxDist;
+    let best: { x: number; z: number; nx: number; nz: number; dist: number } | null = null;
+    for (let i = 0; i < list.length; i++) {
+      const s = list[i];
+      let t = ((x - s.ax) * s.vx + (z - s.az) * s.vz) * s.invLenSq;
+      if (t < 0) t = 0;
+      else if (t > 1) t = 1;
+      const cx = s.ax + s.vx * t;
+      const cz = s.az + s.vz * t;
+      const d = Math.hypot(x - cx, z - cz);
+      if (d <= bestD) {
+        bestD = d;
+        best = { x: cx, z: cz, nx: s.nx, nz: s.nz, dist: d };
+      }
+    }
+    return best;
+  };
+
+  const isStrictlyInsideFootprint = (x: number, z: number, insetM: number): boolean => {
+    const xm = toMm(x);
+    const zm = toMm(z);
+    let inside = false;
+    for (let i = 0; i < polyBoxes.length; i++) {
+      const pb = polyBoxes[i];
+      if (x < pb.minX || x > pb.maxX || z < pb.minZ || z > pb.maxZ) continue;
+      if (ClipperLib.Clipper.PointInPolygon({ X: xm, Y: zm }, pb.poly.outer) === 1) {
+        let inHole = false;
+        for (let hi = 0; hi < pb.poly.holes.length; hi++) {
+          if (ClipperLib.Clipper.PointInPolygon({ X: xm, Y: zm }, pb.poly.holes[hi]) === 1) {
+            inHole = true;
+            break;
+          }
+        }
+        if (!inHole) {
+          inside = true;
+          break;
+        }
+      }
+    }
+    if (!inside) return false;
+    if (insetM <= 0) return true;
+    const hit = findClosestBoundary(x, z, insetM);
+    return hit === null;
+  };
+
+  const hitsSurface = (x: number, z: number, _excludeOsmIds: ReadonlyArray<number>): boolean =>
+    isStrictlyInsideFootprint(x, z, interiorInsetM);
+
+  const out: T[] = [];
+  for (let pi = 0; pi < wallPolylines.length; pi++) {
+    const wp = wallPolylines[pi];
+    const n = wp.xs.length;
+    if (n < 2) continue;
+
+    interface AlignedPt {
+      x: number;
+      z: number;
+      nx: number;
+      nz: number;
+      yt: number;
+      yb: number;
+    }
+    const runs: AlignedPt[][] = [];
+    let curRun: AlignedPt[] = [];
+    const flushRun = () => {
+      if (curRun.length >= 2) runs.push(curRun);
+      curRun = [];
+    };
+
+    for (let i = 0; i < n; i++) {
+      const wx = wp.xs[i];
+      const wz = wp.zs[i];
+      const hit = findClosestBoundary(wx, wz, snapMaxDistM);
+      if (!hit) {
+        flushRun();
+        continue;
+      }
+      // Small outward nudge (0.04 m) keeps wall strictly outside polygon interior while staying <= 0.05 m from edge.
+      const sx = hit.x + hit.nx * 0.04;
+      const sz = hit.z + hit.nz * 0.04;
+      if (isStrictlyInsideFootprint(sx, sz, 0.12)) {
+        flushRun();
+        continue;
+      }
+      if (curRun.length > 0) {
+        const prev = curRun[curRun.length - 1];
+        const segLen = Math.hypot(sx - prev.x, sz - prev.z);
+        if (segLen < 0.05) continue;
+        // Split run if snapping jumped across a gap > 4 m or segment midpoint cuts strictly inside footprint.
+        if (segLen > 4.5) {
+          flushRun();
+        } else if (isStrictlyInsideFootprint(0.5 * (prev.x + sx), 0.5 * (prev.z + sz), interiorInsetM)) {
+          flushRun();
+        }
+      }
+      curRun.push({
+        x: sx,
+        z: sz,
+        nx: hit.nx,
+        nz: hit.nz,
+        yt: wp.yTops[i],
+        yb: wp.yBots[i],
+      });
+    }
+    flushRun();
+
+    for (let ri = 0; ri < runs.length; ri++) {
+      const run = runs[ri];
+      let len = 0;
+      for (let i = 1; i < run.length; i++) {
+        len += Math.hypot(run[i].x - run[i - 1].x, run[i].z - run[i - 1].z);
+      }
+      if (!wp.closed && len < minLengthM) continue;
+      if (run.length < 2) continue;
+      const m = run.length;
+      const xs = new Float32Array(m);
+      const zs = new Float32Array(m);
+      const nxs = new Float32Array(m);
+      const nzs = new Float32Array(m);
+      const yTops = new Float32Array(m);
+      const yBots = new Float32Array(m);
+      for (let i = 0; i < m; i++) {
+        xs[i] = run[i].x;
+        zs[i] = run[i].z;
+        nxs[i] = run[i].nx;
+        nzs[i] = run[i].nz;
+        yTops[i] = run[i].yt;
+        yBots[i] = run[i].yb;
+      }
+      out.push({
+        ...wp,
+        closed: false,
+        xs,
+        zs,
+        nxs,
+        nzs,
+        yTops,
+        yBots,
+        lengthM: len,
+      });
+    }
+  }
+
+  return { polylines: out, hitsSurface };
 }

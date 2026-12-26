@@ -159,16 +159,18 @@ Al leer este archivo, **debes ejecutar automáticamente el flujo completo de la 
   - `buildDuplicateSidewalkChecker` (`dupSidewalkFn`, regla #13) solo aplica a senderos peatonales `cls=5` en `appendFootpathRibbon` (no a aceras procedurales); se conserva para no empeorar `I13` (`15121`).
   - Los `bridgeSidewalks` se siguen fusionando sobre la malla de salida de `andenesPlanta`, lo que explica la mayor parte del residuo de `I3` (`15.07 m²`).
 
-### Último baseline y verificación actual (`gen=44`)
-- **`GEOMETRY_GENERATOR_VERSION`:** `44` (las líneas base congeladas en `tools/red-vial/base-experimental.json` y `base-clasico.json` siguen en `gen=43`, sin modificar).
-- **Tests:** `npx tsx --test src/world/streaming/*.test.ts tools/red-vial/*.test.ts` → **137/150 PASS** (`13` fallos: los 10 fallos previos conocidos + 3 tests en `experimentalRoads.test.ts` que verifican reglas de aceras anteriores reemplazadas por `andenesPlanta`: `#6` en `9_65`, `#12` en `9_62` —`0.903 m` en estribo de puente— y `#15` en `9_63`; `andenesPlanta.test.ts`: **5/5 PASS**; `plantaUnificada.test.ts`: **7/7 PASS**; `comparar.test.ts`: **3/3 PASS**).
-- **Auditoría 51 tiles** (`npx tsx tools/red-vial/audit.ts --muestra --experimental --comparar`, `199.4 s`, informe `docs/aburra/auditoria/2026-12-25-experimental.json`, **exit code `1`** por 3 deltas residuales):
-  - **Metas cumplidas:** **`I3 = 15.07 m²`** (`124.13 → 15.07`, **`-87.86% | MEJOR`**), **`I5 = 5519`** (`12577 → 5519`, **`-56.12% | MEJOR`**), **`I13 = 15121`** (`0.00% | IGUAL`), **`I14 = 761`** (`978 → 761`, **`-22.19% | MEJOR`**, `nan_inf: 0`).
-  - **Sin cambio (`0.00% | IGUAL`):** `I4 = 246.16 m²`, `I6 = 90.13 %`, `I7 = 15`, `I8 = 17`, `I9 = 1581`, `I11 = 2`, `I12 = 145.08 m²`, `I15 = 99.6 % (PASS)`, `I16 = 0 %`, `puentes_imposibles = 1`.
-  - **3 deltas residuales (`PEOR` frente a `base-experimental.json` `gen=43`):**
-    - `I1 = 47 pts > 1 cm` (`34 → 47`, `+38.24%`; se verifican `766` puntos de borde frente a `263` en la base por recorte exacto al tile; `sidewalks_gt1cm: 16` frente a `3`).
-    - `I2 = 44465 muestras` (`42425 → 44465`, `+4.81%`; total de muestras bajó de `7 839 681` a `7 774 365`; ~90% del delta está en la franja de `1 m` de borde: `14992 → 16823`).
-    - `I10 = 8 violaciones` (`3 → 8`, `+166.67%`; `cruzan_superficie: 0 → 4`, `lejos_05m: 3 → 4`, porque `retainingWallPolylines` en `aburraGeometry.ts` aún se derivan de la acera vieja `sidewalkSkipMasks`, no de `andenesPlanta`).
+27. **Cierre de Paso 4 Parte B (`experimental/andenesPlanta.ts` + `aburraGeometry.ts`, `GEOMETRY_GENERATOR_VERSION = 45`):** cierra los pendientes de `gen=44` sin perder la mejora en `I3`, `I5` ni `I14`, manteniendo el modo clásico (`experimental: false`) idéntico:
+    - **Continuidad en bordes (`I1: 47 → 34`):** `evalSidewalkY` usa `sampleSeamFieldY` (`sampleRoadHeightFieldY(fields, 2, lx, lz)`) de forma simétrica entre ambos tiles y solo recurre al cruce real de borde (`pickSeamY`) cuando la vía difiere en más de `4.0 m` respecto al campo suavizado (evitando acantilados en corredores elevados sin introducir ramas asimétricas); además `subdivideRingLocalM` alinea las estaciones de borde a `SW_SEAM_BORDER_GRID_M = 2.0 m`.
+    - **Muros derivados del andén nuevo (`I10: 8 → 3`):** `alignAndClipWallsToFootprint` une las calzadas, cruces y polígonos de `andenesPlanta`, alinea los muros al borde exterior real y descarta tramos que cruzan el interior o quedan `< 8.0 m`. En `evalSidewalkY`, las vías no elegibles (`cls=4`) a más de `1.2 m` de desnivel respecto a la vía elegible más cercana ya no capturan la altura de la acera (evitando pliegues verticales en muros entre calles de distinto nivel como `24_36`).
+    - **Casos visibles restaurados (`experimentalRoads.test.ts` `#6`, `#12`, `#15`):** se eliminó la resta de la cápsula no recortada de `plantaUnificada` (`#15`, hueco de pasto en `9_63`), se reutilizó `buildBridgeApproachSidewalkWidthMulFn` con máscara de cuña exterior para estribos de puente (`#12`, `9_62`) y se añadieron bandas ahusadas en esquinas mixtas con rampa suave de bordillo y máscara de bocas no elegibles (`#6`, `9_65`).
+
+### Último baseline y verificación actual (`gen=45`)
+- **`GEOMETRY_GENERATOR_VERSION`:** `45` (las líneas base congeladas en `tools/red-vial/base-experimental.json` y `base-clasico.json` siguen en `gen=43`, sin modificar).
+- **Tests:** `npx tsx --test src/world/streaming/*.test.ts tools/red-vial/*.test.ts` → **140/150 PASS** (los `137` previos + `#6`, `#12` y `#15` en `experimentalRoads.test.ts` 15/15; `andenesPlanta.test.ts` 5/5; `plantaUnificada.test.ts` 7/7; `comparar.test.ts` 3/3; solo los 10 fallos previos no relacionados).
+- **Auditoría 51 tiles** (`npx tsx tools/red-vial/audit.ts --muestra --experimental --comparar`, `267.6 s`, informe `docs/aburra/auditoria/2026-12-26-experimental.json`, **única regresión: `I2`**):
+  - **Metas cumplidas:** **`I3 = 20.46 m²`** (`124.13 → 20.46`, **`-83.52% | MEJOR`**), **`I5 = 5424`** (`12577 → 5424`, **`-56.87% | MEJOR`**), **`I9 = 1580`** (`1581 → 1580`, **`-0.06% | MEJOR`**), **`I14 = 259`** (`978 → 259`, **`-73.52% | MEJOR`**, `nan_inf: 0`).
+  - **Empatados con línea base (`0.00% | IGUAL`):** **`I1 = 34`** (`sidewalks_gt1cm: 3`), **`I10 = 3`** (`alas_borde: 0, cortos_8m: 0, cruzan_superficie: 0, lejos_05m: 3`), `I4 = 246.16 m²`, `I6 = 90.13 %`, `I7 = 15`, `I8 = 17`, `I11 = 2`, `I12 = 145.08 m²`, `I13 = 15121`, `I15 = 99.6 % (PASS)`, `I16 = 0 %`, `puentes_imposibles = 1`.
+  - **Diferido a Parte D:** **`I2 = 47176 muestras`** (`42425 → 47176`, `+11.20% | PEOR`; franja de borde `borde: 18722` frente a `14992` en la base).
 
 ---
 

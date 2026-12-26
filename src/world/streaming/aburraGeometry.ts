@@ -92,7 +92,11 @@ import {
   type PlantaUnificadaDebugData,
   type PlantaUnificadaResult,
 } from './experimental/plantaUnificada';
-import { buildAndenesFromPlanta } from './experimental/andenesPlanta';
+import {
+  alignAndClipWallsToFootprint,
+  buildAndenesFromPlanta,
+  computeAndenesPlantaPolygonsMm,
+} from './experimental/andenesPlanta';
 export { RETAINING_WALL_EXP_TARGET_HEIGHT_M };
 import {
   clipBuildingsAgainstRoads,
@@ -10108,7 +10112,37 @@ export function buildTileNearGeometryBundle(
   }
   const gradedGrid: DecodedHeightGrid =
     gradedHeightsY === grid.heightsY ? grid : { ...grid, heightsY: gradedHeightsY };
-  if (useExp) {
+  const expAndenesInput = useExp
+    ? {
+        plantaUnificada: null as PlantaUnificadaResult | null,
+        profiles: roadProfiles,
+        junctions: junctionNetwork.junctions,
+        tileSizeM,
+        tileCenterX: tile.centerX,
+        tileCenterZ: tile.centerZ,
+        neighborTiles,
+        gradedGrid,
+        sampleLocalHeightY: (lx: number, lz: number) => sampleLocalTileHeightY(gradedGrid, tileSizeM, lx, lz),
+        sampleSeamFieldY: (lx: number, lz: number) => sampleSmoothedH(lx, lz, 2),
+        sidewalkWidthM: SIDEWALK_WIDTH_M,
+        sidewalkCurbHeightM: SIDEWALK_CURB_HEIGHT_M,
+        sidewalkSkirtDropM: SIDEWALK_SKIRT_DROP_M,
+        bridgeSidewalkWidthM: BRIDGE_SIDEWALK_WIDTH_M,
+        bridgeParapetThicknessM: BRIDGE_PARAPET_THICKNESS_M,
+      }
+    : null;
+  const expAndenesNestedMm = expAndenesInput ? computeAndenesPlantaPolygonsMm(expAndenesInput) : null;
+  if (useExp && expAndenesNestedMm) {
+    const aligned = alignAndClipWallsToFootprint(
+      wallPolylines,
+      expAndenesNestedMm,
+      roadProfiles,
+      junctionNetwork.junctions,
+      tileSizeM,
+      RETAINING_WALL_MIN_LENGTH_M
+    );
+    wallPolylines = aligned.polylines;
+    wallSurfaceClip = aligned;
     wallPolylines = reconcileCutWallsWithGradedTerrain(
       wallPolylines,
       gradedGrid,
@@ -10173,21 +10207,12 @@ export function buildTileNearGeometryBundle(
     });
   }
   const sidewalks = mergeRawNonIndexedGeometry(
-    useExp
+    useExp && expAndenesInput
       ? buildAndenesFromPlanta({
+          ...expAndenesInput,
           plantaUnificada,
-          profiles: roadProfiles,
-          junctions: junctionNetwork.junctions,
-          tileSizeM,
-          tileCenterX: tile.centerX,
-          tileCenterZ: tile.centerZ,
-          neighborTiles,
           nearWallFn,
-          gradedGrid,
-          sampleLocalHeightY: (lx, lz) => sampleLocalTileHeightY(gradedGrid, tileSizeM, lx, lz),
-          sidewalkWidthM: SIDEWALK_WIDTH_M,
-          sidewalkCurbHeightM: SIDEWALK_CURB_HEIGHT_M,
-          sidewalkSkirtDropM: SIDEWALK_SKIRT_DROP_M,
+          precomputedNestedMm: expAndenesNestedMm,
         }).geometry
       : buildSidewalksGeometryData(
           baseRoads,
@@ -10847,7 +10872,37 @@ export function buildTileMidGeometryBundle(
   }
   const gradedGrid: DecodedHeightGrid =
     gradedHeightsY === grid.heightsY ? grid : { ...grid, heightsY: gradedHeightsY };
-  if (useExp) {
+  const midExpAndenesInput = useExp
+    ? {
+        plantaUnificada: null as PlantaUnificadaResult | null,
+        profiles: roadProfiles,
+        junctions: junctionNetwork.junctions,
+        tileSizeM,
+        tileCenterX: tile.centerX,
+        tileCenterZ: tile.centerZ,
+        neighborTiles,
+        gradedGrid,
+        sampleLocalHeightY: (lx: number, lz: number) => sampleLocalTileHeightY(gradedGrid, tileSizeM, lx, lz),
+        sampleSeamFieldY: (lx: number, lz: number) => sampleSmoothedH(lx, lz, 2),
+        sidewalkWidthM: SIDEWALK_WIDTH_M,
+        sidewalkCurbHeightM: SIDEWALK_CURB_HEIGHT_M,
+        sidewalkSkirtDropM: SIDEWALK_SKIRT_DROP_M,
+        bridgeSidewalkWidthM: BRIDGE_SIDEWALK_WIDTH_M,
+        bridgeParapetThicknessM: BRIDGE_PARAPET_THICKNESS_M,
+      }
+    : null;
+  const midExpAndenesNestedMm = midExpAndenesInput ? computeAndenesPlantaPolygonsMm(midExpAndenesInput) : null;
+  if (useExp && midExpAndenesNestedMm) {
+    const aligned = alignAndClipWallsToFootprint(
+      wallPolylines,
+      midExpAndenesNestedMm,
+      roadProfiles,
+      junctionNetwork.junctions,
+      tileSizeM,
+      RETAINING_WALL_MIN_LENGTH_M
+    );
+    wallPolylines = aligned.polylines;
+    wallSurfaceClip = aligned;
     wallPolylines = reconcileCutWallsWithGradedTerrain(
       wallPolylines,
       gradedGrid,
@@ -10911,21 +10966,12 @@ export function buildTileMidGeometryBundle(
       })
     : null;
   const sidewalks = mergeRawNonIndexedGeometry(
-    useExp
+    useExp && midExpAndenesInput
       ? buildAndenesFromPlanta({
+          ...midExpAndenesInput,
           plantaUnificada: midPlantaUnificada,
-          profiles: roadProfiles,
-          junctions: junctionNetwork.junctions,
-          tileSizeM,
-          tileCenterX: tile.centerX,
-          tileCenterZ: tile.centerZ,
-          neighborTiles,
           nearWallFn,
-          gradedGrid,
-          sampleLocalHeightY: (lx, lz) => sampleLocalTileHeightY(gradedGrid, tileSizeM, lx, lz),
-          sidewalkWidthM: SIDEWALK_WIDTH_M,
-          sidewalkCurbHeightM: SIDEWALK_CURB_HEIGHT_M,
-          sidewalkSkirtDropM: SIDEWALK_SKIRT_DROP_M,
+          precomputedNestedMm: midExpAndenesNestedMm,
         }).geometry
       : buildSidewalksGeometryData(
           baseRoads,
