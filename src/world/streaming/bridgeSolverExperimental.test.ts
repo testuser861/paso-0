@@ -2,9 +2,11 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { buildTileNearGeometryBundle } from './aburraGeometry';
 import {
+  classifyPedestrianOverTrenchOrANivel,
   solveBridgeGroupsInWorld,
   type BridgeWorldContext,
   type SolvedBridgeGroup,
+  type SolvedGroupEdge,
 } from './bridgeSolver';
 import type { DecodedHeightGrid, RenderRoad, TileData, TileWater } from './types';
 
@@ -348,3 +350,150 @@ test('d) synthetic side street connected to a bridge ramp is NOT lifted in exper
     `Expected side street 406 not to be lifted by bridge ramp (< 0.5 m above ground), got maxLift=${maxSideLift.toFixed(3)} m`
   );
 });
+
+test('e) classifyPedestrianOverTrenchOrANivel distinguishes depressed-only, parallel a_nivel, and at-grade crossings', () => {
+  const mkSeg = (
+    osmId: number,
+    roadClass: number,
+    halfW: number,
+    ax: number,
+    az: number,
+    bx: number,
+    bz: number,
+    isBridge = false
+  ) => ({
+    osmId,
+    roadClass,
+    halfW,
+    isBridge,
+    isTunnel: false,
+    xs: Float64Array.from([ax, bx]),
+    zs: Float64Array.from([az, bz]),
+    minX: Math.min(ax, bx),
+    maxX: Math.max(ax, bx),
+    minZ: Math.min(az, bz),
+    maxZ: Math.max(az, bz),
+  });
+
+  const depressedEdge: SolvedGroupEdge = {
+    edgeKey: '0_0:501',
+    osmId: 501,
+    tileKey: '0_0',
+    roadIdx: 0,
+    isBridge: false,
+    layer: 0,
+    roadClass: 1,
+    halfW: 3.5,
+    xs: Float64Array.from([0, 0, 0]),
+    zs: Float64Array.from([-40, 0, 40]),
+    ys: Float64Array.from([BASE_Y - 6.7, BASE_Y - 6.7, BASE_Y - 6.7]),
+    groundYs: Float64Array.from([BASE_Y, BASE_Y, BASE_Y]),
+    dists: Float64Array.from([0, 40, 80]),
+    reqMinYs: Float64Array.from([BASE_Y - 6.7, BASE_Y - 6.7, BASE_Y - 6.7]),
+    totalLen: 80,
+    minClearanceM: null,
+  };
+
+  const pedSeg = mkSeg(510, 5, 1.5, -10, 0, 10, 0, true);
+  const depressedRoad = mkSeg(501, 1, 3.5, 0, -40, 0, 40, false);
+  const atGradeRoad = mkSeg(502, 2, 4.0, 0, -40, 0, 40, false);
+  const parallelANivel = mkSeg(503, 1, 7.0, -12, 8, 12, 8, true);
+  const sampleFieldY = () => BASE_Y;
+
+  // Case A: c5 bridge crossing ONLY a depressed vehicular road
+  const resDep = classifyPedestrianOverTrenchOrANivel({
+    bridgeSegs: [pedSeg],
+    selfOsmIds: new Set([510]),
+    groundRoads: [depressedRoad],
+    depressedEdgesByOsm: new Map([[501, [depressedEdge]]]),
+    aNivelBridgeSegs: [],
+    sampleFieldY,
+  });
+  assert.equal(resDep.keepNearGrade, true);
+  assert.equal(resDep.reason, 'over_depressed_only');
+  assert.deepEqual(resDep.matchedDepressedOsmIds, [501]);
+  assert.equal(resDep.matchedDepressedEdges.length, 1);
+
+  // Case B: c5 bridge parallel alongside an a_nivel vehicular bridge (even if touching another road)
+  const resPar = classifyPedestrianOverTrenchOrANivel({
+    bridgeSegs: [pedSeg],
+    selfOsmIds: new Set([510]),
+    groundRoads: [depressedRoad, atGradeRoad],
+    depressedEdgesByOsm: new Map([[501, [depressedEdge]]]),
+    aNivelBridgeSegs: [parallelANivel],
+    sampleFieldY,
+  });
+  assert.equal(resPar.keepNearGrade, true);
+  assert.equal(resPar.reason, 'parallel_a_nivel');
+
+  // Case C: c5 bridge crossing a non-depressed at-grade road with no parallel a_nivel bridge
+  const resAtGrade = classifyPedestrianOverTrenchOrANivel({
+    bridgeSegs: [pedSeg],
+    selfOsmIds: new Set([510]),
+    groundRoads: [atGradeRoad],
+    depressedEdgesByOsm: new Map(),
+    aNivelBridgeSegs: [],
+    sampleFieldY,
+  });
+  assert.equal(resAtGrade.keepNearGrade, false);
+  assert.equal(resAtGrade.reason, 'none');
+  assert.deepEqual(resAtGrade.matchedDepressedOsmIds, []);
+
+  // Case D: rail crossing prevents over_depressed_only bypass
+  const resRail = classifyPedestrianOverTrenchOrANivel({
+    bridgeSegs: [pedSeg],
+    selfOsmIds: new Set([510]),
+    groundRoads: [depressedRoad],
+    depressedEdgesByOsm: new Map([[501, [depressedEdge]]]),
+    aNivelBridgeSegs: [],
+    sampleFieldY,
+    hasRailCrossing: true,
+  });
+  assert.equal(resRail.keepNearGrade, false);
+  assert.equal(resRail.reason, 'none');
+});
+
+test('f) experimental pedestrian bridge alongside a_nivel roundabout over depressed road stays near grade with gentle slope', () => {
+  const tile = makeTile([
+    // Short-approach vehicular bridge (a_nivel) crossing road 604 -> forces 604 into ~6.7 m trench
+    makeRoad(601, [[-65, 0], [-9, 0]], { roadClass: 1, widthM: 14 }),
+    makeRoad(602, [[-9, 0], [9, 0]], { roadClass: 1, widthM: 14, bridge: true, layer: 1 }),
+    makeRoad(603, [[9, 0], [65, 0]], { roadClass: 1, widthM: 14 }),
+    makeRoad(604, [[0, -70], [0, 70]], { roadClass: 1, widthM: 7 }),
+    // Parallel c5 footbridge hugging the a_nivel bridge over the same depressed road 604
+    makeRoad(611, [[-35, -10], [-9, -10]], { roadClass: 5, widthM: 3 }),
+    makeRoad(612, [[-9, -10], [9, -10]], { roadClass: 5, widthM: 3, bridge: true, layer: 1 }),
+    makeRoad(613, [[9, -10], [35, -10]], { roadClass: 5, widthM: 3 }),
+  ]);
+  const grid = makeFlatGrid(BASE_Y);
+  const ctx = makeWorldCtx(tile, grid);
+
+  const solved = solveBridgeGroupsInWorld(ctx, true);
+  let vehGroup: SolvedBridgeGroup | null = null;
+  let pedGroup: SolvedBridgeGroup | null = null;
+  for (const g of solved.values()) {
+    if (g.info.osmIds.includes(602)) vehGroup = g;
+    if (g.info.osmIds.includes(612)) pedGroup = g;
+  }
+  assert.ok(vehGroup, 'Expected vehicular bridge group for 602');
+  assert.ok(pedGroup, 'Expected pedestrian bridge group for 612');
+  assert.equal(vehGroup.info.desnivelRole, 'a_nivel');
+  assert.equal(pedGroup.info.desnivelRole, 'a_nivel');
+  assert.equal(pedGroup.info.impossible, false);
+
+  const pedEdge = pedGroup.bridgeEdges[0];
+  let maxPedLift = -Infinity;
+  for (let i = 0; i < pedEdge.ys.length; i++) {
+    const lift = pedEdge.ys[i] - BASE_Y;
+    if (lift > maxPedLift) maxPedLift = lift;
+  }
+  assert.ok(
+    maxPedLift < 1.0,
+    `Expected pedestrian bridge 612 to stay near grade (< 1.0 m above ${BASE_Y}), got maxLift=${maxPedLift.toFixed(2)} m`
+  );
+  assert.ok(
+    pedGroup.info.maxRampSlopePct <= 25.0,
+    `Expected pedestrian bridge 612 max ramp slope <= 25%, got ${pedGroup.info.maxRampSlopePct}%`
+  );
+});
+

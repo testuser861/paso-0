@@ -2194,9 +2194,11 @@ function solveSingleBridgeGroup(
   };
 
   // Pedestrian-only footbridges climb via stairs/switchbacks, not vehicular ramps.
+  // In experimental mode, cap slopes to prevent extreme 40–50% roller-coaster ramps
+  // when a footbridge lacks ramp space (or crosses a depressed trench).
   const isPedestrianOnly = raw.bridgeSegs.every((s) => s.roadClass > MAX_VEHICULAR_ROAD_CLASS);
-  const baseMaxSlope = isPedestrianOnly ? 0.50 : BRIDGE_APPROACH_MAX_SLOPE;
-  const relaxedMaxSlope = isPedestrianOnly ? 0.65 : BRIDGE_APPROACH_RELAXED_SLOPE;
+  const baseMaxSlope = isPedestrianOnly ? (experimental ? 0.20 : 0.50) : BRIDGE_APPROACH_MAX_SLOPE;
+  const relaxedMaxSlope = isPedestrianOnly ? (experimental ? 0.25 : 0.65) : BRIDGE_APPROACH_RELAXED_SLOPE;
 
   // Exact relaxation ladder (protects I6 <= 8% on arterials before relaxing to 12%):
   //   0) 8% slope, 250 m chain, 5.5 m layer clearance
@@ -2338,7 +2340,7 @@ function solveSingleBridgeGroup(
   // the classic solver solves it cleanly or achieves higher clearance, fall back to the classic
   // solver's heights for this group and record it as pending. Side streets remain protected in
   // applyBridgeConstraints.
-  if (experimental && clrInfo.anyObstacle && !desnivelOpts) {
+  if (experimental && clrInfo.anyObstacle && !desnivelOpts && !isPedestrianOnly) {
     const fallback = tryFallbackToClassicBridgeSolutionExperimental(
       nodes,
       impossible,
@@ -2644,6 +2646,201 @@ function computeRawGroupFingerprint(
   return keys.join(',');
 }
 
+export interface PedestrianDesnivelClassifyInput {
+  bridgeSegs: ReadonlyArray<{
+    osmId: number;
+    roadClass: number;
+    halfW: number;
+    xs: ArrayLike<number>;
+    zs: ArrayLike<number>;
+    minX: number;
+    maxX: number;
+    minZ: number;
+    maxZ: number;
+  }>;
+  selfOsmIds: ReadonlySet<number>;
+  groundRoads: ReadonlyArray<{
+    osmId: number;
+    roadClass: number;
+    halfW: number;
+    isBridge: boolean;
+    isTunnel: boolean;
+    xs: ArrayLike<number>;
+    zs: ArrayLike<number>;
+    minX: number;
+    maxX: number;
+    minZ: number;
+    maxZ: number;
+  }>;
+  depressedEdgesByOsm: ReadonlyMap<number, ReadonlyArray<SolvedGroupEdge>>;
+  aNivelBridgeSegs: ReadonlyArray<{
+    halfW: number;
+    xs: ArrayLike<number>;
+    zs: ArrayLike<number>;
+    minX: number;
+    maxX: number;
+    minZ: number;
+    maxZ: number;
+  }>;
+  sampleFieldY: (wx: number, wz: number, roadClass: number) => number;
+  hasRailCrossing?: boolean;
+}
+
+export interface PedestrianDesnivelClassifyResult {
+  keepNearGrade: boolean;
+  reason: 'over_depressed_only' | 'parallel_a_nivel' | 'none';
+  matchedDepressedOsmIds: number[];
+  matchedDepressedEdges: SolvedGroupEdge[];
+}
+
+/**
+ * Pure classifier (experimental only) determining whether a pedestrian-only bridge
+ * (`roadClass > MAX_VEHICULAR_ROAD_CLASS`) should remain near grade-level instead of
+ * climbing +5.65 m above un-excavated terrain:
+ * 1) Its ONLY vehicular ground road crossings are already depressed (`hunde`/`deprimido`)
+ *    in `decisionDesnivel`, OR
+ * 2) It runs roughly parallel alongside an `a_nivel` vehicular bridge deck (e.g. a bike/footpath
+ *    hugging a grade-level roundabout over a trench).
+ */
+export function classifyPedestrianOverTrenchOrANivel(
+  input: PedestrianDesnivelClassifyInput
+): PedestrianDesnivelClassifyResult {
+  const {
+    bridgeSegs,
+    selfOsmIds,
+    groundRoads,
+    depressedEdgesByOsm,
+    aNivelBridgeSegs,
+    sampleFieldY,
+    hasRailCrossing = false,
+  } = input;
+
+  if (
+    bridgeSegs.length === 0 ||
+    !bridgeSegs.every((s) => s.roadClass > MAX_VEHICULAR_ROAD_CLASS)
+  ) {
+    return { keepNearGrade: false, reason: 'none', matchedDepressedOsmIds: [], matchedDepressedEdges: [] };
+  }
+
+  let hasNonDepressedVehicular = hasRailCrossing;
+  const matchedOsmSet = new Set<number>();
+  const matchedEdgeSet = new Set<SolvedGroupEdge>();
+  let isParallelANivel = false;
+
+  for (let si = 0; si < bridgeSegs.length; si++) {
+    const bs = bridgeSegs[si];
+    const nPts = bs.xs.length;
+    if (nPts < 2) continue;
+
+    // Sample segment midpoints/stations every ~2 m
+    for (let k = 0; k < nPts - 1; k++) {
+      const ax = bs.xs[k];
+      const az = bs.zs[k];
+      const bx = bs.xs[k + 1];
+      const bz = bs.zs[k + 1];
+      const segLen = Math.hypot(bx - ax, bz - az);
+      if (segLen < 0.05) continue;
+      const btx = (bx - ax) / segLen;
+      const btz = (bz - az) / segLen;
+      const steps = Math.max(2, Math.ceil(segLen / 2.0));
+
+      // Check parallel proximity to any a_nivel vehicular bridge segment
+      if (!isParallelANivel && aNivelBridgeSegs.length > 0) {
+        for (let ai = 0; ai < aNivelBridgeSegs.length && !isParallelANivel; ai++) {
+          const vs = aNivelBridgeSegs[ai];
+          const maxParDist = Math.max(vs.halfW + bs.halfW + 8.0, 14.0);
+          if (
+            bs.maxX + maxParDist < vs.minX || bs.minX - maxParDist > vs.maxX ||
+            bs.maxZ + maxParDist < vs.minZ || bs.minZ - maxParDist > vs.maxZ
+          ) {
+            continue;
+          }
+          const midX = (ax + bx) * 0.5;
+          const midZ = (az + bz) * 0.5;
+          for (let vk = 0; vk < vs.xs.length - 1; vk++) {
+            const vax = vs.xs[vk];
+            const vaz = vs.zs[vk];
+            const vbx = vs.xs[vk + 1];
+            const vbz = vs.zs[vk + 1];
+            const vLen = Math.hypot(vbx - vax, vbz - vaz);
+            if (vLen < 0.1) continue;
+            const dot = Math.abs(btx * ((vbx - vax) / vLen) + btz * ((vbz - vaz) / vLen));
+            if (dot < 0.7) continue;
+            const { dist } = pointToSegDistXZ(midX, midZ, vax, vaz, vbx, vbz);
+            if (dist <= maxParDist) {
+              isParallelANivel = true;
+              break;
+            }
+          }
+        }
+      }
+
+      // Check ground vehicular crossings under this segment
+      for (let st = 0; st <= steps; st++) {
+        const t = st / steps;
+        const px = ax + (bx - ax) * t;
+        const pz = az + (bz - az) * t;
+        for (let ri = 0; ri < groundRoads.length; ri++) {
+          const o = groundRoads[ri];
+          if (o.isBridge || o.isTunnel || o.roadClass > MAX_VEHICULAR_ROAD_CLASS) continue;
+          if (selfOsmIds.has(o.osmId)) continue;
+          const pad = o.halfW + 0.65;
+          if (px < o.minX - pad || px > o.maxX + pad || pz < o.minZ - pad || pz > o.maxZ + pad) continue;
+          for (let ok = 0; ok < o.xs.length - 1; ok++) {
+            const oax = o.xs[ok];
+            const oaz = o.zs[ok];
+            const obx = o.xs[ok + 1];
+            const obz = o.zs[ok + 1];
+            const oLen = Math.hypot(obx - oax, obz - oaz);
+            if (oLen < 0.05) continue;
+            const { dist, qx, qz } = pointToSegDistXZ(px, pz, oax, oaz, obx, obz);
+            if (dist > pad) continue;
+            const crossSin = Math.abs(btx * ((obz - oaz) / oLen) - btz * ((obx - oax) / oLen));
+            if (crossSin < 0.22) continue;
+
+            const depEdges = depressedEdgesByOsm.get(o.osmId);
+            const rawY = sampleFieldY(qx, qz, o.roadClass) + ROAD_SURFACE_LIFT_M;
+            const depSample = depEdges && depEdges.length > 0
+              ? projectOntoSolvedEdgeSample(qx, qz, depEdges, 2.5)
+              : null;
+            if (depSample && depSample.y < rawY - 0.5) {
+              matchedOsmSet.add(o.osmId);
+              if (depEdges) {
+                for (let di = 0; di < depEdges.length; di++) matchedEdgeSet.add(depEdges[di]);
+              }
+            } else {
+              hasNonDepressedVehicular = true;
+            }
+          }
+        }
+      }
+    }
+  }
+
+  if (!hasNonDepressedVehicular && matchedOsmSet.size > 0) {
+    return {
+      keepNearGrade: true,
+      reason: 'over_depressed_only',
+      matchedDepressedOsmIds: Array.from(matchedOsmSet).sort((a, b) => a - b),
+      matchedDepressedEdges: Array.from(matchedEdgeSet),
+    };
+  }
+  if (isParallelANivel) {
+    return {
+      keepNearGrade: true,
+      reason: 'parallel_a_nivel',
+      matchedDepressedOsmIds: Array.from(matchedOsmSet).sort((a, b) => a - b),
+      matchedDepressedEdges: Array.from(matchedEdgeSet),
+    };
+  }
+  return {
+    keepNearGrade: false,
+    reason: 'none',
+    matchedDepressedOsmIds: [],
+    matchedDepressedEdges: [],
+  };
+}
+
 /**
  * Solves ALL bridge groups in the provided world context in ascending layer order.
  * Supports up to BRIDGE_LAYER_CYCLE_MAX_ITERS (3) fixed-point passes if two groups mutually depend.
@@ -2748,6 +2945,84 @@ export function solveBridgeGroupsInWorld(
           depressedLookup: depressedRes.edgesByOsmId,
           depressedEdges: Array.from(depEdgeSet),
         };
+      }
+
+      // Experimental rule: pedestrian/cycle bridges (roadClass 5) whose ONLY vehicular
+      // ground crossings are already depressed (`hunde`/`deprimido`) or that run parallel
+      // to an `a_nivel` vehicular bridge stay near grade and verify clearance against the
+      // solved trench height instead of jumping +5.65 m above un-excavated terrain.
+      if (depressedRes.edgesByOsmId.size > 0) {
+        const aNivelBridgeSegs: RawBridgeGroup['bridgeSegs'][number][] = [];
+        const aNivelAbutmentOsmIds = new Set<number>();
+        for (let i = 0; i < rawGroups.length; i++) {
+          if (desnivelOptsByGroup[i]?.role === 'a_nivel') {
+            for (let si = 0; si < rawGroups[i].bridgeSegs.length; si++) {
+              aNivelBridgeSegs.push(rawGroups[i].bridgeSegs[si]);
+            }
+            rawGroups[i].abutmentOsmIds.forEach((oid) => aNivelAbutmentOsmIds.add(oid));
+          }
+        }
+        const pedRoadScratch: WorldRoadSeg[] = [];
+        const pedRailScratch: WorldRailSeg[] = [];
+        for (let i = 0; i < rawGroups.length; i++) {
+          if (desnivelOptsByGroup[i]) continue;
+          const rg = rawGroups[i];
+          if (!rg.bridgeSegs.every((s) => s.roadClass > MAX_VEHICULAR_ROAD_CLASS)) continue;
+          let gMinX = Infinity, gMaxX = -Infinity, gMinZ = Infinity, gMaxZ = -Infinity;
+          for (let si = 0; si < rg.bridgeSegs.length; si++) {
+            const s = rg.bridgeSegs[si];
+            if (s.minX < gMinX) gMinX = s.minX;
+            if (s.maxX > gMaxX) gMaxX = s.maxX;
+            if (s.minZ < gMinZ) gMinZ = s.minZ;
+            if (s.maxZ > gMaxZ) gMaxZ = s.maxZ;
+          }
+          const nearRoadsSet = new Set<WorldRoadSeg>();
+          const pad = 16.0;
+          roadGrid.query((gMinX + gMaxX) * 0.5, (gMinZ + gMaxZ) * 0.5, Math.hypot(gMaxX - gMinX, gMaxZ - gMinZ) * 0.5 + pad, pedRoadScratch);
+          for (let ri = 0; ri < pedRoadScratch.length; ri++) nearRoadsSet.add(pedRoadScratch[ri]);
+          railGrid.query((gMinX + gMaxX) * 0.5, (gMinZ + gMaxZ) * 0.5, Math.hypot(gMaxX - gMinX, gMaxZ - gMinZ) * 0.5 + 8.0, pedRailScratch);
+          let hasRail = false;
+          for (let ri = 0; ri < pedRailScratch.length && !hasRail; ri++) {
+            const rl = pedRailScratch[ri];
+            if (rl.isTunnel) continue;
+            for (let si = 0; si < rg.bridgeSegs.length && !hasRail; si++) {
+              const bs = rg.bridgeSegs[si];
+              for (let k = 0; k < bs.xs.length - 1; k++) {
+                const { dist } = pointToSegDistXZ(
+                  (bs.xs[k] + bs.xs[k + 1]) * 0.5,
+                  (bs.zs[k] + bs.zs[k + 1]) * 0.5,
+                  rl.ax, rl.az, rl.bx, rl.bz
+                );
+                if (dist <= 2.2 + Math.hypot(bs.xs[k + 1] - bs.xs[k], bs.zs[k + 1] - bs.zs[k]) * 0.5) {
+                  hasRail = true;
+                  break;
+                }
+              }
+            }
+          }
+          const pedCls = classifyPedestrianOverTrenchOrANivel({
+            bridgeSegs: rg.bridgeSegs,
+            selfOsmIds: new Set(rg.osmIds),
+            groundRoads: Array.from(nearRoadsSet),
+            depressedEdgesByOsm: depressedRes.edgesByOsmId,
+            aNivelBridgeSegs,
+            sampleFieldY,
+            hasRailCrossing: hasRail,
+          });
+          if (pedCls.keepNearGrade) {
+            const skipLowerOsmIds = new Set<number>();
+            if (pedCls.reason === 'parallel_a_nivel') {
+              aNivelAbutmentOsmIds.forEach((oid) => skipLowerOsmIds.add(oid));
+            }
+            desnivelOptsByGroup[i] = {
+              role: 'a_nivel',
+              offsetM: 0,
+              skipLowerOsmIds,
+              depressedLookup: depressedRes.edgesByOsmId,
+              depressedEdges: pedCls.matchedDepressedEdges,
+            };
+          }
+        }
       }
     }
   }

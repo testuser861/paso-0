@@ -269,7 +269,27 @@ Al leer este archivo, **debes ejecutar automáticamente el flujo completo de la 
       - Muros `isTrench` en `20_31`: `35137022` `len=51.8 m, maxH=8.0 m` y `907971338` `len=48.4 m, maxH=8.3 m` (antes fragmentado en `11.0 m` + `19.3 m`).
       - Nota sobre `I9` en `19_31` (`0 → 84`): al contener la terraza a `~192 m` junto a la trinchera (`~181..183 m`), el salto vertical real de `8–9 m` sobre el muro de contención `907971338` queda concentrado en la arista del muro; `redVialAudit.ts` (no modificado) contabiliza `I9` sobre aristas `> 4 m` sin excluir muros `isTrench`.
 
-### Último baseline y verificación actual (`gen=58`)
+41. **Puentes peatonales/ciclorrutas (`roadClass === 5`) junto a glorietas a nivel sobre trinchera y tope de rampa experimental (`bridgeSolver.ts` + `geometryCache.ts`, `GEOMETRY_GENERATOR_VERSION = 60`; incluye nota de `gen=59`):** evita que los puentes peatonales/ciclorrutas que bordean una glorieta `a_nivel` sobre una vía `deprimida` se eleven `+5.65 m` sobre la glorieta generando rampas absurdas de `37–50%`, y acota pendientes extremas en puentes peatonales experimentales, manteniendo el modo clásico **byte a byte idéntico**:
+    - *(Nota `gen=59`: `resolveTrafficSignalElevationY` en `aburraGeometry.ts` ancla semáforos al nivel de la calzada vehicular coincidente en vez de enterrarlos en la trinchera; verificado en `20_31`: `4061457532` `180.31 → 186.96 m`.)*
+    - **Clasificador puro (`classifyPedestrianOverTrenchOrANivel` en `bridgeSolver.ts`):** en modo experimental, un grupo `roadClass > MAX_VEHICULAR_ROAD_CLASS` se mantiene `a_nivel` (`offsetM: 0`, verificando gálibo contra `depressedLookup`) cuando (a) sus únicos cruces vehiculares a nivel de suelo ya son `deprimidos` (`over_depressed_only`, sin cruce ferroviario), o (b) corre paralelo a un puente vehicular `a_nivel` (`parallel_a_nivel`, `|dot| >= 0.7`, `dist <= max(vs.halfW + bs.halfW + 8, 14) m`). Cuando es `parallel_a_nivel`, excluye los estribos co-nivel de la glorieta (`aNivelAbutmentOsmIds`) en `skipLowerOsmIds` para evitar falsos impactos laterales mientras mantiene la verificación de gálibo real `>= 5.5 m` sobre la trinchera.
+    - **Tope de pendiente experimental para puentes peatonales (`solveSingleBridgeGroup`):** `baseMaxSlope = 0.20` (`0.50` clásico) y `relaxedMaxSlope = 0.25` (`0.65` clásico), además de proteger el fallback clásico con `!isPedestrianOnly`.
+    - **Resultados en Rotonda Bulerías (`19_31` / `20_31`):**
+      - `19_31`: `1081942168` (`c5 L1 BR`) `199.38..199.85 m (45.5%)` → **`192.37..193.17 m (maxSl=5.4%, clr=5.92 m, rSl=17.27%, role=a_nivel, imp=false)`**; `1081942169` `37.2% → 11.6%`; `1081942171` `44.3% → 17.4%`; `1081942170` (`c5 L1 BR`) `192.63..194.41 m (50.3%)` → **`187.50..188.22 m (maxSl=20.2%, clr=5.65 m, rSl=20.0%, role=a_nivel, imp=false)`**.
+      - `20_31`: `1081942166` (`c5 L1 BR`) `190.81..193.37 m (50.2%)` → **`185.51..187.16 m (maxSl=12.9%, clr=5.65 m, rSl=21.07%, role=a_nivel, imp=false)`**; `1081942165` `33.7% → 4.7%`; `1081942167` `40.7% → 11.4%`.
+
+### Último baseline y verificación actual (`gen=60`)
+- **`GEOMETRY_GENERATOR_VERSION`:** `60` (base experimental **NO actualizada**, sigue en `gen=47`; clásico en `gen=46`).
+- **Auditoría 51 tiles** (`npx tsx tools/red-vial/audit.ts --muestra --experimental --comparar` frente a base `gen=47`, reporte en `docs/aburra/auditoria/2026-12-26-experimental.json`):
+  - **`I1: 34 → 36 (+5.88%, mejoró 37 → 36 vs gen=58)`**.
+  - `I2: 0 → 0 (7 831 190 muestras, PASS, IGUAL)`, `i2_puentes: 0 → 0 (79 037 muestras, PASS, IGUAL)`.
+  - `I3: 20.46 → 23.92 m² (+16.91%, igual que gen=58; 19_31: 3.79 m²)`.
+  - `I4: 246.16 → 299.85 m² (+21.81%; 19_31: 25.33 → 69.61 en (174.3, -175.1), al quedar los puentes c5 al mismo nivel que el anillo de la glorieta)`.
+  - `I5: 5424 → 6220 (+14.68%, igual que gen=58)`, **`I6: 90.13 → 90.17% (+0.04%, MEJOR)`**, **`I7: 15 → 13 (-13.33%, MEJOR vs gen=47 y 14 → 13 vs gen=58)`**, `I8: 17 → 17`, `I9: 1577 → 1675 (+6.21%, igual que gen=58)`, `I10: 3 → 4 (+33.33%, igual que gen=58)`, `I11: 2 → 2`, `I12: 145.08 → 145.08 m²`, **`I13: 15141 → 15132 (-0.06%, MEJOR vs gen=47)`**, `I14: 259 → 260 (+0.39%, IGUAL)`, **`I15: 99.6 → 99.62% (+0.02%, MEJOR)`**, `I16: 0 → 0%`.
+  - `puentes_imposibles: 1 → 2` (nuevo `bg_8b11dd7f7bd9e2d3`, `osm=607398845` en `29_31`: acceso sin salida de `20.8 m`, con el tope peatonal experimental `25%` logra `gálibo=3.45/5.50 m` a `20.8%` en vez de subir con pendiente irreal de `40–50%`).
+  - Puntos de control: `13/25 ok en sus vigilados`.
+- **Tests:** `bridgeSolverExperimental.test.ts` **`6/6 PASS`** (+2 tests `e)` y `f)` para `classifyPedestrianOverTrenchOrANivel` y puente `c5` paralelo a `a_nivel`), `trincheraANivel.test.ts` **`18/18 PASS`**, `experimentalRoads.test.ts` **`15/15 PASS`** (incluye paridad byte a byte del modo clásico). *(Nota: en `decisionDesnivel.test.ts:1085` hay 1 fallo preexistente ajeno a `gen=60` por expectativa antigua de `polyEdgeIsLeg=true` tras `gen=55/56`.)*
+
+### Histórico previo (`gen=58`)
 - **`GEOMETRY_GENERATOR_VERSION`:** `58` (base experimental **NO actualizada**, sigue en `gen=47`; clásico en `gen=46`).
 - **Auditoría 51 tiles** (`npx tsx tools/red-vial/audit.ts --muestra --experimental --comparar` frente a base `gen=47`, reporte en `docs/aburra/auditoria/2026-12-26-experimental.json`):
   - `I1: 34 → 37 (+8.82%, PEOR vs gen=47; igual que gen=57)`.

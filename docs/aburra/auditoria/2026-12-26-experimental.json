@@ -1,5 +1,5 @@
 {
-  "version_generador": 58,
+  "version_generador": 60,
   "fecha": "2026-12-26",
   "modo": "muestra",
   "modo_vias": "clasico",
@@ -23,7 +23,7 @@
     "23_32",
     "9_63"
   ],
-  "duracion_s": 262.3,
+  "duracion_s": 265,
   "bajada_dtm": {
     "disponible": false,
     "tiles_con_dtm": 0,
@@ -34,20 +34,20 @@
   },
   "invariantes": {
     "I1": {
-      "valor": 37,
+      "valor": 36,
       "unidad": "pts > 1 cm",
       "pasa": false,
       "detalle": {
         "pares": 50,
         "puntos": 759,
-        "gt1cm": 37,
+        "gt1cm": 36,
         "gt2cm": 27,
         "gt5cm": 18,
         "maxM": 7.2557,
         "roads_gt1cm": 19,
         "intersections_gt1cm": 2,
         "sidewalks_gt1cm": 6,
-        "bridges_gt1cm": 10
+        "bridges_gt1cm": 9
       }
     },
     "I2": {
@@ -69,7 +69,7 @@
       }
     },
     "I4": {
-      "valor": 230.31,
+      "valor": 299.85,
       "unidad": "m²",
       "pasa": false,
       "detalle": {}
@@ -94,11 +94,11 @@
       }
     },
     "I7": {
-      "valor": 14,
+      "valor": 13,
       "unidad": "violaciones",
       "pasa": false,
       "detalle": {
-        "puente_calzada": 2,
+        "puente_calzada": 1,
         "puente_agua": 2,
         "tunel": 10,
         "tableros_injustificados_12m": 0
@@ -151,11 +151,11 @@
       }
     },
     "I13": {
-      "valor": 15131,
+      "valor": 15132,
       "unidad": "violaciones",
       "pasa": false,
       "detalle": {
-        "altura_gt_5cm": 15131,
+        "altura_gt_5cm": 15132,
         "clase5_en_roads": 0,
         "muros_clase5": 0
       }
@@ -200,6 +200,44 @@
     }
   },
   "puentes_imposibles": [
+    {
+      "groupKey": "bg_8b11dd7f7bd9e2d3",
+      "osmIds": [
+        607398845
+      ],
+      "layer": 1,
+      "cause": "pendiente excede 25% por acceso corto",
+      "maxRampSlope": 20.78,
+      "minAchievedClearanceM": 3.45,
+      "requiredClearanceM": 5.5,
+      "centerX": 5016.700000000001,
+      "centerZ": -2421.8,
+      "chainSides": [
+        {
+          "side": 0,
+          "startX": 4994,
+          "startZ": -2420.8,
+          "lengthM": 104,
+          "segmentsCrossed": 3,
+          "junctionsCrossed": 0,
+          "stopReason": "sin_conexion",
+          "stopDetail": "calle sin salida (104 m)"
+        },
+        {
+          "side": 1,
+          "startX": 4969.400000000001,
+          "startZ": -2413.9,
+          "lengthM": 20.8,
+          "segmentsCrossed": 1,
+          "junctionsCrossed": 0,
+          "stopReason": "sin_conexion",
+          "stopDetail": "calle sin salida (21 m)"
+        }
+      ],
+      "tiles": [
+        "29_31"
+      ]
+    },
     {
       "groupKey": "bg_dd81098ae4fe6182",
       "osmIds": [
@@ -648,7 +686,7 @@
       "i10": 0,
       "i11": 0,
       "i12": 0,
-      "i13": 230,
+      "i13": 232,
       "i14": 9
     },
     {
@@ -736,7 +774,7 @@
       "i2": 0,
       "i2_puentes": 0,
       "i3": 0.8,
-      "i4": 48.55,
+      "i4": 62.8,
       "i5": 77,
       "i7": 0,
       "i8": 1,
@@ -776,7 +814,7 @@
       "i10": 0,
       "i11": 0,
       "i12": 0,
-      "i13": 304,
+      "i13": 303,
       "i14": 7
     },
     {
@@ -800,7 +838,7 @@
       "i2": 0,
       "i2_puentes": 0,
       "i3": 0.07,
-      "i4": 14.59,
+      "i4": 8.88,
       "i5": 77,
       "i7": 0,
       "i8": 0,
@@ -880,7 +918,7 @@
       "i2": 0,
       "i2_puentes": 0,
       "i3": 3.79,
-      "i4": 9.49,
+      "i4": 69.61,
       "i5": 201,
       "i7": 0,
       "i8": 3,
@@ -1026,7 +1064,7 @@
       "i3": 0.05,
       "i4": 7.49,
       "i5": 169,
-      "i7": 2,
+      "i7": 1,
       "i8": 1,
       "i9": 43,
       "i10": 0,
@@ -1136,7 +1174,7 @@
       "i2": 0,
       "i2_puentes": 0,
       "i3": 0,
-      "i4": 9.33,
+      "i4": 4.56,
       "i5": 90,
       "i7": 0,
       "i8": 0,
@@ -1184,7 +1222,7 @@
       "i2": 0,
       "i2_puentes": 0,
       "i3": 0.7,
-      "i4": 7.64,
+      "i4": 6.28,
       "i5": 73,
       "i7": 0,
       "i8": 0,
@@ -1192,7 +1230,7 @@
       "i10": 0,
       "i11": 0,
       "i12": 0,
-      "i13": 847,
+      "i13": 853,
       "i14": 7
     },
     {
@@ -1248,7 +1286,7 @@
       "i2": 0,
       "i2_puentes": 0,
       "i3": 0.58,
-      "i4": 10.13,
+      "i4": 17.15,
       "i5": 110,
       "i7": 0,
       "i8": 2,
@@ -1336,7 +1374,7 @@
       "i10": 0,
       "i11": 0,
       "i12": 0,
-      "i13": 2018,
+      "i13": 2014,
       "i14": 1
     },
     {
@@ -1368,7 +1406,7 @@
       "i10": 0,
       "i11": 0,
       "i12": 0,
-      "i13": 700,
+      "i13": 698,
       "i14": 7
     },
     {

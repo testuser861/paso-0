@@ -12,6 +12,7 @@ import {
 import {
   buildOverpassAbutmentsForTrenchExperimental,
   buildTrenchRetainingWalls,
+  lowerJunctionsForDepressedRampsExperimental,
   promoteOverTrenchToBridgeExperimental,
   reconcileCutWallsWithGradedTerrain,
   straightenANivelBridgeNodes,
@@ -29,7 +30,7 @@ import {
   lowerTerrainUnderFinalSurfaces,
   TERRAIN_SURFACE_CLEARANCE_M,
 } from './experimental/terrenoPlanta';
-import type { ComputedJunction, ProfileEndpointBinding } from './roadJunctions';
+import { evalJunctionSurfaceY, type ComputedJunction, type ProfileEndpointBinding } from './roadJunctions';
 import type { DecodedHeightGrid } from './types';
 
 function makeFlatGrid(tileSizeM: number, spacingM: number, heightY: number): DecodedHeightGrid {
@@ -1032,4 +1033,157 @@ test('resolveTrafficSignalElevationY anchors signal to matching road level inste
   });
   assert.equal(yFlush, 186.8, 'must keep gradedY when terrain already matches road');
 });
+
+test('lowerJunctionsForDepressedRampsExperimental locks leftYs/rightYs to tilted plane even when centerline residual is 0', () => {
+  // 3 non-collinear depressed legs meeting at an all-depressed junction (like j_99325):
+  // the fitted plane passes EXACTLY through all 3 leg centers (residual = 0) while tilting
+  // cross-wise in Z (~3% slope -> ±10.5 cm across a 7 m road width).
+  const halfW = 3.5;
+  const makeLegProf = (
+    osmId: number,
+    ax: number,
+    az: number,
+    bx: number,
+    bz: number,
+    ay: number,
+    by: number
+  ): ConformedRoadProfile => {
+    const n = 11;
+    const xs = new Float32Array(n);
+    const zs = new Float32Array(n);
+    const ys = new Float32Array(n);
+    const leftYs = new Float32Array(n);
+    const rightYs = new Float32Array(n);
+    const dists = new Float32Array(n);
+    const nxs = new Float32Array(n);
+    const nzs = new Float32Array(n);
+    const total = Math.hypot(bx - ax, bz - az);
+    const nx = -(bz - az) / total;
+    const nz = (bx - ax) / total;
+    for (let i = 0; i < n; i++) {
+      const t = i / (n - 1);
+      xs[i] = ax + (bx - ax) * t;
+      zs[i] = az + (bz - az) * t;
+      const y = ay + (by - ay) * t;
+      ys[i] = y;
+      leftYs[i] = y; // flat cross-section initially
+      rightYs[i] = y;
+      dists[i] = total * t;
+      nxs[i] = nx;
+      nzs[i] = nz;
+    }
+    return {
+      road: {
+        osmId,
+        roadClass: 1,
+        widthM: halfW * 2,
+        oneway: 1,
+        name: `dep_${osmId}`,
+        bridge: false,
+        tunnel: false,
+        layer: 0,
+        ptsDm: [],
+      },
+      count: n,
+      xs,
+      zs,
+      ys,
+      leftYs,
+      rightYs,
+      dists,
+      nxs,
+      nzs,
+      halfW,
+      isBridge: false,
+    } as unknown as ConformedRoadProfile;
+  };
+
+  // True tilted plane: y(x, z) = 180.0 - 0.08 * x - 0.03 * z
+  const planeY = (x: number, z: number) => 180.0 - 0.08 * x - 0.03 * z;
+
+  const p0 = makeLegProf(1001, -30, 0, -6, 0, planeY(-30, 0), planeY(-6, 0)); // ends at (-6, 0)
+  const p1 = makeLegProf(1002, 6, 0, 30, 0, planeY(6, 0), planeY(30, 0)); // starts at (6, 0)
+  const p2 = makeLegProf(1003, 0, -7, 0, -30, planeY(0, -7), planeY(0, -30)); // starts at (0, -7)
+
+  const mkLeg = (cx: number, cz: number, dx: number, dz: number) => {
+    const rx = -dz;
+    const rz = dx;
+    return {
+      cutX: cx,
+      cutZ: cz,
+      dirX: dx,
+      dirZ: dz,
+      leftX: cx - rx * halfW,
+      leftZ: cz - rz * halfW,
+      rightX: cx + rx * halfW,
+      rightZ: cz + rz * halfW,
+      widthM: halfW * 2,
+    };
+  };
+
+  const leg0 = mkLeg(-6, 0, -1, 0);
+  const leg1 = mkLeg(6, 0, 1, 0);
+  const leg2 = mkLeg(0, -7, 0, -1);
+
+  const junction = {
+    id: 'j_dep_tilted',
+    centerX: 0,
+    centerZ: -2,
+    surfaceY: 187.0, // raw at-grade height before lowering
+    planeSlopeX: 0,
+    planeSlopeZ: 0,
+    legs: [leg0, leg1, leg2],
+  } as unknown as ComputedJunction;
+
+  const bindings = [
+    { endJunction: junction, endLeg: leg0, endVirtualDistM: 0 },
+    { startJunction: junction, startLeg: leg1, startVirtualDistM: 0 },
+    { startJunction: junction, startLeg: leg2, startVirtualDistM: 0 },
+  ] as unknown as ProfileEndpointBinding[];
+
+  const res = lowerJunctionsForDepressedRampsExperimental(
+    [p0, p1, p2],
+    bindings,
+    [junction],
+    new Set([0, 1, 2]),
+    0,
+    0,
+    () => {}
+  );
+
+  assert.equal(res.loweredJunctionIds.has('j_dep_tilted'), true);
+
+  // Verify every leg's leftYs and rightYs match the fitted tilted junction plane within 1 mm
+  const checks = [
+    { prof: p0, atStart: false, leg: leg0, endIdx: p0.count - 1 },
+    { prof: p1, atStart: true, leg: leg1, endIdx: 0 },
+    { prof: p2, atStart: true, leg: leg2, endIdx: 0 },
+  ];
+  for (const c of checks) {
+    const tL = evalJunctionSurfaceY(
+      junction,
+      c.atStart ? c.leg.rightX : c.leg.leftX,
+      c.atStart ? c.leg.rightZ : c.leg.leftZ
+    );
+    const tR = evalJunctionSurfaceY(
+      junction,
+      c.atStart ? c.leg.leftX : c.leg.rightX,
+      c.atStart ? c.leg.leftZ : c.leg.rightZ
+    );
+    assert.ok(
+      Math.abs(c.prof.leftYs[c.endIdx] - tL) < 0.001,
+      `osm ${c.prof.road.osmId} leftY=${c.prof.leftYs[c.endIdx].toFixed(4)} expected ${tL.toFixed(4)}`
+    );
+    assert.ok(
+      Math.abs(c.prof.rightYs[c.endIdx] - tR) < 0.001,
+      `osm ${c.prof.road.osmId} rightY=${c.prof.rightYs[c.endIdx].toFixed(4)} expected ${tR.toFixed(4)}`
+    );
+  }
+  // Confirm p0 and p1 truly tilted by ~±10.5 cm across their 7 m width
+  assert.ok(
+    Math.abs(p1.leftYs[0] - p1.rightYs[0]) > 0.15,
+    `expected cross-slope > 15 cm across 7 m width, got ${Math.abs(p1.leftYs[0] - p1.rightYs[0]).toFixed(3)} m`
+  );
+});
+
 

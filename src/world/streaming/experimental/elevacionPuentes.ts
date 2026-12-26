@@ -1842,9 +1842,6 @@ export function lowerJunctionsForDepressedRampsExperimental(
         const last = dp.count - 1;
         const totalLen = dp.dists[last];
         const targetC = evalJunctionSurfaceY(j, de.cutX, de.cutZ);
-        const residual = targetC - dp.ys[de.endIdx];
-        if (Math.abs(residual) <= 0.002) continue;
-
         const targetL = evalJunctionSurfaceY(
           j,
           de.atStart ? de.rightX : de.leftX,
@@ -1855,13 +1852,23 @@ export function lowerJunctionsForDepressedRampsExperimental(
           de.atStart ? de.leftX : de.rightX,
           de.atStart ? de.leftZ : de.rightZ
         );
+        const residual = targetC - dp.ys[de.endIdx];
+        const dL = targetL - dp.leftYs[de.endIdx];
+        const dR = targetR - dp.rightYs[de.endIdx];
+        if (Math.abs(residual) <= 0.002 && Math.abs(dL) <= 0.002 && Math.abs(dR) <= 0.002) continue;
+
         const otherBound = de.atStart
           ? Boolean(db?.endJunction && db?.endLeg && (db.endVirtualDistM ?? 0) === 0)
           : Boolean(db?.startJunction && db?.startLeg && (db.startVirtualDistM ?? 0) === 0);
         const availLen = otherBound ? totalLen * 0.5 : totalLen;
-        const fadeLen = Math.max(0.5, Math.min(availLen, Math.abs(residual) / maxDepFadeSlope));
-        const dL = targetL - dp.leftYs[de.endIdx];
-        const dR = targetR - dp.rightYs[de.endIdx];
+        const maxBankDelta = Math.max(Math.abs(dL), Math.abs(dR));
+        const fadeLen = Math.max(
+          0.5,
+          Math.min(
+            availLen,
+            Math.max(Math.abs(residual) / maxDepFadeSlope, maxBankDelta / 0.02)
+          )
+        );
 
         dp.ys[de.endIdx] = targetC;
         dp.leftYs[de.endIdx] = targetL;
