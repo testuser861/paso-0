@@ -4678,7 +4678,7 @@ function buildRetainingWallsMeshFromPolylines(
   polylines: ReadonlyArray<RetainingWallPolyline>,
   gradedGrid: DecodedHeightGrid,
   tileSizeM: number,
-  surfaceCheckFn?: ((x: number, z: number, excludeOsmIds: ReadonlyArray<number>) => boolean) | null,
+  surfaceCheckFn?: ((x: number, z: number, excludeOsmIds: ReadonlyArray<number>, y?: number) => boolean) | null,
   sanitizeWingWalls = false
 ): { geometry: RawNonIndexedGeometryData | null; segments: RetainingWallSegment[] } {
   if (polylines.length === 0) return { geometry: null, segments: [] };
@@ -4687,11 +4687,18 @@ function buildRetainingWallsMeshFromPolylines(
   const cos30 = Math.cos(RETAINING_WALL_WING_ANGLE_RAD);
   const sin30 = Math.sin(RETAINING_WALL_WING_ANGLE_RAD);
 
-  const wingHitsSurface = (ax: number, az: number, bx: number, bz: number, excl: ReadonlyArray<number>): boolean => {
+  const wingHitsSurface = (
+    ax: number,
+    az: number,
+    bx: number,
+    bz: number,
+    excl: ReadonlyArray<number>,
+    refY?: number
+  ): boolean => {
     if (!surfaceCheckFn) return false;
     for (let s = 1; s <= 4; s++) {
       const t = s / 4;
-      if (surfaceCheckFn(ax + (bx - ax) * t, az + (bz - az) * t, excl)) return true;
+      if (surfaceCheckFn(ax + (bx - ax) * t, az + (bz - az) * t, excl, refY)) return true;
     }
     return false;
   };
@@ -4746,10 +4753,11 @@ function buildRetainingWallsMeshFromPolylines(
       const wLen = Math.hypot(wDirX, wDirZ) || 1;
       const tipX = x0 + (wDirX / wLen) * RETAINING_WALL_WING_LEN_M;
       const tipZ = z0 + (wDirZ / wLen) * RETAINING_WALL_WING_LEN_M;
+      const startRefY = sanitizeWingWalls && wp.isTrench ? wp.yBots[0] + RETAINING_WALL_FOOT_BURY_M : undefined;
       if (
         !isBorderEnd(x0, z0) &&
         !tipHitsBorder(tipX, tipZ) &&
-        !wingHitsSurface(x0, z0, tipX, tipZ, wp.sourceRoadOsmIds)
+        !wingHitsSurface(x0, z0, tipX, tipZ, wp.sourceRoadOsmIds, startRefY)
       ) {
         const tipGround = sampleLocalTileHeightY(gradedGrid, tileSizeM, tipX, tipZ);
         const wing = resolveWingTip(wp.kind, wp.yBots[0], wp.yTops[0], tipGround);
@@ -4813,10 +4821,11 @@ function buildRetainingWallsMeshFromPolylines(
       const wLen = Math.hypot(wDirX, wDirZ) || 1;
       const tipX = x0 + (wDirX / wLen) * RETAINING_WALL_WING_LEN_M;
       const tipZ = z0 + (wDirZ / wLen) * RETAINING_WALL_WING_LEN_M;
+      const endRefY = sanitizeWingWalls && wp.isTrench ? wp.yBots[last] + RETAINING_WALL_FOOT_BURY_M : undefined;
       if (
         !isBorderEnd(x0, z0) &&
         !tipHitsBorder(tipX, tipZ) &&
-        !wingHitsSurface(x0, z0, tipX, tipZ, wp.sourceRoadOsmIds)
+        !wingHitsSurface(x0, z0, tipX, tipZ, wp.sourceRoadOsmIds, endRefY)
       ) {
         const tipGround = sampleLocalTileHeightY(gradedGrid, tileSizeM, tipX, tipZ);
         const wing = resolveWingTip(wp.kind, wp.yBots[last], wp.yTops[last], tipGround);
@@ -10282,6 +10291,7 @@ export function buildTileNearGeometryBundle(
         sidewalkWidthM: SIDEWALK_WIDTH_M,
         footBuryM: RETAINING_WALL_FOOT_BURY_M,
         minLengthM: RETAINING_WALL_MIN_LENGTH_M,
+        junctions: junctionNetwork.junctions,
       });
       if (trenchWalls.length > 0) {
         const depOsmIds = new Set<number>();
@@ -10302,7 +10312,15 @@ export function buildTileNearGeometryBundle(
       roadProfiles,
       junctionNetwork.junctions,
       tileSizeM,
-      RETAINING_WALL_MIN_LENGTH_M
+      RETAINING_WALL_MIN_LENGTH_M,
+      3.2,
+      0.22,
+      {
+        tileCenterX: tile.centerX,
+        tileCenterZ: tile.centerZ,
+        sidewalkWidthM: SIDEWALK_WIDTH_M,
+        footBuryM: RETAINING_WALL_FOOT_BURY_M,
+      }
     );
     wallPolylines = aligned.polylines;
     wallSurfaceClip = aligned;
@@ -10410,6 +10428,16 @@ export function buildTileNearGeometryBundle(
     });
     finalGradedHeightsY = lowered.heightsY;
     finalGradedGrid = finalGradedHeightsY === grid.heightsY ? grid : { ...grid, heightsY: finalGradedHeightsY };
+    if (finalGradedHeightsY !== gradedHeightsY && wallPolylines.length > 0) {
+      wallPolylines = reconcileCutWallsWithGradedTerrain(
+        wallPolylines,
+        finalGradedGrid,
+        tileSizeM,
+        sampleLocalTileHeightY,
+        RETAINING_WALL_FOOT_BURY_M,
+        RETAINING_WALL_MIN_LENGTH_M
+      );
+    }
   }
   const terrain = terrainClassic ?? buildTileTerrainGeometryDataCore(
     grid,
@@ -11178,6 +11206,7 @@ export function buildTileMidGeometryBundle(
         sidewalkWidthM: SIDEWALK_WIDTH_M,
         footBuryM: RETAINING_WALL_FOOT_BURY_M,
         minLengthM: RETAINING_WALL_MIN_LENGTH_M,
+        junctions: junctionNetwork.junctions,
       });
       if (trenchWalls.length > 0) {
         const depOsmIds = new Set<number>();
@@ -11198,7 +11227,15 @@ export function buildTileMidGeometryBundle(
       roadProfiles,
       junctionNetwork.junctions,
       tileSizeM,
-      RETAINING_WALL_MIN_LENGTH_M
+      RETAINING_WALL_MIN_LENGTH_M,
+      3.2,
+      0.22,
+      {
+        tileCenterX: tile.centerX,
+        tileCenterZ: tile.centerZ,
+        sidewalkWidthM: SIDEWALK_WIDTH_M,
+        footBuryM: RETAINING_WALL_FOOT_BURY_M,
+      }
     );
     wallPolylines = aligned.polylines;
     wallSurfaceClip = aligned;

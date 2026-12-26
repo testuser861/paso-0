@@ -240,7 +240,26 @@ Al leer este archivo, **debes ejecutar automáticamente el flujo completo de la 
       - `20_31` triángulos superiores (`ny >= 0.05`) con `dy > 2.0 m`: **`29 → 7`** (`maxDy: 7.15 → 3.10 m`, cero saltos ~7 m cerca de `j_29` ni en `-210..-196`).
       - Borde `19_31` / `20_31` (andenes): **`gt1cm = 0 / 23`** (`maxM = 3.4 mm`).
 
-### Último baseline y verificación actual (`gen=53`)
+37. **Muros de contención de trinchera por banda vertical, supresión frente a cruces hundidos y reconciliación con terreno final (`experimental/andenesPlanta.ts` + `experimental/elevacionPuentes.ts` + `aburraGeometry.ts`, `GEOMETRY_GENERATOR_VERSION = 54`):** corrige muros de trinchera (`wp.isTrench`) desplazados hacia calles superiores, borrados en 2D plano o flotando como aletas de 6–9 m sin respaldo, manteniendo el modo clásico **byte a byte idéntico**:
+    - **Alineación y recorte respetando nivel Y y sub-polígonos de cruce (`alignAndClipWallsToFootprint`):** construye huellas separadas por banda vertical usando `assignVerticalBands` (con `tileCenterX/Z`, `sidewalkWidthM`), incorpora `clippedHoles` y `extraClippedPolys` vía `extractJunctionSubPolysMm`, y filtra compatibilidad vertical (`WALL_TRENCH_LEVEL_TOL_M = 1.75 m` estricto para `wp.isTrench`, `refY = yBots + footBuryM`) para no arrastrar ni borrar muros de trinchera contra calles/andenes de otro nivel. También añade `y?: number` opcional a `hitsSurface` y lo pasa desde `buildRetainingWallsMeshFromPolylines` cuando `sanitizeWingWalls && wp.isTrench`.
+    - **Supresión frente a cruces hundidos co-nivel (`buildTrenchRetainingWalls`):** extiende `isInsideOtherDepressedTrench` con `junctions` (incluidos `clippedHoles` y `extraClippedPolys`) para suprimir tramos cuya normal exterior apunta hacia un cruce hundido al mismo nivel (`|jY - baseY| <= 2.75 m` y `jY <= natY - minDepthM`), como `j_99325` (`179.96 m`).
+    - **Reconciliación contra terreno final (`reconcileCutWallsWithGradedTerrain`):** deja de omitir `wp.isTrench`, usando `retainMinM = TRENCH_WALL_MIN_DEPTH_M` (`0.5 m`), desvanecimiento suave de coronación (`+0.15 m`) y preservando `isTrench: true`. En `aburraGeometry.ts` (anillo *near*) se vuelve a reconciliar contra `finalGradedGrid` si `lowerTerrainUnderFinalSurfaces` modificó el terreno.
+    - **Resultados en Rotonda Bulerías (`19_31` / `20_31`):**
+      - `19_31`: `9 → 6` muros de trinchera (`W1..W6`), **`71 → 0` `badPts`**, `maxH: 5.11..9.67 → 0.98..3.84 m`, `finOverFinal: [0.77..8.84] → [0.00..0.15] m`, `minBehindOverBot: -1.75 → 0.51..1.28 m`.
+      - `20_31`: `2 → 3` muros de trinchera (`W2..W4`, recuperando lateral de `907971338`), **`11 → 0` `badPts`**, `maxH: 4.73..7.06 → 0.88..3.37 m`, `finOverFinal: [2.95..7.03] → [0.00..0.15] m`, `minBehindOverBot: -0.61 → 0.51..1.39 m`.
+      - `j_99325`: `179.96 m` en ambos tiles (`19_31` / `20_31`). En el borde `x = ±250`, las calzadas (`180.24 m`), aceras (`180.38 m` y `187.50 m`) y terreno (`180.08..180.42 m`) coinciden; `19_31 W6` termina en `(246.38, -172.64, top=181.64)` y `20_31 W3` arranca en `(-249.68, -173.39, top=180.76)`.
+
+### Último baseline y verificación actual (`gen=54`)
+- **`GEOMETRY_GENERATOR_VERSION`:** `54` (base experimental **NO actualizada**, sigue en `gen=47`; clásico en `gen=46`).
+- **Auditoría 51 tiles** (`npx tsx tools/red-vial/audit.ts --muestra --experimental --comparar` frente a base `gen=47`, reporte en `docs/aburra/auditoria/2026-12-26-experimental.json`):
+  - `I1: 34 → 37 (+8.82%, PEOR; igual que gen=53)`.
+  - `I2: 0 → 0 (7 831 075 muestras, PASS, IGUAL)`, `i2_puentes: 0 → 0 (78 863 muestras, PASS, IGUAL)`.
+  - `I3: 20.46 → 27.26 m² (+33.24%, PEOR; igual que gen=53)`.
+  - **`I4: 246.16 → 230.31 m² (-6.44%, MEJOR)`**, `I5: 5424 → 6216 (+14.60%, PEOR; igual que gen=53)`, **`I6: 90.13 → 90.17% (+0.04%, MEJOR)`**, `I7: 15 → 15`, `I8: 17 → 17`, `I9: 1577 → 1591 (+0.89%, IGUAL; +6 vs gen=53)`, **`I10: 3 → 5 (+66.67%, PEOR; +4 vs gen=53)`** — `muros_total=142, alas_borde=0, cortos_8m=0, lejos_05m=0, cruzan_superficie=5` (los 5 en `19_31`). **Verificado en 3D:** **`sameLevel = 0`** en los 5 (`W1/W2/W3/W5/W6` en `180.35..193.84 m` pasando bajo calles/cruces/andenes superiores en `188.64..200.48 m`); `I10` en `redVialAudit.ts` evalúa `pointInTriStrictXZ` en 2D sin filtrar por Y. `I11: 2 → 2`, `I12: 145.08 → 145.08 m²`, **`I13: 15141 → 15135 (-0.04%, MEJOR)`**, `I14: 259 → 262 (+1.16%, igual que gen=53)`, **`I15: 99.6 → 99.62% (+0.02%, MEJOR)`**, `I16: 0 → 0%`, `puentes_imposibles: 1 → 1`.
+  - Puntos de control: `13/25 ok en sus vigilados`.
+- **Tests y verificación:** `trincheraANivel.test.ts` **`10/10 PASS`** (4 tests nuevos de esta ronda), `andenesPlanta.test.ts` + `experimentalRoads.test.ts` **`24/24 PASS`**, `compile_applet` **OK**, `lint_applet` (`tsc --noEmit`) **0 errores**, clásico `--huella` **idéntico** byte a byte (`bea21ae0ea33af00e7c8e27c87f6cd6ed0bbf5a132d5c1f68d9238a5462cdeb1`).
+
+### Histórico previo (`gen=53`)
 - **`GEOMETRY_GENERATOR_VERSION`:** `53` (base experimental **NO actualizada**, sigue en `gen=47`; clásico en `gen=46`).
 - **Auditoría 51 tiles** (`npx tsx tools/red-vial/audit.ts --muestra --experimental --comparar` frente a base `gen=47`, reporte en `docs/aburra/auditoria/2026-12-26-experimental.json`):
   - `I1: 34 → 37 (+8.82%, PEOR; sidewalks_gt1cm: 3 → 6, 21_16/21_17 0→2, 18_21/19_21 0→1, 19_31 2→3)`.

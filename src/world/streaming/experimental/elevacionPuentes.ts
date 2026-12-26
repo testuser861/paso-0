@@ -436,11 +436,8 @@ export function reconcileCutWallsWithGradedTerrain(
       out.push(wp);
       continue;
     }
-    // Trench walls are derived directly from ungraded rawGrid and must fade out down to ~0.5 m on ramps.
-    if (wp.isTrench) {
-      out.push(wp);
-      continue;
-    }
+    const isTrench = Boolean(wp.isTrench);
+    const retainMinM = isTrench ? TRENCH_WALL_MIN_DEPTH_M : CUT_RETAIN_MIN_M;
     const n = wp.xs.length;
     if (n < 2) continue;
 
@@ -461,11 +458,15 @@ export function reconcileCutWallsWithGradedTerrain(
       const g35 = sampleLocalTileHeightY(gradedGrid, tileSizeM, x + nx * 3.5, z + nz * 3.5);
       const actualBehind = Math.max(g05, g15, g25, g35);
       const roadEdgeY = wp.yBots[i] + footBuryM;
-      const reqTop = Math.max(wp.yBots[i] + 0.3, Math.max(roadEdgeY + 0.25, actualBehind + 0.25));
+      const depthBehind = actualBehind - roadEdgeY;
+      const coping = isTrench
+        ? Math.max(0, Math.min(1, (depthBehind - TRENCH_WALL_MIN_DEPTH_M) / 1.0)) * 0.15
+        : 0.25;
+      const reqTop = Math.max(wp.yBots[i] + 0.3, Math.max(roadEdgeY + 0.25, actualBehind + coping));
       const nextTop = Math.min(wp.yTops[i], reqTop);
       clampedTops[i] = nextTop;
       if (nextTop < wp.yTops[i] - 0.01) anyLowered = true;
-      if (actualBehind - roadEdgeY >= CUT_RETAIN_MIN_M || actualBehind - gIn >= CUT_STEP_KEEP_MIN_M) {
+      if (depthBehind >= retainMinM || actualBehind - gIn >= CUT_STEP_KEEP_MIN_M) {
         keep[i] = 1;
       } else {
         allKept = false;
@@ -513,6 +514,7 @@ export function reconcileCutWallsWithGradedTerrain(
         yBots,
         lengthM: len,
         sourceRoadOsmIds: wp.sourceRoadOsmIds,
+        ...(isTrench ? { isTrench: true } : {}),
       });
     };
 
@@ -1986,6 +1988,8 @@ export interface BuildTrenchWallsInput {
   footBuryM: number;
   minLengthM: number;
   minDepthM?: number;
+  /** Optional tile junctions so trench wall stations inside/facing co-level sunken junctions are suppressed. */
+  junctions?: ReadonlyArray<ComputedJunction>;
 }
 
 interface TrenchWallStation {
@@ -2029,6 +2033,7 @@ export function buildTrenchRetainingWalls(input: BuildTrenchWallsInput): Retaini
     footBuryM,
     minLengthM,
     minDepthM = TRENCH_WALL_MIN_DEPTH_M,
+    junctions,
   } = input;
 
   if (!depressedProfiles || depressedProfiles.size === 0 || profiles.length === 0) return [];
@@ -2069,10 +2074,111 @@ export function buildTrenchRetainingWalls(input: BuildTrenchWallsInput): Retaini
   });
   if (depSegs.length === 0) return [];
 
+  // Precollect junction sub-polygons (including clippedHoles and extraClippedPolys) for sunken-junction suppression.
+  interface SunkenJunctionSub {
+    j: ComputedJunction;
+    outerX: ReadonlyArray<number>;
+    outerZ: ReadonlyArray<number>;
+    holes: ReadonlyArray<{ x: ReadonlyArray<number>; z: ReadonlyArray<number> }>;
+    minX: number;
+    maxX: number;
+    minZ: number;
+    maxZ: number;
+    pad: number;
+  }
+  const pointInRing = (
+    px: number,
+    pz: number,
+    xs: ReadonlyArray<number>,
+    zs: ReadonlyArray<number>
+  ): boolean => {
+    const n = Math.min(xs.length, zs.length);
+    let inside = false;
+    for (let i = 0, j = n - 1; i < n; j = i++) {
+      const xi = xs[i];
+      const zi = zs[i];
+      const xj = xs[j];
+      const zj = zs[j];
+      if ((zi > pz) !== (zj > pz) && px < ((xj - xi) * (pz - zi)) / (zj - zi + 1e-12) + xi) {
+        inside = !inside;
+      }
+    }
+    return inside;
+  };
+  const distToRing = (
+    px: number,
+    pz: number,
+    xs: ReadonlyArray<number>,
+    zs: ReadonlyArray<number>
+  ): number => {
+    const n = Math.min(xs.length, zs.length);
+    let best = Infinity;
+    for (let i = 0; i < n; i++) {
+      const k = (i + 1) % n;
+      const d = pointToSegDist2D(px, pz, xs[i], zs[i], xs[k], zs[k]).dist;
+      if (d < best) best = d;
+    }
+    return best;
+  };
+  const inSubPoly = (sub: SunkenJunctionSub, px: number, pz: number): boolean => {
+    if (!pointInRing(px, pz, sub.outerX, sub.outerZ)) return false;
+    for (let hi = 0; hi < sub.holes.length; hi++) {
+      if (pointInRing(px, pz, sub.holes[hi].x, sub.holes[hi].z)) return false;
+    }
+    return true;
+  };
+  const distToSubBoundary = (sub: SunkenJunctionSub, px: number, pz: number): number => {
+    let best = distToRing(px, pz, sub.outerX, sub.outerZ);
+    for (let hi = 0; hi < sub.holes.length; hi++) {
+      const dh = distToRing(px, pz, sub.holes[hi].x, sub.holes[hi].z);
+      if (dh < best) best = dh;
+    }
+    return best;
+  };
+
+  const sunkenJuncSubs: SunkenJunctionSub[] = [];
+  if (junctions && junctions.length > 0) {
+    const pushSub = (
+      j: ComputedJunction,
+      outerX: ReadonlyArray<number>,
+      outerZ: ReadonlyArray<number>,
+      holes: ReadonlyArray<{ x: ReadonlyArray<number>; z: ReadonlyArray<number> }>,
+      pad: number
+    ) => {
+      const n = Math.min(outerX.length, outerZ.length);
+      if (n < 3) return;
+      let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+      for (let i = 0; i < n; i++) {
+        const x = outerX[i];
+        const z = outerZ[i];
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (z < minZ) minZ = z;
+        if (z > maxZ) maxZ = z;
+      }
+      sunkenJuncSubs.push({ j, outerX, outerZ, holes, minX, maxX, minZ, maxZ, pad });
+    };
+    for (let ji = 0; ji < junctions.length; ji++) {
+      const j = junctions[ji];
+      const hasSidewalkLeg = j.legs.some((leg) => leg.roadClass >= 1 && leg.roadClass <= 3);
+      const pad = (hasSidewalkLeg ? sidewalkWidthM : 0) + 1.0;
+      pushSub(j, j.polyX, j.polyZ, j.clippedHoles ?? [], pad);
+      if (j.extraClippedPolys && j.extraClippedPolys.length > 0) {
+        for (let ei = 0; ei < j.extraClippedPolys.length; ei++) {
+          const ep = j.extraClippedPolys[ei];
+          pushSub(j, ep.polyX, ep.polyZ, ep.holes ?? [], pad);
+        }
+      }
+    }
+  }
+
   const isInsideOtherDepressedTrench = (
     wx: number,
     wz: number,
+    nx: number,
+    nz: number,
     baseY: number,
+    natY: number,
     selfPi: number,
     selfOsmId: number
   ): boolean => {
@@ -2098,6 +2204,32 @@ export function buildTrenchRetainingWalls(input: BuildTrenchWallsInput): Retaini
         const otherY = s.ay + (s.by - s.ay) * t;
         if (Math.abs(otherY - baseY) <= 2.75) {
           return true;
+        }
+      }
+    }
+    for (let i = 0; i < sunkenJuncSubs.length; i++) {
+      const sub = sunkenJuncSubs[i];
+      if (
+        wx < sub.minX - sub.pad ||
+        wx > sub.maxX + sub.pad ||
+        wz < sub.minZ - sub.pad ||
+        wz > sub.maxZ + sub.pad
+      ) {
+        continue;
+      }
+      const jY = evalJunctionSurfaceY(sub.j, wx, wz);
+      if (!Number.isFinite(jY) || Math.abs(jY - baseY) > 2.75) continue;
+      // Only treat as a sunken junction when its deck sits meaningfully below natural terrain.
+      if (jY > natY - minDepthM) continue;
+      if (inSubPoly(sub, wx, wz)) return true;
+      const d0 = distToSubBoundary(sub, wx, wz);
+      if (d0 <= 0.65) return true;
+      if (d0 <= sub.pad) {
+        // Suppress only when the wall's outward normal faces INTO the sunken junction across its sidewalk.
+        const d1 = distToSubBoundary(sub, wx + nx * 0.5, wz + nz * 0.5);
+        if (d1 < d0 - 0.15) return true;
+        for (let step = 0.8; step <= sub.pad; step += 0.6) {
+          if (inSubPoly(sub, wx + nx * step, wz + nz * step)) return true;
         }
       }
     }
@@ -2138,7 +2270,7 @@ export function buildTrenchRetainingWalls(input: BuildTrenchWallsInput): Retaini
         const depth = natY - baseY;
 
         const inBounds = Math.abs(wx) <= maxCoord && Math.abs(wz) <= maxCoord;
-        const isMedian = inBounds && isInsideOtherDepressedTrench(wx, wz, baseY, pi, p.road.osmId);
+        const isMedian = inBounds && isInsideOtherDepressedTrench(wx, wz, nx, nz, baseY, natY, pi, p.road.osmId);
         const keep = inBounds && !isMedian && depth >= minDepthM;
 
         stations.push({

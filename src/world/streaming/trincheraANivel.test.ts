@@ -2,6 +2,10 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { ConformedRoadProfile, RawNonIndexedGeometryData } from './aburraGeometry';
 import {
+  alignAndClipWallsToFootprint,
+  computeAndenesPlantaPolygonsMm,
+} from './experimental/andenesPlanta';
+import {
   buildTrenchRetainingWalls,
   reconcileCutWallsWithGradedTerrain,
   straightenANivelBridgeNodes,
@@ -10,6 +14,7 @@ import {
   type StraightenANivelNodeLike,
 } from './experimental/elevacionPuentes';
 import { lowerTerrainUnderFinalSurfaces, TERRAIN_SURFACE_CLEARANCE_M } from './experimental/terrenoPlanta';
+import type { ComputedJunction } from './roadJunctions';
 import type { DecodedHeightGrid } from './types';
 
 function makeFlatGrid(tileSizeM: number, spacingM: number, heightY: number): DecodedHeightGrid {
@@ -386,4 +391,231 @@ test('trench retaining walls and split a_nivel bridge deck match exactly across 
     return nodes[2].y;
   };
   assert.equal(buildUnified(), buildUnified());
+});
+
+function makeTestJunction(
+  id: string,
+  cx: number,
+  cz: number,
+  y: number,
+  polyX: number[],
+  polyZ: number[],
+  opts?: {
+    clippedHoles?: Array<{ x: number[]; z: number[] }>;
+    extraClippedPolys?: Array<{ polyX: number[]; polyZ: number[]; holes?: Array<{ x: number[]; z: number[] }> }>;
+    roadClass?: number;
+  }
+): ComputedJunction {
+  return {
+    id,
+    centerX: cx,
+    centerZ: cz,
+    centerY: y,
+    surfaceY: y,
+    planeSlopeX: 0,
+    planeSlopeZ: 0,
+    polyX,
+    polyZ,
+    polyEdgeIsLeg: polyX.map(() => false),
+    legs: [
+      { roadClass: opts?.roadClass ?? 1, widthM: 7, dirX: 1, dirZ: 0 },
+    ],
+    corners: [],
+    clippedHoles: opts?.clippedHoles,
+    extraClippedPolys: opts?.extraClippedPolys,
+  } as unknown as ComputedJunction;
+}
+
+test('alignAndClipWallsToFootprint ignores upper-level road/sidewalk when aligning and clipping trench walls', () => {
+  const tileSizeM = 200;
+  const rawGrid = makeFlatGrid(tileSizeM, 4, 100);
+  // Lower depressed road running east-west at z = 0, y = 93.5 (depth 6.5 m)
+  const lower = makeStraightDepressedProfile(501, -50, 50, 0, 3.5, 1, 51, () => 6.5, 100);
+  // Upper surface street running slightly offset at z = 5.0 (right over lower's south edge z = 5.5!) at y = 100.0
+  const upper = makeStraightDepressedProfile(502, -50, 50, 5.0, 4.0, 1, 51, () => 0.0, 100);
+  const profiles = [lower, upper];
+  const andenesMm = computeAndenesPlantaPolygonsMm({
+    plantaUnificada: null,
+    profiles,
+    tileSizeM,
+    sidewalkWidthM: 2.0,
+  });
+
+  const trenchWalls = buildTrenchRetainingWalls({
+    profiles,
+    depressedProfiles: new Set([0]),
+    rawGrid,
+    tileSizeM,
+    sampleRawHeightY: sampleConstGrid,
+    sidewalkWidthM: 2.0,
+    footBuryM: 1.0,
+    minLengthM: 8.0,
+  });
+  assert.equal(trenchWalls.length, 2);
+
+  const aligned = alignAndClipWallsToFootprint(
+    trenchWalls,
+    andenesMm,
+    profiles,
+    undefined,
+    tileSizeM,
+    8.0,
+    3.2,
+    0.22,
+    { tileCenterX: 0, tileCenterZ: 0, sidewalkWidthM: 2.0, footBuryM: 1.0 }
+  );
+
+  // Both trench walls MUST survive and stay at z = ±5.5 (not pulled to upper edge z = 11.0 or deleted!)
+  assert.equal(aligned.polylines.length, 2, `expected 2 trench walls preserved, got ${aligned.polylines.length}`);
+  const north = aligned.polylines.find((w) => w.zs[0] < 0)!;
+  const south = aligned.polylines.find((w) => w.zs[0] > 0)!;
+  assert.ok(north && south, 'expected both north and south trench walls');
+  for (let i = 0; i < south.zs.length; i++) {
+    assert.ok(
+      Math.abs(south.zs[i] - 5.54) < 0.25,
+      `south trench wall was displaced to z=${south.zs[i].toFixed(3)} instead of staying near 5.54`
+    );
+  }
+  // Y-aware hitsSurface returns false at the lower level outside Band 0, true at the upper level inside Band 1
+  assert.equal(aligned.hitsSurface(0, 5.54, [], 93.5), false);
+  assert.equal(aligned.hitsSurface(0, 5.54, [], 100.0), true);
+});
+
+test('alignAndClipWallsToFootprint honors junction clippedHoles and extraClippedPolys', () => {
+  const tileSizeM = 200;
+  // Junction with a large central hole [-12,12] x [-12,12] and an extra polygon at x in [30,46], z in [-6,6]
+  const j = makeTestJunction(
+    'j_hole_extra',
+    0,
+    0,
+    93.5,
+    [-20, 20, 20, -20],
+    [-20, -20, 20, 20],
+    {
+      clippedHoles: [{ x: [-12, -12, 12, 12], z: [-12, 12, 12, -12] }],
+      extraClippedPolys: [{ polyX: [30, 46, 46, 30], polyZ: [-6, -6, 6, 6] }],
+    }
+  );
+  const aligned = alignAndClipWallsToFootprint(
+    [],
+    [],
+    [],
+    [j],
+    tileSizeM,
+    8.0,
+    3.2,
+    0.22,
+    { tileCenterX: 0, tileCenterZ: 0, sidewalkWidthM: 2.0, footBuryM: 1.0 }
+  );
+  // Point inside the junction hole must NOT be treated as solid surface
+  assert.equal(aligned.hitsSurface(0, 0, []), false);
+  // Point on the main ring asphalt outside the hole IS solid surface
+  assert.equal(aligned.hitsSurface(0, 16, []), true);
+  // Point inside extraClippedPolys IS solid surface
+  assert.equal(aligned.hitsSurface(38, 0, []), true);
+});
+
+test('buildTrenchRetainingWalls suppresses walls facing a co-level sunken junction while keeping outer and upper-junction walls', () => {
+  const tileSizeM = 200;
+  const rawGrid = makeFlatGrid(tileSizeM, 4, 100);
+  // Depressed road along z = -5, y = 93.5 (south wall would sit at z = +0.5 facing +Z, north wall at z = -10.5 facing -Z)
+  const dep = makeStraightDepressedProfile(601, -60, 60, -5, 3.5, 1, 61, () => 6.5, 100);
+  // Co-level sunken junction sitting south of the road across its sidewalk: z in [2.0, 16.0], x in [-20, 20], y = 93.5
+  const sunkenJ = makeTestJunction(
+    'j_sunken_test',
+    0,
+    9,
+    93.5,
+    [-20, 20, 20, -20],
+    [2.0, 2.0, 16.0, 16.0]
+  );
+  // Upper surface junction directly over the north wall at y = 100.0 (must NOT suppress!)
+  const upperJ = makeTestJunction(
+    'j_upper_test',
+    0,
+    -11,
+    100.0,
+    [-20, 20, 20, -20],
+    [-18, -18, -4, -4]
+  );
+
+  const walls = buildTrenchRetainingWalls({
+    profiles: [dep],
+    depressedProfiles: new Set([0]),
+    rawGrid,
+    tileSizeM,
+    sampleRawHeightY: sampleConstGrid,
+    sidewalkWidthM: 2.0,
+    footBuryM: 1.0,
+    minLengthM: 8.0,
+    junctions: [sunkenJ, upperJ],
+  });
+
+  // North outer wall stays completely intact (not suppressed by upperJ)
+  const north = walls.find((w) => w.zs[0] < -5);
+  assert.ok(north, 'north outer wall must be preserved under upper-level junction');
+  assert.ok(north.lengthM > 110, `expected continuous north wall ~120 m, got ${north.lengthM}`);
+
+  // South wall facing sunkenJ MUST have a gap across x in [-20, 20]
+  const southWalls = walls.filter((w) => w.zs[0] > -5);
+  assert.equal(southWalls.length, 2, `expected south wall split around sunken junction, got ${southWalls.length}`);
+  for (const sw of southWalls) {
+    for (let i = 0; i < sw.xs.length; i++) {
+      assert.ok(
+        sw.xs[i] < -19.5 || sw.xs[i] > 19.5,
+        `south wall station leaked facing sunken junction at x=${sw.xs[i].toFixed(2)}`
+      );
+    }
+  }
+});
+
+test('reconcileCutWallsWithGradedTerrain clamps trench wall tops to graded terrain and drops unsupported fins', () => {
+  const tileSizeM = 200;
+  const rawGrid = makeFlatGrid(tileSizeM, 4, 100);
+  const prof = makeStraightDepressedProfile(701, -50, 50, 0, 3.5, 1, 51, () => 6.5, 100);
+  const walls = buildTrenchRetainingWalls({
+    profiles: [prof],
+    depressedProfiles: new Set([0]),
+    rawGrid,
+    tileSizeM,
+    sampleRawHeightY: sampleConstGrid,
+    sidewalkWidthM: 2.0,
+    footBuryM: 1.0,
+    minLengthM: 8.0,
+  });
+  assert.equal(walls.length, 2);
+
+  // Build graded terrain where:
+  // - For x < -10: behind ground dropped all the way down to road level 93.5 (unsupported fin -> must be dropped!)
+  // - For x >= -10: behind ground lowered from 100.0 to 96.5 (3.0 m retained -> kept, yTops clamped to ~96.65!)
+  const graded = makeFlatGrid(tileSizeM, 4, 96.5);
+  const sps = graded.samplesPerSide;
+  const half = tileSizeM * 0.5;
+  const sp = tileSizeM / (sps - 1);
+  for (let r = 0; r < sps; r++) {
+    for (let c = 0; c < sps; c++) {
+      const wx = -half + c * sp;
+      if (wx < -10) graded.heightsY[r * sps + c] = 93.5;
+    }
+  }
+
+  const reconciled = reconcileCutWallsWithGradedTerrain(
+    walls,
+    graded,
+    tileSizeM,
+    sampleConstGrid,
+    1.0,
+    8.0
+  );
+  assert.equal(reconciled.length, 2);
+  for (const w of reconciled) {
+    assert.equal(w.isTrench, true, 'isTrench flag must be preserved on reconciled sub-runs');
+    for (let i = 0; i < w.xs.length; i++) {
+      assert.ok(w.xs[i] >= -12.5, `unsupported fin station kept at x=${w.xs[i].toFixed(2)}`);
+      assert.ok(w.yTops[i] <= 96.75, `expected yTop clamped near 96.65, got ${w.yTops[i].toFixed(3)}`);
+      if (w.xs[i] >= -6) {
+        assert.ok(w.yTops[i] >= 96.5, `expected yTop >= graded ground 96.5 at x=${w.xs[i].toFixed(2)}, got ${w.yTops[i].toFixed(3)}`);
+      }
+    }
+  }
 });

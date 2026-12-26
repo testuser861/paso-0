@@ -2549,12 +2549,124 @@ interface ExtBoundarySeg {
   nz: number;
 }
 
+export interface AlignAndClipWallsOptions {
+  /** World X center of the tile for deterministic cross-tile vertical band ordering. */
+  tileCenterX?: number;
+  /** World Z center of the tile for deterministic cross-tile vertical band ordering. */
+  tileCenterZ?: number;
+  /** Sidewalk width used by andenesPlanta / vertical band conflict detection. */
+  sidewalkWidthM?: number;
+  /** Retaining wall bury depth below road edge (used to recover road-edge Y from yBots). */
+  footBuryM?: number;
+}
+
+const WALL_TRENCH_LEVEL_TOL_M = 1.75; // Keep trench walls strictly bound to their own road level (even on 2-3 m ramps)
+const WALL_DEFAULT_FOOT_BURY_M = 1.0;
+
+interface WallSurfPrim {
+  isRoad: boolean;
+  ax: number;
+  az: number;
+  ay: number;
+  bx: number;
+  bz: number;
+  by: number;
+  vx: number;
+  vz: number;
+  invLenSq: number;
+  halfW: number;
+  j?: ComputedJunction;
+  sub?: JunctionSubPolyMm;
+}
+
+interface FootPolyBBox {
+  poly: NestedPolyMm;
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+}
+
+interface BandFootprint {
+  segBuckets: Array<ExtBoundarySeg[] | null>;
+  primBuckets: Array<WallSurfPrim[] | null>;
+  polyBoxes: FootPolyBBox[];
+}
+
+function pointInRingMm(xm: number, zm: number, ring: IntPath): boolean {
+  return ClipperLib.Clipper.PointInPolygon({ X: xm, Y: zm }, ring) === 1;
+}
+
+function distToRingXZ(x: number, z: number, xs: ReadonlyArray<number>, zs: ReadonlyArray<number>): number {
+  const n = Math.min(xs.length, zs.length);
+  let bestSq = Infinity;
+  for (let i = 0; i < n; i++) {
+    const j = (i + 1) % n;
+    const ax = xs[i];
+    const az = zs[i];
+    const vx = xs[j] - ax;
+    const vz = zs[j] - az;
+    const l2 = vx * vx + vz * vz;
+    let t = l2 > 1e-8 ? ((x - ax) * vx + (z - az) * vz) / l2 : 0;
+    if (t < 0) t = 0;
+    else if (t > 1) t = 1;
+    const dx = x - (ax + vx * t);
+    const dz = z - (az + vz * t);
+    const d2 = dx * dx + dz * dz;
+    if (d2 < bestSq) bestSq = d2;
+  }
+  return Math.sqrt(bestSq);
+}
+
+function evalWallSurfPrim(
+  pr: WallSurfPrim,
+  x: number,
+  z: number
+): { dist: number; y: number } {
+  if (pr.isRoad) {
+    let t = pr.invLenSq > 0 ? ((x - pr.ax) * pr.vx + (z - pr.az) * pr.vz) * pr.invLenSq : 0;
+    if (t < 0) t = 0;
+    else if (t > 1) t = 1;
+    const px = pr.ax + pr.vx * t;
+    const pz = pr.az + pr.vz * t;
+    const rawD = Math.hypot(x - px, z - pz);
+    const dist = Math.max(0, rawD - pr.halfW);
+    const y = pr.ay + (pr.by - pr.ay) * t;
+    return { dist, y };
+  }
+  const j = pr.j!;
+  const sub = pr.sub!;
+  const xm = toMm(x);
+  const zm = toMm(z);
+  let inside = pointInRingMm(xm, zm, sub.outer);
+  if (inside && sub.holes.length > 0) {
+    for (let hi = 0; hi < sub.holes.length; hi++) {
+      if (pointInRingMm(xm, zm, sub.holes[hi])) {
+        inside = false;
+        break;
+      }
+    }
+  }
+  let dist = 0;
+  if (!inside) {
+    dist = distToRingXZ(x, z, sub.outerX, sub.outerZ);
+    for (let hi = 0; hi < sub.holesXZ.length; hi++) {
+      const dH = distToRingXZ(x, z, sub.holesXZ[hi].x, sub.holesXZ[hi].z);
+      if (dH < dist) dist = dH;
+    }
+  }
+  return { dist, y: evalJunctionSurfaceY(j, x, z) };
+}
+
 /**
  * Derives retaining wall positions directly from the exterior boundary of the unified
  * road + junction + new-sidewalk footprint (`andenesPlanta`) in experimental mode:
- * - Snaps wall vertices onto the nearest true exterior edge within `snapMaxDistM`.
- * - Clips out any vertex/run strictly inside the footprint (> `interiorInsetM`) so no wall
- *   ever crosses a sidewalk, road, or junction.
+ * - Splits footprints by vertical band (`assignVerticalBands`) and honors junction
+ *   `clippedHoles` / `extraClippedPolys`.
+ * - Snaps wall vertices onto the nearest true same-level exterior edge within `snapMaxDistM`.
+ * - Clips out any vertex/run strictly inside the same-level footprint (> `interiorInsetM`) so no
+ *   wall ever crosses a co-level sidewalk, road, or junction while trench walls are never pulled
+ *   toward or deleted by upper-level streets/sidewalks.
  * - Discards resulting open sub-runs shorter than `minLengthM`.
  * Also returns a `hitsSurface` checker for the mesh builder that uses the same unified footprint.
  */
@@ -2566,13 +2678,31 @@ export function alignAndClipWallsToFootprint<T extends RetainingWallPolylineLike
   tileSizeM: number,
   minLengthM = 8.0,
   snapMaxDistM = 3.2,
-  interiorInsetM = 0.22
+  interiorInsetM = 0.22,
+  options?: AlignAndClipWallsOptions
 ): {
   polylines: T[];
-  hitsSurface: (x: number, z: number, excludeOsmIds: ReadonlyArray<number>) => boolean;
+  hitsSurface: (x: number, z: number, excludeOsmIds: ReadonlyArray<number>, y?: number) => boolean;
 } {
   const halfM = tileSizeM * 0.5;
-  const footInputs: IntPath[] = [];
+  const tileCenterX = options?.tileCenterX ?? 0;
+  const tileCenterZ = options?.tileCenterZ ?? 0;
+  const sidewalkWidthM = options?.sidewalkWidthM ?? SW_DEFAULT_WIDTH_M;
+  const footBuryM = options?.footBuryM ?? WALL_DEFAULT_FOOT_BURY_M;
+
+  const bandPlan = assignVerticalBands(
+    profiles,
+    junctions,
+    tileSizeM,
+    tileCenterX,
+    tileCenterZ,
+    sidewalkWidthM
+  );
+  const bc = bandPlan.bandCount;
+
+  const footInputsByBand: IntPath[][] = Array.from({ length: bc }, () => []);
+  const primsByBand: WallSurfPrim[][] = Array.from({ length: bc }, () => []);
+  let totalInputs = 0;
 
   for (let i = 0; i < profiles.length; i++) {
     const p = profiles[i];
@@ -2584,137 +2714,218 @@ export function alignAndClipWallsToFootprint<T extends RetainingWallPolylineLike
         p.xs[k + 1] + p.rOffX[k + 1], p.zs[k + 1] + p.rOffZ[k + 1],
         p.xs[k + 1] + p.lOffX[k + 1], p.zs[k + 1] + p.lOffZ[k + 1]
       );
-      if (q) footInputs.push(q);
+      if (!q) continue;
+      const bandId = bandPlan.roadQuadBand.get(`${i}_${k}`) ?? 0;
+      const ax = p.xs[k];
+      const az = p.zs[k];
+      const bx = p.xs[k + 1];
+      const bz = p.zs[k + 1];
+      const vx = bx - ax;
+      const vz = bz - az;
+      const lenSq = vx * vx + vz * vz;
+      const prim: WallSurfPrim = {
+        isRoad: true,
+        ax,
+        az,
+        ay: 0.5 * (p.leftYs[k] + p.rightYs[k]),
+        bx,
+        bz,
+        by: 0.5 * (p.leftYs[k + 1] + p.rightYs[k + 1]),
+        vx,
+        vz,
+        invLenSq: lenSq > 1e-8 ? 1 / lenSq : 0,
+        halfW: p.halfW,
+      };
+      footInputsByBand[bandId].push(q);
+      primsByBand[bandId].push(prim);
+      totalInputs++;
+      const extraRoadBands = bandPlan.extraSubtractRoadBands.get(`${i}_${k}`);
+      if (extraRoadBands) {
+        for (let ei = 0; ei < extraRoadBands.length; ei++) {
+          const eb = extraRoadBands[ei];
+          footInputsByBand[eb].push(q);
+          primsByBand[eb].push(prim);
+        }
+      }
     }
   }
   if (junctions) {
     for (let ji = 0; ji < junctions.length; ji++) {
       const j = junctions[ji];
-      const n = j.polyX.length;
-      if (n < 3) continue;
-      const path: IntPath = [];
-      for (let i = 0; i < n; i++) {
-        const X = toMm(j.polyX[i]);
-        const Y = toMm(j.polyZ[i]);
-        if (path.length === 0 || path[path.length - 1].X !== X || path[path.length - 1].Y !== Y) {
-          path.push({ X, Y });
+      const subs = extractJunctionSubPolysMm(j);
+      for (let si = 0; si < subs.length; si++) {
+        const sub = subs[si];
+        const bandId = bandPlan.juncSubBand.get(`${ji}_${si}`) ?? 0;
+        const prim: WallSurfPrim = {
+          isRoad: false,
+          ax: sub.cx,
+          az: sub.cz,
+          ay: sub.y,
+          bx: sub.cx,
+          bz: sub.cz,
+          by: sub.y,
+          vx: 0,
+          vz: 0,
+          invLenSq: 0,
+          halfW: 0,
+          j,
+          sub,
+        };
+        pushSubPolyPathsMm(sub, footInputsByBand[bandId]);
+        primsByBand[bandId].push(prim);
+        totalInputs++;
+        const extraJuncBands = bandPlan.extraSubtractJuncBands.get(`${ji}_${si}`);
+        if (extraJuncBands) {
+          for (let ei = 0; ei < extraJuncBands.length; ei++) {
+            const eb = extraJuncBands[ei];
+            pushSubPolyPathsMm(sub, footInputsByBand[eb]);
+            primsByBand[eb].push(prim);
+          }
         }
       }
-      if (path.length >= 2 && path[0].X === path[path.length - 1].X && path[0].Y === path[path.length - 1].Y) {
-        path.pop();
-      }
-      if (path.length < 3) continue;
-      const area = ringSignedAreaMm2(path);
-      if (Math.abs(area) < 100) continue;
-      footInputs.push(area > 0 ? path : path.slice().reverse());
     }
   }
   for (let i = 0; i < andenesNestedMm.length; i++) {
     const poly = andenesNestedMm[i];
-    footInputs.push(poly.outer);
-    for (let hi = 0; hi < poly.holes.length; hi++) footInputs.push(poly.holes[hi]);
+    const bandId = Math.max(0, Math.min(bc - 1, poly.bandId ?? 0));
+    footInputsByBand[bandId].push(poly.outer);
+    for (let hi = 0; hi < poly.holes.length; hi++) footInputsByBand[bandId].push(poly.holes[hi]);
+    totalInputs++;
   }
 
-  if (footInputs.length === 0) {
+  if (totalInputs === 0) {
     return { polylines: wallPolylines.slice(), hitsSurface: () => false };
   }
 
-  const clipper = new ClipperLib.Clipper();
-  clipper.AddPaths(footInputs, ClipperLib.PolyType.ptSubject, true);
-  const footTree = new ClipperLib.PolyTree();
-  clipper.Execute(
-    ClipperLib.ClipType.ctUnion,
-    footTree,
-    ClipperLib.PolyFillType.pftNonZero,
-    ClipperLib.PolyFillType.pftNonZero
-  );
-  const footNested: NestedPolyMm[] = [];
-  collectPolysFromPolyTree(footTree, footNested, 10_000, 10_000);
-  if (footNested.length === 0) {
-    return { polylines: wallPolylines.slice(), hitsSurface: () => false };
-  }
-
-  // Extract all exterior boundary segments (excluding tile-border edges) into a fast spatial grid.
   const cellSize = 12.0;
   const invCell = 1 / cellSize;
   const padHalf = halfM + 24.0;
   const dim = Math.max(1, Math.ceil((padHalf * 2) / cellSize));
-  const segBuckets: Array<ExtBoundarySeg[] | null> = new Array(dim * dim).fill(null);
   const invScale = 1 / PLANTA_SCALE;
+  const primSearchPad = Math.max(snapMaxDistM, sidewalkWidthM) + 2.0;
 
-  const insertSeg = (seg: ExtBoundarySeg) => {
-    const pad = snapMaxDistM + 0.5;
-    const c0 = Math.max(0, Math.min(dim - 1, Math.floor((Math.min(seg.ax, seg.bx) - pad + padHalf) * invCell)));
-    const c1 = Math.max(0, Math.min(dim - 1, Math.floor((Math.max(seg.ax, seg.bx) + pad + padHalf) * invCell)));
-    const r0 = Math.max(0, Math.min(dim - 1, Math.floor((Math.min(seg.az, seg.bz) - pad + padHalf) * invCell)));
-    const r1 = Math.max(0, Math.min(dim - 1, Math.floor((Math.max(seg.az, seg.bz) + pad + padHalf) * invCell)));
-    for (let r = r0; r <= r1; r++) {
-      for (let c = c0; c <= c1; c++) {
-        const idx = r * dim + c;
-        let b = segBuckets[idx];
-        if (!b) {
-          b = [];
-          segBuckets[idx] = b;
+  const bandFootprints: Array<BandFootprint | null> = new Array(bc).fill(null);
+  let validBandCount = 0;
+
+  for (let b = 0; b < bc; b++) {
+    const inputs = footInputsByBand[b];
+    if (inputs.length === 0) continue;
+
+    const clipper = new ClipperLib.Clipper();
+    clipper.AddPaths(inputs, ClipperLib.PolyType.ptSubject, true);
+    const footTree = new ClipperLib.PolyTree();
+    clipper.Execute(
+      ClipperLib.ClipType.ctUnion,
+      footTree,
+      ClipperLib.PolyFillType.pftNonZero,
+      ClipperLib.PolyFillType.pftNonZero
+    );
+    const footNested: NestedPolyMm[] = [];
+    collectPolysFromPolyTree(footTree, footNested, 10_000, 10_000);
+    if (footNested.length === 0) continue;
+
+    const segBuckets: Array<ExtBoundarySeg[] | null> = new Array(dim * dim).fill(null);
+    const insertSeg = (seg: ExtBoundarySeg) => {
+      const pad = snapMaxDistM + 0.5;
+      const c0 = Math.max(0, Math.min(dim - 1, Math.floor((Math.min(seg.ax, seg.bx) - pad + padHalf) * invCell)));
+      const c1 = Math.max(0, Math.min(dim - 1, Math.floor((Math.max(seg.ax, seg.bx) + pad + padHalf) * invCell)));
+      const r0 = Math.max(0, Math.min(dim - 1, Math.floor((Math.min(seg.az, seg.bz) - pad + padHalf) * invCell)));
+      const r1 = Math.max(0, Math.min(dim - 1, Math.floor((Math.max(seg.az, seg.bz) + pad + padHalf) * invCell)));
+      for (let r = r0; r <= r1; r++) {
+        for (let c = c0; c <= c1; c++) {
+          const idx = r * dim + c;
+          let list = segBuckets[idx];
+          if (!list) {
+            list = [];
+            segBuckets[idx] = list;
+          }
+          list.push(seg);
         }
-        b.push(seg);
       }
-    }
-  };
+    };
 
-  const addRingSegs = (ring: IntPath) => {
-    const n = ring.length;
-    for (let i = 0; i < n; i++) {
-      const a = ring[i];
-      const b = ring[(i + 1) % n];
-      const ax = a.X * invScale;
-      const az = a.Y * invScale;
-      const bx = b.X * invScale;
-      const bz = b.Y * invScale;
-      if (isSameTileBorderEdge(ax, az, bx, bz, halfM)) continue;
-      const vx = bx - ax;
-      const vz = bz - az;
-      const lenSq = vx * vx + vz * vz;
-      if (lenSq < 1e-6) continue;
-      const len = Math.sqrt(lenSq);
-      // CCW outer / CW hole: outward normal points to the right of (vx, vz) -> (vz/len, -vx/len).
-      insertSeg({
-        ax, az, bx, bz, vx, vz, invLenSq: 1 / lenSq,
-        nx: vz / len, nz: -vx / len,
+    const addRingSegs = (ring: IntPath) => {
+      const n = ring.length;
+      for (let i = 0; i < n; i++) {
+        const a = ring[i];
+        const bPt = ring[(i + 1) % n];
+        const ax = a.X * invScale;
+        const az = a.Y * invScale;
+        const bx = bPt.X * invScale;
+        const bz = bPt.Y * invScale;
+        if (isSameTileBorderEdge(ax, az, bx, bz, halfM)) continue;
+        const vx = bx - ax;
+        const vz = bz - az;
+        const lenSq = vx * vx + vz * vz;
+        if (lenSq < 1e-6) continue;
+        const len = Math.sqrt(lenSq);
+        // CCW outer / CW hole: outward normal points to the right of (vx, vz) -> (vz/len, -vx/len).
+        insertSeg({
+          ax, az, bx, bz, vx, vz, invLenSq: 1 / lenSq,
+          nx: vz / len, nz: -vx / len,
+        });
+      }
+    };
+
+    const polyBoxes: FootPolyBBox[] = [];
+    for (let i = 0; i < footNested.length; i++) {
+      const fp = footNested[i];
+      addRingSegs(fp.outer);
+      for (let hi = 0; hi < fp.holes.length; hi++) addRingSegs(fp.holes[hi]);
+      const bb = computePathBBoxMm(fp.outer);
+      polyBoxes.push({
+        poly: fp,
+        minX: bb.minX * invScale,
+        maxX: bb.maxX * invScale,
+        minZ: bb.minY * invScale,
+        maxZ: bb.maxY * invScale,
       });
     }
-  };
 
-  // Spatial bucket of footprint polygons for fast point-in-footprint checks.
-  interface FootPolyBBox {
-    poly: NestedPolyMm;
-    minX: number;
-    maxX: number;
-    minZ: number;
-    maxZ: number;
-  }
-  const polyBoxes: FootPolyBBox[] = [];
-  for (let i = 0; i < footNested.length; i++) {
-    const fp = footNested[i];
-    addRingSegs(fp.outer);
-    for (let hi = 0; hi < fp.holes.length; hi++) addRingSegs(fp.holes[hi]);
-    const bb = computePathBBoxMm(fp.outer);
-    polyBoxes.push({
-      poly: fp,
-      minX: bb.minX * invScale,
-      maxX: bb.maxX * invScale,
-      minZ: bb.minY * invScale,
-      maxZ: bb.maxY * invScale,
-    });
+    const primBuckets: Array<WallSurfPrim[] | null> = new Array(dim * dim).fill(null);
+    const prims = primsByBand[b];
+    for (let i = 0; i < prims.length; i++) {
+      const pr = prims[i];
+      const minX = (pr.isRoad ? Math.min(pr.ax, pr.bx) - pr.halfW : pr.sub!.minX) - primSearchPad;
+      const maxX = (pr.isRoad ? Math.max(pr.ax, pr.bx) + pr.halfW : pr.sub!.maxX) + primSearchPad;
+      const minZ = (pr.isRoad ? Math.min(pr.az, pr.bz) - pr.halfW : pr.sub!.minZ) - primSearchPad;
+      const maxZ = (pr.isRoad ? Math.max(pr.az, pr.bz) + pr.halfW : pr.sub!.maxZ) + primSearchPad;
+      const c0 = Math.max(0, Math.min(dim - 1, Math.floor((minX + padHalf) * invCell)));
+      const c1 = Math.max(0, Math.min(dim - 1, Math.floor((maxX + padHalf) * invCell)));
+      const r0 = Math.max(0, Math.min(dim - 1, Math.floor((minZ + padHalf) * invCell)));
+      const r1 = Math.max(0, Math.min(dim - 1, Math.floor((maxZ + padHalf) * invCell)));
+      for (let r = r0; r <= r1; r++) {
+        for (let c = c0; c <= c1; c++) {
+          const idx = r * dim + c;
+          let list = primBuckets[idx];
+          if (!list) {
+            list = [];
+            primBuckets[idx] = list;
+          }
+          list.push(pr);
+        }
+      }
+    }
+
+    bandFootprints[b] = { segBuckets, primBuckets, polyBoxes };
+    validBandCount++;
   }
 
-  const findClosestBoundary = (
+  if (validBandCount === 0) {
+    return { polylines: wallPolylines.slice(), hitsSurface: () => false };
+  }
+
+  const findClosestBoundaryInBand = (
+    bf: BandFootprint,
     x: number,
     z: number,
-    maxDist: number
+    maxDist: number,
+    refY?: number,
+    levelTolM?: number
   ): { x: number; z: number; nx: number; nz: number; dist: number } | null => {
     const c = Math.max(0, Math.min(dim - 1, Math.floor((x + padHalf) * invCell)));
     const r = Math.max(0, Math.min(dim - 1, Math.floor((z + padHalf) * invCell)));
-    const list = segBuckets[r * dim + c];
+    const list = bf.segBuckets[r * dim + c];
     if (!list) return null;
     let bestD = maxDist;
     let best: { x: number; z: number; nx: number; nz: number; dist: number } | null = null;
@@ -2727,6 +2938,10 @@ export function alignAndClipWallsToFootprint<T extends RetainingWallPolylineLike
       const cz = s.az + s.vz * t;
       const d = Math.hypot(x - cx, z - cz);
       if (d <= bestD) {
+        if (refY !== undefined && levelTolM !== undefined) {
+          const compat = pointLevelCompatibilityInBand(bf, cx, cz, refY, levelTolM);
+          if (compat === 'other') continue;
+        }
         bestD = d;
         best = { x: cx, z: cz, nx: s.nx, nz: s.nz, dist: d };
       }
@@ -2734,17 +2949,61 @@ export function alignAndClipWallsToFootprint<T extends RetainingWallPolylineLike
     return best;
   };
 
-  const isStrictlyInsideFootprint = (x: number, z: number, insetM: number): boolean => {
+  /**
+   * Classifies whether `(x, z)` inside band `bf` belongs to `refY` (`'match'`), belongs to a
+   * different vertical level (`'other'`), or has no nearby surface primitive (`'unknown'`).
+   */
+  const pointLevelCompatibilityInBand = (
+    bf: BandFootprint,
+    x: number,
+    z: number,
+    refY: number,
+    levelTolM: number
+  ): 'match' | 'other' | 'unknown' => {
+    const c = Math.max(0, Math.min(dim - 1, Math.floor((x + padHalf) * invCell)));
+    const r = Math.max(0, Math.min(dim - 1, Math.floor((z + padHalf) * invCell)));
+    const prims = bf.primBuckets[r * dim + c];
+    if (!prims || prims.length === 0) return 'unknown';
+
+    const maxOwnerDist = sidewalkWidthM + 1.25;
+    let bestAnyD = Infinity;
+    let bestAnyDy = Infinity;
+    let bestMatchD = Infinity;
+    for (let i = 0; i < prims.length; i++) {
+      const res = evalWallSurfPrim(prims[i], x, z);
+      if (res.dist > maxOwnerDist || !Number.isFinite(res.y)) continue;
+      const dy = Math.abs(res.y - refY);
+      if (res.dist < bestAnyD - 1e-4 || (Math.abs(res.dist - bestAnyD) <= 1e-4 && dy < bestAnyDy)) {
+        bestAnyD = res.dist;
+        bestAnyDy = dy;
+      }
+      if (dy <= levelTolM && res.dist < bestMatchD) {
+        bestMatchD = res.dist;
+      }
+    }
+    if (!Number.isFinite(bestAnyD)) return 'unknown';
+    if (Number.isFinite(bestMatchD) && bestMatchD <= bestAnyD + 0.35) return 'match';
+    return 'other';
+  };
+
+  const isStrictlyInsideBand = (
+    bf: BandFootprint,
+    x: number,
+    z: number,
+    insetM: number,
+    refY?: number,
+    levelTolM?: number
+  ): boolean => {
     const xm = toMm(x);
     const zm = toMm(z);
     let inside = false;
-    for (let i = 0; i < polyBoxes.length; i++) {
-      const pb = polyBoxes[i];
+    for (let i = 0; i < bf.polyBoxes.length; i++) {
+      const pb = bf.polyBoxes[i];
       if (x < pb.minX || x > pb.maxX || z < pb.minZ || z > pb.maxZ) continue;
-      if (ClipperLib.Clipper.PointInPolygon({ X: xm, Y: zm }, pb.poly.outer) === 1) {
+      if (pointInRingMm(xm, zm, pb.poly.outer)) {
         let inHole = false;
         for (let hi = 0; hi < pb.poly.holes.length; hi++) {
-          if (ClipperLib.Clipper.PointInPolygon({ X: xm, Y: zm }, pb.poly.holes[hi]) === 1) {
+          if (pointInRingMm(xm, zm, pb.poly.holes[hi])) {
             inHole = true;
             break;
           }
@@ -2756,19 +3015,124 @@ export function alignAndClipWallsToFootprint<T extends RetainingWallPolylineLike
       }
     }
     if (!inside) return false;
+    if (refY !== undefined && levelTolM !== undefined) {
+      if (pointLevelCompatibilityInBand(bf, x, z, refY, levelTolM) === 'other') {
+        return false;
+      }
+    }
     if (insetM <= 0) return true;
-    const hit = findClosestBoundary(x, z, insetM);
+    const hit = findClosestBoundaryInBand(bf, x, z, insetM);
     return hit === null;
   };
 
-  const hitsSurface = (x: number, z: number, _excludeOsmIds: ReadonlyArray<number>): boolean =>
-    isStrictlyInsideFootprint(x, z, interiorInsetM);
+  const findMatchingBands = (
+    x: number,
+    z: number,
+    refY: number,
+    levelTolM: number
+  ): number[] => {
+    const matched: number[] = [];
+    for (let b = 0; b < bc; b++) {
+      const bf = bandFootprints[b];
+      if (!bf) continue;
+      const compat = pointLevelCompatibilityInBand(bf, x, z, refY, levelTolM);
+      if (compat === 'match') matched.push(b);
+    }
+    return matched;
+  };
+
+  const isStrictlyInsideFootprint = (
+    x: number,
+    z: number,
+    insetM: number,
+    refY?: number,
+    levelTolM?: number,
+    strictLevel = false
+  ): boolean => {
+    if (refY !== undefined && levelTolM !== undefined) {
+      const matching = findMatchingBands(x, z, refY, levelTolM);
+      if (matching.length > 0) {
+        for (let mi = 0; mi < matching.length; mi++) {
+          const bf = bandFootprints[matching[mi]]!;
+          if (isStrictlyInsideBand(bf, x, z, insetM, refY, levelTolM)) return true;
+        }
+        return false;
+      }
+      if (strictLevel) return false;
+    }
+    for (let b = 0; b < bc; b++) {
+      const bf = bandFootprints[b];
+      if (!bf) continue;
+      if (isStrictlyInsideBand(bf, x, z, insetM, refY, levelTolM)) return true;
+    }
+    return false;
+  };
+
+  const findClosestBoundary = (
+    x: number,
+    z: number,
+    maxDist: number,
+    refY?: number,
+    levelTolM?: number,
+    strictLevel = false
+  ): { x: number; z: number; nx: number; nz: number; dist: number; bandIdx: number } | null => {
+    const useLevel = refY !== undefined && levelTolM !== undefined;
+    const candidateBands: number[] = [];
+    if (useLevel) {
+      const matched = findMatchingBands(x, z, refY, levelTolM);
+      if (matched.length > 0) {
+        for (let i = 0; i < matched.length; i++) candidateBands.push(matched[i]);
+      } else if (strictLevel) {
+        return null;
+      }
+    }
+    if (candidateBands.length === 0) {
+      for (let b = 0; b < bc; b++) {
+        if (bandFootprints[b]) candidateBands.push(b);
+      }
+    }
+    let bestD = maxDist;
+    let best: { x: number; z: number; nx: number; nz: number; dist: number; bandIdx: number } | null = null;
+    for (let ci = 0; ci < candidateBands.length; ci++) {
+      const b = candidateBands[ci];
+      const bf = bandFootprints[b]!;
+      const hit = findClosestBoundaryInBand(
+        bf,
+        x,
+        z,
+        bestD,
+        useLevel ? refY : undefined,
+        useLevel ? levelTolM : undefined
+      );
+      if (hit && hit.dist <= bestD) {
+        bestD = hit.dist;
+        best = { ...hit, bandIdx: b };
+      }
+    }
+    return best;
+  };
+
+  const hitsSurface = (
+    x: number,
+    z: number,
+    _excludeOsmIds: ReadonlyArray<number>,
+    y?: number
+  ): boolean => {
+    if (y !== undefined && Number.isFinite(y)) {
+      return isStrictlyInsideFootprint(x, z, interiorInsetM, y, WALL_TRENCH_LEVEL_TOL_M, true);
+    }
+    return isStrictlyInsideFootprint(x, z, interiorInsetM);
+  };
 
   const out: T[] = [];
   for (let pi = 0; pi < wallPolylines.length; pi++) {
     const wp = wallPolylines[pi];
     const n = wp.xs.length;
     if (n < 2) continue;
+
+    const isTrench = Boolean(wp.isTrench);
+    const useLevelFilter = isTrench || bandPlan.hasConflicts;
+    const levelTolM = isTrench ? WALL_TRENCH_LEVEL_TOL_M : SW_BAND_CONFLICT_DY_M;
 
     interface AlignedPt {
       x: number;
@@ -2788,7 +3152,19 @@ export function alignAndClipWallsToFootprint<T extends RetainingWallPolylineLike
     for (let i = 0; i < n; i++) {
       const wx = wp.xs[i];
       const wz = wp.zs[i];
-      const hit = findClosestBoundary(wx, wz, snapMaxDistM);
+      const refY = useLevelFilter
+        ? wp.kind === 'fill'
+          ? wp.yTops[i]
+          : wp.yBots[i] + footBuryM
+        : undefined;
+      const hit = findClosestBoundary(
+        wx,
+        wz,
+        snapMaxDistM,
+        refY,
+        useLevelFilter ? levelTolM : undefined,
+        isTrench
+      );
       if (!hit) {
         flushRun();
         continue;
@@ -2796,7 +3172,16 @@ export function alignAndClipWallsToFootprint<T extends RetainingWallPolylineLike
       // Small outward nudge (0.04 m) keeps wall strictly outside polygon interior while staying <= 0.05 m from edge.
       const sx = hit.x + hit.nx * 0.04;
       const sz = hit.z + hit.nz * 0.04;
-      if (isStrictlyInsideFootprint(sx, sz, 0.12)) {
+      if (
+        isStrictlyInsideFootprint(
+          sx,
+          sz,
+          0.12,
+          refY,
+          useLevelFilter ? levelTolM : undefined,
+          isTrench
+        )
+      ) {
         flushRun();
         continue;
       }
@@ -2804,10 +3189,25 @@ export function alignAndClipWallsToFootprint<T extends RetainingWallPolylineLike
         const prev = curRun[curRun.length - 1];
         const segLen = Math.hypot(sx - prev.x, sz - prev.z);
         if (segLen < 0.05) continue;
-        // Split run if snapping jumped across a gap > 4 m or segment midpoint cuts strictly inside footprint.
+        // Split run if snapping jumped across a gap > 4 m or segment midpoint cuts strictly inside same-level footprint.
+        const midRefY =
+          refY !== undefined
+            ? wp.kind === 'fill'
+              ? 0.5 * (prev.yt + wp.yTops[i])
+              : 0.5 * (prev.yb + wp.yBots[i]) + footBuryM
+            : undefined;
         if (segLen > 4.5) {
           flushRun();
-        } else if (isStrictlyInsideFootprint(0.5 * (prev.x + sx), 0.5 * (prev.z + sz), interiorInsetM)) {
+        } else if (
+          isStrictlyInsideFootprint(
+            0.5 * (prev.x + sx),
+            0.5 * (prev.z + sz),
+            interiorInsetM,
+            midRefY,
+            useLevelFilter ? levelTolM : undefined,
+            isTrench
+          )
+        ) {
           flushRun();
         }
       }
