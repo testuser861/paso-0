@@ -1386,6 +1386,8 @@ export interface ClipJunctionsAgainstLowerRoadsOptions {
   corridorPadM?: number;
   /** Discard polygons whose area is below this threshold (m²). Default 0.05 m². */
   minPolygonAreaM2?: number;
+  /** Skip junctions already promoted to bridge decks over a depressed trench. Default true. */
+  skipBridgeDeckJunctions?: boolean;
 }
 
 interface ClipperIntPt {
@@ -1540,8 +1542,9 @@ function triangulateOuterAndHolesUpward(
  * depressed road corridors that pass underneath it (`evalJunctionSurfaceY - roadY > minClearanceM`).
  *
  * - Never clips ground junctions against elevated bridges passing *above* them (`jY - roadY < 0`).
+ * - Skips junctions already promoted to `isBridgeDeck` so overpass roundabouts stay whole.
  * - Discards disconnected orphan slivers containing no junction leg cut point.
- * - Marks newly created cut edges as `polyEdgeIsLeg = true` so no dangling skirt hangs over the trench.
+ * - Records newly created cut edges in `polyEdgeIsCutOverLowerRoad` (never overloading `polyEdgeIsLeg`).
  * - Operates in world integer millimeters (PLANTA_SCALE = 1000) so both tiles across a border agree.
  */
 export function clipJunctionsAgainstLowerLevelRoadsExperimental(
@@ -1556,6 +1559,7 @@ export function clipJunctionsAgainstLowerLevelRoadsExperimental(
   const corridorPadM = options?.corridorPadM ?? 0.02;
   const minPolyAreaMm2 = (options?.minPolygonAreaM2 ?? 0.05) * PLANTA_SCALE * PLANTA_SCALE;
   const halfWMap = options?.worldRoadHalfWidthByOsm;
+  const skipBridgeDeckJunctions = options?.skipBridgeDeckJunctions ?? true;
   const cleanTolMm = 0.05 * PLANTA_SCALE; // 5 cm removes scalloped 2 m capsule seams
 
   // Flatten edges once for fast bbox rejection
@@ -1593,6 +1597,7 @@ export function clipJunctionsAgainstLowerLevelRoadsExperimental(
 
   for (let ji = 0; ji < junctions.length; ji++) {
     const j = junctions[ji];
+    if (skipBridgeDeckJunctions && j.isBridgeDeck) continue;
     if (j.polyX.length < 3) continue;
 
     // World bbox of the junction polygon
@@ -1790,9 +1795,13 @@ export function clipJunctionsAgainstLowerLevelRoadsExperimental(
     const origLeg = j.polyEdgeIsLeg.slice();
     const origN = origX.length;
 
-    const classifyEdges = (ox: ReadonlyArray<number>, oz: ReadonlyArray<number>): boolean[] => {
+    const classifyEdges = (
+      ox: ReadonlyArray<number>,
+      oz: ReadonlyArray<number>
+    ): { polyEdgeIsLeg: boolean[]; polyEdgeIsCutOverLowerRoad: boolean[] } => {
       const n = ox.length;
-      const flags: boolean[] = new Array(n);
+      const polyEdgeIsLeg: boolean[] = new Array(n);
+      const polyEdgeIsCutOverLowerRoad: boolean[] = new Array(n);
       for (let e = 0; e < n; e++) {
         const e1 = (e + 1) % n;
         const mx = 0.5 * (ox[e] + ox[e1]);
@@ -1807,11 +1816,12 @@ export function clipJunctionsAgainstLowerLevelRoadsExperimental(
             bestWasLeg = Boolean(origLeg[oe]);
           }
         }
-        // Preserve original leg flag, AND mark newly cut edges facing the lower road as leg edges
-        // so buildJunctionGeometryAndMarkings does not hang a 2.5 m skirt curtain into the trench.
-        flags[e] = bestD > 0.08 ? true : bestWasLeg;
+        // Keep real leg mouth flags strictly separate from newly cut edges facing a lower road.
+        const isCut = bestD > 0.08;
+        polyEdgeIsLeg[e] = isCut ? false : bestWasLeg;
+        polyEdgeIsCutOverLowerRoad[e] = isCut;
       }
-      return flags;
+      return { polyEdgeIsLeg, polyEdgeIsCutOverLowerRoad };
     };
 
     const builtPolys: ClippedJunctionPoly[] = [];
@@ -1825,6 +1835,7 @@ export function clipJunctionsAgainstLowerLevelRoadsExperimental(
         oz.reverse();
       }
       const holes: Array<{ x: number[]; z: number[] }> = [];
+      const cutOverLowerRoadHoleEdges: boolean[][] = [];
       for (let h = 0; h < rp.holesLocal.length; h++) {
         const hx = rp.holesLocal[h].x.slice();
         const hz = rp.holesLocal[h].z.slice();
@@ -1833,15 +1844,17 @@ export function clipJunctionsAgainstLowerLevelRoadsExperimental(
           hz.reverse();
         }
         holes.push({ x: hx, z: hz });
+        cutOverLowerRoadHoleEdges.push(new Array(hx.length).fill(true));
       }
-      const polyEdgeIsLeg = classifyEdges(ox, oz);
+      const { polyEdgeIsLeg, polyEdgeIsCutOverLowerRoad } = classifyEdges(ox, oz);
       const triIndices = triangulateOuterAndHolesUpward(ox, oz, holes);
       if (triIndices.length < 3) continue;
       builtPolys.push({
         polyX: ox,
         polyZ: oz,
         polyEdgeIsLeg,
-        ...(holes.length > 0 ? { holes } : {}),
+        polyEdgeIsCutOverLowerRoad,
+        ...(holes.length > 0 ? { holes, cutOverLowerRoadHoleEdges } : {}),
         triIndices,
       });
     }
@@ -1854,6 +1867,8 @@ export function clipJunctionsAgainstLowerLevelRoadsExperimental(
       polyX: number[];
       polyZ: number[];
       polyEdgeIsLeg: boolean[];
+      polyEdgeIsCutOverLowerRoad?: boolean[];
+      cutOverLowerRoadHoleEdges?: boolean[][];
       triIndices: number[];
       clippedHoles?: Array<{ x: number[]; z: number[] }>;
       clippedTriIndices?: number[];
@@ -1867,13 +1882,16 @@ export function clipJunctionsAgainstLowerLevelRoadsExperimental(
     mutableJ.polyX = primary.polyX;
     mutableJ.polyZ = primary.polyZ;
     mutableJ.polyEdgeIsLeg = primary.polyEdgeIsLeg;
+    mutableJ.polyEdgeIsCutOverLowerRoad = primary.polyEdgeIsCutOverLowerRoad;
     if (primary.holes && primary.holes.length > 0) {
       mutableJ.triIndices = [];
       mutableJ.clippedHoles = primary.holes;
+      mutableJ.cutOverLowerRoadHoleEdges = primary.cutOverLowerRoadHoleEdges;
       mutableJ.clippedTriIndices = primary.triIndices;
     } else {
       mutableJ.triIndices = primary.triIndices;
       mutableJ.clippedHoles = undefined;
+      mutableJ.cutOverLowerRoadHoleEdges = undefined;
       mutableJ.clippedTriIndices = undefined;
     }
     mutableJ.extraClippedPolys = extras.length > 0 ? extras : undefined;
@@ -1899,4 +1917,149 @@ export function clipJunctionsAgainstLowerLevelRoadsExperimental(
   }
 
   return clippedCount;
+}
+
+/**
+ * Aligns road endpoints bound to clipped junctions so no exposed asphalt gap opens
+ * between a road leg and the clipped junction polygon edge.
+ *
+ * Strictly experimental and general: only adjusts endpoints bound directly (`virtualDist === 0`)
+ * to a junction that carries clipped cut edges (`polyEdgeIsCutOverLowerRoad`, `clippedHoles`,
+ * or `extraClippedPolys`). Never moves endpoints over a lower-level road when already covered.
+ */
+export function reconcileLegEndpointsWithClippedJunctionsExperimental(
+  profiles: ReadonlyArray<ConformedRoadProfile>,
+  bindings: ReadonlyArray<ProfileEndpointBinding>,
+  junctions: ReadonlyArray<ComputedJunction>,
+  recomputeNormals?: (p: ConformedRoadProfile) => void,
+  skipProfiles?: ReadonlySet<number>,
+  maxSnapDistM = 6.5
+): number {
+  if (profiles.length === 0 || junctions.length === 0) return 0;
+
+  const isClippedJunction = (j: ComputedJunction): boolean => {
+    if (j.clippedHoles && j.clippedHoles.length > 0) return true;
+    if (j.extraClippedPolys && j.extraClippedPolys.length > 0) return true;
+    if (j.polyEdgeIsCutOverLowerRoad && j.polyEdgeIsCutOverLowerRoad.some(Boolean)) return true;
+    return false;
+  };
+
+  const closestPointOnJunctionBoundary = (
+    j: ComputedJunction,
+    px: number,
+    pz: number
+  ): { x: number; z: number; dist: number; inside: boolean } => {
+    const pieces: Array<{ ox: ReadonlyArray<number>; oz: ReadonlyArray<number>; holes?: ReadonlyArray<{ x: number[]; z: number[] }> }> = [
+      { ox: j.polyX, oz: j.polyZ, holes: j.clippedHoles },
+    ];
+    if (j.extraClippedPolys) {
+      for (let i = 0; i < j.extraClippedPolys.length; i++) {
+        const ep = j.extraClippedPolys[i];
+        pieces.push({ ox: ep.polyX, oz: ep.polyZ, holes: ep.holes });
+      }
+    }
+    let inside = false;
+    let bestD = Infinity;
+    let bestX = px;
+    let bestZ = pz;
+    for (let pi = 0; pi < pieces.length; pi++) {
+      const pc = pieces[pi];
+      const sd = pointToPolygonSignedDistXZ(px, pz, pc.ox, pc.oz);
+      let inPiece = sd <= 0.05;
+      if (inPiece && pc.holes) {
+        for (let hi = 0; hi < pc.holes.length; hi++) {
+          const hsd = pointToPolygonSignedDistXZ(px, pz, pc.holes[hi].x, pc.holes[hi].z);
+          if (hsd < -0.05) {
+            inPiece = false;
+            break;
+          }
+        }
+      }
+      if (inPiece) inside = true;
+      const n = pc.ox.length;
+      for (let e = 0; e < n; e++) {
+        const e1 = (e + 1) % n;
+        const r = pointToSegDist2D(px, pz, pc.ox[e], pc.oz[e], pc.ox[e1], pc.oz[e1]);
+        if (r.dist < bestD) {
+          bestD = r.dist;
+          bestX = r.qx;
+          bestZ = r.qz;
+        }
+      }
+      if (pc.holes) {
+        for (let hi = 0; hi < pc.holes.length; hi++) {
+          const hx = pc.holes[hi].x;
+          const hz = pc.holes[hi].z;
+          for (let e = 0; e < hx.length; e++) {
+            const e1 = (e + 1) % hx.length;
+            const r = pointToSegDist2D(px, pz, hx[e], hz[e], hx[e1], hz[e1]);
+            if (r.dist < bestD) {
+              bestD = r.dist;
+              bestX = r.qx;
+              bestZ = r.qz;
+            }
+          }
+        }
+      }
+    }
+    return { x: bestX, z: bestZ, dist: bestD, inside };
+  };
+
+  let adjusted = 0;
+  for (let pi = 0; pi < profiles.length; pi++) {
+    if (skipProfiles && skipProfiles.has(pi)) continue;
+    const p = profiles[pi];
+    const b = bindings[pi];
+    if (!p || !b || p.count < 2) continue;
+
+    let touched = false;
+    const tryEnd = (atStart: boolean) => {
+      const j = atStart ? b.startJunction : b.endJunction;
+      const vDist = atStart ? (b.startVirtualDistM ?? 0) : (b.endVirtualDistM ?? 0);
+      if (!j || vDist > 0 || !isClippedJunction(j)) return;
+
+      const idx = atStart ? 0 : p.count - 1;
+      const px = p.xs[idx];
+      const pz = p.zs[idx];
+      const res = closestPointOnJunctionBoundary(j, px, pz);
+      if (res.inside || res.dist <= 0.05 || res.dist > maxSnapDistM) return;
+
+      // Move the endpoint to sit cleanly flush (5 cm overlap) with the clipped junction edge
+      // and align Y to the junction surface plane at the snapped contact point.
+      const dx = res.x - px;
+      const dz = res.z - pz;
+      const dLen = Math.hypot(dx, dz) || 1;
+      const nx = res.x + (dx / dLen) * 0.05;
+      const nz = res.z + (dz / dLen) * 0.05;
+      const targetY = evalJunctionSurfaceY(j, nx, nz);
+      const dy = targetY - p.ys[idx];
+
+      const xs = p.xs as Float32Array;
+      const zs = p.zs as Float32Array;
+      const ys = p.ys as Float32Array;
+      const leftYs = p.leftYs as Float32Array;
+      const rightYs = p.rightYs as Float32Array;
+      xs[idx] = nx;
+      zs[idx] = nz;
+      ys[idx] = targetY;
+      leftYs[idx] += dy;
+      rightYs[idx] += dy;
+      touched = true;
+    };
+
+    tryEnd(true);
+    tryEnd(false);
+
+    if (touched) {
+      // Update cumulative arc lengths so UVs stay clean
+      const dists = p.dists as Float32Array;
+      dists[0] = 0;
+      for (let k = 1; k < p.count; k++) {
+        dists[k] = dists[k - 1] + Math.hypot(p.xs[k] - p.xs[k - 1], p.zs[k] - p.zs[k - 1]);
+      }
+      recomputeNormals?.(p);
+      adjusted++;
+    }
+  }
+  return adjusted;
 }

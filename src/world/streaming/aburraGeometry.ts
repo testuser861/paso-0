@@ -72,11 +72,15 @@ import {
   filterExperimentalJunctionNetwork,
   harmonizeChainedDegree2Transitions,
   miterDegree2RoadSeams,
+  reconcileLegEndpointsWithClippedJunctionsExperimental,
 } from './experimental/topologiaCruces';
 import {
   RETAINING_WALL_EXP_TARGET_HEIGHT_M,
+  buildOverpassAbutmentsForTrenchExperimental,
   buildTrenchRetainingWalls,
+  promoteOverTrenchToBridgeExperimental,
   reconcileCutWallsWithGradedTerrain,
+  type OverpassAbutmentSpec,
 } from './experimental/elevacionPuentes';
 import {
   applyExperimentalBifurcationTrim,
@@ -1281,6 +1285,8 @@ export function compactBaseSupertileIndices(
 export interface ConformedRoadProfile {
   road: RenderRoad;
   isBridge: boolean;
+  /** True when promoted from a ground segment to bridge deck over a depressed trench (experimental). */
+  isTrenchOverpass?: boolean;
   halfW: number;
   yOff: number;
   count: number;
@@ -3870,6 +3876,7 @@ export function gradeTerrainHeightsUnderRoads(
     const sdMaxDist = SIDEWALK_WIDTH_M + dilationM + maxShoulderM;
     for (let ji = 0; ji < junctions.length; ji++) {
       const j = junctions[ji];
+      if (j.isBridgeDeck) continue;
       let hasSidewalkLeg = false;
       for (let li = 0; li < j.legs.length; li++) {
         const cls = j.legs[li].roadClass;
@@ -5685,6 +5692,112 @@ function buildRoadAndTunnelData(
  * Builds visual junction polygon meshes (owned by this tile only), collision triangles for
  * TileRoadSurfaceIndex (SURFACE_KIND_ASPHALT, upward normal), and stop line / zebra crosswalk markings.
  */
+function signedRingAreaXZ(xs: ReadonlyArray<number>, zs: ReadonlyArray<number>): number {
+  const n = Math.min(xs.length, zs.length);
+  let sum = 0;
+  for (let i = 0; i < n; i++) {
+    const j = (i + 1) % n;
+    sum += xs[i] * zs[j] - xs[j] * zs[i];
+  }
+  return 0.5 * sum;
+}
+
+function pushOrientedQuad(
+  buf: ArchLayerBuffer,
+  ax: number, ay: number, az: number,
+  bx: number, by: number, bz: number,
+  cx: number, cy: number, cz: number,
+  dx: number, dy: number, dz: number,
+  nx: number, ny: number, nz: number,
+  u0: number, v0: number, u1: number, v1: number,
+  r: number, g: number, b: number
+): void {
+  const ux = bx - ax, uy = by - ay, uz = bz - az;
+  const vx = cx - ax, vy = cy - ay, vz = cz - az;
+  const fx = uy * vz - uz * vy;
+  const fy = uz * vx - ux * vz;
+  const fz = ux * vy - uy * vx;
+  if (fx * nx + fy * ny + fz * nz >= 0) {
+    pushTri(buf, ax, ay, az, bx, by, bz, cx, cy, cz, nx, ny, nz, u0, v0, u1, v0, u1, v1, r, g, b);
+    pushTri(buf, ax, ay, az, cx, cy, cz, dx, dy, dz, nx, ny, nz, u0, v0, u1, v1, u0, v1, r, g, b);
+  } else {
+    pushTri(buf, ax, ay, az, cx, cy, cz, bx, by, bz, nx, ny, nz, u0, v0, u1, v1, u1, v0, r, g, b);
+    pushTri(buf, ax, ay, az, dx, dy, dz, cx, cy, cz, nx, ny, nz, u0, v0, u0, v1, u1, v1, r, g, b);
+  }
+}
+
+function pushOrientedWallPrism(
+  buf: ArchLayerBuffer,
+  cx: number,
+  cz: number,
+  tx: number,
+  tz: number,
+  nx: number,
+  nz: number,
+  halfSpan: number,
+  halfThick: number,
+  botY: number,
+  topY: number,
+  r: number,
+  g: number,
+  b: number
+): void {
+  const c0x = cx - tx * halfSpan - nx * halfThick;
+  const c0z = cz - tz * halfSpan - nz * halfThick;
+  const c1x = cx + tx * halfSpan - nx * halfThick;
+  const c1z = cz + tz * halfSpan - nz * halfThick;
+  const c2x = cx + tx * halfSpan + nx * halfThick;
+  const c2z = cz + tz * halfSpan + nz * halfThick;
+  const c3x = cx - tx * halfSpan + nx * halfThick;
+  const c3z = cz - tz * halfSpan + nz * halfThick;
+  const s = 0.88;
+  const uSpan = Math.max(0.5, (halfSpan * 2) / 3);
+  const vH = Math.max(0.5, (topY - botY) / 3);
+  // Front (+n), back (-n)
+  pushOrientedQuad(buf, c3x, botY, c3z, c2x, botY, c2z, c2x, topY, c2z, c3x, topY, c3z, nx, 0, nz, 0, 0, uSpan, vH, r * s, g * s, b * s);
+  pushOrientedQuad(buf, c1x, botY, c1z, c0x, botY, c0z, c0x, topY, c0z, c1x, topY, c1z, -nx, 0, -nz, 0, 0, uSpan, vH, r * s, g * s, b * s);
+  // End caps (+t, -t)
+  pushOrientedQuad(buf, c2x, botY, c2z, c1x, botY, c1z, c1x, topY, c1z, c2x, topY, c2z, tx, 0, tz, 0, 0, 0.5, vH, r * 0.82, g * 0.82, b * 0.82);
+  pushOrientedQuad(buf, c0x, botY, c0z, c3x, botY, c3z, c3x, topY, c3z, c0x, topY, c0z, -tx, 0, -tz, 0, 0, 0.5, vH, r * 0.82, g * 0.82, b * 0.82);
+  // Top (+Y) & bottom (-Y)
+  pushOrientedQuad(buf, c0x, topY, c0z, c1x, topY, c1z, c2x, topY, c2z, c3x, topY, c3z, 0, 1, 0, 0, 0, uSpan, 0.5, r * 1.03, g * 1.03, b * 1.03);
+  pushOrientedQuad(buf, c3x, botY, c3z, c2x, botY, c2z, c1x, botY, c1z, c0x, botY, c0z, 0, -1, 0, 0, 0, uSpan, 0.5, r * 0.72, g * 0.72, b * 0.72);
+}
+
+function buildOverpassAbutmentsGeometry(
+  specs: ReadonlyArray<OverpassAbutmentSpec>
+): RawNonIndexedGeometryData | null {
+  if (specs.length === 0) return null;
+  const buf = makeLayerBuf();
+  const cR = 0.78, cG = 0.77, cB = 0.74;
+  const wingAngleRad = (30 * Math.PI) / 180;
+  const cosA = Math.cos(wingAngleRad);
+  const sinA = Math.sin(wingAngleRad);
+
+  for (let i = 0; i < specs.length; i++) {
+    const sp = specs[i];
+    const halfT = sp.thicknessM * 0.5;
+    pushOrientedWallPrism(buf, sp.x, sp.z, sp.tx, sp.tz, sp.nx, sp.nz, sp.halfSpanM, halfT, sp.botY, sp.topY, cR, cG, cB);
+    if (sp.wingLenM > 0.25) {
+      const halfWing = sp.wingLenM * 0.5;
+      const wingT = Math.max(0.28, halfT * 0.75);
+      // Left and right wing walls angled 30 deg outward toward the embankment (+n)
+      for (const side of [-1, 1] as const) {
+        const wtx = side * sp.tx * cosA + sp.nx * sinA;
+        const wtz = side * sp.tz * cosA + sp.nz * sinA;
+        const wnx = -wtz;
+        const wnz = wtx;
+        const anchorX = sp.x + side * sp.tx * sp.halfSpanM;
+        const anchorZ = sp.z + side * sp.tz * sp.halfSpanM;
+        const wcx = anchorX + wtx * halfWing;
+        const wcz = anchorZ + wtz * halfWing;
+        pushOrientedWallPrism(buf, wcx, wcz, wtx, wtz, wnx, wnz, halfWing, wingT, sp.botY, sp.topY, cR * 0.96, cG * 0.96, cB * 0.96);
+      }
+    }
+  }
+  return finalizeLayerBuf(buf);
+}
+
 function buildJunctionGeometryAndMarkings(
   junctions: ReadonlyArray<ComputedJunction>,
   gradedGrid: DecodedHeightGrid,
@@ -5696,12 +5809,14 @@ function buildJunctionGeometryAndMarkings(
 ): {
   geometry: RawNonIndexedGeometryData | null;
   markings: RawNonIndexedGeometryData | null;
+  concreteGeometry: RawNonIndexedGeometryData | null;
   collisionTris: Float32Array;
   collisionMeta: Uint8Array;
   triCount: number;
 } {
   const juncBuf = makeLayerBuf();
   const markBuf = makeLayerBuf();
+  const concBuf = makeLayerBuf();
   const triCoords: number[] = [];
   const triMeta: number[] = [];
 
@@ -5850,7 +5965,9 @@ function buildJunctionGeometryAndMarkings(
       pZ: ReadonlyArray<number>,
       pLeg: ReadonlyArray<boolean>,
       tris: ReadonlyArray<number>,
-      holes?: ReadonlyArray<{ x: number[]; z: number[] }>
+      holes?: ReadonlyArray<{ x: number[]; z: number[] }>,
+      pCutOverLower?: ReadonlyArray<boolean>,
+      holeCutFlags?: ReadonlyArray<ReadonlyArray<boolean>>
     ) => {
       let vX: ReadonlyArray<number> = pX;
       let vZ: ReadonlyArray<number> = pZ;
@@ -5868,6 +5985,14 @@ function buildJunctionGeometryAndMarkings(
         vX = allX;
         vZ = allZ;
       }
+
+      const isBridgeDeckJ = Boolean(fixWinding && j.isBridgeDeck);
+      const deckThick = BRIDGE_DECK_THICKNESS_M;
+      const gR = 0.78, gG = 0.77, gB = 0.74;
+      const pR = 0.85, pG = 0.84, pB = 0.81;
+      const pTopR = 0.90, pTopG = 0.89, pTopB = 0.86;
+      // Signed area sign makes outward normals symmetric across tile borders regardless of center offset
+      const outerSign = signedRingAreaXZ(pX, pZ) >= 0 ? 1 : -1;
 
       // Top plain-asphalt sloped polygon deck
       for (let t = 0; t < tris.length; t += 3) {
@@ -5899,11 +6024,41 @@ function buildJunctionGeometryAndMarkings(
           tint, tint, tint
         );
 
+        // Concrete underside soffit for promoted bridge-deck junctions (emitted to concrete buffer, not juncBuf)
+        if (isBridgeDeckJ) {
+          const crossY = (cz - az) * (bx - ax) - (cx - ax) * (bz - az);
+          if (crossY >= 0) {
+            pushTri(
+              concBuf,
+              ax, ay - deckThick, az,
+              cx, cy - deckThick, cz,
+              bx, by - deckThick, bz,
+              -pnx, -pny, -pnz,
+              ax * 0.1, az * 0.1,
+              cx * 0.1, cz * 0.1,
+              bx * 0.1, bz * 0.1,
+              0.68, 0.69, 0.70
+            );
+          } else {
+            pushTri(
+              concBuf,
+              ax, ay - deckThick, az,
+              bx, by - deckThick, bz,
+              cx, cy - deckThick, cz,
+              -pnx, -pny, -pnz,
+              ax * 0.1, az * 0.1,
+              bx * 0.1, bz * 0.1,
+              cx * 0.1, cz * 0.1,
+              0.68, 0.69, 0.70
+            );
+          }
+        }
+
         triCoords.push(ax, ay, az, bx, by, bz, cx, cy, cz);
         triMeta.push(metaByte);
       }
 
-      // Skirts ONLY on outer polygon edges NOT touching a leg or retaining wall, capped <= 0.40 m tall
+      // Outer edges: bridge deck fascia/parapet, cut-over-lower-road vertical slab closure, or earth skirt
       const pCount = pX.length;
       for (let e = 0; e < pCount; e++) {
         if (pLeg[e]) continue;
@@ -5912,24 +6067,56 @@ function buildJunctionGeometryAndMarkings(
         const az = pZ[e];
         const bx = pX[e1];
         const bz = pZ[e1];
-        if (fixWinding && Math.hypot(bx - ax, bz - az) < 0.02) continue;
+        const edgeLen = Math.hypot(bx - ax, bz - az);
+        if (fixWinding && edgeLen < 0.02) continue;
         const yA = evalJunctionSurfaceY(j, ax, az);
         const yB = evalJunctionSurfaceY(j, bx, bz);
+        const isCutEdge = Boolean(fixWinding && pCutOverLower && pCutOverLower[e]);
+
+        const dx = bx - ax;
+        const dz = bz - az;
+        const len = edgeLen || 1;
+        // Deterministic outward normal from polygon winding (independent of tile center)
+        let nx = (dz / len) * outerSign;
+        let nz = (-dx / len) * outerSign;
+        if (!fixWinding) {
+          const mx = 0.5 * (ax + bx) - j.centerX;
+          const mz = 0.5 * (az + bz) - j.centerZ;
+          if (nx * mx + nz * mz < 0) {
+            nx = -nx;
+            nz = -nz;
+          }
+        }
+
+        // Promoted bridge-deck junction: solid concrete slab fascia + parapet curb/rail
+        if (isBridgeDeckJ) {
+          const pt = BRIDGE_PARAPET_THICKNESS_M;
+          const ph = BRIDGE_PARAPET_HEIGHT_M;
+          const aoX = ax + nx * pt, aoZ = az + nz * pt;
+          const boX = bx + nx * pt, boZ = bz + nz * pt;
+          const v0 = 0, v1 = edgeLen * 0.25;
+          // Outer girder fascia + parapet face
+          pushOrientedQuad(concBuf, ax + nx * pt, yA - deckThick, az + nz * pt, boX, yB - deckThick, boZ, boX, yB + ph, boZ, aoX, yA + ph, aoZ, nx, 0, nz, v0, 0, v1, 1, gR, gG, gB);
+          // Inner parapet face
+          pushOrientedQuad(concBuf, bx, yB, bz, ax, yA, az, ax, yA + ph, az, bx, yB + ph, bz, -nx, 0, -nz, v0, 0, v1, 1, pR, pG, pB);
+          // Parapet top cap
+          pushOrientedQuad(concBuf, ax, yA + ph, az, bx, yB + ph, bz, boX, yB + ph, boZ, aoX, yA + ph, aoZ, 0, 1, 0, v0, 0, v1, 0.2, pTopR, pTopG, pTopB);
+          // Underside parapet lip
+          pushOrientedQuad(concBuf, ax, yA - deckThick, az, aoX, yA - deckThick, aoZ, boX, yB - deckThick, boZ, bx, yB - deckThick, bz, 0, -1, 0, v0, 0, v1, 0.2, 0.68, 0.69, 0.70);
+          continue;
+        }
+
+        // Clipped edge overhanging a lower road: emit solid vertical concrete slab closure instead of dangling skirt
+        if (isCutEdge) {
+          const v0 = 0, v1 = edgeLen * 0.25;
+          pushOrientedQuad(concBuf, ax, yA - deckThick, az, bx, yB - deckThick, bz, bx, yB, bz, ax, yA, az, nx, 0, nz, v0, 0, v1, 0.5, gR, gG, gB);
+          continue;
+        }
+
         const tA = sampleLocalTileHeightY(gradedGrid, tileSizeM, ax, az);
         const tB = sampleLocalTileHeightY(gradedGrid, tileSizeM, bx, bz);
         if (yA - tA <= SKIRT_MIN_CLEARANCE_M && yB - tB <= SKIRT_MIN_CLEARANCE_M) continue;
 
-        const dx = bx - ax;
-        const dz = bz - az;
-        const len = Math.hypot(dx, dz) || 1;
-        let nx = dz / len;
-        let nz = -dx / len;
-        const mx = 0.5 * (ax + bx) - j.centerX;
-        const mz = 0.5 * (az + bz) - j.centerZ;
-        if (nx * mx + nz * mz < 0) {
-          nx = -nx;
-          nz = -nz;
-        }
         if (
           fixWinding &&
           hitsAdjacentRoadDeck(0.5 * (ax + bx) + nx * 0.25, 0.5 * (az + bz) + nz * 0.25, 0.5 * (yA + yB))
@@ -5972,17 +6159,57 @@ function buildJunctionGeometryAndMarkings(
           pushTri(juncBuf, ax, yA, az, saX, syA, saZ, sbX, syB, sbZ, nx * 0.85, 0.52, nz * 0.85, 0, 0, 0, 1, 0.12, 1, skirtTint, skirtTint, skirtTint);
         }
       }
+
+      // Close clipped interior holes over lower roads with solid vertical concrete slab thickness
+      if (fixWinding && holes && holeCutFlags) {
+        for (let hi = 0; hi < holes.length; hi++) {
+          const hx = holes[hi].x;
+          const hz = holes[hi].z;
+          const hf = holeCutFlags[hi];
+          if (!hf || hx.length < 3) continue;
+          const holeSign = signedRingAreaXZ(hx, hz) >= 0 ? -1 : 1; // point inward toward hole void
+          for (let e = 0; e < hx.length; e++) {
+            if (!hf[e]) continue;
+            const e1 = (e + 1) % hx.length;
+            const ax = hx[e], az = hz[e];
+            const bx = hx[e1], bz = hz[e1];
+            const edgeLen = Math.hypot(bx - ax, bz - az);
+            if (edgeLen < 0.02) continue;
+            const yA = evalJunctionSurfaceY(j, ax, az);
+            const yB = evalJunctionSurfaceY(j, bx, bz);
+            const hnx = ((bz - az) / edgeLen) * holeSign;
+            const hnz = (-(bx - ax) / edgeLen) * holeSign;
+            pushOrientedQuad(concBuf, ax, yA - deckThick, az, bx, yB - deckThick, bz, bx, yB, bz, ax, yA, az, hnx, 0, hnz, 0, 0, edgeLen * 0.25, 0.5, gR, gG, gB);
+          }
+        }
+      }
     };
 
     const primaryTris =
       j.clippedHoles && j.clippedHoles.length > 0 && j.clippedTriIndices
         ? j.clippedTriIndices
         : j.triIndices;
-    emitPolyPiece(j.polyX, j.polyZ, j.polyEdgeIsLeg, primaryTris, j.clippedHoles);
+    emitPolyPiece(
+      j.polyX,
+      j.polyZ,
+      j.polyEdgeIsLeg,
+      primaryTris,
+      j.clippedHoles,
+      j.polyEdgeIsCutOverLowerRoad,
+      j.cutOverLowerRoadHoleEdges
+    );
     if (j.extraClippedPolys) {
       for (let ep = 0; ep < j.extraClippedPolys.length; ep++) {
         const piece = j.extraClippedPolys[ep];
-        emitPolyPiece(piece.polyX, piece.polyZ, piece.polyEdgeIsLeg, piece.triIndices, piece.holes);
+        emitPolyPiece(
+          piece.polyX,
+          piece.polyZ,
+          piece.polyEdgeIsLeg,
+          piece.triIndices,
+          piece.holes,
+          piece.polyEdgeIsCutOverLowerRoad,
+          piece.cutOverLowerRoadHoleEdges
+        );
       }
     }
 
@@ -6057,6 +6284,7 @@ function buildJunctionGeometryAndMarkings(
   return {
     geometry: finalizeLayerBuf(juncBuf),
     markings: finalizeLayerBuf(markBuf),
+    concreteGeometry: finalizeLayerBuf(concBuf),
     collisionTris: new Float32Array(triCoords),
     collisionMeta: new Uint8Array(triMeta),
     triCount: triMeta.length,
@@ -10006,8 +10234,8 @@ export function buildTileNearGeometryBundle(
   );
   const obstacleIndex = buildTaludObstacleIndex(tile.buildings, roadProfiles, tileSizeM);
   let expDepressedProfiles = useExp ? bridgeSolve.depressedProfiles : undefined;
-  const runExpJunctionClip = () => {
-    if (!useExp || !bridgeSolve.solvedGroups || bridgeSolve.solvedGroups.size === 0) return;
+  const collectWorldDepressedEdges = () => {
+    if (!useExp || !bridgeSolve.solvedGroups || bridgeSolve.solvedGroups.size === 0) return null;
     const worldDepByOsm = new Map<number, SolvedGroupEdge[]>();
     const seenEdgeKey = new Set<string>();
     bridgeSolve.solvedGroups.forEach((sg) => {
@@ -10024,7 +10252,7 @@ export function buildTileNearGeometryBundle(
         arr.push(edge);
       }
     });
-    if (worldDepByOsm.size === 0) return;
+    if (worldDepByOsm.size === 0) return null;
     const worldHalfWByOsm = new Map<number, number>();
     const recordRoads = (list: ReadonlyArray<RenderRoad>) => {
       for (let i = 0; i < list.length; i++) {
@@ -10041,15 +10269,41 @@ export function buildTileNearGeometryBundle(
         if (nt?.renderRoads) recordRoads(nt.renderRoads);
       }
     }
+    return { worldDepByOsm, worldHalfWByOsm };
+  };
+  let expWorldDep = collectWorldDepressedEdges();
+  const runExpOverpassPromoteAndClip = () => {
+    if (!useExp) return;
+    expWorldDep = collectWorldDepressedEdges();
+    if (!expWorldDep) return;
+    // 1) Promote hanging road spans and junctions to bridge deck BEFORE clipping
+    promoteOverTrenchToBridgeExperimental({
+      profiles: roadProfiles,
+      depressedProfiles: expDepressedProfiles ?? new Set<number>(),
+      junctions: junctionNetwork.junctions,
+      worldDepressedEdgesByOsm: expWorldDep.worldDepByOsm,
+      worldRoadHalfWidthByOsm: expWorldDep.worldHalfWByOsm,
+      tileCenterX: tile.centerX,
+      tileCenterZ: tile.centerZ,
+    });
+    // 2) Clip remaining non-bridge junctions overhanging lower-level roads
     clipJunctionsAgainstLowerLevelRoadsExperimental(
       junctionNetwork.junctions,
-      worldDepByOsm,
+      expWorldDep.worldDepByOsm,
       tile.centerX,
       tile.centerZ,
-      { worldRoadHalfWidthByOsm: worldHalfWByOsm }
+      { worldRoadHalfWidthByOsm: expWorldDep.worldHalfWByOsm, skipBridgeDeckJunctions: true }
+    );
+    // 3) Reconcile direct leg endpoints with clipped junction edges to eliminate exposed gaps
+    reconcileLegEndpointsWithClippedJunctionsExperimental(
+      roadProfiles,
+      bindings,
+      junctionNetwork.junctions,
+      recomputeProfileNormals,
+      expDepressedProfiles
     );
   };
-  runExpJunctionClip();
+  runExpOverpassPromoteAndClip();
   const wallProtectedProfiles =
     expDepressedProfiles && expDepressedProfiles.size > 0
       ? new Set<number>([...bridgeSolve.modifiedAccessProfiles, ...expDepressedProfiles])
@@ -10197,7 +10451,7 @@ export function buildTileNearGeometryBundle(
     if (useExp && bridgeSolve.depressedProfiles) {
       expDepressedProfiles = bridgeSolve.depressedProfiles;
     }
-    runExpJunctionClip();
+    runExpOverpassPromoteAndClip();
   }
   snapBorderProfilesToUnownedJunctions(
     roadProfiles,
@@ -10439,6 +10693,29 @@ export function buildTileNearGeometryBundle(
       );
     }
   }
+  const overpassAbutmentGeom =
+    useExp && expWorldDep
+      ? buildOverpassAbutmentsGeometry(
+          buildOverpassAbutmentsForTrenchExperimental({
+            profiles: roadProfiles,
+            depressedProfiles: expDepressedProfiles ?? new Set<number>(),
+            junctions: junctionNetwork.junctions,
+            worldDepressedEdgesByOsm: expWorldDep.worldDepByOsm,
+            worldRoadHalfWidthByOsm: expWorldDep.worldHalfWByOsm,
+            tileCenterX: tile.centerX,
+            tileCenterZ: tile.centerZ,
+            tileSizeM,
+            gradedGrid: finalGradedGrid,
+            sampleHeightY: sampleLocalTileHeightY,
+            deckThicknessM: BRIDGE_DECK_THICKNESS_M,
+            sidewalkWidthM: SIDEWALK_WIDTH_M,
+          })
+        )
+      : null;
+  const finalTunnelPortals = mergeRawNonIndexedGeometry(
+    mergeRawNonIndexedGeometry(tunnelPortals, junctionBuilt.concreteGeometry),
+    overpassAbutmentGeom
+  );
   const terrain = terrainClassic ?? buildTileTerrainGeometryDataCore(
     grid,
     finalGradedHeightsY,
@@ -10559,7 +10836,7 @@ export function buildTileNearGeometryBundle(
     roadMarkings: mergeRawNonIndexedGeometry(junctionBuilt.markings, bridgeMarkings),
     sidewalks,
     bridges,
-    tunnelPortals,
+    tunnelPortals: finalTunnelPortals,
     retainingWalls: retainingWallBuilt.geometry,
     retainingWallSegments: retainingWallBuilt.segments,
     retainingWallPolylines: wallPolylines,
@@ -10951,8 +11228,8 @@ export function buildTileMidGeometryBundle(
   );
   const obstacleIndex = buildTaludObstacleIndex(tile.buildings, roadProfiles, tileSizeM);
   let expDepressedProfiles = useExp ? bridgeSolve.depressedProfiles : undefined;
-  const runExpJunctionClipMid = () => {
-    if (!useExp || !bridgeSolve.solvedGroups || bridgeSolve.solvedGroups.size === 0) return;
+  const collectWorldDepressedEdgesMid = () => {
+    if (!useExp || !bridgeSolve.solvedGroups || bridgeSolve.solvedGroups.size === 0) return null;
     const worldDepByOsm = new Map<number, SolvedGroupEdge[]>();
     const seenEdgeKey = new Set<string>();
     bridgeSolve.solvedGroups.forEach((sg) => {
@@ -10969,7 +11246,7 @@ export function buildTileMidGeometryBundle(
         arr.push(edge);
       }
     });
-    if (worldDepByOsm.size === 0) return;
+    if (worldDepByOsm.size === 0) return null;
     const worldHalfWByOsm = new Map<number, number>();
     const recordRoads = (list: ReadonlyArray<RenderRoad>) => {
       for (let i = 0; i < list.length; i++) {
@@ -10986,15 +11263,37 @@ export function buildTileMidGeometryBundle(
         if (nt?.renderRoads) recordRoads(nt.renderRoads);
       }
     }
+    return { worldDepByOsm, worldHalfWByOsm };
+  };
+  const runExpOverpassPromoteAndClipMid = () => {
+    if (!useExp) return;
+    const expWorldDepMid = collectWorldDepressedEdgesMid();
+    if (!expWorldDepMid) return;
+    promoteOverTrenchToBridgeExperimental({
+      profiles: roadProfiles,
+      depressedProfiles: expDepressedProfiles ?? new Set<number>(),
+      junctions: junctionNetwork.junctions,
+      worldDepressedEdgesByOsm: expWorldDepMid.worldDepByOsm,
+      worldRoadHalfWidthByOsm: expWorldDepMid.worldHalfWByOsm,
+      tileCenterX: tile.centerX,
+      tileCenterZ: tile.centerZ,
+    });
     clipJunctionsAgainstLowerLevelRoadsExperimental(
       junctionNetwork.junctions,
-      worldDepByOsm,
+      expWorldDepMid.worldDepByOsm,
       tile.centerX,
       tile.centerZ,
-      { worldRoadHalfWidthByOsm: worldHalfWByOsm }
+      { worldRoadHalfWidthByOsm: expWorldDepMid.worldHalfWByOsm, skipBridgeDeckJunctions: true }
+    );
+    reconcileLegEndpointsWithClippedJunctionsExperimental(
+      roadProfiles,
+      bindings,
+      junctionNetwork.junctions,
+      recomputeProfileNormals,
+      expDepressedProfiles
     );
   };
-  runExpJunctionClipMid();
+  runExpOverpassPromoteAndClipMid();
   const wallProtectedProfiles =
     expDepressedProfiles && expDepressedProfiles.size > 0
       ? new Set<number>([...bridgeSolve.modifiedAccessProfiles, ...expDepressedProfiles])
@@ -11142,7 +11441,7 @@ export function buildTileMidGeometryBundle(
     if (useExp && bridgeSolve.depressedProfiles) {
       expDepressedProfiles = bridgeSolve.depressedProfiles;
     }
-    runExpJunctionClipMid();
+    runExpOverpassPromoteAndClipMid();
   }
   snapBorderProfilesToUnownedJunctions(
     roadProfiles,

@@ -587,8 +587,12 @@ export interface ClippedJunctionPoly {
   polyX: number[];
   polyZ: number[];
   polyEdgeIsLeg: boolean[];
+  /** For each outer polygon edge `i -> (i+1)%N`, true if newly cut facing a lower-level road (never overloaded into polyEdgeIsLeg). */
+  polyEdgeIsCutOverLowerRoad?: boolean[];
   /** Optional interior hole rings in tile-local XZ. */
   holes?: Array<{ x: number[]; z: number[] }>;
+  /** Parallel per-hole edge flags marking edges carved over a lower-level road. */
+  cutOverLowerRoadHoleEdges?: boolean[][];
   /** Triangulated indices into concat(outer, ...holes) with upward (+Y) winding. */
   triIndices: number[];
 }
@@ -635,6 +639,12 @@ export interface ComputedJunction {
   clippedTriIndices?: number[];
   /** Optional additional disconnected polygons retained after clipping over a lower-level road (experimental). */
   extraClippedPolys?: ClippedJunctionPoly[];
+  /** For each outer polygon edge `i -> (i+1)%N`, true if newly cut facing a lower-level road (experimental, separate from polyEdgeIsLeg). */
+  polyEdgeIsCutOverLowerRoad?: boolean[];
+  /** Parallel per-hole edge flags marking edges carved over a lower-level road (experimental). */
+  cutOverLowerRoadHoleEdges?: boolean[][];
+  /** True when the junction hangs over a depressed trench and is promoted to a bridge deck (experimental). */
+  isBridgeDeck?: boolean;
   /** True if a traffic signal lies within JUNCTION_SIGNAL_RADIUS_M of junction center */
   hasTrafficSignal?: boolean;
   /** Optional undirected edge keys pruned as buried dead-end overshoot stubs (skipped during road emission) */

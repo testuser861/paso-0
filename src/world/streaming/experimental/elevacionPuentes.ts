@@ -2676,3 +2676,450 @@ export function straightenANivelBridgeNodes(
   }
   return { adjustedAccess, maxBridgeSlope: bestSlope };
 }
+
+// ============================================================================
+// Overpass promotion & trench abutments/wing walls (experimental, gen 55)
+// ============================================================================
+
+export const TRENCH_OVERPASS_MIN_CLEARANCE_M = 2.0;
+
+export interface PromoteOverTrenchInput {
+  profiles: ReadonlyArray<ConformedRoadProfile>;
+  depressedProfiles: ReadonlySet<number>;
+  junctions: ReadonlyArray<ComputedJunction>;
+  worldDepressedEdgesByOsm: ReadonlyMap<number, ReadonlyArray<SolvedGroupEdge>>;
+  worldRoadHalfWidthByOsm?: ReadonlyMap<number, number>;
+  tileCenterX: number;
+  tileCenterZ: number;
+  minClearanceM?: number;
+}
+
+export interface PromoteOverTrenchResult {
+  promotedProfileIndices: Set<number>;
+  promotedJunctionIds: Set<string>;
+}
+
+interface WorldDepSegFlat {
+  osmId: number;
+  ax: number;
+  az: number;
+  ay: number;
+  bx: number;
+  bz: number;
+  by: number;
+  halfW: number;
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+}
+
+function flattenWorldDepressedSegs(
+  worldDepressedEdgesByOsm: ReadonlyMap<number, ReadonlyArray<SolvedGroupEdge>>,
+  worldRoadHalfWidthByOsm?: ReadonlyMap<number, number>
+): WorldDepSegFlat[] {
+  const segs: WorldDepSegFlat[] = [];
+  worldDepressedEdgesByOsm.forEach((list) => {
+    for (let i = 0; i < list.length; i++) {
+      const e = list[i];
+      if (e.xs.length < 2) continue;
+      const hw = worldRoadHalfWidthByOsm?.get(e.osmId) ?? e.halfW;
+      for (let k = 0; k < e.xs.length - 1; k++) {
+        const ax = e.xs[k];
+        const az = e.zs[k];
+        const ay = e.ys[k];
+        const bx = e.xs[k + 1];
+        const bz = e.zs[k + 1];
+        const by = e.ys[k + 1];
+        segs.push({
+          osmId: e.osmId,
+          ax,
+          az,
+          ay,
+          bx,
+          bz,
+          by,
+          halfW: hw,
+          minX: Math.min(ax, bx) - hw,
+          maxX: Math.max(ax, bx) + hw,
+          minZ: Math.min(az, bz) - hw,
+          maxZ: Math.max(az, bz) + hw,
+        });
+      }
+    }
+  });
+  return segs;
+}
+
+function pointInRingXZLocal(
+  px: number,
+  pz: number,
+  xs: ReadonlyArray<number>,
+  zs: ReadonlyArray<number>
+): boolean {
+  const n = Math.min(xs.length, zs.length);
+  let inside = false;
+  for (let i = 0, j = n - 1; i < n; j = i++) {
+    const xi = xs[i];
+    const zi = zs[i];
+    const xj = xs[j];
+    const zj = zs[j];
+    if ((zi > pz) !== (zj > pz) && px < ((xj - xi) * (pz - zi)) / (zj - zi + 1e-12) + xi) {
+      inside = !inside;
+    }
+  }
+  return inside;
+}
+
+/**
+ * Promotes any ground vehicular road profile or junction that hangs above a depressed (`hunde`)
+ * trench corridor to bridge-deck status (`isBridge = true, isTrenchOverpass = true` on profiles;
+ * `isBridgeDeck = true` on junctions).
+ *
+ * Strictly general and world-space: uses world depressed corridor segments so both tiles sharing
+ * a border make the same classification, never uses OSM IDs or fixed coordinates, and ignores
+ * sunken co-level junctions (`deckY - depY < minClearanceM`).
+ */
+export function promoteOverTrenchToBridgeExperimental(
+  input: PromoteOverTrenchInput
+): PromoteOverTrenchResult {
+  const {
+    profiles,
+    depressedProfiles,
+    junctions,
+    worldDepressedEdgesByOsm,
+    worldRoadHalfWidthByOsm,
+    tileCenterX,
+    tileCenterZ,
+    minClearanceM = TRENCH_OVERPASS_MIN_CLEARANCE_M,
+  } = input;
+
+  const promotedProfileIndices = new Set<number>();
+  const promotedJunctionIds = new Set<string>();
+  const segs = flattenWorldDepressedSegs(worldDepressedEdgesByOsm, worldRoadHalfWidthByOsm);
+  if (segs.length === 0) return { promotedProfileIndices, promotedJunctionIds };
+
+  const centerlineClrM = Math.max(2.5, minClearanceM);
+
+  // 1) Promote hanging vehicular road profiles over depressed carriageways
+  for (let pi = 0; pi < profiles.length; pi++) {
+    if (depressedProfiles.has(pi)) continue;
+    const p = profiles[pi];
+    if (!p || p.count < 2 || p.isBridge || p.road.tunnel || p.road.roadClass > MAX_VEHICULAR_ROAD_CLASS) continue;
+
+    let totalLen = 0;
+    let overLen = 0;
+    let crossesCenterline = false;
+    for (let k = 0; k < p.count - 1; k++) {
+      const ax = p.xs[k] + tileCenterX;
+      const az = p.zs[k] + tileCenterZ;
+      const bx = p.xs[k + 1] + tileCenterX;
+      const bz = p.zs[k + 1] + tileCenterZ;
+      const segLen = Math.hypot(bx - ax, bz - az);
+      totalLen += segLen;
+      const mx = 0.5 * (ax + bx);
+      const mz = 0.5 * (az + bz);
+      const my = 0.5 * (p.ys[k] + p.ys[k + 1]);
+      let segOver = false;
+      for (let si = 0; si < segs.length; si++) {
+        const s = segs[si];
+        if (s.osmId === p.road.osmId) continue;
+        const pad = p.halfW;
+        if (mx < s.minX - pad || mx > s.maxX + pad || mz < s.minZ - pad || mz > s.maxZ + pad) continue;
+        const r = pointToSegDist2D(mx, mz, s.ax, s.az, s.bx, s.bz);
+        const depY = s.ay + (s.by - s.ay) * r.t;
+        const clearance = my - depY;
+        if (clearance >= minClearanceM && r.dist <= s.halfW + p.halfW - 0.1) {
+          segOver = true;
+          if (clearance >= centerlineClrM && r.dist <= s.halfW + 0.5) {
+            crossesCenterline = true;
+          }
+        }
+      }
+      if (segOver) overLen += segLen;
+    }
+
+    if (
+      overLen > 0 &&
+      (crossesCenterline || overLen / Math.max(1e-4, totalLen) >= 0.45 || (totalLen <= 12.0 && overLen >= 0.2))
+    ) {
+      const mutableP = p as { isBridge: boolean; isTrenchOverpass?: boolean };
+      mutableP.isBridge = true;
+      mutableP.isTrenchOverpass = true;
+      promotedProfileIndices.add(pi);
+    }
+  }
+
+  // 2) Promote hanging junctions over depressed carriageways (leaves co-level sunken junctions intact)
+  for (let ji = 0; ji < junctions.length; ji++) {
+    const j = junctions[ji];
+    if (j.isBridgeDeck || j.polyX.length < 3) continue;
+    const jMinWX = j.minX + tileCenterX;
+    const jMaxWX = j.maxX + tileCenterX;
+    const jMinWZ = j.minZ + tileCenterZ;
+    const jMaxWZ = j.maxZ + tileCenterZ;
+    let hangsOver = false;
+    for (let si = 0; si < segs.length && !hangsOver; si++) {
+      const s = segs[si];
+      if (s.maxX < jMinWX || s.minX > jMaxWX || s.maxZ < jMinWZ || s.minZ > jMaxWZ) continue;
+      // Sample depressed segment points across its length to detect overlap cleanly
+      const segLen = Math.hypot(s.bx - s.ax, s.bz - s.az);
+      const steps = Math.max(1, Math.min(8, Math.ceil(segLen / 3.0)));
+      for (let st = 0; st <= steps; st++) {
+        const t = st / steps;
+        const wx = s.ax + (s.bx - s.ax) * t;
+        const wz = s.az + (s.bz - s.az) * t;
+        const depY = s.ay + (s.by - s.ay) * t;
+        const lx = wx - tileCenterX;
+        const lz = wz - tileCenterZ;
+        if (lx < j.minX - s.halfW || lx > j.maxX + s.halfW || lz < j.minZ - s.halfW || lz > j.maxZ + s.halfW) continue;
+        const jY = evalJunctionSurfaceY(j, lx, lz);
+        if (jY - depY < minClearanceM) continue;
+        if (pointInRingXZLocal(lx, lz, j.polyX, j.polyZ)) {
+          hangsOver = true;
+          break;
+        }
+        // Check if depressed edge penetrates the junction polygon
+        for (let e = 0; e < j.polyX.length; e++) {
+          const e1 = (e + 1) % j.polyX.length;
+          if (pointToSegDist2D(lx, lz, j.polyX[e], j.polyZ[e], j.polyX[e1], j.polyZ[e1]).dist <= s.halfW) {
+            hangsOver = true;
+            break;
+          }
+        }
+        if (hangsOver) break;
+      }
+    }
+    if (hangsOver) {
+      (j as { isBridgeDeck?: boolean }).isBridgeDeck = true;
+      promotedJunctionIds.add(j.id);
+    }
+  }
+
+  return { promotedProfileIndices, promotedJunctionIds };
+}
+
+export interface OverpassAbutmentSpec {
+  /** Tile-local center of abutment wall base line */
+  x: number;
+  z: number;
+  /** Unit tangent direction along the abutment face (across bridge width) */
+  tx: number;
+  tz: number;
+  /** Unit outward normal pointing away from the trench / toward ground embankment */
+  nx: number;
+  nz: number;
+  /** Half-width of the abutment wall (meters) */
+  halfSpanM: number;
+  /** Top elevation matching bridge deck soffit (y - deckThickness) */
+  topY: number;
+  /** Bottom elevation buried below trench floor / ground */
+  botY: number;
+  /** Wall thickness (meters) */
+  thicknessM: number;
+  /** Angled wing wall length on each flank (meters) */
+  wingLenM: number;
+}
+
+export interface BuildOverpassAbutmentsInput {
+  profiles: ReadonlyArray<ConformedRoadProfile>;
+  depressedProfiles: ReadonlySet<number>;
+  junctions: ReadonlyArray<ComputedJunction>;
+  worldDepressedEdgesByOsm: ReadonlyMap<number, ReadonlyArray<SolvedGroupEdge>>;
+  worldRoadHalfWidthByOsm?: ReadonlyMap<number, number>;
+  tileCenterX: number;
+  tileCenterZ: number;
+  tileSizeM: number;
+  gradedGrid: DecodedHeightGrid;
+  sampleHeightY: (grid: DecodedHeightGrid, tileSizeM: number, lx: number, lz: number) => number;
+  deckThicknessM: number;
+  sidewalkWidthM: number;
+  minClearanceM?: number;
+}
+
+/**
+ * Generates vertical concrete abutments (`estribos`) and wing walls (`aletas`) down to the
+ * trench floor/walls for bridge spans and promoted bridge-deck junctions crossing a depressed trench.
+ *
+ * Strictly guarantees abutments sit outside every depressed carriageway so lower-level traffic
+ * is never obstructed.
+ */
+export function buildOverpassAbutmentsForTrenchExperimental(
+  input: BuildOverpassAbutmentsInput
+): OverpassAbutmentSpec[] {
+  const {
+    profiles,
+    depressedProfiles,
+    junctions,
+    worldDepressedEdgesByOsm,
+    worldRoadHalfWidthByOsm,
+    tileCenterX,
+    tileCenterZ,
+    tileSizeM,
+    gradedGrid,
+    sampleHeightY,
+    deckThicknessM,
+    sidewalkWidthM,
+    minClearanceM = TRENCH_OVERPASS_MIN_CLEARANCE_M,
+  } = input;
+
+  const segs = flattenWorldDepressedSegs(worldDepressedEdgesByOsm, worldRoadHalfWidthByOsm);
+  if (segs.length === 0) return [];
+
+  const halfTile = tileSizeM * 0.5;
+  const specs: OverpassAbutmentSpec[] = [];
+
+  const queryDepressedAt = (
+    wx: number,
+    wz: number,
+    refY: number,
+    extraPad: number
+  ): { hit: boolean; dist: number; depY: number; halfW: number } => {
+    let hit = false;
+    let bestD = Infinity;
+    let bestY = refY;
+    let bestHW = 3.5;
+    for (let i = 0; i < segs.length; i++) {
+      const s = segs[i];
+      const pad = extraPad;
+      if (wx < s.minX - pad || wx > s.maxX + pad || wz < s.minZ - pad || wz > s.maxZ + pad) continue;
+      const r = pointToSegDist2D(wx, wz, s.ax, s.az, s.bx, s.bz);
+      const dy = s.ay + (s.by - s.ay) * r.t;
+      if (refY - dy < minClearanceM) continue;
+      if (r.dist < bestD) {
+        bestD = r.dist;
+        bestY = dy;
+        bestHW = s.halfW;
+      }
+      if (r.dist <= s.halfW + extraPad) {
+        hit = true;
+      }
+    }
+    return { hit, dist: bestD, depY: bestY, halfW: bestHW };
+  };
+
+  const blocksDepressedRoad = (lx: number, lz: number, deckY: number, halfSpan: number): boolean => {
+    const wx = lx + tileCenterX;
+    const wz = lz + tileCenterZ;
+    const q = queryDepressedAt(wx, wz, deckY, halfSpan + 0.55);
+    return q.dist < q.halfW + 0.55;
+  };
+
+  const tryPush = (spec: OverpassAbutmentSpec) => {
+    if (spec.topY - spec.botY < 0.8) return;
+    if (Math.abs(spec.x) > halfTile - 0.5 || Math.abs(spec.z) > halfTile - 0.5) return;
+    if (blocksDepressedRoad(spec.x, spec.z, spec.topY + deckThicknessM, 0)) return;
+    for (let i = 0; i < specs.length; i++) {
+      if (Math.hypot(specs[i].x - spec.x, specs[i].z - spec.z) < 2.5) return;
+    }
+    specs.push(spec);
+  };
+
+  // 1) Abutments where bridge profiles leave the depressed trench onto embankment
+  for (let pi = 0; pi < profiles.length; pi++) {
+    if (depressedProfiles.has(pi)) continue;
+    const p = profiles[pi];
+    if (!p || !p.isBridge || p.count < 2) continue;
+    const swW = p.road.roadClass >= 1 && p.road.roadClass <= 3 ? sidewalkWidthM : 0;
+
+    for (let k = 0; k < p.count - 1; k++) {
+      const ax = p.xs[k];
+      const az = p.zs[k];
+      const bx = p.xs[k + 1];
+      const bz = p.zs[k + 1];
+      const ay = p.ys[k];
+      const by = p.ys[k + 1];
+      const qA = queryDepressedAt(ax + tileCenterX, az + tileCenterZ, ay, 0.5);
+      const qB = queryDepressedAt(bx + tileCenterX, bz + tileCenterZ, by, 0.5);
+      if (qA.hit === qB.hit) continue;
+
+      // Ground side is the endpoint outside the depressed trench
+      const inIsA = qA.hit;
+      const gx = inIsA ? bx : ax;
+      const gz = inIsA ? bz : az;
+      const gy = inIsA ? by : ay;
+      const ix = inIsA ? ax : bx;
+      const iz = inIsA ? az : bz;
+      const dx = gx - ix;
+      const dz = gz - iz;
+      const dLen = Math.hypot(dx, dz) || 1;
+      const nx = dx / dLen;
+      const nz = dz / dLen;
+      // Slide slightly outside the depressed carriageway edge if still close
+      const qG = queryDepressedAt(gx + tileCenterX, gz + tileCenterZ, gy, 0.6);
+      const pushOut = qG.dist < qG.halfW + 0.75 ? qG.halfW + 0.85 - qG.dist : 0;
+      const cx = gx + nx * pushOut;
+      const cz = gz + nz * pushOut;
+      const tx = -nz;
+      const tz = nx;
+      const floorY = Math.min(
+        sampleHeightY(gradedGrid, tileSizeM, cx, cz),
+        Math.min(qA.depY, qB.depY)
+      );
+      tryPush({
+        x: cx,
+        z: cz,
+        tx,
+        tz,
+        nx,
+        nz,
+        halfSpanM: Math.max(2.0, p.halfW + swW * 0.5),
+        topY: gy - deckThicknessM + 0.05,
+        botY: floorY - 1.0,
+        thicknessM: 0.9,
+        wingLenM: 3.0,
+      });
+    }
+  }
+
+  // 2) Vertical abutments on non-leg edges of promoted bridge-deck junctions adjacent to the trench
+  for (let ji = 0; ji < junctions.length; ji++) {
+    const j = junctions[ji];
+    if (!j.isBridgeDeck || j.polyX.length < 3) continue;
+    const n = j.polyX.length;
+    for (let e = 0; e < n; e++) {
+      if (j.polyEdgeIsLeg[e]) continue;
+      const e1 = (e + 1) % n;
+      const ax = j.polyX[e];
+      const az = j.polyZ[e];
+      const bx = j.polyX[e1];
+      const bz = j.polyZ[e1];
+      const edgeLen = Math.hypot(bx - ax, bz - az);
+      if (edgeLen < 2.2) continue;
+      const mx = 0.5 * (ax + bx);
+      const mz = 0.5 * (az + bz);
+      const deckY = evalJunctionSurfaceY(j, mx, mz);
+      const q = queryDepressedAt(mx + tileCenterX, mz + tileCenterZ, deckY, 3.5);
+      if (!q.hit || q.dist < q.halfW + 0.65) continue;
+
+      const tx = (bx - ax) / edgeLen;
+      const tz = (bz - az) / edgeLen;
+      // CCW outer edge outward normal is (tz, -tx)
+      let nx = tz;
+      let nz = -tx;
+      const cx0 = mx - j.centerX;
+      const cz0 = mz - j.centerZ;
+      if (nx * cx0 + nz * cz0 < 0) {
+        nx = -nx;
+        nz = -nz;
+      }
+      const floorY = Math.min(sampleHeightY(gradedGrid, tileSizeM, mx, mz), q.depY);
+      tryPush({
+        x: mx,
+        z: mz,
+        tx,
+        tz,
+        nx,
+        nz,
+        halfSpanM: Math.min(6.0, edgeLen * 0.45),
+        topY: deckY - deckThicknessM + 0.05,
+        botY: floorY - 1.0,
+        thicknessM: 0.85,
+        wingLenM: 2.6,
+      });
+    }
+  }
+
+  return specs;
+}
+

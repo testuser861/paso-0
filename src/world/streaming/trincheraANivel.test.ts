@@ -6,15 +6,22 @@ import {
   computeAndenesPlantaPolygonsMm,
 } from './experimental/andenesPlanta';
 import {
+  buildOverpassAbutmentsForTrenchExperimental,
   buildTrenchRetainingWalls,
+  promoteOverTrenchToBridgeExperimental,
   reconcileCutWallsWithGradedTerrain,
   straightenANivelBridgeNodes,
   TRENCH_WALL_MIN_DEPTH_M,
   type StraightenANivelEdgeLike,
   type StraightenANivelNodeLike,
 } from './experimental/elevacionPuentes';
+import {
+  clipJunctionsAgainstLowerLevelRoadsExperimental,
+  reconcileLegEndpointsWithClippedJunctionsExperimental,
+} from './experimental/topologiaCruces';
+import type { SolvedGroupEdge } from './bridgeSolver';
 import { lowerTerrainUnderFinalSurfaces, TERRAIN_SURFACE_CLEARANCE_M } from './experimental/terrenoPlanta';
-import type { ComputedJunction } from './roadJunctions';
+import type { ComputedJunction, ProfileEndpointBinding } from './roadJunctions';
 import type { DecodedHeightGrid } from './types';
 
 function makeFlatGrid(tileSizeM: number, spacingM: number, heightY: number): DecodedHeightGrid {
@@ -619,3 +626,184 @@ test('reconcileCutWallsWithGradedTerrain clamps trench wall tops to graded terra
     }
   }
 });
+
+function makeWorldDepMap(
+  osmId: number,
+  xs: number[],
+  zs: number[],
+  ys: number[],
+  halfW: number
+): Map<number, SolvedGroupEdge[]> {
+  const edge: SolvedGroupEdge = {
+    edgeKey: `e_${osmId}`,
+    osmId,
+    halfW,
+    xs: Float64Array.from(xs),
+    zs: Float64Array.from(zs),
+    ys: Float64Array.from(ys),
+  } as unknown as SolvedGroupEdge;
+  return new Map([[osmId, [edge]]]);
+}
+
+test('promoteOverTrenchToBridgeExperimental promotes hanging spans and junctions while ignoring co-level and distant roads', () => {
+  const depMap = makeWorldDepMap(9001, [-40, 40], [0, 0], [93, 93], 4.0);
+  // Crossing upper road (N-S at x = 0, y = 100) -> MUST be promoted
+  const crossing = makeStraightDepressedProfile(9002, -20, 20, 0, 3.5, 1, 21, () => 0, 100);
+  for (let i = 0; i < crossing.count; i++) {
+    const tmp = crossing.xs[i];
+    (crossing.xs as Float32Array)[i] = crossing.zs[i];
+    (crossing.zs as Float32Array)[i] = tmp;
+  }
+  // Distant parallel road at z = 35 -> must NOT be promoted
+  const distant = makeStraightDepressedProfile(9003, -30, 30, 35, 3.5, 1, 21, () => 0, 100);
+  // Depressed road itself -> must NOT be promoted
+  const depProf = makeStraightDepressedProfile(9001, -40, 40, 0, 4.0, 1, 21, () => 7.0, 100);
+
+  const hangingJ = makeTestJunction('j_hang', 0, 0, 100, [-8, 8, 8, -8], [-8, -8, 8, 8]);
+  const sunkenJ = makeTestJunction('j_sunk', 0, 0, 93, [-8, 8, 8, -8], [-8, -8, 8, 8]);
+
+  const res = promoteOverTrenchToBridgeExperimental({
+    profiles: [depProf, crossing, distant],
+    depressedProfiles: new Set([0]),
+    junctions: [hangingJ, sunkenJ],
+    worldDepressedEdgesByOsm: depMap,
+    tileCenterX: 0,
+    tileCenterZ: 0,
+  });
+
+  assert.equal(res.promotedProfileIndices.has(0), false, 'depressed profile must not be promoted');
+  assert.equal(res.promotedProfileIndices.has(1), true, 'crossing profile must be promoted');
+  assert.equal(res.promotedProfileIndices.has(2), false, 'distant parallel profile must not be promoted');
+  assert.equal(crossing.isBridge, true);
+  assert.equal(crossing.isTrenchOverpass, true);
+  assert.equal(distant.isBridge, false);
+  assert.equal(res.promotedJunctionIds.has('j_hang'), true, 'hanging junction must be promoted');
+  assert.equal(res.promotedJunctionIds.has('j_sunk'), false, 'co-level sunken junction must not be promoted');
+  assert.equal(hangingJ.isBridgeDeck, true);
+  assert.equal(Boolean(sunkenJ.isBridgeDeck), false);
+});
+
+test('clipJunctionsAgainstLowerLevelRoadsExperimental separates polyEdgeIsCutOverLowerRoad from polyEdgeIsLeg and skips bridge decks', () => {
+  const depMap = makeWorldDepMap(9101, [-40, 40], [0, 0], [93, 93], 3.5);
+  // Regular upper junction overhanging depressed road on its south half (clipped, not promoted)
+  const jRegular = makeTestJunction(
+    'j_clip_sep',
+    0,
+    10,
+    100,
+    [-12, 12, 12, -12],
+    [-2, -2, 22, 22]
+  );
+  jRegular.polyEdgeIsLeg = [false, false, true, false];
+  // Promoted bridge-deck junction centered directly over depressed road -> MUST be skipped
+  const jBridge = makeTestJunction(
+    'j_bridge_skip',
+    0,
+    0,
+    100,
+    [-12, 12, 12, -12],
+    [-12, -12, 12, 12]
+  );
+  jBridge.isBridgeDeck = true;
+
+  const clipped = clipJunctionsAgainstLowerLevelRoadsExperimental(
+    [jRegular, jBridge],
+    depMap,
+    0,
+    0,
+    { skipBridgeDeckJunctions: true }
+  );
+
+  assert.equal(clipped, 1, 'only non-bridge junction should be clipped');
+  assert.equal(jBridge.polyX.length, 4, 'bridge deck junction polygon must stay unclipped');
+  assert.ok(jRegular.polyEdgeIsCutOverLowerRoad, 'cut flags array must be populated');
+  assert.equal(jRegular.polyEdgeIsCutOverLowerRoad!.length, jRegular.polyX.length);
+  let cutCount = 0;
+  for (let i = 0; i < jRegular.polyX.length; i++) {
+    if (jRegular.polyEdgeIsCutOverLowerRoad![i]) {
+      cutCount++;
+      assert.equal(
+        jRegular.polyEdgeIsLeg[i],
+        false,
+        `cut edge ${i} must NOT overload polyEdgeIsLeg=true`
+      );
+    }
+  }
+  assert.ok(cutCount > 0, 'expected at least one clipped edge flagged as cutOverLowerRoad');
+});
+
+test('reconcileLegEndpointsWithClippedJunctionsExperimental snaps exposed leg flush into clipped junction boundary', () => {
+  const j = makeTestJunction(
+    'j_rec',
+    0,
+    12,
+    100,
+    [-10, 10, 10, -10],
+    [4, 4, 20, 20]
+  );
+  j.polyEdgeIsCutOverLowerRoad = [true, false, false, false];
+  // Leg starts at z = 1.5 (2.5 m gap outside the clipped z = 4 edge!) and runs to z = -20
+  const leg = makeStraightDepressedProfile(9201, -20, 1.5, 0, 3.0, 1, 10, () => 0, 100);
+  for (let i = 0; i < leg.count; i++) {
+    const tmp = leg.xs[i];
+    (leg.xs as Float32Array)[i] = leg.zs[i];
+    (leg.zs as Float32Array)[i] = tmp;
+  }
+  const binding = {
+    startJunction: null,
+    startLeg: null,
+    endJunction: j,
+    endLeg: { cutX: 0, cutZ: 1.5 },
+    startVirtualDistM: 0,
+    endVirtualDistM: 0,
+  } as unknown as ProfileEndpointBinding;
+
+  const adjusted = reconcileLegEndpointsWithClippedJunctionsExperimental([leg], [binding], [j]);
+  assert.equal(adjusted, 1);
+  const last = leg.count - 1;
+  assert.ok(
+    leg.zs[last] >= 4.0 && leg.zs[last] <= 4.1,
+    `expected leg end snapped flush into junction (4.00..4.10), got z=${leg.zs[last].toFixed(3)}`
+  );
+  assert.ok(Math.abs(leg.ys[last] - 100) < 0.05);
+});
+
+test('buildOverpassAbutmentsForTrenchExperimental places abutments strictly outside depressed carriageway', () => {
+  const tileSizeM = 200;
+  const graded = makeFlatGrid(tileSizeM, 4, 93.0);
+  const depMap = makeWorldDepMap(9301, [-50, 50], [0, 0], [93, 93], 4.0);
+  const overpass = makeStraightDepressedProfile(9302, -25, 25, 0, 3.5, 1, 21, () => 0, 100);
+  for (let i = 0; i < overpass.count; i++) {
+    const tmp = overpass.xs[i];
+    (overpass.xs as Float32Array)[i] = overpass.zs[i];
+    (overpass.zs as Float32Array)[i] = tmp;
+  }
+  overpass.isBridge = true;
+  overpass.isTrenchOverpass = true;
+
+  const specs = buildOverpassAbutmentsForTrenchExperimental({
+    profiles: [overpass],
+    depressedProfiles: new Set<number>(),
+    junctions: [],
+    worldDepressedEdgesByOsm: depMap,
+    tileCenterX: 0,
+    tileCenterZ: 0,
+    tileSizeM,
+    gradedGrid: graded,
+    sampleHeightY: sampleConstGrid,
+    deckThicknessM: 1.0,
+    sidewalkWidthM: 2.0,
+  });
+
+  assert.equal(specs.length, 2, `expected 2 abutments (one on each bank), got ${specs.length}`);
+  for (const sp of specs) {
+    assert.ok(
+      Math.abs(sp.z) >= 4.55,
+      `abutment at z=${sp.z.toFixed(2)} must stay outside depressed carriageway (halfW=4.0 + margin)`
+    );
+    assert.ok(sp.botY <= 92.5, `abutment footing must extend below trench floor, got botY=${sp.botY.toFixed(2)}`);
+    assert.ok(Math.abs(sp.topY - 99.05) < 0.1, `expected abutment top near soffit 99.05, got ${sp.topY.toFixed(2)}`);
+    assert.ok(sp.wingLenM > 0, 'expected wing walls on trench abutment');
+  }
+});
+
