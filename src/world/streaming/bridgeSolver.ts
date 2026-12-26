@@ -4124,7 +4124,7 @@ export function solveBridgeProfilesFromApproaches(
   let loweredJunctionIds: Set<string> | undefined;
   let modifiedSideStreetProfiles: Set<number> | undefined;
   let insufficientDepressedSideStreets: DepressedSideStreetShortfall[] | undefined;
-  if (experimental && depressedProfiles.size > 0 && junctions && junctions.length > 0) {
+  if (experimental && (depressedProfiles.size > 0 || desnivelDepByOsm.size > 0) && junctions && junctions.length > 0) {
     const rampLowerRes = lowerJunctionsForDepressedRampsExperimental(
       profiles,
       bindings,

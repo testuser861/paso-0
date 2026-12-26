@@ -583,6 +583,16 @@ export interface JunctionCornerCurve {
   effectiveRadiusM: number;
 }
 
+export interface ClippedJunctionPoly {
+  polyX: number[];
+  polyZ: number[];
+  polyEdgeIsLeg: boolean[];
+  /** Optional interior hole rings in tile-local XZ. */
+  holes?: Array<{ x: number[]; z: number[] }>;
+  /** Triangulated indices into concat(outer, ...holes) with upward (+Y) winding. */
+  triIndices: number[];
+}
+
 export interface ComputedJunction {
   id: string;
   /** Global world center XZ */
@@ -619,6 +629,12 @@ export interface ComputedJunction {
   usedConvexHull: boolean;
   /** Triangulated polygon indices into (polyX, polyZ) — triples */
   triIndices: number[];
+  /** Optional interior hole rings carved when clipping over a lower-level road (experimental). */
+  clippedHoles?: Array<{ x: number[]; z: number[] }>;
+  /** When `clippedHoles` is present, top-surface triangle indices into concat(polyX/Z, ...clippedHoles). */
+  clippedTriIndices?: number[];
+  /** Optional additional disconnected polygons retained after clipping over a lower-level road (experimental). */
+  extraClippedPolys?: ClippedJunctionPoly[];
   /** True if a traffic signal lies within JUNCTION_SIGNAL_RADIUS_M of junction center */
   hasTrafficSignal?: boolean;
   /** Optional undirected edge keys pruned as buried dead-end overshoot stubs (skipped during road emission) */
@@ -638,7 +654,7 @@ export function evalJunctionSurfaceY(
  * Fits a width-weighted least-squares plane `y = a + bx*(x-cx) + bz*(z-cz)` to leg cut-point heights,
  * clamping the gradient magnitude to `maxSlope` (default 12%). Falls back gracefully for collinear/2-leg cases.
  */
-function fitJunctionPlane(
+export function fitJunctionPlane(
   cx: number,
   cz: number,
   ptsX: ReadonlyArray<number>,
@@ -2800,7 +2816,8 @@ export function bindCrossBorderJunctionLegs(
   profiles: ReadonlyArray<MinimalRoadProfile>,
   bindings: ProfileEndpointBinding[],
   junctions: ReadonlyArray<ComputedJunction>,
-  tileSizeM: number
+  tileSizeM: number,
+  skipProfiles?: ReadonlySet<number>
 ): number {
   if (junctions.length === 0) return 0;
   const half = tileSizeM * 0.5;
@@ -2845,6 +2862,7 @@ export function bindCrossBorderJunctionLegs(
   };
 
   for (let i = 0; i < profiles.length; i++) {
+    if (skipProfiles?.has(i)) continue;
     const p = profiles[i];
     const bind = bindings[i];
     if (!bind || p.count < 2 || p.road.tunnel || p.road.roadClass > MAX_VEHICULAR_ROAD_CLASS) continue;

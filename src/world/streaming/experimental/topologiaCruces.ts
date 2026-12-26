@@ -1,6 +1,10 @@
+import ClipperLib from 'clipper-lib';
+import * as THREE from 'three';
 import type { ConformedRoadProfile } from '../aburraGeometry';
+import type { SolvedGroupEdge } from '../bridgeSolver';
 import type { CorridorAnalysisResult } from '../roadCorridors';
 import type {
+  ClippedJunctionPoly,
   ComputedJunction,
   JunctionLeg,
   ProfileEndpointBinding,
@@ -14,6 +18,7 @@ import {
   pointToPolygonSignedDistXZ,
 } from '../roadJunctions';
 import type { DecodedGraphBin, RenderRoad } from '../types';
+import { PLANTA_SCALE } from './plantaUnificada';
 
 /**
  * Experimental road topology module:
@@ -1366,4 +1371,532 @@ export function trimCrossBorderJunctionOverlapsExperimental(
       }
     }
   }
+}
+
+// ============================================================================
+// Rule 3 (gen 51): Clip junction polygons over lower-level (depressed) roads
+// ============================================================================
+
+export interface ClipJunctionsAgainstLowerRoadsOptions {
+  /** Minimum vertical clearance (junctionY - lowerRoadY) in meters to trigger clipping. Default 1.5 m. */
+  minClearanceM?: number;
+  /** World-space road half-widths keyed by OSM ID (max across tile + neighbors for border symmetry). */
+  worldRoadHalfWidthByOsm?: ReadonlyMap<number, number>;
+  /** Extra half-width padding (m) to avoid hairline coplanar slivers. Default 0.02 m. */
+  corridorPadM?: number;
+  /** Discard polygons whose area is below this threshold (m²). Default 0.05 m². */
+  minPolygonAreaM2?: number;
+}
+
+interface ClipperIntPt {
+  X: number;
+  Y: number;
+}
+
+const CLIP_CAP_ARC_STEPS = 4;
+
+function makeSegmentCapsuleMm(
+  ax: number,
+  az: number,
+  bx: number,
+  bz: number,
+  halfW: number
+): ClipperIntPt[] {
+  const dx = bx - ax;
+  const dz = bz - az;
+  const len = Math.hypot(dx, dz);
+  const ring: ClipperIntPt[] = [];
+  if (len < 1e-4) {
+    const n = CLIP_CAP_ARC_STEPS * 2;
+    for (let i = 0; i < n; i++) {
+      const ang = (i / n) * Math.PI * 2;
+      ring.push({
+        X: Math.round((ax + Math.cos(ang) * halfW) * PLANTA_SCALE),
+        Y: Math.round((az + Math.sin(ang) * halfW) * PLANTA_SCALE),
+      });
+    }
+  } else {
+    const ux = dx / len;
+    const uz = dz / len;
+    const rx = -uz;
+    const rz = ux;
+    const baseA = Math.atan2(rz, rx);
+    // Semicircle around B from +right to -right across +u
+    for (let i = 0; i <= CLIP_CAP_ARC_STEPS; i++) {
+      const ang = baseA - (i / CLIP_CAP_ARC_STEPS) * Math.PI;
+      ring.push({
+        X: Math.round((bx + Math.cos(ang) * halfW) * PLANTA_SCALE),
+        Y: Math.round((bz + Math.sin(ang) * halfW) * PLANTA_SCALE),
+      });
+    }
+    // Semicircle around A from -right to +right across -u
+    for (let i = 0; i <= CLIP_CAP_ARC_STEPS; i++) {
+      const ang = baseA + Math.PI - (i / CLIP_CAP_ARC_STEPS) * Math.PI;
+      ring.push({
+        X: Math.round((ax + Math.cos(ang) * halfW) * PLANTA_SCALE),
+        Y: Math.round((az + Math.sin(ang) * halfW) * PLANTA_SCALE),
+      });
+    }
+  }
+  if (!ClipperLib.Clipper.Orientation(ring)) {
+    ring.reverse();
+  }
+  return ring;
+}
+
+function worldMmPathToLocalRing(
+  path: ReadonlyArray<ClipperIntPt>,
+  tileCenterX: number,
+  tileCenterZ: number
+): { x: number[]; z: number[] } {
+  const x: number[] = [];
+  const z: number[] = [];
+  const inv = 1 / PLANTA_SCALE;
+  for (let i = 0; i < path.length; i++) {
+    const lx = path[i].X * inv - tileCenterX;
+    const lz = path[i].Y * inv - tileCenterZ;
+    const n = x.length;
+    if (n > 0 && Math.hypot(lx - x[n - 1], lz - z[n - 1]) < 0.03) continue;
+    x.push(lx);
+    z.push(lz);
+  }
+  while (x.length >= 2 && Math.hypot(x[0] - x[x.length - 1], z[0] - z[z.length - 1]) < 0.03) {
+    x.pop();
+    z.pop();
+  }
+  // Remove nearly-collinear vertices (perp dist < 0.03 m) created by unioning ~2 m capsule segments
+  let changed = true;
+  while (changed && x.length > 3) {
+    changed = false;
+    for (let i = 0; i < x.length; i++) {
+      const prev = (i - 1 + x.length) % x.length;
+      const next = (i + 1) % x.length;
+      const d = pointToSegDist2D(x[i], z[i], x[prev], z[prev], x[next], z[next]).dist;
+      if (d < 0.03) {
+        x.splice(i, 1);
+        z.splice(i, 1);
+        changed = true;
+        break;
+      }
+    }
+  }
+  return { x, z };
+}
+
+function ringSignedAreaLocal(x: ReadonlyArray<number>, z: ReadonlyArray<number>): number {
+  let sum = 0;
+  const n = x.length;
+  for (let i = 0, j = n - 1; i < n; j = i++) {
+    sum += x[j] * z[i] - x[i] * z[j];
+  }
+  return 0.5 * sum;
+}
+
+function triangulateOuterAndHolesUpward(
+  outerX: ReadonlyArray<number>,
+  outerZ: ReadonlyArray<number>,
+  holes: ReadonlyArray<{ x: number[]; z: number[] }>
+): number[] {
+  if (outerX.length < 3) return [];
+  const contour: THREE.Vector2[] = new Array(outerX.length);
+  const allX: number[] = outerX.slice();
+  const allZ: number[] = outerZ.slice();
+  for (let i = 0; i < outerX.length; i++) {
+    contour[i] = new THREE.Vector2(outerX[i], outerZ[i]);
+  }
+  const holeContours: THREE.Vector2[][] = [];
+  for (let h = 0; h < holes.length; h++) {
+    const hx = holes[h].x;
+    const hz = holes[h].z;
+    if (hx.length < 3) continue;
+    const hc: THREE.Vector2[] = new Array(hx.length);
+    for (let i = 0; i < hx.length; i++) {
+      hc[i] = new THREE.Vector2(hx[i], hz[i]);
+      allX.push(hx[i]);
+      allZ.push(hz[i]);
+    }
+    holeContours.push(hc);
+  }
+  const rawTris = THREE.ShapeUtils.triangulateShape(contour, holeContours);
+  const triIndices: number[] = [];
+  for (let t = 0; t < rawTris.length; t++) {
+    const [ia, ib, ic] = rawTris[t];
+    if (ia >= allX.length || ib >= allX.length || ic >= allX.length) continue;
+    const ny =
+      (allZ[ib] - allZ[ia]) * (allX[ic] - allX[ia]) -
+      (allX[ib] - allX[ia]) * (allZ[ic] - allZ[ia]);
+    if (Math.abs(ny) < 1e-6) continue;
+    if (ny >= 0) {
+      triIndices.push(ia, ib, ic);
+    } else {
+      triIndices.push(ia, ic, ib);
+    }
+  }
+  return triIndices;
+}
+
+/**
+ * Clips every junction polygon (owned and unowned) in world coordinates against lower-level
+ * depressed road corridors that pass underneath it (`evalJunctionSurfaceY - roadY > minClearanceM`).
+ *
+ * - Never clips ground junctions against elevated bridges passing *above* them (`jY - roadY < 0`).
+ * - Discards disconnected orphan slivers containing no junction leg cut point.
+ * - Marks newly created cut edges as `polyEdgeIsLeg = true` so no dangling skirt hangs over the trench.
+ * - Operates in world integer millimeters (PLANTA_SCALE = 1000) so both tiles across a border agree.
+ */
+export function clipJunctionsAgainstLowerLevelRoadsExperimental(
+  junctions: ReadonlyArray<ComputedJunction>,
+  worldDepressedEdgesByOsm: ReadonlyMap<number, ReadonlyArray<SolvedGroupEdge>>,
+  tileCenterX: number,
+  tileCenterZ: number,
+  options?: ClipJunctionsAgainstLowerRoadsOptions
+): number {
+  if (junctions.length === 0 || worldDepressedEdgesByOsm.size === 0) return 0;
+  const minClearanceM = options?.minClearanceM ?? 1.5;
+  const corridorPadM = options?.corridorPadM ?? 0.02;
+  const minPolyAreaMm2 = (options?.minPolygonAreaM2 ?? 0.05) * PLANTA_SCALE * PLANTA_SCALE;
+  const halfWMap = options?.worldRoadHalfWidthByOsm;
+  const cleanTolMm = 0.05 * PLANTA_SCALE; // 5 cm removes scalloped 2 m capsule seams
+
+  // Flatten edges once for fast bbox rejection
+  const flatEdges: Array<{
+    edge: SolvedGroupEdge;
+    halfW: number;
+    minX: number;
+    maxX: number;
+    minZ: number;
+    maxZ: number;
+  }> = [];
+  worldDepressedEdgesByOsm.forEach((list) => {
+    for (let i = 0; i < list.length; i++) {
+      const e = list[i];
+      if (e.xs.length < 2) continue;
+      const hw = (halfWMap?.get(e.osmId) ?? e.halfW) + corridorPadM;
+      let mnX = Infinity;
+      let mxX = -Infinity;
+      let mnZ = Infinity;
+      let mxZ = -Infinity;
+      for (let k = 0; k < e.xs.length; k++) {
+        const vx = e.xs[k];
+        const vz = e.zs[k];
+        if (vx < mnX) mnX = vx;
+        if (vx > mxX) mxX = vx;
+        if (vz < mnZ) mnZ = vz;
+        if (vz > mxZ) mxZ = vz;
+      }
+      flatEdges.push({ edge: e, halfW: hw, minX: mnX - hw, maxX: mxX + hw, minZ: mnZ - hw, maxZ: mxZ + hw });
+    }
+  });
+  if (flatEdges.length === 0) return 0;
+
+  let clippedCount = 0;
+
+  for (let ji = 0; ji < junctions.length; ji++) {
+    const j = junctions[ji];
+    if (j.polyX.length < 3) continue;
+
+    // World bbox of the junction polygon
+    let jMinX = Infinity;
+    let jMaxX = -Infinity;
+    let jMinZ = Infinity;
+    let jMaxZ = -Infinity;
+    for (let i = 0; i < j.polyX.length; i++) {
+      const wx = j.polyX[i] + tileCenterX;
+      const wz = j.polyZ[i] + tileCenterZ;
+      if (wx < jMinX) jMinX = wx;
+      if (wx > jMaxX) jMaxX = wx;
+      if (wz < jMinZ) jMinZ = wz;
+      if (wz > jMaxZ) jMaxZ = wz;
+    }
+
+    const clipCapsules: ClipperIntPt[][] = [];
+    for (let ei = 0; ei < flatEdges.length; ei++) {
+      const fe = flatEdges[ei];
+      if (fe.maxX < jMinX || fe.minX > jMaxX || fe.maxZ < jMinZ || fe.minZ > jMaxZ) continue;
+      const { edge, halfW } = fe;
+      for (let k = 0; k < edge.xs.length - 1; k++) {
+        const ax = edge.xs[k];
+        const az = edge.zs[k];
+        const bx = edge.xs[k + 1];
+        const bz = edge.zs[k + 1];
+        const sMinX = Math.min(ax, bx) - halfW;
+        const sMaxX = Math.max(ax, bx) + halfW;
+        const sMinZ = Math.min(az, bz) - halfW;
+        const sMaxZ = Math.max(az, bz) + halfW;
+        if (sMaxX < jMinX || sMinX > jMaxX || sMaxZ < jMinZ || sMinZ > jMaxZ) continue;
+
+        const mx = 0.5 * (ax + bx);
+        const mz = 0.5 * (az + bz);
+        const my = 0.5 * (edge.ys[k] + edge.ys[k + 1]);
+        const jYM = evalJunctionSurfaceY(j, mx - tileCenterX, mz - tileCenterZ);
+        if (jYM - my <= minClearanceM) continue;
+
+        clipCapsules.push(makeSegmentCapsuleMm(ax, az, bx, bz, halfW));
+      }
+    }
+
+    if (clipCapsules.length === 0) continue;
+
+    // Build subject ring in world integer mm (positive area / CCW in Clipper Orientation)
+    const subj: ClipperIntPt[] = j.polyX.map((lx, idx) => ({
+      X: Math.round((lx + tileCenterX) * PLANTA_SCALE),
+      Y: Math.round((j.polyZ[idx] + tileCenterZ) * PLANTA_SCALE),
+    }));
+    if (!ClipperLib.Clipper.Orientation(subj)) {
+      subj.reverse();
+    }
+    const origAreaMm2 = Math.abs(ClipperLib.Clipper.Area(subj));
+    if (origAreaMm2 < minPolyAreaMm2) continue;
+
+    // Union the lower-level corridor capsules cleanly first
+    const clipUnion = new ClipperLib.Clipper();
+    clipUnion.AddPaths(clipCapsules, ClipperLib.PolyType.ptSubject, true);
+    let unionPaths: ClipperIntPt[][] = [];
+    clipUnion.Execute(
+      ClipperLib.ClipType.ctUnion,
+      unionPaths,
+      ClipperLib.PolyFillType.pftNonZero,
+      ClipperLib.PolyFillType.pftNonZero
+    );
+    if (unionPaths.length === 0) continue;
+    unionPaths = ClipperLib.Clipper.CleanPolygons(unionPaths, cleanTolMm);
+    if (unionPaths.length === 0) continue;
+
+    // Subtract lower-level road footprint from junction polygon
+    const diff = new ClipperLib.Clipper();
+    diff.AddPath(subj, ClipperLib.PolyType.ptSubject, true);
+    diff.AddPaths(unionPaths, ClipperLib.PolyType.ptClip, true);
+    const polyTree = new ClipperLib.PolyTree();
+    diff.Execute(
+      ClipperLib.ClipType.ctDifference,
+      polyTree,
+      ClipperLib.PolyFillType.pftNonZero,
+      ClipperLib.PolyFillType.pftNonZero
+    );
+
+    interface RawPoly {
+      outerMm: ClipperIntPt[];
+      holesMm: ClipperIntPt[][];
+      outerLocal: { x: number[]; z: number[] };
+      holesLocal: Array<{ x: number[]; z: number[] }>;
+      areaMm2: number;
+      worldMinX: number;
+      worldMinZ: number;
+    }
+
+    const candidates: RawPoly[] = [];
+    const walk = (nodes: ClipperLib.PolyNode[]) => {
+      for (let i = 0; i < nodes.length; i++) {
+        const node = nodes[i];
+        if (!node.IsHole()) {
+          const rawOuter = node.Contour();
+          const outerMm = ClipperLib.Clipper.CleanPolygon(rawOuter, cleanTolMm);
+          if (outerMm.length >= 3) {
+            const outerArea = Math.abs(ClipperLib.Clipper.Area(outerMm));
+            const holesMm: ClipperIntPt[][] = [];
+            let holeArea = 0;
+            const children = node.Childs();
+            for (let c = 0; c < children.length; c++) {
+              const ch = children[c];
+              if (ch.IsHole()) {
+                const hc = ClipperLib.Clipper.CleanPolygon(ch.Contour(), cleanTolMm);
+                if (hc.length >= 3) {
+                  holesMm.push(hc);
+                  holeArea += Math.abs(ClipperLib.Clipper.Area(hc));
+                  // Nested islands inside holes become separate outer polygons
+                  walk(ch.Childs());
+                }
+              }
+            }
+            const netArea = outerArea - holeArea;
+            if (netArea >= minPolyAreaMm2) {
+              let mnX = Infinity;
+              let mnZ = Infinity;
+              for (let p = 0; p < outerMm.length; p++) {
+                if (outerMm[p].X < mnX) mnX = outerMm[p].X;
+                if (outerMm[p].Y < mnZ) mnZ = outerMm[p].Y;
+              }
+              const outerLocal = worldMmPathToLocalRing(outerMm, tileCenterX, tileCenterZ);
+              const holesLocal: Array<{ x: number[]; z: number[] }> = [];
+              for (let h = 0; h < holesMm.length; h++) {
+                const hl = worldMmPathToLocalRing(holesMm[h], tileCenterX, tileCenterZ);
+                if (hl.x.length >= 3) holesLocal.push(hl);
+              }
+              if (outerLocal.x.length >= 3) {
+                candidates.push({
+                  outerMm,
+                  holesMm,
+                  outerLocal,
+                  holesLocal,
+                  areaMm2: netArea,
+                  worldMinX: mnX,
+                  worldMinZ: mnZ,
+                });
+              }
+            }
+          }
+        }
+      }
+    };
+    walk(polyTree.Childs());
+
+    // Quick no-op check: if area barely changed (< 0.01 m²) and still 1 poly with 0 holes, leave untouched
+    if (candidates.length === 1 && candidates[0].holesLocal.length === 0) {
+      if (origAreaMm2 - candidates[0].areaMm2 < 0.01 * PLANTA_SCALE * PLANTA_SCALE) {
+        continue;
+      }
+    }
+    if (candidates.length === 0) {
+      continue;
+    }
+
+    // Keep outer polygon(s) containing at least one junction leg cut point (within 0.5 m of boundary
+    // and outside any interior hole). Discard disconnected orphan slivers with no legs.
+    const containsPoint = (rp: RawPoly, lx: number, lz: number, tol: number): boolean => {
+      const sd = pointToPolygonSignedDistXZ(lx, lz, rp.outerLocal.x, rp.outerLocal.z);
+      if (sd > tol) return false;
+      for (let h = 0; h < rp.holesLocal.length; h++) {
+        const hsd = pointToPolygonSignedDistXZ(lx, lz, rp.holesLocal[h].x, rp.holesLocal[h].z);
+        if (hsd < -tol) return false;
+      }
+      return true;
+    };
+
+    let kept = candidates.filter((rp) => {
+      for (let li = 0; li < j.legs.length; li++) {
+        const leg = j.legs[li];
+        if (containsPoint(rp, leg.cutX, leg.cutZ, 0.5)) return true;
+      }
+      return false;
+    });
+
+    if (kept.length === 0) {
+      // Fallback: keep polygon containing junction center, else largest polygon
+      const byCenter = candidates.filter((rp) => containsPoint(rp, j.centerX, j.centerZ, 0.5));
+      if (byCenter.length > 0) {
+        kept = byCenter;
+      } else {
+        candidates.sort((a, b) => b.areaMm2 - a.areaMm2);
+        kept = [candidates[0]];
+      }
+    }
+
+    // Deterministic cross-border ordering
+    kept.sort((a, b) => a.worldMinX - b.worldMinX || a.worldMinZ - b.worldMinZ || b.areaMm2 - a.areaMm2);
+
+    // Snapshot original polygon edges so we can preserve leg flags & detect newly cut trench edges
+    const origX = j.polyX.slice();
+    const origZ = j.polyZ.slice();
+    const origLeg = j.polyEdgeIsLeg.slice();
+    const origN = origX.length;
+
+    const classifyEdges = (ox: ReadonlyArray<number>, oz: ReadonlyArray<number>): boolean[] => {
+      const n = ox.length;
+      const flags: boolean[] = new Array(n);
+      for (let e = 0; e < n; e++) {
+        const e1 = (e + 1) % n;
+        const mx = 0.5 * (ox[e] + ox[e1]);
+        const mz = 0.5 * (oz[e] + oz[e1]);
+        let bestD = Infinity;
+        let bestWasLeg = false;
+        for (let oe = 0; oe < origN; oe++) {
+          const oe1 = (oe + 1) % origN;
+          const d = pointToSegDist2D(mx, mz, origX[oe], origZ[oe], origX[oe1], origZ[oe1]).dist;
+          if (d < bestD) {
+            bestD = d;
+            bestWasLeg = Boolean(origLeg[oe]);
+          }
+        }
+        // Preserve original leg flag, AND mark newly cut edges facing the lower road as leg edges
+        // so buildJunctionGeometryAndMarkings does not hang a 2.5 m skirt curtain into the trench.
+        flags[e] = bestD > 0.08 ? true : bestWasLeg;
+      }
+      return flags;
+    };
+
+    const builtPolys: ClippedJunctionPoly[] = [];
+    for (let k = 0; k < kept.length; k++) {
+      const rp = kept[k];
+      // Ensure consistent CCW orientation for outer ring and opposite for holes
+      const ox = rp.outerLocal.x.slice();
+      const oz = rp.outerLocal.z.slice();
+      if (ringSignedAreaLocal(ox, oz) < 0) {
+        ox.reverse();
+        oz.reverse();
+      }
+      const holes: Array<{ x: number[]; z: number[] }> = [];
+      for (let h = 0; h < rp.holesLocal.length; h++) {
+        const hx = rp.holesLocal[h].x.slice();
+        const hz = rp.holesLocal[h].z.slice();
+        if (ringSignedAreaLocal(hx, hz) > 0) {
+          hx.reverse();
+          hz.reverse();
+        }
+        holes.push({ x: hx, z: hz });
+      }
+      const polyEdgeIsLeg = classifyEdges(ox, oz);
+      const triIndices = triangulateOuterAndHolesUpward(ox, oz, holes);
+      if (triIndices.length < 3) continue;
+      builtPolys.push({
+        polyX: ox,
+        polyZ: oz,
+        polyEdgeIsLeg,
+        ...(holes.length > 0 ? { holes } : {}),
+        triIndices,
+      });
+    }
+
+    if (builtPolys.length === 0) continue;
+
+    const primary = builtPolys[0];
+    const extras = builtPolys.slice(1);
+    const mutableJ = j as {
+      polyX: number[];
+      polyZ: number[];
+      polyEdgeIsLeg: boolean[];
+      triIndices: number[];
+      clippedHoles?: Array<{ x: number[]; z: number[] }>;
+      clippedTriIndices?: number[];
+      extraClippedPolys?: ClippedJunctionPoly[];
+      minX: number;
+      maxX: number;
+      minZ: number;
+      maxZ: number;
+    };
+
+    mutableJ.polyX = primary.polyX;
+    mutableJ.polyZ = primary.polyZ;
+    mutableJ.polyEdgeIsLeg = primary.polyEdgeIsLeg;
+    if (primary.holes && primary.holes.length > 0) {
+      mutableJ.triIndices = [];
+      mutableJ.clippedHoles = primary.holes;
+      mutableJ.clippedTriIndices = primary.triIndices;
+    } else {
+      mutableJ.triIndices = primary.triIndices;
+      mutableJ.clippedHoles = undefined;
+      mutableJ.clippedTriIndices = undefined;
+    }
+    mutableJ.extraClippedPolys = extras.length > 0 ? extras : undefined;
+
+    let mnX = Infinity;
+    let mxX = -Infinity;
+    let mnZ = Infinity;
+    let mxZ = -Infinity;
+    for (let k = 0; k < builtPolys.length; k++) {
+      const bp = builtPolys[k];
+      for (let i = 0; i < bp.polyX.length; i++) {
+        if (bp.polyX[i] < mnX) mnX = bp.polyX[i];
+        if (bp.polyX[i] > mxX) mxX = bp.polyX[i];
+        if (bp.polyZ[i] < mnZ) mnZ = bp.polyZ[i];
+        if (bp.polyZ[i] > mxZ) mxZ = bp.polyZ[i];
+      }
+    }
+    mutableJ.minX = mnX;
+    mutableJ.maxX = mxX;
+    mutableJ.minZ = mnZ;
+    mutableJ.maxZ = mxZ;
+    clippedCount++;
+  }
+
+  return clippedCount;
 }

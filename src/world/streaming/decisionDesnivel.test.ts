@@ -27,8 +27,9 @@ import {
   solveDepressedRoadsFromDecisions,
   type DepressedRoadSegInput,
 } from './experimental/elevacionPuentes';
+import { clipJunctionsAgainstLowerLevelRoadsExperimental } from './experimental/topologiaCruces';
 import { createPackAwareFetchBytes } from './mapPacks';
-import type { ComputedJunction, ProfileEndpointBinding } from './roadJunctions';
+import { evalJunctionSurfaceY, type ComputedJunction, type ProfileEndpointBinding } from './roadJunctions';
 import type { DecodedHeightGrid, RenderRoad, TileData } from './types';
 
 const SYNTH_TILE_SIZE_M = 500;
@@ -964,4 +965,228 @@ test('gen 50: border parity across tiles for depressed ramp-zone junction using 
   assert.ok(Math.abs(sideA.jY - sideB.jY) <= 1e-4, `border parity mismatch: A=${sideA.jY} B=${sideB.jY}`);
   assert.ok(Math.abs(sideA.jY - 97.4) <= 1e-4, `expected world depressed edge height 97.4, got ${sideA.jY}`);
 });
+
+test('gen 51: all-depressed junction lowers with its depressed legs and fits plane (< 2 cm step)', () => {
+  // Fork with 3 depressed legs sitting ~7-8 m below the pre-lowered junction surface (187.8 m).
+  const p0 = makeSyntheticProfile(4001, [-8, -30], [-6, -25], [180.83, 180.0]);
+  const p1 = makeSyntheticProfile(4002, [20, 3], [0, 0], [179.0, 179.77]);
+  const p2 = makeSyntheticProfile(4003, [-10, -30], [0, 0], [180.83, 181.2]);
+
+  const legs = [
+    { cutX: -8, cutZ: -6, leftX: -8, leftZ: -6, rightX: -8, rightZ: -6, dirX: -0.6, dirZ: -0.8, widthM: 7 },
+    { cutX: 3, cutZ: 0, leftX: 3, leftZ: 0, rightX: 3, rightZ: 0, dirX: 1, dirZ: 0, widthM: 9 },
+    { cutX: -10, cutZ: 0, leftX: -10, leftZ: 0, rightX: -10, rightZ: 0, dirX: -1, dirZ: 0, widthM: 7 },
+  ];
+  const j = {
+    id: 'j_all_dep',
+    worldCenterX: 0,
+    worldCenterZ: 0,
+    centerX: 0,
+    centerZ: 0,
+    ownedByTile: true,
+    nodeIds: [1],
+    minRoadClass: 1,
+    legs,
+    corners: [],
+    polyX: [-10, 3, 3, -10],
+    polyZ: [-6, -6, 4, 4],
+    polyEdgeIsLeg: [false, true, false, true],
+    surfaceY: 187.84,
+    planeSlopeX: -0.05,
+    planeSlopeZ: 0.1,
+    minX: -10,
+    maxX: 3,
+    minZ: -6,
+    maxZ: 4,
+    usedConvexHull: false,
+    triIndices: [0, 1, 2, 0, 2, 3],
+  } as unknown as ComputedJunction;
+
+  const bindings: ProfileEndpointBinding[] = [
+    { startJunction: j, startLeg: legs[0], endJunction: null, endLeg: null, startVirtualDistM: 0 } as unknown as ProfileEndpointBinding,
+    { startJunction: null, startLeg: null, endJunction: j, endLeg: legs[1], endVirtualDistM: 0 } as unknown as ProfileEndpointBinding,
+    { startJunction: j, startLeg: legs[2], endJunction: null, endLeg: null, startVirtualDistM: 0 } as unknown as ProfileEndpointBinding,
+  ];
+
+  const res = lowerJunctionsForDepressedRampsExperimental(
+    [p0, p1, p2],
+    bindings,
+    [j],
+    new Set([0, 1, 2]),
+    0,
+    0,
+    () => {},
+    undefined,
+    0.12
+  );
+
+  assert.ok(res.loweredJunctionIds.has('j_all_dep'), 'all-depressed junction must be lowered');
+  assert.ok(Math.hypot(j.planeSlopeX, j.planeSlopeZ) <= 0.1201, `slope exceeded 12%: ${Math.hypot(j.planeSlopeX, j.planeSlopeZ)}`);
+  const step0 = Math.abs(evalJunctionSurfaceY(j, legs[0].cutX, legs[0].cutZ) - p0.ys[0]);
+  const step1 = Math.abs(evalJunctionSurfaceY(j, legs[1].cutX, legs[1].cutZ) - p1.ys[p1.count - 1]);
+  const step2 = Math.abs(evalJunctionSurfaceY(j, legs[2].cutX, legs[2].cutZ) - p2.ys[0]);
+  assert.ok(step0 < 0.02, `leg0 step too large: ${step0}`);
+  assert.ok(step1 < 0.02, `leg1 step too large: ${step1}`);
+  assert.ok(step2 < 0.02, `leg2 step too large: ${step2}`);
+});
+
+test('gen 51: at-grade junction over depressed road is clipped cleanly and discards orphan sliver', () => {
+  // Junction spans x=[0, 20], z=[-12, 12] at y=188. Depressed road runs E-W at z=-6, y=180, halfW=3.5 (band [-9.5, -2.5]).
+  // Legs sit north of the trench at z=4 and z=10, leaving a disconnected orphan sliver south of z=-9.5.
+  const depEdge: SolvedGroupEdge = {
+    edgeKey: 'dep:clip:0',
+    osmId: 5001,
+    tileKey: '0_0',
+    roadIdx: 0,
+    isBridge: false,
+    layer: 0,
+    roadClass: 1,
+    halfW: 3.5,
+    xs: new Float64Array([-10, 0, 10, 20, 30]),
+    zs: new Float64Array([-6, -6, -6, -6, -6]),
+    ys: new Float64Array([180, 180, 180, 180, 180]),
+    groundYs: new Float64Array([188, 188, 188, 188, 188]),
+    dists: new Float64Array([0, 10, 20, 30, 40]),
+    reqMinYs: new Float64Array([180, 180, 180, 180, 180]),
+    totalLen: 40,
+    minClearanceM: null,
+  };
+  const worldMap = new Map<number, ReadonlyArray<SolvedGroupEdge>>([[5001, [depEdge]]]);
+
+  const j = {
+    id: 'j_over_trench',
+    worldCenterX: 10,
+    worldCenterZ: 2,
+    centerX: 10,
+    centerZ: 2,
+    ownedByTile: true,
+    nodeIds: [2],
+    minRoadClass: 1,
+    legs: [
+      { cutX: 0, cutZ: 4, dirX: -1, dirZ: 0, widthM: 8 },
+      { cutX: 20, cutZ: 4, dirX: 1, dirZ: 0, widthM: 8 },
+      { cutX: 10, cutZ: 12, dirX: 0, dirZ: 1, widthM: 8 },
+    ],
+    corners: [],
+    polyX: [0, 20, 20, 0],
+    polyZ: [-12, -12, 12, 12],
+    polyEdgeIsLeg: [false, true, true, true],
+    surfaceY: 188,
+    planeSlopeX: 0,
+    planeSlopeZ: 0,
+    minX: 0,
+    maxX: 20,
+    minZ: -12,
+    maxZ: 12,
+    usedConvexHull: false,
+    triIndices: [0, 2, 1, 0, 3, 2],
+  } as unknown as ComputedJunction;
+
+  const clipped = clipJunctionsAgainstLowerLevelRoadsExperimental([j], worldMap, 0, 0);
+  assert.equal(clipped, 1, 'junction should be clipped');
+  assert.ok(j.minZ >= -2.55, `clipped junction must not extend over depressed road below (minZ=${j.minZ})`);
+  assert.equal(j.extraClippedPolys, undefined, 'disconnected southern orphan sliver must be discarded');
+  assert.ok(j.triIndices.length >= 3, 'clipped junction must have valid triangles');
+  // Every triangle must have upward (+Y) normal in XZ space
+  for (let t = 0; t < j.triIndices.length; t += 3) {
+    const [ia, ib, ic] = [j.triIndices[t], j.triIndices[t + 1], j.triIndices[t + 2]];
+    const ny = (j.polyZ[ib] - j.polyZ[ia]) * (j.polyX[ic] - j.polyX[ia]) - (j.polyX[ib] - j.polyX[ia]) * (j.polyZ[ic] - j.polyZ[ia]);
+    assert.ok(ny >= 0, `triangle ${t / 3} has downward normal (${ny})`);
+  }
+  // Cut edge facing the depressed road must be marked as leg edge (no dangling skirt)
+  const cutEdgeIdx = j.polyX.findIndex((_, i) => {
+    const i1 = (i + 1) % j.polyX.length;
+    return Math.abs(0.5 * (j.polyZ[i] + j.polyZ[i1]) - (-2.48)) < 0.2;
+  });
+  assert.ok(cutEdgeIdx >= 0 && j.polyEdgeIsLeg[cutEdgeIdx], 'newly cut trench edge must have polyEdgeIsLeg=true');
+
+  // Verify elevated road ABOVE junction (jY - rY < -1.5 m) is NOT clipped
+  const elevatedEdge: SolvedGroupEdge = {
+    ...depEdge,
+    edgeKey: 'elev:0',
+    ys: new Float64Array([198, 198, 198, 198, 198]),
+  };
+  const jElev = {
+    ...j,
+    polyX: [0, 20, 20, 0],
+    polyZ: [-12, -12, 12, 12],
+    polyEdgeIsLeg: [false, true, true, true],
+    minZ: -12,
+    triIndices: [0, 2, 1, 0, 3, 2],
+  } as unknown as ComputedJunction;
+  const clippedElev = clipJunctionsAgainstLowerLevelRoadsExperimental(
+    [jElev],
+    new Map([[5001, [elevatedEdge]]]),
+    0,
+    0
+  );
+  assert.equal(clippedElev, 0, 'junction underneath elevated road must NOT be clipped');
+});
+
+test('gen 51: border-straddling junction clipped identically on both sides of a tile border', () => {
+  // Junction centered right on border x = 250 between tile A (center 0) and tile B (center 500)
+  const depEdge: SolvedGroupEdge = {
+    edgeKey: 'dep:border:clip',
+    osmId: 6001,
+    tileKey: '0_0',
+    roadIdx: 0,
+    isBridge: false,
+    layer: 0,
+    roadClass: 1,
+    halfW: 3.5,
+    xs: new Float64Array([230, 240, 250, 260, 270]),
+    zs: new Float64Array([-6, -6, -6, -6, -6]),
+    ys: new Float64Array([180, 180, 180, 180, 180]),
+    groundYs: new Float64Array([188, 188, 188, 188, 188]),
+    dists: new Float64Array([0, 10, 20, 30, 40]),
+    reqMinYs: new Float64Array([180, 180, 180, 180, 180]),
+    totalLen: 40,
+    minClearanceM: null,
+  };
+  const worldMap = new Map<number, ReadonlyArray<SolvedGroupEdge>>([[6001, [depEdge]]]);
+
+  const makeBorderJunc = (centerX: number) =>
+    ({
+      id: 'j_border_clip',
+      worldCenterX: 250,
+      worldCenterZ: 2,
+      centerX: 250 - centerX,
+      centerZ: 2,
+      ownedByTile: centerX === 0,
+      nodeIds: [3],
+      minRoadClass: 1,
+      legs: [
+        { cutX: 240 - centerX, cutZ: 4, dirX: -1, dirZ: 0, widthM: 8 },
+        { cutX: 262 - centerX, cutZ: 4, dirX: 1, dirZ: 0, widthM: 8 },
+        { cutX: 250 - centerX, cutZ: 12, dirX: 0, dirZ: 1, widthM: 8 },
+      ],
+      corners: [],
+      polyX: [240 - centerX, 262 - centerX, 262 - centerX, 240 - centerX],
+      polyZ: [-12, -12, 12, 12],
+      polyEdgeIsLeg: [false, true, true, true],
+      surfaceY: 188,
+      planeSlopeX: 0,
+      planeSlopeZ: 0,
+      minX: 240 - centerX,
+      maxX: 262 - centerX,
+      minZ: -12,
+      maxZ: 12,
+      usedConvexHull: false,
+      triIndices: [0, 2, 1, 0, 3, 2],
+    }) as unknown as ComputedJunction;
+
+  const jA = makeBorderJunc(0);
+  const jB = makeBorderJunc(500);
+  assert.equal(clipJunctionsAgainstLowerLevelRoadsExperimental([jA], worldMap, 0, 0), 1);
+  assert.equal(clipJunctionsAgainstLowerLevelRoadsExperimental([jB], worldMap, 500, 0), 1);
+  assert.equal(jA.polyX.length, jB.polyX.length, 'vertex counts must match across tile border');
+  for (let i = 0; i < jA.polyX.length; i++) {
+    const wxA = jA.polyX[i];
+    const wxB = jB.polyX[i] + 500;
+    assert.ok(Math.abs(wxA - wxB) <= 1e-3, `world X mismatch at v${i}: ${wxA} vs ${wxB}`);
+    assert.ok(Math.abs(jA.polyZ[i] - jB.polyZ[i]) <= 1e-3, `world Z mismatch at v${i}: ${jA.polyZ[i]} vs ${jB.polyZ[i]}`);
+    assert.equal(jA.polyEdgeIsLeg[i], jB.polyEdgeIsLeg[i], `leg flag mismatch at e${i}`);
+  }
+});
+
 

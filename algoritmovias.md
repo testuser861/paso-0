@@ -209,7 +209,31 @@ Al leer este archivo, **debes ejecutar automáticamente el flujo completo de la 
       - Paridad en borde `19_31`/`20_31`: `35137022` `178.55 m = 178.55 m`, `907971338` `180.24 m = 180.24 m`.
       - **Verificación de Bolivariana (`bg_4b450feb35805f71 [29595526, 972130366]`):** los 4 tableros-puente tienen pendiente `<= 8.00%` (`7.57–8.00%`). El `rSl=21.63%` proviene exclusivamente de la vía de acceso lejana `906498190` en `20_30` `(404.5, -2805.1)` (`k=3`, `lift=-0.44..+0.27 m` sobre ladera natural de `26.1%`), por lo que no se tocó.
 
-### Último baseline y verificación actual (`gen=50`)
+34. **Descenso de cruces con todas las patas hundidas y recorte de polígonos de cruce contra vías de otro nivel (`experimental/elevacionPuentes.ts` + `experimental/topologiaCruces.ts` + `roadJunctions.ts` + `bridgeSolver.ts` + `aburraGeometry.ts`, `GEOMETRY_GENERATOR_VERSION = 51`):** elimina los cruces flotantes sobre trincheras y los cruces a nivel que invaden vías hundidas debajo, manteniendo el modo clásico **byte a byte idéntico**:
+    - **Cruces 100 % hundidos (`lowerJunctionsForDepressedRampsExperimental`, Caso A):** cuando `sideEntries.length === 0`, evalúa también las patas geométricas restantes en coordenadas de mundo (`worldDepressedEdgesByOsm`, tolerancia `dist <= 1.5 m`, `|dot| >= 0.7`, `drop > 0.02 m`). Si todas las patas del cruce están hundidas (`allJLegsDepressed`), ajusta el plano (`surfaceY`, `planeSlopeX`, `planeSlopeZ`) con `fitJunctionPlane(..., 0.12)` y fija los extremos locales de las patas hundidas con transición suave (`<= 8.5%`). Se amplía la guarda del paso 2e en `bridgeSolver.ts` para ejecutarse si hay `depressedProfiles` o `desnivelDepByOsm`, y se añade `skipProfiles?: ReadonlySet<number>` opcional a `bindCrossBorderJunctionLegs`.
+    - **Recorte de polígonos de cruce contra vías inferiores (`clipJunctionsAgainstLowerLevelRoadsExperimental`):** recorta los cruces (propios y no propios) en milímetros enteros de mundo con `ClipperLib` (`PLANTA_SCALE = 1000`) contra cápsulas de vías hundidas genuinamente por debajo (`evalJunctionSurfaceY - roadY > 1.5 m`). Nunca recorta cruces a nivel bajo puentes elevados (`jY - rY < -1.5 m`).
+      - Limpia muescas festoneadas de las cápsulas con `CleanPolygons`/`CleanPolygon` (`5 cm`) y elimina vértices colineales/aristas `< 3 cm` en `worldMmPathToLocalRing`.
+      - Descarta fragmentos huérfanos sin ningún punto de corte de pata.
+      - Clasifica las aristas recién cortadas frente a la trinchera como `polyEdgeIsLeg = true` (usando `pointToSegDist2D(...).dist`, umbral `> 0.08 m`).
+      - Re-triangula con normales `+Y` hacia arriba y almacena huecos/índices en `clippedHoles`, `clippedTriIndices` y `extraClippedPolys` en `ComputedJunction` para no romper consumidores que indexan `j.triIndices` sobre `j.polyX`.
+    - **Resultados en Rotonda Bulerías (`19_31` / `20_31`):**
+      - `j_99325` (`19_31` / `20_31`): baja de `187.838 m` a **`179.956 m`** (`slope = (-0.0815, -0.0256)`, `8.54% <= 12%`; en `20_31` `179.961 m`, diferencia `5 mm`). Saltos por pata: `29592868#0[start]` **`+6.829 → 0.000 m`**, `35137022#0[end]` **`+7.919 → -0.003 m`**, `35137022#1[start]` **`+7.698 → +0.001 m`**. Terreno bajo el cruce: `[179.52, 182.14] → [178.73, 180.58] m`.
+      - `j_99329` (`19_31` / `20_31`): recortado de `z=[-183.46, -159.70]` a **`z=[-175.10, -159.70]`** (idéntico en ambos tiles). `I1` de intersecciones entre `19_31` y `20_31`: **`2 → 0`** (`maxM: 7.1226 → 0 m`).
+      - `j_99507`, `j_99421` y `j_99515` (`19_31`): recortados limpiamente sobre `907971338`. Cruces solapando vías hundidas (`jY - rY > +1.5 m`): **`4 → 0`**.
+      - Huecos en calzada (`19_31` / `20_31`): `35137022` **`42 → 0`**, `29592868` **`18 → 0`**; bordes expuestos junto a cruces recortados: `972130364` `0 → 13`, `626255222` `1 → 8`, `29592981` `0 → 3`.
+
+### Último baseline y verificación actual (`gen=51`)
+- **`GEOMETRY_GENERATOR_VERSION`:** `51` (base experimental **NO actualizada**, sigue en `gen=47`; clásico en `gen=46`).
+- **Auditoría 51 tiles** (`npx tsx tools/red-vial/audit.ts --muestra --experimental --comparar` frente a base `gen=47`, reporte en `docs/aburra/auditoria/2026-12-26-experimental.json`):
+  - **`I1: 34 → 34 (0.00%, IGUAL)`** — bajó desde `36` en `gen=50` (`pares: 50, puntos: 758, gt1cm: 34, gt2cm: 23, gt5cm: 15, maxM: 2.2772, roads_gt1cm: 19, intersections_gt1cm: 2, sidewalks_gt1cm: 3, bridges_gt1cm: 10`).
+  - **`I2: 0 → 0` (`7 813 024` muestras, `borde: 0`, `PASS`, IGUAL)**.
+  - **`i2_puentes: 0 → 0` (`78 863` muestras, `borde: 0`, `PASS`, IGUAL)**.
+  - `I3: 20.46 → 23.31 m² (+13.93%, PEOR vs gen=47)` — **mejoró `-1.22 m²` frente a `gen=50` (`24.53`)** (`19_31: 0.33 → 3.18`).
+  - **`I4: 246.16 → 230.31 m² (-6.44%, MEJOR)`**, `I5: 5424 → 5435 (+0.20%, IGUAL)`, **`I6: 90.13 → 90.16% (+0.03%, MEJOR)`**, `I7: 15 → 15`, `I8: 17 → 17`, `I9: 1577 → 1586 (+0.57%, IGUAL, igual que gen=50)`, `I10: 3 → 3`, `I11: 2 → 2`, `I12: 145.08 → 145.08 m²`, **`I13: 15141 → 15140 (-0.01%, MEJOR)`**, `I14: 259 → 259` (`nan_inf: 0, degenerados_001m2: 259, normales_abajo: 0, cruces_autointersectados: 0`), **`I15: 99.6 → 99.62% (+0.02%, MEJOR)`**, `I16: 0 → 0%`, `puentes_imposibles: 1 → 1` (`bg_dd81098ae4fe6182` `22_20`).
+  - Puntos de control: `13/25 ok en sus vigilados`.
+- **Tests y verificación:** `decisionDesnivel.test.ts` **`16/16 PASS`** (incluye 3 tests nuevos `gen=51`), suite completa `168/178 PASS` (los mismos 10 fallos legados de modo clásico), `npx tsc --noEmit` **0 errores**, clásico `--huella` **idéntico** byte a byte (`bea21ae0ea33af00e7c8e27c87f6cd6ed0bbf5a132d5c1f68d9238a5462cdeb1`).
+
+### Histórico previo (`gen=50`)
 - **`GEOMETRY_GENERATOR_VERSION`:** `50` (base experimental **NO actualizada**, sigue en `gen=47`; clásico en `gen=46`).
 - **Auditoría 51 tiles** (`npx tsx tools/red-vial/audit.ts --muestra --experimental --comparar` frente a base `gen=47`, reporte en `docs/aburra/auditoria/2026-12-26-experimental.json`):
   - `I1: 34 → 36 (+5.88%, PEOR)` — igual que `gen=49` (`36`).

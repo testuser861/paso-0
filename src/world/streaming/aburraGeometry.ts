@@ -64,8 +64,10 @@ import {
   type BridgeWorldContext,
   type BridgeWorldTileEntry,
   type SolvedBridgeGroup,
+  type SolvedGroupEdge,
 } from './bridgeSolver';
 import {
+  clipJunctionsAgainstLowerLevelRoadsExperimental,
   experimentalPreprocessRoads,
   filterExperimentalJunctionNetwork,
   harmonizeChainedDegree2Transitions,
@@ -5800,7 +5802,6 @@ function buildJunctionGeometryAndMarkings(
 
     const tint = j.minRoadClass <= 1 ? 0.94 : j.minRoadClass === 5 ? 1.18 : 1.0;
     const skirtTint = tint * 0.76;
-    const { polyX, polyZ, polyEdgeIsLeg, triIndices } = j;
     const metaByte = (0 & 3) | ((Math.max(0, Math.min(7, j.minRoadClass)) & 7) << 2); // SURFACE_KIND_ASPHALT = 0
     // Exact upward unit normal for sloped plane y = a + bx*(x-cx) + bz*(z-cz)
     const pNormLen = Math.hypot(-j.planeSlopeX, 1, -j.planeSlopeZ) || 1;
@@ -5808,42 +5809,6 @@ function buildJunctionGeometryAndMarkings(
     const pny = 1 / pNormLen;
     const pnz = -j.planeSlopeZ / pNormLen;
 
-    // Top plain-asphalt sloped polygon deck
-    for (let t = 0; t < triIndices.length; t += 3) {
-      const ia = triIndices[t];
-      const ib = triIndices[t + 1];
-      const ic = triIndices[t + 2];
-      const ax = polyX[ia];
-      const az = polyZ[ia];
-      const bx = polyX[ib];
-      const bz = polyZ[ib];
-      const cx = polyX[ic];
-      const cz = polyZ[ic];
-      if (fixWinding && Math.abs((bx - ax) * (cz - az) - (bz - az) * (cx - ax)) < 1e-4) {
-        continue;
-      }
-      const ay = evalJunctionSurfaceY(j, ax, az);
-      const by = evalJunctionSurfaceY(j, bx, bz);
-      const cy = evalJunctionSurfaceY(j, cx, cz);
-
-      pushTri(
-        juncBuf,
-        ax, ay, az,
-        bx, by, bz,
-        cx, cy, cz,
-        pnx, pny, pnz,
-        ax * 0.1, az * 0.1,
-        bx * 0.1, bz * 0.1,
-        cx * 0.1, cz * 0.1,
-        tint, tint, tint
-      );
-
-      triCoords.push(ax, ay, az, bx, by, bz, cx, cy, cz);
-      triMeta.push(metaByte);
-    }
-
-    // Skirts ONLY on polygon edges NOT touching a leg or retaining wall, capped <= 0.40 m tall
-    const pCount = polyX.length;
     const jHasSw = j.legs.some((l) => l.roadClass >= 1 && l.roadClass <= 3);
     const jSwPad = jHasSw ? SIDEWALK_WIDTH_M : 0;
     const hitsAdjacentRoadDeck = (sx: number, sz: number, refY: number): boolean => {
@@ -5870,71 +5835,145 @@ function buildJunctionGeometryAndMarkings(
       }
       return false;
     };
-    for (let e = 0; e < pCount; e++) {
-      if (polyEdgeIsLeg[e]) continue;
-      const e1 = (e + 1) % pCount;
-      const ax = polyX[e];
-      const az = polyZ[e];
-      const bx = polyX[e1];
-      const bz = polyZ[e1];
-      if (fixWinding && Math.hypot(bx - ax, bz - az) < 0.02) continue;
-      const yA = evalJunctionSurfaceY(j, ax, az);
-      const yB = evalJunctionSurfaceY(j, bx, bz);
-      const tA = sampleLocalTileHeightY(gradedGrid, tileSizeM, ax, az);
-      const tB = sampleLocalTileHeightY(gradedGrid, tileSizeM, bx, bz);
-      if (yA - tA <= SKIRT_MIN_CLEARANCE_M && yB - tB <= SKIRT_MIN_CLEARANCE_M) continue;
 
-      const dx = bx - ax;
-      const dz = bz - az;
-      const len = Math.hypot(dx, dz) || 1;
-      let nx = dz / len;
-      let nz = -dx / len;
-      const mx = 0.5 * (ax + bx) - j.centerX;
-      const mz = 0.5 * (az + bz) - j.centerZ;
-      if (nx * mx + nz * mz < 0) {
-        nx = -nx;
-        nz = -nz;
+    const emitPolyPiece = (
+      pX: ReadonlyArray<number>,
+      pZ: ReadonlyArray<number>,
+      pLeg: ReadonlyArray<boolean>,
+      tris: ReadonlyArray<number>,
+      holes?: ReadonlyArray<{ x: number[]; z: number[] }>
+    ) => {
+      let vX: ReadonlyArray<number> = pX;
+      let vZ: ReadonlyArray<number> = pZ;
+      if (holes && holes.length > 0) {
+        const allX = pX.slice();
+        const allZ = pZ.slice();
+        for (let h = 0; h < holes.length; h++) {
+          const hx = holes[h].x;
+          const hz = holes[h].z;
+          for (let q = 0; q < hx.length; q++) {
+            allX.push(hx[q]);
+            allZ.push(hz[q]);
+          }
+        }
+        vX = allX;
+        vZ = allZ;
       }
-      if (
-        fixWinding &&
-        hitsAdjacentRoadDeck(0.5 * (ax + bx) + nx * 0.25, 0.5 * (az + bz) + nz * 0.25, 0.5 * (yA + yB))
-      ) {
-        continue;
+
+      // Top plain-asphalt sloped polygon deck
+      for (let t = 0; t < tris.length; t += 3) {
+        const ia = tris[t];
+        const ib = tris[t + 1];
+        const ic = tris[t + 2];
+        const ax = vX[ia];
+        const az = vZ[ia];
+        const bx = vX[ib];
+        const bz = vZ[ib];
+        const cx = vX[ic];
+        const cz = vZ[ic];
+        if (fixWinding && Math.abs((bx - ax) * (cz - az) - (bz - az) * (cx - ax)) < 1e-4) {
+          continue;
+        }
+        const ay = evalJunctionSurfaceY(j, ax, az);
+        const by = evalJunctionSurfaceY(j, bx, bz);
+        const cy = evalJunctionSurfaceY(j, cx, cz);
+
+        pushTri(
+          juncBuf,
+          ax, ay, az,
+          bx, by, bz,
+          cx, cy, cz,
+          pnx, pny, pnz,
+          ax * 0.1, az * 0.1,
+          bx * 0.1, bz * 0.1,
+          cx * 0.1, cz * 0.1,
+          tint, tint, tint
+        );
+
+        triCoords.push(ax, ay, az, bx, by, bz, cx, cy, cz);
+        triMeta.push(metaByte);
       }
-      if (
-        nearWallFn &&
-        (nearWallFn(ax, az) ||
-          nearWallFn(bx, bz) ||
-          nearWallFn(0.5 * (ax + bx), 0.5 * (az + bz)) ||
-          (jSwPad > 0 &&
-            (nearWallFn(ax + nx * jSwPad, az + nz * jSwPad) ||
-              nearWallFn(bx + nx * jSwPad, bz + nz * jSwPad))))
-      ) {
-        continue;
-      }
-      const saX = ax + nx * ROAD_SKIRT_WIDTH_M;
-      const saZ = az + nz * ROAD_SKIRT_WIDTH_M;
-      const sbX = bx + nx * ROAD_SKIRT_WIDTH_M;
-      const sbZ = bz + nz * ROAD_SKIRT_WIDTH_M;
-      const skirtDropM = fixWinding ? Math.max(ROAD_SKIRT_DROP_M, 2.5) : ROAD_SKIRT_DROP_M;
-      const syA = Math.max(yA - skirtDropM, Math.min(yA - 0.05, tA - 0.15));
-      const syB = Math.max(yB - skirtDropM, Math.min(yB - 0.05, tB - 0.15));
-      if (fixWinding) {
-        const ux = sbX - ax, uy = syB - yA, uz = sbZ - az;
-        const vx = bx - ax, vy = yB - yA, vz = bz - az;
-        const fnx = uy * vz - uz * vy;
-        const fny = uz * vx - ux * vz;
-        const fnz = ux * vy - uy * vx;
-        if (fnx * nx + fny * 0.52 + fnz * nz < 0) {
-          pushTri(juncBuf, ax, yA, az, bx, yB, bz, sbX, syB, sbZ, nx * 0.85, 0.52, nz * 0.85, 0, 0, 0.12, 0, 0.12, 1, skirtTint, skirtTint, skirtTint);
-          pushTri(juncBuf, ax, yA, az, sbX, syB, sbZ, saX, syA, saZ, nx * 0.85, 0.52, nz * 0.85, 0, 0, 0.12, 1, 0, 1, skirtTint, skirtTint, skirtTint);
+
+      // Skirts ONLY on outer polygon edges NOT touching a leg or retaining wall, capped <= 0.40 m tall
+      const pCount = pX.length;
+      for (let e = 0; e < pCount; e++) {
+        if (pLeg[e]) continue;
+        const e1 = (e + 1) % pCount;
+        const ax = pX[e];
+        const az = pZ[e];
+        const bx = pX[e1];
+        const bz = pZ[e1];
+        if (fixWinding && Math.hypot(bx - ax, bz - az) < 0.02) continue;
+        const yA = evalJunctionSurfaceY(j, ax, az);
+        const yB = evalJunctionSurfaceY(j, bx, bz);
+        const tA = sampleLocalTileHeightY(gradedGrid, tileSizeM, ax, az);
+        const tB = sampleLocalTileHeightY(gradedGrid, tileSizeM, bx, bz);
+        if (yA - tA <= SKIRT_MIN_CLEARANCE_M && yB - tB <= SKIRT_MIN_CLEARANCE_M) continue;
+
+        const dx = bx - ax;
+        const dz = bz - az;
+        const len = Math.hypot(dx, dz) || 1;
+        let nx = dz / len;
+        let nz = -dx / len;
+        const mx = 0.5 * (ax + bx) - j.centerX;
+        const mz = 0.5 * (az + bz) - j.centerZ;
+        if (nx * mx + nz * mz < 0) {
+          nx = -nx;
+          nz = -nz;
+        }
+        if (
+          fixWinding &&
+          hitsAdjacentRoadDeck(0.5 * (ax + bx) + nx * 0.25, 0.5 * (az + bz) + nz * 0.25, 0.5 * (yA + yB))
+        ) {
+          continue;
+        }
+        if (
+          nearWallFn &&
+          (nearWallFn(ax, az) ||
+            nearWallFn(bx, bz) ||
+            nearWallFn(0.5 * (ax + bx), 0.5 * (az + bz)) ||
+            (jSwPad > 0 &&
+              (nearWallFn(ax + nx * jSwPad, az + nz * jSwPad) ||
+                nearWallFn(bx + nx * jSwPad, bz + nz * jSwPad))))
+        ) {
+          continue;
+        }
+        const saX = ax + nx * ROAD_SKIRT_WIDTH_M;
+        const saZ = az + nz * ROAD_SKIRT_WIDTH_M;
+        const sbX = bx + nx * ROAD_SKIRT_WIDTH_M;
+        const sbZ = bz + nz * ROAD_SKIRT_WIDTH_M;
+        const skirtDropM = fixWinding ? Math.max(ROAD_SKIRT_DROP_M, 2.5) : ROAD_SKIRT_DROP_M;
+        const syA = Math.max(yA - skirtDropM, Math.min(yA - 0.05, tA - 0.15));
+        const syB = Math.max(yB - skirtDropM, Math.min(yB - 0.05, tB - 0.15));
+        if (fixWinding) {
+          const ux = sbX - ax, uy = syB - yA, uz = sbZ - az;
+          const vx = bx - ax, vy = yB - yA, vz = bz - az;
+          const fnx = uy * vz - uz * vy;
+          const fny = uz * vx - ux * vz;
+          const fnz = ux * vy - uy * vx;
+          if (fnx * nx + fny * 0.52 + fnz * nz < 0) {
+            pushTri(juncBuf, ax, yA, az, bx, yB, bz, sbX, syB, sbZ, nx * 0.85, 0.52, nz * 0.85, 0, 0, 0.12, 0, 0.12, 1, skirtTint, skirtTint, skirtTint);
+            pushTri(juncBuf, ax, yA, az, sbX, syB, sbZ, saX, syA, saZ, nx * 0.85, 0.52, nz * 0.85, 0, 0, 0.12, 1, 0, 1, skirtTint, skirtTint, skirtTint);
+          } else {
+            pushTri(juncBuf, ax, yA, az, sbX, syB, sbZ, bx, yB, bz, nx * 0.85, 0.52, nz * 0.85, 0, 0, 0.12, 1, 0.12, 0, skirtTint, skirtTint, skirtTint);
+            pushTri(juncBuf, ax, yA, az, saX, syA, saZ, sbX, syB, sbZ, nx * 0.85, 0.52, nz * 0.85, 0, 0, 0, 1, 0.12, 1, skirtTint, skirtTint, skirtTint);
+          }
         } else {
           pushTri(juncBuf, ax, yA, az, sbX, syB, sbZ, bx, yB, bz, nx * 0.85, 0.52, nz * 0.85, 0, 0, 0.12, 1, 0.12, 0, skirtTint, skirtTint, skirtTint);
           pushTri(juncBuf, ax, yA, az, saX, syA, saZ, sbX, syB, sbZ, nx * 0.85, 0.52, nz * 0.85, 0, 0, 0, 1, 0.12, 1, skirtTint, skirtTint, skirtTint);
         }
-      } else {
-        pushTri(juncBuf, ax, yA, az, sbX, syB, sbZ, bx, yB, bz, nx * 0.85, 0.52, nz * 0.85, 0, 0, 0.12, 1, 0.12, 0, skirtTint, skirtTint, skirtTint);
-        pushTri(juncBuf, ax, yA, az, saX, syA, saZ, sbX, syB, sbZ, nx * 0.85, 0.52, nz * 0.85, 0, 0, 0, 1, 0.12, 1, skirtTint, skirtTint, skirtTint);
+      }
+    };
+
+    const primaryTris =
+      j.clippedHoles && j.clippedHoles.length > 0 && j.clippedTriIndices
+        ? j.clippedTriIndices
+        : j.triIndices;
+    emitPolyPiece(j.polyX, j.polyZ, j.polyEdgeIsLeg, primaryTris, j.clippedHoles);
+    if (j.extraClippedPolys) {
+      for (let ep = 0; ep < j.extraClippedPolys.length; ep++) {
+        const piece = j.extraClippedPolys[ep];
+        emitPolyPiece(piece.polyX, piece.polyZ, piece.polyEdgeIsLeg, piece.triIndices, piece.holes);
       }
     }
 
@@ -9958,6 +9997,50 @@ export function buildTileNearGeometryBundle(
   );
   const obstacleIndex = buildTaludObstacleIndex(tile.buildings, roadProfiles, tileSizeM);
   let expDepressedProfiles = useExp ? bridgeSolve.depressedProfiles : undefined;
+  const runExpJunctionClip = () => {
+    if (!useExp || !bridgeSolve.solvedGroups || bridgeSolve.solvedGroups.size === 0) return;
+    const worldDepByOsm = new Map<number, SolvedGroupEdge[]>();
+    const seenEdgeKey = new Set<string>();
+    bridgeSolve.solvedGroups.forEach((sg) => {
+      if (!sg.desnivelDepressedEdges) return;
+      for (let i = 0; i < sg.desnivelDepressedEdges.length; i++) {
+        const edge = sg.desnivelDepressedEdges[i];
+        if (seenEdgeKey.has(edge.edgeKey)) continue;
+        seenEdgeKey.add(edge.edgeKey);
+        let arr = worldDepByOsm.get(edge.osmId);
+        if (!arr) {
+          arr = [];
+          worldDepByOsm.set(edge.osmId, arr);
+        }
+        arr.push(edge);
+      }
+    });
+    if (worldDepByOsm.size === 0) return;
+    const worldHalfWByOsm = new Map<number, number>();
+    const recordRoads = (list: ReadonlyArray<RenderRoad>) => {
+      for (let i = 0; i < list.length; i++) {
+        const r = list[i];
+        const hw = r.widthM * 0.5;
+        const prev = worldHalfWByOsm.get(r.osmId) ?? 0;
+        if (hw > prev) worldHalfWByOsm.set(r.osmId, hw);
+      }
+    };
+    recordRoads(effectiveRoads);
+    if (neighborTiles) {
+      for (const k of ['north', 'south', 'west', 'east', 'nw', 'ne', 'sw', 'se'] as const) {
+        const nt = neighborTiles[k];
+        if (nt?.renderRoads) recordRoads(nt.renderRoads);
+      }
+    }
+    clipJunctionsAgainstLowerLevelRoadsExperimental(
+      junctionNetwork.junctions,
+      worldDepByOsm,
+      tile.centerX,
+      tile.centerZ,
+      { worldRoadHalfWidthByOsm: worldHalfWByOsm }
+    );
+  };
+  runExpJunctionClip();
   const wallProtectedProfiles =
     expDepressedProfiles && expDepressedProfiles.size > 0
       ? new Set<number>([...bridgeSolve.modifiedAccessProfiles, ...expDepressedProfiles])
@@ -10105,6 +10188,7 @@ export function buildTileNearGeometryBundle(
     if (useExp && bridgeSolve.depressedProfiles) {
       expDepressedProfiles = bridgeSolve.depressedProfiles;
     }
+    runExpJunctionClip();
   }
   snapBorderProfilesToUnownedJunctions(
     roadProfiles,
@@ -10839,6 +10923,50 @@ export function buildTileMidGeometryBundle(
   );
   const obstacleIndex = buildTaludObstacleIndex(tile.buildings, roadProfiles, tileSizeM);
   let expDepressedProfiles = useExp ? bridgeSolve.depressedProfiles : undefined;
+  const runExpJunctionClipMid = () => {
+    if (!useExp || !bridgeSolve.solvedGroups || bridgeSolve.solvedGroups.size === 0) return;
+    const worldDepByOsm = new Map<number, SolvedGroupEdge[]>();
+    const seenEdgeKey = new Set<string>();
+    bridgeSolve.solvedGroups.forEach((sg) => {
+      if (!sg.desnivelDepressedEdges) return;
+      for (let i = 0; i < sg.desnivelDepressedEdges.length; i++) {
+        const edge = sg.desnivelDepressedEdges[i];
+        if (seenEdgeKey.has(edge.edgeKey)) continue;
+        seenEdgeKey.add(edge.edgeKey);
+        let arr = worldDepByOsm.get(edge.osmId);
+        if (!arr) {
+          arr = [];
+          worldDepByOsm.set(edge.osmId, arr);
+        }
+        arr.push(edge);
+      }
+    });
+    if (worldDepByOsm.size === 0) return;
+    const worldHalfWByOsm = new Map<number, number>();
+    const recordRoads = (list: ReadonlyArray<RenderRoad>) => {
+      for (let i = 0; i < list.length; i++) {
+        const r = list[i];
+        const hw = r.widthM * 0.5;
+        const prev = worldHalfWByOsm.get(r.osmId) ?? 0;
+        if (hw > prev) worldHalfWByOsm.set(r.osmId, hw);
+      }
+    };
+    recordRoads(effectiveRoads);
+    if (neighborTiles) {
+      for (const k of ['north', 'south', 'west', 'east', 'nw', 'ne', 'sw', 'se'] as const) {
+        const nt = neighborTiles[k];
+        if (nt?.renderRoads) recordRoads(nt.renderRoads);
+      }
+    }
+    clipJunctionsAgainstLowerLevelRoadsExperimental(
+      junctionNetwork.junctions,
+      worldDepByOsm,
+      tile.centerX,
+      tile.centerZ,
+      { worldRoadHalfWidthByOsm: worldHalfWByOsm }
+    );
+  };
+  runExpJunctionClipMid();
   const wallProtectedProfiles =
     expDepressedProfiles && expDepressedProfiles.size > 0
       ? new Set<number>([...bridgeSolve.modifiedAccessProfiles, ...expDepressedProfiles])
@@ -10986,6 +11114,7 @@ export function buildTileMidGeometryBundle(
     if (useExp && bridgeSolve.depressedProfiles) {
       expDepressedProfiles = bridgeSolve.depressedProfiles;
     }
+    runExpJunctionClipMid();
   }
   snapBorderProfilesToUnownedJunctions(
     roadProfiles,

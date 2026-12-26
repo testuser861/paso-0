@@ -1,5 +1,5 @@
 {
-  "version_generador": 50,
+  "version_generador": 51,
   "fecha": "2026-12-26",
   "modo": "muestra",
   "modo_vias": "clasico",
@@ -23,7 +23,7 @@
     "23_32",
     "9_63"
   ],
-  "duracion_s": 223.9,
+  "duracion_s": 285.6,
   "bajada_dtm": {
     "disponible": false,
     "tiles_con_dtm": 0,
@@ -34,18 +34,18 @@
   },
   "invariantes": {
     "I1": {
-      "valor": 36,
+      "valor": 34,
       "unidad": "pts > 1 cm",
       "pasa": false,
       "detalle": {
         "pares": 50,
-        "puntos": 759,
-        "gt1cm": 36,
-        "gt2cm": 25,
-        "gt5cm": 17,
-        "maxM": 7.1226,
+        "puntos": 758,
+        "gt1cm": 34,
+        "gt2cm": 23,
+        "gt5cm": 15,
+        "maxM": 2.2772,
         "roads_gt1cm": 19,
-        "intersections_gt1cm": 4,
+        "intersections_gt1cm": 2,
         "sidewalks_gt1cm": 3,
         "bridges_gt1cm": 10
       }
@@ -55,17 +55,17 @@
       "unidad": "muestras",
       "pasa": true,
       "detalle": {
-        "muestras": 7812761,
+        "muestras": 7813024,
         "borde": 0
       }
     },
     "I3": {
-      "valor": 24.53,
+      "valor": 23.31,
       "unidad": "m²",
       "pasa": false,
       "detalle": {
-        "total_anden_m2": 698334,
-        "pct": 0.0035
+        "total_anden_m2": 698431.9,
+        "pct": 0.0033
       }
     },
     "I4": {
@@ -75,21 +75,21 @@
       "detalle": {}
     },
     "I5": {
-      "valor": 5439,
+      "valor": 5435,
       "unidad": "violaciones",
       "pasa": false,
       "detalle": {
         "bocas_pata": 6957,
         "uniones_puente": 73,
-        "uniones_anden": 6426
+        "uniones_anden": 6421
       }
     },
     "I6": {
-      "valor": 90.15,
+      "valor": 90.16,
       "unidad": "%",
       "pasa": false,
       "detalle": {
-        "ok": 43939,
+        "ok": 43942,
         "total": 48738
       }
     },
@@ -444,10 +444,11 @@
         "I11",
         "I4",
         "I5",
-        "I6"
+        "I6",
+        "I9"
       ],
       "vigilados_ok": false,
-      "total_violaciones_radio": 49
+      "total_violaciones_radio": 47
     },
     {
       "tile": "22_41",
@@ -872,9 +873,9 @@
       "tile": "19_31",
       "i2": 0,
       "i2_puentes": 0,
-      "i3": 4.41,
+      "i3": 3.18,
       "i4": 9.49,
-      "i5": 122,
+      "i5": 118,
       "i7": 1,
       "i8": 3,
       "i9": 5,

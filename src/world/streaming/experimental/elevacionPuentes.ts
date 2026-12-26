@@ -1,7 +1,7 @@
 import type { ConformedRoadProfile, RetainingWallPolyline } from '../aburraGeometry';
 import type { SolvedBridgeGroup, SolvedGroupEdge } from '../bridgeSolver';
 import type { ComputedJunction, ProfileEndpointBinding } from '../roadJunctions';
-import { evalJunctionSurfaceY, MAX_VEHICULAR_ROAD_CLASS } from '../roadJunctions';
+import { evalJunctionSurfaceY, fitJunctionPlane, MAX_VEHICULAR_ROAD_CLASS } from '../roadJunctions';
 import type { DecodedHeightGrid } from '../types';
 import {
   DESNIVEL_CONNECT_TOL_M,
@@ -1591,7 +1591,7 @@ export function lowerJunctionsForDepressedRampsExperimental(
   const loweredJunctionIds = new Set<string>();
   const modifiedSideStreetProfiles = new Set<number>();
   const insufficientSideStreets: DepressedSideStreetShortfall[] = [];
-  if (depressedProfiles.size === 0 || junctions.length === 0) {
+  if ((depressedProfiles.size === 0 && (!worldDepressedEdgesByOsm || worldDepressedEdgesByOsm.size === 0)) || junctions.length === 0) {
     return { loweredJunctionIds, modifiedSideStreetProfiles, insufficientSideStreets };
   }
 
@@ -1687,15 +1687,168 @@ export function lowerJunctionsForDepressedRampsExperimental(
     return bestY;
   };
 
+  const sampleAnyWorldDepLegY = (
+    wx: number,
+    wz: number,
+    dirX: number,
+    dirZ: number
+  ): number | null => {
+    if (!worldDepressedEdgesByOsm || worldDepressedEdgesByOsm.size === 0) return null;
+    let bestD = 1.5;
+    let bestY: number | null = null;
+    worldDepressedEdgesByOsm.forEach((list) => {
+      for (let ei = 0; ei < list.length; ei++) {
+        const e = list[ei];
+        for (let k = 0; k < e.xs.length - 1; k++) {
+          const ax = e.xs[k];
+          const az = e.zs[k];
+          const bx = e.xs[k + 1];
+          const bz = e.zs[k + 1];
+          const vx = bx - ax;
+          const vz = bz - az;
+          const l2 = vx * vx + vz * vz;
+          if (l2 <= 1e-8) continue;
+          const len = Math.sqrt(l2);
+          const dot = Math.abs((vx * dirX + vz * dirZ) / len);
+          if (dot < 0.7) continue;
+          const t = Math.max(0, Math.min(1, ((wx - ax) * vx + (wz - az) * vz) / l2));
+          const d = Math.hypot(wx - (ax + vx * t), wz - (az + vz * t));
+          if (d <= bestD) {
+            const gy = e.groundYs[k] + (e.groundYs[k + 1] - e.groundYs[k]) * t;
+            const ey = e.ys[k] + (e.ys[k + 1] - e.ys[k]) * t;
+            if (gy - ey > 0.02) {
+              bestD = d;
+              bestY = ey;
+            }
+          }
+        }
+      }
+    });
+    return bestY;
+  };
+
   for (let ji = 0; ji < junctions.length; ji++) {
     const j = junctions[ji];
-    const entries = legsByJunc.get(j);
-    if (!entries || entries.length < 2) continue;
+    const entries = legsByJunc.get(j) ?? [];
     // Never lower a junction carrying a bridge deck
     if (entries.some((e) => e.isBridge)) continue;
     const depEntries = entries.filter((e) => e.isDepressed);
     const sideEntries = entries.filter((e) => !e.isDepressed);
-    if (depEntries.length === 0 || sideEntries.length === 0) continue;
+
+    // Case A: All-depressed junction (e.g. fork/merge inside a trench, zero at-grade legs).
+    // Fit the junction plane directly to its depressed legs in world coordinates so both
+    // sides of a tile border agree and every leg connects smoothly with minimal step.
+    if (sideEntries.length === 0 && (depEntries.length > 0 || (worldDepressedEdgesByOsm && worldDepressedEdgesByOsm.size > 0 && j.legs.length >= 2))) {
+      // For border-straddling junctions with zero local entries, check world depressed edges directly.
+      const ptsX: number[] = [];
+      const ptsZ: number[] = [];
+      const ptsY: number[] = [];
+      const weights: number[] = [];
+      const matchedLocalLegIdx = new Set<number>();
+      let allJLegsDepressed = j.legs.length > 0;
+      let anyDropBelowCurrent = false;
+
+      if (depEntries.length > 0) {
+        for (let di = 0; di < depEntries.length; di++) {
+          const de = depEntries[di];
+          const dp = profiles[de.pi];
+          const worldY = sampleWorldDepY(dp.road.osmId, de.cutX + tileCenterX, de.cutZ + tileCenterZ);
+          const depY = worldY !== null ? Math.min(worldY, dp.ys[de.endIdx]) : dp.ys[de.endIdx];
+          if (depY - evalJunctionSurfaceY(j, de.cutX, de.cutZ) < -0.05) {
+            anyDropBelowCurrent = true;
+          }
+          ptsX.push(de.cutX);
+          ptsZ.push(de.cutZ);
+          ptsY.push(depY);
+          weights.push(Math.max(1.0, dp.halfW * 2));
+          for (let li = 0; li < j.legs.length; li++) {
+            const leg = j.legs[li];
+            if (Math.hypot(leg.cutX - de.cutX, leg.cutZ - de.cutZ) < 0.25) {
+              matchedLocalLegIdx.add(li);
+            }
+          }
+        }
+      }
+
+      // Also include any remaining geometric legs matched by world depressed edges so
+      // border-straddling all-depressed junctions compute an identical plane on both tiles.
+      for (let li = 0; li < j.legs.length; li++) {
+        if (matchedLocalLegIdx.has(li)) continue;
+        const leg = j.legs[li];
+        const wy = sampleAnyWorldDepLegY(leg.cutX + tileCenterX, leg.cutZ + tileCenterZ, leg.dirX, leg.dirZ);
+        if (wy !== null) {
+          if (wy - evalJunctionSurfaceY(j, leg.cutX, leg.cutZ) < -0.05) {
+            anyDropBelowCurrent = true;
+          }
+          ptsX.push(leg.cutX);
+          ptsZ.push(leg.cutZ);
+          ptsY.push(wy);
+          weights.push(Math.max(1.0, leg.widthM));
+        } else {
+          allJLegsDepressed = false;
+        }
+      }
+
+      // Skip if no leg dropped meaningfully, or if any geometric leg is not depressed
+      // (so mixed junctions straddling a tile border keep Case B behavior).
+      if (!anyDropBelowCurrent || ptsX.length === 0 || !allJLegsDepressed) continue;
+
+      const fitted = fitJunctionPlane(j.centerX, j.centerZ, ptsX, ptsZ, ptsY, weights, 0.12);
+      const mutableJ = j as { surfaceY: number; planeSlopeX: number; planeSlopeZ: number };
+      mutableJ.surfaceY = fitted.a;
+      mutableJ.planeSlopeX = fitted.bx;
+      mutableJ.planeSlopeZ = fitted.bz;
+      loweredJunctionIds.add(j.id);
+
+      // Lock each local depressed leg endpoint smoothly to the fitted junction plane (<= 8.5% fade)
+      const maxDepFadeSlope = 0.085;
+      for (let di = 0; di < depEntries.length; di++) {
+        const de = depEntries[di];
+        const dp = profiles[de.pi];
+        const db = bindings[de.pi];
+        const last = dp.count - 1;
+        const totalLen = dp.dists[last];
+        const targetC = evalJunctionSurfaceY(j, de.cutX, de.cutZ);
+        const residual = targetC - dp.ys[de.endIdx];
+        if (Math.abs(residual) <= 0.002) continue;
+
+        const targetL = evalJunctionSurfaceY(
+          j,
+          de.atStart ? de.rightX : de.leftX,
+          de.atStart ? de.rightZ : de.leftZ
+        );
+        const targetR = evalJunctionSurfaceY(
+          j,
+          de.atStart ? de.leftX : de.rightX,
+          de.atStart ? de.leftZ : de.rightZ
+        );
+        const otherBound = de.atStart
+          ? Boolean(db?.endJunction && db?.endLeg && (db.endVirtualDistM ?? 0) === 0)
+          : Boolean(db?.startJunction && db?.startLeg && (db.startVirtualDistM ?? 0) === 0);
+        const availLen = otherBound ? totalLen * 0.5 : totalLen;
+        const fadeLen = Math.max(0.5, Math.min(availLen, Math.abs(residual) / maxDepFadeSlope));
+        const dL = targetL - dp.leftYs[de.endIdx];
+        const dR = targetR - dp.rightYs[de.endIdx];
+
+        dp.ys[de.endIdx] = targetC;
+        dp.leftYs[de.endIdx] = targetL;
+        dp.rightYs[de.endIdx] = targetR;
+        for (let step = 1; step < dp.count; step++) {
+          const k = de.atStart ? step : last - step;
+          const dFromEnd = de.atStart ? dp.dists[k] : totalLen - dp.dists[k];
+          if (dFromEnd >= fadeLen) break;
+          const w = 1 - dFromEnd / fadeLen;
+          dp.ys[k] += residual * w;
+          dp.leftYs[k] += dL * w;
+          dp.rightYs[k] += dR * w;
+        }
+        recomputeNormals(dp);
+      }
+      continue;
+    }
+
+    // Case B: Mixed junction (at least one depressed leg + at least one at-grade side street).
+    if (entries.length < 2 || depEntries.length === 0 || sideEntries.length === 0) continue;
 
     // Lower junction strictly to match the lowest depressed leg's solved elevation there
     let minDelta = 0;
