@@ -79,6 +79,9 @@ export interface TileInvariantCounts {
   i2Violations: number;
   i2Samples: number;
   i2BorderViolations: number;
+  i2BridgeViolations: number;
+  i2BridgeSamples: number;
+  i2BridgeBorderViolations: number;
   i3OverlapAreaM2: number;
   i3TotalSidewalkM2: number;
   i4OverlapAreaM2: number;
@@ -131,6 +134,8 @@ export interface TileAuditResult {
   tileKey: string;
   counts: TileInvariantCounts;
   violations: AuditViolationMarker[];
+  /** Worst I2-puentes violation coordinate (tile-local XZ and depth in m) when > 0. */
+  i2BridgeWorst?: { x: number; z: number; value: number };
 }
 
 export interface BorderAuditResult {
@@ -516,6 +521,9 @@ function createEmptyCounts(): TileInvariantCounts {
     i2Violations: 0,
     i2Samples: 0,
     i2BorderViolations: 0,
+    i2BridgeViolations: 0,
+    i2BridgeSamples: 0,
+    i2BridgeBorderViolations: 0,
     i3OverlapAreaM2: 0,
     i3TotalSidewalkM2: 0,
     i4OverlapAreaM2: 0,
@@ -724,6 +732,32 @@ export function auditTileBundle(
   checkI2Layer(roadTris);
   checkI2Layer(juncTris);
   checkI2Layer(swTris);
+
+  // --- I2 puentes (separado): terreno nunca sobre un tablero de puente (misma regla que I2) ---
+  let i2BridgeWorst: { x: number; z: number; value: number } | undefined;
+  for (let i = 0; i < bridgeTris.length; i++) {
+    const t = bridgeTris[i];
+    const weights = triangleSampleWeights(t, 1.0, 10);
+    for (let w = 0; w < weights.length; w++) {
+      const [wa, wb, wc] = weights[w];
+      const x = wa * t.ax + wb * t.bx + wc * t.cx;
+      const y = wa * t.ay + wb * t.by + wc * t.cy;
+      const z = wa * t.az + wb * t.bz + wc * t.cz;
+      if (Math.abs(x) > half + 0.05 || Math.abs(z) > half + 0.05) continue;
+      const terrY = sampleTerrainSafe(rawY, gradedY, srcN, tileSizeM, heightSpacingM, x, z);
+      counts.i2BridgeSamples++;
+      const depth = terrY - (y - 0.03);
+      if (depth > 1e-4) {
+        counts.i2BridgeViolations++;
+        if (Math.abs(x) >= half - 1.0 || Math.abs(z) >= half - 1.0) {
+          counts.i2BridgeBorderViolations++;
+        }
+        if (!i2BridgeWorst || depth > i2BridgeWorst.value) {
+          i2BridgeWorst = { x, z, value: depth };
+        }
+      }
+    }
+  }
 
   // --- I3: Andén nunca sobre la calzada ---
   for (let i = 0; i < swTris.length; i++) {
@@ -1545,6 +1579,7 @@ export function auditTileBundle(
     tileKey: tile.id,
     counts,
     violations,
+    ...(i2BridgeWorst ? { i2BridgeWorst } : {}),
   };
 }
 

@@ -10244,6 +10244,7 @@ export function buildTileNearGeometryBundle(
       roads,
       intersections: junctionBuilt.geometry,
       sidewalks,
+      bridges,
       wallPolylines,
     });
     finalGradedHeightsY = lowered.heightsY;

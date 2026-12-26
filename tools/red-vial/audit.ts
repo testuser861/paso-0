@@ -99,6 +99,9 @@ const soloMetricSet: Set<MetricId> | null = rawSolo
         .map((s) => s.trim().toUpperCase())
         .map((s): MetricId | null => {
           if (/^I([1-9]|1[0-6])$/.test(s)) return s as InvariantId;
+          if (s === 'I2_PUENTES' || s === 'I2PUENTES' || s === 'I2P') {
+            return 'i2_puentes';
+          }
           if (s === 'PUENTES_IMPOSIBLES' || s === 'PUENTESIMPOSIBLES' || s === 'PUENTES') {
             return 'puentes_imposibles';
           }
@@ -383,6 +386,9 @@ function addCounts(dst: TileInvariantCounts, src: TileInvariantCounts): void {
   dst.i2Violations += src.i2Violations;
   dst.i2Samples += src.i2Samples;
   dst.i2BorderViolations += src.i2BorderViolations;
+  dst.i2BridgeViolations += src.i2BridgeViolations;
+  dst.i2BridgeSamples += src.i2BridgeSamples;
+  dst.i2BridgeBorderViolations += src.i2BridgeBorderViolations;
   dst.i3OverlapAreaM2 += src.i3OverlapAreaM2;
   dst.i3TotalSidewalkM2 += src.i3TotalSidewalkM2;
   dst.i4OverlapAreaM2 += src.i4OverlapAreaM2;
@@ -436,6 +442,9 @@ function emptyTotals(): TileInvariantCounts {
     i2Violations: 0,
     i2Samples: 0,
     i2BorderViolations: 0,
+    i2BridgeViolations: 0,
+    i2BridgeSamples: 0,
+    i2BridgeBorderViolations: 0,
     i3OverlapAreaM2: 0,
     i3TotalSidewalkM2: 0,
     i4OverlapAreaM2: 0,
@@ -675,6 +684,7 @@ async function main() {
   const perTileStats: Array<{
     tile: string;
     i2: number;
+    i2_puentes: number;
     i3: number;
     i4: number;
     i5: number;
@@ -760,6 +770,7 @@ async function main() {
     const tEntry = ensureTileEntry(key);
     tEntry.I1 = tEntry.I1 ?? 0;
     tEntry.I2 = res.counts.i2Violations;
+    tEntry.i2_puentes = res.counts.i2BridgeViolations;
     tEntry.I3 = Number(res.counts.i3OverlapAreaM2.toFixed(2));
     tEntry.I4 = Number(res.counts.i4OverlapAreaM2.toFixed(2));
     tEntry.I5 = res.counts.i5Violations;
@@ -793,6 +804,16 @@ async function main() {
         : 0;
     tEntry.puentes_imposibles = tEntry.puentes_imposibles ?? 0;
 
+    if (res.i2BridgeWorst) {
+      recordWorstPoint(
+        key,
+        'i2_puentes',
+        res.i2BridgeWorst.x,
+        res.i2BridgeWorst.z,
+        res.i2BridgeWorst.value
+      );
+    }
+
     for (let i = 0; i < res.violations.length; i++) {
       const mk = res.violations[i];
       recordWorstPoint(key, mk.invariant, mk.x, mk.z, mk.value);
@@ -802,6 +823,7 @@ async function main() {
       perTileStats.push({
         tile: key,
         i2: res.counts.i2Violations,
+        i2_puentes: res.counts.i2BridgeViolations,
         i3: Number(res.counts.i3OverlapAreaM2.toFixed(2)),
         i4: Number(res.counts.i4OverlapAreaM2.toFixed(2)),
         i5: res.counts.i5Violations,
@@ -1139,6 +1161,14 @@ async function main() {
       },
       {} as BaseAuditoria['invariantes']
     ),
+    i2_puentes: {
+      valor: totals.i2BridgeViolations,
+      unidad: 'muestras',
+      detalle: {
+        muestras: totals.i2BridgeSamples,
+        borde: totals.i2BridgeBorderViolations,
+      },
+    },
     puentes_imposibles: {
       valor: puentesImposibles.length,
       unidad: 'puentes',
@@ -1161,6 +1191,7 @@ async function main() {
     duracion_s: Number(((Date.now() - tStart) / 1000).toFixed(1)),
     bajada_dtm: bajadaDtmSummary,
     invariantes: metrics,
+    i2_puentes: snapshotBase.i2_puentes,
     puentes_imposibles: puentesImposibles,
     puntos_control: cpReports,
     ...(mode === 'muestra' ? { por_tile: perTileStats } : {}),
@@ -1189,6 +1220,26 @@ async function main() {
         `${id.padEnd(3)} | ${mm.pasa ? 'PASS' : 'FAIL'} | ${String(mm.valor).padStart(9)} ${mm.unidad.padEnd(12)} | meta ${thr.operador} ${thr.umbral} | ${JSON.stringify(mm.detalle)}`
       );
     }
+    if (id === 'I2' && (!soloMetricSet || soloMetricSet.has('i2_puentes'))) {
+      const i2p = snapshotBase.i2_puentes!;
+      const pass = i2p.valor <= 0;
+      if (summaryOnly) {
+        console.log(
+          `${'I2P'.padEnd(3)} | ${pass ? 'PASS' : 'FAIL'} | ${String(i2p.valor).padStart(9)} ${i2p.unidad.padEnd(12)} | meta <= 0`
+        );
+      } else {
+        console.log(
+          `${'I2P'.padEnd(3)} | ${pass ? 'PASS' : 'FAIL'} | ${String(i2p.valor).padStart(9)} ${i2p.unidad.padEnd(12)} | meta <= 0 | ${JSON.stringify(i2p.detalle)}`
+        );
+      }
+    }
+  }
+  if (soloMetricSet && soloMetricSet.has('i2_puentes') && !soloMetricSet.has('I2')) {
+    const i2p = snapshotBase.i2_puentes!;
+    const pass = i2p.valor <= 0;
+    console.log(
+      `${'I2P'.padEnd(3)} | ${pass ? 'PASS' : 'FAIL'} | ${String(i2p.valor).padStart(9)} ${i2p.unidad.padEnd(12)} | meta <= 0 | ${JSON.stringify(i2p.detalle)}`
+    );
   }
 
   if (saveBase) {

@@ -1,10 +1,11 @@
 import type { InvariantId } from '../../src/world/streaming/redVialAudit';
 
-export type MetricId = InvariantId | 'puentes_imposibles';
+export type MetricId = InvariantId | 'i2_puentes' | 'puentes_imposibles';
 
 export const ORDERED_METRIC_IDS: ReadonlyArray<MetricId> = [
   'I1',
   'I2',
+  'i2_puentes',
   'I3',
   'I4',
   'I5',
@@ -57,6 +58,7 @@ export interface BaseAuditoria {
   experimental: boolean;
   tiles_auditados: number;
   invariantes: Record<InvariantId, MetricaBase>;
+  i2_puentes?: MetricaBase;
   puentes_imposibles: MetricaBase;
   por_tile: Record<string, Partial<Record<MetricId, number>>>;
   peor_punto_por_tile: Record<string, Partial<Record<MetricId, CoordEjemplo>>>;
@@ -92,15 +94,23 @@ const EPS = 1e-9;
 const DIFF_EQ_EPS = 1e-6;
 
 export function etiquetaMetrica(id: MetricId): string {
-  return id === 'puentes_imposibles' ? 'puentes imposibles' : id;
+  if (id === 'puentes_imposibles') return 'puentes imposibles';
+  if (id === 'i2_puentes') return 'I2 puentes';
+  return id;
 }
 
 export function etiquetaCortaMetrica(id: MetricId): string {
-  return id === 'puentes_imposibles' ? 'PIMP' : id;
+  if (id === 'puentes_imposibles') return 'PIMP';
+  if (id === 'i2_puentes') return 'I2P';
+  return id;
 }
 
 export function getValorMetrica(base: BaseAuditoria, id: MetricId): MetricaBase {
-  return id === 'puentes_imposibles' ? base.puentes_imposibles : base.invariantes[id];
+  if (id === 'puentes_imposibles') return base.puentes_imposibles;
+  if (id === 'i2_puentes') {
+    return base.i2_puentes ?? { valor: 0, unidad: 'muestras', detalle: {} };
+  }
+  return base.invariantes[id];
 }
 
 export function calcularCambioPct(base: number, ahora: number): number | null {

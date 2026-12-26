@@ -4,6 +4,9 @@ import type { RetainingWallPolyline } from '../aburraGeometry';
 /** Clearance enforced between terrain and any road, junction, or sidewalk surface above it. */
 export const TERRAIN_SURFACE_CLEARANCE_M = 0.055;
 
+/** Maximum height above terrain for a bridge deck to trigger terrain lowering (leaves high bridges untouched). */
+export const TERRAIN_BRIDGE_GROUND_THRESHOLD_M = 3.0;
+
 export interface LowerTerrainInput {
   rawHeightsY: Float32Array;
   gradedHeightsY: Float32Array;
@@ -13,11 +16,14 @@ export interface LowerTerrainInput {
   roads?: RawNonIndexedGeometryData | null;
   intersections?: RawNonIndexedGeometryData | null;
   sidewalks?: RawNonIndexedGeometryData | null;
+  bridges?: RawNonIndexedGeometryData | null;
   wallPolylines?: ReadonlyArray<RetainingWallPolyline> | null;
   /** Minimum upward normal component for a triangle to be treated as a top walkable/drivable surface. */
   minNy?: number;
   /** Clearance below surface triangle Y (defaults to 0.055 m so rounding keeps >= 5 cm). */
   clearanceM?: number;
+  /** Max bridge deck height above terrain to lower under (defaults to 3.0 m). */
+  bridgeGroundThresholdM?: number;
   /** Optional symmetric border surface max Y cap computed independently of interior relaxation. */
   neighborBorderMaxY?: Float32Array | null;
 }
@@ -172,9 +178,11 @@ export function lowerTerrainUnderFinalSurfaces(input: LowerTerrainInput): {
     roads,
     intersections,
     sidewalks,
+    bridges,
     wallPolylines,
     minNy = 0.7,
     clearanceM = TERRAIN_SURFACE_CLEARANCE_M,
+    bridgeGroundThresholdM = TERRAIN_BRIDGE_GROUND_THRESHOLD_M,
     neighborBorderMaxY = null,
   } = input;
 
@@ -198,7 +206,12 @@ export function lowerTerrainUnderFinalSurfaces(input: LowerTerrainInput): {
   const invSpacing = 1 / spacingM;
   const maxCell = srcN - 2;
   const epsBary = 1e-4;
-  const layers: Array<RawNonIndexedGeometryData | null | undefined> = [roads, intersections, sidewalks];
+  const layers: Array<{ geom: RawNonIndexedGeometryData | null | undefined; isBridge: boolean }> = [
+    { geom: roads, isBridge: false },
+    { geom: intersections, isBridge: false },
+    { geom: sidewalks, isBridge: false },
+    { geom: bridges, isBridge: true },
+  ];
 
   const applyTriConstraint = (
     surfTri: Pt2[],
@@ -209,7 +222,8 @@ export function lowerTerrainUnderFinalSurfaces(input: LowerTerrainInput): {
     i0: number, i1: number, i2: number,
     x0: number, z0: number,
     x1: number, z1: number,
-    x2: number, z2: number
+    x2: number, z2: number,
+    isBridge: boolean
   ) => {
     // Determine orientation sign of terrain triangle (x0,z0)->(x1,z1)->(x2,z2)
     const triCross = (x1 - x0) * (z2 - z0) - (z1 - z0) * (x2 - x0);
@@ -248,6 +262,9 @@ export function lowerTerrainUnderFinalSurfaces(input: LowerTerrainInput): {
       const sc = 1 - sa - sb;
       const surfY = sa * ay + sb * by + sc * cy;
 
+      // For bridges, never touch terrain under high decks that clear obstacles (> bridgeGroundThresholdM).
+      if (isBridge && surfY - terrY > bridgeGroundThresholdM) continue;
+
       const deficit = terrY - (surfY - clearanceM);
       if (deficit <= 0) continue;
 
@@ -276,7 +293,7 @@ export function lowerTerrainUnderFinalSurfaces(input: LowerTerrainInput): {
   };
 
   for (let li = 0; li < layers.length; li++) {
-    const geom = layers[li];
+    const { geom, isBridge } = layers[li];
     if (!geom) continue;
     const pos = geom.positions;
     const norm = geom.normals;
@@ -335,11 +352,11 @@ export function lowerTerrainUnderFinalSurfaces(input: LowerTerrainInput): {
           // Matches exact (a, d, b) and (b, d, e) diagonal of buildTileTerrainGeometryDataCore
           applyTriConstraint(
             surfTri, ax, ay, az, bx, by, bz, cx, cy, cz, surfDet,
-            iA, iD, iB, xA, zA, xA, zB, xB, zA
+            iA, iD, iB, xA, zA, xA, zB, xB, zA, isBridge
           );
           applyTriConstraint(
             surfTri, ax, ay, az, bx, by, bz, cx, cy, cz, surfDet,
-            iB, iD, iE, xB, zA, xA, zB, xB, zB
+            iB, iD, iE, xB, zA, xA, zB, xB, zB, isBridge
           );
         }
       }

@@ -186,3 +186,99 @@ test('real worst-case Aburra tiles achieve I2 = 0 in experimental mode (includin
     assert.equal(audit.counts.i2BorderViolations, 0, `Tile ${key} expected border I2 = 0`);
   }
 });
+
+test('lowerTerrainUnderFinalSurfaces lowers terrain under low bridges without touching terrain under high bridges', () => {
+  const srcN = 7;
+  const tileSizeM = 24;
+  const spacingM = 4;
+  const raw = new Float32Array(srcN * srcN).fill(100);
+  const graded = new Float32Array(raw);
+
+  // Low bridge with terrain poking through by 0.5 m (deck at y = 99.5, east side)
+  const lowBridge = makeFlatUpwardQuad(6, -2, 10, 2, 99.5, 99.5, 99.5, 99.5);
+  // High bridge clearing terrain by 5.5 m (deck at y = 105.5, west side, no shared cell corners)
+  const highBridge = makeFlatUpwardQuad(-10, -2, -6, 2, 105.5, 105.5, 105.5, 105.5);
+
+  const bridges: RawNonIndexedGeometryData = {
+    positions: new Float32Array([...lowBridge.positions, ...highBridge.positions]),
+    normals: new Float32Array([...lowBridge.normals!, ...highBridge.normals!]),
+    uvs: new Float32Array([...lowBridge.uvs, ...highBridge.uvs]),
+    colors: new Float32Array([...lowBridge.colors!, ...highBridge.colors!]),
+  };
+
+  const res = lowerTerrainUnderFinalSurfaces({
+    rawHeightsY: raw,
+    gradedHeightsY: graded,
+    srcN,
+    tileSizeM,
+    spacingM,
+    bridges,
+  });
+
+  // Under the low bridge, terrain must sit at least 5.5 cm below the deck
+  for (const [x, z] of [[8, 0], [6.2, -1.8], [9.8, 1.8]]) {
+    const ty = sampleTerrainTriangleY(raw, res.heightsY, srcN, tileSizeM, spacingM, x, z);
+    assert.ok(
+      ty <= 99.5 - TERRAIN_SURFACE_CLEARANCE_M + 1e-4,
+      `Low bridge at (${x},${z}): expected terrY=${ty.toFixed(4)} <= ${(99.5 - TERRAIN_SURFACE_CLEARANCE_M).toFixed(4)}`
+    );
+  }
+
+  // Under the high bridge (5.5 m clearance), terrain must stay completely untouched
+  for (const [x, z] of [[-8, 0], [-9.8, -1.8], [-6.2, 1.8]]) {
+    const ty = sampleTerrainTriangleY(raw, res.heightsY, srcN, tileSizeM, spacingM, x, z);
+    assert.equal(ty, 100, `High bridge at (${x},${z}) must not alter terrain`);
+  }
+});
+
+test('real tile 10_62 achieves I2 = 0 and I2 puentes = 0 in experimental mode', async () => {
+  const mapsRoot = path.join(process.cwd(), 'public/maps/aburra');
+  if (!fs.existsSync(path.join(mapsRoot, 'manifest.json'))) return;
+
+  const fetchRaw = async (url: string) => {
+    const buf = fs.readFileSync(path.join(mapsRoot, url.replace(/^\/maps\/aburra\//, '')));
+    return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+  };
+  const packFetch = createPackAwareFetchBytes(fetchRaw);
+  const streamer = new TileStreamer({ baseUrl: '/maps/aburra', preset: 'high', disableWorker: true, fetchBytes: fetchRaw });
+  const manifest = await streamer.loadManifest();
+  const graph = await streamer.loadGraph();
+  const samples = Math.round(manifest.tileSize / manifest.heightSpacing) + 1;
+  const load = async (k: string) => {
+    if (!manifest.tiles[k]) return null;
+    const [tb, hb] = await Promise.all([
+      packFetch(`/maps/aburra/tiles/t_${k}.json.gz`),
+      packFetch(`/maps/aburra/tiles/h_${k}.bin.gz`),
+    ]);
+    return { tile: await decodeTileBytes(tb), grid: await decodeHeightBytes(hb, samples, manifest.heightBase) };
+  };
+
+  const [ix, iz] = [10, 62];
+  const [center, north, south, west, east, nw, ne, sw, se] = await Promise.all([
+    load(`${ix}_${iz}`), load(`${ix}_${iz - 1}`), load(`${ix}_${iz + 1}`),
+    load(`${ix - 1}_${iz}`), load(`${ix + 1}_${iz}`), load(`${ix - 1}_${iz - 1}`),
+    load(`${ix + 1}_${iz - 1}`), load(`${ix - 1}_${iz + 1}`), load(`${ix + 1}_${iz + 1}`),
+  ]);
+  const neighbors = {
+    north: north?.grid ?? null, south: south?.grid ?? null,
+    west: west?.grid ?? null, east: east?.grid ?? null,
+    nw: nw?.grid ?? null, ne: ne?.grid ?? null,
+    sw: sw?.grid ?? null, se: se?.grid ?? null,
+  };
+  const neighborTiles = {
+    north: north?.tile ?? null, south: south?.tile ?? null,
+    west: west?.tile ?? null, east: east?.tile ?? null,
+    nw: nw?.tile ?? null, ne: ne?.tile ?? null,
+    sw: sw?.tile ?? null, se: se?.tile ?? null,
+  };
+  const bundle = buildTileNearGeometryBundle(
+    center!.tile, center!.grid, manifest.tileSize, manifest.heightSpacing,
+    neighbors, graph, neighborTiles, null, 'clasico', false, true
+  );
+  const audit = auditTileBundle(
+    center!.tile, center!.grid, bundle, manifest.tileSize, manifest.heightSpacing, neighbors, { maxMarkers: 100 }
+  );
+  assert.equal(audit.counts.i2Violations, 0, `Tile 10_62 expected I2 = 0, got ${audit.counts.i2Violations}`);
+  assert.equal(audit.counts.i2BridgeViolations, 0, `Tile 10_62 expected I2 puentes = 0, got ${audit.counts.i2BridgeViolations}`);
+});
+

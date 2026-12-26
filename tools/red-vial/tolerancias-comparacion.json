@@ -5,6 +5,7 @@
   "invariantes": {
     "I1": { "direccion": "menor", "modo": "absoluto", "max_empeoramiento_abs": 0 },
     "I2": { "direccion": "menor", "modo": "porcentaje", "max_empeoramiento_pct": 1.0 },
+    "i2_puentes": { "direccion": "menor", "modo": "absoluto", "max_empeoramiento_abs": 0 },
     "I3": { "direccion": "menor", "modo": "porcentaje", "max_empeoramiento_pct": 1.0 },
     "I4": { "direccion": "menor", "modo": "porcentaje", "max_empeoramiento_pct": 1.0 },
     "I5": { "direccion": "menor", "modo": "porcentaje", "max_empeoramiento_pct": 1.0 },
