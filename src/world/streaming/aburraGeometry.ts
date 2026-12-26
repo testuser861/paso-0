@@ -104,7 +104,16 @@ import {
   buildAndenesFromPlanta,
   computeAndenesPlantaPolygonsMm,
 } from './experimental/andenesPlanta';
-import { lowerTerrainUnderFinalSurfaces } from './experimental/terrenoPlanta';
+import {
+  collectOverpassAndClosingWallPolylines,
+  lowerTerrainUnderFinalSurfaces,
+} from './experimental/terrenoPlanta';
+import {
+  buildGreenClipObstacleIndex,
+  clipCorridorGrassMedianQuad,
+  clipGreenTriangleByBand,
+  type GreenClipObstacleIndex,
+} from './experimental/recorteVerde';
 export { RETAINING_WALL_EXP_TARGET_HEIGHT_M };
 import {
   clipBuildingsAgainstRoads,
@@ -5764,6 +5773,48 @@ function pushOrientedWallPrism(
   pushOrientedQuad(buf, c3x, botY, c3z, c2x, botY, c2z, c1x, botY, c1z, c0x, botY, c0z, 0, -1, 0, 0, 0, uSpan, 0.5, r * 0.72, g * 0.72, b * 0.72);
 }
 
+function pushTaperedWingPrism(
+  buf: ArchLayerBuffer,
+  anchorX: number,
+  anchorZ: number,
+  wtx: number,
+  wtz: number,
+  wnx: number,
+  wnz: number,
+  wingLen: number,
+  halfThick: number,
+  botY: number,
+  anchorTopY: number,
+  tipTopY: number,
+  r: number,
+  g: number,
+  b: number
+): void {
+  const tipX = anchorX + wtx * wingLen;
+  const tipZ = anchorZ + wtz * wingLen;
+  const c0x = anchorX - wnx * halfThick;
+  const c0z = anchorZ - wnz * halfThick;
+  const c1x = tipX - wnx * halfThick;
+  const c1z = tipZ - wnz * halfThick;
+  const c2x = tipX + wnx * halfThick;
+  const c2z = tipZ + wnz * halfThick;
+  const c3x = anchorX + wnx * halfThick;
+  const c3z = anchorZ + wnz * halfThick;
+  const s = 0.88;
+  const uSpan = Math.max(0.4, wingLen / 3);
+  const vH = Math.max(0.5, (anchorTopY - botY) / 3);
+  const vTip = Math.max(0.2, (tipTopY - botY) / 3);
+  // Side faces (+n, -n)
+  pushOrientedQuad(buf, c3x, botY, c3z, c2x, botY, c2z, c2x, tipTopY, c2z, c3x, anchorTopY, c3z, wnx, 0, wnz, 0, 0, uSpan, vTip, r * s, g * s, b * s);
+  pushOrientedQuad(buf, c1x, botY, c1z, c0x, botY, c0z, c0x, anchorTopY, c0z, c1x, tipTopY, c1z, -wnx, 0, -wnz, 0, 0, uSpan, vH, r * s, g * s, b * s);
+  // Outer tip cap (+t) and inner cap (-t)
+  pushOrientedQuad(buf, c2x, botY, c2z, c1x, botY, c1z, c1x, tipTopY, c1z, c2x, tipTopY, c2z, wtx, 0, wtz, 0, 0, 0.4, vTip, r * 0.82, g * 0.82, b * 0.82);
+  pushOrientedQuad(buf, c0x, botY, c0z, c3x, botY, c3z, c3x, anchorTopY, c3z, c0x, anchorTopY, c0z, -wtx, 0, -wtz, 0, 0, 0.4, vH, r * 0.82, g * 0.82, b * 0.82);
+  // Sloped top & flat bottom
+  pushOrientedQuad(buf, c0x, anchorTopY, c0z, c1x, tipTopY, c1z, c2x, tipTopY, c2z, c3x, anchorTopY, c3z, 0, 1, 0, 0, 0, uSpan, 0.4, r * 1.03, g * 1.03, b * 1.03);
+  pushOrientedQuad(buf, c3x, botY, c3z, c2x, botY, c2z, c1x, botY, c1z, c0x, botY, c0z, 0, -1, 0, 0, 0, uSpan, 0.4, r * 0.72, g * 0.72, b * 0.72);
+}
+
 function buildOverpassAbutmentsGeometry(
   specs: ReadonlyArray<OverpassAbutmentSpec>
 ): RawNonIndexedGeometryData | null {
@@ -5779,9 +5830,10 @@ function buildOverpassAbutmentsGeometry(
     const halfT = sp.thicknessM * 0.5;
     pushOrientedWallPrism(buf, sp.x, sp.z, sp.tx, sp.tz, sp.nx, sp.nz, sp.halfSpanM, halfT, sp.botY, sp.topY, cR, cG, cB);
     if (sp.wingLenM > 0.25) {
-      const halfWing = sp.wingLenM * 0.5;
-      const wingT = Math.max(0.28, halfT * 0.75);
-      // Left and right wing walls angled 30 deg outward toward the embankment (+n)
+      const wingT = Math.max(0.24, halfT * 0.72);
+      const wallH = sp.topY - sp.botY;
+      const tipTopY = Math.max(sp.botY + Math.min(1.2, wallH * 0.45), sp.topY - wallH * 0.45);
+      // Left and right wing walls angled 30 deg outward toward the embankment (+n), tapering downward
       for (const side of [-1, 1] as const) {
         const wtx = side * sp.tx * cosA + sp.nx * sinA;
         const wtz = side * sp.tz * cosA + sp.nz * sinA;
@@ -5789,9 +5841,7 @@ function buildOverpassAbutmentsGeometry(
         const wnz = wtx;
         const anchorX = sp.x + side * sp.tx * sp.halfSpanM;
         const anchorZ = sp.z + side * sp.tz * sp.halfSpanM;
-        const wcx = anchorX + wtx * halfWing;
-        const wcz = anchorZ + wtz * halfWing;
-        pushOrientedWallPrism(buf, wcx, wcz, wtx, wtz, wnx, wnz, halfWing, wingT, sp.botY, sp.topY, cR * 0.96, cG * 0.96, cB * 0.96);
+        pushTaperedWingPrism(buf, anchorX, anchorZ, wtx, wtz, wnx, wnz, sp.wingLenM, wingT, sp.botY, sp.topY, tipTopY, cR * 0.96, cG * 0.96, cB * 0.96);
       }
     }
   }
@@ -6305,7 +6355,9 @@ function emitSubdividedConformedTri(
   cx: number, cz: number, cy: number,
   r: number, g: number, b: number,
   maxEdgeSq: number,
-  depth: number
+  depth: number,
+  greenClipIndex?: GreenClipObstacleIndex | null,
+  clipTrenchVoid = false
 ): void {
   if (depth > 0) {
     const dabSq = (bx - ax) * (bx - ax) + (bz - az) * (bz - az);
@@ -6322,10 +6374,10 @@ function emitSubdividedConformedTri(
       const oz = (cz + az) * 0.5;
       const oy = sampleLocalTileHeightY(grid, tileSizeM, ox, oz) + yOffset;
       const nextDepth = depth - 1;
-      emitSubdividedConformedTri(buf, grid, tileSizeM, yOffset, ax, az, ay, mx, mz, my, ox, oz, oy, r, g, b, maxEdgeSq, nextDepth);
-      emitSubdividedConformedTri(buf, grid, tileSizeM, yOffset, mx, mz, my, bx, bz, by, nx, nz, ny, r, g, b, maxEdgeSq, nextDepth);
-      emitSubdividedConformedTri(buf, grid, tileSizeM, yOffset, ox, oz, oy, nx, nz, ny, cx, cz, cy, r, g, b, maxEdgeSq, nextDepth);
-      emitSubdividedConformedTri(buf, grid, tileSizeM, yOffset, mx, mz, my, nx, nz, ny, ox, oz, oy, r, g, b, maxEdgeSq, nextDepth);
+      emitSubdividedConformedTri(buf, grid, tileSizeM, yOffset, ax, az, ay, mx, mz, my, ox, oz, oy, r, g, b, maxEdgeSq, nextDepth, greenClipIndex, clipTrenchVoid);
+      emitSubdividedConformedTri(buf, grid, tileSizeM, yOffset, mx, mz, my, bx, bz, by, nx, nz, ny, r, g, b, maxEdgeSq, nextDepth, greenClipIndex, clipTrenchVoid);
+      emitSubdividedConformedTri(buf, grid, tileSizeM, yOffset, ox, oz, oy, nx, nz, ny, cx, cz, cy, r, g, b, maxEdgeSq, nextDepth, greenClipIndex, clipTrenchVoid);
+      emitSubdividedConformedTri(buf, grid, tileSizeM, yOffset, mx, mz, my, nx, nz, ny, ox, oz, oy, r, g, b, maxEdgeSq, nextDepth, greenClipIndex, clipTrenchVoid);
       return;
     }
   }
@@ -6346,12 +6398,58 @@ function emitSubdividedConformedTri(
     normZ = -normZ;
   }
   const len = Math.hypot(normX, normY, normZ) || 1;
+  const fnx = normX / len;
+  const fny = normY / len;
+  const fnz = normZ / len;
+
+  if (greenClipIndex) {
+    const clipped = clipGreenTriangleByBand(
+      ax, ay, az, bx, by, bz, cx, cy, cz, greenClipIndex, { clipTrenchVoid }
+    );
+    if (clipped !== null) {
+      if (clipped.length === 0) return;
+      const det = (bz - cz) * (ax - cx) + (cx - bx) * (az - cz);
+      const invDet = Math.abs(det) > 1e-8 ? 1 / det : 0;
+      const evalY = (px: number, pz: number): number => {
+        if (invDet === 0) return (ay + by + cy) / 3;
+        const w0 = ((bz - cz) * (px - cx) + (cx - bx) * (pz - cz)) * invDet;
+        const w1 = ((cz - az) * (px - cx) + (ax - cx) * (pz - cz)) * invDet;
+        const w2 = 1 - w0 - w1;
+        return w0 * ay + w1 * by + w2 * cy;
+      };
+      for (let pi = 0; pi < clipped.length; pi++) {
+        const poly = clipped[pi];
+        const contour = poly.outer.map((p) => new THREE.Vector2(p.x, p.z));
+        const holes = poly.holes.map((h) => h.map((p) => new THREE.Vector2(p.x, p.z)));
+        const allPts = contour.slice();
+        for (let hi = 0; hi < holes.length; hi++) allPts.push(...holes[hi]);
+        const subTris = THREE.ShapeUtils.triangulateShape(contour, holes);
+        for (let ti = 0; ti < subTris.length; ti++) {
+          const [ia, ib, ic] = subTris[ti];
+          const pa = allPts[ia];
+          const pb = allPts[ib];
+          const pc = allPts[ic];
+          const crossY = (pb.x - pa.x) * (pc.y - pa.y) - (pb.y - pa.y) * (pc.x - pa.x);
+          const ya = evalY(pa.x, pa.y);
+          const yb = evalY(pb.x, pb.y);
+          const yc = evalY(pc.x, pc.y);
+          if (crossY <= 0) {
+            pushTri(buf, pa.x, ya, pa.y, pb.x, yb, pb.y, pc.x, yc, pc.y, fnx, fny, fnz, pa.x / 16, pa.y / 16, pb.x / 16, pb.y / 16, pc.x / 16, pc.y / 16, r, g, b);
+          } else {
+            pushTri(buf, pa.x, ya, pa.y, pc.x, yc, pc.y, pb.x, yb, pb.y, fnx, fny, fnz, pa.x / 16, pa.y / 16, pc.x / 16, pc.y / 16, pb.x / 16, pb.y / 16, r, g, b);
+          }
+        }
+      }
+      return;
+    }
+  }
+
   pushTri(
     buf,
     ax, ay, az,
     bx, by, bz,
     cx, cy, cz,
-    normX / len, normY / len, normZ / len,
+    fnx, fny, fnz,
     ax / 16, az / 16,
     bx / 16, bz / 16,
     cx / 16, cz / 16,
@@ -6370,7 +6468,9 @@ function appendPolygonFlat(
   b: number,
   conformToTerrain = false,
   maxEdgeM = 18.0,
-  maxDepth = 2
+  maxDepth = 2,
+  greenClipIndex?: GreenClipObstacleIndex | null,
+  clipTrenchVoid = false
 ): void {
   const n = Math.floor(ptsDm.length / 2);
   if (n < 3) return;
@@ -6402,9 +6502,9 @@ function appendPolygonFlat(
         pushTri(buf, a.x, avgY, a.y, c.x, avgY, c.y, bPt.x, avgY, bPt.y, 0, 1, 0, a.x / 16, a.y / 16, c.x / 16, c.y / 16, bPt.x / 16, bPt.y / 16, r, g, b);
       }
     } else if (crossY <= 0) {
-      emitSubdividedConformedTri(buf, grid, tileSizeM, yOffset, a.x, a.y, vertYs[ia], bPt.x, bPt.y, vertYs[ib], c.x, c.y, vertYs[ic], r, g, b, maxEdgeSq, maxDepth);
+      emitSubdividedConformedTri(buf, grid, tileSizeM, yOffset, a.x, a.y, vertYs[ia], bPt.x, bPt.y, vertYs[ib], c.x, c.y, vertYs[ic], r, g, b, maxEdgeSq, maxDepth, greenClipIndex, clipTrenchVoid);
     } else {
-      emitSubdividedConformedTri(buf, grid, tileSizeM, yOffset, a.x, a.y, vertYs[ia], c.x, c.y, vertYs[ic], bPt.x, bPt.y, vertYs[ib], r, g, b, maxEdgeSq, maxDepth);
+      emitSubdividedConformedTri(buf, grid, tileSizeM, yOffset, a.x, a.y, vertYs[ia], c.x, c.y, vertYs[ic], bPt.x, bPt.y, vertYs[ib], r, g, b, maxEdgeSq, maxDepth, greenClipIndex, clipTrenchVoid);
     }
   }
 }
@@ -6511,7 +6611,8 @@ export function isPlazaParkName(name: string): boolean {
 function appendCorridorMediansToBuf(
   buf: ArchLayerBuffer,
   corridorInfo: CorridorAnalysisResult | null | undefined,
-  kind: 'grass' | 'concrete'
+  kind: 'grass' | 'concrete',
+  greenClipIndex?: GreenClipObstacleIndex | null
 ): void {
   if (!corridorInfo || corridorInfo.medians.length === 0) return;
   const r = kind === 'grass' ? 0.34 : 0.80;
@@ -6520,6 +6621,45 @@ function appendCorridorMediansToBuf(
   for (let i = 0; i < corridorInfo.medians.length; i++) {
     const q = corridorInfo.medians[i];
     if (q.kind !== kind) continue;
+    if (kind === 'grass' && greenClipIndex) {
+      const clipped = clipCorridorGrassMedianQuad(q, greenClipIndex);
+      if (clipped !== null) {
+        if (clipped.length === 0) continue;
+        const det = (q.z1 - q.z2) * (q.x0 - q.x2) + (q.x2 - q.x1) * (q.z0 - q.z2);
+        const invDet = Math.abs(det) > 1e-8 ? 1 / det : 0;
+        const evalY = (px: number, pz: number): number => {
+          if (invDet === 0) return (q.y0 + q.y1 + q.y2 + q.y3) * 0.25;
+          const w0 = ((q.z1 - q.z2) * (px - q.x2) + (q.x2 - q.x1) * (pz - q.z2)) * invDet;
+          const w1 = ((q.z2 - q.z0) * (px - q.x2) + (q.x0 - q.x2) * (pz - q.z2)) * invDet;
+          const w2 = 1 - w0 - w1;
+          return w0 * q.y0 + w1 * q.y1 + w2 * q.y2;
+        };
+        for (let pi = 0; pi < clipped.length; pi++) {
+          const poly = clipped[pi];
+          const contour = poly.outer.map((p) => new THREE.Vector2(p.x, p.z));
+          const holes = poly.holes.map((h) => h.map((p) => new THREE.Vector2(p.x, p.z)));
+          const allPts = contour.slice();
+          for (let hi = 0; hi < holes.length; hi++) allPts.push(...holes[hi]);
+          const subTris = THREE.ShapeUtils.triangulateShape(contour, holes);
+          for (let ti = 0; ti < subTris.length; ti++) {
+            const [ia, ib, ic] = subTris[ti];
+            const pa = allPts[ia];
+            const pb = allPts[ib];
+            const pc = allPts[ic];
+            const crossY = (pb.x - pa.x) * (pc.y - pa.y) - (pb.y - pa.y) * (pc.x - pa.x);
+            const ya = evalY(pa.x, pa.y);
+            const yb = evalY(pb.x, pb.y);
+            const yc = evalY(pc.x, pc.y);
+            if (crossY <= 0) {
+              pushTriSmooth(buf, pa.x, ya, pa.y, q.nx, q.ny, q.nz, 0, 0, pb.x, yb, pb.y, q.nx, q.ny, q.nz, 0, 1, pc.x, yc, pc.y, q.nx, q.ny, q.nz, 1, 1, r, g, b);
+            } else {
+              pushTriSmooth(buf, pa.x, ya, pa.y, q.nx, q.ny, q.nz, 0, 0, pc.x, yc, pc.y, q.nx, q.ny, q.nz, 1, 1, pb.x, yb, pb.y, q.nx, q.ny, q.nz, 0, 1, r, g, b);
+            }
+          }
+        }
+        continue;
+      }
+    }
     const crossY = (q.x1 - q.x0) * (q.z2 - q.z0) - (q.z1 - q.z0) * (q.x2 - q.x0);
     if (crossY <= 0) {
       pushTriSmooth(buf, q.x0, q.y0, q.z0, q.nx, q.ny, q.nz, 0, 0, q.x1, q.y1, q.z1, q.nx, q.ny, q.nz, 0, 1, q.x2, q.y2, q.z2, q.nx, q.ny, q.nz, 1, 1, r, g, b);
@@ -6537,7 +6677,8 @@ function buildGreenGeometryData(
   tileSizeM: number,
   maxEdgeM = 4.0,
   corridorInfo?: CorridorAnalysisResult | null,
-  maxDepth = 6
+  maxDepth = 6,
+  greenClipIndex?: GreenClipObstacleIndex | null
 ): RawNonIndexedGeometryData | null {
   const buf = makeLayerBuf();
   for (let i = 0; i < green.length; i++) {
@@ -6548,9 +6689,9 @@ function buildGreenGeometryData(
     const gr = g.kind === 0 ? 0.56 : g.kind === 1 ? 0.62 : 0.52;
     const b = g.kind === 0 ? 0.30 : g.kind === 1 ? 0.26 : 0.24;
     // Conformed tightly onto the road-graded heightfield (edges <= 4 m) at +0.02 m
-    appendPolygonFlat(buf, g.ptsDm, grid, tileSizeM, 0.02, r, gr, b, true, maxEdgeM, maxDepth);
+    appendPolygonFlat(buf, g.ptsDm, grid, tileSizeM, 0.02, r, gr, b, true, maxEdgeM, maxDepth, greenClipIndex, g.kind === 2);
   }
-  appendCorridorMediansToBuf(buf, corridorInfo, 'grass');
+  appendCorridorMediansToBuf(buf, corridorInfo, 'grass', greenClipIndex);
   return finalizeLayerBuf(buf);
 }
 
@@ -10668,6 +10809,26 @@ export function buildTileNearGeometryBundle(
   let finalGradedHeightsY = gradedHeightsY;
   let finalGradedGrid = gradedGrid;
   if (useExp) {
+    const preAbutmentSpecs = expWorldDep
+      ? buildOverpassAbutmentsForTrenchExperimental({
+          profiles: roadProfiles,
+          depressedProfiles: expDepressedProfiles ?? new Set<number>(),
+          junctions: junctionNetwork.junctions,
+          worldDepressedEdgesByOsm: expWorldDep.worldDepByOsm,
+          worldRoadHalfWidthByOsm: expWorldDep.worldHalfWByOsm,
+          tileCenterX: tile.centerX,
+          tileCenterZ: tile.centerZ,
+          tileSizeM,
+          gradedGrid,
+          sampleHeightY: sampleLocalTileHeightY,
+          deckThicknessM: BRIDGE_DECK_THICKNESS_M,
+          sidewalkWidthM: SIDEWALK_WIDTH_M,
+        })
+      : null;
+    const extraWallPolylines = collectOverpassAndClosingWallPolylines(
+      junctionNetwork.junctions,
+      preAbutmentSpecs
+    );
     const lowered = lowerTerrainUnderFinalSurfaces({
       rawHeightsY: grid.heightsY,
       gradedHeightsY,
@@ -10679,6 +10840,7 @@ export function buildTileNearGeometryBundle(
       sidewalks,
       bridges,
       wallPolylines,
+      extraWallPolylines,
     });
     finalGradedHeightsY = lowered.heightsY;
     finalGradedGrid = finalGradedHeightsY === grid.heightsY ? grid : { ...grid, heightsY: finalGradedHeightsY };
@@ -10746,7 +10908,33 @@ export function buildTileNearGeometryBundle(
     useExp
   );
   const water = buildWaterGeometryData(tile.water, grid, tileSizeM, finalGradedGrid, waterProfiles);
-  const green = buildGreenGeometryData(tile.green, finalGradedGrid, tileSizeM, 4.0, corridorInfo, 6);
+  let expGreenClipIndex: GreenClipObstacleIndex | null = null;
+  if (useExp) {
+    const depSegs: Array<{ ax: number; az: number; ay: number; bx: number; bz: number; by: number; halfW: number }> = [];
+    if (expDepressedProfiles && expDepressedProfiles.size > 0) {
+      expDepressedProfiles.forEach((pi) => {
+        const p = roadProfiles[pi];
+        if (!p || p.count < 2 || p.road.tunnel) return;
+        for (let k = 0; k < p.count - 1; k++) {
+          depSegs.push({
+            ax: p.xs[k], az: p.zs[k], ay: p.ys[k],
+            bx: p.xs[k + 1], bz: p.zs[k + 1], by: p.ys[k + 1],
+            halfW: p.halfW,
+          });
+        }
+      });
+    }
+    expGreenClipIndex = buildGreenClipObstacleIndex(
+      [
+        { geom: roads, isBridge: false },
+        { geom: junctionBuilt.geometry, isBridge: false },
+        { geom: sidewalks, isBridge: false },
+        { geom: bridges, isBridge: true },
+      ],
+      depSegs
+    );
+  }
+  const green = buildGreenGeometryData(tile.green, finalGradedGrid, tileSizeM, 4.0, corridorInfo, 6, expGreenClipIndex);
   const plazas = buildPlazasGeometryData(tile.plazas ?? [], tile.green, finalGradedGrid, tileSizeM, 16.0, corridorInfo);
   const rail = buildRailGeometryData(tile.rail, grid, tileSizeM);
   const { metroStationPlatforms, metroStations } = buildMetroStationsData(

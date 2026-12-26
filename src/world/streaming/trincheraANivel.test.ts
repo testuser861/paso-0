@@ -807,3 +807,85 @@ test('buildOverpassAbutmentsForTrenchExperimental places abutments strictly outs
   }
 });
 
+test('promoteOverTrenchToBridgeExperimental ignores long frontage roads and edge-grazing junctions', () => {
+  const depMap = makeWorldDepMap(9401, [-80, 80], [0, 0], [93, 93], 4.0);
+  // Long 120 m parallel frontage road at z = 6.0 (merges near x = 80 with a tiny diagonal tip)
+  const frontage = makeStraightDepressedProfile(9402, -40, 80, 6.0, 3.5, 1, 25, () => 0, 100);
+  (frontage.zs as Float32Array)[24] = 0.0; // tip touches depressed centerline at one end only
+  // Edge-grazing ground junction centered at z = 12 (only south corner overlaps depressed road)
+  const grazingJ = makeTestJunction(
+    'j_graze',
+    0,
+    12,
+    100,
+    [-10, 10, 10, -10],
+    [2.5, 2.5, 21.5, 21.5]
+  );
+
+  const res = promoteOverTrenchToBridgeExperimental({
+    profiles: [frontage],
+    depressedProfiles: new Set<number>(),
+    junctions: [grazingJ],
+    worldDepressedEdgesByOsm: depMap,
+    tileCenterX: 0,
+    tileCenterZ: 0,
+  });
+
+  assert.equal(res.promotedProfileIndices.has(0), false, 'long frontage road must NOT be promoted');
+  assert.equal(frontage.isBridge, false);
+  assert.equal(res.promotedJunctionIds.has('j_graze'), false, 'edge-grazing junction must NOT be promoted');
+  assert.equal(Boolean(grazingJ.isBridgeDeck), false);
+});
+
+test('buildOverpassAbutmentsForTrenchExperimental skips non-overpass viaducts, overly tall decks, and border-crossing spans', () => {
+  const tileSizeM = 200;
+  const graded = makeFlatGrid(tileSizeM, 4, 93.0);
+  const depMap = makeWorldDepMap(9501, [-100, 100], [0, 0], [93, 93], 4.0);
+
+  // Regular elevated viaduct (isBridge=true, isTrenchOverpass=false/undefined) -> MUST be skipped
+  const viaduct = makeStraightDepressedProfile(9502, -25, 25, 0, 4.5, 1, 21, () => 0, 108);
+  for (let i = 0; i < viaduct.count; i++) {
+    const tmp = viaduct.xs[i];
+    (viaduct.xs as Float32Array)[i] = viaduct.zs[i];
+    (viaduct.zs as Float32Array)[i] = tmp;
+  }
+  viaduct.isBridge = true;
+
+  // Promoted overpass near the east tile border (x = 98) whose 7 m wide wall would cross x = 100 -> MUST be skipped
+  const borderOverpass = makeStraightDepressedProfile(9503, -25, 25, 0, 3.5, 1, 21, () => 0, 100);
+  for (let i = 0; i < borderOverpass.count; i++) {
+    const tmp = borderOverpass.xs[i];
+    (borderOverpass.xs as Float32Array)[i] = 98;
+    (borderOverpass.zs as Float32Array)[i] = tmp;
+  }
+  borderOverpass.isBridge = true;
+  borderOverpass.isTrenchOverpass = true;
+
+  // Promoted overpass that is way too tall (> 10.5 m) -> MUST be skipped
+  const tallOverpass = makeStraightDepressedProfile(9504, -25, 25, 0, 3.5, 1, 21, () => 0, 112);
+  for (let i = 0; i < tallOverpass.count; i++) {
+    const tmp = tallOverpass.xs[i];
+    (tallOverpass.xs as Float32Array)[i] = -30;
+    (tallOverpass.zs as Float32Array)[i] = tmp;
+  }
+  tallOverpass.isBridge = true;
+  tallOverpass.isTrenchOverpass = true;
+
+  const specs = buildOverpassAbutmentsForTrenchExperimental({
+    profiles: [viaduct, borderOverpass, tallOverpass],
+    depressedProfiles: new Set<number>(),
+    junctions: [],
+    worldDepressedEdgesByOsm: depMap,
+    tileCenterX: 0,
+    tileCenterZ: 0,
+    tileSizeM,
+    gradedGrid: graded,
+    sampleHeightY: sampleConstGrid,
+    deckThicknessM: 1.0,
+    sidewalkWidthM: 2.0,
+  });
+
+  assert.equal(specs.length, 0, `expected 0 abutments for viaduct/border/tall overpasses, got ${specs.length}`);
+});
+
+

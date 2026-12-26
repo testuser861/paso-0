@@ -7,6 +7,8 @@ export const TERRAIN_SURFACE_CLEARANCE_M = 0.055;
 /** Maximum height above terrain for a bridge deck to trigger terrain lowering (leaves high bridges untouched). */
 export const TERRAIN_BRIDGE_GROUND_THRESHOLD_M = 3.0;
 
+export type WallCoordList = ReadonlyArray<number> | Float32Array;
+
 export interface LowerTerrainInput {
   rawHeightsY: Float32Array;
   gradedHeightsY: Float32Array;
@@ -18,6 +20,8 @@ export interface LowerTerrainInput {
   sidewalks?: RawNonIndexedGeometryData | null;
   bridges?: RawNonIndexedGeometryData | null;
   wallPolylines?: ReadonlyArray<RetainingWallPolyline> | null;
+  /** Additional wall lines (e.g. cut-over-lower-road closing edges and overpass abutments + wings) used strictly to block terrain relaxation without altering retaining wall meshes. */
+  extraWallPolylines?: ReadonlyArray<{ xs: WallCoordList; zs: WallCoordList }> | null;
   /** Minimum upward normal component for a triangle to be treated as a top walkable/drivable surface. */
   minNy?: number;
   /** Clearance below surface triangle Y (defaults to 0.055 m so rounding keeps >= 5 cm). */
@@ -33,6 +37,124 @@ export interface LowerTerrainInput {
     cx: number, cy: number, cz: number,
     isBridge: boolean
   ) => boolean;
+}
+
+export interface SimpleWallPolyline2D {
+  xs: number[];
+  zs: number[];
+}
+
+export interface JunctionCutWallSource {
+  polyX: ReadonlyArray<number>;
+  polyZ: ReadonlyArray<number>;
+  polyEdgeIsLeg?: ReadonlyArray<boolean>;
+  polyEdgeIsCutOverLowerRoad?: ReadonlyArray<boolean>;
+  clippedHoles?: ReadonlyArray<{ x: ReadonlyArray<number>; z: ReadonlyArray<number> }>;
+  cutOverLowerRoadHoleEdges?: ReadonlyArray<ReadonlyArray<boolean>>;
+  extraClippedPolys?: ReadonlyArray<{
+    polyX: ReadonlyArray<number>;
+    polyZ: ReadonlyArray<number>;
+    polyEdgeIsLeg?: ReadonlyArray<boolean>;
+    polyEdgeIsCutOverLowerRoad?: ReadonlyArray<boolean>;
+    holes?: ReadonlyArray<{ x: ReadonlyArray<number>; z: ReadonlyArray<number> }>;
+    cutOverLowerRoadHoleEdges?: ReadonlyArray<ReadonlyArray<boolean>>;
+  }>;
+}
+
+export interface AbutmentWallSource {
+  x: number;
+  z: number;
+  tx: number;
+  tz: number;
+  nx: number;
+  nz: number;
+  halfSpanM: number;
+  wingLenM: number;
+}
+
+/**
+ * Extracts 2D polylines for junction cut-over-lower-road closing walls (outer + hole edges)
+ * and overpass trench abutments (main wall + 30° wing walls) so `buildWallEdgeMasks` stops
+ * downward terrain relaxation from dragging ground-side vertices into the trench.
+ */
+export function collectOverpassAndClosingWallPolylines(
+  junctions: ReadonlyArray<JunctionCutWallSource> | null | undefined,
+  abutmentSpecs: ReadonlyArray<AbutmentWallSource> | null | undefined
+): SimpleWallPolyline2D[] {
+  const out: SimpleWallPolyline2D[] = [];
+  const pushRingEdges = (
+    xs: ReadonlyArray<number>,
+    zs: ReadonlyArray<number>,
+    cutFlags: ReadonlyArray<boolean> | undefined,
+    skipFlags?: ReadonlyArray<boolean>
+  ) => {
+    if (!cutFlags || xs.length < 2) return;
+    const n = xs.length;
+    for (let e = 0; e < n; e++) {
+      if (!cutFlags[e] || (skipFlags && skipFlags[e])) continue;
+      const e1 = (e + 1) % n;
+      const ax = xs[e];
+      const az = zs[e];
+      const bx = xs[e1];
+      const bz = zs[e1];
+      if (Math.hypot(bx - ax, bz - az) < 0.05) continue;
+      out.push({ xs: [ax, bx], zs: [az, bz] });
+    }
+  };
+
+  if (junctions) {
+    for (let ji = 0; ji < junctions.length; ji++) {
+      const j = junctions[ji];
+      pushRingEdges(j.polyX, j.polyZ, j.polyEdgeIsCutOverLowerRoad, j.polyEdgeIsLeg);
+      if (j.clippedHoles && j.cutOverLowerRoadHoleEdges) {
+        for (let hi = 0; hi < j.clippedHoles.length; hi++) {
+          const h = j.clippedHoles[hi];
+          pushRingEdges(h.x, h.z, j.cutOverLowerRoadHoleEdges[hi]);
+        }
+      }
+      if (j.extraClippedPolys) {
+        for (let ep = 0; ep < j.extraClippedPolys.length; ep++) {
+          const p = j.extraClippedPolys[ep];
+          pushRingEdges(p.polyX, p.polyZ, p.polyEdgeIsCutOverLowerRoad, p.polyEdgeIsLeg);
+          if (p.holes && p.cutOverLowerRoadHoleEdges) {
+            for (let hi = 0; hi < p.holes.length; hi++) {
+              const h = p.holes[hi];
+              pushRingEdges(h.x, h.z, p.cutOverLowerRoadHoleEdges[hi]);
+            }
+          }
+        }
+      }
+    }
+  }
+
+  if (abutmentSpecs && abutmentSpecs.length > 0) {
+    const wingAngleRad = (30 * Math.PI) / 180;
+    const cosA = Math.cos(wingAngleRad);
+    const sinA = Math.sin(wingAngleRad);
+    for (let i = 0; i < abutmentSpecs.length; i++) {
+      const sp = abutmentSpecs[i];
+      if (sp.halfSpanM > 0.05) {
+        out.push({
+          xs: [sp.x - sp.tx * sp.halfSpanM, sp.x + sp.tx * sp.halfSpanM],
+          zs: [sp.z - sp.tz * sp.halfSpanM, sp.z + sp.tz * sp.halfSpanM],
+        });
+      }
+      if (sp.wingLenM > 0.25) {
+        for (const side of [-1, 1] as const) {
+          const wtx = side * sp.tx * cosA + sp.nx * sinA;
+          const wtz = side * sp.tz * cosA + sp.nz * sinA;
+          const anchorX = sp.x + side * sp.tx * sp.halfSpanM;
+          const anchorZ = sp.z + side * sp.tz * sp.halfSpanM;
+          out.push({
+            xs: [anchorX, anchorX + wtx * sp.wingLenM],
+            zs: [anchorZ, anchorZ + wtz * sp.wingLenM],
+          });
+        }
+      }
+    }
+  }
+
+  return out;
 }
 
 interface Pt2 {
@@ -87,13 +209,16 @@ function clipPolyHalfPlane(
   return out;
 }
 
-function buildWallEdgeMasks(
-  wallPolylines: ReadonlyArray<RetainingWallPolyline> | null | undefined,
+export function buildWallEdgeMasks(
+  wallPolylines: ReadonlyArray<{ xs: WallCoordList; zs: WallCoordList }> | null | undefined,
   srcN: number,
   tileSizeM: number,
-  spacingM: number
+  spacingM: number,
+  extraWallPolylines?: ReadonlyArray<{ xs: WallCoordList; zs: WallCoordList }> | null
 ): { horiz: Uint8Array; vert: Uint8Array } | null {
-  if (!wallPolylines || wallPolylines.length === 0) return null;
+  const hasBase = wallPolylines && wallPolylines.length > 0;
+  const hasExtra = extraWallPolylines && extraWallPolylines.length > 0;
+  if (!hasBase && !hasExtra) return null;
   const horiz = new Uint8Array(srcN * Math.max(0, srcN - 1));
   const vert = new Uint8Array(Math.max(0, srcN - 1) * srcN);
   const half = tileSizeM * 0.5;
@@ -113,42 +238,48 @@ function buildWallEdgeMasks(
     return false;
   };
 
-  for (let wi = 0; wi < wallPolylines.length; wi++) {
-    const wp = wallPolylines[wi];
-    const count = wp.xs.length;
-    for (let k = 0; k < count - 1; k++) {
-      const ax = wp.xs[k];
-      const az = wp.zs[k];
-      const bx = wp.xs[k + 1];
-      const bz = wp.zs[k + 1];
-      const minX = (ax < bx ? ax : bx) - spacingM;
-      const maxX = (ax > bx ? ax : bx) + spacingM;
-      const minZ = (az < bz ? az : bz) - spacingM;
-      const maxZ = (az > bz ? az : bz) + spacingM;
-      const c0 = Math.max(0, Math.floor((minX + half) * invSpacing));
-      const c1 = Math.min(srcN - 1, Math.ceil((maxX + half) * invSpacing));
-      const r0 = Math.max(0, Math.floor((minZ + half) * invSpacing));
-      const r1 = Math.min(srcN - 1, Math.ceil((maxZ + half) * invSpacing));
-      for (let r = r0; r <= r1; r++) {
-        const gz = -half + r * spacingM;
-        for (let c = c0; c < c1; c++) {
-          const gx0 = -half + c * spacingM;
-          if (segCross(gx0, gz, gx0 + spacingM, gz, ax, az, bx, bz)) {
-            horiz[r * (srcN - 1) + c] = 1;
+  const stampList = (list: ReadonlyArray<{ xs: WallCoordList; zs: WallCoordList }> | null | undefined) => {
+    if (!list) return;
+    for (let wi = 0; wi < list.length; wi++) {
+      const wp = list[wi];
+      const count = wp.xs.length;
+      for (let k = 0; k < count - 1; k++) {
+        const ax = wp.xs[k];
+        const az = wp.zs[k];
+        const bx = wp.xs[k + 1];
+        const bz = wp.zs[k + 1];
+        const minX = (ax < bx ? ax : bx) - spacingM;
+        const maxX = (ax > bx ? ax : bx) + spacingM;
+        const minZ = (az < bz ? az : bz) - spacingM;
+        const maxZ = (az > bz ? az : bz) + spacingM;
+        const c0 = Math.max(0, Math.floor((minX + half) * invSpacing));
+        const c1 = Math.min(srcN - 1, Math.ceil((maxX + half) * invSpacing));
+        const r0 = Math.max(0, Math.floor((minZ + half) * invSpacing));
+        const r1 = Math.min(srcN - 1, Math.ceil((maxZ + half) * invSpacing));
+        for (let r = r0; r <= r1; r++) {
+          const gz = -half + r * spacingM;
+          for (let c = c0; c < c1; c++) {
+            const gx0 = -half + c * spacingM;
+            if (segCross(gx0, gz, gx0 + spacingM, gz, ax, az, bx, bz)) {
+              horiz[r * (srcN - 1) + c] = 1;
+            }
           }
         }
-      }
-      for (let r = r0; r < r1; r++) {
-        const gz0 = -half + r * spacingM;
-        for (let c = c0; c <= c1; c++) {
-          const gx = -half + c * spacingM;
-          if (segCross(gx, gz0, gx, gz0 + spacingM, ax, az, bx, bz)) {
-            vert[r * srcN + c] = 1;
+        for (let r = r0; r < r1; r++) {
+          const gz0 = -half + r * spacingM;
+          for (let c = c0; c <= c1; c++) {
+            const gx = -half + c * spacingM;
+            if (segCross(gx, gz0, gx, gz0 + spacingM, ax, az, bx, bz)) {
+              vert[r * srcN + c] = 1;
+            }
           }
         }
       }
     }
-  }
+  };
+
+  stampList(wallPolylines);
+  stampList(extraWallPolylines);
   return { horiz, vert };
 }
 
@@ -187,6 +318,7 @@ export function lowerTerrainUnderFinalSurfaces(input: LowerTerrainInput): {
     sidewalks,
     bridges,
     wallPolylines,
+    extraWallPolylines,
     minNy = 0.7,
     clearanceM = TERRAIN_SURFACE_CLEARANCE_M,
     bridgeGroundThresholdM = TERRAIN_BRIDGE_GROUND_THRESHOLD_M,
@@ -388,7 +520,7 @@ export function lowerTerrainUnderFinalSurfaces(input: LowerTerrainInput): {
   // Strictly downward-only relaxation on interior vertices so lowering for I2=0 does not
   // create new > 4 m terrain jumps (I9) outside wall-crossing edges.
   // Never raises any vertex and never alters border vertices (preserving neighbor symmetry).
-  const wallMasks = buildWallEdgeMasks(wallPolylines, srcN, tileSizeM, spacingM);
+  const wallMasks = buildWallEdgeMasks(wallPolylines, srcN, tileSizeM, spacingM, extraWallPolylines);
   const edgeCrossesWall = (rA: number, cA: number, rB: number, cB: number): boolean => {
     if (!wallMasks) return false;
     if (rA === rB) {

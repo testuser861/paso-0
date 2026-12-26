@@ -1,5 +1,5 @@
 {
-  "version_generador": 54,
+  "version_generador": 57,
   "fecha": "2026-12-26",
   "modo": "muestra",
   "modo_vias": "clasico",
@@ -23,7 +23,7 @@
     "23_32",
     "9_63"
   ],
-  "duracion_s": 242.2,
+  "duracion_s": 272.1,
   "bajada_dtm": {
     "disponible": false,
     "tiles_con_dtm": 0,
@@ -55,17 +55,17 @@
       "unidad": "muestras",
       "pasa": true,
       "detalle": {
-        "muestras": 7831075,
+        "muestras": 7831190,
         "borde": 0
       }
     },
     "I3": {
-      "valor": 27.26,
+      "valor": 23.92,
       "unidad": "m²",
       "pasa": false,
       "detalle": {
-        "total_anden_m2": 702229.5,
-        "pct": 0.0039
+        "total_anden_m2": 702261.1,
+        "pct": 0.0034
       }
     },
     "I4": {
@@ -75,13 +75,13 @@
       "detalle": {}
     },
     "I5": {
-      "valor": 6216,
+      "valor": 6220,
       "unidad": "violaciones",
       "pasa": false,
       "detalle": {
         "bocas_pata": 6957,
         "uniones_puente": 73,
-        "uniones_anden": 7275
+        "uniones_anden": 7286
       }
     },
     "I6": {
@@ -94,11 +94,11 @@
       }
     },
     "I7": {
-      "valor": 15,
+      "valor": 14,
       "unidad": "violaciones",
       "pasa": false,
       "detalle": {
-        "puente_calzada": 3,
+        "puente_calzada": 2,
         "puente_agua": 2,
         "tunel": 10,
         "tableros_injustificados_12m": 0
@@ -161,12 +161,12 @@
       }
     },
     "I14": {
-      "valor": 262,
+      "valor": 260,
       "unidad": "violaciones",
       "pasa": false,
       "detalle": {
         "nan_inf": 0,
-        "degenerados_001m2": 262,
+        "degenerados_001m2": 260,
         "normales_abajo": 0,
         "cruces_autointersectados": 0
       }
@@ -195,7 +195,7 @@
     "valor": 0,
     "unidad": "muestras",
     "detalle": {
-      "muestras": 78863,
+      "muestras": 79037,
       "borde": 0
     }
   },
@@ -461,11 +461,12 @@
       ],
       "fallan_en_radio": [
         "I13",
+        "I4",
         "I5",
         "I6"
       ],
       "vigilados_ok": true,
-      "total_violaciones_radio": 85
+      "total_violaciones_radio": 82
     },
     {
       "tile": "22_41",
@@ -874,17 +875,17 @@
       "tile": "19_31",
       "i2": 0,
       "i2_puentes": 0,
-      "i3": 7.14,
+      "i3": 3.79,
       "i4": 9.49,
-      "i5": 197,
-      "i7": 1,
+      "i5": 201,
+      "i7": 0,
       "i8": 3,
       "i9": 3,
       "i10": 5,
       "i11": 0,
       "i12": 0,
       "i13": 167,
-      "i14": 6
+      "i14": 4
     },
     {
       "tile": "19_45",
