@@ -32,6 +32,17 @@ import {
   type LabDiagnosticCaptureResult,
 } from './labDiagnosticRenderer';
 import {
+  LAB_DEFAULT_CAMERA_NEAR,
+  clampLabCameraYOffset,
+  clampLabPitch,
+  computeLabCameraNear,
+  computeLabPanSpeed,
+  computeLabVerticalSpeed,
+  resolveLabWheelDelta,
+  stepLabCameraYOffsetByWheel,
+  stepLabDistanceByWheel,
+} from './labCameraMath';
+import {
   buildGoogleMapsSatelliteUrl,
   computeSatelliteZoomForSpanM,
   latLngToWorldXZ,
@@ -93,6 +104,7 @@ export interface LabUiSnapshot {
   cameraX: number;
   cameraZ: number;
   cameraY: number;
+  cameraYOffsetM: number;
   zoomDist: number;
   topDown: boolean;
   tool: LabToolId;
@@ -154,6 +166,8 @@ export class LabModeController {
   private targetX = 0;
   private targetZ = 0;
   private targetY = 0;
+  private cameraYOffsetM = 0;
+  private savedCameraNear: number | null = null;
   private distance = 180;
   private yaw = 0.6;
   private pitch = 0.78;
@@ -744,6 +758,7 @@ export class LabModeController {
     this.targetX = initialWorldX;
     this.targetZ = initialWorldZ;
     this.targetY = this.sampleTerrainY(initialWorldX, initialWorldZ);
+    this.cameraYOffsetM = 0;
     this.distance = 175;
     this.pitch = 0.78;
     this.topDown = false;
@@ -782,6 +797,15 @@ export class LabModeController {
       this.adapter.world.setShowPlantaUnificada(false);
       this.adapter.world.setExperimentalRoads(false);
     }
+    if (this.savedCameraNear !== null) {
+      const cam = this.adapter.getActiveCamera();
+      if (cam instanceof THREE.PerspectiveCamera) {
+        cam.near = this.savedCameraNear;
+        cam.updateProjectionMatrix();
+      }
+      this.savedCameraNear = null;
+    }
+    this.cameraYOffsetM = 0;
     this.adapter.setBuildingsVisible(true);
     this.adapter.setTreesVisible(true);
     this.buildingsVisible = true;
@@ -1028,11 +1052,28 @@ export class LabModeController {
     if (!this.active) return;
 
     const safeDt = Math.min(0.08, Math.max(0.001, dt));
-    const panSpeed = Math.max(4, this.distance * 0.95) * safeDt;
+    const panSpeed = computeLabPanSpeed(this.distance, safeDt);
+    const vertSpeed = computeLabVerticalSpeed(this.distance, safeDt);
     const rotSpeed = 1.65 * safeDt;
 
     if (this.keysHeld.has('KeyQ')) this.yaw += rotSpeed;
     if (this.keysHeld.has('KeyE')) this.yaw -= rotSpeed;
+
+    let yOffsetChanged = false;
+    if (this.keysHeld.has('KeyR')) {
+      const next = clampLabCameraYOffset(this.cameraYOffsetM + vertSpeed);
+      if (next !== this.cameraYOffsetM) {
+        this.cameraYOffsetM = next;
+        yOffsetChanged = true;
+      }
+    }
+    if (this.keysHeld.has('KeyF')) {
+      const next = clampLabCameraYOffset(this.cameraYOffsetM - vertSpeed);
+      if (next !== this.cameraYOffsetM) {
+        this.cameraYOffsetM = next;
+        yOffsetChanged = true;
+      }
+    }
 
     const fwdX = -Math.sin(this.yaw);
     const fwdZ = -Math.cos(this.yaw);
@@ -1065,7 +1106,17 @@ export class LabModeController {
     }
 
     const groundY = this.sampleTerrainY(this.targetX, this.targetZ);
-    this.targetY += (groundY - this.targetY) * Math.min(1, safeDt * 6);
+    const desiredTargetY = groundY + this.cameraYOffsetM;
+    this.targetY += (desiredTargetY - this.targetY) * Math.min(1, safeDt * 6);
+
+    if (this.savedCameraNear === null) {
+      this.savedCameraNear = Number.isFinite(camera.near) && camera.near > 0 ? camera.near : LAB_DEFAULT_CAMERA_NEAR;
+    }
+    const desiredNear = computeLabCameraNear(this.distance);
+    if (Math.abs(camera.near - desiredNear) > 1e-4) {
+      camera.near = desiredNear;
+      camera.updateProjectionMatrix();
+    }
 
     const cosP = Math.cos(this.pitch);
     const camX = this.targetX + Math.sin(this.yaw) * cosP * this.distance;
@@ -1075,6 +1126,10 @@ export class LabModeController {
     camera.position.set(camX, camY, camZ);
     camera.lookAt(this.targetX, this.targetY, this.targetZ);
     camera.updateMatrixWorld();
+
+    if (yOffsetChanged) {
+      this.emitSnapshot(false);
+    }
 
     const now = performance.now();
     if (this.errorMessage && now > this.errorUntilMs) {
@@ -1254,6 +1309,19 @@ export class LabModeController {
     this.emitSnapshot(true);
   }
 
+  adjustCameraYOffset(deltaM: number): void {
+    const next = clampLabCameraYOffset(this.cameraYOffsetM + deltaM);
+    if (next === this.cameraYOffsetM) return;
+    this.cameraYOffsetM = next;
+    this.emitSnapshot(true);
+  }
+
+  resetCameraYOffset(): void {
+    if (this.cameraYOffsetM === 0) return;
+    this.cameraYOffsetM = 0;
+    this.emitSnapshot(true);
+  }
+
   toggleBuildingsVisible(): void {
     this.buildingsVisible = !this.buildingsVisible;
     this.adapter.setBuildingsVisible(this.buildingsVisible);
@@ -1324,6 +1392,7 @@ export class LabModeController {
         this.targetX = res.centerX;
         this.targetZ = res.centerZ;
         this.targetY = res.centerY;
+        this.cameraYOffsetM = 0;
       }
       this.activeTileKey = tileKey;
       this.selectedRoadOsmId = null;
@@ -1913,7 +1982,7 @@ export class LabModeController {
 
     if (this.pointerMode === 'orbit') {
       this.yaw -= dx * 0.0065;
-      this.pitch = Math.max(0.22, Math.min(1.5, this.pitch + dy * 0.0065));
+      this.pitch = clampLabPitch(this.pitch + dy * 0.0065);
       this.topDown = this.pitch > 1.42;
       return;
     }
@@ -2316,8 +2385,13 @@ export class LabModeController {
 
   handleWheel(e: WheelEvent): void {
     if (!this.active) return;
-    const factor = e.deltaY > 0 ? 1.12 : 0.89;
-    this.distance = Math.max(2.5, Math.min(1100, this.distance * factor));
+    const delta = resolveLabWheelDelta(e.deltaY, e.deltaX);
+    if (e.shiftKey) {
+      this.cameraYOffsetM = stepLabCameraYOffsetByWheel(this.cameraYOffsetM, this.distance, delta);
+      this.emitSnapshot(false);
+      return;
+    }
+    this.distance = stepLabDistanceByWheel(this.distance, delta);
   }
 
   handleKeyDown(e: KeyboardEvent): void {
@@ -2982,6 +3056,7 @@ export class LabModeController {
       cameraX: this.targetX,
       cameraZ: this.targetZ,
       cameraY: this.targetY,
+      cameraYOffsetM: this.cameraYOffsetM,
       zoomDist: this.distance,
       topDown: this.topDown,
       tool: this.tool,

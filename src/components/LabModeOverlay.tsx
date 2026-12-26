@@ -72,7 +72,7 @@ const ELEVATION_MODES: ReadonlyArray<{ id: LabElevationMode; label: string }> = 
 
 const TOOL_TIP: Record<LabToolId, string> = {
   build: 'Haz clic para encadenar calles · Clic derecho termina · Re Pág / Av Pág sube o baja',
-  select: 'Toca un tramo para editarlo (Shift = calle entera) · WASD mueve · Rueda gira y acerca',
+  select: 'Toca un tramo (Shift = calle entera) · WASD mueve · Rueda acerca · R/F o Shift+rueda baja bajo el suelo',
   move: 'Arrastra bolitas (mueven esquinas unidas) · Shift+arrastrar altura · Supr borra el punto',
   upgrade: 'Toca un tramo para cambiar tipo, ancho, andenes o puente (Shift = toda)',
   connect: 'Toca una punta suelta y luego otra calle para unirlas en cruce',
@@ -722,6 +722,48 @@ export const LabModeOverlay: React.FC<LabModeOverlayProps> = ({
             <Compass className="w-4 h-4" />
             <span>{snapshot.topDown ? 'Volver a vista normal (T)' : 'Mirar desde arriba (T)'}</span>
           </button>
+
+          <div className="pt-2 border-t border-white/10 space-y-1.5">
+            <div className="flex items-center justify-between text-[11px] font-semibold text-slate-300">
+              <span>Altura de cámara (R/F)</span>
+              <span className="tabular-nums text-sky-300">
+                {snapshot.cameraYOffsetM > 0 ? '+' : ''}
+                {snapshot.cameraYOffsetM.toFixed(1)} m
+              </span>
+            </div>
+            <div className="grid grid-cols-3 gap-1.5">
+              <button
+                type="button"
+                onClick={() => controller.adjustCameraYOffset(-2)}
+                className="flex items-center justify-center gap-1 py-1.5 px-2 rounded-lg border border-white/15 bg-white/5 hover:bg-white/10 text-xs font-semibold text-slate-200 cursor-pointer"
+                aria-label="Bajar cámara 2 metros"
+                title="Bajar enfoque 2 m (F o Shift+rueda)"
+              >
+                <ArrowDown className="w-3.5 h-3.5" />
+                <span>2 m</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => controller.resetCameraYOffset()}
+                disabled={snapshot.cameraYOffsetM === 0}
+                className="flex items-center justify-center py-1.5 px-2 rounded-lg border border-white/15 bg-white/5 hover:bg-white/10 disabled:opacity-40 text-xs font-semibold text-slate-200 cursor-pointer"
+                aria-label="Restablecer altura de cámara a nivel de suelo"
+                title="Volver al nivel del suelo (0 m)"
+              >
+                <span>Suelo</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => controller.adjustCameraYOffset(2)}
+                className="flex items-center justify-center gap-1 py-1.5 px-2 rounded-lg border border-white/15 bg-white/5 hover:bg-white/10 text-xs font-semibold text-slate-200 cursor-pointer"
+                aria-label="Subir cámara 2 metros"
+                title="Subir enfoque 2 m (R o Shift+rueda)"
+              >
+                <ArrowUp className="w-3.5 h-3.5" />
+                <span>2 m</span>
+              </button>
+            </div>
+          </div>
 
           <div className="pt-2 border-t border-white/10 space-y-2">
             <button
