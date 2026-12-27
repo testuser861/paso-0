@@ -3228,6 +3228,7 @@ export function buildOverpassAbutmentsForTrenchExperimental(
 }
 
 export const ROUNDABOUT_LEVEL_PERCENTILE = 0.65;
+export const MAX_ROUNDABOUT_PLANE_SLOPE = 0.2;
 
 export interface RoundaboutRingElevation {
   key: string;
@@ -3236,7 +3237,14 @@ export interface RoundaboutRingElevation {
   centerX: number;
   centerZ: number;
   radiusM: number;
+  /** Center terrain elevation (`planeY0`, equal to evaluating the plane at `(centerX, centerZ)`). */
   targetTerrainY: number;
+  /** Robust tilted-plane intercept at `(centerX, centerZ)`. */
+  planeY0: number;
+  /** Robust tilted-plane slope along world +X (m/m). */
+  planeSlopeX: number;
+  /** Robust tilted-plane slope along world +Z (m/m). */
+  planeSlopeZ: number;
   depressedLowerOsmIds: number[];
   aNivelCrossingKeys: string[];
   samplePtsXZ: Float64Array;
@@ -3246,24 +3254,71 @@ export interface RoundaboutRingElevation {
   bboxMaxZ: number;
 }
 
-/**
- * Computes a border-invariant leveled elevation for a detected roundabout ring by taking
- * the specified percentile (default p65) of world-space terrain samples along the ring so
- * a DEM depression pit on one side does not drag the entire glorieta downward.
- */
-export function computeRoundaboutRingTargetY(
-  ring: DesnivelRoundaboutRing,
-  sampleRawTerrainY: (wx: number, wz: number) => number,
-  percentile = ROUNDABOUT_LEVEL_PERCENTILE
+/** Evaluates a roundabout ring's robust tilted terrain plane at world point `(wx, wz)`. */
+export function evalRoundaboutRingTerrainY(
+  ring: Pick<
+    RoundaboutRingElevation,
+    'centerX' | 'centerZ' | 'planeY0' | 'planeSlopeX' | 'planeSlopeZ'
+  >,
+  wx: number,
+  wz: number
 ): number {
-  const vals: number[] = [];
-  const pts = ring.samplePtsXZ;
-  for (let i = 0; i < pts.length; i += 2) {
-    const y = sampleRawTerrainY(pts[i], pts[i + 1]);
-    if (Number.isFinite(y)) vals.push(y);
+  return (
+    ring.planeY0 +
+    ring.planeSlopeX * (wx - ring.centerX) +
+    ring.planeSlopeZ * (wz - ring.centerZ)
+  );
+}
+
+function solveSymmetric3x3(
+  a00: number,
+  a01: number,
+  a02: number,
+  a11: number,
+  a12: number,
+  a22: number,
+  b0: number,
+  b1: number,
+  b2: number
+): [number, number, number] | null {
+  const m = [
+    [a00, a01, a02, b0],
+    [a01, a11, a12, b1],
+    [a02, a12, a22, b2],
+  ];
+  for (let col = 0; col < 3; col++) {
+    let pivotRow = col;
+    let pivotAbs = Math.abs(m[col][col]);
+    for (let r = col + 1; r < 3; r++) {
+      const absVal = Math.abs(m[r][col]);
+      if (absVal > pivotAbs) {
+        pivotAbs = absVal;
+        pivotRow = r;
+      }
+    }
+    if (pivotAbs < 1e-9) return null;
+    if (pivotRow !== col) {
+      const tmp = m[col];
+      m[col] = m[pivotRow];
+      m[pivotRow] = tmp;
+    }
+    const diag = m[col][col];
+    for (let r = col + 1; r < 3; r++) {
+      const factor = m[r][col] / diag;
+      for (let c = col; c < 4; c++) {
+        m[r][c] -= factor * m[col][c];
+      }
+    }
   }
-  if (vals.length === 0) return sampleRawTerrainY(ring.centerX, ring.centerZ);
-  vals.sort((a, b) => a - b);
+  const x2 = m[2][3] / m[2][2];
+  const x1 = (m[1][3] - m[1][2] * x2) / m[1][1];
+  const x0 = (m[0][3] - m[0][1] * x1 - m[0][2] * x2) / m[0][0];
+  if (!Number.isFinite(x0) || !Number.isFinite(x1) || !Number.isFinite(x2)) return null;
+  return [x0, x1, x2];
+}
+
+function percentileFromSorted(vals: ReadonlyArray<number>, percentile: number): number {
+  if (vals.length === 0) return 0;
   const clampedP = Math.max(0, Math.min(1, percentile));
   const idx = clampedP * (vals.length - 1);
   const i0 = Math.floor(idx);
@@ -3272,7 +3327,136 @@ export function computeRoundaboutRingTargetY(
   return vals[i0] * (1 - f) + vals[i1] * f;
 }
 
-/** Computes leveled elevations for all roundabout-over-trench rings in a DesnivelAnalysisResult. */
+/**
+ * Fits a border-invariant, robust asymmetric-IRLS tilted terrain plane
+ * `y(wx, wz) = planeY0 + planeSlopeX*(wx - centerX) + planeSlopeZ*(wz - centerZ)`
+ * along the roundabout ring samples. Local DEM depression pits / carved underpasses are
+ * strongly downweighted so they cannot pull the ring down, while genuine hillside tilt is
+ * followed accurately instead of forcing one side artificially up or down.
+ */
+export function computeRoundaboutRingPlane(
+  ring: DesnivelRoundaboutRing,
+  sampleRawTerrainY: (wx: number, wz: number) => number,
+  percentile = ROUNDABOUT_LEVEL_PERCENTILE,
+  maxSlope = MAX_ROUNDABOUT_PLANE_SLOPE
+): { planeY0: number; planeSlopeX: number; planeSlopeZ: number } {
+  const samples: Array<{ dx: number; dz: number; y: number }> = [];
+  const pts = ring.samplePtsXZ;
+  for (let i = 0; i < pts.length; i += 2) {
+    const wx = pts[i];
+    const wz = pts[i + 1];
+    const y = sampleRawTerrainY(wx, wz);
+    if (Number.isFinite(y)) {
+      samples.push({ dx: wx - ring.centerX, dz: wz - ring.centerZ, y });
+    }
+  }
+  if (samples.length === 0) {
+    return {
+      planeY0: sampleRawTerrainY(ring.centerX, ring.centerZ),
+      planeSlopeX: 0,
+      planeSlopeZ: 0,
+    };
+  }
+  // Canonical coordinate sort guarantees bit-identical floating-point summation regardless of tile/input order.
+  samples.sort((a, b) => {
+    const ax = Math.round(a.dx * 100);
+    const bx = Math.round(b.dx * 100);
+    if (ax !== bx) return ax - bx;
+    return Math.round(a.dz * 100) - Math.round(b.dz * 100);
+  });
+
+  const flatFallback = () => {
+    const vals = samples.map((s) => s.y).sort((a, b) => a - b);
+    return {
+      planeY0: percentileFromSorted(vals, percentile),
+      planeSlopeX: 0,
+      planeSlopeZ: 0,
+    };
+  };
+  if (samples.length < 3) return flatFallback();
+
+  const fitWeighted = (weights: Float64Array): [number, number, number] | null => {
+    let a00 = 0;
+    let a01 = 0;
+    let a02 = 0;
+    let a11 = 0;
+    let a12 = 0;
+    let a22 = 0;
+    let b0 = 0;
+    let b1 = 0;
+    let b2 = 0;
+    for (let i = 0; i < samples.length; i++) {
+      const s = samples[i];
+      const w = weights[i];
+      a00 += w;
+      a01 += w * s.dx;
+      a02 += w * s.dz;
+      a11 += w * s.dx * s.dx;
+      a12 += w * s.dx * s.dz;
+      a22 += w * s.dz * s.dz;
+      b0 += w * s.y;
+      b1 += w * s.dx * s.y;
+      b2 += w * s.dz * s.y;
+    }
+    return solveSymmetric3x3(a00, a01, a02, a11, a12, a22, b0, b1, b2);
+  };
+
+  const weights = new Float64Array(samples.length);
+  weights.fill(1);
+  let fit = fitWeighted(weights);
+  if (!fit) return flatFallback();
+
+  const negCut = 0.5;
+  const posCut = 1.5;
+  for (let iter = 0; iter < 10; iter++) {
+    const [y0, sx, sz] = fit;
+    for (let i = 0; i < samples.length; i++) {
+      const s = samples[i];
+      const r = s.y - (y0 + sx * s.dx + sz * s.dz);
+      if (r < -negCut) {
+        weights[i] = negCut / -r;
+      } else if (r > posCut) {
+        weights[i] = posCut / r;
+      } else {
+        weights[i] = 1;
+      }
+    }
+    const next = fitWeighted(weights);
+    if (!next) break;
+    fit = next;
+  }
+
+  let [planeY0, planeSlopeX, planeSlopeZ] = fit;
+  const slopeMag = Math.hypot(planeSlopeX, planeSlopeZ);
+  if (slopeMag > maxSlope && maxSlope >= 0) {
+    const scale = slopeMag > 0 ? maxSlope / slopeMag : 0;
+    planeSlopeX *= scale;
+    planeSlopeZ *= scale;
+    let wSum = 0;
+    let rSum = 0;
+    for (let i = 0; i < samples.length; i++) {
+      const s = samples[i];
+      const w = weights[i];
+      wSum += w;
+      rSum += w * (s.y - planeSlopeX * s.dx - planeSlopeZ * s.dz);
+    }
+    if (wSum > 1e-9) planeY0 = rSum / wSum;
+  }
+  return { planeY0, planeSlopeX, planeSlopeZ };
+}
+
+/**
+ * Computes the center elevation of a roundabout ring's robust tilted terrain plane.
+ */
+export function computeRoundaboutRingTargetY(
+  ring: DesnivelRoundaboutRing,
+  sampleRawTerrainY: (wx: number, wz: number) => number,
+  percentile = ROUNDABOUT_LEVEL_PERCENTILE
+): number {
+  return computeRoundaboutRingPlane(ring, sampleRawTerrainY, percentile).planeY0;
+}
+
+/** Computes robust tilted-plane elevations for all roundabout-over-trench rings in a DesnivelAnalysisResult. */
 export function computeRoundaboutRingElevations(
   desnivel: DesnivelAnalysisResult,
   sampleRawTerrainY: (wx: number, wz: number) => number,
@@ -3280,22 +3464,28 @@ export function computeRoundaboutRingElevations(
 ): RoundaboutRingElevation[] {
   const rings = desnivel.roundaboutRings;
   if (!rings || rings.length === 0) return [];
-  return rings.map((r) => ({
-    key: r.key,
-    osmIds: r.osmIds,
-    segIds: r.segIds,
-    centerX: r.centerX,
-    centerZ: r.centerZ,
-    radiusM: r.radiusM,
-    targetTerrainY: computeRoundaboutRingTargetY(r, sampleRawTerrainY, percentile),
-    depressedLowerOsmIds: r.depressedLowerOsmIds,
-    aNivelCrossingKeys: r.aNivelCrossingKeys,
-    samplePtsXZ: r.samplePtsXZ,
-    bboxMinX: r.bboxMinX,
-    bboxMaxX: r.bboxMaxX,
-    bboxMinZ: r.bboxMinZ,
-    bboxMaxZ: r.bboxMaxZ,
-  }));
+  return rings.map((r) => {
+    const plane = computeRoundaboutRingPlane(r, sampleRawTerrainY, percentile);
+    return {
+      key: r.key,
+      osmIds: r.osmIds,
+      segIds: r.segIds,
+      centerX: r.centerX,
+      centerZ: r.centerZ,
+      radiusM: r.radiusM,
+      targetTerrainY: plane.planeY0,
+      planeY0: plane.planeY0,
+      planeSlopeX: plane.planeSlopeX,
+      planeSlopeZ: plane.planeSlopeZ,
+      depressedLowerOsmIds: r.depressedLowerOsmIds,
+      aNivelCrossingKeys: r.aNivelCrossingKeys,
+      samplePtsXZ: r.samplePtsXZ,
+      bboxMinX: r.bboxMinX,
+      bboxMaxX: r.bboxMaxX,
+      bboxMinZ: r.bboxMinZ,
+      bboxMaxZ: r.bboxMaxZ,
+    };
+  });
 }
 
 /** Returns true when world point (wx, wz) lies within maxDistM of the roundabout ring polyline. */
@@ -3323,20 +3513,22 @@ export function isPointOnRoundaboutRing(
   return false;
 }
 
-/** Finds the leveled terrain target elevation if a crossing's upper span belongs to a roundabout ring. */
+/** Finds the tilted-plane terrain elevation at the crossing if its upper span belongs to a roundabout ring. */
 export function findRoundaboutTargetForCrossing(
   rings: ReadonlyArray<RoundaboutRingElevation>,
   crossing: DesnivelCrossingDecision
 ): number | null {
   for (let i = 0; i < rings.length; i++) {
     const ring = rings[i];
-    if (ring.aNivelCrossingKeys.includes(crossing.key)) return ring.targetTerrainY;
+    if (ring.aNivelCrossingKeys.includes(crossing.key)) {
+      return evalRoundaboutRingTerrainY(ring, crossing.wx, crossing.wz);
+    }
     if (
       Math.abs(crossing.upperOffsetM) <= 0.05 &&
       crossing.upperOsmIds.some((oid) => ring.osmIds.includes(oid)) &&
       isPointOnRoundaboutRing(crossing.wx, crossing.wz, ring, 8.0)
     ) {
-      return ring.targetTerrainY;
+      return evalRoundaboutRingTerrainY(ring, crossing.wx, crossing.wz);
     }
   }
   return null;
@@ -3359,9 +3551,10 @@ export function findRoundaboutRingAtPoint(
 }
 
 /**
- * Levels all non-bridge profiles and junctions belonging to detected roundabout-over-trench rings
- * to the exact border-invariant world elevation (`targetTerrainY + roadLiftM`), eliminating DEM
- * trench tilt and cross-border steps.
+ * Projects all non-bridge (and layer <= 1) profiles and junctions belonging to detected
+ * roundabout-over-trench rings onto the border-invariant robust tilted plane
+ * (`evalRoundaboutRingTerrainY(ring, wx, wz) + roadLiftM`), resisting local DEM trench pits
+ * while preserving the roundabout's real hillside tilt and cross-border continuity.
  */
 export function applyRoundaboutRingLevelingExperimental(
   profiles: ReadonlyArray<ConformedRoadProfile>,
@@ -3387,7 +3580,7 @@ export function applyRoundaboutRingLevelingExperimental(
     return { ringProfileIndices, ringJunctionIds, blendedRadialIndices, touchedCount };
   }
 
-  // 1. Identify & level non-bridge (and layer <= 1 bridge) profiles strictly on each ring
+  // 1. Identify & project non-bridge (and layer <= 1 bridge) profiles strictly on each ring
   for (let i = 0; i < profiles.length; i++) {
     if (depressedProfiles && depressedProfiles.has(i)) continue;
     const p = profiles[i];
@@ -3410,17 +3603,27 @@ export function applyRoundaboutRingLevelingExperimental(
       }
     }
     if (!matchedRing) continue;
-    const targetY = matchedRing.targetTerrainY + roadLiftM;
     let changed = false;
     for (let k = 0; k < p.count; k++) {
+      const wx = p.xs[k] + tileCenterX;
+      const wz = p.zs[k] + tileCenterZ;
+      const targetC = evalRoundaboutRingTerrainY(matchedRing, wx, wz) + roadLiftM;
+      const targetL =
+        p.lOffX && p.lOffZ
+          ? evalRoundaboutRingTerrainY(matchedRing, wx + p.lOffX[k], wz + p.lOffZ[k]) + roadLiftM
+          : targetC;
+      const targetR =
+        p.rOffX && p.rOffZ
+          ? evalRoundaboutRingTerrainY(matchedRing, wx + p.rOffX[k], wz + p.rOffZ[k]) + roadLiftM
+          : targetC;
       if (
-        Math.abs(p.ys[k] - targetY) > 1e-4 ||
-        Math.abs(p.leftYs[k] - targetY) > 1e-4 ||
-        Math.abs(p.rightYs[k] - targetY) > 1e-4
+        Math.abs(p.ys[k] - targetC) > 1e-4 ||
+        Math.abs(p.leftYs[k] - targetL) > 1e-4 ||
+        Math.abs(p.rightYs[k] - targetR) > 1e-4
       ) {
-        p.ys[k] = targetY;
-        p.leftYs[k] = targetY;
-        p.rightYs[k] = targetY;
+        p.ys[k] = targetC;
+        p.leftYs[k] = targetL;
+        p.rightYs[k] = targetR;
         changed = true;
       }
     }
@@ -3431,7 +3634,7 @@ export function applyRoundaboutRingLevelingExperimental(
     ringProfileIndices.add(i);
   }
 
-  // Track junctions bound to depressed profiles or higher-layer viaduct decks so we never level them
+  // Track junctions bound to depressed profiles or higher-layer viaduct decks so we never alter them
   const excludedJuncIds = new Set<string>();
   for (let i = 0; i < profiles.length; i++) {
     const p = profiles[i];
@@ -3444,10 +3647,8 @@ export function applyRoundaboutRingLevelingExperimental(
     if (bind.endJunction) excludedJuncIds.add(bind.endJunction.id);
   }
 
-  // 2. Level every junction on each ring (border-invariant: matches both bound profiles and
-  //    junction centers lying directly on ring.samplePtsXZ, e.g. when a micro-connector was
-  //    consumed by splitAndTrim on the neighbor side of a tile border).
-  const ringJuncIdToTarget = new Map<string, number>();
+  // 2. Project every junction on each ring onto the exact same tilted plane (border-invariant)
+  const ringJuncIdToRing = new Map<string, RoundaboutRingElevation>();
   for (let i = 0; i < profiles.length; i++) {
     if (!ringProfileIndices.has(i)) continue;
     const p = profiles[i];
@@ -3462,67 +3663,85 @@ export function applyRoundaboutRingLevelingExperimental(
       4.5
     );
     if (!ring) continue;
-    const targetY = ring.targetTerrainY + roadLiftM;
     if (bind.startJunction && !excludedJuncIds.has(bind.startJunction.id)) {
-      ringJuncIdToTarget.set(bind.startJunction.id, targetY);
+      ringJuncIdToRing.set(bind.startJunction.id, ring);
     }
     if (bind.endJunction && !excludedJuncIds.has(bind.endJunction.id)) {
-      ringJuncIdToTarget.set(bind.endJunction.id, targetY);
+      ringJuncIdToRing.set(bind.endJunction.id, ring);
     }
   }
 
   for (let ji = 0; ji < junctions.length; ji++) {
     const j = junctions[ji];
     if (excludedJuncIds.has(j.id)) continue;
-    let targetY = ringJuncIdToTarget.get(j.id);
-    if (targetY === undefined) {
-      const wx = j.worldCenterX ?? j.centerX + tileCenterX;
-      const wz = j.worldCenterZ ?? j.centerZ + tileCenterZ;
+    let ring = ringJuncIdToRing.get(j.id);
+    if (!ring) {
+      const matchWx = j.worldCenterX ?? j.centerX + tileCenterX;
+      const matchWz = j.worldCenterZ ?? j.centerZ + tileCenterZ;
       for (let ri = 0; ri < roundaboutElevations.length; ri++) {
-        const ring = roundaboutElevations[ri];
-        if (!isPointOnRoundaboutRing(wx, wz, ring, 3.0)) continue;
-        const candY = ring.targetTerrainY + roadLiftM;
+        const candRing = roundaboutElevations[ri];
+        if (!isPointOnRoundaboutRing(matchWx, matchWz, candRing, 3.0)) continue;
+        const candY = evalRoundaboutRingTerrainY(candRing, j.centerX + tileCenterX, j.centerZ + tileCenterZ) + roadLiftM;
         if (Math.abs(j.surfaceY - candY) > 7.5) continue;
-        targetY = candY;
-        ringJuncIdToTarget.set(j.id, candY);
+        ring = candRing;
+        ringJuncIdToRing.set(j.id, candRing);
         break;
       }
     }
-    if (targetY === undefined) continue;
-    j.surfaceY = targetY;
-    j.planeSlopeX = 0;
-    j.planeSlopeZ = 0;
+    if (!ring) continue;
+    j.surfaceY =
+      evalRoundaboutRingTerrainY(ring, j.centerX + tileCenterX, j.centerZ + tileCenterZ) +
+      roadLiftM;
+    j.planeSlopeX = ring.planeSlopeX;
+    j.planeSlopeZ = ring.planeSlopeZ;
     ringJunctionIds.add(j.id);
     touchedCount++;
   }
 
-  // 3. Ensure every ring profile endpoint bound to a leveled ring junction locks cleanly to targetY
+  // 3. Ensure every ring profile endpoint bound to a ring junction locks cleanly to the junction plane
+  const lockEndpointToJunction = (
+    p: ConformedRoadProfile,
+    idx: number,
+    j: ComputedJunction
+  ): boolean => {
+    const targetC = evalJunctionSurfaceY(j, p.xs[idx], p.zs[idx]);
+    const targetL =
+      p.lOffX && p.lOffZ
+        ? evalJunctionSurfaceY(j, p.xs[idx] + p.lOffX[idx], p.zs[idx] + p.lOffZ[idx])
+        : targetC;
+    const targetR =
+      p.rOffX && p.rOffZ
+        ? evalJunctionSurfaceY(j, p.xs[idx] + p.rOffX[idx], p.zs[idx] + p.rOffZ[idx])
+        : targetC;
+    if (
+      Math.abs(p.ys[idx] - targetC) > 1e-4 ||
+      Math.abs(p.leftYs[idx] - targetL) > 1e-4 ||
+      Math.abs(p.rightYs[idx] - targetR) > 1e-4
+    ) {
+      p.ys[idx] = targetC;
+      p.leftYs[idx] = targetL;
+      p.rightYs[idx] = targetR;
+      return true;
+    }
+    return false;
+  };
   for (let i = 0; i < profiles.length; i++) {
     if (!ringProfileIndices.has(i)) continue;
     const p = profiles[i];
     const bind = bindings[i];
     if (!bind) continue;
     let changed = false;
-    const sTarget = bind.startJunction ? ringJuncIdToTarget.get(bind.startJunction.id) : undefined;
-    if (sTarget !== undefined && Math.abs(p.ys[0] - sTarget) > 1e-4) {
-      p.ys[0] = sTarget;
-      p.leftYs[0] = sTarget;
-      p.rightYs[0] = sTarget;
-      changed = true;
+    if (bind.startJunction && ringJuncIdToRing.has(bind.startJunction.id)) {
+      if (lockEndpointToJunction(p, 0, bind.startJunction)) changed = true;
     }
     const last = p.count - 1;
-    const eTarget = bind.endJunction ? ringJuncIdToTarget.get(bind.endJunction.id) : undefined;
-    if (eTarget !== undefined && Math.abs(p.ys[last] - eTarget) > 1e-4) {
-      p.ys[last] = eTarget;
-      p.leftYs[last] = eTarget;
-      p.rightYs[last] = eTarget;
-      changed = true;
+    if (bind.endJunction && ringJuncIdToRing.has(bind.endJunction.id)) {
+      if (lockEndpointToJunction(p, last, bind.endJunction)) changed = true;
     }
     if (changed) recomputeNormals(p);
   }
 
-  // 4. Smoothly blend non-ring, non-bridge, non-depressed radial approach profiles into leveled
-  //    ring junctions (prevents vertical cliffs when a ring junction rises/falls by 2-6 m).
+  // 4. Smoothly blend non-ring, non-bridge, non-depressed radial approach profiles into ring junctions
   for (let i = 0; i < profiles.length; i++) {
     if (ringProfileIndices.has(i)) continue;
     if (depressedProfiles && depressedProfiles.has(i)) continue;
@@ -3530,8 +3749,8 @@ export function applyRoundaboutRingLevelingExperimental(
     const bind = bindings[i];
     if (!p || !bind || p.isBridge || p.road.tunnel || p.road.layer !== 0 || p.count < 2) continue;
     if (p.road.roadClass > MAX_VEHICULAR_ROAD_CLASS) continue;
-    const sTarget = bind.startJunction ? ringJuncIdToTarget.get(bind.startJunction.id) : undefined;
-    const eTarget = bind.endJunction ? ringJuncIdToTarget.get(bind.endJunction.id) : undefined;
+    const sTarget = bind.startJunction ? ringJuncIdToRing.get(bind.startJunction.id) : undefined;
+    const eTarget = bind.endJunction ? ringJuncIdToRing.get(bind.endJunction.id) : undefined;
     if (sTarget === undefined && eTarget === undefined) continue;
 
     const last = p.count - 1;

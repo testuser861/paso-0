@@ -25,6 +25,7 @@ import {
 import {
   applyDepressedProfileAndRampCapExperimental,
   computeRoundaboutRingElevations,
+  evalRoundaboutRingTerrainY,
   findRoundaboutRingAtPoint,
   isDirectBridgeAccessContinuation,
   isPointOnRoundaboutRing,
@@ -1452,7 +1453,7 @@ function sampleObstacleClearanceAtPoint(
         if (experimental && desnivelRoundaboutElevations && desnivelRoundaboutElevations.length > 0) {
           const rbHit = findRoundaboutRingAtPoint(desnivelRoundaboutElevations, qx, qz, o.osmId, 4.5);
           if (rbHit) {
-            ry = rbHit.targetTerrainY + ROAD_SURFACE_LIFT_M;
+            ry = evalRoundaboutRingTerrainY(rbHit, qx, qz) + ROAD_SURFACE_LIFT_M;
           }
         }
         const dep = roadDepressMap?.get(o.osmId) ?? 0;
@@ -2049,10 +2050,10 @@ function solveSingleBridgeGroup(
   let { nodes, edgeRefs } = buildGroupNodesAndEdges(activeRaw, sampleFieldY);
   if (experimental && desnivelOpts?.role === 'a_nivel' && desnivelOpts.roundaboutRing) {
     const rb = desnivelOpts.roundaboutRing;
-    const rbSurfaceY = rb.targetTerrainY + ROAD_SURFACE_LIFT_M;
     for (let i = 0; i < nodes.length; i++) {
       const nd = nodes[i];
       if (nd.isBridge || isPointOnRoundaboutRing(nd.wx, nd.wz, rb, 4.5)) {
+        const rbSurfaceY = evalRoundaboutRingTerrainY(rb, nd.wx, nd.wz) + ROAD_SURFACE_LIFT_M;
         nd.groundY = rbSurfaceY;
         nd.anchorY = rbSurfaceY;
         nd.y = rbSurfaceY;

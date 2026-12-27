@@ -527,3 +527,11 @@ const res = buildTileNearGeometryBundle(
 - **Dejar rendijas por usar el eje central en lugar del borde ingleteado:** las vías tienen esquinas ingleteadas (`lOffX/Z`, `rOffX/Z`); al empalmar una acera contra una vía vecina, proyecta sobre el **segmento de borde real renderizado**, no sobre el eje central.
 - **No incrementar `GEOMETRY_GENERATOR_VERSION`:** el navegador seguirá mostrando el tile viejo cacheado en IndexedDB aunque el código ya esté corregido.
 - **Romper el modo clásico:** cualquier cambio compartido en `aburraGeometry.ts` debe llevar parámetro opcional con default `false` (ej. `flatOuterY = false`, `smoothSidewalkTransitions = false`).
+
+---
+
+### Actualización `gen=67` (solo experimental) — Plano inclinado robusto para rotondas
+- Reemplaza el nivelado plano uniforme `p65` de `gen=66` en `experimental/elevacionPuentes.ts` por un plano inclinado robusto (`computeRoundaboutRingPlane` con orden canónico invariante al borde, IRLS asimétrico `negCut = 0.5 m` / `posCut = 1.5 m`, tope `MAX_ROUNDABOUT_PLANE_SLOPE = 0.20`) evaluado en `(wx, wz)` con `evalRoundaboutRingTerrainY` en perfiles (`ys`, `leftYs`, `rightYs`), cruces (`j.planeSlopeX/Z`), pasos hundidos y `bridgeSolver.ts`.
+- En `aburraGeometry.ts` (`smoothSkirts = true`), las tapas de empalme de puentes (`epClusters`) usan alturas por vértice (`leftYs`/`rightYs`) en vez de una tapa plana uniforme.
+- Resultado en Rotonda Bulerías (`19_31`/`20_31`): la pendiente real NW→SE (`13.90%`, `y0 = 188.22`, `sx = -0.0829`, `sz = 0.1116`) se respeta con error máx. `< 1.0 m` frente al DEM (vs `+8.09 m` / `-2.67 m` en `gen=66`), `I3` en `19_31` baja de `7.4` a `0.98 m²`, `I7 = 0`, `I2 = 0`, `I2P = 0`, y las radiales (`365916898`, `908403554`, `35083784`) bajan de `77–115%` a `6.1–21.1%` / `8.9%` / `8.9%`. Modo clásico byte-idéntico (`bea21ae0ea33af00e7c8e27c87f6cd6ed0bbf5a132d5c1f68d9238a5462cdeb1`).
+

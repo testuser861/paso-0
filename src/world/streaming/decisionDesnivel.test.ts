@@ -24,6 +24,7 @@ import {
 import {
   applyDepressedProfileAndRampCapExperimental,
   computeRoundaboutRingElevations,
+  evalRoundaboutRingTerrainY,
   lowerJunctionsForDepressedRampsExperimental,
   relockModifiedAccessRoadsToJunctionsExperimental,
   resolveUnsolvedMicroConnectorsExperimental,
@@ -539,32 +540,30 @@ test('real Rotonda Bulerías (19_31 / 20_31) geometry: ring <= 8%, Av. 33 -6.7 m
       const flats = profMap[id];
       if (!flats) continue;
       for (const flat of flats) {
-        // Gen 49: a_nivel ring bridges go straight across the depression (<= 12% slope)
-        // instead of dipping into the DSM trough.
+        // Gen 67: a_nivel ring bridges follow the real robust tilted plane (<= 14.5% matching
+        // Bulerias's natural ~13.9% NW->SE valley slope) instead of flattening to p65.
         const sl = maxProfileSlopePct(flat);
         assert.ok(
-          sl.maxPct <= 12.0,
-          `ring bridge osm ${id} in ${label} expected straight slope <= 12%, got ${sl.maxPct.toFixed(1)}%`
+          sl.maxPct <= 14.5,
+          `ring bridge osm ${id} in ${label} expected tilted-plane slope <= 14.5%, got ${sl.maxPct.toFixed(1)}%`
         );
         for (let k = 0; k < flat.length; k += 3) {
           const rY = sampleRawAt(g, t.centerX, t.centerZ, flat[k] + t.centerX, flat[k + 2] + t.centerZ);
           const diff = Math.abs(flat[k + 1] - rY);
-          // Gen 66: roundabout-over-trench rings are leveled to the border-invariant world p65
-          // elevation (~190.76 m) instead of tilting down ~8.2 m into the eastern DEM depression.
           assert.ok(
-            diff <= 6.0,
-            `ring bridge osm ${id} in ${label} expected leveled near ring plane (diff <= 6.0 m), got y=${flat[k + 1].toFixed(2)} raw=${rY.toFixed(2)}`
+            diff <= 1.2,
+            `ring bridge osm ${id} in ${label} expected close to real tilted terrain (diff <= 1.2 m), got y=${flat[k + 1].toFixed(2)} raw=${rY.toFixed(2)}`
           );
         }
       }
     }
   }
   const p972130362 = maxProfileSlopePct((b19.solvedRoadProfilesByOsmId?.[972130362] ?? [])[0]);
-  assert.ok(p972130362.maxPct <= 8.5, `expected 972130362 slope <= 8.5%, got ${p972130362.maxPct.toFixed(1)}%`);
+  assert.ok(p972130362.maxPct <= 9.5, `expected 972130362 slope <= 9.5%, got ${p972130362.maxPct.toFixed(1)}%`);
   const p972130364 = maxProfileSlopePct((b19.solvedRoadProfilesByOsmId?.[972130364] ?? [])[0]);
-  assert.ok(p972130364.maxPct <= 12.5, `expected 972130364 centerline slope <= 12.5%, got ${p972130364.maxPct.toFixed(1)}%`);
+  assert.ok(p972130364.maxPct <= 13.5, `expected 972130364 centerline slope <= 13.5%, got ${p972130364.maxPct.toFixed(1)}%`);
   const p33614286_2 = maxProfileSlopePct((b19.solvedRoadProfilesByOsmId?.[33614286] ?? [])[2]);
-  assert.ok(p33614286_2.maxPct <= 12.0, `expected 33614286#2 centerline slope <= 12.0%, got ${p33614286_2.maxPct.toFixed(1)}%`);
+  assert.ok(p33614286_2.maxPct <= 13.5, `expected 33614286#2 centerline slope <= 13.5%, got ${p33614286_2.maxPct.toFixed(1)}%`);
 
   // Gen 52: top asphalt triangles on 972130364#0 and 33614286#2 must not exhibit
   // trim-induced 68.9% or inner-curve twist 86.4% / 46.2% spikes.
@@ -1425,11 +1424,11 @@ test('gen 66: roundabout-over-trench split across tile border levels ring, resis
     { osmId: 500, roadClass: 1, widthM: 10, layer: 0, bridge: false, tunnel: false, oneway: 0, worldXZ: [-200, 0, 200, 0] },
   ];
 
-  // Raw terrain: natural plain 100 m, eastern half depressed toward 92 m around the trench
-  const sampleTerrainY = (wx: number, _wz: number): number => {
-    if (wx > 15) return 92 + Math.max(0, 1 - (wx - 15) / 25) * 2;
-    if (wx > -5) return 100 - ((wx + 5) / 20) * 6;
-    return 100;
+  // Raw terrain: natural plain 100 m with a local DEM depression pit around the east crossing
+  const sampleTerrainY = (wx: number, wz: number): number => {
+    const pitFactorX = wx > 10 ? Math.max(0, 1 - Math.abs(wx - R) / 14) : 0;
+    const pitFactorZ = Math.max(0, 1 - Math.abs(wz) / 14);
+    return 100 - 8 * pitFactorX * pitFactorZ;
   };
   const sampleFieldY = (wx: number, wz: number, _cls: number): number => sampleTerrainY(wx, wz);
 
@@ -1563,3 +1562,134 @@ test('gen 66: roundabout-over-trench split across tile border levels ring, resis
   assert.equal(solvedMap[999][0][1], 100.15);
   assert.equal(solvedMap[999][0][4], 100.15);
 });
+
+test('gen 67: tilted roundabout preserves real hillside slope, resists local DEM pit, and keeps depressed road ~6.7 m below plane on both sides', () => {
+  const R = 28;
+  const pt = (deg: number): [number, number] => {
+    const rad = (deg * Math.PI) / 180;
+    return [R * Math.cos(rad), R * Math.sin(rad)];
+  };
+  const arcXZ = (a0: number, a1: number, steps: number): number[] => {
+    const out: number[] = [];
+    for (let i = 0; i <= steps; i++) {
+      const [x, z] = pt(a0 + ((a1 - a0) * i) / steps);
+      out.push(x, z);
+    }
+    return out;
+  };
+  const ringInputs: DesnivelRoadInput[] = [
+    { osmId: 201, roadClass: 1, widthM: 12, layer: 1, bridge: true, tunnel: false, oneway: 1, worldXZ: arcXZ(160, 200, 4) },
+    { osmId: 202, roadClass: 1, widthM: 12, layer: 0, bridge: false, tunnel: false, oneway: 1, worldXZ: arcXZ(200, 340, 10) },
+    { osmId: 203, roadClass: 1, widthM: 12, layer: 1, bridge: true, tunnel: false, oneway: 1, worldXZ: arcXZ(340, 380, 4) },
+    { osmId: 204, roadClass: 1, widthM: 12, layer: 0, bridge: false, tunnel: false, oneway: 1, worldXZ: arcXZ(20, 160, 10) },
+    { osmId: 600, roadClass: 1, widthM: 10, layer: 0, bridge: false, tunnel: false, oneway: 0, worldXZ: [-200, 0, 200, 0] },
+  ];
+
+  // Genuine valley hillside tilt (~12.6%): NW high (~195 m), SE low (~185 m), plus a local -6 m DEM pit at the east crossing
+  const trueSlopeX = -0.08;
+  const trueSlopeZ = 0.1;
+  const basePlaneY = (wx: number, wz: number): number => 190 + trueSlopeX * wx + trueSlopeZ * wz;
+  const sampleTerrainWithPitY = (wx: number, wz: number): number => {
+    const pitX = Math.max(0, 1 - Math.abs(wx - R) / 10);
+    const pitZ = Math.max(0, 1 - Math.abs(wz) / 10);
+    return basePlaneY(wx, wz) - 6.0 * pitX * pitZ;
+  };
+  const sampleFieldY = (wx: number, wz: number, _cls: number): number => sampleTerrainWithPitY(wx, wz);
+
+  const resA = computeDesnivelDecisions(ringInputs);
+  const resB = computeDesnivelDecisions([...ringInputs].reverse());
+  const elevA = computeRoundaboutRingElevations(resA, sampleTerrainWithPitY);
+  const elevB = computeRoundaboutRingElevations(resB, sampleTerrainWithPitY);
+  assert.equal(elevA.length, 1);
+  assert.equal(elevB.length, 1);
+
+  const ringA = elevA[0];
+  const ringB = elevB[0];
+  assert.ok(Math.abs(ringA.planeY0 - ringB.planeY0) < 1e-6, 'order-invariant planeY0');
+  assert.ok(Math.abs(ringA.planeSlopeX - ringB.planeSlopeX) < 1e-6, 'order-invariant planeSlopeX');
+  assert.ok(Math.abs(ringA.planeSlopeZ - ringB.planeSlopeZ) < 1e-6, 'order-invariant planeSlopeZ');
+
+  assert.ok(
+    Math.abs(ringA.planeSlopeX - trueSlopeX) < 0.015,
+    `expected planeSlopeX near ${trueSlopeX}, got ${ringA.planeSlopeX.toFixed(4)}`
+  );
+  assert.ok(
+    Math.abs(ringA.planeSlopeZ - trueSlopeZ) < 0.015,
+    `expected planeSlopeZ near ${trueSlopeZ}, got ${ringA.planeSlopeZ.toFixed(4)}`
+  );
+
+  // Check both low side (SE) and high side (NW) follow the real tilted terrain closely
+  for (const deg of [0, 45, 90, 135, 180, 225, 270, 315]) {
+    const [wx, wz] = pt(deg);
+    const est = evalRoundaboutRingTerrainY(ringA, wx, wz);
+    const truth = basePlaneY(wx, wz);
+    assert.ok(
+      Math.abs(est - truth) < 0.5,
+      `at angle ${deg}° expected ${truth.toFixed(2)} m, got ${est.toFixed(2)} m`
+    );
+  }
+
+  // Depressed road must clear the tilted plane by ~6.7 m on BOTH west (high) and east (low) crossings
+  const toDepSeg = (r: DesnivelRoadInput, idx: number): DepressedRoadSegInput => {
+    const n = r.worldXZ.length >> 1;
+    const xs = new Float64Array(n);
+    const zs = new Float64Array(n);
+    const dists = new Float64Array(n);
+    let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+    for (let i = 0; i < n; i++) {
+      const x = r.worldXZ[i * 2], z = r.worldXZ[i * 2 + 1];
+      xs[i] = x; zs[i] = z;
+      if (i > 0) dists[i] = dists[i - 1] + Math.hypot(x - xs[i - 1], z - zs[i - 1]);
+      if (x < minX) minX = x; if (x > maxX) maxX = x;
+      if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
+    }
+    return {
+      id: `tseg_${idx}`,
+      tileKey: xs[0] < 0 ? '0_0' : '1_0',
+      roadIdx: idx,
+      osmId: r.osmId,
+      isBridge: r.bridge,
+      isTunnel: r.tunnel,
+      layer: r.layer,
+      roadClass: r.roadClass,
+      halfW: r.widthM * 0.5,
+      xs, zs, dists,
+      totalLen: dists[n - 1],
+      startX: xs[0], startZ: zs[0],
+      endX: xs[n - 1], endZ: zs[n - 1],
+      minX, maxX, minZ, maxZ,
+    };
+  };
+
+  const depRes = solveDepressedRoadsFromDecisions(
+    resA,
+    ringInputs.map(toDepSeg),
+    sampleFieldY,
+    { sampleTerrainY: sampleTerrainWithPitY, roundaboutElevations: elevA }
+  );
+  const depEdges = depRes.edgesByOsmId.get(600) ?? [];
+  assert.ok(depEdges.length > 0, 'expected depressed edges for road 600');
+  let westY = Infinity;
+  let eastY = Infinity;
+  let westDist = Infinity;
+  let eastDist = Infinity;
+  for (const e of depEdges) {
+    for (let k = 0; k < e.xs.length; k++) {
+      const dw = Math.abs(e.xs[k] + R);
+      if (dw < westDist) { westDist = dw; westY = e.ys[k]; }
+      const de = Math.abs(e.xs[k] - R);
+      if (de < eastDist) { eastDist = de; eastY = e.ys[k]; }
+    }
+  }
+  const westGap = evalRoundaboutRingTerrainY(ringA, -R, 0) + 0.15 - westY;
+  const eastGap = evalRoundaboutRingTerrainY(ringA, R, 0) + 0.15 - eastY;
+  assert.ok(
+    westGap >= 6.5 && westGap <= 8.0,
+    `expected west crossing >= 6.7 m below tilted plane (within 8% ramp propagation), got gap=${westGap.toFixed(2)} m`
+  );
+  assert.ok(
+    eastGap >= 6.5 && eastGap <= 7.0,
+    `expected east crossing ~6.7 m below tilted plane (ignoring local pit), got gap=${eastGap.toFixed(2)} m`
+  );
+});
+

@@ -5594,7 +5594,7 @@ function buildRoadAndTunnelData(
   for (let c = 0; c < epClusters.length; c++) {
     const cl = epClusters[c];
     if (!cl.hasBridge || cl.members.length < 2) continue;
-    const ringPts: Array<{ x: number; z: number; ang: number }> = [];
+    const ringPts: Array<{ x: number; z: number; y: number; ang: number }> = [];
     for (const m of cl.members) {
       const mp = profiles[m.profIdx];
       if (mp.isBridge) {
@@ -5605,8 +5605,10 @@ function buildRoadAndTunnelData(
       const lz = mp.zs[m.endIdx] + mp.lOffZ[m.endIdx];
       const rx = mp.xs[m.endIdx] + mp.rOffX[m.endIdx];
       const rz = mp.zs[m.endIdx] + mp.rOffZ[m.endIdx];
-      ringPts.push({ x: lx, z: lz, ang: Math.atan2(lz - cl.cz, lx - cl.cx) });
-      ringPts.push({ x: rx, z: rz, ang: Math.atan2(rz - cl.cz, rx - cl.cx) });
+      const ly = mp.leftYs[m.endIdx];
+      const ry = mp.rightYs[m.endIdx];
+      ringPts.push({ x: lx, z: lz, y: ly, ang: Math.atan2(lz - cl.cz, lx - cl.cx) });
+      ringPts.push({ x: rx, z: rz, y: ry, ang: Math.atan2(rz - cl.cz, rx - cl.cx) });
     }
     if (smoothSkirts && cl.members.length === 2) {
       const m0 = cl.members[0];
@@ -5630,15 +5632,43 @@ function buildRoadAndTunnelData(
     }
     if (ringPts.length >= 3) {
       ringPts.sort((a, b) => a.ang - b.ang);
-      const capY = cl.cy + (smoothSkirts ? 0.005 : 0.03);
-      const soffitY = cl.cy - BRIDGE_DECK_THICKNESS_M;
-      for (let k = 0; k < ringPts.length; k++) {
-        const a = ringPts[k];
-        const b = ringPts[(k + 1) % ringPts.length];
-        // Top asphalt junction apron (+Y winding: center -> b -> a since ang increases CCW in XZ)
-        pushTri(bridgeBuf, cl.cx, capY, cl.cz, b.x, capY, b.z, a.x, capY, a.z, 0, 1, 0, 0.5, 0.5, 0, 1, 1, 1, 0.96, 0.96, 0.96);
-        // Underside concrete soffit (-Y winding)
-        pushTri(bridgeBuf, cl.cx, soffitY, cl.cz, a.x, soffitY, a.z, b.x, soffitY, b.z, 0, -1, 0, 0.5, 0.5, 0, 1, 1, 1, 0.68, 0.69, 0.70);
+      if (smoothSkirts) {
+        const lift = 0.005;
+        let avgY = 0;
+        for (let k = 0; k < ringPts.length; k++) avgY += ringPts[k].y;
+        avgY /= ringPts.length;
+        const cTopY = avgY + lift;
+        const cBotY = avgY - BRIDGE_DECK_THICKNESS_M;
+        for (let k = 0; k < ringPts.length; k++) {
+          const a = ringPts[k];
+          const b = ringPts[(k + 1) % ringPts.length];
+          const aTopY = a.y + lift;
+          const bTopY = b.y + lift;
+          const aBotY = a.y - BRIDGE_DECK_THICKNESS_M;
+          const bBotY = b.y - BRIDGE_DECK_THICKNESS_M;
+          // Compute true top normal for tilted bridge aprons (classic stays flat +Y)
+          const ux = b.x - cl.cx, uy = bTopY - cTopY, uz = b.z - cl.cz;
+          const vx = a.x - cl.cx, vy = aTopY - cTopY, vz = a.z - cl.cz;
+          let nx = uy * vz - uz * vy;
+          let ny = uz * vx - ux * vz;
+          let nz = ux * vy - uy * vx;
+          const nLen = Math.hypot(nx, ny, nz) || 1;
+          nx /= nLen; ny /= nLen; nz /= nLen;
+          if (ny < 0) { nx = -nx; ny = -ny; nz = -nz; }
+          pushTri(bridgeBuf, cl.cx, cTopY, cl.cz, b.x, bTopY, b.z, a.x, aTopY, a.z, nx, ny, nz, 0.5, 0.5, 0, 1, 1, 1, 0.96, 0.96, 0.96);
+          pushTri(bridgeBuf, cl.cx, cBotY, cl.cz, a.x, aBotY, a.z, b.x, bBotY, b.z, -nx, -ny, -nz, 0.5, 0.5, 0, 1, 1, 1, 0.68, 0.69, 0.70);
+        }
+      } else {
+        const capY = cl.cy + 0.03;
+        const soffitY = cl.cy - BRIDGE_DECK_THICKNESS_M;
+        for (let k = 0; k < ringPts.length; k++) {
+          const a = ringPts[k];
+          const b = ringPts[(k + 1) % ringPts.length];
+          // Top asphalt junction apron (+Y winding: center -> b -> a since ang increases CCW in XZ)
+          pushTri(bridgeBuf, cl.cx, capY, cl.cz, b.x, capY, b.z, a.x, capY, a.z, 0, 1, 0, 0.5, 0.5, 0, 1, 1, 1, 0.96, 0.96, 0.96);
+          // Underside concrete soffit (-Y winding)
+          pushTri(bridgeBuf, cl.cx, soffitY, cl.cz, a.x, soffitY, a.z, b.x, soffitY, b.z, 0, -1, 0, 0.5, 0.5, 0, 1, 1, 1, 0.68, 0.69, 0.70);
+        }
       }
     }
   }
