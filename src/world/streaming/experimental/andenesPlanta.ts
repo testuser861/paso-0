@@ -1144,16 +1144,31 @@ function appendNeighborGroundRoads(
     }
   }
   const pad = Math.max(0.5, sidewalkWidthM + 0.6);
-  const estimateNeighborSegY = (osmId: number, mx: number, mz: number): number | null => {
+  const estimateNeighborSegY = (
+    osmId: number,
+    ax: number,
+    az: number,
+    bx: number,
+    bz: number
+  ): number | null => {
     if (ownByOsm) {
       const list = ownByOsm.get(osmId);
       if (list) {
+        const vx = bx - ax;
+        const vz = bz - az;
+        const l2 = vx * vx + vz * vz;
         let bestD = 8.0;
         let bestY: number | null = null;
         for (let li = 0; li < list.length; li++) {
           const p = list[li];
           for (let k = 0; k < p.count; k++) {
-            const d = Math.hypot(p.xs[k] - mx, p.zs[k] - mz);
+            const px = p.xs[k];
+            const pz = p.zs[k];
+            const t =
+              l2 > 1e-8
+                ? Math.max(0, Math.min(1, ((px - ax) * vx + (pz - az) * vz) / l2))
+                : 0;
+            const d = Math.hypot(px - (ax + vx * t), pz - (az + vz * t));
             if (d < bestD) {
               bestD = d;
               bestY = p.ys ? p.ys[k] : 0.5 * (p.leftYs[k] + p.rightYs[k]);
@@ -1164,7 +1179,7 @@ function appendNeighborGroundRoads(
       }
     }
     if (sampleLocalHeightY) {
-      const hy = sampleLocalHeightY(mx, mz);
+      const hy = sampleLocalHeightY(0.5 * (ax + bx), 0.5 * (az + bz));
       if (Number.isFinite(hy)) return hy;
     }
     return null;
@@ -1225,7 +1240,7 @@ function appendNeighborGroundRoads(
         if (Math.max(az, bz) < -maxBoundM - qPad || Math.min(az, bz) > maxBoundM + qPad) continue;
         const q = makeSegmentCapsulePathMm(ax, az, bx, bz, halfW);
         if (!q) continue;
-        const segY = bandPlan.hasConflicts ? estimateNeighborSegY(rd.osmId, 0.5 * (ax + bx), 0.5 * (az + bz)) : null;
+        const segY = bandPlan.hasConflicts ? estimateNeighborSegY(rd.osmId, ax, az, bx, bz) : null;
         pushToMatchingBands(
           q,
           Math.min(ax, bx) - halfW,
@@ -1236,7 +1251,7 @@ function appendNeighborGroundRoads(
         );
         if (n > 2 && k < n - 2) {
           const cap = makeRoundCapMm(bx, bz, halfW, 8);
-          const capY = bandPlan.hasConflicts ? estimateNeighborSegY(rd.osmId, bx, bz) : null;
+          const capY = bandPlan.hasConflicts ? estimateNeighborSegY(rd.osmId, bx, bz, bx, bz) : null;
           pushToMatchingBands(cap, bx - halfW, bx + halfW, bz - halfW, bz + halfW, capY);
         }
       }

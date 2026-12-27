@@ -450,3 +450,59 @@ test('andenesPlanta: co-level road meeting a conflicted lower road subtracts asp
     }
   }
 });
+
+test('andenesPlanta: oblique depressed border road subtracts long neighbor continuation without curb wedge', () => {
+  const tileSizeM = 120;
+  const half = tileSizeM * 0.5; // 60 m
+  // Depressed oblique road 501 runs east across the +60 m border, slightly angled in Z
+  // so its perpendicular end cap leaves a triangular wedge inside the tile unless the
+  // neighbor continuation is matched to the lower vertical band.
+  const depRoad = makeStraightProfile(501, 20, -2, half, 0, 3.5, 1, 178.6, 178.6, false);
+  // Upper crossing road inside the same tile forces bandPlan.hasConflicts = true.
+  const upperRoad = makeStraightProfile(502, 40, -30, 40, 30, 3.5, 1, 186.8, 186.8, false);
+
+  // East neighbor tile holds the continuation of osmId=501 starting at (-60, 0) and running
+  // 24 m east to (-36, 1.2) -> midpoint is 12 m past the border (> 8 m old midpoint cutoff!).
+  const eastNeighbor = {
+    renderRoads: [
+      {
+        osmId: 501,
+        roadClass: 1,
+        widthM: 7.0,
+        oneway: 1,
+        name: 'dep_cont',
+        bridge: false,
+        tunnel: false,
+        layer: 0,
+        ptsDm: [-half * 10, 0, (-half + 24) * 10, 12],
+      },
+    ],
+  };
+
+  const res = buildAndenesFromPlanta({
+    plantaUnificada: null,
+    profiles: [depRoad, upperRoad],
+    tileSizeM,
+    sidewalkWidthM: 2.0,
+    sidewalkCurbHeightM: 0.19,
+    neighborTiles: { east: eastNeighbor as never },
+    sampleLocalHeightY: () => 186.8, // raw un-excavated terrain (wrong band if fallback hits!)
+  });
+  assert.ok(res.geometry);
+  checkValidMesh(res.geometry);
+
+  const { positions: p } = res.geometry;
+  for (let i = 0; i < p.length; i += 9) {
+    const xs = [p[i], p[i + 3], p[i + 6]];
+    const ys = [p[i + 1], p[i + 4], p[i + 7]];
+    const zs = [p[i + 2], p[i + 5], p[i + 8]];
+    if (Math.min(...ys) > 183) continue;
+    // No sidewalk or curb triangle may cross the lower carriageway near the +60 m border.
+    if (Math.max(...xs) < half - 2.0) continue;
+    assert.ok(
+      !(Math.min(...zs) < 1.5 && Math.max(...zs) > -1.5),
+      `unexpected sidewalk/curb crossing border lane at x=[${Math.min(...xs).toFixed(2)},${Math.max(...xs).toFixed(2)}] z=[${Math.min(...zs).toFixed(2)},${Math.max(...zs).toFixed(2)}]`
+    );
+  }
+});
+
