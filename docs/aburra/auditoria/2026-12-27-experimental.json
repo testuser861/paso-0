@@ -1,5 +1,5 @@
 {
-  "version_generador": 68,
+  "version_generador": 69,
   "fecha": "2026-12-27",
   "modo": "muestra",
   "modo_vias": "clasico",
@@ -23,7 +23,7 @@
     "23_32",
     "9_63"
   ],
-  "duracion_s": 180.5,
+  "duracion_s": 243,
   "bajada_dtm": {
     "disponible": false,
     "tiles_con_dtm": 0,
@@ -34,19 +34,19 @@
   },
   "invariantes": {
     "I1": {
-      "valor": 66,
+      "valor": 65,
       "unidad": "pts > 1 cm",
       "pasa": false,
       "detalle": {
         "pares": 50,
-        "puntos": 1382,
-        "gt1cm": 66,
-        "gt2cm": 47,
-        "gt5cm": 36,
+        "puntos": 1373,
+        "gt1cm": 65,
+        "gt2cm": 46,
+        "gt5cm": 35,
         "maxM": 6.9443,
         "roads_gt1cm": 19,
         "intersections_gt1cm": 2,
-        "sidewalks_gt1cm": 37,
+        "sidewalks_gt1cm": 36,
         "bridges_gt1cm": 8
       }
     },
@@ -55,17 +55,17 @@
       "unidad": "muestras",
       "pasa": true,
       "detalle": {
-        "muestras": 7844523,
+        "muestras": 7842167,
         "borde": 0
       }
     },
     "I3": {
-      "valor": 332,
+      "valor": 22.44,
       "unidad": "m²",
       "pasa": false,
       "detalle": {
-        "total_anden_m2": 705220.9,
-        "pct": 0.0471
+        "total_anden_m2": 704594.3,
+        "pct": 0.0032
       }
     },
     "I4": {
@@ -75,13 +75,13 @@
       "detalle": {}
     },
     "I5": {
-      "valor": 6445,
+      "valor": 6311,
       "unidad": "violaciones",
       "pasa": false,
       "detalle": {
         "bocas_pata": 6957,
         "uniones_puente": 73,
-        "uniones_anden": 7698
+        "uniones_anden": 7502
       }
     },
     "I6": {
@@ -384,12 +384,11 @@
       ],
       "fallan_en_radio": [
         "I13",
-        "I5",
         "I6",
         "I9"
       ],
       "vigilados_ok": true,
-      "total_violaciones_radio": 42
+      "total_violaciones_radio": 37
     },
     {
       "tile": "22_39",
@@ -400,11 +399,10 @@
       ],
       "fallan_en_radio": [
         "I13",
-        "I5",
         "I6"
       ],
       "vigilados_ok": true,
-      "total_violaciones_radio": 30
+      "total_violaciones_radio": 25
     },
     {
       "tile": "23_40",
@@ -484,14 +482,13 @@
         "I7"
       ],
       "fallan_en_radio": [
-        "I3",
         "I5",
         "I6",
         "I7",
         "I9"
       ],
       "vigilados_ok": false,
-      "total_violaciones_radio": 72
+      "total_violaciones_radio": 63
     },
     {
       "tile": "22_41",
@@ -694,9 +691,9 @@
       "tile": "10_63",
       "i2": 0,
       "i2_puentes": 0,
-      "i3": 63.93,
+      "i3": 0,
       "i4": 4.23,
-      "i5": 185,
+      "i5": 156,
       "i7": 0,
       "i8": 2,
       "i9": 29,
@@ -758,9 +755,9 @@
       "tile": "14_25",
       "i2": 0,
       "i2_puentes": 0,
-      "i3": 18.99,
+      "i3": 0,
       "i4": 0,
-      "i5": 156,
+      "i5": 144,
       "i7": 0,
       "i8": 0,
       "i9": 97,
@@ -838,7 +835,7 @@
       "tile": "17_22",
       "i2": 0,
       "i2_puentes": 0,
-      "i3": 2.08,
+      "i3": 0.07,
       "i4": 8.88,
       "i5": 82,
       "i7": 0,
@@ -918,9 +915,9 @@
       "tile": "19_31",
       "i2": 0,
       "i2_puentes": 0,
-      "i3": 5.93,
+      "i3": 2.31,
       "i4": 69.63,
-      "i5": 250,
+      "i5": 249,
       "i7": 0,
       "i8": 0,
       "i9": 87,
@@ -984,7 +981,7 @@
       "i2_puentes": 0,
       "i3": 0,
       "i4": 0,
-      "i5": 314,
+      "i5": 312,
       "i7": 0,
       "i8": 0,
       "i9": 183,
@@ -998,9 +995,9 @@
       "tile": "21_31",
       "i2": 0,
       "i2_puentes": 0,
-      "i3": 95.69,
+      "i3": 7.6,
       "i4": 0,
-      "i5": 154,
+      "i5": 110,
       "i7": 0,
       "i8": 0,
       "i9": 45,
@@ -1046,9 +1043,9 @@
       "tile": "22_33",
       "i2": 0,
       "i2_puentes": 0,
-      "i3": 45.98,
+      "i3": 1.39,
       "i4": 10.36,
-      "i5": 136,
+      "i5": 123,
       "i7": 2,
       "i8": 0,
       "i9": 15,
@@ -1126,9 +1123,9 @@
       "tile": "24_23",
       "i2": 0,
       "i2_puentes": 0,
-      "i3": 15.48,
+      "i3": 0,
       "i4": 12.35,
-      "i5": 55,
+      "i5": 51,
       "i7": 0,
       "i8": 0,
       "i9": 13,
@@ -1190,9 +1187,9 @@
       "tile": "25_31",
       "i2": 0,
       "i2_puentes": 0,
-      "i3": 7.35,
+      "i3": 0,
       "i4": 0,
-      "i5": 114,
+      "i5": 110,
       "i7": 0,
       "i8": 0,
       "i9": 51,
@@ -1302,9 +1299,9 @@
       "tile": "28_13",
       "i2": 0,
       "i2_puentes": 0,
-      "i3": 7.73,
+      "i3": 0,
       "i4": 0,
-      "i5": 145,
+      "i5": 142,
       "i7": 0,
       "i8": 0,
       "i9": 2,
@@ -1334,9 +1331,9 @@
       "tile": "29_16",
       "i2": 0,
       "i2_puentes": 0,
-      "i3": 10.53,
+      "i3": 0,
       "i4": 0,
-      "i5": 135,
+      "i5": 131,
       "i7": 0,
       "i8": 0,
       "i9": 139,
@@ -1398,9 +1395,9 @@
       "tile": "31_32",
       "i2": 0,
       "i2_puentes": 0,
-      "i3": 25.24,
+      "i3": 5.26,
       "i4": 4.22,
-      "i5": 178,
+      "i5": 169,
       "i7": 0,
       "i8": 1,
       "i9": 52,
@@ -1430,9 +1427,9 @@
       "tile": "6_42",
       "i2": 0,
       "i2_puentes": 0,
-      "i3": 11.27,
+      "i3": 0,
       "i4": 0,
-      "i5": 109,
+      "i5": 105,
       "i7": 0,
       "i8": 0,
       "i9": 54,
@@ -1446,9 +1443,9 @@
       "tile": "8_21",
       "i2": 0,
       "i2_puentes": 0,
-      "i3": 15.99,
+      "i3": 0,
       "i4": 6.52,
-      "i5": 126,
+      "i5": 121,
       "i7": 0,
       "i8": 1,
       "i9": 22,

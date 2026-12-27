@@ -588,3 +588,77 @@ test('andenesPlanta: co-level bridge deck removes crossing sidewalk while +6.7m 
     'overhead +6.7 m viaduct must not notch ground sidewalk below it'
   );
 });
+
+test('andenesPlanta: neighbor eligible continuation only enters owning border band (no sidewalk cap across road)', () => {
+  const tileSizeM = 120;
+  const half = tileSizeM * 0.5;
+  // Force multi-band (hasConflicts === true) far away from the north border:
+  // lowerBandRoad sits at y=441.5 (within 1.5 m of 442.8!), upperConflictRoad sits 6.5 m above it at y=448.0.
+  const lowerConflictRoad = makeStraightProfile(1101, -40, 20, -10, 20, 3.5, 1, 441.5, 441.5, false);
+  const upperConflictRoad = makeStraightProfile(1102, -25, 5, -25, 35, 3.5, 1, 448.0, 448.0, false);
+  // Distant lower-band road extending slightly past the north border where the neighbor segment's far end passes.
+  const distantLowerBandNearNeighbor = makeStraightProfile(1103, -8, -half - 22, 4, -half - 16, 3.5, 2, 441.5, 441.5, false);
+  // Border-crossing eligible road in the UPPER band (connected to upperConflictRoad so it inherits band 1, not band 0).
+  const borderRoadConnector = makeStraightProfile(1104, -25, -half + 18, 0, -half + 18, 3.5, 1, 443.0, 443.0, false);
+  const upperBridgeToConnector = makeStraightProfile(1105, -25, 5, -25, -half + 18, 3.5, 1, 448.0, 443.0, false);
+  const borderRoad = makeStraightProfile(1001, 0, -half, 0, -half + 24, 3.5, 1, 442.8, 443.0, false);
+
+  // North neighbor tile carries the flat-ended continuation of osmId=1001 reaching from z=-half-19 to z=-half.
+  const northNeighbor = {
+    renderRoads: [
+      {
+        osmId: 1001,
+        roadClass: 1,
+        widthM: 7.0,
+        oneway: 1,
+        name: 'border_cont',
+        bridge: false,
+        tunnel: false,
+        layer: 0,
+        ptsDm: [-10, (half - 19) * 10, 0, half * 10],
+      },
+    ],
+  };
+
+  const res = buildAndenesFromPlanta({
+    plantaUnificada: null,
+    profiles: [
+      lowerConflictRoad,
+      upperConflictRoad,
+      distantLowerBandNearNeighbor,
+      borderRoadConnector,
+      upperBridgeToConnector,
+      borderRoad,
+    ],
+    tileSizeM,
+    sidewalkWidthM: 2.0,
+    sidewalkCurbHeightM: 0.19,
+    neighborTiles: { north: northNeighbor as never },
+    sampleLocalHeightY: () => 442.8,
+  });
+  assert.ok(res.geometry);
+  checkValidMesh(res.geometry);
+
+  const { positions: p, normals: n } = res.geometry;
+  let foundWest = false;
+  let foundEast = false;
+  for (let i = 0; i < p.length; i += 9) {
+    const ny = (n[i + 1] + n[i + 4] + n[i + 7]) / 3;
+    if (ny < 0.7) continue;
+    const cx = (p[i] + p[i + 3] + p[i + 6]) / 3;
+    const cz = (p[i + 2] + p[i + 5] + p[i + 8]) / 3;
+    // Zero upward-facing sidewalk triangles may cover the interior of the 7 m roadway crossing z=-half.
+    assert.equal(
+      pointInAxisRect(cx, cz, -3.2, 3.2, -half, -half + 4.0, 0.0),
+      false,
+      `unexpected sidewalk triangle crossing border roadway at (${cx.toFixed(2)}, ${cz.toFixed(2)})`
+    );
+    if (cz >= -half && cz <= -half + 3.0) {
+      if (cx >= -5.3 && cx <= -3.7) foundWest = true;
+      if (cx >= 3.7 && cx <= 5.3) foundEast = true;
+    }
+  }
+  assert.equal(foundWest, true, 'west sidewalk must remain present up to the north border');
+  assert.equal(foundEast, true, 'east sidewalk must remain present up to the north border');
+});
+
