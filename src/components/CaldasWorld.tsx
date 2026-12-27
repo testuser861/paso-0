@@ -561,7 +561,6 @@ export const CaldasWorld: React.FC<CaldasWorldProps> = ({
   const [roadInspectorHit, setRoadInspectorHit] = useState<RoadInspectorHit | null>(null);
   const [showInvariantColors, setShowInvariantColors] = useState(false);
   const [useDtm, setUseDtm] = useState(true);
-  const [roadMode, setRoadMode] = useState<'clasico' | 'skylines' | 'hibrido'>('clasico');
   const [experimentalRoads, setExperimentalRoads] = useState(false);
   const experimentalRoadsRef = useRef(false);
   experimentalRoadsRef.current = experimentalRoads;
@@ -1663,28 +1662,12 @@ export const CaldasWorld: React.FC<CaldasWorldProps> = ({
     });
   }, []);
 
-  const handleDevToggleRoadMode = useCallback(() => {
-    const adapter = engineRef.current?.getValleAdapter();
-    const current = adapter?.getRoadMode() ?? roadMode;
-    const next: 'clasico' | 'skylines' | 'hibrido' =
-      current === 'clasico' ? 'skylines' : current === 'skylines' ? 'hibrido' : 'clasico';
-    if (next !== 'clasico' && experimentalRoadsRef.current) {
-      experimentalRoadsRef.current = false;
-      setExperimentalRoads(false);
-    }
-    setRoadMode(next);
-    adapter?.setRoadMode(next);
-  }, [roadMode]);
-
   const handleDevToggleExperimentalRoads = useCallback(() => {
     const next = !experimentalRoadsRef.current;
     experimentalRoadsRef.current = next;
     setExperimentalRoads(next);
     const adapter = engineRef.current?.getValleAdapter();
     adapter?.setExperimentalRoadsGlobal(next);
-    if (next) {
-      setRoadMode('clasico');
-    }
     showToast(
       next
         ? 'Algoritmo de vías nuevo (experimental) activado'
@@ -3395,8 +3378,6 @@ export const CaldasWorld: React.FC<CaldasWorldProps> = ({
               useDtm={useDtm}
               hasDtmAvailable={engineRef.current?.getValleAdapter()?.hasDtmAvailable() ?? false}
               onToggleUseDtm={handleDevToggleUseDtm}
-              roadMode={roadMode}
-              onToggleRoadMode={handleDevToggleRoadMode}
               experimentalRoads={experimentalRoads}
               onToggleExperimentalRoads={handleDevToggleExperimentalRoads}
               onOpenLabMode={handleOpenLabMode}

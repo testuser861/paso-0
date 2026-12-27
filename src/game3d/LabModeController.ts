@@ -5,8 +5,8 @@ import type { AburraStreamingWorld } from './AburraStreamingWorld';
 export interface LabHostAdapter {
   readonly streamer: TileStreamer;
   readonly world: AburraStreamingWorld;
-  getRoadMode: () => 'clasico' | 'skylines' | 'hibrido';
-  setRoadMode: (mode: 'clasico' | 'skylines' | 'hibrido') => void;
+  getRoadMode: () => 'clasico';
+  setRoadMode: (mode: 'clasico') => void;
   setBuildingsVisible: (visible: boolean) => void;
   setTreesVisible: (visible: boolean) => void;
   rebuildAffectedTiles: (
@@ -351,7 +351,6 @@ export class LabModeController {
   private highlightsDirty = false;
   private lastEmitMs = 0;
   private initializedEdits = false;
-  private prevRoadModeBeforeLab: 'clasico' | 'skylines' | 'hibrido' = 'clasico';
   private slopeOverlayBuiltAtVersion = -1;
   private slopeOverlayTileKey = '';
 
@@ -725,12 +724,7 @@ export class LabModeController {
     this.overlayGroup.visible = true;
     this.adapter.world.setEditStore(this.editStore);
 
-    // Enforce classic road mode while in Lab Mode
-    this.prevRoadModeBeforeLab = this.adapter.getRoadMode();
-    if (this.prevRoadModeBeforeLab !== 'clasico') {
-      this.adapter.setRoadMode('clasico');
-      this.setStatus('Se activó el modo de vías Clásico para el Laboratorio.');
-    }
+    // Classic road mode is the sole supported mode in Lab Mode
 
     // Auto-discover server edits + load IndexedDB drafts on first entry
     if (!this.initializedEdits) {

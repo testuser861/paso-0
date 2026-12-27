@@ -75,15 +75,7 @@ interface ControlPointReport {
 
 const args = process.argv.slice(2);
 const mode: 'muestra' | 'completo' = args.includes('--completo') ? 'completo' : 'muestra';
-const roadModeArgIdx = args.findIndex((a) => a === '--modo' || a.startsWith('--modo='));
-const rawRoadMode =
-  roadModeArgIdx >= 0
-    ? args[roadModeArgIdx].startsWith('--modo=')
-      ? args[roadModeArgIdx].slice('--modo='.length)
-      : args[roadModeArgIdx + 1]
-    : 'clasico';
-const roadMode: RoadNetworkMode =
-  rawRoadMode === 'hibrido' ? 'hibrido' : rawRoadMode === 'skylines' ? 'skylines' : 'clasico';
+const roadMode: RoadNetworkMode = 'clasico';
 const experimentalFlag = args.includes('--experimental');
 const soloArgIdx = args.findIndex((a) => a === '--solo' || a.startsWith('--solo='));
 const rawSolo =
@@ -1198,9 +1190,7 @@ async function main() {
   };
 
   fs.mkdirSync(OUT_DIR, { recursive: true });
-  const baseSuffix =
-    roadMode === 'hibrido' ? '-hibrido' : roadMode === 'skylines' ? '-skylines' : '';
-  const suffix = `${baseSuffix}${experimentalFlag ? '-experimental' : ''}`;
+  const suffix = experimentalFlag ? '-experimental' : '';
   const outPath = path.join(OUT_DIR, `${today}${suffix}.json`);
   if (!soloMetricSet) {
     fs.writeFileSync(outPath, JSON.stringify(outReport, null, 2) + '\n', 'utf8');

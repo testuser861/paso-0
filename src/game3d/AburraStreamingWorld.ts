@@ -2520,7 +2520,7 @@ export class AburraStreamingWorld {
     this.syncFromStreamer();
   }
 
-  /** Toggles between classic and experimental Skylines-style road network generation and rebuilds tiles. */
+  /** Sets road network generation mode and rebuilds tiles. */
   setRoadMode(mode: RoadNetworkMode, focusX?: number, focusZ?: number): void {
     if (this.roadMode === mode) return;
     this.roadMode = mode;

@@ -109,8 +109,6 @@ interface DeveloperMenuModalProps {
   useDtm?: boolean;
   hasDtmAvailable?: boolean;
   onToggleUseDtm?: () => void;
-  roadMode?: 'clasico' | 'skylines' | 'hibrido';
-  onToggleRoadMode?: () => void;
   experimentalRoads?: boolean;
   onToggleExperimentalRoads?: () => void;
   onOpenLabMode?: () => void;
@@ -209,8 +207,6 @@ export const DeveloperMenuModal: React.FC<DeveloperMenuModalProps> = ({
   useDtm = true,
   hasDtmAvailable = false,
   onToggleUseDtm,
-  roadMode = 'clasico',
-  onToggleRoadMode,
   experimentalRoads = false,
   onToggleExperimentalRoads,
   onOpenLabMode,
@@ -1039,40 +1035,19 @@ export const DeveloperMenuModal: React.FC<DeveloperMenuModalProps> = ({
               </button>
             )}
 
-            {isValleMap && onToggleRoadMode && (
-              <button
-                type="button"
-                data-testid="dev-toggle-skylines-roads"
-                onClick={onToggleRoadMode}
-                className={`w-full px-2 py-1.5 rounded border text-[11px] font-bold transition-colors cursor-pointer ${
-                  roadMode === 'skylines'
-                    ? 'border-violet-400/70 bg-violet-500/20 text-violet-200'
-                    : roadMode === 'hibrido'
-                    ? 'border-emerald-400/70 bg-emerald-500/20 text-emerald-200'
-                    : 'border-white/15 bg-white/5 hover:bg-white/12 text-[#f4f1ea]/85'
-                }`}
-              >
-                {roadMode === 'skylines'
-                  ? 'Vías: Skylines'
-                  : roadMode === 'hibrido'
-                  ? 'Vías: Híbrido'
-                  : 'Vías: Clásico'}
-              </button>
-            )}
-
             {isValleMap && onToggleExperimentalRoads && (
               <button
                 type="button"
                 data-testid="dev-toggle-experimental-roads"
-                aria-pressed={experimentalRoads && roadMode === 'clasico'}
+                aria-pressed={experimentalRoads}
                 onClick={onToggleExperimentalRoads}
                 className={`w-full px-2 py-1.5 rounded border text-[11px] font-bold transition-colors cursor-pointer ${
-                  experimentalRoads && roadMode === 'clasico'
+                  experimentalRoads
                     ? 'border-amber-400/80 bg-amber-500/25 text-amber-200'
                     : 'border-white/15 bg-white/5 hover:bg-white/12 text-[#f4f1ea]/85'
                 }`}
               >
-                {experimentalRoads && roadMode === 'clasico'
+                {experimentalRoads
                   ? 'Algoritmo vías nuevo: ON'
                   : 'Algoritmo vías nuevo: OFF'}
               </button>

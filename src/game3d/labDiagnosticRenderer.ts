@@ -74,7 +74,7 @@ export interface LabDiagnosticCaptureParams {
   junctionSummaries?: ReadonlyArray<DiagnosticJunctionSummary>;
   bridgeInfosByOsmId?: Map<number, BridgeGroupInfo>;
   activeTileKey: string;
-  roadMode: 'clasico' | 'skylines' | 'hibrido';
+  roadMode: 'clasico';
   selectedRoadOsmId: number | null;
   cameraTarget: { x: number; y: number; z: number };
   cameraDistance: number;
