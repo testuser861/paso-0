@@ -5057,15 +5057,21 @@ function appendConformedRoadRibbon(
       const swR = smoothSkirts ? 0.96 : 0.94;
       const swG = smoothSkirts ? 0.94 : 0.92;
       const swB = smoothSkirts ? 0.90 : 0.88;
+      const skipLeftSwP = smoothSkirts && leftInterior != null && leftInterior[i] === 1;
+      const skipRightSwP = smoothSkirts && rightInterior != null && rightInterior[i] === 1;
       if (bridgeSwW > 0) {
-        pushTri(swOut, lswX0, ly0 + curbH, lswZ0, lswX1, ly1 + curbH, lswZ1, lx1, ly1 + curbH, lz1, 0, 1, 0, 0, swV0, 0, swV1, swOuterU, swV1, swR, swG, swB);
-        pushTri(swOut, lswX0, ly0 + curbH, lswZ0, lx1, ly1 + curbH, lz1, lx0, ly0 + curbH, lz0, 0, 1, 0, 0, swV0, swOuterU, swV1, swOuterU, swV0, swR, swG, swB);
-        pushTri(swOut, lx0, ly0, lz0, lx1, ly1 + curbH, lz1, lx1, ly1, lz1, -pnX, 0, -pnZ, 0, swV0, 0, swV1, 0.1, swV1, 0.78, 0.76, 0.73);
-        pushTri(swOut, lx0, ly0, lz0, lx0, ly0 + curbH, lz0, lx1, ly1 + curbH, lz1, -pnX, 0, -pnZ, 0, swV0, 0.1, swV0, 0.1, swV1, 0.78, 0.76, 0.73);
-        pushTri(swOut, rx0, ry0 + curbH, rz0, rx1, ry1 + curbH, rz1, rswX1, ry1 + curbH, rswZ1, 0, 1, 0, 0, swV0, 0, swV1, swOuterU, swV1, swR, swG, swB);
-        pushTri(swOut, rx0, ry0 + curbH, rz0, rswX1, ry1 + curbH, rswZ1, rswX0, ry0 + curbH, rswZ0, 0, 1, 0, 0, swV0, swOuterU, swV1, swOuterU, swV0, swR, swG, swB);
-        pushTri(swOut, rx1, ry1, rz1, rx0, ry0 + curbH, rz0, rx0, ry0, rz0, pnX, 0, pnZ, 0, swV1, 0, swV0, 0.1, swV0, 0.78, 0.76, 0.73);
-        pushTri(swOut, rx1, ry1, rz1, rx1, ry1 + curbH, rz1, rx0, ry0 + curbH, rz0, pnX, 0, pnZ, 0, swV1, 0.1, swV1, 0.1, swV0, 0.78, 0.76, 0.73);
+        if (!skipLeftSwP) {
+          pushTri(swOut, lswX0, ly0 + curbH, lswZ0, lswX1, ly1 + curbH, lswZ1, lx1, ly1 + curbH, lz1, 0, 1, 0, 0, swV0, 0, swV1, swOuterU, swV1, swR, swG, swB);
+          pushTri(swOut, lswX0, ly0 + curbH, lswZ0, lx1, ly1 + curbH, lz1, lx0, ly0 + curbH, lz0, 0, 1, 0, 0, swV0, swOuterU, swV1, swOuterU, swV0, swR, swG, swB);
+          pushTri(swOut, lx0, ly0, lz0, lx1, ly1 + curbH, lz1, lx1, ly1, lz1, -pnX, 0, -pnZ, 0, swV0, 0, swV1, 0.1, swV1, 0.78, 0.76, 0.73);
+          pushTri(swOut, lx0, ly0, lz0, lx0, ly0 + curbH, lz0, lx1, ly1 + curbH, lz1, -pnX, 0, -pnZ, 0, swV0, 0.1, swV0, 0.1, swV1, 0.78, 0.76, 0.73);
+        }
+        if (!skipRightSwP) {
+          pushTri(swOut, rx0, ry0 + curbH, rz0, rx1, ry1 + curbH, rz1, rswX1, ry1 + curbH, rswZ1, 0, 1, 0, 0, swV0, 0, swV1, swOuterU, swV1, swR, swG, swB);
+          pushTri(swOut, rx0, ry0 + curbH, rz0, rswX1, ry1 + curbH, rswZ1, rswX0, ry0 + curbH, rswZ0, 0, 1, 0, 0, swV0, swOuterU, swV1, swOuterU, swV0, swR, swG, swB);
+          pushTri(swOut, rx1, ry1, rz1, rx0, ry0 + curbH, rz0, rx0, ry0, rz0, pnX, 0, pnZ, 0, swV1, 0, swV0, 0.1, swV0, 0.78, 0.76, 0.73);
+          pushTri(swOut, rx1, ry1, rz1, rx1, ry1 + curbH, rz1, rx0, ry0 + curbH, rz0, pnX, 0, pnZ, 0, swV1, 0.1, swV1, 0.1, swV0, 0.78, 0.76, 0.73);
+        }
       }
 
       // Solid 3D concrete parapet walls + box girder fascia (both sides visible, outward normals)
@@ -5115,33 +5121,45 @@ function appendConformedRoadRibbon(
         const aRy = lerpP(ry0, ry1, t0), bRy = lerpP(ry0, ry1, t1);
 
         // Left parapet: inner face (toward road), outer face (fascia down to soffit), top cap
-        pushTri(concOut, aLswX, aLy + curbH, aLswZ, aLswX, aLy + pH0, aLswZ, bLswX, bLy + pH1, bLswZ, -pnX, 0, -pnZ, 0, pv0, 0, pv0, 1, pv1, pR, pG, pB);
-        pushTri(concOut, aLswX, aLy + curbH, aLswZ, bLswX, bLy + pH1, bLswZ, bLswX, bLy + curbH, bLswZ, -pnX, 0, -pnZ, 0, pv0, 1, pv1, 1, pv0, pR, pG, pB);
-        pushTri(concOut, bLpOutX, bLy - deckThick, bLpOutZ, bLpOutX, bLy + pH1, bLpOutZ, aLpOutX, aLy + pH0, aLpOutZ, pnX, 0, pnZ, 0, pv1, 0, pv1, 1, pv0, gR, gG, gB);
-        pushTri(concOut, bLpOutX, bLy - deckThick, bLpOutZ, aLpOutX, aLy + pH0, aLpOutZ, aLpOutX, aLy - deckThick, aLpOutZ, pnX, 0, pnZ, 0, pv1, 1, pv0, 1, pv0, gR, gG, gB);
-        pushTri(concOut, aLpOutX, aLy + pH0, aLpOutZ, bLpOutX, bLy + pH1, bLpOutZ, bLswX, bLy + pH1, bLswZ, 0, 1, 0, 0, pv0, 0, pv1, 1, pv1, pTopR, pTopG, pTopB);
-        pushTri(concOut, aLpOutX, aLy + pH0, aLpOutZ, bLswX, bLy + pH1, bLswZ, aLswX, aLy + pH0, aLswZ, 0, 1, 0, 0, pv0, 1, pv1, 1, pv0, pTopR, pTopG, pTopB);
+        if (!skipLeftSwP) {
+          pushTri(concOut, aLswX, aLy + curbH, aLswZ, aLswX, aLy + pH0, aLswZ, bLswX, bLy + pH1, bLswZ, -pnX, 0, -pnZ, 0, pv0, 0, pv0, 1, pv1, pR, pG, pB);
+          pushTri(concOut, aLswX, aLy + curbH, aLswZ, bLswX, bLy + pH1, bLswZ, bLswX, bLy + curbH, bLswZ, -pnX, 0, -pnZ, 0, pv0, 1, pv1, 1, pv0, pR, pG, pB);
+          pushTri(concOut, bLpOutX, bLy - deckThick, bLpOutZ, bLpOutX, bLy + pH1, bLpOutZ, aLpOutX, aLy + pH0, aLpOutZ, pnX, 0, pnZ, 0, pv1, 0, pv1, 1, pv0, gR, gG, gB);
+          pushTri(concOut, bLpOutX, bLy - deckThick, bLpOutZ, aLpOutX, aLy + pH0, aLpOutZ, aLpOutX, aLy - deckThick, aLpOutZ, pnX, 0, pnZ, 0, pv1, 1, pv0, 1, pv0, gR, gG, gB);
+          pushTri(concOut, aLpOutX, aLy + pH0, aLpOutZ, bLpOutX, bLy + pH1, bLpOutZ, bLswX, bLy + pH1, bLswZ, 0, 1, 0, 0, pv0, 0, pv1, 1, pv1, pTopR, pTopG, pTopB);
+          pushTri(concOut, aLpOutX, aLy + pH0, aLpOutZ, bLswX, bLy + pH1, bLswZ, aLswX, aLy + pH0, aLswZ, 0, 1, 0, 0, pv0, 1, pv1, 1, pv0, pTopR, pTopG, pTopB);
+        }
         // Right parapet: inner face (toward road), outer face (fascia down to soffit), top cap
-        pushTri(concOut, bRswX, bRy + curbH, bRswZ, bRswX, bRy + pH1, bRswZ, aRswX, aRy + pH0, aRswZ, pnX, 0, pnZ, 0, pv1, 0, pv1, 1, pv0, pR, pG, pB);
-        pushTri(concOut, bRswX, bRy + curbH, bRswZ, aRswX, aRy + pH0, aRswZ, aRswX, aRy + curbH, aRswZ, pnX, 0, pnZ, 0, pv1, 1, pv0, 1, pv0, pR, pG, pB);
-        pushTri(concOut, aRpOutX, aRy - deckThick, aRpOutZ, aRpOutX, aRy + pH0, aRpOutZ, bRpOutX, bRy + pH1, bRpOutZ, -pnX, 0, -pnZ, 0, pv0, 0, pv0, 1, pv1, gR, gG, gB);
-        pushTri(concOut, aRpOutX, aRy - deckThick, aRpOutZ, bRpOutX, bRy + pH1, bRpOutZ, bRpOutX, bRy - deckThick, bRpOutZ, -pnX, 0, -pnZ, 0, pv0, 1, pv1, 1, pv0, gR, gG, gB);
-        pushTri(concOut, aRswX, aRy + pH0, aRswZ, bRswX, bRy + pH1, bRswZ, bRpOutX, bRy + pH1, bRpOutZ, 0, 1, 0, 0, pv0, 0, pv1, 1, pv1, pTopR, pTopG, pTopB);
-        pushTri(concOut, aRswX, aRy + pH0, aRswZ, bRpOutX, bRy + pH1, bRpOutZ, aRpOutX, aRy + pH0, aRpOutZ, 0, 1, 0, 0, pv0, 1, pv1, 1, pv0, pTopR, pTopG, pTopB);
+        if (!skipRightSwP) {
+          pushTri(concOut, bRswX, bRy + curbH, bRswZ, bRswX, bRy + pH1, bRswZ, aRswX, aRy + pH0, aRswZ, pnX, 0, pnZ, 0, pv1, 0, pv1, 1, pv0, pR, pG, pB);
+          pushTri(concOut, bRswX, bRy + curbH, bRswZ, aRswX, aRy + pH0, aRswZ, aRswX, aRy + curbH, aRswZ, pnX, 0, pnZ, 0, pv1, 1, pv0, 1, pv0, pR, pG, pB);
+          pushTri(concOut, aRpOutX, aRy - deckThick, aRpOutZ, aRpOutX, aRy + pH0, aRpOutZ, bRpOutX, bRy + pH1, bRpOutZ, -pnX, 0, -pnZ, 0, pv0, 0, pv0, 1, pv1, gR, gG, gB);
+          pushTri(concOut, aRpOutX, aRy - deckThick, aRpOutZ, bRpOutX, bRy + pH1, bRpOutZ, bRpOutX, bRy - deckThick, bRpOutZ, -pnX, 0, -pnZ, 0, pv0, 1, pv1, 1, pv0, gR, gG, gB);
+          pushTri(concOut, aRswX, aRy + pH0, aRswZ, bRswX, bRy + pH1, bRswZ, bRpOutX, bRy + pH1, bRpOutZ, 0, 1, 0, 0, pv0, 0, pv1, 1, pv1, pTopR, pTopG, pTopB);
+          pushTri(concOut, aRswX, aRy + pH0, aRswZ, bRpOutX, bRy + pH1, bRpOutZ, aRpOutX, aRy + pH0, aRpOutZ, 0, 1, 0, 0, pv0, 1, pv1, 1, pv0, pTopR, pTopG, pTopB);
+        }
       }
 
-      // Solid end caps at free abutments (suppress at joined bridge mouths so lanes stay open)
+      // Solid end caps at free abutments (suppress at joined bridge mouths or open co-level sides so lanes stay open)
       if (i === 0 && !bridgeJoinedStart) {
-        pushTri(concOut, lswX0, ly0 - deckThick, lswZ0, lpOutX0, ly0 - deckThick, lpOutZ0, lpOutX0, ly0 + parapetH, lpOutZ0, -dirX, 0, -dirZ, 0, 0, 1, 0, 1, 1, gR, gG, gB);
-        pushTri(concOut, lswX0, ly0 - deckThick, lswZ0, lpOutX0, ly0 + parapetH, lpOutZ0, lswX0, ly0 + parapetH, lswZ0, -dirX, 0, -dirZ, 0, 0, 1, 1, 0, 1, gR, gG, gB);
-        pushTri(concOut, rpOutX0, ry0 - deckThick, rpOutZ0, rswX0, ry0 - deckThick, rswZ0, rswX0, ry0 + parapetH, rswZ0, -dirX, 0, -dirZ, 0, 0, 1, 0, 1, 1, gR, gG, gB);
-        pushTri(concOut, rpOutX0, ry0 - deckThick, rpOutZ0, rswX0, ry0 + parapetH, rswZ0, rpOutX0, ry0 + parapetH, rpOutZ0, -dirX, 0, -dirZ, 0, 0, 1, 1, 0, 1, gR, gG, gB);
+        if (!skipLeftSwP) {
+          pushTri(concOut, lswX0, ly0 - deckThick, lswZ0, lpOutX0, ly0 - deckThick, lpOutZ0, lpOutX0, ly0 + parapetH, lpOutZ0, -dirX, 0, -dirZ, 0, 0, 1, 0, 1, 1, gR, gG, gB);
+          pushTri(concOut, lswX0, ly0 - deckThick, lswZ0, lpOutX0, ly0 + parapetH, lpOutZ0, lswX0, ly0 + parapetH, lswZ0, -dirX, 0, -dirZ, 0, 0, 1, 1, 0, 1, gR, gG, gB);
+        }
+        if (!skipRightSwP) {
+          pushTri(concOut, rpOutX0, ry0 - deckThick, rpOutZ0, rswX0, ry0 - deckThick, rswZ0, rswX0, ry0 + parapetH, rswZ0, -dirX, 0, -dirZ, 0, 0, 1, 0, 1, 1, gR, gG, gB);
+          pushTri(concOut, rpOutX0, ry0 - deckThick, rpOutZ0, rswX0, ry0 + parapetH, rswZ0, rpOutX0, ry0 + parapetH, rpOutZ0, -dirX, 0, -dirZ, 0, 0, 1, 1, 0, 1, gR, gG, gB);
+        }
       }
       if (i === count - 2 && !bridgeJoinedEnd) {
-        pushTri(concOut, lpOutX1, ly1 - deckThick, lpOutZ1, lswX1, ly1 - deckThick, lswZ1, lswX1, ly1 + parapetH, lswZ1, dirX, 0, dirZ, 0, 0, 1, 0, 1, 1, gR, gG, gB);
-        pushTri(concOut, lpOutX1, ly1 - deckThick, lpOutZ1, lswX1, ly1 + parapetH, lswZ1, lpOutX1, ly1 + parapetH, lpOutZ1, dirX, 0, dirZ, 0, 0, 1, 1, 0, 1, gR, gG, gB);
-        pushTri(concOut, rswX1, ry1 - deckThick, rswZ1, rpOutX1, ry1 - deckThick, rpOutZ1, rpOutX1, ry1 + parapetH, rpOutZ1, dirX, 0, dirZ, 0, 0, 1, 0, 1, 1, gR, gG, gB);
-        pushTri(concOut, rswX1, ry1 - deckThick, rswZ1, rpOutX1, ry1 + parapetH, rpOutZ1, rswX1, ry1 + parapetH, rswZ1, dirX, 0, dirZ, 0, 0, 1, 1, 0, 1, gR, gG, gB);
+        if (!skipLeftSwP) {
+          pushTri(concOut, lpOutX1, ly1 - deckThick, lpOutZ1, lswX1, ly1 - deckThick, lswZ1, lswX1, ly1 + parapetH, lswZ1, dirX, 0, dirZ, 0, 0, 1, 0, 1, 1, gR, gG, gB);
+          pushTri(concOut, lpOutX1, ly1 - deckThick, lpOutZ1, lswX1, ly1 + parapetH, lswZ1, lpOutX1, ly1 + parapetH, lpOutZ1, dirX, 0, dirZ, 0, 0, 1, 1, 0, 1, gR, gG, gB);
+        }
+        if (!skipRightSwP) {
+          pushTri(concOut, rswX1, ry1 - deckThick, rswZ1, rpOutX1, ry1 - deckThick, rpOutZ1, rpOutX1, ry1 + parapetH, rpOutZ1, dirX, 0, dirZ, 0, 0, 1, 0, 1, 1, gR, gG, gB);
+          pushTri(concOut, rswX1, ry1 - deckThick, rswZ1, rpOutX1, ry1 + parapetH, rpOutZ1, rswX1, ry1 + parapetH, rswZ1, dirX, 0, dirZ, 0, 0, 1, 1, 0, 1, gR, gG, gB);
+        }
       }
     } else {
       // Cut-and-fill shoulder skirts drawn ONLY where roadway is > 5 cm above terrain,
@@ -5504,7 +5522,8 @@ function buildRoadAndTunnelData(
   corridorInfo?: CorridorAnalysisResult | null,
   bridgePillarsByProfile?: Map<number, BridgePillarSpec[]> | null,
   smoothSkirts = false,
-  buildings?: ReadonlyArray<TileBuilding>
+  buildings?: ReadonlyArray<TileBuilding>,
+  neighborTiles?: NeighborTileData
 ): {
   roads: RawNonIndexedGeometryData | null;
   footpaths: RawNonIndexedGeometryData | null;
@@ -5673,9 +5692,197 @@ function buildRoadAndTunnelData(
     }
   }
 
+  // Collect neighbor border ground-road continuations (matching own ground profiles by osmId + endpoint)
+  // so exit/branch roads crossing a tile border cleanly open a bridge parapet/sidewalk across the seam.
+  const borderCoLevelSegs: Array<{
+    ax: number;
+    az: number;
+    bx: number;
+    bz: number;
+    y: number;
+    halfW: number;
+  }> = [];
+  if (smoothSkirts && neighborTiles) {
+    const ownGroundByOsm = new Map<number, ConformedRoadProfile[]>();
+    for (let pi = 0; pi < profiles.length; pi++) {
+      const p = profiles[pi];
+      if (p.isBridge || p.road.tunnel || p.road.roadClass > MAX_VEHICULAR_ROAD_CLASS || p.count < 2) continue;
+      let list = ownGroundByOsm.get(p.road.osmId);
+      if (!list) {
+        list = [];
+        ownGroundByOsm.set(p.road.osmId, list);
+      }
+      list.push(p);
+    }
+    const nEntries: ReadonlyArray<readonly [TileData | null | undefined, number, number]> = [
+      [neighborTiles.north, 0, -tileSizeM],
+      [neighborTiles.south, 0, tileSizeM],
+      [neighborTiles.west, -tileSizeM, 0],
+      [neighborTiles.east, tileSizeM, 0],
+      [neighborTiles.nw, -tileSizeM, -tileSizeM],
+      [neighborTiles.ne, tileSizeM, -tileSizeM],
+      [neighborTiles.sw, -tileSizeM, tileSizeM],
+      [neighborTiles.se, tileSizeM, tileSizeM],
+    ];
+    for (let ei = 0; ei < nEntries.length; ei++) {
+      const [nt, ox, oz] = nEntries[ei];
+      if (!nt || !nt.renderRoads) continue;
+      for (let ri = 0; ri < nt.renderRoads.length; ri++) {
+        const rd = nt.renderRoads[ri];
+        if (rd.bridge || rd.tunnel || rd.roadClass > MAX_VEHICULAR_ROAD_CLASS) continue;
+        const ownList = ownGroundByOsm.get(rd.osmId);
+        if (!ownList) continue;
+        const pts = rd.ptsDm;
+        const n = pts.length >> 1;
+        if (n < 2) continue;
+        const halfW = Math.max(0.5, rd.widthM * 0.5);
+        for (let k = 0; k < n - 1; k++) {
+          const ax = pts[k * 2] * 0.1 + ox;
+          const az = pts[k * 2 + 1] * 0.1 + oz;
+          const bx = pts[(k + 1) * 2] * 0.1 + ox;
+          const bz = pts[(k + 1) * 2 + 1] * 0.1 + oz;
+          const vx = bx - ax;
+          const vz = bz - az;
+          const l2 = vx * vx + vz * vz;
+          let bestD = 12.0;
+          let bestY: number | null = null;
+          for (let li = 0; li < ownList.length; li++) {
+            const p = ownList[li];
+            for (const idx of [0, p.count - 1]) {
+              const px = p.xs[idx];
+              const pz = p.zs[idx];
+              const t = l2 > 1e-8 ? Math.max(0, Math.min(1, ((px - ax) * vx + (pz - az) * vz) / l2)) : 0;
+              const d = Math.hypot(px - (ax + vx * t), pz - (az + vz * t));
+              if (d < bestD) {
+                bestD = d;
+                bestY = p.ys[idx];
+              }
+            }
+          }
+          if (bestY !== null && Number.isFinite(bestY)) {
+            borderCoLevelSegs.push({ ax, az, bx, bz, y: bestY, halfW });
+          }
+        }
+      }
+    }
+  }
+
+  // In experimental mode, open bridge sidewalks & parapets on any outer edge segment crossed by
+  // a co-level non-bridge vehicular road (e.g. an exit/branch ramp leaving a roundabout bridge deck).
+  const isBridgeEdgeOpenByCoLevelRoad = (
+    p0x: number,
+    p0z: number,
+    p0y: number,
+    p1x: number,
+    p1z: number,
+    p1y: number,
+    bDirX: number,
+    bDirZ: number
+  ): boolean => {
+    const testSeg = (
+      ax: number,
+      az: number,
+      ay: number,
+      bx: number,
+      bz: number,
+      by: number,
+      hw: number
+    ): boolean => {
+      const vx = bx - ax;
+      const vz = bz - az;
+      const len = Math.hypot(vx, vz);
+      if (len < 1e-3) return false;
+      const absDot = Math.abs((vx / len) * bDirX + (vz / len) * bDirZ);
+      if (absDot >= 0.92) return false;
+      const l2 = len * len;
+      const tol = Math.max(0.5, hw - 0.15);
+      for (const s of [0, 0.25, 0.5, 0.75, 1.0]) {
+        const px = p0x + (p1x - p0x) * s;
+        const pz = p0z + (p1z - p0z) * s;
+        const py = p0y + (p1y - p0y) * s;
+        const t = Math.max(0, Math.min(1, ((px - ax) * vx + (pz - az) * vz) / l2));
+        const cx = ax + vx * t;
+        const cz = az + vz * t;
+        const cy = ay + (by - ay) * t;
+        if (Math.hypot(px - cx, pz - cz) <= tol && Math.abs(py - cy) <= 1.5) {
+          return true;
+        }
+      }
+      return false;
+    };
+    for (let oi = 0; oi < profiles.length; oi++) {
+      const op = profiles[oi];
+      if (op.isBridge || op.road.tunnel || op.road.roadClass > MAX_VEHICULAR_ROAD_CLASS || op.count < 2) continue;
+      for (let ok = 0; ok < op.count - 1; ok++) {
+        if (
+          testSeg(
+            op.xs[ok],
+            op.zs[ok],
+            op.ys[ok],
+            op.xs[ok + 1],
+            op.zs[ok + 1],
+            op.ys[ok + 1],
+            op.halfW
+          )
+        ) {
+          return true;
+        }
+      }
+    }
+    for (let bi = 0; bi < borderCoLevelSegs.length; bi++) {
+      const bs = borderCoLevelSegs[bi];
+      if (testSeg(bs.ax, bs.az, bs.y, bs.bx, bs.bz, bs.y, bs.halfW)) {
+        return true;
+      }
+    }
+    return false;
+  };
+
   for (let i = 0; i < profiles.length; i++) {
     const prof = profiles[i];
     if (prof.isBridge) {
+      let brSkipL: Uint8Array | null = null;
+      let brSkipR: Uint8Array | null = null;
+      if (smoothSkirts && prof.count >= 2) {
+        const segCount = prof.count - 1;
+        for (let s = 0; s < segCount; s++) {
+          const dx = prof.xs[s + 1] - prof.xs[s];
+          const dz = prof.zs[s + 1] - prof.zs[s];
+          const len = Math.hypot(dx, dz) || 1;
+          const bdx = dx / len;
+          const bdz = dz / len;
+          if (
+            isBridgeEdgeOpenByCoLevelRoad(
+              prof.xs[s] + prof.lOffX[s],
+              prof.zs[s] + prof.lOffZ[s],
+              prof.leftYs[s],
+              prof.xs[s + 1] + prof.lOffX[s + 1],
+              prof.zs[s + 1] + prof.lOffZ[s + 1],
+              prof.leftYs[s + 1],
+              bdx,
+              bdz
+            )
+          ) {
+            if (!brSkipL) brSkipL = new Uint8Array(segCount);
+            brSkipL[s] = 1;
+          }
+          if (
+            isBridgeEdgeOpenByCoLevelRoad(
+              prof.xs[s] + prof.rOffX[s],
+              prof.zs[s] + prof.rOffZ[s],
+              prof.rightYs[s],
+              prof.xs[s + 1] + prof.rOffX[s + 1],
+              prof.zs[s + 1] + prof.rOffZ[s + 1],
+              prof.rightYs[s + 1],
+              bdx,
+              bdz
+            )
+          ) {
+            if (!brSkipR) brSkipR = new Uint8Array(segCount);
+            brSkipR[s] = 1;
+          }
+        }
+      }
       appendConformedRoadRibbon(
         bridgeBuf,
         prof,
@@ -5685,8 +5892,8 @@ function buildRoadAndTunnelData(
         bindings?.[i],
         null,
         null,
-        null,
-        null,
+        brSkipL,
+        brSkipR,
         bridgePillarsByProfile?.get(i) ?? null,
         bridgeSidewalkBuf,
         portalBuf,
@@ -10270,6 +10477,7 @@ export function buildTileNearGeometryBundle(
     useExp
       ? {
           pruneSyntheticStubs: !hasGlobalGraph,
+          preserveBridgeConnectedStubs: true,
           skipStraightSameWidthDeg2: true,
           maxPlaneSlope: 0.12,
           neighborRoadSources,
@@ -10947,7 +11155,8 @@ export function buildTileNearGeometryBundle(
     corridorInfo,
     bridgeSolve.pillarsByProfile,
     useExp,
-    tile.buildings
+    tile.buildings,
+    neighborTiles
   );
   let plantaUnificada: PlantaUnificadaResult | null = null;
   if (useExp) {
@@ -11482,7 +11691,7 @@ export function buildTileMidGeometryBundle(
     tile.crossings,
     sampleSmoothedH,
     useExp
-      ? { pruneSyntheticStubs: !hasGlobalGraph, skipStraightSameWidthDeg2: true, maxPlaneSlope: 0.12 }
+      ? { pruneSyntheticStubs: !hasGlobalGraph, preserveBridgeConnectedStubs: true, skipStraightSameWidthDeg2: true, maxPlaneSlope: 0.12 }
       : hasGlobalGraph
         ? undefined
         : { pruneSyntheticStubs: true, skipStraightSameWidthDeg2: true }
@@ -12044,7 +12253,8 @@ export function buildTileMidGeometryBundle(
     corridorInfo,
     bridgeSolve.pillarsByProfile,
     useExp,
-    tile.buildings
+    tile.buildings,
+    neighborTiles
   );
   const midPlantaUnificada = useExp
     ? buildPlantaUnificadaForTile({

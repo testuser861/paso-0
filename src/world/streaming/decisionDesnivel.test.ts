@@ -1693,3 +1693,148 @@ test('gen 67: tilted roundabout preserves real hillside slope, resists local DEM
   );
 });
 
+test('gen 68: real Rotonda Bulerías east side (19_31 / 20_31) is continuous with zero gap, zero crossing sidewalk, and zero blocking parapet', async () => {
+  const fetcher = createPackAwareFetchBytes(async (url) => {
+    const rel = url.replace(/^\/maps\/aburra\//, '');
+    const buf = fs.readFileSync(path.join(MAPS_ROOT, rel));
+    return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+  });
+
+  const manifest = JSON.parse(fs.readFileSync(path.join(MAPS_ROOT, 'manifest.json'), 'utf8')) as {
+    tileSize: number;
+    heightSpacing: number;
+    heightBase: number;
+  };
+  const samplesPerSide = Math.round(manifest.tileSize / manifest.heightSpacing) + 1;
+  const keys = ['18_30', '19_30', '20_30', '21_30', '18_31', '19_31', '20_31', '21_31', '18_32', '19_32', '20_32', '21_32'];
+  const tileMap = new Map<string, TileData>();
+  const gridMap = new Map<string, DecodedHeightGrid>();
+  const worldTiles = new Map<string, BridgeWorldTileEntry>();
+  for (const k of keys) {
+    const t = await loadDiskTile(k, fetcher);
+    const hb = await fetcher(`/maps/aburra/tiles/h_${k}.bin.gz`);
+    const g = await decodeHeightBytes(hb, samplesPerSide, manifest.heightBase);
+    tileMap.set(k, t);
+    gridMap.set(k, g);
+    worldTiles.set(k, { key: k, centerX: t.centerX, centerZ: t.centerZ, tile: t, grid: g });
+  }
+  const bridgeWorldCtx: BridgeWorldContext = {
+    tiles: worldTiles,
+    tileSizeM: manifest.tileSize,
+    heightSpacingM: manifest.heightSpacing,
+    groupCache: new Map(),
+  };
+
+  const buildOne = (key: string) => {
+    const t = tileMap.get(key)!;
+    const g = gridMap.get(key)!;
+    const off = (dx: number, dz: number) => `${t.ix + dx}_${t.iz + dz}`;
+    const nGrids: NeighborHeightGrids = {
+      north: gridMap.get(off(0, -1)) ?? null,
+      south: gridMap.get(off(0, 1)) ?? null,
+      west: gridMap.get(off(-1, 0)) ?? null,
+      east: gridMap.get(off(1, 0)) ?? null,
+      nw: gridMap.get(off(-1, -1)) ?? null,
+      ne: gridMap.get(off(1, -1)) ?? null,
+      sw: gridMap.get(off(-1, 1)) ?? null,
+      se: gridMap.get(off(1, 1)) ?? null,
+    };
+    const nTiles: NeighborTileData = {
+      north: tileMap.get(off(0, -1)) ?? null,
+      south: tileMap.get(off(0, 1)) ?? null,
+      west: tileMap.get(off(-1, 0)) ?? null,
+      east: tileMap.get(off(1, 0)) ?? null,
+      nw: tileMap.get(off(-1, -1)) ?? null,
+      ne: tileMap.get(off(1, -1)) ?? null,
+      sw: tileMap.get(off(-1, 1)) ?? null,
+      se: tileMap.get(off(1, 1)) ?? null,
+    };
+    return buildTileNearGeometryBundle(
+      t,
+      g,
+      manifest.tileSize,
+      manifest.heightSpacing,
+      nGrids,
+      undefined,
+      nTiles,
+      bridgeWorldCtx,
+      'clasico',
+      false,
+      true
+    );
+  };
+
+  const b19 = buildOne('19_31');
+  const b20 = buildOne('20_31');
+  const t19 = tileMap.get('19_31')!;
+  const t20 = tileMap.get('20_31')!;
+
+  // (a) j_29 in 20_31 must preserve all 3 legs (including short connector 1020385284 to bridge 972130363)
+  const j29 = (b20.junctions ?? []).find((j) => {
+    const wx = j.centerX + t20.centerX;
+    const wz = j.centerZ + t20.centerZ;
+    return Math.hypot(wx - 43.53, wz - (-2416.27)) < 3.0;
+  });
+  assert.ok(j29, 'expected junction near (43.53, -2416.27) in 20_31');
+  assert.equal(j29.legs.length, 3, `expected j_29 to keep 3 legs, got ${j29.legs.length}`);
+  assert.equal(j29.prunedEdgeKeys?.size ?? 0, 0, 'expected j_29 to have no pruned edge keys');
+
+  const connFlats = b20.solvedRoadProfilesByOsmId?.[1020385284] ?? [];
+  assert.ok(connFlats.length > 0, 'expected connector 1020385284 to remain solved (not pruned)');
+  const br972Flats20 = b20.solvedRoadProfilesByOsmId?.[972130363] ?? [];
+  assert.ok(br972Flats20.length > 0, 'expected bridge 972130363 in 20_31');
+  let minConnBridgeGap = Infinity;
+  for (const cf of connFlats) {
+    for (let k = 0; k < cf.length; k += 3) {
+      const wx = cf[k] + t20.centerX;
+      const wz = cf[k + 2] + t20.centerZ;
+      for (const bf of br972Flats20) {
+        const s = profileSampleNearWorld(bf, t20.centerX, t20.centerZ, wx, wz);
+        if (s.dist < minConnBridgeGap) minConnBridgeGap = s.dist;
+      }
+    }
+  }
+  assert.ok(
+    minConnBridgeGap <= 0.5,
+    `expected 1020385284 to connect seamlessly to bridge 972130363, minDist=${minConnBridgeGap.toFixed(2)}m`
+  );
+
+  const countTrisInWorldBox = (
+    mesh: { positions: Float32Array; normals: Float32Array; indices?: Uint32Array | Uint16Array | null } | null | undefined,
+    cxTile: number,
+    czTile: number,
+    xMin: number,
+    xMax: number,
+    zMin: number,
+    zMax: number,
+    yMin: number
+  ): number => {
+    if (!mesh) return 0;
+    const pos = mesh.positions;
+    const idx = mesh.indices;
+    const triCount = idx ? idx.length / 3 : pos.length / 9;
+    let count = 0;
+    for (let ti = 0; ti < triCount; ti++) {
+      const i0 = idx ? idx[ti * 3] : ti * 3;
+      const i1 = idx ? idx[ti * 3 + 1] : ti * 3 + 1;
+      const i2 = idx ? idx[ti * 3 + 2] : ti * 3 + 2;
+      const x = (pos[i0 * 3] + pos[i1 * 3] + pos[i2 * 3]) / 3 + cxTile;
+      const y = (pos[i0 * 3 + 1] + pos[i1 * 3 + 1] + pos[i2 * 3 + 1]) / 3;
+      const z = (pos[i0 * 3 + 2] + pos[i1 * 3 + 2] + pos[i2 * 3 + 2]) / 3 + czTile;
+      if (x >= xMin && x <= xMax && z >= zMin && z <= zMax && y >= yMin) {
+        count++;
+      }
+    }
+    return count;
+  };
+
+  // (b) Zero sidewalk triangles across 29592981 mouth in 19_31 and 972130363 <-> j_29 seam in 20_31
+  const swMouth19 = countTrisInWorldBox(b19.sidewalks, t19.centerX, t19.centerZ, 37, 47, -2392, -2384, 185);
+  assert.equal(swMouth19, 0, `expected 0 sidewalk tris in 29592981 mouth (19_31), got ${swMouth19}`);
+  const swSeam20 = countTrisInWorldBox(b20.sidewalks, t20.centerX, t20.centerZ, 37, 48, -2416.8, -2415.0, 183);
+  assert.equal(swSeam20, 0, `expected 0 sidewalk tris in 972130363<->j_29 seam (20_31), got ${swSeam20}`);
+
+  // (c) Zero parapet (tunnelPortals) triangles blocking 29592981 mouth in 19_31
+  const parapetMouth19 = countTrisInWorldBox(b19.tunnelPortals, t19.centerX, t19.centerZ, 37, 47, -2392, -2384, 185);
+  assert.equal(parapetMouth19, 0, `expected 0 parapet tris blocking 29592981 mouth (19_31), got ${parapetMouth19}`);
+});

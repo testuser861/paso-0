@@ -1,5 +1,5 @@
 {
-  "version_generador": 67,
+  "version_generador": 68,
   "fecha": "2026-12-27",
   "modo": "muestra",
   "modo_vias": "clasico",
@@ -23,7 +23,7 @@
     "23_32",
     "9_63"
   ],
-  "duracion_s": 86,
+  "duracion_s": 84.2,
   "bajada_dtm": {
     "disponible": false,
     "tiles_con_dtm": 0,

@@ -1778,16 +1778,23 @@ function isShortDeadEndStub(
   startNode: number,
   firstNeighbor: number,
   firstLenM: number,
-  maxLenM: number
+  maxLenM: number,
+  isBridgeEndpoint?: (wx: number, wz: number) => boolean
 ): { isStub: boolean; edgeKeys: string[] } {
   const gx = topo.graph.x;
   const gz = topo.graph.z;
+  if (isBridgeEndpoint && (isBridgeEndpoint(gx[startNode], gz[startNode]) || isBridgeEndpoint(gx[firstNeighbor], gz[firstNeighbor]))) {
+    return { isStub: false, edgeKeys: [] };
+  }
   const keys: string[] = [edgeKey(startNode, firstNeighbor)];
   let total = firstLenM;
   let prev = startNode;
   let cur = firstNeighbor;
   for (let hop = 0; hop < 8; hop++) {
     if (total > maxLenM) return { isStub: false, edgeKeys: [] };
+    if (isBridgeEndpoint && isBridgeEndpoint(gx[cur], gz[cur])) {
+      return { isStub: false, edgeKeys: [] };
+    }
     const s = topo.uOffsets[cur];
     const e = topo.uOffsets[cur + 1];
     const deg = e - s;
@@ -1806,6 +1813,8 @@ function isShortDeadEndStub(
 export interface TileJunctionNetworkOptions {
   /** Prune buried degree-1 overshoot stubs whose length <= crossing road half-width + 1.0 m (synthetic/Lab edits). */
   pruneSyntheticStubs?: boolean;
+  /** When pruning synthetic stubs, never prune a leg whose path touches a bridge endpoint (bridge connectors look degree-1 in ground-only synthetic graphs). */
+  preserveBridgeConnectedStubs?: boolean;
   /** Skip straight-through 2-leg junctions with nearly equal widths so blank asphalt patches never erase markings. */
   skipStraightSameWidthDeg2?: boolean;
   /** Override max fitted junction plane slope (defaults to JUNCTION_MAX_PLANE_SLOPE = 0.30). */
@@ -2047,6 +2056,61 @@ export function computeTileJunctionNetwork(
   const ownedJunctions: ComputedJunction[] = [];
   const nodeToJunction = new Map<number, ComputedJunction>();
 
+  // Spatial lookup of bridge endpoints so short ground connector stubs attached to a bridge
+  // deck (which look degree-1 because buildSyntheticGraphFromRoads skips bridges) are kept.
+  let isBridgeEndpoint: ((wx: number, wz: number) => boolean) | undefined;
+  if (options?.pruneSyntheticStubs && options?.preserveBridgeConnectedStubs) {
+    const BRIDGE_EP_CELL = 4.0;
+    const BRIDGE_EP_TOL_SQ = 1.5 * 1.5;
+    const epBuckets = new Map<string, number[]>();
+    const pushEp = (wx: number, wz: number) => {
+      const cx = Math.floor(wx / BRIDGE_EP_CELL);
+      const cz = Math.floor(wz / BRIDGE_EP_CELL);
+      const key = `${cx},${cz}`;
+      let list = epBuckets.get(key);
+      if (!list) {
+        list = [];
+        epBuckets.set(key, list);
+      }
+      list.push(wx, wz);
+    };
+    const addSourceBridges = (roads: ReadonlyArray<RenderRoad>, cx: number, cz: number) => {
+      for (let ri = 0; ri < roads.length; ri++) {
+        const rd = roads[ri];
+        if (!rd.bridge || rd.tunnel) continue;
+        const pts = rd.ptsDm;
+        if (!pts || pts.length < 4) continue;
+        pushEp(pts[0] * 0.1 + cx, pts[1] * 0.1 + cz);
+        pushEp(pts[pts.length - 2] * 0.1 + cx, pts[pts.length - 1] * 0.1 + cz);
+      }
+    };
+    addSourceBridges(renderRoads, tileCenterX, tileCenterZ);
+    if (options.neighborRoadSources) {
+      for (let ni = 0; ni < options.neighborRoadSources.length; ni++) {
+        const ns = options.neighborRoadSources[ni];
+        addSourceBridges(ns.renderRoads, ns.centerX, ns.centerZ);
+      }
+    }
+    if (epBuckets.size > 0) {
+      isBridgeEndpoint = (wx: number, wz: number): boolean => {
+        const cx = Math.floor(wx / BRIDGE_EP_CELL);
+        const cz = Math.floor(wz / BRIDGE_EP_CELL);
+        for (let dz = -1; dz <= 1; dz++) {
+          for (let dx = -1; dx <= 1; dx++) {
+            const list = epBuckets.get(`${cx + dx},${cz + dz}`);
+            if (!list) continue;
+            for (let k = 0; k < list.length; k += 2) {
+              const ddx = list[k] - wx;
+              const ddz = list[k + 1] - wz;
+              if (ddx * ddx + ddz * ddz <= BRIDGE_EP_TOL_SQ) return true;
+            }
+          }
+        }
+        return false;
+      };
+    }
+  }
+
   const clusterRoots = Array.from(clusterMap.keys()).sort((a, b) => candidates[a] - candidates[b]);
 
   for (let ci = 0; ci < clusterRoots.length; ci++) {
@@ -2176,7 +2240,8 @@ export function computeTileJunctionNetwork(
           leg.fromNode,
           leg.toNode,
           firstLenM,
-          maxOtherHalfW + 1.0
+          maxOtherHalfW + 1.0,
+          isBridgeEndpoint
         );
         if (stub.isStub) {
           keep[i] = 0;

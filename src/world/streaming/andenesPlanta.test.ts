@@ -542,4 +542,49 @@ test('andenes: buildBridgeApproachSidewalkWidthMulFn ignores overhead bridge sep
   assert.ok(Math.abs(coLevelFn!(40) - 0.6) < 0.01);
 });
 
+test('andenesPlanta: co-level bridge deck removes crossing sidewalk while +6.7m viaduct leaves ground sidewalk intact', () => {
+  const tileSizeM = 120;
+  // Ground road branching east off the outer edge of a co-level N-S bridge deck at x=0 (halfW=7 -> east edge x=7)
+  const branchRoad = makeStraightProfile(901, 7, 0, 35, 0, 3.5, 1, 185.0, 185.0, false);
+  const coLevelBridge = makeStraightProfile(902, 0, -25, 0, 25, 7.0, 1, 185.0, 185.0, true);
+  // Elevated viaduct crossing overhead (+6.7 m) along Z at x=22; ground sidewalk along branchRoad must remain intact!
+  const overheadViaduct = makeStraightProfile(903, 22, -25, 22, 25, 4.0, 1, 191.7, 191.7, true);
 
+  const res = buildAndenesFromPlanta({
+    plantaUnificada: null,
+    profiles: [branchRoad, coLevelBridge, overheadViaduct],
+    tileSizeM,
+    sidewalkWidthM: 2.0,
+    sidewalkCurbHeightM: 0.19,
+    sampleLocalHeightY: () => 185.0,
+  });
+  assert.ok(res.geometry);
+  checkValidMesh(res.geometry);
+
+  const { positions: p, normals: n } = res.geometry;
+  let foundGroundSwUnderViaduct = false;
+  for (let i = 0; i < p.length; i += 9) {
+    const ny = (n[i + 1] + n[i + 4] + n[i + 7]) / 3;
+    if (ny < 0.5) continue;
+    const cx = (p[i] + p[i + 3] + p[i + 6]) / 3;
+    const cy = (p[i + 1] + p[i + 4] + p[i + 7]) / 3;
+    const cz = (p[i + 2] + p[i + 5] + p[i + 8]) / 3;
+    // Zero sidewalk triangles may encroach onto the co-level bridge deck (x in [-6.8, 6.8], z in [-24, 24])
+    if (cy < 187.0) {
+      assert.equal(
+        pointInAxisRect(cx, cz, -6.8, 6.8, -24, 24, 0.0),
+        false,
+        `sidewalk overlaps co-level bridge deck at (${cx.toFixed(2)}, ${cz.toFixed(2)}, y=${cy.toFixed(2)})`
+      );
+    }
+    // Ground sidewalk north of branchRoad (z in [3.6, 5.4]) passing under the +6.7m viaduct (x in [18.5, 25.5]) must survive
+    if (cy < 187.0 && cx > 19.0 && cx < 25.0 && cz > 3.6 && cz < 5.4) {
+      foundGroundSwUnderViaduct = true;
+    }
+  }
+  assert.equal(
+    foundGroundSwUnderViaduct,
+    true,
+    'overhead +6.7 m viaduct must not notch ground sidewalk below it'
+  );
+});
