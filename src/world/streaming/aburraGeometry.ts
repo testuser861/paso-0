@@ -4294,6 +4294,45 @@ export function gradeTerrainHeightsUnderRoads(
         protectedMask[i] = 1;
       }
     }
+    const bridgeNearMask = new Uint8Array(totalVerts);
+    const bridgePadM = 12.0;
+    for (let pi = 0; pi < profiles.length; pi++) {
+      if (skipProfiles && skipProfiles.has(pi)) continue;
+      const prof = profiles[pi];
+      if (!prof.isBridge || prof.count < 2) continue;
+      const brRadius = Math.max(2.0, prof.halfW) + bridgePadM;
+      const brRadiusSq = brRadius * brRadius;
+      for (let k = 0; k < prof.count - 1; k++) {
+        const ax = prof.xs[k];
+        const az = prof.zs[k];
+        const bx = prof.xs[k + 1];
+        const bz = prof.zs[k + 1];
+        const vx = bx - ax;
+        const vz = bz - az;
+        const lenSq = vx * vx + vz * vz;
+        if (lenSq < 1e-5) continue;
+        const invLenSq = 1 / lenSq;
+        const c0 = Math.max(1, Math.floor(((ax < bx ? ax : bx) - brRadius + halfTile) * invSpacing));
+        const c1 = Math.min(maxIdx, Math.ceil(((ax > bx ? ax : bx) + brRadius + halfTile) * invSpacing));
+        const r0 = Math.max(1, Math.floor(((az < bz ? az : bz) - brRadius + halfTile) * invSpacing));
+        const r1 = Math.min(maxIdx, Math.ceil(((az > bz ? az : bz) + brRadius + halfTile) * invSpacing));
+        for (let rz = r0; rz <= r1; rz++) {
+          const gz = -halfTile + rz * spacingM;
+          const rowOff = rz * srcN;
+          for (let cx = c0; cx <= c1; cx++) {
+            const gx = -halfTile + cx * spacingM;
+            let t = ((gx - ax) * vx + (gz - az) * vz) * invLenSq;
+            if (t < 0) t = 0;
+            else if (t > 1) t = 1;
+            const dx = gx - (ax + vx * t);
+            const dz = gz - (az + vz * t);
+            if (dx * dx + dz * dz <= brRadiusSq) {
+              bridgeNearMask[rowOff + cx] = 1;
+            }
+          }
+        }
+      }
+    }
     carveLinearRiverbedsAndBanksExperimental(
       graded,
       srcHeightsY,
@@ -4303,7 +4342,8 @@ export function gradeTerrainHeightsUnderRoads(
       experimentalLinearWater!,
       waterProfiles ?? null,
       protectedMask,
-      hasWalls ? { horiz: horizCrossWall, vert: vertCrossWall } : null
+      hasWalls ? { horiz: horizCrossWall, vert: vertCrossWall } : null,
+      bridgeNearMask
     );
   }
   if (hasWalls) {

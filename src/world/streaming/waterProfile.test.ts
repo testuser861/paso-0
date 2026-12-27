@@ -310,14 +310,85 @@ test('real 10_63: Río Medellín (254362057) and Quebrada La Corralita (15008906
   const s = (arr: Float32Array, x: number, z: number) =>
     sampleHeightGridBilinear(arr, -half, -half, n, n, sp, x, z);
 
-  // Under 254362057 (Río Medellín, ~(-184, 148)): deeply carved ravine (> 10 m below raw)
-  const r254 = s(raw, -184, 148);
-  const g254 = s(grd, -184, 148);
-  assert.ok(g254 <= r254 - 10.0, `254362057 channel not carved: raw=${r254.toFixed(2)} grd=${g254.toFixed(2)}`);
+  // Under 254362057 (Río Medellín, waterY = 428.64 m): full open channel strictly below water surface (zero dirt dam)
+  const wY254 = 428.64;
+  for (const [px, pz] of [
+    [-188, 149],
+    [-184, 149],
+    [-180, 149],
+    [-176, 149],
+    [-184, 146],
+    [-182, 154],
+  ]) {
+    const g = s(grd, px, pz);
+    assert.ok(g < wY254 - 0.1, `254362057 channel blocked at (${px},${pz}): grd=${g.toFixed(2)} >= water=${wY254}`);
+  }
 
   // Under 1500890680 (Quebrada La Corralita, ~(214, -30)): no dirt dam above raw, strictly below water (450.89 m)
   const r1500 = s(raw, 214, -30);
   const g1500 = s(grd, 214, -30);
   assert.ok(g1500 <= r1500, `1500890680 raised riverbed: raw=${r1500.toFixed(2)} grd=${g1500.toFixed(2)}`);
   assert.ok(g1500 < 450.6, `1500890680 riverbed not below water: grd=${g1500.toFixed(2)}`);
+});
+
+test('carveLinearRiverbedsAndBanksExperimental forceChannelMask keeps bridge riverbed below water even between tight high abutments', () => {
+  const tileSizeM = 100;
+  const spacingM = 4;
+  const srcN = 26;
+  const raw = new Float32Array(srcN * srcN);
+  // 16 m tall DSM mound across the channel, plus two tight locked bridge abutments just 20 m apart
+  for (let r = 0; r < srcN; r++) {
+    const z = -tileSizeM * 0.5 + r * spacingM;
+    for (let c = 0; c < srcN; c++) {
+      const x = -tileSizeM * 0.5 + c * spacingM;
+      raw[r * srcN + c] = Math.abs(z) < 20 ? 116 : 100;
+    }
+  }
+  const grid = makeHeightGrid(srcN, raw);
+  const river = makeLinearWater('Test Canal', [[0, -50], [0, 50]], 16, true, 99);
+  const wp = buildTileWaterProfiles([river], grid, tileSizeM);
+  const heights = new Float32Array(raw);
+  const protectedMask = new Uint8Array(srcN * srcN);
+  const forceChannelMask = new Uint8Array(srcN * srcN);
+  for (let r = 0; r < srcN; r++) {
+    const z = -tileSizeM * 0.5 + r * spacingM;
+    for (let c = 0; c < srcN; c++) {
+      const x = -tileSizeM * 0.5 + c * spacingM;
+      // Tight bridge abutments at x = ±10..±18, z = -4..4
+      if (Math.abs(z) <= 4 && Math.abs(x) >= 10 && Math.abs(x) <= 18) {
+        protectedMask[r * srcN + c] = 1;
+      }
+      if (Math.abs(z) <= 12) {
+        forceChannelMask[r * srcN + c] = 1;
+      }
+    }
+  }
+
+  carveLinearRiverbedsAndBanksExperimental(
+    heights,
+    raw,
+    srcN,
+    tileSizeM,
+    spacingM,
+    [river],
+    wp,
+    protectedMask,
+    null,
+    forceChannelMask
+  );
+
+  // Abutments stay untouched at 116 m
+  const midRow = Math.round(tileSizeM * 0.5 / spacingM);
+  const westAbutCol = Math.round((-14 + tileSizeM * 0.5) / spacingM);
+  const eastAbutCol = Math.round((14 + tileSizeM * 0.5) / spacingM);
+  assert.equal(heights[midRow * srcN + westAbutCol], 116);
+  assert.equal(heights[midRow * srcN + eastAbutCol], 116);
+
+  // Entire open channel under the bridge (x = -6, -2, 2, 6) stays strictly below water surface
+  const wY = evalLinearWaterY(wp.byWaterIndex[0]!, 50);
+  for (const x of [-6, -2, 2, 6]) {
+    const col = Math.round((x + tileSizeM * 0.5) / spacingM);
+    const y = heights[midRow * srcN + col];
+    assert.ok(y <= wY - WATER_RIVERBED_DEPTH_M + 1e-4, `channel dammed at x=${x}: y=${y.toFixed(2)} wY=${wY.toFixed(2)}`);
+  }
 });

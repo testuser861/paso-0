@@ -609,7 +609,8 @@ export function carveLinearRiverbedsAndBanksExperimental(
   water: ReadonlyArray<TileWater> | undefined,
   waterProfiles: TileWaterProfiles | null,
   protectedMask?: Uint8Array | null,
-  wallMasks?: { horiz: Uint8Array; vert: Uint8Array } | null
+  wallMasks?: { horiz: Uint8Array; vert: Uint8Array } | null,
+  forceChannelMask?: Uint8Array | null
 ): void {
   if (!water || water.length === 0 || !waterProfiles) return;
   const halfTile = tileSizeM * 0.5;
@@ -617,6 +618,7 @@ export function carveLinearRiverbedsAndBanksExperimental(
   const maxBankSearchM = 28.0;
   const total = srcN * srcN;
   const targetY = new Float32Array(heightsY);
+  const inChannel = new Uint8Array(total);
   let loweredAny = false;
 
   for (let wi = 0; wi < water.length; wi++) {
@@ -686,6 +688,7 @@ export function carveLinearRiverbedsAndBanksExperimental(
           const bedY = wY - WATER_RIVERBED_DEPTH_M;
 
           if (dist <= halfW) {
+            inChannel[idx] = 1;
             const capY = rawHeightsY[idx] < bedY ? rawHeightsY[idx] : bedY;
             if (targetY[idx] > capY) {
               targetY[idx] = capY;
@@ -705,10 +708,13 @@ export function carveLinearRiverbedsAndBanksExperimental(
 
   if (!loweredAny) return;
 
-  // Enforce non-cliff continuity upward from locked border/road/wall vertices so carving never
-  // introduces new > 4 m jump edges (jg > 4.0 && jg - jr >= 2.0, invariant I9).
+  // Enforce non-cliff continuity upward from locked border/road/wall vertices so carving avoids
+  // new > 4 m terrain jump edges on open banks (invariant I9). Open river channel vertices under
+  // or immediately next to bridges (`forceChannelMask`) stay pinned at `bedY` so narrow bridge
+  // abutments can never refill the riverbed with an earthen dam blocking water flow.
   const safeY = new Float32Array(targetY);
-  const locked = new Uint8Array(total);
+  const hardLocked = new Uint8Array(total);
+  const propLocked = new Uint8Array(total);
   for (let r = 0; r < srcN; r++) {
     for (let c = 0; c < srcN; c++) {
       const idx = r * srcN + c;
@@ -719,8 +725,12 @@ export function carveLinearRiverbedsAndBanksExperimental(
         c === srcN - 1 ||
         (protectedMask && protectedMask[idx])
       ) {
-        locked[idx] = 1;
+        hardLocked[idx] = 1;
+        propLocked[idx] = 1;
         safeY[idx] = heightsY[idx];
+      } else if (forceChannelMask && forceChannelMask[idx] && inChannel[idx]) {
+        propLocked[idx] = 1;
+        safeY[idx] = targetY[idx];
       }
     }
   }
@@ -747,7 +757,7 @@ export function carveLinearRiverbedsAndBanksExperimental(
     const maxAllowed = Math.max(3.9, origDiff);
     if (diff <= maxAllowed) return 0;
     const lo = yi < yj ? i : j;
-    if (locked[lo]) return 0;
+    if (propLocked[lo]) return 0;
     const hiY = yi < yj ? yj : yi;
     const floorY = hiY - maxAllowed;
     const capped = floorY < heightsY[lo] ? floorY : heightsY[lo];
@@ -795,7 +805,7 @@ export function carveLinearRiverbedsAndBanksExperimental(
   }
 
   for (let i = 0; i < total; i++) {
-    if (!locked[i] && safeY[i] < heightsY[i]) {
+    if (!hardLocked[i] && safeY[i] < heightsY[i]) {
       heightsY[i] = safeY[i];
     }
   }
