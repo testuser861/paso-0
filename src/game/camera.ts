@@ -1,5 +1,6 @@
 import { queryStaticCollidersNear } from './geo';
 import { normalizeAngle } from './physics';
+import { CAMERA_ENTITY_SCALE } from './entityScale';
 import type { CameraPreset, DrivingSurface, StaticCollider } from './types';
 
 export interface ChaseCameraState {
@@ -166,15 +167,15 @@ function expDamp(current: number, target: number, lambda: number, dt: number): n
 export function createChaseCameraState(initialYaw: number): ChaseCameraState {
   return {
     yaw: initialYaw,
-    dist: 5.8,
-    height: 2.55,
+    dist: 5.8 * CAMERA_ENTITY_SCALE,
+    height: 2.55 * CAMERA_ENTITY_SCALE,
     lookAhead: 2.2,
-    lookY: 1.55,
+    lookY: 1.55 * CAMERA_ENTITY_SCALE,
     fov: 55,
     smoothTargetY: 0,
     lateralOffset: 0,
-    shoulderOffset: 0.5,
-    springDist: 5.8,
+    shoulderOffset: 0.5 * CAMERA_ENTITY_SCALE,
+    springDist: 5.8 * CAMERA_ENTITY_SCALE,
     smoothSlopePitch: 0,
     aimBlend: 0,
     accelLag: 0,
@@ -383,8 +384,8 @@ export function stepChaseCamera(
   if (!state.initialized) {
     state.yaw = heading;
     state.smoothTargetY = targetY;
-    state.springDist = inVehicle ? (isMoto ? 4.8 : 6.9) : 4.6;
-    state.shoulderOffset = inVehicle ? 0 : 0.52;
+    state.springDist = (inVehicle ? (isMoto ? 4.8 : 6.9) : 4.6) * CAMERA_ENTITY_SCALE;
+    state.shoulderOffset = (inVehicle ? 0 : 0.52) * CAMERA_ENTITY_SCALE;
     state.accelLag = 0;
     state.reverseTime = 0;
     state.initialized = true;
@@ -568,6 +569,13 @@ export function stepChaseCamera(
       desiredH = 1.65;
     }
   }
+
+  if (!activeBinoculars) {
+    desiredDist *= CAMERA_ENTITY_SCALE;
+    desiredShoulder *= CAMERA_ENTITY_SCALE;
+  }
+  desiredH *= CAMERA_ENTITY_SCALE;
+  desiredLookY *= CAMERA_ENTITY_SCALE;
 
   const zMode = zTargetActive && !inVehicle && !lookBehind && preset !== 'hood';
   const distLambda = activeBinoculars ? 14.0 : zMode ? 3.2 : 7.2;

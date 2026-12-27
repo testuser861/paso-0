@@ -10,6 +10,7 @@ import {
   xToLng,
   zToLat,
 } from './geo';
+import { ENTITY_SCALE } from './entityScale';
 import type { Pedestrian, PlayerState, UrbanBounds, Vehicle } from './types';
 import {
   createObbCollisionResult,
@@ -90,8 +91,8 @@ function pushMotoOutOfWorldInPlace(
   let contactSumZ = 0;
   let contactCount = 0;
 
-  const halfL = lengthM * 0.5;
-  const halfW = widthM * 0.5;
+  const halfL = lengthM * 0.5 * ENTITY_SCALE;
+  const halfW = widthM * 0.5 * ENTITY_SCALE;
   const boundR = Math.hypot(halfL, halfW);
 
   const nearby = queryStaticCollidersNear(outX, outZ, boundR + 1.8);

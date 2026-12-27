@@ -1,4 +1,5 @@
 import { getActiveMap } from './activeMap';
+import { ENTITY_SCALE } from './entityScale';
 import {
   clampToBounds,
   createWaterSample,
@@ -380,8 +381,8 @@ function pushVehicleOutOfWorldInPlace(
   let contactSumZ = 0;
   let contactCount = 0;
 
-  const halfL = lengthM * 0.5;
-  const halfW = widthM * 0.5;
+  const halfL = lengthM * 0.5 * ENTITY_SCALE;
+  const halfW = widthM * 0.5 * ENTITY_SCALE;
   const boundR = Math.hypot(halfL, halfW);
 
   const nearby = queryStaticCollidersNear(outX, outZ, boundR + 1.8);
@@ -5424,8 +5425,8 @@ export function resolveCollisions(
         const rz = fx;
         const localF = dx * fx + dz * fz;
         const localR = dx * rx + dz * rz;
-        const halfL = a.lengthM * 0.5 + 0.45;
-        const halfW = a.widthM * 0.5 + 0.45;
+        const halfL = a.lengthM * 0.5 * ENTITY_SCALE + 0.45 * ENTITY_SCALE;
+        const halfW = a.widthM * 0.5 * ENTITY_SCALE + 0.45 * ENTITY_SCALE;
 
         if (Math.abs(localF) < halfL && Math.abs(localR) < halfW) {
           const pRagActive = (player.ragdoll?.phase ?? 'none') !== 'none';
@@ -5505,8 +5506,8 @@ export function resolveCollisions(
     // Vehicle vs Vehicle (exact 2D OBB-vs-OBB SAT + velocity-aware approach axis + lever-arm torque)
     const vcx = _vehCellX[i];
     const vcz = _vehCellZ[i];
-    const aHalfL = a.lengthM * 0.5;
-    const aHalfW = a.widthM * 0.5;
+    const aHalfL = a.lengthM * 0.5 * ENTITY_SCALE;
+    const aHalfW = a.widthM * 0.5 * ENTITY_SCALE;
     for (let cx = vcx - 1; cx <= vcx + 1; cx++) {
       for (let cz = vcz - 1; cz <= vcz + 1; cz++) {
         let j = _vehGridHead[hashGridCell(cx, cz)];
@@ -5522,8 +5523,8 @@ export function resolveCollisions(
             const curAz = _vehZBuf[i];
             const curBx = _vehXBuf[j];
             const curBz = _vehZBuf[j];
-            const bHalfL = b.lengthM * 0.5;
-            const bHalfW = b.widthM * 0.5;
+            const bHalfL = b.lengthM * 0.5 * ENTITY_SCALE;
+            const bHalfW = b.widthM * 0.5 * ENTITY_SCALE;
             const broadR = aHalfL + bHalfL + 0.6;
             const dx = curBx - curAx;
             const dz = curBz - curAz;
@@ -5772,8 +5773,8 @@ export function resolveCollisions(
       const fz = Math.sin(a.heading);
       const rx = -fz;
       const rz = fx;
-      const halfL = a.lengthM * 0.5 + 0.42;
-      const halfW = a.widthM * 0.5 + 0.42;
+      const halfL = a.lengthM * 0.5 * ENTITY_SCALE + 0.42 * ENTITY_SCALE;
+      const halfW = a.widthM * 0.5 * ENTITY_SCALE + 0.42 * ENTITY_SCALE;
       for (let cx = pCellX - 1; cx <= pCellX + 1; cx++) {
         for (let cz = pCellZ - 1; cz <= pCellZ + 1; cz++) {
           let p = _pedGridHead[hashGridCell(cx, cz)];
@@ -5898,8 +5899,8 @@ export function resolveCollisions(
       const fz = Math.sin(a.heading);
       const rx = -fz;
       const rz = fx;
-      const halfL = a.lengthM * 0.5 + 0.28;
-      const halfW = a.widthM * 0.5 + 0.24;
+      const halfL = a.lengthM * 0.5 * ENTITY_SCALE + 0.28 * ENTITY_SCALE;
+      const halfW = a.widthM * 0.5 * ENTITY_SCALE + 0.24 * ENTITY_SCALE;
       const broadR = halfL + halfW + 0.35;
       for (let cx = pCellX - 1; cx <= pCellX + 1; cx++) {
         for (let cz = pCellZ - 1; cz <= pCellZ + 1; cz++) {

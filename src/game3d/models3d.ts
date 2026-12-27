@@ -12,6 +12,7 @@ import {
   getVehicleMirrorGloss,
 } from './carBodyMirror3d';
 import { isMotoKind, isPoliceKind, type EuphoriaBodyState, type RagdollState, type Vehicle, type VehicleKind } from '../game/types';
+import { ENTITY_SCALE } from '../game/entityScale';
 import type { PoliceArrestMode, PoliceArrestPhase } from '../game/policeArrest';
 import { solveMotoPickupPose, type MotoPickupKind, type MotoPickupSide } from '../game/motoPickupIK';
 import {
@@ -4020,6 +4021,7 @@ export function createVehicleGroup(v: Vehicle, isSoftwareGl: boolean): VehicleRi
   const assets = getSharedAssets();
   const spec = getVehicleChassisSpec(v.kind);
   const root = new THREE.Group();
+  root.scale.setScalar(ENTITY_SCALE);
   const chassisPivot = new THREE.Group();
   const wheelsGroup = new THREE.Group();
   root.add(chassisPivot, wheelsGroup);
@@ -5550,6 +5552,7 @@ export function createCharacterGroup(opts: {
 }): CharacterRig {
   const assets = getSharedAssets();
   const root = new THREE.Group();
+  root.scale.setScalar(ENTITY_SCALE);
   const castShadow = !opts.isSoftwareGl;
 
   const {

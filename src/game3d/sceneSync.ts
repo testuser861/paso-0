@@ -7,6 +7,7 @@ import {
   lngToX,
   surfaceHeightAtXZ,
 } from '../game/geo';
+import { ENTITY_SCALE } from '../game/entityScale';
 import {
   computeDualHeadlightPosesInPlace,
   computeIndependentWheelAndChassisPoseInPlace,
@@ -494,7 +495,7 @@ export function syncEntitiesToScene(
       rig.root.rotation.y = -v.heading;
 
       // Keep contact shadow pinned strictly to ground surface even when launched high
-      rig.shadowMesh.position.y = Math.max(vehBaseY - rootWorldY + 0.025, -14.0);
+      rig.shadowMesh.position.y = Math.max((vehBaseY - rootWorldY) / ENTITY_SCALE + 0.025, -14.0 / ENTITY_SCALE);
       const shScale = Math.max(0.45, 1 - heightAboveGround * 0.09);
       rig.shadowMesh.scale.set(v.lengthM * 1.18 * shScale, 1, v.widthM * 1.35 * shScale);
 
@@ -723,7 +724,7 @@ export function syncEntitiesToScene(
         v.bodyY !== undefined && Number.isFinite(v.bodyY) ? v.bodyY : vehBaseY + vertY;
       rig.root.position.set(vx, rootWorldY, vz);
       rig.root.rotation.y = -v.heading;
-      rig.shadowMesh.position.y = Math.max(vehBaseY - rootWorldY + 0.025, -14.0);
+      rig.shadowMesh.position.y = Math.max((vehBaseY - rootWorldY) / ENTITY_SCALE + 0.025, -14.0 / ENTITY_SCALE);
       if (isCarTumblingOrFlipped) {
         _vehCgEuler.set(rawBodyRoll, 0, rawBodyPitch, 'XYZ');
         _vehCgVec.set(0, hull.cgY, 0).applyEuler(_vehCgEuler);
@@ -1738,6 +1739,7 @@ export function syncEntitiesToScene(
     if (playerRig.root.parent !== activeSeatedRig.driverSeatAnchor) {
       activeSeatedRig.driverSeatAnchor.add(playerRig.root);
     }
+    playerRig.root.scale.set(1, 1, 1);
     setCharacterLodAndShadow(playerRig, 0, false);
     const seatedCamYaw = normalizeAngle(chaseCamStateRef.current.yaw + userOrbitOffsetRef.current);
     const fallbackYawLocal = normalizeAngle(seatedCamYaw - activeSeatedVeh.heading);
@@ -1788,6 +1790,7 @@ export function syncEntitiesToScene(
       if (playerRig.root.parent !== hijackRig.driverSeatAnchor) {
         hijackRig.driverSeatAnchor.add(playerRig.root);
       }
+      playerRig.root.scale.set(1, 1, 1);
       setCharacterLodAndShadow(playerRig, 0, false);
       applyCharacterSeatedPose(playerRig, hijackRig.kind, 0);
       playerRig.root.visible = true;
@@ -1798,6 +1801,7 @@ export function syncEntitiesToScene(
       if (playerRig.root.parent !== exitRig.driverSeatAnchor) {
         exitRig.driverSeatAnchor.add(playerRig.root);
       }
+      playerRig.root.scale.set(1, 1, 1);
       setCharacterLodAndShadow(playerRig, 0, false);
       resetCharacterStandingPose(playerRig);
       applyCharacterExitPose(
@@ -1813,6 +1817,7 @@ export function syncEntitiesToScene(
     if (playerRig.root.parent !== scene) {
       scene.add(playerRig.root);
     }
+    playerRig.root.scale.setScalar(ENTITY_SCALE);
     setCharacterLodAndShadow(playerRig, 0, shadowsEnabled && !ctx.useHeroShadow);
     resetCharacterStandingPose(playerRig);
     const hidingForBinoculars =

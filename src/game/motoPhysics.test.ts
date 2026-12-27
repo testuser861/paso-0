@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { CAMERA_ENTITY_SCALE } from './entityScale';
 import { CALDAS_URBAN_BOUNDS, metersXZToLatLng } from './geo';
 import { resolveCollisions, stepVehiclePhysics } from './physics';
 import { stepChaseCamera, createChaseCameraState } from './camera';
@@ -269,7 +270,7 @@ test('chase camera applies subtle banking roll, tuck FOV kick, and wheelie lookY
   });
 
   assert.ok(out.rollRad < -0.02 && out.rollRad > -0.06, `expected subtle camera lean bank, got ${out.rollRad}`);
-  assert.ok(state.lookY > 1.32, `expected wheelie camera lookY lift, got ${state.lookY}`);
+  assert.ok(state.lookY > 1.32 * CAMERA_ENTITY_SCALE, `expected wheelie camera lookY lift, got ${state.lookY}`);
   assert.ok(out.fov > 60, `expected tuck speed FOV boost, got ${out.fov}`);
 });
 
