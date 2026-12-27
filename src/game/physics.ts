@@ -1969,8 +1969,8 @@ export function stepVehiclePhysics(
   const absLatSpd = Math.abs(v.lateralSpeed);
   const isDriftingNow = handbrake || activeControlledDrift || (v.driftSlideBlend ?? 0) > 0.05;
   if (!airborne && !isDriftingNow && absLatSpd > 7.5) {
-    const leftEdgeY = surfaceHeightAtXZ(curX - rightX * (v.widthM * 0.48), curZ - rightZ * (v.widthM * 0.48));
-    const rightEdgeY = surfaceHeightAtXZ(curX + rightX * (v.widthM * 0.48), curZ + rightZ * (v.widthM * 0.48));
+    const leftEdgeY = surfaceHeightAtXZ(curX - rightX * (v.widthM * 0.48), curZ - rightZ * (v.widthM * 0.48), v.bodyY);
+    const rightEdgeY = surfaceHeightAtXZ(curX + rightX * (v.widthM * 0.48), curZ + rightZ * (v.widthM * 0.48), v.bodyY);
     const stepDiff = Math.abs(rightEdgeY - leftEdgeY);
     const curbTripHit = stepDiff >= 0.05 && stepDiff < 0.25 && (rightEdgeY - leftEdgeY) * v.lateralSpeed > 0;
     if (curbTripHit) {

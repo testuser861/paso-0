@@ -6,6 +6,8 @@ export const SURFACE_KIND_ASPHALT = 0;
 export const SURFACE_KIND_SIDEWALK = 1;
 export const SURFACE_KIND_BRIDGE = 2;
 export const SURFACE_KIND_TERRAIN = 3;
+/** Unused bit 5 in quad `meta` byte marking a closed underground tunnel floor quad. */
+export const SURFACE_META_TUNNEL_BIT = 32;
 
 export const DEFAULT_SURFACE_GRID_CELL_M = 16;
 const SIDEWALK_WIDTH_M = 2.0;
@@ -277,6 +279,7 @@ export class TileRoadSurfaceIndex {
     let bestNz = 0;
     let bestKind = -1;
     let bestClass = 99;
+    let bestIsTunnel = false;
 
     // Fallback candidate if ALL road surfaces at (lx, lz) lie strictly above refY + stepUp
     // (e.g., driving on ground directly underneath a viaduct where there is no underpass ribbon)
@@ -392,6 +395,7 @@ export class TileRoadSurfaceIndex {
         const mb = m[qi];
         const kind = mb & 3;
         const roadClass = (mb >> 2) & 7;
+        const isTunnelQuad = (mb & SURFACE_META_TUNNEL_BIT) !== 0;
 
         const e1x = bx - ax;
         const e1y = by - ay;
@@ -448,9 +452,12 @@ export class TileRoadSurfaceIndex {
               bestNz = nz;
               bestKind = kind;
               bestClass = roadClass;
+              bestIsTunnel = isTunnelQuad;
             }
           }
         } else {
+          // Without refY: underground tunnel floors must not hijack surface/terrain spawns
+          if (isTunnelQuad) continue;
           // Without refY: prefer highest non-bridge road/sidewalk surface; keep bridge as fallback
           if (kind === SURFACE_KIND_BRIDGE) {
             const dy = hitY - bestY;
@@ -590,6 +597,7 @@ export class TileRoadSurfaceIndex {
               bestNz = nz;
               bestKind = kind;
               bestClass = roadClass;
+              bestIsTunnel = false;
             }
           }
         } else {
@@ -635,7 +643,13 @@ export class TileRoadSurfaceIndex {
         lz,
         _triScratch
       );
-      if (bestKind === SURFACE_KIND_BRIDGE && _triScratch.y > bestY + 0.05) {
+      if (
+        (bestKind === SURFACE_KIND_BRIDGE && _triScratch.y > bestY + 0.05) ||
+        (bestIsTunnel &&
+          hasRefY &&
+          _triScratch.y > bestY + 0.5 &&
+          Math.abs(_triScratch.y - refY) + 0.15 < Math.abs(bestY - refY))
+      ) {
         out.y = _triScratch.y;
         out.nx = _triScratch.nx;
         out.ny = _triScratch.ny;
@@ -692,15 +706,18 @@ export function buildTileRoadSurfaceIndex(
   cellSizeM = DEFAULT_SURFACE_GRID_CELL_M,
   extraTris?: Float32Array,
   extraTriMeta?: Uint8Array,
-  extraTriCount = 0
+  extraTriCount = 0,
+  extraTunnelQuads?: Float32Array
 ): TileRoadSurfaceIndex {
   const half = tileSizeM * 0.5;
   const gridDim = Math.max(1, Math.ceil(tileSizeM / cellSizeM));
   const cellCount = gridDim * gridDim;
   const invCell = 1 / cellSizeM;
 
+  const tunnelQuadCount = extraTunnelQuads ? Math.floor(extraTunnelQuads.length / 12) : 0;
+
   // Count quads first for exact single typed-array allocation
-  let totalQuads = 0;
+  let totalQuads = tunnelQuadCount;
   for (let i = 0; i < profiles.length; i++) {
     const prof = profiles[i];
     const segs = Math.max(0, prof.count - 1);
@@ -731,14 +748,15 @@ export function buildTileRoadSurfaceIndex(
     l1x: number, l1y: number, l1z: number,
     r1x: number, r1y: number, r1z: number,
     kind: number,
-    roadClass: number
+    roadClass: number,
+    flags = 0
   ): void => {
     const off = qi * 12;
     quads[off] = l0x; quads[off + 1] = l0y; quads[off + 2] = l0z;
     quads[off + 3] = r0x; quads[off + 4] = r0y; quads[off + 5] = r0z;
     quads[off + 6] = l1x; quads[off + 7] = l1y; quads[off + 8] = l1z;
     quads[off + 9] = r1x; quads[off + 10] = r1y; quads[off + 11] = r1z;
-    meta[qi] = (kind & 3) | ((Math.max(0, Math.min(7, roadClass)) & 7) << 2);
+    meta[qi] = (kind & 3) | ((Math.max(0, Math.min(7, roadClass)) & 7) << 2) | (flags & SURFACE_META_TUNNEL_BIT);
     qi++;
   };
 
@@ -801,6 +819,22 @@ export function buildTileRoadSurfaceIndex(
           );
         }
       }
+    }
+  }
+
+  // Record optional closed-tunnel floor quads (experimental mode only; no automatic sidewalks)
+  if (extraTunnelQuads && tunnelQuadCount > 0) {
+    for (let tq = 0; tq < tunnelQuadCount; tq++) {
+      const b = tq * 12;
+      recordQuad(
+        extraTunnelQuads[b], extraTunnelQuads[b + 1], extraTunnelQuads[b + 2],
+        extraTunnelQuads[b + 3], extraTunnelQuads[b + 4], extraTunnelQuads[b + 5],
+        extraTunnelQuads[b + 6], extraTunnelQuads[b + 7], extraTunnelQuads[b + 8],
+        extraTunnelQuads[b + 9], extraTunnelQuads[b + 10], extraTunnelQuads[b + 11],
+        SURFACE_KIND_ASPHALT,
+        1,
+        SURFACE_META_TUNNEL_BIT
+      );
     }
   }
 

@@ -131,7 +131,7 @@ export interface ChaseCameraInput {
   explosionFeedback?: ExplosionCameraFeedbackState;
   timeSec: number;
   dt: number;
-  groundHeightFn: (x: number, z: number) => number;
+  groundHeightFn: (x: number, z: number, refY?: number) => number;
   disableWallCollision?: boolean;
   isAiming?: boolean;
   binocularMode?: boolean;
@@ -710,13 +710,21 @@ export function stepChaseCamera(
   if (preset === 'hood' && inVehicle) {
     baseCamX = targetX - fwdX * usedDist + rightX * sideOffset;
     baseCamZ = targetZ - fwdZ * usedDist + rightZ * sideOffset;
-    const groundUnderCam = groundHeightFn(baseCamX, baseCamZ);
-    baseCamY = Math.max(groundUnderCam + 0.55, state.smoothTargetY + state.height);
+    const groundUnderCam = groundHeightFn(baseCamX, baseCamZ, state.smoothTargetY);
+    const desiredCamY = state.smoothTargetY + state.height;
+    baseCamY =
+      groundUnderCam <= state.smoothTargetY + 2.8
+        ? Math.max(groundUnderCam + 0.55, desiredCamY)
+        : desiredCamY;
   } else {
     baseCamX = targetX - viewX * usedDist + rightX * sideOffset;
     baseCamZ = targetZ - viewZ * usedDist + rightZ * sideOffset;
-    const groundUnderCam = groundHeightFn(baseCamX, baseCamZ);
-    baseCamY = Math.max(groundUnderCam + 0.5, pivotY - viewY * usedDist);
+    const groundUnderCam = groundHeightFn(baseCamX, baseCamZ, state.smoothTargetY);
+    const desiredCamY = pivotY - viewY * usedDist;
+    baseCamY =
+      groundUnderCam <= state.smoothTargetY + 2.8
+        ? Math.max(groundUnderCam + 0.5, desiredCamY)
+        : desiredCamY;
   }
 
   const camX = baseCamX + shakeX + (explosionFeedback?.pushX ?? 0);

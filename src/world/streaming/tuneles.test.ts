@@ -5,12 +5,20 @@ import {
   classifyUndergroundRoad,
   detectTunnelPortals,
   sampleSolvedTunnelY,
+  solveTileTunnelsExperimental,
   solveTunnelChainProfile,
   TUNNEL_MAX_GRADE,
   worldSegmentsFromRenderRoads,
   type TunnelWorldSegmentInput,
 } from './experimental/tuneles';
-import type { RenderRoad } from './types';
+import type { RenderRoad, TileData } from './types';
+import {
+  buildTileRoadSurfaceIndex,
+  createRoadSurfaceSample,
+  SURFACE_KIND_ASPHALT,
+  SURFACE_KIND_TERRAIN,
+} from './roadSurfaceIndex';
+import { deserializeSurfaceIndex, serializeSurfaceIndex } from './geometryCache';
 
 function makeSeg(
   osmId: number,
@@ -264,3 +272,194 @@ test('solveTunnelChainProfile es simétrico al invertir el sentido de la cadena'
     assert.ok(Math.abs(p1.points[i].y - p2.points[i].y) < 1e-6);
   }
 });
+
+function makeSyntheticTile(
+  id: string,
+  ix: number,
+  iz: number,
+  centerX: number,
+  centerZ: number,
+  renderRoads: RenderRoad[]
+): TileData {
+  return {
+    id,
+    ix,
+    iz,
+    centerX,
+    centerZ,
+    region: 'synthetic',
+    renderRoads,
+    graphEdges: [],
+    buildings: [],
+    water: [],
+    green: [],
+    rail: [],
+    pois: [],
+    boundaryGrid: {
+      cellSizeM: 50,
+      cols: 1,
+      rows: 1,
+      municipalityIds: [0],
+      barrioIds: [0],
+    },
+  };
+}
+
+function makeRenderRoad(
+  osmId: number,
+  localPtsM: ReadonlyArray<readonly [number, number]>,
+  opts: Partial<RenderRoad> = {}
+): RenderRoad {
+  const ptsDm: number[] = [];
+  for (const [x, z] of localPtsM) {
+    ptsDm.push(Math.round(x * 10), Math.round(z * 10));
+  }
+  return {
+    osmId,
+    roadClass: opts.roadClass ?? 1,
+    widthM: opts.widthM ?? 7.5,
+    oneway: opts.oneway ?? 0,
+    name: opts.name ?? `way_${osmId}`,
+    bridge: opts.bridge ?? false,
+    tunnel: opts.tunnel ?? true,
+    layer: opts.layer ?? -1,
+    ptsDm,
+  };
+}
+
+test('solveTileTunnelsExperimental integra 2 tiles vecinos con simetría de portales y cotas, separando categorías', () => {
+  const tileSizeM = 500;
+  // Tile oeste centrado en (0, 0) abarca x=[-250, 250].
+  // Tile este centrado en (500, 0) abarca x=[250, 750].
+  // Túnel vehicular continuo de x=120 a x=380 (260 m), cruzando el borde x=250 m:
+  //   - acceso superficial oeste: x=40..120
+  //   - tramo túnel oeste: x=120..250 (local en tileW: 120..250)
+  //   - tramo túnel este: x=250..380 (local en tileE: -250..-120)
+  //   - acceso deprimido abierto este: x=380..460 (layer=-1, tunnel=false)
+  const tileW = makeSyntheticTile('0_0', 0, 0, 0, 0, [
+    makeRenderRoad(1001, [[40, 0], [120, 0]], { roadClass: 1, tunnel: false, layer: 0 }),
+    makeRenderRoad(1002, [[120, 0], [250, 0]], { roadClass: 1, tunnel: true, layer: -1 }),
+    // Rampa/parqueadero subterráneo (cls=4) y paso peatonal (cls=5) deben quedar separados
+    makeRenderRoad(1010, [[-40, 80], [20, 80]], { roadClass: 4, widthM: 4.0, tunnel: true, layer: -1 }),
+    makeRenderRoad(1011, [[-30, -80], [10, -80]], { roadClass: 5, widthM: 3.0, tunnel: true, layer: -1 }),
+  ]);
+  const tileE = makeSyntheticTile('1_0', 1, 0, 500, 0, [
+    makeRenderRoad(1003, [[-250, 0], [-120, 0]], { roadClass: 1, tunnel: true, layer: -1 }),
+    makeRenderRoad(1004, [[-120, 0], [-40, 0]], { roadClass: 1, tunnel: false, layer: -1 }),
+  ]);
+
+  const sampleTerrain = (wx: number) => 100 + 8 * Math.sin(((wx - 120) / 260) * Math.PI);
+  const resW = solveTileTunnelsExperimental({
+    tile: tileW,
+    neighborTiles: { east: tileE },
+    tileSizeM,
+    sampleWorldTerrainY: sampleTerrain,
+  });
+  const resE = solveTileTunnelsExperimental({
+    tile: tileE,
+    neighborTiles: { west: tileW },
+    tileSizeM,
+    sampleWorldTerrainY: sampleTerrain,
+  });
+
+  // Ambos tiles ven exactamente la misma cadena vehicular y cotas idénticas en cada estación
+  assert.equal(resW.profilesTouchingTile.length, 1);
+  assert.equal(resE.profilesTouchingTile.length, 1);
+  const profW = resW.profilesTouchingTile[0];
+  const profE = resE.profilesTouchingTile[0];
+  assert.equal(profW.chainId, profE.chainId);
+  assert.equal(profW.category, 'vehicular_tunnel');
+  assert.equal(profW.meetsClearance, true);
+  assert.ok(profW.maxGrade <= TUNNEL_MAX_GRADE + 1e-4);
+  assert.deepEqual(profW.portalYs, profE.portalYs);
+  assert.equal(profW.points.length, profE.points.length);
+  for (let i = 0; i < profW.points.length; i++) {
+    assert.ok(Math.abs(profW.points[i].y - profE.points[i].y) < 1e-6);
+  }
+  // Cota exacta en el borde compartido x=250 (estación s=130)
+  assert.ok(Math.abs(sampleSolvedTunnelY(profW, 130) - sampleSolvedTunnelY(profE, 130)) < 1e-6);
+
+  // Portales: 1 real en cada tile (ningún falso portal en x=250)
+  assert.equal(resW.portalsInTile.length, 1);
+  assert.equal(resE.portalsInTile.length, 1);
+  assert.equal(resW.portalsInTile[0].x, 120);
+  assert.equal(resW.portalsInTile[0].outerKind, 'surface_road');
+  assert.equal(resE.portalsInTile[0].x, 380);
+  assert.equal(resE.portalsInTile[0].outerKind, 'open_depressed');
+
+  // Separación estricta de ramp_or_parking_tunnel y pedestrian_tunnel
+  assert.equal(resW.rampOrParkingChains.length, 1);
+  assert.equal(resW.rampOrParkingChains[0].category, 'ramp_or_parking_tunnel');
+  assert.equal(resW.pedestrianChains.length, 1);
+  assert.equal(resW.pedestrianChains[0].category, 'pedestrian_tunnel');
+  assert.equal(resE.rampOrParkingChains.length, 0);
+  assert.equal(resE.pedestrianChains.length, 0);
+});
+
+test('TileRoadSurfaceIndex resuelve piso de túnel por refY sin arrastrar al techo/terreno y preserva quads al serializar', () => {
+  const tileSizeM = 100;
+  const srcN = 11;
+  const spacingM = tileSizeM / (srcN - 1);
+  const heightsY = new Float32Array(srcN * srcN);
+  heightsY.fill(100);
+
+  const emptyTile = makeSyntheticTile('0_0', 0, 0, 0, 0, []);
+  const grid = {
+    samplesPerSide: srcN,
+    heightBase: 0,
+    heightsDm: new Int16Array(srcN * srcN).fill(1000),
+    heightsY,
+    minGameY: 100,
+    maxGameY: 100,
+  };
+  // Quad de túnel horizontal en y=93 cubriendo x=[-20,20], z=[-4,4]
+  const tunnelFloorQuads = Float32Array.from([
+    -20, 93, -4,
+    -20, 93, 4,
+    20, 93, -4,
+    20, 93, 4,
+  ]);
+
+  const idx = buildTileRoadSurfaceIndex(
+    emptyTile,
+    grid,
+    heightsY,
+    tileSizeM,
+    spacingM,
+    [],
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    0,
+    tunnelFloorQuads
+  );
+  const sample = createRoadSurfaceSample();
+
+  // Dentro del túnel (refY = 93.2) -> elige piso del túnel y ≈ 93 (asfalto)
+  idx.sampleWorldInPlace(0, 0, 93.2, sample);
+  assert.ok(Math.abs(sample.y - 93) < 0.02, `Expected tunnel floor y≈93, got ${sample.y}`);
+  assert.equal(sample.kind, SURFACE_KIND_ASPHALT);
+
+  // En superficie sobre el túnel sin vía superior (refY = 100.2) -> elige terreno y ≈ 100
+  idx.sampleWorldInPlace(0, 0, 100.2, sample);
+  assert.ok(Math.abs(sample.y - 100) < 0.02, `Expected terrain y≈100, got ${sample.y}`);
+  assert.equal(sample.kind, SURFACE_KIND_TERRAIN);
+
+  // Sin refY (spawn en superficie) -> no baja al túnel
+  idx.sampleWorldInPlace(0, 0, undefined, sample);
+  assert.ok(Math.abs(sample.y - 100) < 0.02, `Expected surface terrain y≈100 when refY undefined, got ${sample.y}`);
+  assert.equal(sample.kind, SURFACE_KIND_TERRAIN);
+
+  // Serialización / deserialización conserva los quads y el comportamiento por refY
+  const roundtrip = deserializeSurfaceIndex(serializeSurfaceIndex(idx));
+  assert.equal(roundtrip.quadCount, 1);
+  roundtrip.sampleWorldInPlace(0, 0, 93.2, sample);
+  assert.ok(Math.abs(sample.y - 93) < 0.02);
+  assert.equal(sample.kind, SURFACE_KIND_ASPHALT);
+  roundtrip.sampleWorldInPlace(0, 0, 100.2, sample);
+  assert.ok(Math.abs(sample.y - 100) < 0.02);
+  assert.equal(sample.kind, SURFACE_KIND_TERRAIN);
+});
+
+

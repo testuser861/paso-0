@@ -775,7 +775,7 @@ export function solveDepressedRoadsFromDecisions(
 
   for (let i = 0; i < allRoads.length; i++) {
     const s = allRoads[i];
-    if (s.isBridge || s.roadClass > MAX_VEHICULAR_ROAD_CLASS) continue;
+    if (s.isBridge || s.isTunnel || s.roadClass > MAX_VEHICULAR_ROAD_CLASS) continue;
     // Check whether this specific polyline actually intersects a deprimido / tunel_o_capa_neg crossing
     let hitsDepressCrossing = false;
     const hitTol = Math.max(s.halfW + 4.5, 6.0);

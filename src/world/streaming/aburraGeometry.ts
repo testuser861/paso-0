@@ -118,6 +118,15 @@ import {
   clipGreenTriangleByBand,
   type GreenClipObstacleIndex,
 } from './experimental/recorteVerde';
+import {
+  solveTileTunnelsExperimental,
+  type SolveTileTunnelsResult,
+} from './experimental/tuneles';
+import {
+  buildTunnelGeometryExperimental,
+  lowerTerrainAtTunnelPortalsExperimental,
+  type BuildTunnelGeometryResult,
+} from './experimental/tunelesGeometria';
 export { RETAINING_WALL_EXP_TARGET_HEIGHT_M };
 import {
   clipBuildingsAgainstRoads,
@@ -5513,7 +5522,8 @@ function buildRoadAndTunnelData(
   bridgePillarsByProfile?: Map<number, BridgePillarSpec[]> | null,
   smoothSkirts = false,
   buildings?: ReadonlyArray<TileBuilding>,
-  neighborTiles?: NeighborTileData
+  neighborTiles?: NeighborTileData,
+  skipExpTunnelPortals?: ReadonlyArray<{ lx: number; lz: number }> | null
 ): {
   roads: RawNonIndexedGeometryData | null;
   footpaths: RawNonIndexedGeometryData | null;
@@ -5536,6 +5546,18 @@ function buildRoadAndTunnelData(
       for (let p = 0; p < r.tunnelPortalsDm.length - 1; p += 2) {
         const px = r.tunnelPortalsDm[p] * 0.1;
         const pz = r.tunnelPortalsDm[p + 1] * 0.1;
+        if (smoothSkirts && skipExpTunnelPortals && skipExpTunnelPortals.length > 0) {
+          let replaced = false;
+          for (let sp = 0; sp < skipExpTunnelPortals.length; sp++) {
+            const dx = px - skipExpTunnelPortals[sp].lx;
+            const dz = pz - skipExpTunnelPortals[sp].lz;
+            if (dx * dx + dz * dz <= 9.0) {
+              replaced = true;
+              break;
+            }
+          }
+          if (replaced) continue;
+        }
         const gy = sampleLocalTileHeightY(grid, tileSizeM, px, pz);
         pushBox(portalBuf, px - halfW, gy - 1.5, pz, 0.9, 6.2, 1.4, 0.52, 0.54, 0.56);
         pushBox(portalBuf, px + halfW, gy - 1.5, pz, 0.9, 6.2, 1.4, 0.52, 0.54, 0.56);
@@ -10861,6 +10883,32 @@ export function buildTileNearGeometryBundle(
         TERRAIN_NEAR_SAMPLE_STEP
       )
     : null;
+  const expTunnels: SolveTileTunnelsResult | null = useExp
+    ? solveTileTunnelsExperimental({
+        tile,
+        neighborTiles,
+        tileSizeM,
+        sampleWorldTerrainY: (wx, wz) =>
+          sampleLocalTileHeightY(grid, tileSizeM, wx - tile.centerX, wz - tile.centerZ, neighbors),
+      })
+    : null;
+  const expTunnelGeom: BuildTunnelGeometryResult | null =
+    expTunnels && (expTunnels.portalsInTile.length > 0 || expTunnels.profilesTouchingTile.length > 0)
+      ? buildTunnelGeometryExperimental({
+          portals: expTunnels.portalsInTile,
+          profiles: expTunnels.profilesTouchingTile,
+          tileCenterX: tile.centerX,
+          tileCenterZ: tile.centerZ,
+          tileSizeM,
+        })
+      : null;
+  const skipExpTunnelPortals =
+    expTunnels && expTunnels.portalsInTile.length > 0
+      ? expTunnels.portalsInTile.map((p) => ({
+          lx: p.x - tile.centerX,
+          lz: p.z - tile.centerZ,
+        }))
+      : null;
   const { roads, footpaths, bridges, tunnelPortals, bridgeSidewalks, bridgeMarkings } = buildRoadAndTunnelData(
     baseRoads,
     grid,
@@ -10876,7 +10924,8 @@ export function buildTileNearGeometryBundle(
     bridgeSolve.pillarsByProfile,
     useExp,
     tile.buildings,
-    neighborTiles
+    neighborTiles,
+    skipExpTunnelPortals
   );
   let plantaUnificada: PlantaUnificadaResult | null = null;
   if (useExp) {
@@ -10974,6 +11023,23 @@ export function buildTileNearGeometryBundle(
         gradedGrid
       );
     }
+    if (expTunnels && expTunnels.portalsInTile.length > 0) {
+      const portalOpenedHeightsY = lowerTerrainAtTunnelPortalsExperimental({
+        heightsY: finalGradedHeightsY,
+        srcN: grid.samplesPerSide,
+        tileSizeM,
+        spacingM: heightSpacingM,
+        portals: expTunnels.portalsInTile,
+        profiles: expTunnels.profilesTouchingTile,
+        tileCenterX: tile.centerX,
+        tileCenterZ: tile.centerZ,
+      });
+      if (portalOpenedHeightsY !== finalGradedHeightsY) {
+        finalGradedHeightsY = portalOpenedHeightsY;
+        finalGradedGrid =
+          finalGradedHeightsY === grid.heightsY ? grid : { ...grid, heightsY: finalGradedHeightsY };
+      }
+    }
   }
   const overpassAbutmentGeom =
     useExp && expWorldDep
@@ -10995,9 +11061,16 @@ export function buildTileNearGeometryBundle(
         )
       : null;
   const finalTunnelPortals = mergeRawNonIndexedGeometry(
-    mergeRawNonIndexedGeometry(tunnelPortals, junctionBuilt.concreteGeometry),
-    overpassAbutmentGeom
+    mergeRawNonIndexedGeometry(
+      mergeRawNonIndexedGeometry(tunnelPortals, junctionBuilt.concreteGeometry),
+      overpassAbutmentGeom
+    ),
+    expTunnelGeom?.portalAndShellGeometry ?? null
   );
+  const finalRoads =
+    expTunnelGeom?.floorGeometry
+      ? mergeRawNonIndexedGeometry(roads, expTunnelGeom.floorGeometry)
+      : roads;
   const terrain = terrainClassic ?? buildTileTerrainGeometryDataCore(
     grid,
     finalGradedHeightsY,
@@ -11007,6 +11080,10 @@ export function buildTileNearGeometryBundle(
     hasUrban,
     TERRAIN_NEAR_SAMPLE_STEP
   );
+  const tunnelFloorQuads: Float32Array | undefined =
+    useExp && expTunnelGeom && expTunnelGeom.floorQuads.length > 0
+      ? expTunnelGeom.floorQuads
+      : undefined;
   const surfaceIndex = buildTileRoadSurfaceIndex(
     tile,
     grid,
@@ -11018,7 +11095,8 @@ export function buildTileNearGeometryBundle(
     undefined,
     junctionBuilt.collisionTris,
     junctionBuilt.collisionMeta,
-    junctionBuilt.triCount
+    junctionBuilt.triCount,
+    tunnelFloorQuads
   );
   const retainingWallBuilt = buildRetainingWallsMeshFromPolylines(
     wallPolylines,
@@ -11160,7 +11238,7 @@ export function buildTileNearGeometryBundle(
 
   return {
     terrain,
-    roads,
+    roads: finalRoads,
     footpaths,
     intersections: junctionBuilt.geometry,
     roadMarkings: mergeRawNonIndexedGeometry(junctionBuilt.markings, bridgeMarkings),

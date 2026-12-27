@@ -30,9 +30,9 @@ Cuando el usuario escriba `continuar tuneles` (o `lee docs/aburra/tuneles/ESTADO
 
 ## Estado actual
 
-- `siguiente_paso`: **6**
+- `siguiente_paso`: **13**
 - `total_pasos`: **12**
-- `fase_actual`: **Fase 2**
+- `fase_actual`: **Completado**
 
 ---
 
@@ -69,13 +69,13 @@ Cuando el usuario escriba `continuar tuneles` (o `lee docs/aburra/tuneles/ESTADO
 | 3 | `[x]` | 2A | `pasos/03.md` | Solver de perfil vertical continuo de túneles (rampa `<= 12%`, gálibo `>= 6.0 m`) |
 | 4 | `[x]` | 2B | `pasos/04.md` | Desacoplar `desnivelDepByOsm` de `solvedGroups` (toda vía `hunde` se deprime) |
 | 5 | `[x]` | 2C | `pasos/05.md` | `protectedSegs` y `skipLower` por tramo/cruce (no por `osmId` completo) |
-| 6 | `[ ]` | 2D | `pasos/06.md` | Regla general `a_nivel` + guarda post-resolución de gálibo real (anti-colisión/flotante) |
-| 7 | `[ ]` | 2E | `pasos/07.md` | Integrar `solveTileTunnelsExperimental` (separar `tunnel: true` de `open_depressed`) |
-| 8 | `[ ]` | 3A | `pasos/08.md` | Builder puro de portales rotados y tubo/bóveda interior (`tunelesGeometria.ts`) |
-| 9 | `[ ]` | 3B | `pasos/09.md` | Cablear geometría en `aburraGeometry.ts` + boca de terreno + bump versión |
-| 10 | `[ ]` | 4A | `pasos/10.md` | Indexar piso de túnel en `roadSurfaceIndex.ts` (prioridad por `refY`) |
-| 11 | `[ ]` | 4B | `pasos/11.md` | Ajuste mínimo de cámara, colisión y legibilidad interior en runtime |
-| 12 | `[ ]` | Cierre | `pasos/12.md` | Verificación final, auditoría `--comparar`, registro en `algoritmovias.md` |
+| 6 | `[x]` | 2D | `pasos/06.md` | Regla general `a_nivel` + guarda post-resolución de gálibo real (anti-colisión/flotante) |
+| 7 | `[x]` | 2E | `pasos/07.md` | Integrar `solveTileTunnelsExperimental` (separar `tunnel: true` de `open_depressed`) |
+| 8 | `[x]` | 3A | `pasos/08.md` | Builder puro de portales rotados y tubo/bóveda interior (`tunelesGeometria.ts`) |
+| 9 | `[x]` | 3B | `pasos/09.md` | Cablear geometría en `aburraGeometry.ts` + boca de terreno + bump versión |
+| 10 | `[x]` | 4A | `pasos/10.md` | Indexar piso de túnel en `roadSurfaceIndex.ts` (prioridad por `refY`) |
+| 11 | `[x]` | 4B | `pasos/11.md` | Ajuste mínimo de cámara, colisión y legibilidad interior en runtime |
+| 12 | `[x]` | Cierre | `pasos/12.md` | Verificación final, auditoría `--comparar`, registro en `algoritmovias.md` |
 
 ---
 
@@ -86,3 +86,10 @@ Cuando el usuario escriba `continuar tuneles` (o `lee docs/aburra/tuneles/ESTADO
 - `2026-12-26` · Paso 3/12 (`2A`) · Añadidos `solveTunnelChainProfile` y `sampleSolvedTunnelY` (proyección simétrica L-Lipschitz `<= 12%`, gálibo `>= 6.0 m`) · `tuneles.test.ts` 14/14 PASS.
 - `2026-12-27` · Paso 4/12 (`2B`) · Desacoplado `desnivelDepByOsm` de `solvedGroups` en `bridgeSolver.ts` (`solveBridgeGroupsAndDepressedInternal` + `worldDepressedRes`), `GEOMETRY_GENERATOR_VERSION` `69 → 70` y test sintético `layer=0` sobre `layer=-1` sin puente en `decisionDesnivel.test.ts` · `tsc --noEmit` 0 errores, huella clásica PASS, `decisionDesnivel.test.ts` 20/22 PASS (nuevo test PASS; 2 fallos preexistentes ajenos al paso: `972130364` `14.1%` con exactamente los mismos 6 `edgeKey` `sgDep === worldDep`, y `gen 51` `polyEdgeIsLeg` reemplazado por `polyEdgeIsCutOverLowerRoad` en `topologiaCruces.ts`).
 - `2026-12-27` · Paso 5/12 (`2C`) · Refinado `protectedSegs`/`aNivelBridgeAbutments` por tramo, plano y dirección en `elevacionPuentes.ts`, sustituido `skipLowerOsmIds` por `skipLowerCrossings` espacial en `bridgeSolver.ts`, `GEOMETRY_GENERATOR_VERSION` `70 → 71` y test sintético en `decisionDesnivel.test.ts` · `tsc --noEmit` 0 errores, huella clásica PASS, `bridgeSolverExperimental.test.ts` PASS, nuevo test `paso 5 tuneles` PASS (mismos 2 fallos preexistentes en `decisionDesnivel.test.ts`).
+- `2026-12-27` · Paso 6/12 (`2D`) · Generalizado anclaje `a_nivel` fuera de fosas excavadas (no glorietas), preservados roles/offsets por nodo en grupos mixtos y añadida guarda post-resolución `applyPostResolutionGapGuard` (`gap < 5.5 m` → eleva mínimamente o `gap_insuficiente`; re-asienta `a_nivel` flotante `> 7.5 m`) en `bridgeSolver.ts`, `GEOMETRY_GENERATOR_VERSION` `71 → 72`, y tests sintéticos `g)`/`h)` en `bridgeSolverExperimental.test.ts` · `bridgeSolverExperimental.test.ts` 8/8 PASS, `decisionDesnivel.test.ts` 21/23 PASS (mismos 2 fallos preexistentes), huella clásica test #1 PASS, `tsc --noEmit` 0 errores.
+- `2026-12-27` · Paso 7/12 (`2E`) · Creado y exportado `solveTileTunnelsExperimental` en `src/world/streaming/experimental/tuneles.ts` (separando `vehicular_tunnel` de `ramp_or_parking_tunnel`, `pedestrian_tunnel` y `open_depressed` con simetría de borde), excluido `s.isTunnel` de `hundeNodeBySeg`/trincheras abiertas en `elevacionPuentes.ts`, y añadido test de integración de 2 tiles vecinos en `tuneles.test.ts` · `tuneles.test.ts` 15/15 PASS, `decisionDesnivel.test.ts` 21/23 PASS (mismos 2 fallos preexistentes).
+- `2026-12-27` · Paso 8/12 (`3A`) · Creados `src/world/streaming/experimental/tunelesGeometria.ts` (`buildTunnelGeometryExperimental`: portales rotados según `(dirX, dirZ)`/`(rightX, rightZ)` con pilares, dintel+visera y aletas; tubo recortado con Liang-Barsky, piso + `floorQuads`, bordillos, banda lateral clara, muros hacia adentro y bóveda de 3 facetas `>= 5.0 m`) y `src/world/streaming/tunelesGeometria.test.ts` · `tunelesGeometria.test.ts` 3/3 PASS.
+- `2026-12-27` · Paso 9/12 (`3B`) · Cableados `solveTileTunnelsExperimental`, `buildTunnelGeometryExperimental` y `lowerTerrainAtTunnelPortalsExperimental` (boca exterior suave sin hundir el interior) bajo `if (useExp)` en `aburraGeometry.ts`, omitidas las cajas primitivas de portales resueltos, mezclados `portalAndShellGeometry` en `finalTunnelPortals` y `floorGeometry` en `finalRoads` (reteniendo `tunnelFloorQuads` local para Paso 10), `GEOMETRY_GENERATOR_VERSION` `72 → 73`, y añadido test en `tunelesGeometria.test.ts` · `tuneles.test.ts` + `tunelesGeometria.test.ts` 19/19 PASS, huella clásica test #1 PASS, `tsc --noEmit` 0 errores.
+- `2026-12-27` · Paso 10/12 (`4A`) · Añadido `extraTunnelQuads` opcional (bit libre `SURFACE_META_TUNNEL_BIT = 32` en `meta`, formato serializado intacto) en `roadSurfaceIndex.ts` para resolver piso subterráneo por `refY` sin secuestrar terreno/spawns de superficie, cableado `tunnelFloorQuads` desde `aburraGeometry.ts` bajo `useExp`, y añadido test unitario con roundtrip de serialización en `tuneles.test.ts` · `tuneles.test.ts` 16/16 PASS, `tsc --noEmit` 0 errores.
+- `2026-12-27` · Paso 11/12 (`4B`) · Pasado `refY` (`state.smoothTargetY`) a `groundHeightFn` en `src/game/camera.ts` evitando que el clamp de suelo empuje la cámara sobre el techo de túneles, pasado `v.bodyY` a las sondas laterales de bordillo en `src/game/physics.ts` (sin `Math.max(roadY, terrainY)`), y confirmada legibilidad interior en `aburraWorldMaterials.ts` (`vertexColors: true`, `vertexAoIndirectBoost: 0.42`, `shadowSide = DoubleSide`, sin luces extra) · `motoPhysics.test.ts` + `zTargetCamera.test.ts` 18/18 PASS, `tsc --noEmit` 0 errores, `compile_applet` + `lint_applet` PASS.
+- `2026-12-27` · Paso 12/12 (`Cierre`) · Documentado `gen=73` en `algoritmovias.md`; verificados tests clave (`tuneles` + `tunelesGeometria` + `bridgeSolverExperimental` + `motoPhysics` **42/42 PASS**, `experimentalRoads` **15/15 PASS**, `decisionDesnivel` **21/23 PASS** con mismos 2 fallos preexistentes), huella clásica exacta **`bea21ae0ea33af00e7c8e27c87f6cd6ed0bbf5a132d5c1f68d9238a5462cdeb1`**, `compile_applet` + `lint_applet` **PASS** y auditoría 51 tiles (`I7: 15→13` con 10 `tunel` previos de `17_35` `cls=4`/`cls=5`, `I8: 17→13`, `I15: 99.62%`, `I14: 266` con `0` NaN/normales invertidas, `puentes_imposibles: 3` vs base `gen=47`).

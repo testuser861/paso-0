@@ -201,6 +201,12 @@ export interface BridgeGroupInfo {
   desnivelOffsetM?: number;
   /** True when an `a_nivel` bridge span smoothed connected access edges to meet <= 8-12% slope. */
   aNivelSmoothed?: boolean;
+  /** Experimental post-resolution clearance guard warning when actual upperY - lowerY < 5.5 m. */
+  gapWarning?: 'gap_insuficiente';
+  /** Minimum measured real surface-to-surface gap (upperY - lowerY) across depressed crossings (m). */
+  gapMinM?: number;
+  /** Action taken by the experimental post-resolution clearance guard, if any. */
+  gapGuardAction?: 'lifted' | 'gap_insuficiente' | 'reseated_a_nivel';
   spanM: number;
   bboxMinX: number;
   bboxMaxX: number;
@@ -2065,24 +2071,313 @@ function solveSingleBridgeGroup(
     depressedEdges: SolvedGroupEdge[];
     roundaboutRing?: RoundaboutRingElevation;
     allRoundaboutElevations?: ReadonlyArray<RoundaboutRingElevation>;
+    nodeDecisions?: ReadonlyArray<{
+      osmIds: number[];
+      role: 'a_nivel' | 'sube' | 'hunde';
+      offsetM: number;
+      bboxMinX: number;
+      bboxMaxX: number;
+      bboxMinZ: number;
+      bboxMaxZ: number;
+    }>;
+    hasMixedRoles?: boolean;
   }
 ): SolvedBridgeGroup {
   const selfOsmIds = new Set<number>(raw.osmIds);
   let activeRaw = raw;
   let { nodes, edgeRefs } = buildGroupNodesAndEdges(activeRaw, sampleFieldY);
-  if (experimental && desnivelOpts?.role === 'a_nivel' && desnivelOpts.roundaboutRing) {
-    const rb = desnivelOpts.roundaboutRing;
-    for (let i = 0; i < nodes.length; i++) {
-      const nd = nodes[i];
-      if (nd.isBridge || isPointOnRoundaboutRing(nd.wx, nd.wz, rb, 4.5)) {
-        const rbSurfaceY = evalRoundaboutRingTerrainY(rb, nd.wx, nd.wz) + ROAD_SURFACE_LIFT_M;
-        nd.groundY = rbSurfaceY;
-        nd.anchorY = rbSurfaceY;
-        nd.y = rbSurfaceY;
-        nd.envY = rbSurfaceY;
+
+  const isNodeMarkedRole = (
+    nodeIdx: number,
+    curEdgeRefs: ReadonlyArray<SampledEdgeRef>,
+    nd: GroupGraphNode,
+    targetRole: 'a_nivel' | 'sube' | 'hunde'
+  ): boolean => {
+    if (!desnivelOpts) return false;
+    if (!desnivelOpts.hasMixedRoles || !desnivelOpts.nodeDecisions || desnivelOpts.nodeDecisions.length === 0) {
+      return desnivelOpts.role === targetRole;
+    }
+    const incidentOsmIds = new Set<number>();
+    for (let ei = 0; ei < curEdgeRefs.length; ei++) {
+      const er = curEdgeRefs[ei];
+      if (!er.seg.isBridge) continue;
+      for (let k = 0; k < er.nodeIndices.length; k++) {
+        if (er.nodeIndices[k] === nodeIdx) {
+          incidentOsmIds.add(er.seg.osmId);
+          break;
+        }
       }
     }
-  }
+    let matchedTarget = false;
+    let matchedAny = false;
+    for (let di = 0; di < desnivelOpts.nodeDecisions.length; di++) {
+      const d = desnivelOpts.nodeDecisions[di];
+      if (
+        nd.wx < d.bboxMinX - 2.0 || nd.wx > d.bboxMaxX + 2.0 ||
+        nd.wz < d.bboxMinZ - 2.0 || nd.wz > d.bboxMaxZ + 2.0
+      ) {
+        continue;
+      }
+      if (incidentOsmIds.size > 0 && !d.osmIds.some((oid) => incidentOsmIds.has(oid))) continue;
+      matchedAny = true;
+      if (d.role === targetRole) matchedTarget = true;
+    }
+    return matchedAny ? matchedTarget : desnivelOpts.role === targetRole;
+  };
+
+  const collectDepressedCheckEdges = (curEdgeRefs: ReadonlyArray<SampledEdgeRef>): SolvedGroupEdge[] => {
+    if (!desnivelOpts) return [];
+    const out: SolvedGroupEdge[] = [];
+    const seen = new Set<SolvedGroupEdge>();
+    const addEdge = (e: SolvedGroupEdge) => {
+      if (selfOsmIds.has(e.osmId) || seen.has(e)) return;
+      seen.add(e);
+      out.push(e);
+    };
+    for (let i = 0; i < desnivelOpts.depressedEdges.length; i++) {
+      addEdge(desnivelOpts.depressedEdges[i]);
+    }
+    if (desnivelOpts.skipLowerCrossings && desnivelOpts.skipLowerCrossings.length > 0) {
+      for (let i = 0; i < desnivelOpts.skipLowerCrossings.length; i++) {
+        const list = desnivelOpts.depressedLookup.get(desnivelOpts.skipLowerCrossings[i].osmId);
+        if (!list) continue;
+        for (let ei = 0; ei < list.length; ei++) addEdge(list[ei]);
+      }
+    }
+    if (desnivelOpts.depressedLookup.size > 0) {
+      let bMinX = Infinity, bMaxX = -Infinity, bMinZ = Infinity, bMaxZ = -Infinity;
+      for (let ei = 0; ei < curEdgeRefs.length; ei++) {
+        const er = curEdgeRefs[ei];
+        if (!er.seg.isBridge) continue;
+        const s = er.seg;
+        if (s.minX < bMinX) bMinX = s.minX;
+        if (s.maxX > bMaxX) bMaxX = s.maxX;
+        if (s.minZ < bMinZ) bMinZ = s.minZ;
+        if (s.maxZ > bMaxZ) bMaxZ = s.maxZ;
+      }
+      if (Number.isFinite(bMinX)) {
+        const pad = 12.0;
+        desnivelOpts.depressedLookup.forEach((list) => {
+          for (let ei = 0; ei < list.length; ei++) {
+            const e = list[ei];
+            if (selfOsmIds.has(e.osmId) || seen.has(e)) continue;
+            let eMinX = Infinity, eMaxX = -Infinity, eMinZ = Infinity, eMaxZ = -Infinity;
+            for (let k = 0; k < e.xs.length; k++) {
+              const x = e.xs[k];
+              const z = e.zs[k];
+              if (x < eMinX) eMinX = x;
+              if (x > eMaxX) eMaxX = x;
+              if (z < eMinZ) eMinZ = z;
+              if (z > eMaxZ) eMaxZ = z;
+            }
+            if (
+              eMaxX >= bMinX - pad && eMinX <= bMaxX + pad &&
+              eMaxZ >= bMinZ - pad && eMinZ <= bMaxZ + pad
+            ) {
+              addEdge(e);
+            }
+          }
+        });
+      }
+    }
+    return out;
+  };
+
+  const applyANivelSurfaceAnchoring = (
+    curNodes: GroupGraphNode[],
+    curEdgeRefs: ReadonlyArray<SampledEdgeRef>
+  ): void => {
+    if (!experimental || !desnivelOpts) return;
+    const hasAnyANivel =
+      desnivelOpts.role === 'a_nivel' ||
+      Boolean(desnivelOpts.hasMixedRoles && desnivelOpts.nodeDecisions?.some((d) => d.role === 'a_nivel'));
+    if (!hasAnyANivel) return;
+
+    if (desnivelOpts.roundaboutRing) {
+      const rb = desnivelOpts.roundaboutRing;
+      for (let i = 0; i < curNodes.length; i++) {
+        const nd = curNodes[i];
+        const applyHere =
+          (nd.isBridge && isNodeMarkedRole(i, curEdgeRefs, nd, 'a_nivel')) ||
+          isPointOnRoundaboutRing(nd.wx, nd.wz, rb, 4.5);
+        if (applyHere) {
+          const rbSurfaceY = evalRoundaboutRingTerrainY(rb, nd.wx, nd.wz) + ROAD_SURFACE_LIFT_M;
+          nd.groundY = rbSurfaceY;
+          nd.anchorY = rbSurfaceY;
+          nd.y = rbSurfaceY;
+          nd.envY = rbSurfaceY;
+        }
+      }
+      return;
+    }
+
+    // General rule for non-roundabout `a_nivel` grade separations (straight, T, cross, irregular):
+    // anchor abutment base heights OUTSIDE any depressed trench so the deck interpolates linearly
+    // between street-level abutments instead of sagging into an excavated pit.
+    const n = curNodes.length;
+    if (n === 0 || curEdgeRefs.length === 0) return;
+    const onBridge = new Uint8Array(n);
+    const onAccess = new Uint8Array(n);
+    const eligible = new Uint8Array(n);
+    let eligibleCount = 0;
+    for (let ei = 0; ei < curEdgeRefs.length; ei++) {
+      const er = curEdgeRefs[ei];
+      const flag = er.seg.isBridge ? onBridge : onAccess;
+      for (let k = 0; k < er.nodeIndices.length; k++) {
+        const ni = er.nodeIndices[k];
+        flag[ni] = 1;
+        if (er.seg.isBridge && !eligible[ni] && isNodeMarkedRole(ni, curEdgeRefs, curNodes[ni], 'a_nivel')) {
+          eligible[ni] = 1;
+          eligibleCount++;
+        }
+      }
+    }
+    if (eligibleCount === 0) return;
+
+    const depCheckEdges = collectDepressedCheckEdges(curEdgeRefs);
+    const trenchSegs: Array<{
+      ax: number; az: number; bx: number; bz: number; pad: number;
+    }> = [];
+    for (let ei = 0; ei < depCheckEdges.length; ei++) {
+      const e = depCheckEdges[ei];
+      // Use a generous halo (halfW + 6 m, min 12 m) so bridge abutments sitting inside wide
+      // excavated DSM pits still walk outward along access edges to true surface level.
+      const pad = Math.max(e.halfW + 6.0, 12.0);
+      for (let k = 0; k < e.xs.length - 1; k++) {
+        const drop0 = e.groundYs[k] - e.ys[k];
+        const drop1 = e.groundYs[k + 1] - e.ys[k + 1];
+        if (Math.max(drop0, drop1) > 0.5) {
+          trenchSegs.push({ ax: e.xs[k], az: e.zs[k], bx: e.xs[k + 1], bz: e.zs[k + 1], pad });
+        }
+      }
+    }
+    const isInsideTrench = (wx: number, wz: number): boolean => {
+      for (let si = 0; si < trenchSegs.length; si++) {
+        const s = trenchSegs[si];
+        if (pointToSegDistXZ(wx, wz, s.ax, s.az, s.bx, s.bz).dist <= s.pad) return true;
+      }
+      return false;
+    };
+
+    const isAbut = new Uint8Array(n);
+    const abutY = new Float64Array(n);
+    for (let i = 0; i < n; i++) {
+      abutY[i] = curNodes[i].groundY;
+      if (!eligible[i]) continue;
+      if (onAccess[i] || curNodes[i].neighbors.length <= 1) {
+        isAbut[i] = 1;
+      }
+    }
+
+    // If an abutment sits inside the depressed trench zone, walk outward along connected access
+    // edges (<= 40 m) to find the nearest surface node outside the trench and adopt its groundY
+    // only when the abutment groundY actually dips below that outside surface (> 0.35 m).
+    if (trenchSegs.length > 0) {
+      for (let i = 0; i < n; i++) {
+        if (!isAbut[i]) continue;
+        const nd = curNodes[i];
+        if (!isInsideTrench(nd.wx, nd.wz)) continue;
+        const distArr = new Float64Array(n);
+        distArr.fill(Infinity);
+        distArr[i] = 0;
+        const q: number[] = [i];
+        let firstOutDist = Infinity;
+        let bestOutY = nd.groundY;
+        let foundOutside = false;
+        for (let qi = 0; qi < q.length; qi++) {
+          const uIdx = q[qi];
+          const uDist = distArr[uIdx];
+          if (uDist > 40.0) continue;
+          const u = curNodes[uIdx];
+          for (let ei = 0; ei < u.neighbors.length; ei++) {
+            const nb = u.neighbors[ei];
+            if (nb.isBridgeEdge) continue;
+            const vIdx = nb.to;
+            const nextD = uDist + nb.ds;
+            if (nextD >= distArr[vIdx] || nextD > 40.0) continue;
+            distArr[vIdx] = nextD;
+            const v = curNodes[vIdx];
+            if (!isInsideTrench(v.wx, v.wz)) {
+              if (!foundOutside) {
+                foundOutside = true;
+                firstOutDist = nextD;
+                bestOutY = v.groundY;
+              }
+              const segClimbSlope = (v.groundY - u.groundY) / Math.max(0.25, nb.ds);
+              if (v.groundY > bestOutY && segClimbSlope > 0.08 && nextD <= firstOutDist + 10.0) {
+                bestOutY = v.groundY;
+              }
+              // Keep stepping briefly past the halo edge if still climbing out of a bilinear pit cell.
+              if (segClimbSlope > 0.08 && nextD <= firstOutDist + 10.0) {
+                q.push(vIdx);
+              }
+            } else {
+              q.push(vIdx);
+            }
+          }
+        }
+        if (foundOutside && nd.groundY < bestOutY - 0.35) {
+          abutY[i] = bestOutY;
+          nd.groundY = bestOutY;
+          nd.anchorY = bestOutY;
+          nd.y = bestOutY;
+          nd.envY = bestOutY;
+        }
+      }
+    }
+
+    // Seed interior eligible bridge nodes linearly via distance-weighted harmonic interpolation
+    // between their fixed abutment/surface anchors (ignoring any excavated pit beneath the deck).
+    const movable = new Uint8Array(n);
+    const workY = new Float64Array(n);
+    let anyMovable = false;
+    for (let i = 0; i < n; i++) {
+      workY[i] = isAbut[i] ? abutY[i] : curNodes[i].groundY;
+      if (eligible[i] && !isAbut[i]) {
+        movable[i] = 1;
+        anyMovable = true;
+      }
+    }
+    if (anyMovable) {
+      for (let iter = 0; iter < 240; iter++) {
+        let maxChg = 0;
+        const fwd = (iter & 1) === 0;
+        const start = fwd ? 0 : n - 1;
+        const end = fwd ? n : -1;
+        const step = fwd ? 1 : -1;
+        for (let i = start; i !== end; i += step) {
+          if (!movable[i]) continue;
+          const u = curNodes[i];
+          let sumW = 0;
+          let sumWY = 0;
+          for (let ei = 0; ei < u.neighbors.length; ei++) {
+            const nb = u.neighbors[ei];
+            if (!nb.isBridgeEdge && !onAccess[nb.to]) continue;
+            const w = 1 / Math.max(0.05, nb.ds);
+            sumW += w;
+            sumWY += w * workY[nb.to];
+          }
+          if (sumW > 0) {
+            const next = sumWY / sumW;
+            const chg = Math.abs(next - workY[i]);
+            if (chg > maxChg) maxChg = chg;
+            workY[i] = next;
+          }
+        }
+        if (maxChg < 1e-4) break;
+      }
+      for (let i = 0; i < n; i++) {
+        if (!movable[i]) continue;
+        const nd = curNodes[i];
+        nd.groundY = workY[i];
+        nd.anchorY = workY[i];
+        nd.y = workY[i];
+        nd.envY = workY[i];
+      }
+    }
+  };
+
+  applyANivelSurfaceAnchoring(nodes, edgeRefs);
 
   const makePopulateClearances = (
     curRaw: RawBridgeGroup,
@@ -2300,6 +2595,7 @@ function solveSingleBridgeGroup(
       const rebuilt = buildGroupNodesAndEdges(activeRaw, sampleFieldY);
       nodes = rebuilt.nodes;
       edgeRefs = rebuilt.edgeRefs;
+      applyANivelSurfaceAnchoring(nodes, edgeRefs);
       populateClearances = makePopulateClearances(activeRaw, nodes, edgeRefs);
       clrInfo = populateClearances(activeLayerClearance);
       solveStatus = solveGroupNetworkHeights(nodes, edgeRefs, baseMaxSlope, BRIDGE_SOLVER_FIXED_ITERS, experimental);
@@ -2387,6 +2683,42 @@ function solveSingleBridgeGroup(
       for (let i = 0; i < nodes.length; i++) {
         nodes[i].y = nodes[i].groundY;
       }
+    }
+  }
+
+  // Experimental post-resolution real-clearance guard (anti-collision / anti-floating):
+  // Verify actual surface-to-surface separation `gap = upperY - lowerY` at crossing points
+  // against every relevant lower road in `depressedRes`.
+  let gapWarning: 'gap_insuficiente' | undefined;
+  let gapMinM: number | undefined;
+  let gapGuardAction: 'lifted' | 'gap_insuficiente' | 'reseated_a_nivel' | undefined;
+  let gapPendingNote: string | undefined;
+  if (
+    experimental &&
+    desnivelOpts &&
+    (desnivelOpts.role === 'a_nivel' || desnivelOpts.role === 'sube')
+  ) {
+    const depCheckEdges = collectDepressedCheckEdges(edgeRefs);
+    if (depCheckEdges.length > 0) {
+      const guardRes = applyPostResolutionGapGuard({
+        nodes,
+        edgeRefs,
+        depressedEdges: depCheckEdges,
+        selfOsmIds,
+        role: desnivelOpts.role,
+        anyObstacle: clrInfo.anyObstacle,
+        relaxedMaxSlope,
+        onReseatANivel: () => {
+          applyANivelSurfaceAnchoring(nodes, edgeRefs);
+          const straight = straightenANivelBridgeNodes(nodes, edgeRefs);
+          if (straight.adjustedAccess) aNivelSmoothed = true;
+        },
+      });
+      if (guardRes.lifted) relaxedSlope = true;
+      gapWarning = guardRes.gapWarning;
+      gapMinM = guardRes.gapMinM;
+      gapGuardAction = guardRes.gapGuardAction;
+      gapPendingNote = guardRes.pendingNote;
     }
   }
 
@@ -2527,6 +2859,10 @@ function solveSingleBridgeGroup(
     ...(experimental ? { underpassRelation: clrInfo.relation } : {}),
     ...(desnivelOpts ? { desnivelRole: desnivelOpts.role, desnivelOffsetM: desnivelOpts.offsetM } : {}),
     ...(aNivelSmoothed ? { aNivelSmoothed: true } : {}),
+    ...(gapWarning ? { gapWarning } : {}),
+    ...(gapMinM !== undefined ? { gapMinM } : {}),
+    ...(gapGuardAction ? { gapGuardAction } : {}),
+    ...(gapPendingNote ? { pendingNote: gapPendingNote } : {}),
     spanM: Number(activeRaw.totalBridgeLen.toFixed(1)),
     bboxMinX,
     bboxMaxX,
@@ -2553,6 +2889,189 @@ function solveSingleBridgeGroup(
         ? desnivelOpts.depressedEdges
         : undefined,
     ...(desnivelOpts?.roundaboutRing ? { roundaboutElevations: [desnivelOpts.roundaboutRing] } : {}),
+  };
+}
+
+export interface PostResolutionGapGuardResult {
+  lifted: boolean;
+  gapWarning?: 'gap_insuficiente';
+  gapMinM?: number;
+  gapGuardAction?: 'lifted' | 'gap_insuficiente' | 'reseated_a_nivel';
+  pendingNote?: string;
+}
+
+/**
+ * Experimental post-resolution clearance guard (anti-collision / anti-floating).
+ * Measures real surface-to-surface separation `gap = upperY - lowerY` at crossings between
+ * a solved bridge graph and depressed lower edges:
+ *   - If `gap < 5.5 m` (e.g. lower road stopped short due to <= 12% ramp cap), lifts the bridge
+ *     minimally under the hard 12% slope cap; if still < 5.5 m, emits `gap_insuficiente`.
+ *   - If an `a_nivel` deck with no real obstacle was pushed > 7.5 m over a surface road, re-seats it.
+ */
+export function applyPostResolutionGapGuard(params: {
+  nodes: GroupGraphNode[];
+  edgeRefs: SampledEdgeRef[];
+  depressedEdges: ReadonlyArray<SolvedGroupEdge>;
+  selfOsmIds: ReadonlySet<number>;
+  role: 'a_nivel' | 'sube' | 'hunde';
+  anyObstacle: boolean;
+  relaxedMaxSlope?: number;
+  minClearanceM?: number;
+  maxSurfaceFloatM?: number;
+  onReseatANivel?: () => void;
+}): PostResolutionGapGuardResult {
+  const {
+    nodes,
+    edgeRefs,
+    depressedEdges,
+    selfOsmIds,
+    role,
+    anyObstacle,
+    relaxedMaxSlope = BRIDGE_APPROACH_RELAXED_SLOPE,
+    minClearanceM = BRIDGE_LAYER_CLEARANCE_M,
+    maxSurfaceFloatM = 7.5,
+    onReseatANivel,
+  } = params;
+
+  interface CrossingGapSample {
+    nodeIdx: number;
+    lowerY: number;
+    lowerGroundY: number;
+    gap: number;
+    lowerIsAtSurface: boolean;
+  }
+
+  const sampleCrossingGaps = (): {
+    samples: CrossingGapSample[];
+    minGap: number;
+    maxSurfaceGap: number;
+  } => {
+    const samples: CrossingGapSample[] = [];
+    let minGap = Infinity;
+    let maxSurfaceGap = -Infinity;
+    for (let ei = 0; ei < edgeRefs.length; ei++) {
+      const er = edgeRefs[ei];
+      if (!er.seg.isBridge) continue;
+      const idxs = er.nodeIndices;
+      for (let k = 0; k < idxs.length; k++) {
+        const ni = idxs[k];
+        const nd = nodes[ni];
+        const prev = nodes[idxs[Math.max(0, k - 1)]];
+        const next = nodes[idxs[Math.min(idxs.length - 1, k + 1)]];
+        const bdx = next.wx - prev.wx;
+        const bdz = next.wz - prev.wz;
+        const bl = Math.hypot(bdx, bdz) || 1;
+        const btx = bdx / bl;
+        const btz = bdz / bl;
+        for (let li = 0; li < depressedEdges.length; li++) {
+          const le = depressedEdges[li];
+          if (selfOsmIds.has(le.osmId)) continue;
+          const pad = er.seg.halfW + le.halfW + 0.5;
+          for (let s = 0; s < le.xs.length - 1; s++) {
+            const ldx = le.xs[s + 1] - le.xs[s];
+            const ldz = le.zs[s + 1] - le.zs[s];
+            const ll = Math.hypot(ldx, ldz);
+            if (ll < 0.05) continue;
+            const ltx = ldx / ll;
+            const ltz = ldz / ll;
+            if (Math.abs(btx * ltz - btz * ltx) < 0.2) continue;
+            const hit = pointToSegDistXZ(nd.wx, nd.wz, le.xs[s], le.zs[s], le.xs[s + 1], le.zs[s + 1]);
+            if (hit.dist > pad) continue;
+            const lowerY = le.ys[s] * (1 - hit.t) + le.ys[s + 1] * hit.t;
+            const lowerGroundY = le.groundYs[s] * (1 - hit.t) + le.groundYs[s + 1] * hit.t;
+            const gap = nd.y - lowerY;
+            const lowerIsAtSurface = Math.abs(lowerGroundY - lowerY) < 0.75;
+            samples.push({ nodeIdx: ni, lowerY, lowerGroundY, gap, lowerIsAtSurface });
+            if (gap < minGap) minGap = gap;
+            if (lowerIsAtSurface && gap > maxSurfaceGap) maxSurfaceGap = gap;
+          }
+        }
+      }
+    }
+    return { samples, minGap, maxSurfaceGap };
+  };
+
+  const initialGap = sampleCrossingGaps();
+  if (initialGap.samples.length === 0) {
+    return { lifted: false };
+  }
+
+  if (role === 'a_nivel' && !anyObstacle && initialGap.maxSurfaceGap > maxSurfaceFloatM) {
+    if (onReseatANivel) {
+      onReseatANivel();
+    } else {
+      for (let i = 0; i < nodes.length; i++) nodes[i].y = nodes[i].groundY;
+    }
+    const afterReseat = sampleCrossingGaps();
+    return {
+      lifted: false,
+      gapGuardAction: 'reseated_a_nivel',
+      ...(Number.isFinite(afterReseat.minGap) ? { gapMinM: Number(afterReseat.minGap.toFixed(2)) } : {}),
+    };
+  }
+
+  if (initialGap.minGap < minClearanceM - 0.05) {
+    const saved = nodes.map((nd) => ({
+      y: nd.y,
+      envY: nd.envY,
+      reqMinY: nd.reqMinY,
+      reqBaseY: nd.reqBaseY,
+      reqClr: nd.reqClr,
+      hasObstacle: nd.hasObstacle,
+    }));
+    const reqByNode = new Map<number, { reqY: number; lowerY: number }>();
+    for (let si = 0; si < initialGap.samples.length; si++) {
+      const sp = initialGap.samples[si];
+      if (sp.gap >= minClearanceM - 0.05) continue;
+      const targetUpperY = sp.lowerY + minClearanceM;
+      const prevReq = reqByNode.get(sp.nodeIdx);
+      if (!prevReq || targetUpperY > prevReq.reqY) {
+        reqByNode.set(sp.nodeIdx, { reqY: targetUpperY, lowerY: sp.lowerY });
+      }
+    }
+    reqByNode.forEach((info, ni) => {
+      const nd = nodes[ni];
+      nd.hasObstacle = true;
+      nd.reqMinY = Math.max(nd.reqMinY, info.reqY);
+      nd.reqBaseY = info.lowerY;
+      nd.reqClr = minClearanceM;
+    });
+    solveGroupNetworkHeights(nodes, edgeRefs, relaxedMaxSlope, BRIDGE_SOLVER_FIXED_ITERS, true);
+    const afterLift = sampleCrossingGaps();
+    const postMin = afterLift.minGap;
+    if (Number.isFinite(postMin) && postMin >= minClearanceM - 0.05) {
+      return {
+        lifted: true,
+        gapGuardAction: 'lifted',
+        gapMinM: Number(postMin.toFixed(2)),
+      };
+    }
+    if (!Number.isFinite(postMin) || postMin <= initialGap.minGap + 0.01) {
+      for (let i = 0; i < nodes.length; i++) {
+        nodes[i].y = saved[i].y;
+        nodes[i].envY = saved[i].envY;
+        nodes[i].reqMinY = saved[i].reqMinY;
+        nodes[i].reqBaseY = saved[i].reqBaseY;
+        nodes[i].reqClr = saved[i].reqClr;
+        nodes[i].hasObstacle = saved[i].hasObstacle;
+      }
+    }
+    const reportedGap =
+      Number.isFinite(postMin) && postMin > initialGap.minGap + 0.01
+        ? postMin
+        : initialGap.minGap;
+    return {
+      lifted: false,
+      gapWarning: 'gap_insuficiente',
+      gapGuardAction: 'gap_insuficiente',
+      gapMinM: Number(reportedGap.toFixed(2)),
+      pendingNote: `gap_insuficiente: gálibo real ${reportedGap.toFixed(2)} m < ${minClearanceM.toFixed(2)} m`,
+    };
+  }
+
+  return {
+    lifted: false,
+    ...(Number.isFinite(initialGap.minGap) ? { gapMinM: Number(initialGap.minGap.toFixed(2)) } : {}),
   };
 }
 
@@ -2959,6 +3478,16 @@ function solveBridgeGroupsAndDepressedInternal(
     depressedEdges: SolvedGroupEdge[];
     roundaboutRing?: RoundaboutRingElevation;
     allRoundaboutElevations?: ReadonlyArray<RoundaboutRingElevation>;
+    nodeDecisions?: ReadonlyArray<{
+      osmIds: number[];
+      role: 'a_nivel' | 'sube' | 'hunde';
+      offsetM: number;
+      bboxMinX: number;
+      bboxMaxX: number;
+      bboxMinZ: number;
+      bboxMaxZ: number;
+    }>;
+    hasMixedRoles?: boolean;
   } | undefined>(rawGroups.length);
 
   if (experimental && desnivel && desnivel.crossings.length > 0 && depressedRes) {
@@ -2987,13 +3516,46 @@ function solveBridgeGroupsAndDepressedInternal(
         }
         if (matchedNodes.length === 0) continue;
 
-        const hasSube = matchedNodes.some((nd) => nd.role === 'sube');
-        const hasHunde = matchedNodes.some((nd) => nd.role === 'hunde');
-        const role: 'a_nivel' | 'sube' | 'hunde' = hasSube ? 'sube' : hasHunde ? 'hunde' : 'a_nivel';
-        let offsetM = matchedNodes[0].offsetM;
-        for (let mi = 1; mi < matchedNodes.length; mi++) {
-          if (matchedNodes[mi].offsetM > offsetM) offsetM = matchedNodes[mi].offsetM;
+        let countANivel = 0;
+        let countSube = 0;
+        let countHunde = 0;
+        for (let mi = 0; mi < matchedNodes.length; mi++) {
+          const r = matchedNodes[mi].role;
+          if (r === 'a_nivel') countANivel++;
+          else if (r === 'sube') countSube++;
+          else if (r === 'hunde') countHunde++;
         }
+        const hasMixedRoles =
+          (countANivel > 0 ? 1 : 0) + (countSube > 0 ? 1 : 0) + (countHunde > 0 ? 1 : 0) > 1;
+        // Preserve `a_nivel` when a group mixes distinct roles instead of blindly promoting all nodes to `sube`.
+        const role: 'a_nivel' | 'sube' | 'hunde' =
+          countANivel > 0 && countSube > 0
+            ? countSube > countANivel
+              ? 'sube'
+              : 'a_nivel'
+            : countSube > 0
+              ? 'sube'
+              : countHunde > 0
+                ? 'hunde'
+                : 'a_nivel';
+        let offsetM = 0;
+        let offsetInit = false;
+        for (let mi = 0; mi < matchedNodes.length; mi++) {
+          if (matchedNodes[mi].role !== role) continue;
+          if (!offsetInit || matchedNodes[mi].offsetM > offsetM) {
+            offsetM = matchedNodes[mi].offsetM;
+            offsetInit = true;
+          }
+        }
+        const nodeDecisions = matchedNodes.map((nd) => ({
+          osmIds: nd.osmIds,
+          role: nd.role,
+          offsetM: nd.offsetM,
+          bboxMinX: nd.bboxMinX,
+          bboxMaxX: nd.bboxMaxX,
+          bboxMinZ: nd.bboxMinZ,
+          bboxMaxZ: nd.bboxMaxZ,
+        }));
 
         const aNivelKeys = new Set<string>();
         for (let mi = 0; mi < matchedNodes.length; mi++) {
@@ -3028,16 +3590,18 @@ function solveBridgeGroupsAndDepressedInternal(
         }
 
         let roundaboutRing: RoundaboutRingElevation | undefined;
-        if (role === 'a_nivel' && roundaboutElevations.length > 0 && rg.bridgeSegs.length > 0) {
-          const b0 = rg.bridgeSegs[0];
-          const midK = b0.xs.length >> 1;
-          roundaboutRing = findRoundaboutRingAtPoint(
-            roundaboutElevations,
-            b0.xs[midK],
-            b0.zs[midK],
-            b0.osmId,
-            4.5
-          ) ?? undefined;
+        if ((role === 'a_nivel' || countANivel > 0) && roundaboutElevations.length > 0 && rg.bridgeSegs.length > 0) {
+          for (let bi = 0; bi < rg.bridgeSegs.length && !roundaboutRing; bi++) {
+            const bs = rg.bridgeSegs[bi];
+            const midK = bs.xs.length >> 1;
+            roundaboutRing = findRoundaboutRingAtPoint(
+              roundaboutElevations,
+              bs.xs[midK],
+              bs.zs[midK],
+              bs.osmId,
+              4.5
+            ) ?? undefined;
+          }
         }
 
         desnivelOptsByGroup[i] = {
@@ -3049,6 +3613,7 @@ function solveBridgeGroupsAndDepressedInternal(
           depressedEdges: Array.from(depEdgeSet),
           ...(roundaboutRing ? { roundaboutRing } : {}),
           ...(roundaboutElevations.length > 0 ? { allRoundaboutElevations: roundaboutElevations } : {}),
+          ...(hasMixedRoles ? { nodeDecisions, hasMixedRoles: true } : {}),
         };
       }
 

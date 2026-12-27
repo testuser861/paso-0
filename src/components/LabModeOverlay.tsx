@@ -51,7 +51,7 @@ import {
   type LabTerrainBrushMode,
   type LabToolId,
 } from '../world/streaming/labTools';
-import { getAburraRegionTeleports } from '../world/aburraConfig';
+import { getAburraRegionTeleports, getAburraTunnelDepressedTeleports } from '../world/aburraConfig';
 import { latLngToWorldXZ } from '../world/streaming/labDiagnosticCapture';
 import { parseTileEditFileJson, type RoadClassId } from '../world/streaming/roadEdits';
 import type { AburraManifest } from '../world/streaming/types';
@@ -129,6 +129,7 @@ export const LabModeOverlay: React.FC<LabModeOverlayProps> = ({
   const [capturing, setCapturing] = useState(false);
   const minimapCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const tunnelTpIndexRef = useRef(0);
 
   const handleTakeDiagnosticCapture = () => {
     setCapturing(true);
@@ -250,6 +251,30 @@ export const LabModeOverlay: React.FC<LabModeOverlayProps> = ({
       })
       .filter((tp) => tp.tileKey !== null);
   }, [manifest]);
+
+  const tunnelDepressedTeleports = useMemo(() => {
+    const base = getAburraTunnelDepressedTeleports();
+    if (!manifest) return base.map((tp) => ({ ...tp, tileKey: null as string | null }));
+    return base
+      .map((tp) => {
+        const { x, z } = latLngToWorldXZ(tp.lat, tp.lng, manifest.origin);
+        const tc = worldToTileCoords(x, z, manifest);
+        return {
+          ...tp,
+          tileKey: manifest.tiles[tc.key] ? tc.key : null,
+        };
+      })
+      .filter((tp) => tp.tileKey !== null);
+  }, [manifest]);
+
+  const handleCycleTunnelTeleport = () => {
+    if (tunnelDepressedTeleports.length === 0) return;
+    const idx = tunnelTpIndexRef.current % tunnelDepressedTeleports.length;
+    const chosen = tunnelDepressedTeleports[idx];
+    tunnelTpIndexRef.current = (idx + 1) % tunnelDepressedTeleports.length;
+    void controller.jumpToLatLng(chosen.lat, chosen.lng, chosen.nombre);
+    setOpenMenu('none');
+  };
 
   const totalChangesCount = useMemo(() => {
     let total = 0;
@@ -583,6 +608,49 @@ export const LabModeOverlay: React.FC<LabModeOverlayProps> = ({
                 Elegir sector para hacer TP…
               </option>
               {regionTeleports.map((tp) => (
+                <option key={tp.id} value={tp.id}>
+                  {tp.nombre}
+                  {tp.tileKey ? ` (${tp.tileKey})` : ''}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="space-y-1.5">
+            <label htmlFor="lab-tunnel-tp-select" className="text-[11px] font-semibold text-slate-300 block">
+              Túneles y deprimidos
+            </label>
+            <button
+              type="button"
+              data-testid="lab-tp-tunnels-btn"
+              disabled={snapshot.loadingTile || tunnelDepressedTeleports.length === 0}
+              onClick={handleCycleTunnelTeleport}
+              title="Teletransportarse al siguiente lugar con túneles o deprimidos"
+              className="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-xl bg-indigo-500/25 hover:bg-indigo-500/40 border border-indigo-400/45 text-xs font-semibold text-indigo-100 transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50"
+            >
+              <Compass className="w-3.5 h-3.5 shrink-0" />
+              <span>Ir a túnel / deprimido</span>
+            </button>
+            <select
+              id="lab-tunnel-tp-select"
+              data-testid="lab-tunnel-tp-select"
+              value=""
+              disabled={snapshot.loadingTile || tunnelDepressedTeleports.length === 0}
+              onChange={(e) => {
+                const idx = tunnelDepressedTeleports.findIndex((tp) => tp.id === e.target.value);
+                if (idx >= 0) {
+                  const chosen = tunnelDepressedTeleports[idx];
+                  tunnelTpIndexRef.current = (idx + 1) % tunnelDepressedTeleports.length;
+                  void controller.jumpToLatLng(chosen.lat, chosen.lng, chosen.nombre);
+                  setOpenMenu('none');
+                }
+              }}
+              className="w-full px-3 py-2 rounded-xl bg-black/40 border border-white/15 text-xs text-white focus:border-indigo-400 outline-none cursor-pointer disabled:opacity-50"
+            >
+              <option value="" disabled>
+                Elegir túnel o deprimido…
+              </option>
+              {tunnelDepressedTeleports.map((tp) => (
                 <option key={tp.id} value={tp.id}>
                   {tp.nombre}
                   {tp.tileKey ? ` (${tp.tileKey})` : ''}

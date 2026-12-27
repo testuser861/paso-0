@@ -1,4 +1,4 @@
-import type { RenderRoad } from '../types';
+import type { RenderRoad, TileData } from '../types';
 
 export type TunnelCategory =
   | 'vehicular_tunnel'
@@ -1032,3 +1032,183 @@ export function sampleSolvedTunnelY(profile: SolvedTunnelProfile, s: number): nu
   const t = (s - p0.s) / ds;
   return p0.y + (p1.y - p0.y) * t;
 }
+
+export interface TunnelNeighborTileData {
+  north?: TileData | null;
+  south?: TileData | null;
+  west?: TileData | null;
+  east?: TileData | null;
+  nw?: TileData | null;
+  ne?: TileData | null;
+  sw?: TileData | null;
+  se?: TileData | null;
+}
+
+export interface SolveTileTunnelsInput {
+  tile: TileData;
+  neighborTiles?: TunnelNeighborTileData | ReadonlyArray<TileData | null | undefined> | null;
+  tileSizeM: number;
+  sampleWorldTerrainY: (x: number, z: number) => number;
+  sampleAnchorY?: (portal: TunnelPortal) => number;
+  sampleOverheadRoadY?: (x: number, z: number) => number | null | undefined;
+}
+
+export interface SolveTileTunnelsResult {
+  profilesTouchingTile: SolvedTunnelProfile[];
+  portalsInTile: TunnelPortal[];
+  rampOrParkingChains: TunnelChain[];
+  pedestrianChains: TunnelChain[];
+}
+
+function segmentIntersectsRectXZ(
+  seg: TunnelWorldSegment,
+  minX: number,
+  maxX: number,
+  minZ: number,
+  maxZ: number,
+  eps = 1e-4
+): boolean {
+  let sMinX = Infinity;
+  let sMaxX = -Infinity;
+  let sMinZ = Infinity;
+  let sMaxZ = -Infinity;
+  for (let i = 0; i < seg.xs.length; i++) {
+    const x = seg.xs[i];
+    const z = seg.zs[i];
+    if (x < sMinX) sMinX = x;
+    if (x > sMaxX) sMaxX = x;
+    if (z < sMinZ) sMinZ = z;
+    if (z > sMaxZ) sMaxZ = z;
+  }
+  return (
+    sMaxX >= minX - eps &&
+    sMinX <= maxX + eps &&
+    sMaxZ >= minZ - eps &&
+    sMinZ <= maxZ + eps
+  );
+}
+
+function collectNeighborTileList(
+  neighborTiles: SolveTileTunnelsInput['neighborTiles']
+): TileData[] {
+  if (!neighborTiles) return [];
+  if (Array.isArray(neighborTiles)) {
+    return neighborTiles.filter((t): t is TileData => Boolean(t));
+  }
+  const rec = neighborTiles as TunnelNeighborTileData;
+  const candidates = [
+    rec.north,
+    rec.south,
+    rec.west,
+    rec.east,
+    rec.nw,
+    rec.ne,
+    rec.sw,
+    rec.se,
+  ];
+  return candidates.filter((t): t is TileData => Boolean(t));
+}
+
+/**
+ * Single experimental entrypoint for resolving closed tunnels (`tunnel: true`) touching a tile
+ * using world-space coordinates across the tile + neighbor ring.
+ *
+ * Strictly separates:
+ *  - `vehicular_tunnel` (cls 1..3, tunnel: true) -> promoted to `profilesTouchingTile` & `portalsInTile`
+ *  - `ramp_or_parking_tunnel` (cls 4, tunnel: true) -> returned in `rampOrParkingChains`
+ *  - `pedestrian_tunnel` (cls >= 5, tunnel: true) -> returned in `pedestrianChains`
+ *  - `open_depressed` (layer < 0, tunnel: false) -> excluded from tunnel chains (handled by open-trench solver)
+ */
+export function solveTileTunnelsExperimental(
+  input: SolveTileTunnelsInput
+): SolveTileTunnelsResult {
+  const { tile, neighborTiles, tileSizeM, sampleWorldTerrainY, sampleAnchorY, sampleOverheadRoadY } =
+    input;
+  const half = tileSizeM * 0.5;
+  const tileMinX = tile.centerX - half;
+  const tileMaxX = tile.centerX + half;
+  const tileMinZ = tile.centerZ - half;
+  const tileMaxZ = tile.centerZ + half;
+
+  const allTiles: TileData[] = [tile];
+  const seenTileIds = new Set<string>([tile.id]);
+  const nbList = collectNeighborTileList(neighborTiles);
+  for (let i = 0; i < nbList.length; i++) {
+    const nt = nbList[i];
+    if (seenTileIds.has(nt.id)) continue;
+    seenTileIds.add(nt.id);
+    allTiles.push(nt);
+  }
+
+  const allWorldInputs: TunnelWorldSegmentInput[] = [];
+  for (let i = 0; i < allTiles.length; i++) {
+    const t = allTiles[i];
+    const segs = worldSegmentsFromRenderRoads(t.renderRoads, t.centerX, t.centerZ);
+    for (let k = 0; k < segs.length; k++) allWorldInputs.push(segs[k]);
+  }
+
+  const allChains = buildTunnelChains(allWorldInputs);
+  if (allChains.length === 0) {
+    return {
+      profilesTouchingTile: [],
+      portalsInTile: [],
+      rampOrParkingChains: [],
+      pedestrianChains: [],
+    };
+  }
+
+  const chainTouchesTile = (c: TunnelChain): boolean => {
+    for (let i = 0; i < c.segments.length; i++) {
+      if (segmentIntersectsRectXZ(c.segments[i], tileMinX, tileMaxX, tileMinZ, tileMaxZ)) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const vehicularChains: TunnelChain[] = [];
+  const rampOrParkingChains: TunnelChain[] = [];
+  const pedestrianChains: TunnelChain[] = [];
+
+  for (let i = 0; i < allChains.length; i++) {
+    const c = allChains[i];
+    if (!chainTouchesTile(c)) continue;
+    if (c.category === 'vehicular_tunnel') vehicularChains.push(c);
+    else if (c.category === 'ramp_or_parking_tunnel') rampOrParkingChains.push(c);
+    else pedestrianChains.push(c);
+  }
+
+  if (vehicularChains.length === 0) {
+    return {
+      profilesTouchingTile: [],
+      portalsInTile: [],
+      rampOrParkingChains,
+      pedestrianChains,
+    };
+  }
+
+  const vehicularPortals = detectTunnelPortals(vehicularChains, allWorldInputs);
+  const profilesTouchingTile: SolvedTunnelProfile[] = vehicularChains.map((chain) =>
+    solveTunnelChainProfile(chain, vehicularPortals, sampleWorldTerrainY, {
+      sampleAnchorY,
+      sampleOverheadRoadY,
+    })
+  );
+
+  const eps = 1e-4;
+  const portalsInTile = vehicularPortals.filter(
+    (p) =>
+      p.x >= tileMinX - eps &&
+      p.x <= tileMaxX + eps &&
+      p.z >= tileMinZ - eps &&
+      p.z <= tileMaxZ + eps
+  );
+
+  return {
+    profilesTouchingTile,
+    portalsInTile,
+    rampOrParkingChains,
+    pedestrianChains,
+  };
+}
+

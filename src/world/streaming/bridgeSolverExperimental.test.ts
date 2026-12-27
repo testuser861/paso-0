@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { buildTileNearGeometryBundle } from './aburraGeometry';
 import {
+  applyPostResolutionGapGuard,
   classifyPedestrianOverTrenchOrANivel,
   solveBridgeGroupsInWorld,
   type BridgeWorldContext,
@@ -497,3 +498,252 @@ test('f) experimental pedestrian bridge alongside a_nivel roundabout over depres
   );
 });
 
+test('g) straight (non-roundabout) a_nivel grade-separation stays flat across excavated pit over hunde road', () => {
+  // Straight road crossing (NOT a circular roundabout) with short approaches -> role `a_nivel`.
+  // Terrain has a 6.0 m pit beneath the bridge (even slightly past the abutments at x = +-10).
+  const tile = makeTile([
+    makeRoad(701, [[-70, 0], [-10, 0]], { roadClass: 2, widthM: 8 }),
+    makeRoad(702, [[-10, 0], [10, 0]], { roadClass: 2, widthM: 8, bridge: true, layer: 1 }),
+    makeRoad(703, [[10, 0], [70, 0]], { roadClass: 2, widthM: 8 }),
+    makeRoad(704, [[0, -65], [0, 65]], { roadClass: 2, widthM: 8 }),
+  ]);
+  const heightsY = new Float32Array(SAMPLES_PER_SIDE * SAMPLES_PER_SIDE);
+  const heightsDm = new Int16Array(SAMPLES_PER_SIDE * SAMPLES_PER_SIDE);
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (let iz = 0; iz < SAMPLES_PER_SIDE; iz++) {
+    for (let ix = 0; ix < SAMPLES_PER_SIDE; ix++) {
+      const lx = -TILE_SIZE_M * 0.5 + ix * HEIGHT_SPACING_M;
+      const lz = -TILE_SIZE_M * 0.5 + iz * HEIGHT_SPACING_M;
+      const inPit = Math.abs(lx) <= 11 && Math.abs(lz) <= 25;
+      const y = inPit ? BASE_Y - 6.0 : BASE_Y;
+      heightsY[iz * SAMPLES_PER_SIDE + ix] = y;
+      heightsDm[iz * SAMPLES_PER_SIDE + ix] = Math.round(y * 10);
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+    }
+  }
+  const grid: DecodedHeightGrid = {
+    samplesPerSide: SAMPLES_PER_SIDE,
+    heightBase: 1400,
+    heightsY,
+    heightsDm,
+    minGameY: minY,
+    maxGameY: maxY,
+  };
+  const ctx = makeWorldCtx(tile, grid);
+
+  const solved = getSingleGroup(solveBridgeGroupsInWorld(ctx, true));
+  assert.equal(solved.info.desnivelRole, 'a_nivel', 'Expected straight grade-separation to stay a_nivel');
+  assert.equal(solved.info.hasObstacle, false, 'Expected depressed lower road to be skipped as obstacle');
+  assert.equal(solved.info.gapWarning, undefined, 'Expected no gap warning over full ~6.7 m trench');
+
+  const eb = solved.bridgeEdges[0];
+  assert.ok(eb && eb.ys.length >= 2, 'Expected solved bridge edge');
+  for (let i = 0; i < eb.ys.length; i++) {
+    assert.ok(
+      Math.abs(eb.ys[i] - (BASE_Y + 0.15)) <= 0.35,
+      `Expected straight a_nivel bridge vertex ${i} to stay flat near ${BASE_Y + 0.15} (outside pit), got ${eb.ys[i].toFixed(2)}`
+    );
+  }
+  assert.ok(
+    solved.info.gapMinM !== undefined && solved.info.gapMinM >= 5.5,
+    `Expected post-resolution gapMinM >= 5.5 m, got ${solved.info.gapMinM}`
+  );
+});
+
+test('h) post-resolution clearance guard reacts cleanly when lower road only descends 2.5 m', () => {
+  // Build a straight a_nivel bridge graph: [-outerX .. -8] (access), [-8 .. 8] (bridge), [8 .. outerX] (access)
+  const buildBridgeGraph = (outerX: number, initialDeckY = BASE_Y) => {
+    const xs: number[] = [];
+    for (let x = -outerX; x <= outerX; x += 4) xs.push(x);
+    if (xs[xs.length - 1] !== outerX) xs.push(outerX);
+    if (!xs.includes(-8)) xs.push(-8);
+    if (!xs.includes(8)) xs.push(8);
+    xs.sort((a, b) => a - b);
+
+    const nodes = xs.map((x, idx) => {
+      const isBridge = x >= -8 && x <= 8;
+      const isAnchor = idx === 0 || idx === xs.length - 1;
+      const y = isBridge ? initialDeckY : BASE_Y;
+      return {
+        idx,
+        wx: x,
+        wz: 0,
+        groundY: BASE_Y,
+        anchorY: BASE_Y,
+        isBridge,
+        isAnchor,
+        isJunction: false,
+        reqMinY: -Infinity,
+        reqBaseY: 0,
+        reqClr: 0,
+        hasObstacle: false,
+        obstacleKind: null as string | null,
+        obstacleOsmId: -1,
+        obstacleRoadClass: -1,
+        obstacleX: x,
+        obstacleZ: 0,
+        y,
+        envY: y,
+        capY: Infinity,
+        neighbors: [] as Array<{ to: number; ds: number; natSlope: number; isBridgeEdge: boolean }>,
+        distFromAbutment: isBridge ? 0 : Math.min(Math.abs(x + 8), Math.abs(x - 8)),
+      };
+    });
+
+    for (let i = 0; i < nodes.length - 1; i++) {
+      const ds = Math.max(0.05, nodes[i + 1].wx - nodes[i].wx);
+      const isBridgeEdge = nodes[i].isBridge && nodes[i + 1].isBridge;
+      nodes[i].neighbors.push({ to: i + 1, ds, natSlope: 0, isBridgeEdge });
+      nodes[i + 1].neighbors.push({ to: i, ds, natSlope: 0, isBridgeEdge });
+    }
+
+    const mkEdgeRef = (id: string, osmId: number, isBridge: boolean, lo: number, hi: number) => {
+      const idxs: number[] = [];
+      const dists: number[] = [];
+      for (let i = 0; i < nodes.length; i++) {
+        if (nodes[i].wx >= lo && nodes[i].wx <= hi) {
+          idxs.push(i);
+          dists.push(nodes[i].wx - lo);
+        }
+      }
+      const xsArr = Float64Array.from(idxs.map((i) => nodes[i].wx));
+      const zsArr = Float64Array.from(idxs.map(() => 0));
+      const distsArr = Float64Array.from(dists);
+      const totalLen = dists[dists.length - 1] ?? 0;
+      const road = makeRoad(
+        osmId,
+        idxs.map((i) => [nodes[i].wx, 0] as const),
+        { roadClass: 2, widthM: 8, bridge: isBridge, layer: isBridge ? 1 : 0 }
+      );
+      return {
+        seg: {
+          id,
+          osmId,
+          tileKey: '0_0',
+          tileCenterX: 0,
+          tileCenterZ: 0,
+          roadIdx: 0,
+          road,
+          isBridge,
+          isTunnel: false,
+          layer: isBridge ? 1 : 0,
+          roadClass: 2,
+          halfW: 4,
+          xs: xsArr,
+          zs: zsArr,
+          dists: distsArr,
+          totalLen,
+          minX: lo,
+          maxX: hi,
+          minZ: 0,
+          maxZ: 0,
+          startX: lo,
+          startZ: 0,
+          endX: hi,
+          endZ: 0,
+          startKey: `${lo},0`,
+          endKey: `${hi},0`,
+          startOsmKey: `${osmId}:${lo},0`,
+          endOsmKey: `${osmId}:${hi},0`,
+        },
+        nodeIndices: idxs,
+        dists,
+      };
+    };
+
+    const edgeRefs = [
+      mkEdgeRef('0_0:801', 801, false, -outerX, -8),
+      mkEdgeRef('0_0:802', 802, true, -8, 8),
+      mkEdgeRef('0_0:803', 803, false, 8, outerX),
+    ];
+    return { nodes, edgeRefs };
+  };
+
+  // Lower road at x = 0 only descends 2.5 m (short ramp capped at <= 12%).
+  const shortLowerDropEdge: SolvedGroupEdge = {
+    edgeKey: '0_0:804',
+    osmId: 804,
+    tileKey: '0_0',
+    roadIdx: 3,
+    isBridge: false,
+    layer: 0,
+    roadClass: 2,
+    halfW: 4,
+    xs: Float64Array.from([0, 0, 0]),
+    zs: Float64Array.from([-21, 0, 21]),
+    ys: Float64Array.from([BASE_Y, BASE_Y - 2.5, BASE_Y]),
+    groundYs: Float64Array.from([BASE_Y, BASE_Y, BASE_Y]),
+    dists: Float64Array.from([0, 21, 42]),
+    reqMinYs: Float64Array.from([BASE_Y, BASE_Y - 2.5, BASE_Y]),
+    totalLen: 42,
+    minClearanceM: null,
+  };
+
+  // Case 1: bridge has ample approach length (44 m -> 36 m each side, 3.0 m / 36 m = 8.3% <= 12%)
+  // Guard lifts deck minimally so gap >= 5.5 m with zero warning.
+  const gLift = buildBridgeGraph(44);
+  const resLift = applyPostResolutionGapGuard({
+    nodes: gLift.nodes,
+    edgeRefs: gLift.edgeRefs,
+    depressedEdges: [shortLowerDropEdge],
+    selfOsmIds: new Set([802]),
+    role: 'a_nivel',
+    anyObstacle: false,
+  });
+  assert.equal(resLift.gapGuardAction, 'lifted', 'Expected guard to minimally lift feasible bridge');
+  assert.equal(resLift.gapWarning, undefined, 'Expected no gap_insuficiente warning once lifted');
+  assert.ok(
+    resLift.gapMinM !== undefined && resLift.gapMinM >= 5.45,
+    `Expected lifted gap >= 5.5 m, got ${resLift.gapMinM}`
+  );
+  const centerNode = gLift.nodes.find((nd) => nd.wx === 0)!;
+  assert.ok(
+    centerNode.y >= BASE_Y + 2.95 && centerNode.y <= BASE_Y + 3.25,
+    `Expected minimal lift ~3.0 m above BASE_Y, got ${(centerNode.y - BASE_Y).toFixed(2)} m`
+  );
+
+  // Case 2: bridge approaches are too short (16 m -> 8 m each side, 3.0 m / 8 m = 37.5% > 12%)
+  // Guard cannot reach 5.5 m under 12% cap -> emits clear diagnostic warning `gap_insuficiente`.
+  const gShort = buildBridgeGraph(16);
+  const resWarn = applyPostResolutionGapGuard({
+    nodes: gShort.nodes,
+    edgeRefs: gShort.edgeRefs,
+    depressedEdges: [shortLowerDropEdge],
+    selfOsmIds: new Set([802]),
+    role: 'a_nivel',
+    anyObstacle: false,
+  });
+  assert.equal(resWarn.gapWarning, 'gap_insuficiente', 'Expected gap_insuficiente warning on very short ramp');
+  assert.equal(resWarn.gapGuardAction, 'gap_insuficiente');
+  assert.ok(
+    resWarn.gapMinM !== undefined && resWarn.gapMinM < 5.5,
+    `Expected reported gapMinM < 5.5 m, got ${resWarn.gapMinM}`
+  );
+  assert.ok(
+    resWarn.pendingNote?.includes('gap_insuficiente'),
+    `Expected pendingNote mentioning gap_insuficiente, got ${resWarn.pendingNote}`
+  );
+
+  // Case 3 (anti-floating): `a_nivel` deck pushed > 7.5 m over a surface road with no obstacle is re-seated.
+  const surfaceLowerEdge: SolvedGroupEdge = {
+    ...shortLowerDropEdge,
+    ys: Float64Array.from([BASE_Y, BASE_Y, BASE_Y]),
+    reqMinYs: Float64Array.from([BASE_Y, BASE_Y, BASE_Y]),
+  };
+  const gFloat = buildBridgeGraph(44, BASE_Y + 8.5);
+  const resReseat = applyPostResolutionGapGuard({
+    nodes: gFloat.nodes,
+    edgeRefs: gFloat.edgeRefs,
+    depressedEdges: [surfaceLowerEdge],
+    selfOsmIds: new Set([802]),
+    role: 'a_nivel',
+    anyObstacle: false,
+  });
+  assert.equal(resReseat.gapGuardAction, 'reseated_a_nivel');
+  assert.ok(
+    Math.abs(gFloat.nodes.find((nd) => nd.wx === 0)!.y - BASE_Y) < 0.01,
+    'Expected floating a_nivel deck to be re-seated at BASE_Y'
+  );
+});

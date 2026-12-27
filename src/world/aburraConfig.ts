@@ -67,6 +67,32 @@ export function getAburraRegionTeleports(): Array<{
   }));
 }
 
+export interface AburraTunnelDepressedTeleport {
+  id: string;
+  nombre: string;
+  tipo: 'tunel' | 'deprimido' | 'soterrado';
+  lat: number;
+  lng: number;
+}
+
+const ABURRA_TUNNEL_DEPRESSED_TELEPORTS: ReadonlyArray<AburraTunnelDepressedTeleport> = [
+  { id: 'tp_bulerias', nombre: 'Deprimido · Rotonda Bulerías (Av. 33)', tipo: 'deprimido', lat: 6.239244, lng: -75.590433 },
+  { id: 'tp_oriental', nombre: 'Túnel · Avenida Oriental', tipo: 'tunel', lat: 6.256973, lng: -75.567047 },
+  { id: 'tp_oriente', nombre: 'Túnel · Conexión Aburrá - Oriente', tipo: 'tunel', lat: 6.221735, lng: -75.555734 },
+  { id: 'tp_parques_rio', nombre: 'Soterrado · Parques del Río', tipo: 'soterrado', lat: 6.244146, lng: -75.579366 },
+  { id: 'tp_calle67', nombre: 'Túnel · Calle 67 (Barranquilla)', tipo: 'tunel', lat: 6.265575, lng: -75.575026 },
+  { id: 'tp_transv_inf', nombre: 'Túnel · Transversal Inferior', tipo: 'tunel', lat: 6.200423, lng: -75.564479 },
+  { id: 'tp_calle42c', nombre: 'Túnel · Calle 42C', tipo: 'tunel', lat: 6.245007, lng: -75.579931 },
+  { id: 'tp_calle49a', nombre: 'Túnel · Calle 49A', tipo: 'tunel', lat: 6.253976, lng: -75.579599 },
+  { id: 'tp_occidente', nombre: 'Soterrado · Túnel de Occidente', tipo: 'soterrado', lat: 6.301131, lng: -75.659201 },
+  { id: 'tp_cra22a', nombre: 'Deprimido · Carrera 22A', tipo: 'deprimido', lat: 6.291811, lng: -75.538132 },
+  { id: 'tp_17_35', nombre: 'Rampas/Túnel · Nivel 0 (Laureles)', tipo: 'tunel', lat: 6.218319, lng: -75.600531 },
+];
+
+export function getAburraTunnelDepressedTeleports(): AburraTunnelDepressedTeleport[] {
+  return ABURRA_TUNNEL_DEPRESSED_TELEPORTS.map((t) => ({ ...t }));
+}
+
 export interface MapCatalogEntry {
   id: MapId;
   name: string;
