@@ -14,6 +14,8 @@ lee algoritmovias.md: (adjunto imagen) descripción del problema
 
 Al leer este archivo, **debes ejecutar automáticamente el flujo completo de la sección 6** sin pedir confirmaciones innecesarias ni romper nada que ya funcione.
 
+> **Comando paralelo de túneles:** si el usuario escribe **`continuar tuneles`**, lee **`docs/aburra/tuneles/ESTADO.md`** (y solo el archivo de paso que indique `siguiente_paso`) y sigue su protocolo automático (1 paso por turno; si ya terminó todo, responde «Ya está listo el sistema de túneles.»).
+
 ---
 
 ## 2. Reglas innegociables (leer siempre primero)
