@@ -518,3 +518,286 @@ export function carveRiverbedsAndBanks(
     }
   }
 }
+
+export interface LinearWaterChannelConstraint {
+  /** Interior vertices inside a linear water channel (`d <= halfW`). */
+  insideMask: Uint8Array;
+}
+
+/**
+ * Computes the set of interior terrain vertices inside linear rivers/streams (`!w.isPolygon`)
+ * so experimental road grading never fills or raises a riverbed up to meet bridge approaches.
+ * Leaves tile border vertices unmarked to preserve seam stitching.
+ */
+export function buildLinearWaterChannelMask(
+  water: ReadonlyArray<TileWater> | undefined,
+  waterProfiles: TileWaterProfiles | null,
+  srcN: number,
+  tileSizeM: number,
+  spacingM: number
+): LinearWaterChannelConstraint | null {
+  if (!water || water.length === 0 || !waterProfiles) return null;
+  const halfTile = tileSizeM * 0.5;
+  const invSpacing = 1 / spacingM;
+  const insideMask = new Uint8Array(srcN * srcN);
+  let marked = false;
+
+  for (let wi = 0; wi < water.length; wi++) {
+    const w = water[wi];
+    if (w.isPolygon || !waterProfiles.byWaterIndex[wi]) continue;
+    const pts = w.ptsDm;
+    const n = Math.floor(pts.length / 2);
+    if (n < 2) continue;
+    const halfW = Math.max(1.2, (w.widthDm * 0.1) * 0.5);
+    const halfWSq = halfW * halfW;
+
+    for (let k = 0; k < n - 1; k++) {
+      const ax = pts[k * 2] * 0.1;
+      const az = pts[k * 2 + 1] * 0.1;
+      const bx = pts[(k + 1) * 2] * 0.1;
+      const bz = pts[(k + 1) * 2 + 1] * 0.1;
+      const vx = bx - ax;
+      const vz = bz - az;
+      const lenSq = vx * vx + vz * vz;
+      if (lenSq < 1e-5) continue;
+      const invLenSq = 1 / lenSq;
+
+      const c0 = Math.max(1, Math.floor(((ax < bx ? ax : bx) - halfW + halfTile) * invSpacing));
+      const c1 = Math.min(srcN - 2, Math.ceil(((ax > bx ? ax : bx) + halfW + halfTile) * invSpacing));
+      const r0 = Math.max(1, Math.floor(((az < bz ? az : bz) - halfW + halfTile) * invSpacing));
+      const r1 = Math.min(srcN - 2, Math.ceil(((az > bz ? az : bz) + halfW + halfTile) * invSpacing));
+
+      for (let rz = r0; rz <= r1; rz++) {
+        const gz = -halfTile + rz * spacingM;
+        const rowOff = rz * srcN;
+        for (let cx = c0; cx <= c1; cx++) {
+          const gx = -halfTile + cx * spacingM;
+          let t = ((gx - ax) * vx + (gz - az) * vz) * invLenSq;
+          if (t < 0) t = 0;
+          else if (t > 1) t = 1;
+          const dx = gx - (ax + vx * t);
+          const dz = gz - (az + vz * t);
+          if (dx * dx + dz * dz <= halfWSq) {
+            insideMask[rowOff + cx] = 1;
+            marked = true;
+          }
+        }
+      }
+    }
+  }
+
+  return marked ? { insideMask } : null;
+}
+
+/**
+ * Experimental-only riverbed carving for linear rivers and streams (`!w.isPolygon`):
+ * - Uses the exact same rendered quad elevations (including the bend-safe `WATER_MAX_SLOPE` clamp)
+ *   as `buildWaterGeometryData`.
+ * - Inside the channel (`d <= halfW`), targets `min(heightsY, rawHeightsY, waterY - 0.5 m)` so
+ *   neither bridge approach fills nor DEM bridge mounds bury the river.
+ * - Outside the channel (`halfW < d <= halfW + 28 m`), shapes smooth `1:1.5` banks downward only.
+ * - Respects `protectedMask` (actual ground roads, junctions, cut walls) and locked tile borders,
+ *   and applies a fast non-cliff floor propagation from locked vertices so carving NEVER creates
+ *   new `> 4 m` terrain jump edges (`jg > 4.0 && jg - jr >= 2.0`, invariant `I9`).
+ */
+export function carveLinearRiverbedsAndBanksExperimental(
+  heightsY: Float32Array,
+  rawHeightsY: Float32Array,
+  srcN: number,
+  tileSizeM: number,
+  spacingM: number,
+  water: ReadonlyArray<TileWater> | undefined,
+  waterProfiles: TileWaterProfiles | null,
+  protectedMask?: Uint8Array | null,
+  wallMasks?: { horiz: Uint8Array; vert: Uint8Array } | null
+): void {
+  if (!water || water.length === 0 || !waterProfiles) return;
+  const halfTile = tileSizeM * 0.5;
+  const invSpacing = 1 / spacingM;
+  const maxBankSearchM = 28.0;
+  const total = srcN * srcN;
+  const targetY = new Float32Array(heightsY);
+  let loweredAny = false;
+
+  for (let wi = 0; wi < water.length; wi++) {
+    const w = water[wi];
+    if (w.isPolygon) continue;
+    const prof = waterProfiles.byWaterIndex[wi];
+    if (!prof) continue;
+    const pts = w.ptsDm;
+    const n = Math.floor(pts.length / 2);
+    if (n < 2) continue;
+
+    const halfW = Math.max(1.2, (w.widthDm * 0.1) * 0.5);
+    const searchPad = halfW + maxBankSearchM;
+
+    const segY: number[] = new Array(n);
+    let sAccum = 0;
+    for (let k = 0; k < n; k++) {
+      const x = pts[k * 2] * 0.1;
+      const z = pts[k * 2 + 1] * 0.1;
+      if (k > 0) {
+        sAccum += Math.hypot(x - pts[(k - 1) * 2] * 0.1, z - pts[(k - 1) * 2 + 1] * 0.1);
+      }
+      segY[k] = evalLinearWaterY(prof, sAccum);
+    }
+
+    for (let k = 0; k < n - 1; k++) {
+      const ax = pts[k * 2] * 0.1;
+      const az = pts[k * 2 + 1] * 0.1;
+      const bx = pts[(k + 1) * 2] * 0.1;
+      const bz = pts[(k + 1) * 2 + 1] * 0.1;
+      const vx = bx - ax;
+      const vz = bz - az;
+      const len = Math.hypot(vx, vz);
+      if (len < 0.05) continue;
+      const invLenSq = 1 / (len * len);
+
+      let y0 = segY[k];
+      let y1 = segY[k + 1];
+      const maxDy = len * WATER_MAX_SLOPE;
+      if (Math.abs(y1 - y0) > maxDy) {
+        const mid = 0.5 * (y0 + y1);
+        const sign = y1 >= y0 ? 1 : -1;
+        y0 = mid - sign * 0.5 * maxDy;
+        y1 = mid + sign * 0.5 * maxDy;
+      }
+
+      const c0 = Math.max(1, Math.floor(((ax < bx ? ax : bx) - searchPad + halfTile) * invSpacing));
+      const c1 = Math.min(srcN - 2, Math.ceil(((ax > bx ? ax : bx) + searchPad + halfTile) * invSpacing));
+      const r0 = Math.max(1, Math.floor(((az < bz ? az : bz) - searchPad + halfTile) * invSpacing));
+      const r1 = Math.min(srcN - 2, Math.ceil(((az > bz ? az : bz) + searchPad + halfTile) * invSpacing));
+
+      for (let rz = r0; rz <= r1; rz++) {
+        const gz = -halfTile + rz * spacingM;
+        const rowOff = rz * srcN;
+        for (let cx = c0; cx <= c1; cx++) {
+          const idx = rowOff + cx;
+          if (protectedMask && protectedMask[idx]) continue;
+
+          const gx = -halfTile + cx * spacingM;
+          let t = ((gx - ax) * vx + (gz - az) * vz) * invLenSq;
+          if (t < 0) t = 0;
+          else if (t > 1) t = 1;
+          const dist = Math.hypot(gx - (ax + vx * t), gz - (az + vz * t));
+          if (dist > searchPad) continue;
+
+          const wY = y0 + (y1 - y0) * t;
+          const bedY = wY - WATER_RIVERBED_DEPTH_M;
+
+          if (dist <= halfW) {
+            const capY = rawHeightsY[idx] < bedY ? rawHeightsY[idx] : bedY;
+            if (targetY[idx] > capY) {
+              targetY[idx] = capY;
+              loweredAny = true;
+            }
+          } else {
+            const maxBankY = bedY + (dist - halfW) / WATER_BANK_RUN_PER_M;
+            if (rawHeightsY[idx] > bedY && targetY[idx] > maxBankY) {
+              targetY[idx] = maxBankY;
+              loweredAny = true;
+            }
+          }
+        }
+      }
+    }
+  }
+
+  if (!loweredAny) return;
+
+  // Enforce non-cliff continuity upward from locked border/road/wall vertices so carving never
+  // introduces new > 4 m jump edges (jg > 4.0 && jg - jr >= 2.0, invariant I9).
+  const safeY = new Float32Array(targetY);
+  const locked = new Uint8Array(total);
+  for (let r = 0; r < srcN; r++) {
+    for (let c = 0; c < srcN; c++) {
+      const idx = r * srcN + c;
+      if (
+        r === 0 ||
+        r === srcN - 1 ||
+        c === 0 ||
+        c === srcN - 1 ||
+        (protectedMask && protectedMask[idx])
+      ) {
+        locked[idx] = 1;
+        safeY[idx] = heightsY[idx];
+      }
+    }
+  }
+
+  const edgeCrossesWall = (rA: number, cA: number, rB: number, cB: number): boolean => {
+    if (!wallMasks) return false;
+    if (rA === rB) {
+      const cMin = cA < cB ? cA : cB;
+      return wallMasks.horiz[rA * (srcN - 1) + cMin] === 1;
+    }
+    const rMin = rA < rB ? rA : rB;
+    return wallMasks.vert[rMin * srcN + cA] === 1;
+  };
+
+  const enforcePair = (i: number, rI: number, cI: number, j: number, rJ: number, cJ: number): number => {
+    if (edgeCrossesWall(rI, cI, rJ, cJ)) return 0;
+    const yi = safeY[i];
+    const yj = safeY[j];
+    const diff = Math.abs(yi - yj);
+    if (diff <= 3.9) return 0;
+    const rawDiff = Math.abs(rawHeightsY[i] - rawHeightsY[j]);
+    if (rawDiff > 4.0) return 0;
+    const origDiff = Math.abs(heightsY[i] - heightsY[j]);
+    const maxAllowed = Math.max(3.9, origDiff);
+    if (diff <= maxAllowed) return 0;
+    const lo = yi < yj ? i : j;
+    if (locked[lo]) return 0;
+    const hiY = yi < yj ? yj : yi;
+    const floorY = hiY - maxAllowed;
+    const capped = floorY < heightsY[lo] ? floorY : heightsY[lo];
+    if (capped > safeY[lo] + 1e-4) {
+      const delta = capped - safeY[lo];
+      safeY[lo] = capped;
+      return delta;
+    }
+    return 0;
+  };
+
+  for (let pass = 0; pass < 24; pass++) {
+    let maxChg = 0;
+    const rev = (pass & 1) === 1;
+    if (!rev) {
+      for (let r = 0; r < srcN; r++) {
+        for (let c = 0; c < srcN; c++) {
+          const i = r * srcN + c;
+          if (c + 1 < srcN) {
+            const d = enforcePair(i, r, c, i + 1, r, c + 1);
+            if (d > maxChg) maxChg = d;
+          }
+          if (r + 1 < srcN) {
+            const d = enforcePair(i, r, c, i + srcN, r + 1, c);
+            if (d > maxChg) maxChg = d;
+          }
+        }
+      }
+    } else {
+      for (let r = srcN - 1; r >= 0; r--) {
+        for (let c = srcN - 1; c >= 0; c--) {
+          const i = r * srcN + c;
+          if (c > 0) {
+            const d = enforcePair(i, r, c, i - 1, r, c - 1);
+            if (d > maxChg) maxChg = d;
+          }
+          if (r > 0) {
+            const d = enforcePair(i, r, c, i - srcN, r - 1, c);
+            if (d > maxChg) maxChg = d;
+          }
+        }
+      }
+    }
+    if (maxChg < 0.005) break;
+  }
+
+  for (let i = 0; i < total; i++) {
+    if (!locked[i] && safeY[i] < heightsY[i]) {
+      heightsY[i] = safeY[i];
+    }
+  }
+}
+
