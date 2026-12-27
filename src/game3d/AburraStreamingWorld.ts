@@ -674,8 +674,9 @@ export class AburraStreamingWorld {
     this.scheduleDeferredCacheDrain();
   }
 
-  private isCacheEligible(key: string): boolean {
+  private isCacheEligible(key: string, isExp = false): boolean {
     if (!this.geometryCache) return false;
+    if (isExp) return true;
     if (this.spawnCacheKeys !== null) {
       return this.spawnCacheKeys.has(key);
     }
@@ -701,9 +702,10 @@ export class AburraStreamingWorld {
   private enqueueDeferredCacheWrite(
     key: string,
     cacheKey: string,
-    bundle: SerializableTileBundle
+    bundle: SerializableTileBundle,
+    isExp = false
   ): void {
-    if (!this.geometryCache || !this.isCacheEligible(key)) return;
+    if (!this.geometryCache || !this.isCacheEligible(key, isExp)) return;
     if (this.deferredCacheWriteKeys.has(cacheKey)) return;
     this.deferredCacheWriteKeys.add(cacheKey);
     this.deferredCacheWriteQueue.push({ key, cacheKey, bundle });
@@ -776,7 +778,7 @@ export class AburraStreamingWorld {
 
     const item = this.deferredCacheWriteQueue.shift()!;
     this.deferredCacheWriteKeys.delete(item.cacheKey);
-    if (!this.isCacheEligible(item.key)) {
+    if (!this.isCacheEligible(item.key, item.cacheKey.endsWith(':exp'))) {
       this.scheduleDeferredCacheDrain();
       return false;
     }
@@ -1162,7 +1164,8 @@ export class AburraStreamingWorld {
     key: string,
     ring: 'near' | 'mid',
     priority: number,
-    bypassCache = false
+    bypassCache = false,
+    allowCache = !bypassCache
   ): void {
     if (!this.geometryPool || this.disposed) return;
     const existingPending = this.pendingAsyncBuilds.get(key);
@@ -1212,7 +1215,7 @@ export class AburraStreamingWorld {
       editHash,
       isExp
     );
-    const useCache = !bypassCache && !patched.hasEdits && !isExp && Boolean(sourceHash) && this.isCacheEligible(key);
+    const useCache = allowCache && !patched.hasEdits && Boolean(sourceHash) && this.isCacheEligible(key, isExp);
 
     const record = {
       ring,
@@ -1288,7 +1291,7 @@ export class AburraStreamingWorld {
         });
         if (useCache) {
           this.geometryCacheMisses++;
-          this.enqueueDeferredCacheWrite(key, cacheKey, result.bundle);
+          this.enqueueDeferredCacheWrite(key, cacheKey, result.bundle, isExp);
         }
         pushReady(result.bundle);
       })
@@ -2599,8 +2602,8 @@ export class AburraStreamingWorld {
     const affectedArr = Array.from(affected);
     if (affectedArr.length > 0) {
       this.rebuildAffectedTiles(affectedArr, {
-        syncKeys: activeTileKey && affected.has(activeTileKey) ? [activeTileKey] : undefined,
         priorityKey: activeTileKey,
+        useCache: true,
       });
     }
   }
@@ -2622,8 +2625,8 @@ export class AburraStreamingWorld {
     if (changed.size === 0) return false;
     this.experimentalActiveTileKeys = nextSet;
     this.rebuildAffectedTiles(Array.from(changed), {
-      syncKeys: changed.has(activeTileKey) ? [activeTileKey] : undefined,
       priorityKey: activeTileKey,
+      useCache: true,
     });
     return true;
   }
@@ -2888,12 +2891,13 @@ export class AburraStreamingWorld {
    */
   rebuildAffectedTiles(
     tileKeys: ReadonlyArray<string>,
-    options?: { syncKeys?: ReadonlyArray<string>; priorityKey?: string }
+    options?: { syncKeys?: ReadonlyArray<string>; priorityKey?: string; useCache?: boolean }
   ): void {
     if (this.disposed || tileKeys.length === 0) return;
     const unique = new Set(tileKeys);
     const syncSet = new Set(options?.syncKeys ?? []);
     const priorityKey = options?.priorityKey ?? null;
+    const allowCache = options?.useCache === true;
 
     unique.forEach((key) => {
       this.cancelPendingAsyncBuild(key);
@@ -2912,7 +2916,7 @@ export class AburraStreamingWorld {
         this.mountTile(key, ring);
       } else {
         const priority = key === priorityKey ? -1000 : -500;
-        this.scheduleAsyncTileBuild(key, ring, priority, true);
+        this.scheduleAsyncTileBuild(key, ring, priority, true, allowCache);
       }
     });
     if (this.showInvariantColors && this.invariantOverlayTileKey && unique.has(this.invariantOverlayTileKey)) {

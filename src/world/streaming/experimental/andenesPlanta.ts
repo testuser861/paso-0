@@ -568,10 +568,50 @@ function collectPolysFromPolyTree(
   }
 }
 
+function simplifyRingExactCollinearMm(ring: IntPath): IntPath {
+  const n = ring.length;
+  if (n <= 3) return ring;
+  const dedup: IntPath = [];
+  for (let i = 0; i < n; i++) {
+    const p = ring[i];
+    if (dedup.length === 0 || dedup[dedup.length - 1].X !== p.X || dedup[dedup.length - 1].Y !== p.Y) {
+      dedup.push(p);
+    }
+  }
+  while (dedup.length > 1 && dedup[0].X === dedup[dedup.length - 1].X && dedup[0].Y === dedup[dedup.length - 1].Y) {
+    dedup.pop();
+  }
+  if (dedup.length <= 3) return dedup;
+  const m = dedup.length;
+  const out: IntPath = [];
+  for (let i = 0; i < m; i++) {
+    const a = dedup[(i + m - 1) % m];
+    const b = dedup[i];
+    const c = dedup[(i + 1) % m];
+    const cross = (b.X - a.X) * (c.Y - a.Y) - (b.Y - a.Y) * (c.X - a.X);
+    if (cross === 0) continue;
+    out.push(b);
+  }
+  return out.length >= 3 ? out : dedup;
+}
+
+function simplifyPathsExactCollinearMm(paths: IntPath[]): IntPath[] {
+  const out: IntPath[] = new Array(paths.length);
+  let w = 0;
+  for (let i = 0; i < paths.length; i++) {
+    const s = simplifyRingExactCollinearMm(paths[i]);
+    if (s.length >= 3) out[w++] = s;
+  }
+  out.length = w;
+  return out;
+}
+
 function unionPathsToPaths(paths: IntPath[]): IntPath[] {
   if (paths.length === 0) return [];
+  const cleaned = simplifyPathsExactCollinearMm(paths);
+  if (cleaned.length === 0) return [];
   const clipper = new ClipperLib.Clipper();
-  clipper.AddPaths(paths, ClipperLib.PolyType.ptSubject, true);
+  clipper.AddPaths(cleaned, ClipperLib.PolyType.ptSubject, true);
   const sol: IntPath[] = [];
   clipper.Execute(
     ClipperLib.ClipType.ctUnion,
@@ -3012,7 +3052,7 @@ export function alignAndClipWallsToFootprint<T extends RetainingWallPolylineLike
     if (inputs.length === 0) continue;
 
     const clipper = new ClipperLib.Clipper();
-    clipper.AddPaths(inputs, ClipperLib.PolyType.ptSubject, true);
+    clipper.AddPaths(simplifyPathsExactCollinearMm(inputs), ClipperLib.PolyType.ptSubject, true);
     const footTree = new ClipperLib.PolyTree();
     clipper.Execute(
       ClipperLib.ClipType.ctUnion,

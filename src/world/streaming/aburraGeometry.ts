@@ -46,6 +46,8 @@ import {
   computeSymmetricBorderRiverbedCaps,
   evalLinearWaterY,
   evalWaterProfileAt,
+  filterCulvertedLinearWaterExperimental,
+  stitchExperimentalLinearWaterProfiles,
   WATER_MAX_SLOPE,
   type TileWaterProfiles,
 } from './waterProfile';
@@ -6904,12 +6906,180 @@ function appendPolygonFlat(
   }
 }
 
+function pushWaterTriUp(
+  buf: ArchLayerBuffer,
+  ax: number, ay: number, az: number, au: number, av: number,
+  bx: number, by: number, bz: number, bu: number, bv: number,
+  cx: number, cy: number, cz: number, cu: number, cv: number
+): void {
+  const crossY = (bx - ax) * (cz - az) - (bz - az) * (cx - ax);
+  if (Math.abs(crossY) < 1e-6) return;
+  if (crossY <= 0) {
+    pushTri(buf, ax, ay, az, bx, by, bz, cx, cy, cz, 0, 1, 0, au, av, bu, bv, cu, cv, 1, 1, 1);
+  } else {
+    pushTri(buf, ax, ay, az, cx, cy, cz, bx, by, bz, 0, 1, 0, au, av, cu, cv, bu, bv, 1, 1, 1);
+  }
+}
+
+function appendContinuousLinearWaterRibbon(
+  buf: ArchLayerBuffer,
+  w: TileWater,
+  prof: TileWaterProfiles['byWaterIndex'][number],
+  grid: DecodedHeightGrid,
+  tileSizeM: number
+): void {
+  const pts = w.ptsDm;
+  const rawN = Math.floor(pts.length / 2);
+  if (rawN < 2) return;
+
+  // Deduplicate consecutive vertices closer than 0.05 m while preserving exact arc lengths
+  const xs: number[] = [];
+  const zs: number[] = [];
+  const sArr: number[] = [];
+  const ys: number[] = [];
+  let sAccum = 0;
+  for (let k = 0; k < rawN; k++) {
+    const x = pts[k * 2] * 0.1;
+    const z = pts[k * 2 + 1] * 0.1;
+    if (k > 0) {
+      const seg = Math.hypot(x - pts[(k - 1) * 2] * 0.1, z - pts[(k - 1) * 2 + 1] * 0.1);
+      sAccum += seg;
+      if (xs.length > 0 && Math.hypot(x - xs[xs.length - 1], z - zs[zs.length - 1]) < 0.05) {
+        if (k === rawN - 1) {
+          xs[xs.length - 1] = x;
+          zs[zs.length - 1] = z;
+          sArr[sArr.length - 1] = sAccum;
+          ys[ys.length - 1] = prof ? evalLinearWaterY(prof, sAccum) : sampleLocalTileHeightY(grid, tileSizeM, x, z);
+        }
+        continue;
+      }
+    }
+    xs.push(x);
+    zs.push(z);
+    sArr.push(sAccum);
+    ys.push(prof ? evalLinearWaterY(prof, sAccum) : sampleLocalTileHeightY(grid, tileSizeM, x, z));
+  }
+
+  const n = xs.length;
+  if (n < 2) return;
+  const halfW = Math.max(1.2, (w.widthDm * 0.1) * 0.5);
+
+  const segCount = n - 1;
+  const dirX = new Float64Array(segCount);
+  const dirZ = new Float64Array(segCount);
+  const normX = new Float64Array(segCount);
+  const normZ = new Float64Array(segCount);
+  const segLen = new Float64Array(segCount);
+  for (let k = 0; k < segCount; k++) {
+    const dx = xs[k + 1] - xs[k];
+    const dz = zs[k + 1] - zs[k];
+    const len = Math.hypot(dx, dz);
+    segLen[k] = len;
+    const inv = len > 1e-6 ? 1 / len : 0;
+    dirX[k] = dx * inv;
+    dirZ[k] = dz * inv;
+    // Left perpendicular (matches upward winding with (L0, L1, R1))
+    normX[k] = -dirZ[k];
+    normZ[k] = dirX[k];
+  }
+
+  // Per-segment start/end left/right offsets (shared exactly on miter joints, beveled on sharp turns)
+  const startLX = new Float64Array(segCount);
+  const startLZ = new Float64Array(segCount);
+  const startRX = new Float64Array(segCount);
+  const startRZ = new Float64Array(segCount);
+  const endLX = new Float64Array(segCount);
+  const endLZ = new Float64Array(segCount);
+  const endRX = new Float64Array(segCount);
+  const endRZ = new Float64Array(segCount);
+
+  startLX[0] = xs[0] + normX[0] * halfW;
+  startLZ[0] = zs[0] + normZ[0] * halfW;
+  startRX[0] = xs[0] - normX[0] * halfW;
+  startRZ[0] = zs[0] - normZ[0] * halfW;
+  endLX[segCount - 1] = xs[n - 1] + normX[segCount - 1] * halfW;
+  endLZ[segCount - 1] = zs[n - 1] + normZ[segCount - 1] * halfW;
+  endRX[segCount - 1] = xs[n - 1] - normX[segCount - 1] * halfW;
+  endRZ[segCount - 1] = zs[n - 1] - normZ[segCount - 1] * halfW;
+
+  for (let k = 1; k < n - 1; k++) {
+    const n0x = normX[k - 1], n0z = normZ[k - 1];
+    const n1x = normX[k], n1z = normZ[k];
+    const bx = n0x + n1x;
+    const bz = n0z + n1z;
+    const bLen = Math.hypot(bx, bz);
+    const minLen = segLen[k - 1] < segLen[k] ? segLen[k - 1] : segLen[k];
+    let useMiter = false;
+    let ox = 0;
+    let oz = 0;
+    if (bLen > 1e-4) {
+      const mx = bx / bLen;
+      const mz = bz / bLen;
+      const cosHalf = mx * n0x + mz * n0z;
+      const miterTooWideForShortSeg = minLen < halfW * 1.2 && cosHalf < 0.96;
+      if (cosHalf >= 0.45 && !miterTooWideForShortSeg) {
+        const scale = Math.min(2.0, 1.0 / cosHalf) * halfW;
+        ox = mx * scale;
+        oz = mz * scale;
+        useMiter = true;
+      }
+    }
+    if (useMiter) {
+      const lx = xs[k] + ox, lz = zs[k] + oz;
+      const rx = xs[k] - ox, rz = zs[k] - oz;
+      endLX[k - 1] = lx; endLZ[k - 1] = lz;
+      endRX[k - 1] = rx; endRZ[k - 1] = rz;
+      startLX[k] = lx; startLZ[k] = lz;
+      startRX[k] = rx; startRZ[k] = rz;
+    } else {
+      endLX[k - 1] = xs[k] + n0x * halfW; endLZ[k - 1] = zs[k] + n0z * halfW;
+      endRX[k - 1] = xs[k] - n0x * halfW; endRZ[k - 1] = zs[k] - n0z * halfW;
+      startLX[k] = xs[k] + n1x * halfW; startLZ[k] = zs[k] + n1z * halfW;
+      startRX[k] = xs[k] - n1x * halfW; startRZ[k] = zs[k] - n1z * halfW;
+      // Watertight bevel fan sharing exact center elevation y[k]
+      const vk = sArr[k] / 18;
+      pushWaterTriUp(
+        buf,
+        xs[k], ys[k], zs[k], 0.5, vk,
+        endLX[k - 1], ys[k], endLZ[k - 1], 0, vk,
+        startLX[k], ys[k], startLZ[k], 0, vk
+      );
+      pushWaterTriUp(
+        buf,
+        xs[k], ys[k], zs[k], 0.5, vk,
+        endRX[k - 1], ys[k], endRZ[k - 1], 1, vk,
+        startRX[k], ys[k], startRZ[k], 1, vk
+      );
+    }
+  }
+
+  for (let k = 0; k < segCount; k++) {
+    const y0 = ys[k];
+    const y1 = ys[k + 1];
+    const v0 = sArr[k] / 18;
+    const v1 = sArr[k + 1] / 18;
+    pushWaterTriUp(
+      buf,
+      startLX[k], y0, startLZ[k], 0, v0,
+      endLX[k], y1, endLZ[k], 0, v1,
+      endRX[k], y1, endRZ[k], 1, v1
+    );
+    pushWaterTriUp(
+      buf,
+      startLX[k], y0, startLZ[k], 0, v0,
+      endRX[k], y1, endRZ[k], 1, v1,
+      startRX[k], y0, startRZ[k], 1, v0
+    );
+  }
+}
+
 function buildWaterGeometryData(
   water: ReadonlyArray<TileWater>,
   grid: DecodedHeightGrid,
   tileSizeM: number,
   _gradedGrid?: DecodedHeightGrid,
-  waterProfiles?: TileWaterProfiles | null
+  waterProfiles?: TileWaterProfiles | null,
+  continuousRibbon = false
 ): RawNonIndexedGeometryData | null {
   const buf = makeLayerBuf();
   const profiles = waterProfiles ?? buildTileWaterProfiles(water, grid, tileSizeM);
@@ -6945,6 +7115,8 @@ function buildWaterGeometryData(
           pushTri(buf, a.x, ya, a.y, c.x, yc, c.y, bPt.x, yb, bPt.y, 0, 1, 0, a.x / 16, a.y / 16, c.x / 16, c.y / 16, bPt.x / 16, bPt.y / 16, 0.9, 0.96, 1.0);
         }
       }
+    } else if (continuousRibbon) {
+      appendContinuousLinearWaterRibbon(buf, w, prof, grid, tileSizeM);
     } else {
       const pts = w.ptsDm;
       const n = Math.floor(pts.length / 2);
@@ -10220,6 +10392,7 @@ function harmonizeBorderProfilePerps(
 }
 
 const sharedBridgeGroupCache = new Map<string, SolvedBridgeGroup>();
+const sharedExperimentalBridgeGroupCache = new Map<string, SolvedBridgeGroup>();
 
 function buildBridgeWorldContextForTile(
   tile: TileData,
@@ -10231,7 +10404,8 @@ function buildBridgeWorldContextForTile(
   waterProfiles: TileWaterProfiles | null,
   roadFields: RoadHeightFields,
   globalGraph: DecodedGraphBin | null | undefined,
-  extraContext?: BridgeWorldContext | null
+  extraContext?: BridgeWorldContext | null,
+  experimental = false
 ): BridgeWorldContext {
   const tilesMap = new Map<string, BridgeWorldTileEntry>();
   if (extraContext) {
@@ -10289,7 +10463,8 @@ function buildBridgeWorldContextForTile(
       addEntry(neighborTiles[d], neighbors[d]);
     }
   }
-  const groupCache = extraContext?.groupCache ?? sharedBridgeGroupCache;
+  const fallbackCache = experimental ? sharedExperimentalBridgeGroupCache : sharedBridgeGroupCache;
+  const groupCache = extraContext?.groupCache ?? fallbackCache;
   while (groupCache.size > BRIDGE_GROUP_CACHE_MAX_ENTRIES) {
     const oldest = groupCache.keys().next().value;
     if (oldest === undefined) break;
@@ -10403,7 +10578,34 @@ export function buildTileNearGeometryBundle(
       endLeg: run.endLeg,
     });
   }
-  const waterProfiles = buildTileWaterProfiles(tile.water, grid, tileSizeM);
+  const rawWaterProfiles = buildTileWaterProfiles(tile.water, grid, tileSizeM);
+  const origWaterProfiles = useExp
+    ? stitchExperimentalLinearWaterProfiles(
+        tile.water,
+        rawWaterProfiles,
+        grid,
+        tileSizeM,
+        tile.centerX,
+        tile.centerZ,
+        neighborTiles,
+        neighbors
+      )
+    : rawWaterProfiles;
+  const culvResult = useExp
+    ? filterCulvertedLinearWaterExperimental(
+        tile.water,
+        tile.centerX,
+        tile.centerZ,
+        tile,
+        neighborTiles,
+        origWaterProfiles
+      )
+    : null;
+  const effectiveWater = culvResult && culvResult.changed ? culvResult.openWater : tile.water;
+  const waterProfiles =
+    culvResult && culvResult.changed && culvResult.openProfiles
+      ? culvResult.openProfiles
+      : origWaterProfiles;
   const waterProtection = buildWaterProtectionData(
     tile.water,
     grid,
@@ -10524,7 +10726,8 @@ export function buildTileNearGeometryBundle(
     waterProfiles,
     roadFields,
     globalGraph,
-    extraBridgeContext
+    extraBridgeContext,
+    useExp
   );
   let bridgeSolve = solveBridgeProfilesFromApproaches(
     roadProfiles,
@@ -10732,7 +10935,7 @@ export function buildTileNearGeometryBundle(
   wallPolylines = wallSurfaceClip.polylines;
   const expBorderRiverCap = useExp
     ? computeSymmetricBorderRiverbedCaps(
-        tile.water,
+        effectiveWater,
         waterProfiles,
         grid.samplesPerSide,
         tileSizeM,
@@ -10754,7 +10957,7 @@ export function buildTileNearGeometryBundle(
     waterProfiles,
     extraBorderSurfaceMaxY,
     expLockedProfiles,
-    useExp ? tile.water : undefined,
+    useExp ? effectiveWater : undefined,
     expBorderRiverCap
   );
   const lifted = enforceZeroClippingPostLift(
@@ -10819,7 +11022,7 @@ export function buildTileNearGeometryBundle(
       waterProfiles,
       extraBorderSurfaceMaxY,
       expLockedProfiles,
-      useExp ? tile.water : undefined,
+      useExp ? effectiveWater : undefined,
       expBorderRiverCap
     );
     const lifted2 = enforceZeroClippingPostLift(
@@ -11118,8 +11321,9 @@ export function buildTileNearGeometryBundle(
   );
   let finalGradedHeightsY = gradedHeightsY;
   let finalGradedGrid = gradedGrid;
+  let preAbutmentSpecs: ReturnType<typeof buildOverpassAbutmentsForTrenchExperimental> | null = null;
   if (useExp) {
-    const preAbutmentSpecs = expWorldDep
+    preAbutmentSpecs = expWorldDep
       ? buildOverpassAbutmentsForTrenchExperimental({
           profiles: roadProfiles,
           depressedProfiles: expDepressedProfiles ?? new Set<number>(),
@@ -11201,20 +11405,22 @@ export function buildTileNearGeometryBundle(
   const overpassAbutmentGeom =
     useExp && expWorldDep
       ? buildOverpassAbutmentsGeometry(
-          buildOverpassAbutmentsForTrenchExperimental({
-            profiles: roadProfiles,
-            depressedProfiles: expDepressedProfiles ?? new Set<number>(),
-            junctions: junctionNetwork.junctions,
-            worldDepressedEdgesByOsm: expWorldDep.worldDepByOsm,
-            worldRoadHalfWidthByOsm: expWorldDep.worldHalfWByOsm,
-            tileCenterX: tile.centerX,
-            tileCenterZ: tile.centerZ,
-            tileSizeM,
-            gradedGrid: finalGradedGrid,
-            sampleHeightY: sampleLocalTileHeightY,
-            deckThicknessM: BRIDGE_DECK_THICKNESS_M,
-            sidewalkWidthM: SIDEWALK_WIDTH_M,
-          })
+          finalGradedGrid === gradedGrid && preAbutmentSpecs
+            ? preAbutmentSpecs
+            : buildOverpassAbutmentsForTrenchExperimental({
+                profiles: roadProfiles,
+                depressedProfiles: expDepressedProfiles ?? new Set<number>(),
+                junctions: junctionNetwork.junctions,
+                worldDepressedEdgesByOsm: expWorldDep.worldDepByOsm,
+                worldRoadHalfWidthByOsm: expWorldDep.worldHalfWByOsm,
+                tileCenterX: tile.centerX,
+                tileCenterZ: tile.centerZ,
+                tileSizeM,
+                gradedGrid: finalGradedGrid,
+                sampleHeightY: sampleLocalTileHeightY,
+                deckThicknessM: BRIDGE_DECK_THICKNESS_M,
+                sidewalkWidthM: SIDEWALK_WIDTH_M,
+              })
         )
       : null;
   const finalTunnelPortals = mergeRawNonIndexedGeometry(
@@ -11262,7 +11468,7 @@ export function buildTileNearGeometryBundle(
     wallSurfaceClip.hitsSurface,
     useExp
   );
-  const water = buildWaterGeometryData(tile.water, grid, tileSizeM, finalGradedGrid, waterProfiles);
+  const water = buildWaterGeometryData(effectiveWater, grid, tileSizeM, finalGradedGrid, waterProfiles, useExp);
   let expGreenClipIndex: GreenClipObstacleIndex | null = null;
   if (useExp) {
     const depSegs: Array<{ ax: number; az: number; ay: number; bx: number; bz: number; by: number; halfW: number }> = [];
@@ -11523,7 +11729,34 @@ export function buildTileMidGeometryBundle(
       endLeg: run.endLeg,
     });
   }
-  const waterProfiles = buildTileWaterProfiles(tile.water, grid, tileSizeM);
+  const rawWaterProfiles = buildTileWaterProfiles(tile.water, grid, tileSizeM);
+  const origWaterProfiles = useExp
+    ? stitchExperimentalLinearWaterProfiles(
+        tile.water,
+        rawWaterProfiles,
+        grid,
+        tileSizeM,
+        tile.centerX,
+        tile.centerZ,
+        neighborTiles,
+        neighbors
+      )
+    : rawWaterProfiles;
+  const culvResult = useExp
+    ? filterCulvertedLinearWaterExperimental(
+        tile.water,
+        tile.centerX,
+        tile.centerZ,
+        tile,
+        neighborTiles,
+        origWaterProfiles
+      )
+    : null;
+  const effectiveWater = culvResult && culvResult.changed ? culvResult.openWater : tile.water;
+  const waterProfiles =
+    culvResult && culvResult.changed && culvResult.openProfiles
+      ? culvResult.openProfiles
+      : origWaterProfiles;
   const waterProtection = buildWaterProtectionData(
     tile.water,
     grid,
@@ -11583,7 +11816,8 @@ export function buildTileMidGeometryBundle(
     waterProfiles,
     roadFields,
     globalGraph,
-    extraBridgeContext
+    extraBridgeContext,
+    useExp
   );
   let bridgeSolve = solveBridgeProfilesFromApproaches(
     roadProfiles,
@@ -12090,7 +12324,7 @@ export function buildTileMidGeometryBundle(
     wallSurfaceClip.hitsSurface,
     useExp
   );
-  const water = buildWaterGeometryData(tile.water, grid, tileSizeM, gradedGrid, waterProfiles);
+  const water = buildWaterGeometryData(effectiveWater, grid, tileSizeM, gradedGrid, waterProfiles, useExp);
   const green = buildGreenGeometryData(tile.green, gradedGrid, tileSizeM, 28.0, corridorInfo, 2);
   const plazas = buildPlazasGeometryData(tile.plazas ?? [], tile.green, gradedGrid, tileSizeM, 28.0, corridorInfo);
   const rail = buildRailGeometryData(tile.rail, grid, tileSizeM);

@@ -86,6 +86,82 @@ function cellKey(cx: number, cz: number): number {
   return (cx + 16384) * 32768 + (cz + 16384);
 }
 
+let greenTriStampArr = new Int32Array(4096);
+let greenTriStampToken = 0;
+let greenDepStampArr = new Int32Array(512);
+let greenDepStampToken = 0;
+
+function nextTriStamp(neededLen: number): Int32Array {
+  if (neededLen > greenTriStampArr.length) {
+    let cap = greenTriStampArr.length;
+    while (cap < neededLen) cap *= 2;
+    greenTriStampArr = new Int32Array(cap);
+    greenTriStampToken = 1;
+    return greenTriStampArr;
+  }
+  greenTriStampToken++;
+  if (greenTriStampToken >= 0x7fffffff) {
+    greenTriStampArr.fill(0);
+    greenTriStampToken = 1;
+  }
+  return greenTriStampArr;
+}
+
+function nextDepStamp(neededLen: number): Int32Array {
+  if (neededLen > greenDepStampArr.length) {
+    let cap = greenDepStampArr.length;
+    while (cap < neededLen) cap *= 2;
+    greenDepStampArr = new Int32Array(cap);
+    greenDepStampToken = 1;
+    return greenDepStampArr;
+  }
+  greenDepStampToken++;
+  if (greenDepStampToken >= 0x7fffffff) {
+    greenDepStampArr.fill(0);
+    greenDepStampToken = 1;
+  }
+  return greenDepStampArr;
+}
+
+/**
+ * Exact 2D separating-axis check between two triangles with a small safety pad (m)
+ * so cm rounding inside ClipperLib never misses a real overlap while diagonal AABB
+ * false hits skip ClipperLib entirely.
+ */
+function tri2DOverlapsTri2D(
+  a0x: number, a0z: number, a1x: number, a1z: number, a2x: number, a2z: number,
+  b0x: number, b0z: number, b1x: number, b1z: number, b2x: number, b2z: number,
+  padM = 0.02
+): boolean {
+  const sep = (
+    nx: number, nz: number,
+    p0x: number, p0z: number, p1x: number, p1z: number, p2x: number, p2z: number,
+    q0x: number, q0z: number, q1x: number, q1z: number, q2x: number, q2z: number
+  ): boolean => {
+    const nLen = Math.hypot(nx, nz);
+    if (nLen < 1e-8) return false;
+    const tol = padM * nLen;
+    const pa = p0x * nx + p0z * nz;
+    const pb = p1x * nx + p1z * nz;
+    const pc = p2x * nx + p2z * nz;
+    const pMin = pa < pb ? (pa < pc ? pa : pc) : (pb < pc ? pb : pc);
+    const pMax = pa > pb ? (pa > pc ? pa : pc) : (pb > pc ? pb : pc);
+    const qa = q0x * nx + q0z * nz;
+    const qb = q1x * nx + q1z * nz;
+    const qc = q2x * nx + q2z * nz;
+    const qMin = qa < qb ? (qa < qc ? qa : qc) : (qb < qc ? qb : qc);
+    const qMax = qa > qb ? (qa > qc ? qa : qc) : (qb > qc ? qb : qc);
+    return pMax + tol < qMin || qMax + tol < pMin;
+  };
+  if (sep(-(a1z - a0z), a1x - a0x, a0x, a0z, a1x, a1z, a2x, a2z, b0x, b0z, b1x, b1z, b2x, b2z)) return false;
+  if (sep(-(a2z - a1z), a2x - a1x, a0x, a0z, a1x, a1z, a2x, a2z, b0x, b0z, b1x, b1z, b2x, b2z)) return false;
+  if (sep(-(a0z - a2z), a0x - a2x, a0x, a0z, a1x, a1z, a2x, a2z, b0x, b0z, b1x, b1z, b2x, b2z)) return false;
+  if (sep(-(b1z - b0z), b1x - b0x, a0x, a0z, a1x, a1z, a2x, a2z, b0x, b0z, b1x, b1z, b2x, b2z)) return false;
+  if (sep(-(b2z - b1z), b2x - b1x, a0x, a0z, a1x, a1z, a2x, a2z, b0x, b0z, b1x, b1z, b2x, b2z)) return false;
+  if (sep(-(b0z - b2z), b0x - b2x, a0x, a0z, a1x, a1z, a2x, a2z, b0x, b0z, b1x, b1z, b2x, b2z)) return false;
+  return true;
+}
+
 /**
  * Builds a spatial hash index of final rendered upward triangles (roads, intersections,
  * bridges, sidewalks) plus optional open-cut depressed trench segments so green polygons
@@ -322,64 +398,77 @@ export function clipGreenTriangleByBand(
   const maxZ = az > bz ? (az > cz ? az : cz) : (bz > cz ? bz : cz);
   const minY = ay < by ? (ay < cy ? ay : cy) : (by < cy ? by : cy);
   const maxY = ay > by ? (ay > cy ? ay : cy) : (by > cy ? by : cy);
+  const triCount = index.tris.length;
+  const depCount = index.depressedSegs.length;
+  if (triCount === 0 && (!options?.clipTrenchVoid || depCount === 0)) return null;
+
   const invCell = 1 / index.cellSizeM;
   const gx0 = Math.floor(minX * invCell);
   const gx1 = Math.floor(maxX * invCell);
   const gz0 = Math.floor(minZ * invCell);
   const gz1 = Math.floor(maxZ * invCell);
+  const triMidY = (ay + by + cy) / 3;
 
-  const clipPaths: ClipperLib.IntPoint[][] = [];
-  const seen = new Set<number>();
-
-  for (let gx = gx0; gx <= gx1; gx++) {
-    for (let gz = gz0; gz <= gz1; gz++) {
-      const bucket = index.cells.get(cellKey(gx, gz));
-      if (!bucket) continue;
-      for (let bi = 0; bi < bucket.length; bi++) {
-        const ti = bucket[bi];
-        if (seen.has(ti)) continue;
-        seen.add(ti);
-        const t = index.tris[ti];
-        if (t.maxX < minX || t.minX > maxX || t.maxZ < minZ || t.minZ > maxZ) continue;
-        if (!isWithinGreenClipBand(minY, maxY, t.minY, t.maxY, t.isBridge)) continue;
-        // Refine vertical check at overlap centroid using obstacle plane height
-        const ox = Math.max(minX, t.minX) * 0.5 + Math.min(maxX, t.maxX) * 0.5;
-        const oz = Math.max(minZ, t.minZ) * 0.5 + Math.min(maxZ, t.maxZ) * 0.5;
-        const obsY = evalTriYAt(t, ox, oz);
-        const triMidY = (ay + by + cy) / 3;
-        if (!isWithinGreenClipBand(Math.min(minY, triMidY), Math.max(maxY, triMidY), Math.min(t.minY, obsY), Math.max(t.maxY, obsY), t.isBridge)) {
-          continue;
+  let clipPaths: ClipperLib.IntPoint[][] | null = null;
+  if (triCount > 0) {
+    const stamps = nextTriStamp(triCount);
+    const token = greenTriStampToken;
+    for (let gx = gx0; gx <= gx1; gx++) {
+      for (let gz = gz0; gz <= gz1; gz++) {
+        const bucket = index.cells.get(cellKey(gx, gz));
+        if (!bucket) continue;
+        for (let bi = 0; bi < bucket.length; bi++) {
+          const ti = bucket[bi];
+          if (stamps[ti] === token) continue;
+          stamps[ti] = token;
+          const t = index.tris[ti];
+          if (t.maxX < minX || t.minX > maxX || t.maxZ < minZ || t.minZ > maxZ) continue;
+          if (!isWithinGreenClipBand(minY, maxY, t.minY, t.maxY, t.isBridge)) continue;
+          // Refine vertical check at overlap centroid using obstacle plane height
+          const ox = (minX > t.minX ? minX : t.minX) * 0.5 + (maxX < t.maxX ? maxX : t.maxX) * 0.5;
+          const oz = (minZ > t.minZ ? minZ : t.minZ) * 0.5 + (maxZ < t.maxZ ? maxZ : t.maxZ) * 0.5;
+          const obsY = evalTriYAt(t, ox, oz);
+          if (!isWithinGreenClipBand(minY < triMidY ? minY : triMidY, maxY > triMidY ? maxY : triMidY, t.minY < obsY ? t.minY : obsY, t.maxY > obsY ? t.maxY : obsY, t.isBridge)) {
+            continue;
+          }
+          if (!tri2DOverlapsTri2D(ax, az, bx, bz, cx, cz, t.ax, t.az, t.bx, t.bz, t.cx, t.cz)) {
+            continue;
+          }
+          if (!clipPaths) clipPaths = [];
+          clipPaths.push(triToClipperPath(t));
         }
-        clipPaths.push(triToClipperPath(t));
       }
     }
   }
 
-  if (options?.clipTrenchVoid && index.depressedSegs.length > 0) {
-    const seenDep = new Set<number>();
-    const midY = (ay + by + cy) / 3;
+  if (options?.clipTrenchVoid && depCount > 0) {
+    const depStamps = nextDepStamp(depCount);
+    const depToken = greenDepStampToken;
     for (let gx = gx0; gx <= gx1; gx++) {
       for (let gz = gz0; gz <= gz1; gz++) {
         const bucket = index.depCells.get(cellKey(gx, gz));
         if (!bucket) continue;
         for (let bi = 0; bi < bucket.length; bi++) {
           const si = bucket[bi];
-          if (seenDep.has(si)) continue;
-          seenDep.add(si);
+          if (depStamps[si] === depToken) continue;
+          depStamps[si] = depToken;
           const s = index.depressedSegs[si];
           if (s.maxX < minX || s.minX > maxX || s.maxZ < minZ || s.minZ > maxZ) continue;
-          const depMinY = Math.min(s.ay, s.by);
-          const depMaxY = Math.max(s.ay, s.by);
-          if (midY >= depMinY - GREEN_TRENCH_VOID_BELOW_M && midY <= depMaxY + GREEN_TRENCH_VOID_ABOVE_M) {
+          const depMinY = s.ay < s.by ? s.ay : s.by;
+          const depMaxY = s.ay > s.by ? s.ay : s.by;
+          if (triMidY >= depMinY - GREEN_TRENCH_VOID_BELOW_M && triMidY <= depMaxY + GREEN_TRENCH_VOID_ABOVE_M) {
             const p = segRectToClipperPath(s);
-            if (p) clipPaths.push(p);
+            if (p) {
+              if (!clipPaths) clipPaths = [];
+              clipPaths.push(p);
+            }
           }
         }
       }
     }
   }
 
-  if (clipPaths.length === 0) return null;
+  if (!clipPaths || clipPaths.length === 0) return null;
 
   const subj = ensureCCW(toClipperPath([
     { x: ax, z: az },
@@ -421,57 +510,74 @@ export function clipCorridorGrassMedianQuad(
   const minY = Math.min(q.y0, q.y1, q.y2, q.y3);
   const maxY = Math.max(q.y0, q.y1, q.y2, q.y3);
   const midY = (q.y0 + q.y1 + q.y2 + q.y3) * 0.25;
+  const triCount = index.tris.length;
+  const depCount = index.depressedSegs.length;
+  if (triCount === 0 && depCount === 0) return null;
+
   const invCell = 1 / index.cellSizeM;
   const gx0 = Math.floor(minX * invCell);
   const gx1 = Math.floor(maxX * invCell);
   const gz0 = Math.floor(minZ * invCell);
   const gz1 = Math.floor(maxZ * invCell);
 
-  const clipPaths: ClipperLib.IntPoint[][] = [];
-  const seen = new Set<number>();
-
-  for (let gx = gx0; gx <= gx1; gx++) {
-    for (let gz = gz0; gz <= gz1; gz++) {
-      const bucket = index.cells.get(cellKey(gx, gz));
-      if (!bucket) continue;
-      for (let bi = 0; bi < bucket.length; bi++) {
-        const ti = bucket[bi];
-        if (seen.has(ti)) continue;
-        seen.add(ti);
-        const t = index.tris[ti];
-        if (t.maxX < minX || t.minX > maxX || t.maxZ < minZ || t.minZ > maxZ) continue;
-        const belowTol = t.isBridge ? GREEN_BRIDGE_BELOW_TOL_M : 0.65;
-        const aboveTol = t.isBridge ? GREEN_BRIDGE_ABOVE_TOL_M : GREEN_GROUND_ABOVE_TOL_M;
-        if (maxY < t.minY - belowTol || minY > t.maxY + aboveTol) continue;
-        clipPaths.push(triToClipperPath(t));
+  let clipPaths: ClipperLib.IntPoint[][] | null = null;
+  if (triCount > 0) {
+    const stamps = nextTriStamp(triCount);
+    const token = greenTriStampToken;
+    for (let gx = gx0; gx <= gx1; gx++) {
+      for (let gz = gz0; gz <= gz1; gz++) {
+        const bucket = index.cells.get(cellKey(gx, gz));
+        if (!bucket) continue;
+        for (let bi = 0; bi < bucket.length; bi++) {
+          const ti = bucket[bi];
+          if (stamps[ti] === token) continue;
+          stamps[ti] = token;
+          const t = index.tris[ti];
+          if (t.maxX < minX || t.minX > maxX || t.maxZ < minZ || t.minZ > maxZ) continue;
+          const belowTol = t.isBridge ? GREEN_BRIDGE_BELOW_TOL_M : 0.65;
+          const aboveTol = t.isBridge ? GREEN_BRIDGE_ABOVE_TOL_M : GREEN_GROUND_ABOVE_TOL_M;
+          if (maxY < t.minY - belowTol || minY > t.maxY + aboveTol) continue;
+          if (
+            !tri2DOverlapsTri2D(q.x0, q.z0, q.x1, q.z1, q.x2, q.z2, t.ax, t.az, t.bx, t.bz, t.cx, t.cz) &&
+            !tri2DOverlapsTri2D(q.x0, q.z0, q.x2, q.z2, q.x3, q.z3, t.ax, t.az, t.bx, t.bz, t.cx, t.cz)
+          ) {
+            continue;
+          }
+          if (!clipPaths) clipPaths = [];
+          clipPaths.push(triToClipperPath(t));
+        }
       }
     }
   }
 
-  if (index.depressedSegs.length > 0) {
-    const seenDep = new Set<number>();
+  if (depCount > 0) {
+    const depStamps = nextDepStamp(depCount);
+    const depToken = greenDepStampToken;
     for (let gx = gx0; gx <= gx1; gx++) {
       for (let gz = gz0; gz <= gz1; gz++) {
         const bucket = index.depCells.get(cellKey(gx, gz));
         if (!bucket) continue;
         for (let bi = 0; bi < bucket.length; bi++) {
           const si = bucket[bi];
-          if (seenDep.has(si)) continue;
-          seenDep.add(si);
+          if (depStamps[si] === depToken) continue;
+          depStamps[si] = depToken;
           const s = index.depressedSegs[si];
           if (s.maxX < minX || s.minX > maxX || s.maxZ < minZ || s.minZ > maxZ) continue;
-          const depMinY = Math.min(s.ay, s.by);
-          const depMaxY = Math.max(s.ay, s.by);
+          const depMinY = s.ay < s.by ? s.ay : s.by;
+          const depMaxY = s.ay > s.by ? s.ay : s.by;
           if (midY >= depMinY - GREEN_TRENCH_VOID_BELOW_M && midY <= depMaxY + GREEN_TRENCH_VOID_ABOVE_M) {
             const p = segRectToClipperPath(s);
-            if (p) clipPaths.push(p);
+            if (p) {
+              if (!clipPaths) clipPaths = [];
+              clipPaths.push(p);
+            }
           }
         }
       }
     }
   }
 
-  if (clipPaths.length === 0) return null;
+  if (!clipPaths || clipPaths.length === 0) return null;
 
   const subj = ensureCCW(toClipperPath([
     { x: q.x0, z: q.z0 },

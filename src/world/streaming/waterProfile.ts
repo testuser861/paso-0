@@ -1,5 +1,5 @@
 import { sampleHeightGridBilinear } from './aburraReaders';
-import type { DecodedHeightGrid, TileWater } from './types';
+import type { DecodedHeightGrid, RenderRoad, TileBuilding, TilePlaza, TileWater } from './types';
 
 /** Maximum allowed slope on any generated water triangle (strictly under 2%). */
 export const WATER_MAX_SLOPE = 0.018;
@@ -691,6 +691,29 @@ export function evalRiverbedCapAtPoint(
  * is lowered ONLY when both adjacent tiles contain water at that seam point, taking `min(capA, capB)`
  * so neither side builds an earthen dam across a river and zero seam cracks appear.
  */
+const neighborWaterProfileCache = new WeakMap<
+  ReadonlyArray<TileWater>,
+  WeakMap<DecodedHeightGrid, { tileSizeM: number; profiles: TileWaterProfiles }>
+>();
+
+function getCachedNeighborWaterProfiles(
+  nWater: ReadonlyArray<TileWater>,
+  nGrid: DecodedHeightGrid,
+  tileSizeM: number
+): TileWaterProfiles {
+  let byGrid = neighborWaterProfileCache.get(nWater);
+  if (byGrid) {
+    const hit = byGrid.get(nGrid);
+    if (hit && hit.tileSizeM === tileSizeM) return hit.profiles;
+  } else {
+    byGrid = new WeakMap();
+    neighborWaterProfileCache.set(nWater, byGrid);
+  }
+  const profiles = buildTileWaterProfiles(nWater, nGrid, tileSizeM);
+  byGrid.set(nGrid, { tileSizeM, profiles });
+  return profiles;
+}
+
 export function computeSymmetricBorderRiverbedCaps(
   tileWater: ReadonlyArray<TileWater> | undefined,
   tileWaterProfiles: TileWaterProfiles | null,
@@ -730,7 +753,7 @@ export function computeSymmetricBorderRiverbedCaps(
     const nGrid = neighborGrids[side];
     const nWater = nTile?.water;
     if (!nWater || nWater.length === 0 || !nGrid) continue;
-    const nProfiles = buildTileWaterProfiles(nWater, nGrid, tileSizeM);
+    const nProfiles = getCachedNeighborWaterProfiles(nWater, nGrid, tileSizeM);
     for (let i = 1; i < maxIdx; i++) {
       const coord = -halfTile + i * spacingM;
       let idx = 0;
@@ -831,7 +854,9 @@ export function carveLinearRiverbedsAndBanksExperimental(
     if (n < 2) continue;
 
     const halfW = Math.max(1.2, (w.widthDm * 0.1) * 0.5);
-    const searchPad = halfW + maxBankSearchM;
+    const bedPad = Math.min(2.0, spacingM * 0.5);
+    const flatHalfW = halfW + bedPad;
+    const searchPad = flatHalfW + maxBankSearchM;
 
     const segY: number[] = new Array(n);
     let sAccum = 0;
@@ -855,15 +880,8 @@ export function carveLinearRiverbedsAndBanksExperimental(
       if (len < 0.05) continue;
       const invLenSq = 1 / (len * len);
 
-      let y0 = segY[k];
-      let y1 = segY[k + 1];
-      const maxDy = len * WATER_MAX_SLOPE;
-      if (Math.abs(y1 - y0) > maxDy) {
-        const mid = 0.5 * (y0 + y1);
-        const sign = y1 >= y0 ? 1 : -1;
-        y0 = mid - sign * 0.5 * maxDy;
-        y1 = mid + sign * 0.5 * maxDy;
-      }
+      const y0 = segY[k];
+      const y1 = segY[k + 1];
 
       const c0 = Math.max(1, Math.floor(((ax < bx ? ax : bx) - searchPad + halfTile) * invSpacing));
       const c1 = Math.min(srcN - 2, Math.ceil(((ax > bx ? ax : bx) + searchPad + halfTile) * invSpacing));
@@ -887,15 +905,15 @@ export function carveLinearRiverbedsAndBanksExperimental(
           const wY = y0 + (y1 - y0) * t;
           const bedY = wY - WATER_RIVERBED_DEPTH_M;
 
-          if (dist <= halfW) {
-            inChannel[idx] = 1;
+          if (dist <= flatHalfW) {
+            if (dist <= halfW) inChannel[idx] = 1;
             const capY = rawHeightsY[idx] < bedY ? rawHeightsY[idx] : bedY;
             if (targetY[idx] > capY) {
               targetY[idx] = capY;
               loweredAny = true;
             }
           } else {
-            const maxBankY = bedY + (dist - halfW) * bankRisePerM;
+            const maxBankY = bedY + (dist - flatHalfW) * bankRisePerM;
             if (rawHeightsY[idx] > bedY && targetY[idx] > maxBankY) {
               targetY[idx] = maxBankY;
               loweredAny = true;
@@ -1013,4 +1031,790 @@ export function carveLinearRiverbedsAndBanksExperimental(
     }
   }
 }
+
+/** Half-length around a ground crossing / building / plaza hit treated as an underground culvert. */
+export const CULVERT_HALF_LEN_M = 32.0;
+/** Half-length around a bridge/elevated crossing where an open bridge keeps the stream open. */
+export const OPEN_BRIDGE_HALF_LEN_M = 24.0;
+/** Sub-segment sampling spacing when splitting linear streams into open vs culverted spans. */
+export const CULVERT_SUBDIV_M = 4.0;
+
+export interface CulvertNeighborTileLike {
+  centerX: number;
+  centerZ: number;
+  water?: ReadonlyArray<TileWater>;
+  renderRoads?: ReadonlyArray<RenderRoad>;
+  buildings?: ReadonlyArray<TileBuilding>;
+  plazas?: ReadonlyArray<TilePlaza>;
+}
+
+export interface CulvertFilterResult {
+  openWater: TileWater[];
+  openProfiles?: TileWaterProfiles | null;
+  changed: boolean;
+}
+
+function pointInPolyDmWorld(
+  wx: number,
+  wz: number,
+  cx: number,
+  cz: number,
+  polyDm: ReadonlyArray<number>
+): boolean {
+  const n = Math.floor(polyDm.length / 2);
+  if (n < 3) return false;
+  let inside = false;
+  for (let i = 0, j = n - 1; i < n; j = i++) {
+    const xi = cx + polyDm[i * 2] * 0.1;
+    const zi = cz + polyDm[i * 2 + 1] * 0.1;
+    const xj = cx + polyDm[j * 2] * 0.1;
+    const zj = cz + polyDm[j * 2 + 1] * 0.1;
+    if ((zi > wz) !== (zj > wz) && wx < ((xj - xi) * (wz - zi)) / (zj - zi + 1e-12) + xi) {
+      inside = !inside;
+    }
+  }
+  return inside;
+}
+
+function segHitOrClose(
+  ax: number,
+  az: number,
+  bx: number,
+  bz: number,
+  cx: number,
+  cz: number,
+  dx: number,
+  dz: number
+): [number, number] | null {
+  const minAX = ax < bx ? ax : bx;
+  const maxAX = ax > bx ? ax : bx;
+  const minCX = cx < dx ? cx : dx;
+  const maxCX = cx > dx ? cx : dx;
+  if (maxAX + 0.15 < minCX || maxCX + 0.15 < minAX) return null;
+  const minAZ = az < bz ? az : bz;
+  const maxAZ = az > bz ? az : bz;
+  const minCZ = cz < dz ? cz : dz;
+  const maxCZ = cz > dz ? cz : dz;
+  if (maxAZ + 0.15 < minCZ || maxCZ + 0.15 < minAZ) return null;
+
+  const rX = bx - ax;
+  const rZ = bz - az;
+  const sX = dx - cx;
+  const sZ = dz - cz;
+  const denom = rX * sZ - rZ * sX;
+  if (Math.abs(denom) >= 1e-8) {
+    const qpx = cx - ax;
+    const qpz = cz - az;
+    const t = (qpx * sZ - qpz * sX) / denom;
+    const u = (qpx * rZ - qpz * rX) / denom;
+    if (t >= -1e-4 && t <= 1.0001 && u >= -1e-4 && u <= 1.0001) {
+      return [ax + t * rX, az + t * rZ];
+    }
+  }
+
+  // Fallback for collinear / grazing / shared-vertex cases within 0.15 m
+  const tolSq = 0.0225;
+  const checkPtOnSeg = (
+    px: number,
+    pz: number,
+    sx: number,
+    sz: number,
+    ex: number,
+    ez: number
+  ): [number, number] | null => {
+    const vx = ex - sx;
+    const vz = ez - sz;
+    const l2 = vx * vx + vz * vz;
+    let t = l2 > 1e-8 ? ((px - sx) * vx + (pz - sz) * vz) / l2 : 0;
+    if (t < 0) t = 0;
+    else if (t > 1) t = 1;
+    const hx = sx + vx * t;
+    const hz = sz + vz * t;
+    const dxp = px - hx;
+    const dzp = pz - hz;
+    return dxp * dxp + dzp * dzp <= tolSq ? [hx, hz] : null;
+  };
+  return (
+    checkPtOnSeg(ax, az, cx, cz, dx, dz) ??
+    checkPtOnSeg(bx, bz, cx, cz, dx, dz) ??
+    checkPtOnSeg(cx, cz, ax, az, bx, bz) ??
+    checkPtOnSeg(dx, dz, ax, az, bx, bz)
+  );
+}
+
+/**
+ * Experimental-only detector for underground/culverted spans of non-river linear streams (`!w.isPolygon && !w.isRiver`).
+ * Because baked `TileWater` has no `tunnel=culvert` flag, detects underground flow from surface evidence in world space
+ * using the current tile and its neighbor tiles (symmetric across tile borders):
+ * - Ground-level roads/footpaths (`!bridge && !tunnel && layer <= 0`) crossing the stream at grade.
+ * - Stream points passing directly beneath buildings (`tile.buildings`) or plazas (`tile.plazas`).
+ * - Real bridges (`bridge === true || layer >= 1`) crossing the stream keep their span open.
+ * Never affects polygon rivers (e.g. Río Medellín) or `isRiver === true` waterways.
+ */
+export function filterCulvertedLinearWaterExperimental(
+  water: ReadonlyArray<TileWater> | undefined,
+  centerX: number,
+  centerZ: number,
+  tile: CulvertNeighborTileLike | null | undefined,
+  neighborTiles?: {
+    north?: CulvertNeighborTileLike | null;
+    south?: CulvertNeighborTileLike | null;
+    west?: CulvertNeighborTileLike | null;
+    east?: CulvertNeighborTileLike | null;
+    nw?: CulvertNeighborTileLike | null;
+    ne?: CulvertNeighborTileLike | null;
+    sw?: CulvertNeighborTileLike | null;
+    se?: CulvertNeighborTileLike | null;
+  } | null,
+  origProfiles?: TileWaterProfiles | null
+): CulvertFilterResult {
+  if (!water || water.length === 0) return { openWater: [], changed: false };
+  let minWX = Infinity;
+  let maxWX = -Infinity;
+  let minWZ = Infinity;
+  let maxWZ = -Infinity;
+  let hasCandidate = false;
+
+  for (let wi = 0; wi < water.length; wi++) {
+    const w = water[wi];
+    if (w.isPolygon || w.isRiver || w.ptsDm.length < 4) continue;
+    hasCandidate = true;
+    const pts = w.ptsDm;
+    for (let i = 0; i < pts.length; i += 2) {
+      const wx = centerX + pts[i] * 0.1;
+      const wz = centerZ + pts[i + 1] * 0.1;
+      if (wx < minWX) minWX = wx;
+      if (wx > maxWX) maxWX = wx;
+      if (wz < minWZ) minWZ = wz;
+      if (wz > maxWZ) maxWZ = wz;
+    }
+  }
+  if (!hasCandidate) {
+    return { openWater: water as TileWater[], changed: false };
+  }
+
+  const pad = CULVERT_HALF_LEN_M + 2.0;
+  const searchMinX = minWX - pad;
+  const searchMaxX = maxWX + pad;
+  const searchMinZ = minWZ - pad;
+  const searchMaxZ = maxWZ + pad;
+
+  const sources: CulvertNeighborTileLike[] = [];
+  if (tile) sources.push(tile);
+  if (neighborTiles) {
+    const dirs: Array<keyof typeof neighborTiles> = ['north', 'south', 'west', 'east', 'nw', 'ne', 'sw', 'se'];
+    for (let i = 0; i < dirs.length; i++) {
+      const nt = neighborTiles[dirs[i]];
+      if (nt) sources.push(nt);
+    }
+  }
+
+  const culvByOsm = new Map<number, number[]>();
+  const brByOsm = new Map<number, number[]>();
+  const unkeyedCulv: number[] = [];
+  const unkeyedBr: number[] = [];
+  const pushHit = (map: Map<number, number[]>, unkeyed: number[], osmId: number, x: number, z: number) => {
+    if (osmId > 0) {
+      let arr = map.get(osmId);
+      if (!arr) {
+        arr = [];
+        map.set(osmId, arr);
+      }
+      arr.push(x, z);
+    } else {
+      unkeyed.push(x, z);
+    }
+  };
+
+  const candOsmSet = new Set<number>();
+  let hasUnkeyedCandidate = false;
+  for (let wi = 0; wi < water.length; wi++) {
+    const w = water[wi];
+    if (w.isPolygon || w.isRiver || w.ptsDm.length < 4) continue;
+    if (w.osmId > 0) candOsmSet.add(w.osmId);
+    else hasUnkeyedCandidate = true;
+  }
+
+  for (let si = 0; si < sources.length; si++) {
+    const src = sources[si];
+    const sw = src.water;
+    if (!sw || sw.length === 0) continue;
+    const scx = src.centerX;
+    const scz = src.centerZ;
+    const roads = src.renderRoads;
+    const buildings = src.buildings;
+    const plazas = src.plazas;
+
+    for (let wi = 0; wi < sw.length; wi++) {
+      const w = sw[wi];
+      if (w.isPolygon || w.isRiver || w.ptsDm.length < 4) continue;
+      if (w.osmId > 0 ? !candOsmSet.has(w.osmId) : !hasUnkeyedCandidate) continue;
+      const wPts = w.ptsDm;
+      const wn = Math.floor(wPts.length / 2);
+
+      // Compute world bbox of stream piece to skip far neighbor pieces quickly
+      let wMinX = Infinity, wMaxX = -Infinity, wMinZ = Infinity, wMaxZ = -Infinity;
+      for (let i = 0; i < wn; i++) {
+        const wx = scx + wPts[i * 2] * 0.1;
+        const wz = scz + wPts[i * 2 + 1] * 0.1;
+        if (wx < wMinX) wMinX = wx;
+        if (wx > wMaxX) wMaxX = wx;
+        if (wz < wMinZ) wMinZ = wz;
+        if (wz > wMaxZ) wMaxZ = wz;
+      }
+      if (wMaxX < searchMinX || wMinX > searchMaxX || wMaxZ < searchMinZ || wMinZ > searchMaxZ) continue;
+
+      if (roads && roads.length > 0) {
+        for (let ri = 0; ri < roads.length; ri++) {
+          const r = roads[ri];
+          const isBridgeOpen = r.bridge || r.layer >= 1;
+          const isGroundCulv = !isBridgeOpen && !r.tunnel && r.layer <= 0;
+          if (!isBridgeOpen && !isGroundCulv) continue;
+          const rPts = r.ptsDm;
+          const rn = Math.floor(rPts.length / 2);
+          if (rn < 2) continue;
+
+          let rMinX = Infinity, rMaxX = -Infinity, rMinZ = Infinity, rMaxZ = -Infinity;
+          for (let i = 0; i < rn; i++) {
+            const rx = scx + rPts[i * 2] * 0.1;
+            const rz = scz + rPts[i * 2 + 1] * 0.1;
+            if (rx < rMinX) rMinX = rx;
+            if (rx > rMaxX) rMaxX = rx;
+            if (rz < rMinZ) rMinZ = rz;
+            if (rz > rMaxZ) rMaxZ = rz;
+          }
+          if (rMaxX + 0.15 < wMinX || rMinX - 0.15 > wMaxX || rMaxZ + 0.15 < wMinZ || rMinZ - 0.15 > wMaxZ) {
+            continue;
+          }
+
+          for (let k = 0; k < wn - 1; k++) {
+            const ax = scx + wPts[k * 2] * 0.1;
+            const az = scz + wPts[k * 2 + 1] * 0.1;
+            const bx = scx + wPts[(k + 1) * 2] * 0.1;
+            const bz = scz + wPts[(k + 1) * 2 + 1] * 0.1;
+            for (let j = 0; j < rn - 1; j++) {
+              const cx = scx + rPts[j * 2] * 0.1;
+              const cz = scz + rPts[j * 2 + 1] * 0.1;
+              const dx = scx + rPts[(j + 1) * 2] * 0.1;
+              const dz = scz + rPts[(j + 1) * 2 + 1] * 0.1;
+              const hit = segHitOrClose(ax, az, bx, bz, cx, cz, dx, dz);
+              if (!hit) continue;
+              if (hit[0] < searchMinX || hit[0] > searchMaxX || hit[1] < searchMinZ || hit[1] > searchMaxZ) continue;
+              if (isBridgeOpen) {
+                pushHit(brByOsm, unkeyedBr, w.osmId, hit[0], hit[1]);
+              } else {
+                pushHit(culvByOsm, unkeyedCulv, w.osmId, hit[0], hit[1]);
+              }
+            }
+          }
+        }
+      }
+
+      // Check stream centerlines passing directly underneath buildings or plazas
+      if ((buildings && buildings.length > 0) || (plazas && plazas.length > 0)) {
+        const hitPolys: Array<{ pts: ReadonlyArray<number>; minX: number; maxX: number; minZ: number; maxZ: number }> = [];
+        const addPolyList = (list: ReadonlyArray<ReadonlyArray<number>> | undefined) => {
+          if (!list) return;
+          for (let pi = 0; pi < list.length; pi++) {
+            const p = list[pi];
+            if (!p || p.length < 6) continue;
+            let pMinX = Infinity, pMaxX = -Infinity, pMinZ = Infinity, pMaxZ = -Infinity;
+            for (let i = 0; i < p.length; i += 2) {
+              const px = scx + p[i] * 0.1;
+              const pz = scz + p[i + 1] * 0.1;
+              if (px < pMinX) pMinX = px;
+              if (px > pMaxX) pMaxX = px;
+              if (pz < pMinZ) pMinZ = pz;
+              if (pz > pMaxZ) pMaxZ = pz;
+            }
+            if (pMaxX < wMinX || pMinX > wMaxX || pMaxZ < wMinZ || pMinZ > wMaxZ) continue;
+            if (pMaxX < searchMinX || pMinX > searchMaxX || pMaxZ < searchMinZ || pMinZ > searchMaxZ) continue;
+            hitPolys.push({ pts: p, minX: pMinX, maxX: pMaxX, minZ: pMinZ, maxZ: pMaxZ });
+          }
+        };
+        if (buildings) addPolyList(buildings.map((b) => b.polyDm));
+        if (plazas) addPolyList(plazas.map((pl) => pl.ptsDm));
+
+        if (hitPolys.length > 0) {
+          for (let k = 0; k < wn - 1; k++) {
+            const ax = scx + wPts[k * 2] * 0.1;
+            const az = scz + wPts[k * 2 + 1] * 0.1;
+            const bx = scx + wPts[(k + 1) * 2] * 0.1;
+            const bz = scz + wPts[(k + 1) * 2 + 1] * 0.1;
+            const len = Math.hypot(bx - ax, bz - az);
+            const steps = Math.max(1, Math.ceil(len / CULVERT_SUBDIV_M));
+            for (let st = 0; st <= steps; st++) {
+              const f = st / steps;
+              const px = ax + (bx - ax) * f;
+              const pz = az + (bz - az) * f;
+              if (px < searchMinX || px > searchMaxX || pz < searchMinZ || pz > searchMaxZ) continue;
+              for (let hi = 0; hi < hitPolys.length; hi++) {
+                const hp = hitPolys[hi];
+                if (px < hp.minX || px > hp.maxX || pz < hp.minZ || pz > hp.maxZ) continue;
+                if (pointInPolyDmWorld(px, pz, scx, scz, hp.pts)) {
+                  pushHit(culvByOsm, unkeyedCulv, w.osmId, px, pz);
+                  break;
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  if (culvByOsm.size === 0 && unkeyedCulv.length === 0) {
+    return { openWater: water as TileWater[], changed: false };
+  }
+
+  const culvRadSq = CULVERT_HALF_LEN_M * CULVERT_HALF_LEN_M;
+  const brRadSq = OPEN_BRIDGE_HALF_LEN_M * OPEN_BRIDGE_HALF_LEN_M;
+  const minDistSq = (arr: number[] | undefined, wx: number, wz: number): number => {
+    if (!arr || arr.length === 0) return Infinity;
+    let best = Infinity;
+    for (let i = 0; i < arr.length; i += 2) {
+      const dx = wx - arr[i];
+      const dz = wz - arr[i + 1];
+      const d2 = dx * dx + dz * dz;
+      if (d2 < best) best = d2;
+    }
+    return best;
+  };
+
+  const openWater: TileWater[] = [];
+  const openByWaterIndex: Array<WaterAxisProfile | null> = [];
+  const openPolygons: WaterAxisProfile[] = [];
+  let changed = false;
+
+  const pushEntry = (item: TileWater, prof: WaterAxisProfile | null) => {
+    openWater.push(item);
+    openByWaterIndex.push(prof);
+    if (item.isPolygon && prof) openPolygons.push(prof);
+  };
+
+  const shiftProfileForRun = (origProf: WaterAxisProfile | null, sStart: number, sEnd: number): WaterAxisProfile | null => {
+    if (!origProf) return null;
+    if (origProf.isPolygon) return origProf;
+    const len = origProf.stationsS.length;
+    const shifted = new Float32Array(len);
+    for (let i = 0; i < len; i++) shifted[i] = origProf.stationsS[i] - sStart;
+    return {
+      isPolygon: false,
+      originX: origProf.originX,
+      originZ: origProf.originZ,
+      axisX: origProf.axisX,
+      axisZ: origProf.axisZ,
+      minS: 0,
+      maxS: Math.max(0, sEnd - sStart),
+      stationsS: shifted,
+      waterY: origProf.waterY,
+      minX: origProf.minX,
+      maxX: origProf.maxX,
+      minZ: origProf.minZ,
+      maxZ: origProf.maxZ,
+    };
+  };
+
+  for (let wi = 0; wi < water.length; wi++) {
+    const w = water[wi];
+    const origProf = origProfiles?.byWaterIndex[wi] ?? null;
+    if (w.isPolygon || w.isRiver || w.ptsDm.length < 4) {
+      pushEntry(w, origProf);
+      continue;
+    }
+    const cp = w.osmId > 0 ? culvByOsm.get(w.osmId) : unkeyedCulv;
+    if (!cp || cp.length === 0) {
+      pushEntry(w, origProf);
+      continue;
+    }
+    const bp = w.osmId > 0 ? brByOsm.get(w.osmId) : unkeyedBr;
+
+    const pts = w.ptsDm;
+    const n = Math.floor(pts.length / 2);
+    let anyCulverted = false;
+    let currentPts: number[] | null = null;
+    let currentStartS = 0;
+    let currentEndS = 0;
+    const emitted: Array<{ item: TileWater; sStart: number; sEnd: number }> = [];
+
+    const flushRun = () => {
+      if (currentPts && currentPts.length >= 4) {
+        emitted.push({
+          item: {
+            osmId: w.osmId,
+            isRiver: w.isRiver,
+            isPolygon: w.isPolygon,
+            widthDm: w.widthDm,
+            name: w.name,
+            ptsDm: currentPts,
+          },
+          sStart: currentStartS,
+          sEnd: currentEndS,
+        });
+      }
+      currentPts = null;
+    };
+
+    let sAccum = 0;
+    for (let k = 0; k < n - 1; k++) {
+      const axDm = pts[k * 2];
+      const azDm = pts[k * 2 + 1];
+      const bxDm = pts[(k + 1) * 2];
+      const bzDm = pts[(k + 1) * 2 + 1];
+      const ax = centerX + axDm * 0.1;
+      const az = centerZ + azDm * 0.1;
+      const bx = centerX + bxDm * 0.1;
+      const bz = centerZ + bzDm * 0.1;
+      const len = Math.hypot(bx - ax, bz - az);
+      const steps = Math.max(1, Math.ceil(len / CULVERT_SUBDIV_M));
+
+      // Coalesce consecutive open sub-steps within segment k so open stretches emit minimal quads
+      let openF0 = -1;
+      let openF1 = -1;
+      const emitSubSpan = (f0: number, f1: number) => {
+        const p0x = Math.round(axDm + (bxDm - axDm) * f0);
+        const p0z = Math.round(azDm + (bzDm - azDm) * f0);
+        const p1x = Math.round(axDm + (bxDm - axDm) * f1);
+        const p1z = Math.round(azDm + (bzDm - azDm) * f1);
+        const spanS0 = sAccum + len * f0;
+        const spanS1 = sAccum + len * f1;
+        if (!currentPts) {
+          currentPts = [p0x, p0z, p1x, p1z];
+          currentStartS = spanS0;
+          currentEndS = spanS1;
+        } else {
+          const run: number[] = currentPts;
+          const lp = run.length;
+          if (run[lp - 2] !== p0x || run[lp - 1] !== p0z) {
+            flushRun();
+            currentPts = [p0x, p0z, p1x, p1z];
+            currentStartS = spanS0;
+            currentEndS = spanS1;
+          } else if (run[lp - 2] !== p1x || run[lp - 1] !== p1z) {
+            run.push(p1x, p1z);
+            currentEndS = spanS1;
+          }
+        }
+      };
+
+      for (let st = 0; st < steps; st++) {
+        const f0 = st / steps;
+        const f1 = (st + 1) / steps;
+        const fm = 0.5 * (f0 + f1);
+        const mx = ax + (bx - ax) * fm;
+        const mz = az + (bz - az) * fm;
+        const dCulvSq = minDistSq(cp, mx, mz);
+        const dBrSq = minDistSq(bp, mx, mz);
+        const isCulv = dCulvSq <= culvRadSq && !(dBrSq <= brRadSq && dBrSq <= dCulvSq);
+        if (isCulv) {
+          anyCulverted = true;
+          if (openF0 >= 0) {
+            emitSubSpan(openF0, openF1);
+            openF0 = -1;
+            openF1 = -1;
+          }
+          flushRun();
+        } else {
+          if (openF0 < 0) openF0 = f0;
+          openF1 = f1;
+        }
+      }
+      if (openF0 >= 0) {
+        emitSubSpan(openF0, openF1);
+      }
+      sAccum += len;
+    }
+    flushRun();
+
+    if (!anyCulverted) {
+      pushEntry(w, origProf);
+    } else {
+      changed = true;
+      for (let ei = 0; ei < emitted.length; ei++) {
+        const em = emitted[ei];
+        pushEntry(em.item, shiftProfileForRun(origProf, em.sStart, em.sEnd));
+      }
+    }
+  }
+
+  return {
+    openWater,
+    openProfiles: origProfiles ? { byWaterIndex: openByWaterIndex, polygons: openPolygons } : null,
+    changed,
+  };
+}
+
+/**
+ * Experimental-only continuous profile builder for linear rivers and streams (`!w.isPolygon`).
+ * - Stitches border endpoints symmetrically with cardinal neighbors using `min(yA, yB)` so
+ *   adjacent tiles share the exact same water elevation at their seam (`0.00 m` vertical step).
+ * - Smooths major valley rivers (`w.isRiver === true`) into a continuous, monotonically
+ *   non-increasing curve whose segment slopes stay gently capped (<= max(1.8%, totalDrop/totalLen))
+ *   without breaking segments into disconnected floating slabs.
+ * - Preserves polygon water profiles and classic `buildTileWaterProfiles` output unchanged.
+ */
+export function stitchExperimentalLinearWaterProfiles(
+  water: ReadonlyArray<TileWater> | undefined,
+  origProfiles: TileWaterProfiles,
+  grid: DecodedHeightGrid,
+  tileSizeM: number,
+  centerX: number,
+  centerZ: number,
+  neighborTiles?: {
+    north?: { centerX: number; centerZ: number; water?: ReadonlyArray<TileWater> } | null;
+    south?: { centerX: number; centerZ: number; water?: ReadonlyArray<TileWater> } | null;
+    west?: { centerX: number; centerZ: number; water?: ReadonlyArray<TileWater> } | null;
+    east?: { centerX: number; centerZ: number; water?: ReadonlyArray<TileWater> } | null;
+  } | null,
+  neighborGrids?: {
+    north?: DecodedHeightGrid | null;
+    south?: DecodedHeightGrid | null;
+    west?: DecodedHeightGrid | null;
+    east?: DecodedHeightGrid | null;
+  } | null
+): TileWaterProfiles {
+  if (!water || water.length === 0) return origProfiles;
+  const halfTile = tileSizeM * 0.5;
+  const borderTolM = 0.5;
+  const matchTolSq = 0.6 * 0.6;
+
+  // Pre-fetch cached raw profiles for cardinal neighbors (commutative: neither side depends on the other's stitch)
+  type NeighborEntry = {
+    cx: number;
+    cz: number;
+    water: ReadonlyArray<TileWater>;
+    profiles: TileWaterProfiles;
+  };
+  const nEntries: NeighborEntry[] = [];
+  if (neighborTiles && neighborGrids) {
+    const sides: Array<'north' | 'south' | 'west' | 'east'> = ['north', 'south', 'west', 'east'];
+    for (let si = 0; si < sides.length; si++) {
+      const side = sides[si];
+      const nt = neighborTiles[side];
+      const ng = neighborGrids[side];
+      if (!nt || !nt.water || nt.water.length === 0 || !ng) continue;
+      nEntries.push({
+        cx: nt.centerX,
+        cz: nt.centerZ,
+        water: nt.water,
+        profiles: getCachedNeighborWaterProfiles(nt.water, ng, tileSizeM),
+      });
+    }
+  }
+
+  const findNeighborBorderY = (
+    w: TileWater,
+    wx: number,
+    wz: number
+  ): number | null => {
+    let bestSameOsm = Infinity;
+    let bestAny = Infinity;
+    for (let ni = 0; ni < nEntries.length; ni++) {
+      const ne = nEntries[ni];
+      const nwList = ne.water;
+      for (let j = 0; j < nwList.length; j++) {
+        const nw = nwList[j];
+        if (nw.isPolygon || nw.isRiver !== w.isRiver) continue;
+        const nProf = ne.profiles.byWaterIndex[j];
+        if (!nProf) continue;
+        const nPts = nw.ptsDm;
+        const np = Math.floor(nPts.length / 2);
+        if (np < 2) continue;
+
+        const sameOsm = w.osmId > 0 && nw.osmId === w.osmId;
+        // Compute total arc length only when checking end vertex
+        const sx = ne.cx + nPts[0] * 0.1;
+        const sz = ne.cz + nPts[1] * 0.1;
+        if ((sx - wx) * (sx - wx) + (sz - wz) * (sz - wz) <= matchTolSq) {
+          const y = evalLinearWaterY(nProf, 0);
+          if (sameOsm) {
+            if (y < bestSameOsm) bestSameOsm = y;
+          } else if (y < bestAny) {
+            bestAny = y;
+          }
+        }
+        const ex = ne.cx + nPts[(np - 1) * 2] * 0.1;
+        const ez = ne.cz + nPts[(np - 1) * 2 + 1] * 0.1;
+        if ((ex - wx) * (ex - wx) + (ez - wz) * (ez - wz) <= matchTolSq) {
+          let totalLen = 0;
+          for (let k = 1; k < np; k++) {
+            totalLen += Math.hypot(
+              (nPts[k * 2] - nPts[(k - 1) * 2]) * 0.1,
+              (nPts[k * 2 + 1] - nPts[(k - 1) * 2 + 1]) * 0.1
+            );
+          }
+          const y = evalLinearWaterY(nProf, totalLen);
+          if (sameOsm) {
+            if (y < bestSameOsm) bestSameOsm = y;
+          } else if (y < bestAny) {
+            bestAny = y;
+          }
+        }
+      }
+    }
+    if (Number.isFinite(bestSameOsm)) return bestSameOsm;
+    if (Number.isFinite(bestAny)) return bestAny;
+    return null;
+  };
+
+  void grid;
+  const newByIdx: Array<WaterAxisProfile | null> = origProfiles.byWaterIndex.slice();
+  let modified = false;
+
+  for (let wi = 0; wi < water.length; wi++) {
+    const w = water[wi];
+    const origProf = origProfiles.byWaterIndex[wi];
+    if (!origProf || w.isPolygon) continue;
+    const pts = w.ptsDm;
+    const n = Math.floor(pts.length / 2);
+    if (n < 2) continue;
+
+    // Build exact polyline arc-length stations and base profile elevations
+    const stationsS = new Float32Array(n);
+    const ys = new Float32Array(n);
+    const origYs = new Float32Array(n);
+    let sAccum = 0;
+    for (let k = 0; k < n; k++) {
+      const lx = pts[k * 2] * 0.1;
+      const lz = pts[k * 2 + 1] * 0.1;
+      if (k > 0) {
+        sAccum += Math.hypot(lx - pts[(k - 1) * 2] * 0.1, lz - pts[(k - 1) * 2 + 1] * 0.1);
+      }
+      stationsS[k] = sAccum;
+      const y = evalLinearWaterY(origProf, sAccum);
+      origYs[k] = y;
+      ys[k] = y;
+    }
+    const totalLen = stationsS[n - 1];
+    if (totalLen < 0.25) continue;
+
+    // Stitch border endpoints symmetrically using min(selfY, neighborY)
+    const lx0 = pts[0] * 0.1;
+    const lz0 = pts[1] * 0.1;
+    const lx1 = pts[(n - 1) * 2] * 0.1;
+    const lz1 = pts[(n - 1) * 2 + 1] * 0.1;
+    let pinStart = false;
+    let pinEnd = false;
+    let yStart = ys[0];
+    let yEnd = ys[n - 1];
+
+    if (Math.abs(lx0) >= halfTile - borderTolM || Math.abs(lz0) >= halfTile - borderTolM) {
+      const ny = findNeighborBorderY(w, centerX + lx0, centerZ + lz0);
+      if (ny !== null) {
+        pinStart = true;
+        if (ny < yStart) yStart = ny;
+      }
+    }
+    if (Math.abs(lx1) >= halfTile - borderTolM || Math.abs(lz1) >= halfTile - borderTolM) {
+      const ny = findNeighborBorderY(w, centerX + lx1, centerZ + lz1);
+      if (ny !== null) {
+        pinEnd = true;
+        if (ny < yEnd) yEnd = ny;
+      }
+    }
+
+    const dStart = pinStart ? yStart - origYs[0] : 0;
+    const dEnd = pinEnd ? yEnd - origYs[n - 1] : 0;
+    if (dStart !== 0 || dEnd !== 0) {
+      for (let k = 0; k < n; k++) {
+        const u = stationsS[k] / totalLen;
+        ys[k] = origYs[k] + dStart * (1 - u) + dEnd * u;
+      }
+    }
+
+    if (n >= 3 && w.isRiver) {
+      // Smooth interior elevations gently on major valley rivers (keeping border endpoints pinned)
+      const tmp = new Float32Array(n);
+      for (let pass = 0; pass < 4; pass++) {
+        tmp[0] = ys[0];
+        tmp[n - 1] = ys[n - 1];
+        for (let k = 1; k < n - 1; k++) {
+          const dPrev = Math.max(0.1, stationsS[k] - stationsS[k - 1]);
+          const dNext = Math.max(0.1, stationsS[k + 1] - stationsS[k]);
+          const t = dPrev / (dPrev + dNext);
+          const lin = ys[k - 1] + (ys[k + 1] - ys[k - 1]) * t;
+          tmp[k] = 0.5 * ys[k] + 0.5 * lin;
+        }
+        ys.set(tmp);
+      }
+
+      // Enforce continuous monotonic downhill profile
+      const forwardDown = ys[0] >= ys[n - 1];
+      const totalDrop = Math.abs(ys[0] - ys[n - 1]);
+      // Major valley rivers keep segment slopes gently bounded (<= 1.8% when overall drop allows)
+      const capSlope = Math.max(WATER_MAX_SLOPE, totalDrop / Math.max(1, totalLen) + 1e-4);
+
+      if (forwardDown) {
+        for (let k = 1; k < n; k++) {
+          const ds = stationsS[k] - stationsS[k - 1];
+          if (ys[k] > ys[k - 1]) ys[k] = ys[k - 1];
+          const minAllowed = ys[k - 1] - ds * capSlope;
+          if (ys[k] < minAllowed) ys[k] = minAllowed;
+        }
+        if (pinEnd) ys[n - 1] = yEnd;
+        for (let k = n - 2; k >= 0; k--) {
+          const ds = stationsS[k + 1] - stationsS[k];
+          if (ys[k] < ys[k + 1]) ys[k] = ys[k + 1];
+          const maxAllowed = ys[k + 1] + ds * capSlope;
+          if (ys[k] > maxAllowed) ys[k] = maxAllowed;
+        }
+      } else {
+        for (let k = n - 2; k >= 0; k--) {
+          const ds = stationsS[k + 1] - stationsS[k];
+          if (ys[k] > ys[k + 1]) ys[k] = ys[k + 1];
+          const minAllowed = ys[k + 1] - ds * capSlope;
+          if (ys[k] < minAllowed) ys[k] = minAllowed;
+        }
+        if (pinStart) ys[0] = yStart;
+        for (let k = 1; k < n; k++) {
+          const ds = stationsS[k] - stationsS[k - 1];
+          if (ys[k] < ys[k - 1]) ys[k] = ys[k - 1];
+          const maxAllowed = ys[k - 1] + ds * capSlope;
+          if (ys[k] > maxAllowed) ys[k] = maxAllowed;
+        }
+      }
+      if (pinStart) ys[0] = yStart;
+      if (pinEnd) ys[n - 1] = yEnd;
+    } else if (n >= 3 && (dStart !== 0 || dEnd !== 0)) {
+      // Non-river mountain streams: keep original low-envelope elevations, only enforce monotonic downhill after border stitch
+      const forwardDown = ys[0] >= ys[n - 1];
+      if (forwardDown) {
+        for (let k = 1; k < n; k++) if (ys[k] > ys[k - 1]) ys[k] = ys[k - 1];
+        if (pinEnd) ys[n - 1] = yEnd;
+        for (let k = n - 2; k >= 0; k--) if (ys[k] < ys[k + 1]) ys[k] = ys[k + 1];
+      } else {
+        for (let k = n - 2; k >= 0; k--) if (ys[k] > ys[k + 1]) ys[k] = ys[k + 1];
+        if (pinStart) ys[0] = yStart;
+        for (let k = 1; k < n; k++) if (ys[k] < ys[k - 1]) ys[k] = ys[k - 1];
+      }
+      if (pinStart) ys[0] = yStart;
+      if (pinEnd) ys[n - 1] = yEnd;
+    }
+
+    // Re-check exact endpoint pin so float drift cannot desync adjacent tiles
+    if (pinStart) ys[0] = yStart;
+    if (pinEnd) ys[n - 1] = yEnd;
+
+    newByIdx[wi] = {
+      isPolygon: false,
+      originX: origProf.originX,
+      originZ: origProf.originZ,
+      axisX: origProf.axisX,
+      axisZ: origProf.axisZ,
+      minS: 0,
+      maxS: totalLen,
+      stationsS,
+      waterY: ys,
+      minX: origProf.minX,
+      maxX: origProf.maxX,
+      minZ: origProf.minZ,
+      maxZ: origProf.maxZ,
+    };
+    modified = true;
+  }
+
+  return modified ? { byWaterIndex: newByIdx, polygons: origProfiles.polygons } : origProfiles;
+}
+
+
 

@@ -522,7 +522,10 @@ interface WorldWaterObstacle {
 class SpatialBoxGrid<T extends { minX: number; maxX: number; minZ: number; maxZ: number }> {
   private readonly cellM: number;
   private readonly invCell: number;
-  private readonly buckets = new Map<string, T[]>();
+  private readonly buckets = new Map<number, number[]>();
+  private readonly items: T[] = [];
+  private stampArr = new Int32Array(256);
+  private queryStamp = 0;
 
   constructor(cellM = 32) {
     this.cellM = cellM;
@@ -530,19 +533,27 @@ class SpatialBoxGrid<T extends { minX: number; maxX: number; minZ: number; maxZ:
   }
 
   insert(item: T, pad = 0): void {
+    const idx = this.items.length;
+    this.items.push(item);
+    if (idx >= this.stampArr.length) {
+      const next = new Int32Array(this.stampArr.length * 2);
+      next.set(this.stampArr);
+      this.stampArr = next;
+    }
     const c0 = Math.floor((item.minX - pad) * this.invCell);
     const c1 = Math.floor((item.maxX + pad) * this.invCell);
     const r0 = Math.floor((item.minZ - pad) * this.invCell);
     const r1 = Math.floor((item.maxZ + pad) * this.invCell);
     for (let r = r0; r <= r1; r++) {
+      const rOff = r + 1048576;
       for (let c = c0; c <= c1; c++) {
-        const k = `${c}_${r}`;
+        const k = (c + 1048576) * 2097152 + rOff;
         let list = this.buckets.get(k);
         if (!list) {
           list = [];
           this.buckets.set(k, list);
         }
-        list.push(item);
+        list.push(idx);
       }
     }
   }
@@ -553,16 +564,24 @@ class SpatialBoxGrid<T extends { minX: number; maxX: number; minZ: number; maxZ:
     const c1 = Math.floor((wx + radius) * this.invCell);
     const r0 = Math.floor((wz - radius) * this.invCell);
     const r1 = Math.floor((wz + radius) * this.invCell);
-    const seen = new Set<T>();
+    let stamp = this.queryStamp + 1;
+    if (stamp >= 0x7fffffff) {
+      this.stampArr.fill(0);
+      stamp = 1;
+    }
+    this.queryStamp = stamp;
+    const stamps = this.stampArr;
+    const items = this.items;
     for (let r = r0; r <= r1; r++) {
+      const rOff = r + 1048576;
       for (let c = c0; c <= c1; c++) {
-        const list = this.buckets.get(`${c}_${r}`);
+        const list = this.buckets.get((c + 1048576) * 2097152 + rOff);
         if (!list) continue;
         for (let i = 0; i < list.length; i++) {
-          const it = list[i];
-          if (!seen.has(it)) {
-            seen.add(it);
-            out.push(it);
+          const idx = list[i];
+          if (stamps[idx] !== stamp) {
+            stamps[idx] = stamp;
+            out.push(items[idx]);
           }
         }
       }
@@ -1319,12 +1338,30 @@ function evalEdgeSurfaceAtPoint(
     }
     const e = 'edge' in raw ? raw.edge : raw;
     const thresh = e.halfW + pad;
+    const threshSq = thresh * thresh;
+    const minPx = px - thresh;
+    const maxPx = px + thresh;
+    const minPz = pz - thresh;
+    const maxPz = pz + thresh;
     const xs = e.xs;
     const zs = e.zs;
     const ys = e.ys;
     for (let k = 0; k < xs.length - 1; k++) {
-      const { dist, t } = pointToSegDistXZ(px, pz, xs[k], zs[k], xs[k + 1], zs[k + 1]);
-      if (dist <= thresh) {
+      const ax = xs[k];
+      const bx = xs[k + 1];
+      if ((ax < minPx && bx < minPx) || (ax > maxPx && bx > maxPx)) continue;
+      const az = zs[k];
+      const bz = zs[k + 1];
+      if ((az < minPz && bz < minPz) || (az > maxPz && bz > maxPz)) continue;
+      const vx = bx - ax;
+      const vz = bz - az;
+      const l2 = vx * vx + vz * vz;
+      let t = l2 > 1e-10 ? ((px - ax) * vx + (pz - az) * vz) / l2 : 0;
+      if (t < 0) t = 0;
+      else if (t > 1) t = 1;
+      const dx = px - (ax + vx * t);
+      const dz = pz - (az + vz * t);
+      if (dx * dx + dz * dz <= threshSq) {
         const y = ys[k] * (1 - t) + ys[k + 1] * t;
         if (bestY === null || y > bestY) bestY = y;
       }
@@ -1416,12 +1453,29 @@ function sampleObstacleClearanceAtPoint(
     // Skip lower roads that decisionDesnivel decided to sink beneath this at-grade upper span
     // (legacy/pedestrian fallback only; experimental vehicular a_nivel uses per-crossing checks below)
     if (desnivelSkipLowerOsmIds && desnivelSkipLowerOsmIds.has(o.osmId)) continue;
+    const isAbutOsm = abutmentOsmIds.has(o.osmId);
     // Only skip a directly-connected abutment approach right inside the abutment zone
-    if (abutmentOsmIds.has(o.osmId) && distToNearestAbutment <= Math.max(o.halfW + selfHalfW + 1.5, 5.0)) {
+    if (isAbutOsm && distToNearestAbutment <= Math.max(o.halfW + selfHalfW + 1.5, 5.0)) {
+      continue;
+    }
+    if (experimental && isAbutOsm && distToNearestAbutment <= Math.max(o.halfW + selfHalfW + 3.0, 9.0)) {
       continue;
     }
     const pad = o.halfW + 0.65;
-    for (let k = 0; k < o.xs.length - 1; k++) {
+    const padSq = pad * pad;
+    const qMinX = (px < bridgeCenterX ? px : bridgeCenterX) - pad;
+    const qMaxX = (px > bridgeCenterX ? px : bridgeCenterX) + pad;
+    const qMinZ = (pz < bridgeCenterZ ? pz : bridgeCenterZ) - pad;
+    const qMaxZ = (pz > bridgeCenterZ ? pz : bridgeCenterZ) + pad;
+    const oxs = o.xs;
+    const ozs = o.zs;
+    for (let k = 0; k < oxs.length - 1; k++) {
+      const ax = oxs[k];
+      const bx = oxs[k + 1];
+      if ((ax < qMinX && bx < qMinX) || (ax > qMaxX && bx > qMaxX)) continue;
+      const az = ozs[k];
+      const bz = ozs[k + 1];
+      if ((az < qMinZ && bz < qMinZ) || (az > qMaxZ && bz > qMaxZ)) continue;
       if (
         experimental &&
         !isRealRoadCrossingUnderBridge(
@@ -1430,21 +1484,30 @@ function sampleObstacleClearanceAtPoint(
           bridgeCenterX,
           bridgeCenterZ,
           selfHalfW,
-          o.xs[k],
-          o.zs[k],
-          o.xs[k + 1],
-          o.zs[k + 1],
+          ax,
+          az,
+          bx,
+          bz,
           o.halfW,
           distToNearestAbutment,
-          abutmentOsmIds.has(o.osmId),
+          isAbutOsm,
           px,
           pz
         )
       ) {
         continue;
       }
-      const { dist, qx, qz } = pointToSegDistXZ(px, pz, o.xs[k], o.zs[k], o.xs[k + 1], o.zs[k + 1]);
-      if (dist <= pad) {
+      const vx = bx - ax;
+      const vz = bz - az;
+      const l2 = vx * vx + vz * vz;
+      let t = l2 > 1e-10 ? ((px - ax) * vx + (pz - az) * vz) / l2 : 0;
+      if (t < 0) t = 0;
+      else if (t > 1) t = 1;
+      const qx = ax + vx * t;
+      const qz = az + vz * t;
+      const ddx = px - qx;
+      const ddz = pz - qz;
+      if (ddx * ddx + ddz * ddz <= padSq) {
         const depEdges = desnivelDepressedLookup?.get(o.osmId);
         // Experimental: only skip this obstacle at (qx, qz) if it sits inside a resolved
         // `deprimido`/`tunel_o_capa_neg` crossing AND its solved edge actually depressed here.
@@ -1536,15 +1599,34 @@ function sampleObstacleClearanceAtPoint(
     } else {
       const pts = w.ptsDm;
       const np = Math.floor(pts.length / 2);
+      const wPad = w.halfW + 0.55;
+      const wPadSq = wPad * wPad;
+      const wMinX = px - wPad;
+      const wMaxX = px + wPad;
+      const wMinZ = pz - wPad;
+      const wMaxZ = pz + wPad;
+      const hasProfile = Boolean(w.profile);
       let sAcc = 0;
       for (let k = 0; k < np - 1; k++) {
         const ax = pts[k * 2] * 0.1 + w.ox;
         const az = pts[k * 2 + 1] * 0.1 + w.oz;
         const bx = pts[(k + 1) * 2] * 0.1 + w.ox;
         const bz = pts[(k + 1) * 2 + 1] * 0.1 + w.oz;
-        const segLen = Math.hypot(bx - ax, bz - az);
-        const { dist, t } = pointToSegDistXZ(px, pz, ax, az, bx, bz);
-        if (dist <= w.halfW + 0.55) {
+        const vx = bx - ax;
+        const vz = bz - az;
+        if ((ax < wMinX && bx < wMinX) || (ax > wMaxX && bx > wMaxX) ||
+            (az < wMinZ && bz < wMinZ) || (az > wMaxZ && bz > wMaxZ)) {
+          if (hasProfile) sAcc += Math.hypot(vx, vz);
+          continue;
+        }
+        const l2 = vx * vx + vz * vz;
+        let t = l2 > 1e-10 ? ((px - ax) * vx + (pz - az) * vz) / l2 : 0;
+        if (t < 0) t = 0;
+        else if (t > 1) t = 1;
+        const ddx = px - (ax + vx * t);
+        const ddz = pz - (az + vz * t);
+        const segLen = hasProfile ? Math.sqrt(l2) : 0;
+        if (ddx * ddx + ddz * ddz <= wPadSq) {
           const wy = w.profile
             ? evalLinearWaterY(w.profile, sAcc + segLen * t)
             : sampleTerrainY(px, pz);
@@ -1749,8 +1831,98 @@ function solveGroupNetworkHeights(
     }
   }
 
+  // Precompute flat CSR edge arrays for experimental mode (where `isElevated` / `maxDiff` are constant across passes)
+  let flatOffsets: Int32Array | null = null;
+  let flatTo: Int32Array | null = null;
+  let flatMaxDiff: Float64Array | null = null;
+  let flatYArr: Float64Array | null = null;
+  let flatCapArr: Float64Array | null = null;
+  let flatAncArr: Uint8Array | null = null;
+  if (obsEnvY) {
+    flatOffsets = new Int32Array(n + 1);
+    flatYArr = new Float64Array(n);
+    flatCapArr = new Float64Array(n);
+    flatAncArr = new Uint8Array(n);
+    let totalEdges = 0;
+    for (let i = 0; i < n; i++) {
+      flatOffsets[i] = totalEdges;
+      const nd = nodes[i];
+      totalEdges += nd.neighbors.length;
+      flatCapArr[i] = nd.capY;
+      flatAncArr[i] = nd.isAnchor ? 1 : 0;
+    }
+    flatOffsets[n] = totalEdges;
+    flatTo = new Int32Array(totalEdges);
+    flatMaxDiff = new Float64Array(totalEdges);
+    for (let i = 0; i < n; i++) {
+      const u = nodes[i];
+      const uBaseElev = u.isBridge || obsEnvY[i] > u.groundY + 0.25;
+      const nbs = u.neighbors;
+      let off = flatOffsets[i];
+      for (let e = 0; e < nbs.length; e++, off++) {
+        const nb = nbs[e];
+        const j = nb.to;
+        const v = nodes[j];
+        const isElevated = uBaseElev || v.isBridge || obsEnvY[j] > v.groundY + 0.25;
+        const slope = isElevated ? maxSlope : Math.max(maxSlope, nb.natSlope);
+        flatTo[off] = j;
+        flatMaxDiff[off] = slope * nb.ds;
+      }
+    }
+  }
+
   // Helper to clamp any edge exceeding max(maxSlope, natSlope) strictly within [envY, capY]
   const clampEdgeSlopesHard = (passes: number) => {
+    if (flatOffsets && flatTo && flatMaxDiff && flatYArr && flatCapArr && flatAncArr) {
+      const yArr = flatYArr;
+      const capArr = flatCapArr;
+      const ancArr = flatAncArr;
+      for (let i = 0; i < n; i++) {
+        yArr[i] = nodes[i].y;
+      }
+      for (let pass = 0; pass < passes; pass++) {
+        let changed = false;
+        const fwd = (pass & 1) === 0;
+        const start = fwd ? 0 : n - 1;
+        const end = fwd ? n : -1;
+        const step = fwd ? 1 : -1;
+        for (let i = start; i !== end; i += step) {
+          const eStart = flatOffsets[i];
+          const eEnd = flatOffsets[i + 1];
+          for (let off = eStart; off < eEnd; off++) {
+            const j = flatTo[off];
+            const maxDiff = flatMaxDiff[off];
+            const uy = yArr[i];
+            const vy = yArr[j];
+            const dy = vy - uy;
+            if (dy > maxDiff + 1e-5) {
+              if (!ancArr[j]) {
+                yArr[j] = uy + maxDiff;
+                changed = true;
+              } else if (!ancArr[i]) {
+                const c = vy - maxDiff;
+                yArr[i] = c < capArr[i] ? c : capArr[i];
+                changed = true;
+              }
+            } else if (-dy > maxDiff + 1e-5) {
+              if (!ancArr[i]) {
+                yArr[i] = vy + maxDiff;
+                changed = true;
+              } else if (!ancArr[j]) {
+                const c = uy - maxDiff;
+                yArr[j] = c < capArr[j] ? c : capArr[j];
+                changed = true;
+              }
+            }
+          }
+        }
+        if (!changed) break;
+      }
+      for (let i = 0; i < n; i++) {
+        nodes[i].y = yArr[i];
+      }
+      return;
+    }
     for (let pass = 0; pass < passes; pass++) {
       let changed = false;
       const fwd = (pass & 1) === 0;
@@ -1762,9 +1934,7 @@ function solveGroupNetworkHeights(
         for (let e = 0; e < u.neighbors.length; e++) {
           const nb = u.neighbors[e];
           const v = nodes[nb.to];
-          const isElevated = obsEnvY
-            ? u.isBridge || v.isBridge || obsEnvY[i] > u.groundY + 0.25 || obsEnvY[nb.to] > v.groundY + 0.25
-            : u.isBridge || v.isBridge || u.y > u.groundY + 0.25 || v.y > v.groundY + 0.25;
+          const isElevated = u.isBridge || v.isBridge || u.y > u.groundY + 0.25 || v.y > v.groundY + 0.25;
           const slope = isElevated ? maxSlope : Math.max(maxSlope, nb.natSlope);
           const maxDiff = slope * nb.ds;
           const dy = v.y - u.y;
@@ -3288,18 +3458,36 @@ export function applyPostResolutionGapGuard(params: {
           const le = depressedEdges[li];
           if (selfOsmIds.has(le.osmId)) continue;
           const pad = er.seg.halfW + le.halfW + 0.5;
-          for (let s = 0; s < le.xs.length - 1; s++) {
-            const ldx = le.xs[s + 1] - le.xs[s];
-            const ldz = le.zs[s + 1] - le.zs[s];
-            const ll = Math.hypot(ldx, ldz);
-            if (ll < 0.05) continue;
+          const padSq = pad * pad;
+          const gMinX = nd.wx - pad;
+          const gMaxX = nd.wx + pad;
+          const gMinZ = nd.wz - pad;
+          const gMaxZ = nd.wz + pad;
+          const lxs = le.xs;
+          const lzs = le.zs;
+          for (let s = 0; s < lxs.length - 1; s++) {
+            const lax = lxs[s];
+            const lbx = lxs[s + 1];
+            if ((lax < gMinX && lbx < gMinX) || (lax > gMaxX && lbx > gMaxX)) continue;
+            const laz = lzs[s];
+            const lbz = lzs[s + 1];
+            if ((laz < gMinZ && lbz < gMinZ) || (laz > gMaxZ && lbz > gMaxZ)) continue;
+            const ldx = lbx - lax;
+            const ldz = lbz - laz;
+            const l2 = ldx * ldx + ldz * ldz;
+            if (l2 < 0.0025) continue;
+            const ll = Math.sqrt(l2);
             const ltx = ldx / ll;
             const ltz = ldz / ll;
             if (Math.abs(btx * ltz - btz * ltx) < 0.2) continue;
-            const hit = pointToSegDistXZ(nd.wx, nd.wz, le.xs[s], le.zs[s], le.xs[s + 1], le.zs[s + 1]);
-            if (hit.dist > pad) continue;
-            const lowerY = le.ys[s] * (1 - hit.t) + le.ys[s + 1] * hit.t;
-            const lowerGroundY = le.groundYs[s] * (1 - hit.t) + le.groundYs[s + 1] * hit.t;
+            let ht = ((nd.wx - lax) * ldx + (nd.wz - laz) * ldz) / l2;
+            if (ht < 0) ht = 0;
+            else if (ht > 1) ht = 1;
+            const hdx = nd.wx - (lax + ldx * ht);
+            const hdz = nd.wz - (laz + ldz * ht);
+            if (hdx * hdx + hdz * hdz > padSq) continue;
+            const lowerY = le.ys[s] * (1 - ht) + le.ys[s + 1] * ht;
+            const lowerGroundY = le.groundYs[s] * (1 - ht) + le.groundYs[s + 1] * ht;
             const gap = nd.y - lowerY;
             const lowerIsAtSurface = Math.abs(lowerGroundY - lowerY) < 0.75;
             samples.push({ nodeIdx: ni, lowerY, lowerGroundY, gap, lowerIsAtSurface });
@@ -4462,8 +4650,10 @@ function projectOntoSolvedEdgeSample(
   edges: ReadonlyArray<SolvedGroupEdge>,
   maxDistM = 2.0
 ): { y: number; groundY: number } | null {
-  let bestDist = maxDistM;
-  let best: { y: number; groundY: number } | null = null;
+  let bestDistSq = maxDistM * maxDistM;
+  let bestFound = false;
+  let bestY = 0;
+  let bestGroundY = 0;
   for (let ei = 0; ei < edges.length; ei++) {
     const e = edges[ei];
     const xs = e.xs;
@@ -4471,17 +4661,28 @@ function projectOntoSolvedEdgeSample(
     const ys = e.ys;
     const groundYs = e.groundYs;
     for (let k = 0; k < xs.length - 1; k++) {
-      const { dist, t } = pointToSegDistXZ(wx, wz, xs[k], zs[k], xs[k + 1], zs[k + 1]);
-      if (dist <= bestDist) {
-        bestDist = dist;
-        best = {
-          y: ys[k] * (1 - t) + ys[k + 1] * t,
-          groundY: groundYs[k] * (1 - t) + groundYs[k + 1] * t,
-        };
+      const ax = xs[k];
+      const bx = xs[k + 1];
+      const az = zs[k];
+      const bz = zs[k + 1];
+      const vx = bx - ax;
+      const vz = bz - az;
+      const l2 = vx * vx + vz * vz;
+      let t = l2 > 1e-10 ? ((wx - ax) * vx + (wz - az) * vz) / l2 : 0;
+      if (t < 0) t = 0;
+      else if (t > 1) t = 1;
+      const dx = wx - (ax + vx * t);
+      const dz = wz - (az + vz * t);
+      const d2 = dx * dx + dz * dz;
+      if (d2 <= bestDistSq) {
+        bestDistSq = d2;
+        bestFound = true;
+        bestY = ys[k] * (1 - t) + ys[k + 1] * t;
+        bestGroundY = groundYs[k] * (1 - t) + groundYs[k + 1] * t;
       }
     }
   }
-  return best;
+  return bestFound ? { y: bestY, groundY: bestGroundY } : null;
 }
 
 function projectOntoSolvedEdge(

@@ -257,6 +257,7 @@ export class GeometryWorkerPool {
   private readonly nowMs: () => number;
   private readonly workerFactory: () => Worker | null;
   private readonly sharedBridgeGroupCache = new Map<string, SolvedBridgeGroup>();
+  private readonly sharedExperimentalBridgeGroupCache = new Map<string, SolvedBridgeGroup>();
 
   private graph: DecodedGraphBin | null = null;
   private graphUrl: string | null = null;
@@ -337,38 +338,50 @@ export class GeometryWorkerPool {
         groups: Array.from(this.sharedBridgeGroupCache.values()),
       } satisfies GeometryWorkerRequest);
     }
+    if (this.sharedExperimentalBridgeGroupCache.size > 0) {
+      slot.worker.postMessage({
+        type: 'injectBridgeGroups',
+        groups: Array.from(this.sharedExperimentalBridgeGroupCache.values()),
+        experimental: true,
+      } satisfies GeometryWorkerRequest);
+    }
   }
 
-  private recordAndBroadcastBridgeGroups(sourceSlot: WorkerSlot, groups: SolvedBridgeGroup[]): void {
+  private recordAndBroadcastBridgeGroups(
+    sourceSlot: WorkerSlot,
+    groups: SolvedBridgeGroup[],
+    experimental = false
+  ): void {
     if (!groups || groups.length === 0) return;
+    const cache = experimental ? this.sharedExperimentalBridgeGroupCache : this.sharedBridgeGroupCache;
     const novel: SolvedBridgeGroup[] = [];
     for (let i = 0; i < groups.length; i++) {
       const sg = groups[i];
       if (!sg || !sg.groupKey) continue;
-      const existing = this.sharedBridgeGroupCache.get(sg.groupKey);
+      const existing = cache.get(sg.groupKey);
       if (existing && existing.fingerprint === sg.fingerprint) {
-        this.sharedBridgeGroupCache.delete(sg.groupKey);
-        this.sharedBridgeGroupCache.set(sg.groupKey, existing);
+        cache.delete(sg.groupKey);
+        cache.set(sg.groupKey, existing);
         continue;
       }
-      this.sharedBridgeGroupCache.delete(sg.groupKey);
-      this.sharedBridgeGroupCache.set(sg.groupKey, sg);
-      while (this.sharedBridgeGroupCache.size > BRIDGE_GROUP_CACHE_MAX_ENTRIES) {
-        const oldest = this.sharedBridgeGroupCache.keys().next().value;
+      cache.delete(sg.groupKey);
+      cache.set(sg.groupKey, sg);
+      while (cache.size > BRIDGE_GROUP_CACHE_MAX_ENTRIES) {
+        const oldest = cache.keys().next().value;
         if (oldest === undefined) break;
-        this.sharedBridgeGroupCache.delete(oldest);
+        cache.delete(oldest);
       }
       novel.push(sg);
     }
     if (novel.length === 0) return;
+    const msg: GeometryWorkerRequest = experimental
+      ? { type: 'injectBridgeGroups', groups: novel, experimental: true }
+      : { type: 'injectBridgeGroups', groups: novel };
     for (let i = 0; i < this.slots.length; i++) {
       const other = this.slots[i];
       if (other === sourceSlot) continue;
       try {
-        other.worker.postMessage({
-          type: 'injectBridgeGroups',
-          groups: novel,
-        } satisfies GeometryWorkerRequest);
+        other.worker.postMessage(msg);
       } catch {
         // Ignore broadcast failures for terminated slots
       }
@@ -393,6 +406,7 @@ export class GeometryWorkerPool {
   setManifest(baseUrl: string, manifest: AburraManifest | null): void {
     if (this.manifest !== manifest) {
       this.sharedBridgeGroupCache.clear();
+      this.sharedExperimentalBridgeGroupCache.clear();
     }
     this.manifestBaseUrl = baseUrl;
     this.manifest = manifest;
@@ -662,7 +676,7 @@ export class GeometryWorkerPool {
     if (!msg || msg.type === 'graphReady') return;
 
     if (msg.type === 'bridgeGroupsSolved') {
-      this.recordAndBroadcastBridgeGroups(slot, msg.groups);
+      this.recordAndBroadcastBridgeGroups(slot, msg.groups, Boolean(msg.experimental));
       return;
     }
 

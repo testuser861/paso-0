@@ -903,6 +903,15 @@ export const LabModeOverlay: React.FC<LabModeOverlayProps> = ({
                     </span>
                   </div>
                 )}
+                {(!snapshot.experimentalComparison || snapshot.experimentalComparison.tileKey !== snapshot.activeTileKey) && (
+                  <button
+                    type="button"
+                    onClick={() => controller.refreshExperimentalComparison()}
+                    className="w-full py-1.5 px-3 rounded-xl bg-white/5 hover:bg-white/10 border border-white/15 text-[11px] font-medium text-sky-200 transition-colors cursor-pointer"
+                  >
+                    Comparar {snapshot.activeTileKey} (clásico vs exp.)
+                  </button>
+                )}
               </div>
             )}
 

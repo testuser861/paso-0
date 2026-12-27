@@ -1160,7 +1160,9 @@ export class LabModeController {
       this.activeTileKey = nextKey;
       if (this.experimentalRoads) {
         this.adapter.world.ensureExperimentalForActiveTile(nextKey);
-        this.refreshExperimentalComparison();
+        if (this.experimentalComparison && this.experimentalComparison.tileKey !== nextKey) {
+          this.experimentalComparison = null;
+        }
       }
       this.rebuildTileBorders();
       if (this.showSlopeColors) this.rebuildSlopeOverlay();
@@ -1393,7 +1395,9 @@ export class LabModeController {
       this.selectedNodeIndex = null;
       if (this.experimentalRoads) {
         this.adapter.world.ensureExperimentalForActiveTile(tileKey);
-        this.refreshExperimentalComparison();
+        if (this.experimentalComparison && this.experimentalComparison.tileKey !== tileKey) {
+          this.experimentalComparison = null;
+        }
       }
       this.rebuildTileBorders();
       this.refreshSceneCache(true);
@@ -1456,7 +1460,7 @@ export class LabModeController {
     this.experimentalRoads = next;
     this.adapter.world.setExperimentalRoads(next, this.activeTileKey);
     if (next) {
-      this.refreshExperimentalComparison();
+      this.experimentalComparison = null;
       this.setStatus(`Algoritmo experimental activado en ${this.activeTileKey} y sus 8 vecinos (temporal).`);
     } else {
       this.showPlantaUnificada = false;

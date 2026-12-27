@@ -75,30 +75,50 @@ export function isRealRoadCrossingUnderBridge(
     return false;
   }
 
-  const [rdx, rdz, rlen] = unitDir2D(roadBx - roadAx, roadBz - roadAz);
-  if (rlen < 0.05) return false;
+  const vx = roadBx - roadAx;
+  const vz = roadBz - roadAz;
+  const l2 = vx * vx + vz * vz;
+  if (l2 < 0.0025) return false; // rlen < 0.05
+  const invLen = 1 / Math.sqrt(l2);
+  const rdx = vx * invLen;
+  const rdz = vz * invLen;
 
-  const centerHit = pointToSegDist2D(bridgeCenterX, bridgeCenterZ, roadAx, roadAz, roadBx, roadBz);
   const crossMag = Math.abs(bridgeSegDirX * rdz - bridgeSegDirZ * rdx);
 
   if (crossMag < EXPERIMENTAL_BRIDGE_CROSSING_SIN_MIN) {
     // Parallel or nearly parallel road beside a bridge: ignore frontage/service roads,
     // EXCEPT when the bridge carriageway deck physically overlaps the road surface away from the abutment.
     if (distToNearestAbutmentM <= 2.5) return false;
-    const probeHit = pointToSegDist2D(probeX, probeZ, roadAx, roadAz, roadBx, roadBz);
-    return probeHit.dist <= roadHalfW + 0.05;
+    let pt = ((probeX - roadAx) * vx + (probeZ - roadAz) * vz) / l2;
+    if (pt < 0) pt = 0;
+    else if (pt > 1) pt = 1;
+    const pdx = probeX - (roadAx + vx * pt);
+    const pdz = probeZ - (roadAz + vz * pt);
+    const thr = roadHalfW + 0.05;
+    return pdx * pdx + pdz * pdz <= thr * thr;
   }
 
   // True angular crossing: accept if it crosses under the bridge centerline (including short bridges),
   // or under a deck-edge probe strictly away from the abutment corner (avoids grazing side streets at dA=0).
-  if (centerHit.dist <= roadHalfW + 0.5) {
+  let ct = ((bridgeCenterX - roadAx) * vx + (bridgeCenterZ - roadAz) * vz) / l2;
+  if (ct < 0) ct = 0;
+  else if (ct > 1) ct = 1;
+  const cdx = bridgeCenterX - (roadAx + vx * ct);
+  const cdz = bridgeCenterZ - (roadAz + vz * ct);
+  const cThr = roadHalfW + 0.5;
+  if (cdx * cdx + cdz * cdz <= cThr * cThr) {
     return true;
   }
   if (distToNearestAbutmentM <= 2.5) {
     return false;
   }
-  const probeHit = pointToSegDist2D(probeX, probeZ, roadAx, roadAz, roadBx, roadBz);
-  return probeHit.dist <= roadHalfW + 0.25;
+  let pt = ((probeX - roadAx) * vx + (probeZ - roadAz) * vz) / l2;
+  if (pt < 0) pt = 0;
+  else if (pt > 1) pt = 1;
+  const pdx = probeX - (roadAx + vx * pt);
+  const pdz = probeZ - (roadAz + vz * pt);
+  const pThr = roadHalfW + 0.25;
+  return pdx * pdx + pdz * pdz <= pThr * pThr;
 }
 
 /**

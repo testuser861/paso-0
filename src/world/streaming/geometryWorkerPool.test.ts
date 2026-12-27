@@ -1606,3 +1606,51 @@ test('GeometryWorkerPool shares solved bridge groups across workers without echo
     pool.dispose();
   }
 });
+
+test('GeometryWorkerPool isolates experimental bridge group broadcasts from classic cache', () => {
+  const workers: FakeGeometryWorker[] = [];
+  const pool = new GeometryWorkerPool({
+    workerCount: 2,
+    workerFactory: () => {
+      const w = new FakeGeometryWorker();
+      workers.push(w);
+      return w as unknown as Worker;
+    },
+  });
+  try {
+    const expGroup: SolvedBridgeGroup = {
+      groupKey: 'bg_exp_1',
+      fingerprint: 'fp_exp_1',
+      primaryLayer: 1,
+      impossible: false,
+      impossibleCause: null,
+      minClearanceM: 5.5,
+      maxRampSlopePct: 6,
+      deckElevationByOsmId: {},
+      bboxMinX: 0,
+      bboxMaxX: 100,
+      bboxMinZ: 0,
+      bboxMaxZ: 100,
+    } as unknown as SolvedBridgeGroup;
+
+    workers[0].emitMessage({
+      type: 'bridgeGroupsSolved',
+      groups: [expGroup],
+      experimental: true,
+    });
+
+    assert.equal(pool.getStats().sharedBridgeGroupCount, 0);
+    assert.equal(
+      workers[0].received.some((m) => m.type === 'injectBridgeGroups'),
+      false,
+      'Source worker must NOT receive its own echoed experimental group'
+    );
+    const injected = workers[1].received.find((m) => m.type === 'injectBridgeGroups');
+    assert.ok(injected, 'Peer worker 1 must receive experimental bridge group');
+    assert.equal(injected.experimental, true);
+    assert.equal((injected.groups as SolvedBridgeGroup[])[0].groupKey, 'bg_exp_1');
+  } finally {
+    pool.dispose();
+  }
+});
+

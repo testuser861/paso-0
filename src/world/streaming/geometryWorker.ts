@@ -71,6 +71,7 @@ export type GeometryWorkerRequest =
   | {
       type: 'injectBridgeGroups';
       groups: SolvedBridgeGroup[];
+      experimental?: boolean;
     }
   | {
       type: 'cancel';
@@ -85,6 +86,7 @@ export type GeometryWorkerResponse =
   | {
       type: 'bridgeGroupsSolved';
       groups: SolvedBridgeGroup[];
+      experimental?: boolean;
     }
   | {
       type: 'buildOk';
@@ -230,13 +232,14 @@ if (isDedicatedWorkerContext()) {
   const offRingTileLru = new Map<string, { tile: TileData; grid: DecodedHeightGrid }>();
   const workerBridgeGroupCache = new Map<string, SolvedBridgeGroup>();
   const workerExperimentalBridgeGroupCache = new Map<string, SolvedBridgeGroup>();
-  const storeBridgeGroupInLru = (sg: SolvedBridgeGroup) => {
-    workerBridgeGroupCache.delete(sg.groupKey);
-    workerBridgeGroupCache.set(sg.groupKey, sg);
-    while (workerBridgeGroupCache.size > BRIDGE_GROUP_CACHE_MAX_ENTRIES) {
-      const oldest = workerBridgeGroupCache.keys().next().value;
+  const storeBridgeGroupInLru = (sg: SolvedBridgeGroup, experimental = false) => {
+    const cache = experimental ? workerExperimentalBridgeGroupCache : workerBridgeGroupCache;
+    cache.delete(sg.groupKey);
+    cache.set(sg.groupKey, sg);
+    while (cache.size > BRIDGE_GROUP_CACHE_MAX_ENTRIES) {
+      const oldest = cache.keys().next().value;
       if (oldest === undefined) break;
-      workerBridgeGroupCache.delete(oldest);
+      cache.delete(oldest);
     }
   };
   const packFetchBytes = createPackAwareFetchBytes(
@@ -379,7 +382,7 @@ if (isDedicatedWorkerContext()) {
         heightSpacingM: req.heightSpacing,
         globalGraph: cachedGraph,
         groupCache: req.experimental ? workerExperimentalBridgeGroupCache : workerBridgeGroupCache,
-        outNewlySolved: req.experimental ? undefined : [],
+        outNewlySolved: [],
       },
       extraLoadMs,
     };
@@ -416,8 +419,9 @@ if (isDedicatedWorkerContext()) {
       }
 
       if (msg.type === 'injectBridgeGroups') {
+        const exp = Boolean(msg.experimental);
         for (let i = 0; i < msg.groups.length; i++) {
-          storeBridgeGroupInLru(msg.groups[i]);
+          storeBridgeGroupInLru(msg.groups[i], exp);
         }
         return;
       }
@@ -523,10 +527,18 @@ if (isDedicatedWorkerContext()) {
           );
           if (extraBridgeCtx?.outNewlySolved && extraBridgeCtx.outNewlySolved.length > 0) {
             // Structured-clone copy (no transferable detach) so worker keeps its cached buffers
-            post({
-              type: 'bridgeGroupsSolved',
-              groups: extraBridgeCtx.outNewlySolved,
-            });
+            post(
+              msg.experimental
+                ? {
+                    type: 'bridgeGroupsSolved',
+                    groups: extraBridgeCtx.outNewlySolved,
+                    experimental: true,
+                  }
+                : {
+                    type: 'bridgeGroupsSolved',
+                    groups: extraBridgeCtx.outNewlySolved,
+                  }
+            );
           }
           if (cancelledIds.delete(msg.requestId)) {
             return;
