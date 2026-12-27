@@ -613,6 +613,25 @@ function depEndDir(seg: DepressedRoadSegInput, atStart: boolean): { x: number; z
   return { x: (ex - px) / len, z: (ez - pz) / len };
 }
 
+function depMinDistToPolylineXZ(px: number, pz: number, xs: Float64Array | number[], zs: Float64Array | number[]): number {
+  let bestSq = Infinity;
+  for (let k = 0; k < xs.length - 1; k++) {
+    const ax = xs[k];
+    const az = zs[k];
+    const bx = xs[k + 1];
+    const bz = zs[k + 1];
+    const abx = bx - ax;
+    const abz = bz - az;
+    const abLenSq = abx * abx + abz * abz;
+    const t = abLenSq > 1e-12 ? Math.max(0, Math.min(1, ((px - ax) * abx + (pz - az) * abz) / abLenSq)) : 0;
+    const dx = px - (ax + abx * t);
+    const dz = pz - (az + abz * t);
+    const dSq = dx * dx + dz * dz;
+    if (dSq < bestSq) bestSq = dSq;
+  }
+  return Math.sqrt(bestSq);
+}
+
 /**
  * Computes smooth, border-invariant, world-space depressed road profiles from `decisionDesnivel`
  * decisions (experimental only).
@@ -666,8 +685,9 @@ export function solveDepressedRoadsFromDecisions(
   const hasCoverageAt = options?.hasCoverageAt;
   const connectTol = DESNIVEL_CONNECT_TOL_M;
 
-  // 1. Identify all `a_nivel` bridge span abutments so any surface road attached to them is protected
-  const aNivelBridgeAbutments: Array<{ x: number; z: number }> = [];
+  // 1. Identify all `a_nivel` bridge span abutments (with layer & outward direction) so only
+  //    same-layer collinear/ring surface roads attached to them are protected.
+  const aNivelBridgeAbutments: Array<{ x: number; z: number; layer: number; outX: number; outZ: number }> = [];
   const aNivelBridgeOsmSet = new Set<number>();
   for (let i = 0; i < desnivel.nodes.length; i++) {
     const nd = desnivel.nodes[i];
@@ -702,7 +722,10 @@ export function solveDepressedRoadsFromDecisions(
           break;
         }
       }
-      if (!touchesOtherBridge) aNivelBridgeAbutments.push({ x: ex, z: ez });
+      if (!touchesOtherBridge) {
+        const out = depEndDir(s, e === 0);
+        aNivelBridgeAbutments.push({ x: ex, z: ez, layer: s.layer, outX: out.x, outZ: out.z });
+      }
     }
   }
 
@@ -753,43 +776,64 @@ export function solveDepressedRoadsFromDecisions(
   for (let i = 0; i < allRoads.length; i++) {
     const s = allRoads[i];
     if (s.isBridge || s.roadClass > MAX_VEHICULAR_ROAD_CLASS) continue;
-    // Check pinned ground
-    let isPinned = false;
-    for (let ni = 0; ni < pinnedNodes.length; ni++) {
-      const pn = pinnedNodes[ni];
+    // Check whether this specific polyline actually intersects a deprimido / tunel_o_capa_neg crossing
+    let hitsDepressCrossing = false;
+    const hitTol = Math.max(s.halfW + 4.5, 6.0);
+    for (let ci = 0; ci < depressCrossings.length; ci++) {
+      const c = depressCrossings[ci];
+      if (!c.lowerOsmIds.includes(s.osmId)) continue;
       if (
-        pn.layer === s.layer &&
-        pn.osmIds.includes(s.osmId) &&
-        depBboxOverlap(s.minX, s.maxX, s.minZ, s.maxZ, pn.bboxMinX, pn.bboxMaxX, pn.bboxMinZ, pn.bboxMaxZ, 1.0)
+        c.wx < s.minX - hitTol || c.wx > s.maxX + hitTol ||
+        c.wz < s.minZ - hitTol || c.wz > s.maxZ + hitTol
       ) {
-        isPinned = true;
+        continue;
+      }
+      if (depMinDistToPolylineXZ(c.wx, c.wz, s.xs, s.zs) <= hitTol) {
+        hitsDepressCrossing = true;
         break;
       }
     }
-    // Check hunde match
+    // Check hunde match (per-segment/layer/bbox)
     let matchedHunde: typeof hundeNodes[number] | null = null;
-    if (!isPinned) {
-      for (let ni = 0; ni < hundeNodes.length; ni++) {
-        const hn = hundeNodes[ni];
+    for (let ni = 0; ni < hundeNodes.length; ni++) {
+      const hn = hundeNodes[ni];
+      if (
+        hn.layer === s.layer &&
+        hn.osmIds.includes(s.osmId) &&
+        depBboxOverlap(s.minX, s.maxX, s.minZ, s.maxZ, hn.bboxMinX, hn.bboxMaxX, hn.bboxMinZ, hn.bboxMaxZ, 1.0)
+      ) {
+        matchedHunde = hn;
+        break;
+      }
+    }
+    // Check pinned ground; prioritize hunde when this exact segment intersects a depress crossing
+    let isPinned = false;
+    if (!(matchedHunde && hitsDepressCrossing)) {
+      for (let ni = 0; ni < pinnedNodes.length; ni++) {
+        const pn = pinnedNodes[ni];
         if (
-          hn.layer === s.layer &&
-          hn.osmIds.includes(s.osmId) &&
-          depBboxOverlap(s.minX, s.maxX, s.minZ, s.maxZ, hn.bboxMinX, hn.bboxMaxX, hn.bboxMinZ, hn.bboxMaxZ, 1.0)
+          pn.layer === s.layer &&
+          pn.osmIds.includes(s.osmId) &&
+          depBboxOverlap(s.minX, s.maxX, s.minZ, s.maxZ, pn.bboxMinX, pn.bboxMaxX, pn.bboxMinZ, pn.bboxMaxZ, 1.0)
         ) {
-          matchedHunde = hn;
+          isPinned = true;
           break;
         }
       }
     }
-    // Check if attached to an a_nivel bridge abutment (never drag street-level roundabout ring)
+    // Check if attached in the same plane and collinearly/ring-wise to an a_nivel bridge abutment
+    // (never block a lower road crossing beneath or a lateral ramp)
     let touchesANivelAbut = false;
-    if (!matchedHunde) {
+    if (!matchedHunde && !hitsDepressCrossing) {
       for (let ai = 0; ai < aNivelBridgeAbutments.length; ai++) {
         const ab = aNivelBridgeAbutments[ai];
-        if (
-          Math.hypot(s.startX - ab.x, s.startZ - ab.z) <= connectTol ||
-          Math.hypot(s.endX - ab.x, s.endZ - ab.z) <= connectTol
-        ) {
+        if (s.layer !== ab.layer) continue;
+        const atStart = Math.hypot(s.startX - ab.x, s.startZ - ab.z) <= connectTol;
+        const atEnd = !atStart && Math.hypot(s.endX - ab.x, s.endZ - ab.z) <= connectTol;
+        if (!atStart && !atEnd) continue;
+        const segOut = depEndDir(s, atStart);
+        // Outward vectors face opposite each other for a smooth/collinear continuation
+        if (segOut.x * ab.outX + segOut.z * ab.outZ <= -0.25) {
           touchesANivelAbut = true;
           break;
         }

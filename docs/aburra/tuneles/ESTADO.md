@@ -30,7 +30,7 @@ Cuando el usuario escriba `continuar tuneles` (o `lee docs/aburra/tuneles/ESTADO
 
 ## Estado actual
 
-- `siguiente_paso`: **5**
+- `siguiente_paso`: **6**
 - `total_pasos`: **12**
 - `fase_actual`: **Fase 2**
 
@@ -68,7 +68,7 @@ Cuando el usuario escriba `continuar tuneles` (o `lee docs/aburra/tuneles/ESTADO
 | 2 | `[x]` | 1B | `pasos/02.md` | Detección de portales reales y tangentes de entrada (sin falsos portales) |
 | 3 | `[x]` | 2A | `pasos/03.md` | Solver de perfil vertical continuo de túneles (rampa `<= 12%`, gálibo `>= 6.0 m`) |
 | 4 | `[x]` | 2B | `pasos/04.md` | Desacoplar `desnivelDepByOsm` de `solvedGroups` (toda vía `hunde` se deprime) |
-| 5 | `[ ]` | 2C | `pasos/05.md` | `protectedSegs` y `skipLower` por tramo/cruce (no por `osmId` completo) |
+| 5 | `[x]` | 2C | `pasos/05.md` | `protectedSegs` y `skipLower` por tramo/cruce (no por `osmId` completo) |
 | 6 | `[ ]` | 2D | `pasos/06.md` | Regla general `a_nivel` + guarda post-resolución de gálibo real (anti-colisión/flotante) |
 | 7 | `[ ]` | 2E | `pasos/07.md` | Integrar `solveTileTunnelsExperimental` (separar `tunnel: true` de `open_depressed`) |
 | 8 | `[ ]` | 3A | `pasos/08.md` | Builder puro de portales rotados y tubo/bóveda interior (`tunelesGeometria.ts`) |
@@ -85,3 +85,4 @@ Cuando el usuario escriba `continuar tuneles` (o `lee docs/aburra/tuneles/ESTADO
 - `2026-12-26` · Paso 2/12 (`1B`) · Añadido `detectTunnelPortals` + `TunnelPortal` en `tuneles.ts` y tests en `tuneles.test.ts` · `tuneles.test.ts` 9/9 PASS.
 - `2026-12-26` · Paso 3/12 (`2A`) · Añadidos `solveTunnelChainProfile` y `sampleSolvedTunnelY` (proyección simétrica L-Lipschitz `<= 12%`, gálibo `>= 6.0 m`) · `tuneles.test.ts` 14/14 PASS.
 - `2026-12-27` · Paso 4/12 (`2B`) · Desacoplado `desnivelDepByOsm` de `solvedGroups` en `bridgeSolver.ts` (`solveBridgeGroupsAndDepressedInternal` + `worldDepressedRes`), `GEOMETRY_GENERATOR_VERSION` `69 → 70` y test sintético `layer=0` sobre `layer=-1` sin puente en `decisionDesnivel.test.ts` · `tsc --noEmit` 0 errores, huella clásica PASS, `decisionDesnivel.test.ts` 20/22 PASS (nuevo test PASS; 2 fallos preexistentes ajenos al paso: `972130364` `14.1%` con exactamente los mismos 6 `edgeKey` `sgDep === worldDep`, y `gen 51` `polyEdgeIsLeg` reemplazado por `polyEdgeIsCutOverLowerRoad` en `topologiaCruces.ts`).
+- `2026-12-27` · Paso 5/12 (`2C`) · Refinado `protectedSegs`/`aNivelBridgeAbutments` por tramo, plano y dirección en `elevacionPuentes.ts`, sustituido `skipLowerOsmIds` por `skipLowerCrossings` espacial en `bridgeSolver.ts`, `GEOMETRY_GENERATOR_VERSION` `70 → 71` y test sintético en `decisionDesnivel.test.ts` · `tsc --noEmit` 0 errores, huella clásica PASS, `bridgeSolverExperimental.test.ts` PASS, nuevo test `paso 5 tuneles` PASS (mismos 2 fallos preexistentes en `decisionDesnivel.test.ts`).

@@ -1355,7 +1355,8 @@ function sampleObstacleClearanceAtPoint(
   bridgeSegDirZ = 0,
   desnivelSkipLowerOsmIds?: ReadonlySet<number>,
   desnivelDepressedLookup?: ReadonlyMap<number, ReadonlyArray<SolvedGroupEdge>>,
-  desnivelRoundaboutElevations?: ReadonlyArray<RoundaboutRingElevation>
+  desnivelRoundaboutElevations?: ReadonlyArray<RoundaboutRingElevation>,
+  desnivelSkipLowerCrossings?: ReadonlyArray<{ osmId: number; wx: number; wz: number; radiusM: number }>
 ): {
   minY: number;
   hasObstacle: boolean;
@@ -1407,6 +1408,7 @@ function sampleObstacleClearanceAtPoint(
     if (o.isBridge || o.isTunnel || o.roadClass > MAX_VEHICULAR_ROAD_CLASS) continue;
     if (selfOsmIds.has(o.osmId)) continue;
     // Skip lower roads that decisionDesnivel decided to sink beneath this at-grade upper span
+    // (legacy/pedestrian fallback only; experimental vehicular a_nivel uses per-crossing checks below)
     if (desnivelSkipLowerOsmIds && desnivelSkipLowerOsmIds.has(o.osmId)) continue;
     // Only skip a directly-connected abutment approach right inside the abutment zone
     if (abutmentOsmIds.has(o.osmId) && distToNearestAbutment <= Math.max(o.halfW + selfHalfW + 1.5, 5.0)) {
@@ -1437,6 +1439,26 @@ function sampleObstacleClearanceAtPoint(
       }
       const { dist, qx, qz } = pointToSegDistXZ(px, pz, o.xs[k], o.zs[k], o.xs[k + 1], o.zs[k + 1]);
       if (dist <= pad) {
+        const depEdges = desnivelDepressedLookup?.get(o.osmId);
+        // Experimental: only skip this obstacle at (qx, qz) if it sits inside a resolved
+        // `deprimido`/`tunel_o_capa_neg` crossing AND its solved edge actually depressed here.
+        if (experimental && desnivelSkipLowerCrossings && desnivelSkipLowerCrossings.length > 0) {
+          let skipHere = false;
+          for (let sci = 0; sci < desnivelSkipLowerCrossings.length; sci++) {
+            const sc = desnivelSkipLowerCrossings[sci];
+            if (sc.osmId !== o.osmId) continue;
+            if (Math.hypot(qx - sc.wx, qz - sc.wz) <= sc.radiusM) {
+              if (depEdges && depEdges.length > 0) {
+                const depNear = projectOntoSolvedEdgeSample(qx, qz, depEdges, Math.max(o.halfW + 2.5, 4.5));
+                if (depNear && depNear.y < depNear.groundY - 0.5) {
+                  skipHere = true;
+                  break;
+                }
+              }
+            }
+          }
+          if (skipHere) continue;
+        }
         let ry = sampleFieldY(qx, qz, o.roadClass) + ROAD_SURFACE_LIFT_M;
         if (accessRoadHeightLookup) {
           const solved = accessRoadHeightLookup.get(o.osmId);
@@ -1445,7 +1467,6 @@ function sampleObstacleClearanceAtPoint(
             if (sy !== null && sy > ry) ry = sy;
           }
         }
-        const depEdges = desnivelDepressedLookup?.get(o.osmId);
         if (depEdges && depEdges.length > 0) {
           const depSample = projectOntoSolvedEdgeSample(qx, qz, depEdges, 2.5);
           if (depSample && depSample.y < ry) ry = depSample.y;
@@ -2039,6 +2060,7 @@ function solveSingleBridgeGroup(
     role: 'a_nivel' | 'sube' | 'hunde';
     offsetM: number;
     skipLowerOsmIds: ReadonlySet<number>;
+    skipLowerCrossings?: ReadonlyArray<{ osmId: number; wx: number; wz: number; radiusM: number }>;
     depressedLookup: ReadonlyMap<number, ReadonlyArray<SolvedGroupEdge>>;
     depressedEdges: SolvedGroupEdge[];
     roundaboutRing?: RoundaboutRingElevation;
@@ -2152,7 +2174,8 @@ function solveSingleBridgeGroup(
               btz,
               desnivelOpts?.skipLowerOsmIds,
               desnivelOpts?.depressedLookup,
-              desnivelOpts?.allRoundaboutElevations
+              desnivelOpts?.allRoundaboutElevations,
+              desnivelOpts?.skipLowerCrossings
             );
             if (res.hasObstacle) {
               anyObstacle = true;
@@ -2931,6 +2954,7 @@ function solveBridgeGroupsAndDepressedInternal(
     role: 'a_nivel' | 'sube' | 'hunde';
     offsetM: number;
     skipLowerOsmIds: ReadonlySet<number>;
+    skipLowerCrossings?: ReadonlyArray<{ osmId: number; wx: number; wz: number; radiusM: number }>;
     depressedLookup: ReadonlyMap<number, ReadonlyArray<SolvedGroupEdge>>;
     depressedEdges: SolvedGroupEdge[];
     roundaboutRing?: RoundaboutRingElevation;
@@ -2976,6 +3000,7 @@ function solveBridgeGroupsAndDepressedInternal(
           if (matchedNodes[mi].role === 'a_nivel') aNivelKeys.add(matchedNodes[mi].key);
         }
         const skipLowerOsmIds = new Set<number>();
+        const skipLowerCrossings: Array<{ osmId: number; wx: number; wz: number; radiusM: number }> = [];
         if (aNivelKeys.size > 0) {
           for (let ci = 0; ci < desnivel.crossings.length; ci++) {
             const c = desnivel.crossings[ci];
@@ -2984,7 +3009,12 @@ function solveBridgeGroupsAndDepressedInternal(
               (c.mode === 'deprimido' || c.mode === 'tunel_o_capa_neg')
             ) {
               for (let li = 0; li < c.lowerOsmIds.length; li++) {
-                skipLowerOsmIds.add(c.lowerOsmIds[li]);
+                skipLowerCrossings.push({
+                  osmId: c.lowerOsmIds[li],
+                  wx: c.wx,
+                  wz: c.wz,
+                  radiusM: 16.0,
+                });
               }
             }
           }
@@ -3014,6 +3044,7 @@ function solveBridgeGroupsAndDepressedInternal(
           role,
           offsetM,
           skipLowerOsmIds,
+          skipLowerCrossings,
           depressedLookup: depressedRes.edgesByOsmId,
           depressedEdges: Array.from(depEdgeSet),
           ...(roundaboutRing ? { roundaboutRing } : {}),

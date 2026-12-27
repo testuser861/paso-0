@@ -1980,3 +1980,214 @@ test('paso 4 tuneles: cruce layer=0 sobre layer=-1 (sin ningún bridge:true) igu
     `la vía superior layer=0 debe permanecer a nivel, obtenido ${upperProf.ys[0].toFixed(2)}`
   );
 });
+
+test('paso 5 tuneles: hunde prioriza sobre pinnedGround por tramo y skipLower es por cruce (no por osmId entero)', () => {
+  // Long arterial osmId=9100 has two segments:
+  //  - Seg A [-140..40, z=0] crosses under short a_nivel bridge 9101 at (0, 0) -> MUST depress
+  //  - Seg B [40..200, z=0] stays at ground (pinnedGround intersection with same-layer cross 9103 at (120, 0))
+  //    AND passes under a separate bridge 9102 at (180, 0) where 9100 did NOT depress.
+  const makeSeg = (
+    id: string,
+    osmId: number,
+    layer: number,
+    xsArr: number[],
+    zsArr: number[],
+    isBridge = false,
+    roadClass = 1
+  ): DepressedRoadSegInput => {
+    const xs = new Float64Array(xsArr);
+    const zs = new Float64Array(zsArr);
+    const dists = new Float64Array(xsArr.length);
+    for (let i = 1; i < xsArr.length; i++) {
+      dists[i] = dists[i - 1] + Math.hypot(xsArr[i] - xsArr[i - 1], zsArr[i] - zsArr[i - 1]);
+    }
+    return {
+      id,
+      tileKey: '0_0',
+      roadIdx: 0,
+      osmId,
+      layer,
+      roadClass,
+      halfW: 3.5,
+      isBridge,
+      isTunnel: false,
+      xs,
+      zs,
+      dists,
+      totalLen: dists[dists.length - 1],
+      startX: xsArr[0],
+      startZ: zsArr[0],
+      endX: xsArr[xsArr.length - 1],
+      endZ: zsArr[zsArr.length - 1],
+      minX: Math.min(...xsArr),
+      maxX: Math.max(...xsArr),
+      minZ: Math.min(...zsArr),
+      maxZ: Math.max(...zsArr),
+    };
+  };
+
+  const segA = makeSeg('0_0:0', 9100, 0, [-140, -70, 0, 40], [0, 0, 0, 0], false);
+  const segB = makeSeg('0_0:1', 9100, 0, [40, 120, 200], [0, 0, 0], false);
+  const bridgeANivel = makeSeg('0_0:2', 9101, 1, [0, 0], [-18, 18], true);
+  const bridgeFar = makeSeg('0_0:3', 9102, 1, [180, 180], [-20, 20], true);
+  const crossGround = makeSeg('0_0:4', 9103, 0, [120, 120], [-40, 40], false);
+  const allSegs = [segA, segB, bridgeANivel, bridgeFar, crossGround];
+
+  const desnivel = {
+    nodes: [
+      {
+        key: 'h_9100_a',
+        osmIds: [9100],
+        layer: 0,
+        isBridgeSpan: false,
+        role: 'hunde' as const,
+        offsetM: -DESNIVEL_LEVEL_STEP_M,
+        pinnedGround: false,
+        bboxMinX: -140,
+        bboxMaxX: 40,
+        bboxMinZ: -2,
+        bboxMaxZ: 2,
+      },
+      {
+        key: 'p_9100_b',
+        osmIds: [9100],
+        layer: 0,
+        isBridgeSpan: false,
+        role: 'a_nivel' as const,
+        offsetM: 0,
+        pinnedGround: true,
+        // Intentionally overlaps Seg A's bbox corner to mimic coarse osmId+bbox overlap
+        bboxMinX: 39.5,
+        bboxMaxX: 200,
+        bboxMinZ: -2,
+        bboxMaxZ: 2,
+      },
+      {
+        key: 'b_9101',
+        osmIds: [9101],
+        layer: 1,
+        isBridgeSpan: true,
+        role: 'a_nivel' as const,
+        offsetM: 0,
+        pinnedGround: false,
+        bboxMinX: -2,
+        bboxMaxX: 2,
+        bboxMinZ: -18,
+        bboxMaxZ: 18,
+      },
+    ],
+    crossings: [
+      {
+        key: 'c_9101_9100',
+        wx: 0,
+        wz: 0,
+        mode: 'deprimido' as const,
+        reason: 'rampa_corta',
+        stepM: DESNIVEL_LEVEL_STEP_M,
+        requiredRampM: 84,
+        upperKey: 'b_9101',
+        lowerKey: 'h_9100_a',
+        upperOsmIds: [9101],
+        lowerOsmIds: [9100],
+        upperName: 'Bridge A',
+        lowerName: 'Arterial',
+        upperLayer: 1,
+        lowerLayer: 0,
+        upperOffsetM: 0,
+        lowerOffsetM: -DESNIVEL_LEVEL_STEP_M,
+        upperRole: 'a_nivel' as const,
+        lowerRole: 'hunde' as const,
+        upperMinSideDistM: 18,
+        upperSideDistancesM: [18, 18],
+        verticalGapM: DESNIVEL_LEVEL_STEP_M,
+      },
+    ],
+  };
+
+  const depRes = solveDepressedRoadsFromDecisions(
+    desnivel as unknown as Parameters<typeof solveDepressedRoadsFromDecisions>[0],
+    allSegs,
+    () => 100,
+    { sampleTerrainY: () => 100 }
+  );
+
+  // Seg A intersects the real deprimido crossing at (0, 0) so it MUST depress despite overlapping pinnedGround bbox
+  const depA = depRes.edges.find((e) => e.edgeKey === 'dep:0_0:0');
+  assert.ok(depA, 'seg A (cruce hunde) debe deprimirse aunque su bbox roce un nodo pinnedGround');
+  assert.ok(Math.min(...depA.ys) <= 94.0, `seg A debe bajar <= 94.0 m, obtuvo ${Math.min(...depA.ys).toFixed(2)}`);
+
+  // Seg B does NOT intersect any depress crossing and IS pinnedGround -> must NOT depress
+  const depB = depRes.edges.find((e) => e.edgeKey === 'dep:0_0:1');
+  assert.equal(depB, undefined, 'seg B (pinnedGround sin cruce hunde) no debe deprimirse');
+
+  // Seg C (different layer=-1, perpendicular to a_nivel bridge abutment) must NOT be falsely protected
+  const segC = makeSeg('0_0:5', 9104, -1, [0, 0], [18, 80], false);
+  const segPerp = makeSeg('0_0:6', 9105, 0, [0, 60], [18, 18], false);
+  const crossAtANivel = makeSeg('0_0:7', 9106, 1, [-60, 60], [18, 18], true);
+  // Check using same desnivel + a crossing on segC
+  const depResWithAbut = solveDepressedRoadsFromDecisions(
+    {
+      nodes: [
+        ...desnivel.nodes,
+        {
+          key: 'h_9104',
+          osmIds: [9104],
+          layer: -1,
+          isBridgeSpan: false,
+          role: 'hunde' as const,
+          offsetM: -DESNIVEL_LEVEL_STEP_M,
+          pinnedGround: false,
+          bboxMinX: -2,
+          bboxMaxX: 2,
+          bboxMinZ: 18,
+          bboxMaxZ: 80,
+        },
+      ],
+      crossings: [
+        ...desnivel.crossings,
+        {
+          ...desnivel.crossings[0],
+          key: 'c_9106_9104',
+          wx: 0,
+          wz: 18,
+          upperKey: 'b_9101',
+          lowerKey: 'h_9104',
+          upperOsmIds: [9106],
+          lowerOsmIds: [9104],
+          lowerLayer: -1,
+        },
+      ],
+    } as unknown as Parameters<typeof solveDepressedRoadsFromDecisions>[0],
+    [...allSegs, segC, segPerp, crossAtANivel],
+    () => 100,
+    { sampleTerrainY: () => 100 }
+  );
+  const depC = depResWithAbut.edges.find((e) => e.edgeKey === 'dep:0_0:5');
+  assert.ok(depC, 'vía layer=-1 terminando cerca de un estribo a_nivel layer=1 no debe quedar protegida');
+  assert.ok(Math.min(...depC.ys) <= 94.0, `depC debe bajar <= 94.0 m, obtuvo ${Math.min(...depC.ys).toFixed(2)}`);
+
+  // Verify world solver keeps obstacle detection for a bridge over a NON-depressed segment of the same osmId
+  const ctx = makeSynthCtx([
+    // Main long road (same osmId=9200) split into depressed west seg & pinned east seg
+    { osmId: 9200, roadClass: 1, widthM: 7, bridge: false, tunnel: false, layer: 0, worldXZ: [-200, 0, 0, 0] },
+    { osmId: 9200, roadClass: 1, widthM: 7, bridge: false, tunnel: false, layer: 0, worldXZ: [0, 0, 200, 0] },
+    // Same-layer ground cross street pinning 9200 at (100, 0)
+    { osmId: 9203, roadClass: 1, widthM: 7, bridge: false, tunnel: false, layer: 0, worldXZ: [100, -40, 100, 40] },
+    // Short a_nivel bridge at x=-100 (over genuinely depressed segment of 9200) -> skips obstacle, stays at ground
+    { osmId: 9201, roadClass: 1, widthM: 7, bridge: true, tunnel: false, layer: 1, worldXZ: [-100, -18, -100, 18] },
+    // Short a_nivel bridge at x=+100 (over pinned segment of the SAME osmId=9200) -> MUST detect obstacle & rise
+    { osmId: 9202, roadClass: 1, widthM: 7, bridge: true, tunnel: false, layer: 1, worldXZ: [100, -18, 100, 18] },
+  ]);
+  const sgs = solveBridgeGroupsInWorld(ctx, true);
+  let depGroup: ReturnType<typeof sgs.values> extends IterableIterator<infer T> ? T | undefined : never;
+  let farGroup: ReturnType<typeof sgs.values> extends IterableIterator<infer T> ? T | undefined : never;
+  for (const sg of sgs.values()) {
+    if (sg.info.osmIds.includes(9201)) depGroup = sg;
+    if (sg.info.osmIds.includes(9202)) farGroup = sg;
+  }
+  assert.ok(depGroup && farGroup, 'deben resolverse ambos grupos de puente 9201 y 9202');
+  assert.equal(depGroup.info.hasObstacle, false, 'puente 9201 sobre tramo realmente deprimido de 9200 debe omitir obstáculo');
+  assert.ok(Math.max(...depGroup.bridgeEdges[0].ys) <= 100.5, 'puente 9201 debe permanecer a nivel');
+  assert.equal(farGroup.info.hasObstacle, true, 'puente 9202 sobre el tramo no deprimido de 9200 debe seguir detectando el obstáculo');
+  assert.ok(Math.min(...farGroup.bridgeEdges[0].ys) >= 106.5, 'puente 9202 debe elevarse sobre el tramo pinned de 9200');
+});
