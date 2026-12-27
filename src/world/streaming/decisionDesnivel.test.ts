@@ -11,6 +11,7 @@ import {
 import { decodeHeightBytes, decodeTileBytes } from './aburraReaders';
 import {
   solveBridgeGroupsInWorld,
+  solveBridgeProfilesFromApproaches,
   type BridgeWorldContext,
   type BridgeWorldTileEntry,
   type SolvedGroupEdge,
@@ -1837,4 +1838,145 @@ test('gen 68: real Rotonda Bulerías east side (19_31 / 20_31) is continuous wit
   // (c) Zero parapet (tunnelPortals) triangles blocking 29592981 mouth in 19_31
   const parapetMouth19 = countTrisInWorldBox(b19.tunnelPortals, t19.centerX, t19.centerZ, 37, 47, -2392, -2384, 185);
   assert.equal(parapetMouth19, 0, `expected 0 parapet tris blocking 29592981 mouth (19_31), got ${parapetMouth19}`);
+});
+
+test('paso 4 tuneles: cruce layer=0 sobre layer=-1 (sin ningún bridge:true) igual deprime la vía inferior en experimental', () => {
+  const upperRoad: RenderRoad = {
+    osmId: 9101,
+    roadClass: 1,
+    widthM: 8,
+    oneway: 0,
+    name: 'Calle Superior Nivel',
+    bridge: false,
+    tunnel: false,
+    layer: 0,
+    ptsDm: [0, -1000, 0, 1000],
+  };
+  const lowerRoad: RenderRoad = {
+    osmId: 9102,
+    roadClass: 1,
+    widthM: 8,
+    oneway: 0,
+    name: 'Vía Inferior Deprimida',
+    bridge: false,
+    tunnel: false,
+    layer: -1,
+    ptsDm: [-1800, 0, 1800, 0],
+  };
+
+  const makeProf = (road: RenderRoad, xs: number[], zs: number[]): ConformedRoadProfile => {
+    const count = xs.length;
+    const dists = new Float32Array(count);
+    for (let k = 1; k < count; k++) dists[k] = dists[k - 1] + Math.hypot(xs[k] - xs[k - 1], zs[k] - zs[k - 1]);
+    return {
+      road,
+      count,
+      isBridge: false,
+      halfW: road.widthM * 0.5,
+      xs: Float32Array.from(xs),
+      ys: Float32Array.from(xs.map(() => 100.15)),
+      zs: Float32Array.from(zs),
+      dists,
+      leftYs: Float32Array.from(xs.map(() => 100.15)),
+      rightYs: Float32Array.from(xs.map(() => 100.15)),
+      lOffX: new Float32Array(count),
+      lOffZ: new Float32Array(count),
+      rOffX: new Float32Array(count),
+      rOffZ: new Float32Array(count),
+      perpX: new Float32Array(count),
+      perpZ: new Float32Array(count),
+      nx: new Float32Array(count),
+      ny: new Float32Array(count).fill(1),
+      nz: new Float32Array(count),
+    } as unknown as ConformedRoadProfile;
+  };
+
+  const xsLower: number[] = [];
+  const zsLower: number[] = [];
+  for (let x = -180; x <= 180; x += 20) {
+    xsLower.push(x);
+    zsLower.push(0);
+  }
+  const upperProf = makeProf(upperRoad, [0, 0], [-100, 100]);
+  const lowerProf = makeProf(lowerRoad, xsLower, zsLower);
+
+  const grid = {
+    samplesPerSide: 5,
+    heightsDm: new Int16Array(25).fill(1000),
+    heightsY: new Float32Array(25).fill(100),
+    heightBase: 0,
+    minGameY: 100,
+    maxGameY: 100,
+  };
+  const tile = {
+    key: '0_0',
+    ix: 0,
+    iz: 0,
+    centerX: 0,
+    centerZ: 0,
+    renderRoads: [upperRoad, lowerRoad],
+    roads: [upperRoad, lowerRoad],
+    rail: [],
+    water: [],
+    buildings: [],
+    green: [],
+    plazas: [],
+    pois: [],
+  } as unknown as TileData;
+
+  const ctx: BridgeWorldContext = {
+    tiles: new Map<string, BridgeWorldTileEntry>([
+      [
+        '0_0',
+        {
+          key: '0_0',
+          centerX: 0,
+          centerZ: 0,
+          tile,
+          grid,
+          waterProfiles: null,
+          sampleFieldY: () => 100,
+        },
+      ],
+    ]),
+    tileSizeM: 500,
+    heightSpacingM: 125,
+  };
+
+  const bindings: ProfileEndpointBinding[] = [
+    { startJunction: null, startLeg: null, endJunction: null, endLeg: null } as unknown as ProfileEndpointBinding,
+    { startJunction: null, startLeg: null, endJunction: null, endLeg: null } as unknown as ProfileEndpointBinding,
+  ];
+
+  const res = solveBridgeProfilesFromApproaches(
+    [upperProf, lowerProf],
+    bindings,
+    [],
+    [],
+    null,
+    grid,
+    500,
+    () => 100,
+    () => 100,
+    () => {},
+    () => {},
+    [],
+    ctx,
+    0,
+    0,
+    tile,
+    true
+  );
+
+  assert.equal(res.solvedGroups.size, 0, 'no deben existir grupos bridge:true en este escenario');
+  assert.ok(res.depressedProfiles?.has(1), 'la vía inferior layer=-1 debe quedar en depressedProfiles');
+  const midIdx = Math.floor(lowerProf.count / 2);
+  assert.ok(
+    lowerProf.ys[midIdx] <= 94.0,
+    `esperado centro de la vía inferior <= 94.0 m, obtenido ${lowerProf.ys[midIdx].toFixed(2)}`
+  );
+  assert.ok(
+    Math.abs(upperProf.ys[0] - 100.15) < 0.05,
+    `la vía superior layer=0 debe permanecer a nivel, obtenido ${upperProf.ys[0].toFixed(2)}`
+  );
 });

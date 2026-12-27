@@ -2882,23 +2882,51 @@ export function solveBridgeGroupsInWorld(
   ctx: BridgeWorldContext,
   experimental = false
 ): Map<string, SolvedBridgeGroup> {
+  return solveBridgeGroupsAndDepressedInternal(ctx, experimental).solvedGroups;
+}
+
+function solveBridgeGroupsAndDepressedInternal(
+  ctx: BridgeWorldContext,
+  experimental = false
+): {
+  solvedGroups: Map<string, SolvedBridgeGroup>;
+  depressedRes: ReturnType<typeof solveDepressedRoadsFromDecisions> | null;
+  roundaboutElevations: RoundaboutRingElevation[];
+} {
   const { sampleTerrainY, sampleFieldY } = makeWorldTerrainSampler(ctx);
   const { allRoads, bridgeRoads, roadGrid, endpointGrid, railGrid, waterGrid } =
     buildWorldSegmentsAndObstacles(ctx, sampleTerrainY);
   const result = new Map<string, SolvedBridgeGroup>();
-  if (bridgeRoads.length === 0) return result;
-
-  const coverage = buildLoadedTileCoverage(ctx);
-  const rawGroups = buildBridgeGroups(bridgeRoads, endpointGrid, sampleFieldY, sampleTerrainY, coverage, experimental);
-  if (rawGroups.length === 0) return result;
-
   const tileEntries = Array.from(ctx.tiles.values()).sort((a, b) => a.key.localeCompare(b.key));
   const halfTileSizeM = ctx.tileSizeM * 0.5;
+  const coverage = buildLoadedTileCoverage(ctx);
 
   // Experimental-only: compute grade-separation decisions & depressed-road world profiles
+  // unconditionally (even when a tile/context has zero `bridge: true` roads).
   let desnivel: DesnivelAnalysisResult | null = null;
   let depressedRes: ReturnType<typeof solveDepressedRoadsFromDecisions> | null = null;
   let roundaboutElevations: RoundaboutRingElevation[] = [];
+  if (experimental) {
+    desnivel = computeDesnivelDecisions(collectDesnivelRoadInputsFromTiles(tileEntries));
+    if (desnivel.crossings.length > 0) {
+      roundaboutElevations = computeRoundaboutRingElevations(desnivel, sampleTerrainY);
+      depressedRes = solveDepressedRoadsFromDecisions(desnivel, allRoads, sampleFieldY, {
+        hasCoverageAt: coverage.hasAt,
+        sampleTerrainY,
+        roundaboutElevations,
+      });
+    }
+  }
+
+  if (bridgeRoads.length === 0) {
+    return { solvedGroups: result, depressedRes, roundaboutElevations };
+  }
+
+  const rawGroups = buildBridgeGroups(bridgeRoads, endpointGrid, sampleFieldY, sampleTerrainY, coverage, experimental);
+  if (rawGroups.length === 0) {
+    return { solvedGroups: result, depressedRes, roundaboutElevations };
+  }
+
   const desnivelOptsByGroup = new Array<{
     role: 'a_nivel' | 'sube' | 'hunde';
     offsetM: number;
@@ -2909,20 +2937,12 @@ export function solveBridgeGroupsInWorld(
     allRoundaboutElevations?: ReadonlyArray<RoundaboutRingElevation>;
   } | undefined>(rawGroups.length);
 
-  if (experimental) {
-    desnivel = computeDesnivelDecisions(collectDesnivelRoadInputsFromTiles(tileEntries));
-    if (desnivel.crossings.length > 0) {
-      roundaboutElevations = computeRoundaboutRingElevations(desnivel, sampleTerrainY);
-      depressedRes = solveDepressedRoadsFromDecisions(desnivel, allRoads, sampleFieldY, {
-        hasCoverageAt: coverage.hasAt,
-        sampleTerrainY,
-        roundaboutElevations,
-      });
-      for (let i = 0; i < rawGroups.length; i++) {
-        const rg = rawGroups[i];
-        let gMinX = Infinity, gMaxX = -Infinity, gMinZ = Infinity, gMaxZ = -Infinity;
-        for (let si = 0; si < rg.bridgeSegs.length; si++) {
-          const s = rg.bridgeSegs[si];
+  if (experimental && desnivel && desnivel.crossings.length > 0 && depressedRes) {
+    for (let i = 0; i < rawGroups.length; i++) {
+      const rg = rawGroups[i];
+      let gMinX = Infinity, gMaxX = -Infinity, gMinZ = Infinity, gMaxZ = -Infinity;
+      for (let si = 0; si < rg.bridgeSegs.length; si++) {
+        const s = rg.bridgeSegs[si];
           if (s.minX < gMinX) gMinX = s.minX;
           if (s.maxX > gMaxX) gMaxX = s.maxX;
           if (s.minZ < gMinZ) gMinZ = s.minZ;
@@ -3078,7 +3098,6 @@ export function solveBridgeGroupsInWorld(
           }
         }
       }
-    }
   }
 
   const hasDesnivel = Boolean(experimental && desnivel && desnivel.crossings.length > 0);
@@ -3143,7 +3162,7 @@ export function solveBridgeGroupsInWorld(
       cache.set(ck, g);
       result.set(g.groupKey, g);
     }
-    return result;
+    return { solvedGroups: result, depressedRes, roundaboutElevations };
   }
 
   // Solve in ascending layer order; if two groups share access/clearance dependencies, iterate <= 3 times
@@ -3242,7 +3261,7 @@ export function solveBridgeGroupsInWorld(
     }
   }
 
-  return result;
+  return { solvedGroups: result, depressedRes, roundaboutElevations };
 }
 
 // ============================================================================
@@ -3828,8 +3847,10 @@ export function solveBridgeProfilesFromApproaches(
     };
   }
 
-  const solvedGroups = solveBridgeGroupsInWorld(ctx, experimental);
-  if (solvedGroups.size === 0) {
+  const worldSolve = solveBridgeGroupsAndDepressedInternal(ctx, experimental);
+  const solvedGroups = worldSolve.solvedGroups;
+  const worldDepressedRes = worldSolve.depressedRes;
+  if (solvedGroups.size === 0 && !(experimental && worldDepressedRes && worldDepressedRes.edges.length > 0)) {
     return {
       pillarsByProfile,
       justifiedHighBridge,
@@ -3876,22 +3897,31 @@ export function solveBridgeProfilesFromApproaches(
     }
   });
 
-  // 1a. Collect depressed-road world profiles from decisionDesnivel (experimental only)
+  // 1a. Collect depressed-road world profiles from decisionDesnivel (experimental only).
+  //     Feed directly from the global `worldDepressedRes` first so crossings without a
+  //     `bridge: true` upper span (or outside any bridge group bbox) still depress cleanly.
   const desnivelDepByOsm = new Map<number, SolvedGroupEdge[]>();
   if (experimental) {
     const seenDepEdgeKey = new Set<string>();
+    const addDepEdge = (edge: SolvedGroupEdge): void => {
+      if (seenDepEdgeKey.has(edge.edgeKey)) return;
+      seenDepEdgeKey.add(edge.edgeKey);
+      let arr = desnivelDepByOsm.get(edge.osmId);
+      if (!arr) {
+        arr = [];
+        desnivelDepByOsm.set(edge.osmId, arr);
+      }
+      arr.push(edge);
+    };
+    if (worldDepressedRes) {
+      for (let i = 0; i < worldDepressedRes.edges.length; i++) {
+        addDepEdge(worldDepressedRes.edges[i]);
+      }
+    }
     solvedGroups.forEach((sg) => {
       if (!sg.desnivelDepressedEdges) return;
       for (let i = 0; i < sg.desnivelDepressedEdges.length; i++) {
-        const edge = sg.desnivelDepressedEdges[i];
-        if (seenDepEdgeKey.has(edge.edgeKey)) continue;
-        seenDepEdgeKey.add(edge.edgeKey);
-        let arr = desnivelDepByOsm.get(edge.osmId);
-        if (!arr) {
-          arr = [];
-          desnivelDepByOsm.set(edge.osmId, arr);
-        }
-        arr.push(edge);
+        addDepEdge(sg.desnivelDepressedEdges[i]);
       }
     });
   }
