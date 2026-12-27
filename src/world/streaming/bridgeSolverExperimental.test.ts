@@ -747,3 +747,215 @@ test('h) post-resolution clearance guard reacts cleanly when lower road only des
     'Expected floating a_nivel deck to be re-seated at BASE_Y'
   );
 });
+
+test('i) vehicular bridge over deep river canyon stays at bank height and lifts collinear 3-leg abutment junction without cliffs', () => {
+  // High flat land banks at BASE_Y (100 m) separated by a deep 10 m river canyon centered at x = 0.
+  const river: TileWater = {
+    osmId: 9001,
+    isRiver: true,
+    isPolygon: false,
+    widthDm: 220, // 22 m wide
+    name: 'Río Test',
+    ptsDm: [0, -2000, 0, 2000],
+  };
+  const heightsY = new Float32Array(SAMPLES_PER_SIDE * SAMPLES_PER_SIDE);
+  const heightsDm = new Int16Array(SAMPLES_PER_SIDE * SAMPLES_PER_SIDE);
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (let iz = 0; iz < SAMPLES_PER_SIDE; iz++) {
+    for (let ix = 0; ix < SAMPLES_PER_SIDE; ix++) {
+      const lx = -TILE_SIZE_M * 0.5 + ix * HEIGHT_SPACING_M;
+      let y = BASE_Y;
+      if (Math.abs(lx) <= 11) {
+        y = BASE_Y - 10;
+      } else if (Math.abs(lx) < 22) {
+        const u = (Math.abs(lx) - 11) / 11;
+        y = BASE_Y - 10 * (1 - u);
+      }
+      heightsY[iz * SAMPLES_PER_SIDE + ix] = y;
+      heightsDm[iz * SAMPLES_PER_SIDE + ix] = Math.round(y * 10);
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+    }
+  }
+  const grid: DecodedHeightGrid = {
+    samplesPerSide: SAMPLES_PER_SIDE,
+    heightBase: 1400,
+    heightsY,
+    heightsDm,
+    minGameY: minY,
+    maxGameY: maxY,
+  };
+
+  // West approach -> bridge [-10..10] -> short east connector [10..15] -> 3-leg junction at (15, 0)
+  // with east continuation [15..80] and short north stub [15,0..15,-12] -> continuation [15,-12..15,-65].
+  const tile = makeTile(
+    [
+      makeRoad(901, [[-80, 0], [-10, 0]], { roadClass: 2, widthM: 8 }),
+      makeRoad(902, [[-10, 0], [10, 0]], { roadClass: 2, widthM: 8, bridge: true, layer: 1 }),
+      makeRoad(903, [[10, 0], [15, 0], [80, 0]], { roadClass: 2, widthM: 8 }),
+      makeRoad(904, [[15, 0], [15, -12]], { roadClass: 4, widthM: 4 }),
+      makeRoad(905, [[15, -12], [15, -65]], { roadClass: 4, widthM: 4 }),
+    ],
+    [river]
+  );
+
+  const bundle = buildTileNearGeometryBundle(
+    tile,
+    grid,
+    TILE_SIZE_M,
+    HEIGHT_SPACING_M,
+    { north: null, south: null, west: null, east: null, nw: null, ne: null, sw: null, se: null },
+    null,
+    undefined,
+    null,
+    'clasico',
+    false,
+    true
+  );
+
+  const solvedMap = bundle.solvedRoadProfilesByOsmId ?? {};
+  const bridgePts = solvedMap[902]?.[0];
+  assert.ok(bridgePts && bridgePts.length >= 6, 'Expected solved river bridge 902');
+  const maxSlopeOf = (flat: Float32Array | number[]) => {
+    let maxSl = 0;
+    for (let i = 0; i + 5 < flat.length; i += 3) {
+      const ds = Math.hypot(flat[i + 3] - flat[i], flat[i + 5] - flat[i + 2]);
+      if (ds > 0.05) {
+        const sl = (Math.abs(flat[i + 4] - flat[i + 1]) / ds) * 100;
+        if (sl > maxSl) maxSl = sl;
+      }
+    }
+    return maxSl;
+  };
+  for (let i = 1; i < bridgePts.length; i += 3) {
+    assert.ok(
+      bridgePts[i] >= BASE_Y - 1.0,
+      `Bridge 902 plunged into river canyon at pt ${(i - 1) / 3}: y=${bridgePts[i].toFixed(2)} vs bank ${BASE_Y}`
+    );
+  }
+  assert.ok(maxSlopeOf(bridgePts) <= 10, `Expected flat bridge deck, got maxSl=${maxSlopeOf(bridgePts).toFixed(1)}%`);
+
+  for (const osmId of [901, 903, 904, 905]) {
+    const segs = solvedMap[osmId] ?? [];
+    for (const seg of segs) {
+      const sl = maxSlopeOf(seg);
+      assert.ok(sl <= 20, `Expected smooth road ${osmId}, got maxSl=${sl.toFixed(1)}%`);
+    }
+  }
+});
+
+test('j) closed-loop pedestrian bridge crossing river twice keeps planar tilted shape and locks interior footpath', () => {
+  const river: TileWater = {
+    osmId: 9101,
+    isRiver: true,
+    isPolygon: false,
+    widthDm: 200, // 20 m wide along x = 0
+    name: 'Río Ped Test',
+    ptsDm: [0, -2000, 0, 2000],
+  };
+  const heightsY = new Float32Array(SAMPLES_PER_SIDE * SAMPLES_PER_SIDE);
+  const heightsDm = new Int16Array(SAMPLES_PER_SIDE * SAMPLES_PER_SIDE);
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (let iz = 0; iz < SAMPLES_PER_SIDE; iz++) {
+    for (let ix = 0; ix < SAMPLES_PER_SIDE; ix++) {
+      const lx = -TILE_SIZE_M * 0.5 + ix * HEIGHT_SPACING_M;
+      // Asymmetric banks: west bank = 103 m, east bank = 100 m, deep canyon in middle = 90 m.
+      let y = lx < 0 ? BASE_Y + 3.0 : BASE_Y;
+      if (Math.abs(lx) <= 10) {
+        y = BASE_Y - 10.0;
+      } else if (Math.abs(lx) < 18) {
+        const bank = lx < 0 ? BASE_Y + 3.0 : BASE_Y;
+        const u = (Math.abs(lx) - 10) / 8;
+        y = (BASE_Y - 10.0) + (bank - (BASE_Y - 10.0)) * u;
+      }
+      heightsY[iz * SAMPLES_PER_SIDE + ix] = y;
+      heightsDm[iz * SAMPLES_PER_SIDE + ix] = Math.round(y * 10);
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+    }
+  }
+  const grid: DecodedHeightGrid = {
+    samplesPerSide: SAMPLES_PER_SIDE,
+    heightBase: 1400,
+    heightsY,
+    heightsDm,
+    minGameY: minY,
+    maxGameY: maxY,
+  };
+
+  // Closed circle radius 22 m centered on river (x = 0, z = 0) with 24 segments
+  // (west/east crests lie cleanly on the flat 103 m / 100 m plateaus outside the 18 m canyon rim)
+  const loopPts: Array<[number, number]> = [];
+  const N = 24;
+  const R = 22;
+  for (let k = 0; k < N; k++) {
+    const a = (k / N) * Math.PI * 2;
+    loopPts.push([Math.round(Math.cos(a) * R * 10) / 10, Math.round(Math.sin(a) * R * 10) / 10]);
+  }
+  loopPts.push(loopPts[0]);
+  // East bank interior vertex is k = 0 at (22, 0); footpath branches eastward onto flat east bank
+  const tile = makeTile(
+    [
+      makeRoad(911, loopPts, { roadClass: 5, widthM: 3, bridge: true, layer: 1 }),
+      makeRoad(912, [[22, 0], [40, 0]], { roadClass: 5, widthM: 3 }),
+    ],
+    [river]
+  );
+
+  const bundle = buildTileNearGeometryBundle(
+    tile,
+    grid,
+    TILE_SIZE_M,
+    HEIGHT_SPACING_M,
+    { north: null, south: null, west: null, east: null, nw: null, ne: null, sw: null, se: null },
+    null,
+    undefined,
+    null,
+    'clasico',
+    false,
+    true
+  );
+
+  const solvedMap = bundle.solvedRoadProfilesByOsmId ?? {};
+  const loopFlat = solvedMap[911]?.[0];
+  assert.ok(loopFlat && loopFlat.length >= 12, 'Expected solved closed-loop pedestrian bridge 911');
+  let minLoopY = Infinity;
+  let maxLoopY = -Infinity;
+  let maxLoopSlope = 0;
+  for (let i = 0; i + 2 < loopFlat.length; i += 3) {
+    const y = loopFlat[i + 1];
+    if (y < minLoopY) minLoopY = y;
+    if (y > maxLoopY) maxLoopY = y;
+    if (i + 5 < loopFlat.length) {
+      const ds = Math.hypot(loopFlat[i + 3] - loopFlat[i], loopFlat[i + 5] - loopFlat[i + 2]);
+      if (ds > 0.05) {
+        const sl = (Math.abs(loopFlat[i + 4] - loopFlat[i + 1]) / ds) * 100;
+        if (sl > maxLoopSlope) maxLoopSlope = sl;
+      }
+    }
+  }
+  // Zero hammock sag below the lower east bank (100 m)
+  assert.ok(
+    minLoopY >= BASE_Y - 0.15,
+    `Expected circular pedestrian bridge to stay planar without sagging into river, got minY=${minLoopY.toFixed(2)}`
+  );
+  assert.ok(maxLoopY >= BASE_Y + 2.5, `Expected west crest near 103 m, got maxY=${maxLoopY.toFixed(2)}`);
+  assert.ok(maxLoopSlope <= 15, `Expected smooth planar circle slope <= 15%, got ${maxLoopSlope.toFixed(1)}%`);
+
+  // Footpath 912 connects cleanly at (22, 0) to the bridge ring
+  const fpFlat = solvedMap[912]?.[0];
+  assert.ok(fpFlat && fpFlat.length >= 6, 'Expected solved footpath 912');
+  let nearestBridgeY = loopFlat[1];
+  let bestD = Infinity;
+  for (let i = 0; i + 2 < loopFlat.length; i += 3) {
+    const d = Math.hypot(loopFlat[i] - fpFlat[0], loopFlat[i + 2] - fpFlat[2]);
+    if (d < bestD) { bestD = d; nearestBridgeY = loopFlat[i + 1]; }
+  }
+  assert.ok(
+    Math.abs(fpFlat[1] - nearestBridgeY) <= 0.15,
+    `Expected footpath 912 start (${fpFlat[1].toFixed(2)}) locked to bridge (${nearestBridgeY.toFixed(2)})`
+  );
+});
+

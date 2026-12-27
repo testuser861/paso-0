@@ -43,6 +43,7 @@ import {
   buildTileWaterProfiles,
   carveLinearRiverbedsAndBanksExperimental,
   carveRiverbedsAndBanks,
+  computeSymmetricBorderRiverbedCaps,
   evalLinearWaterY,
   evalWaterProfileAt,
   WATER_MAX_SLOPE,
@@ -3504,7 +3505,8 @@ export function gradeTerrainHeightsUnderRoads(
   waterProfiles?: TileWaterProfiles | null,
   extraBorderSurfaceMaxY?: Float32Array | null,
   skipProfiles?: ReadonlySet<number>,
-  experimentalLinearWater?: ReadonlyArray<TileWater> | null
+  experimentalLinearWater?: ReadonlyArray<TileWater> | null,
+  borderRiverCap?: Float32Array | null
 ): Float32Array {
   let hasGroundRoad = false;
   for (let i = 0; i < profiles.length; i++) {
@@ -3526,7 +3528,8 @@ export function gradeTerrainHeightsUnderRoads(
     !hasWalls &&
     !hasWaterPolys &&
     !hasLinearWater &&
-    !extraBorderSurfaceMaxY
+    !extraBorderSurfaceMaxY &&
+    !borderRiverCap
   ) {
     return srcHeightsY;
   }
@@ -3654,6 +3657,15 @@ export function gradeTerrainHeightsUnderRoads(
   // Rule (a): footprint coverage & minimum target Y across ALL vehicular surfaces
   const inTight = new Uint8Array(totalVerts);
   const actualGroundRoadMask = hasLinearWater ? new Uint8Array(totalVerts) : null;
+  const linearWaterMask = hasLinearWater
+    ? (buildLinearWaterChannelMask(
+        experimentalLinearWater!,
+        waterProfiles ?? null,
+        srcN,
+        tileSizeM,
+        spacingM
+      )?.insideMask ?? null)
+    : null;
   const minTightY = new Float32Array(totalVerts);
   minTightY.fill(Infinity);
   const inDilated = new Uint8Array(totalVerts);
@@ -3817,6 +3829,12 @@ export function gradeTerrainHeightsUnderRoads(
           const targetY = rY + (lY - rY) * fLat - clearance;
 
           if (isPed) {
+            if (actualGroundRoadMask && dist <= fpHalfW && (!linearWaterMask || !linearWaterMask[idx])) {
+              const rawT = ((gx - ax) * vx + (gz - az) * vz) * invLenSq;
+              if (rawT >= -1e-4 && rawT <= 1.0001) {
+                actualGroundRoadMask[idx] = 1;
+              }
+            }
             // Pedestrian paths follow terrain with at most ±1.0 m grading
             const dRaw = clamp(targetY - srcHeightsY[idx], -MAX_PED_GRADE_DELTA_M, MAX_PED_GRADE_DELTA_M);
             const f = dist <= fpHalfW ? 1.0 : smoothstep01(1 - (dist - fpHalfW) / 4.0);
@@ -4012,15 +4030,6 @@ export function gradeTerrainHeightsUnderRoads(
   const roadPinned = new Uint8Array(totalVerts);
   const waterFloor = waterProtection?.floorY ?? null;
   const waterInside = waterProtection?.insideMask ?? null;
-  const linearWaterMask = hasLinearWater
-    ? (buildLinearWaterChannelMask(
-        experimentalLinearWater!,
-        waterProfiles ?? null,
-        srcN,
-        tileSizeM,
-        spacingM
-      )?.insideMask ?? null)
-    : null;
 
   for (let rz = 1; rz <= maxIdx; rz++) {
     const rowOff = rz * srcN;
@@ -4261,7 +4270,18 @@ export function gradeTerrainHeightsUnderRoads(
   // riverbed carving inside water polygons with 1:1.5 banks, and cut-wall tops.
   const applyBorderIdx = (idx: number) => {
     const rawY = srcHeightsY[idx];
-    const maxSurf = borderSurfaceMaxY[idx];
+    let maxSurf = borderSurfaceMaxY[idx];
+    const isSymmetricRoadBorder = Boolean(
+      extraBorderSurfaceMaxY && Number.isFinite(extraBorderSurfaceMaxY[idx])
+    );
+    if (
+      borderRiverCap &&
+      !isSymmetricRoadBorder &&
+      Number.isFinite(borderRiverCap[idx]) &&
+      borderRiverCap[idx] < maxSurf
+    ) {
+      maxSurf = borderRiverCap[idx];
+    }
     graded[idx] = Number.isFinite(maxSurf) && maxSurf < rawY ? maxSurf : rawY;
   };
   for (let i = 0; i < srcN; i++) {
@@ -4272,7 +4292,7 @@ export function gradeTerrainHeightsUnderRoads(
   }
   if (waterProfiles && waterProfiles.polygons.length > 0) {
     carveRiverbedsAndBanks(graded, srcHeightsY, srcN, tileSizeM, spacingM, waterProfiles);
-    // Keep border vertices strictly symmetric if a road sits over them
+    // Keep border vertices strictly symmetric if a road or shared river sits over them
     for (let i = 0; i < srcN; i++) {
       applyBorderIdx(i);
       applyBorderIdx((srcN - 1) * srcN + i);
@@ -4287,11 +4307,23 @@ export function gradeTerrainHeightsUnderRoads(
       }
     }
   }
-  if (hasLinearWater && linearWaterMask) {
+  if (hasLinearWater && (linearWaterMask || borderRiverCap)) {
     const protectedMask = new Uint8Array(totalVerts);
     for (let i = 0; i < totalVerts; i++) {
       if ((actualGroundRoadMask && actualGroundRoadMask[i]) || pinnedByCutWall[i]) {
         protectedMask[i] = 1;
+      }
+    }
+    if (borderRiverCap && extraBorderSurfaceMaxY) {
+      const bMax = srcN - 1;
+      const markProtectedBorder = (idx: number) => {
+        if (Number.isFinite(extraBorderSurfaceMaxY[idx])) protectedMask[idx] = 1;
+      };
+      for (let i = 0; i < srcN; i++) {
+        markProtectedBorder(i);
+        markProtectedBorder(bMax * srcN + i);
+        markProtectedBorder(i * srcN);
+        markProtectedBorder(i * srcN + bMax);
       }
     }
     const bridgeNearMask = new Uint8Array(totalVerts);
@@ -4343,7 +4375,8 @@ export function gradeTerrainHeightsUnderRoads(
       waterProfiles ?? null,
       protectedMask,
       hasWalls ? { horiz: horizCrossWall, vert: vertCrossWall } : null,
-      bridgeNearMask
+      bridgeNearMask,
+      borderRiverCap
     );
   }
   if (hasWalls) {
@@ -10697,6 +10730,17 @@ export function buildTileNearGeometryBundle(
     corridorInfo
   );
   wallPolylines = wallSurfaceClip.polylines;
+  const expBorderRiverCap = useExp
+    ? computeSymmetricBorderRiverbedCaps(
+        tile.water,
+        waterProfiles,
+        grid.samplesPerSide,
+        tileSizeM,
+        heightSpacingM,
+        neighborTiles,
+        neighbors
+      )
+    : null;
   let gradedHeightsY = gradeTerrainHeightsUnderRoads(
     grid.heightsY,
     grid.samplesPerSide,
@@ -10710,7 +10754,8 @@ export function buildTileNearGeometryBundle(
     waterProfiles,
     extraBorderSurfaceMaxY,
     expLockedProfiles,
-    useExp ? tile.water : undefined
+    useExp ? tile.water : undefined,
+    expBorderRiverCap
   );
   const lifted = enforceZeroClippingPostLift(
     roadProfiles,
@@ -10774,7 +10819,8 @@ export function buildTileNearGeometryBundle(
       waterProfiles,
       extraBorderSurfaceMaxY,
       expLockedProfiles,
-      useExp ? tile.water : undefined
+      useExp ? tile.water : undefined,
+      expBorderRiverCap
     );
     const lifted2 = enforceZeroClippingPostLift(
       roadProfiles,

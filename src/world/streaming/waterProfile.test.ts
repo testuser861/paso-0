@@ -7,6 +7,7 @@ import {
   buildLinearWaterChannelMask,
   buildTileWaterProfiles,
   carveLinearRiverbedsAndBanksExperimental,
+  computeSymmetricBorderRiverbedCaps,
   evalLinearWaterY,
   WATER_RIVERBED_DEPTH_M,
 } from './waterProfile';
@@ -392,3 +393,191 @@ test('carveLinearRiverbedsAndBanksExperimental forceChannelMask keeps bridge riv
     assert.ok(y <= wY - WATER_RIVERBED_DEPTH_M + 1e-4, `channel dammed at x=${x}: y=${y.toFixed(2)} wY=${wY.toFixed(2)}`);
   }
 });
+
+test('computeSymmetricBorderRiverbedCaps is commutative across N/S and W/E seams, ignores corners and single-sided water', () => {
+  const srcN = 26;
+  const tileSizeM = 100;
+  const spacingM = tileSizeM / (srcN - 1);
+
+  const flatHeights = (h: number) => {
+    const arr = new Float32Array(srcN * srcN);
+    arr.fill(h);
+    return arr;
+  };
+  const gridN = makeHeightGrid(srcN, flatHeights(120));
+  const gridS = makeHeightGrid(srcN, flatHeights(112));
+  const gridE = makeHeightGrid(srcN, flatHeights(108));
+
+  // Linear river running N->S along x = 0 across north/south seam
+  const riverNS = makeLinearWater('River NS', [[0, -50], [0, 50]], 16, false, 1);
+  // Single-sided water only on north tile at x = 32, touching south border
+  const pondOnlyN = makeLinearWater('Pond N', [[32, 30], [32, 50]], 8, false, 2);
+  // River touching tile corners (ignored on all 4 corners)
+  const cornerRiver = makeLinearWater('Corner', [[-50, -50], [-50, 50]], 20, false, 3);
+  // Linear river running W->E along z = 0 across west/east seam
+  const riverWE = makeLinearWater('River WE', [[-50, 0], [50, 0]], 16, false, 4);
+
+  const waterN = [riverNS, pondOnlyN, cornerRiver];
+  const waterS = [riverNS, cornerRiver];
+  const waterE = [riverWE];
+
+  const wpN = buildTileWaterProfiles(waterN, gridN, tileSizeM);
+  const wpS = buildTileWaterProfiles(waterS, gridS, tileSizeM);
+  const wpE = buildTileWaterProfiles(waterE, gridE, tileSizeM);
+
+  const capsN = computeSymmetricBorderRiverbedCaps(
+    waterN,
+    wpN,
+    srcN,
+    tileSizeM,
+    spacingM,
+    { south: { water: waterS }, east: { water: waterE } },
+    { south: gridS, east: gridE }
+  );
+  const capsS = computeSymmetricBorderRiverbedCaps(
+    waterS,
+    wpS,
+    srcN,
+    tileSizeM,
+    spacingM,
+    { north: { water: waterN } },
+    { north: gridN }
+  );
+  const capsE = computeSymmetricBorderRiverbedCaps(
+    waterE,
+    wpE,
+    srcN,
+    tileSizeM,
+    spacingM,
+    { west: { water: waterN } },
+    { west: gridN }
+  );
+
+  assert.ok(capsN && capsS);
+  const capsNVal = capsN as Float32Array;
+  const capsSVal = capsS as Float32Array;
+  const expectedMinBed = evalLinearWaterY(wpS.byWaterIndex[0]!, 0) - WATER_RIVERBED_DEPTH_M;
+  // Exact byte-for-byte symmetry on north-south seam, taking min(capN, capS)
+  let riverCount = 0;
+  for (let c = 0; c < srcN; c++) {
+    const valN: number = capsNVal[(srcN - 1) * srcN + c];
+    const valS: number = capsSVal[c];
+    assert.equal(valN, valS, `asymmetric cap at c=${c}: ${valN} vs ${valS}`);
+    if (c === 0 || c === srcN - 1) {
+      assert.equal(valN, Infinity, `corner c=${c} must stay unlocked`);
+    } else {
+      const x = -tileSizeM * 0.5 + c * spacingM;
+      if (Math.abs(x) <= 8) {
+        riverCount++;
+        assert.ok(Math.abs(valN - expectedMinBed) < 1e-4, `expected min riverbed cap ${expectedMinBed.toFixed(2)} at x=${x}, got ${valN}`);
+      } else if (Math.abs(x - 32) <= 6) {
+        assert.equal(valN, Infinity, `single-sided pond at x=${x} must be ignored`);
+      }
+    }
+  }
+  assert.ok(riverCount >= 3);
+  // Single-sided W->E river (absent on north tile) yields null on east tile
+  assert.equal(capsE, null);
+
+  // Verify carveLinearRiverbedsAndBanksExperimental opens the shared border with zero earthen dam
+  const rawN = flatHeights(120);
+  const heightsN = new Float32Array(rawN);
+  const protectedMask = new Uint8Array(srcN * srcN);
+  // Protect a single border vertex at x = 0 to mimic a ground-road culvert
+  const culvertCol = Math.round(tileSizeM * 0.5 / spacingM);
+  protectedMask[(srcN - 1) * srcN + culvertCol] = 1;
+  carveLinearRiverbedsAndBanksExperimental(
+    heightsN,
+    rawN,
+    srcN,
+    tileSizeM,
+    spacingM,
+    waterN,
+    wpN,
+    protectedMask,
+    null,
+    null,
+    capsNVal
+  );
+  assert.equal(heightsN[(srcN - 1) * srcN + culvertCol], 120, 'protected culvert border must stay untouched');
+  const openCol = culvertCol - 1;
+  assert.ok(heightsN[(srcN - 1) * srcN + openCol] <= expectedMinBed + 1e-4, 'open shared river border must drop to cap');
+  assert.equal(heightsN[(srcN - 1) * srcN + 0], 120, 'corner must stay locked');
+});
+
+test('real 22_29/22_30/22_31: Río Medellín border dams are removed in experimental mode with symmetric seam caps and untouched classic mode', async () => {
+  const ROOT = path.resolve('public/maps/aburra');
+  const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'manifest.json'), 'utf8'));
+  const graph = decodeGraphBin(
+    new Uint8Array(zlib.gunzipSync(fs.readFileSync(path.join(ROOT, 'graph.bin.gz'))))
+  );
+  const fetchRaw = async (url: string) => {
+    const buf = fs.readFileSync(path.join(ROOT, url.replace(/^\/maps\/aburra\//, '')));
+    return new Uint8Array(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength));
+  };
+  const packFetch = createPackAwareFetchBytes(fetchRaw);
+  const cache = new Map<string, { tile: Awaited<ReturnType<typeof decodeTileBytes>>; grid: DecodedHeightGrid } | null>();
+  const load = async (k: string) => {
+    if (cache.has(k)) return cache.get(k)!;
+    if (!manifest.tiles?.[k]) {
+      cache.set(k, null);
+      return null;
+    }
+    const tb = await packFetch(`/maps/aburra/tiles/t_${k}.json.gz`);
+    const hb = await packFetch(`/maps/aburra/tiles/h_${k}.bin.gz`);
+    const res = {
+      tile: await decodeTileBytes(tb),
+      grid: await decodeHeightBytes(hb, 126, manifest.heightBase),
+    };
+    cache.set(k, res);
+    return res;
+  };
+  const build = async (tx: number, tz: number, exp: boolean) => {
+    const c = (await load(`${tx}_${tz}`))!;
+    const loaded = await Promise.all([
+      load(`${tx}_${tz - 1}`), load(`${tx}_${tz + 1}`), load(`${tx - 1}_${tz}`), load(`${tx + 1}_${tz}`),
+      load(`${tx - 1}_${tz - 1}`), load(`${tx + 1}_${tz - 1}`), load(`${tx - 1}_${tz + 1}`), load(`${tx + 1}_${tz + 1}`),
+    ]);
+    const neighbors = {
+      north: loaded[0]?.grid ?? null, south: loaded[1]?.grid ?? null,
+      west: loaded[2]?.grid ?? null, east: loaded[3]?.grid ?? null,
+      nw: loaded[4]?.grid ?? null, ne: loaded[5]?.grid ?? null,
+      sw: loaded[6]?.grid ?? null, se: loaded[7]?.grid ?? null,
+    };
+    const neighborTiles = {
+      north: loaded[0]?.tile ?? null, south: loaded[1]?.tile ?? null,
+      west: loaded[2]?.tile ?? null, east: loaded[3]?.tile ?? null,
+      nw: loaded[4]?.tile ?? null, ne: loaded[5]?.tile ?? null,
+      sw: loaded[6]?.tile ?? null, se: loaded[7]?.tile ?? null,
+    };
+    return buildTileNearGeometryBundle(
+      c.tile, c.grid, manifest.tileSize, manifest.heightSpacing,
+      neighbors, graph, neighborTiles, null, 'clasico', false, exp
+    );
+  };
+
+  const b29Exp = await build(22, 29, true);
+  const b30Exp = await build(22, 30, true);
+  const b31Exp = await build(22, 31, true);
+  const b29Cls = await build(22, 29, false);
+  const n = b29Exp.surfaceIndex.srcN;
+  const sp = b29Exp.surfaceIndex.spacingM;
+  const half = manifest.tileSize * 0.5;
+  const col29 = Math.round((-86 + half) / sp);
+  const col30 = Math.round((90 + half) / sp);
+
+  // Classic keeps the raw mound locked at the tile border (180.70 m)
+  assert.equal(b29Cls.surfaceIndex.gradedHeightsY[(n - 1) * n + col29], b29Cls.surfaceIndex.rawHeightsY[(n - 1) * n + col29]);
+
+  // Experimental removes both Río Medellín border dams and keeps both sides byte-for-byte identical
+  const y29S = b29Exp.surfaceIndex.gradedHeightsY[(n - 1) * n + col29];
+  const y30N = b30Exp.surfaceIndex.gradedHeightsY[col29];
+  assert.equal(y29S, y30N);
+  assert.ok(y29S < 160.0, `expected 22_29<->22_30 border dam removed (< 160.0 m), got ${y29S.toFixed(2)}`);
+
+  const y30S = b30Exp.surfaceIndex.gradedHeightsY[(n - 1) * n + col30];
+  const y31N = b31Exp.surfaceIndex.gradedHeightsY[col30];
+  assert.equal(y30S, y31N);
+  assert.ok(y30S < 151.0, `expected 22_30<->22_31 border dam removed (< 151.0 m), got ${y30S.toFixed(2)}`);
+});
+

@@ -590,15 +590,192 @@ export function buildLinearWaterChannelMask(
 }
 
 /**
+ * Evaluates the lowest riverbed ceiling (`waterY - WATER_RIVERBED_DEPTH_M`) across all
+ * polygon and linear water features covering local `(lx, lz)`, or `Infinity` if outside water.
+ * Uses a small 0.25 m edge tolerance to absorb decimeter quantization of clipped tile borders.
+ */
+export function evalRiverbedCapAtPoint(
+  water: ReadonlyArray<TileWater> | undefined,
+  waterProfiles: TileWaterProfiles | null,
+  lx: number,
+  lz: number,
+  edgeTolM = 0.25
+): number {
+  if (!water || water.length === 0 || !waterProfiles) return Infinity;
+  let best = Infinity;
+  for (let wi = 0; wi < water.length; wi++) {
+    const w = water[wi];
+    const prof = waterProfiles.byWaterIndex[wi];
+    if (!prof) continue;
+    const pts = w.ptsDm;
+    if (w.isPolygon) {
+      const px = prof.polyX;
+      const pz = prof.polyZ;
+      if (!px || !pz || px.length < 3) continue;
+      if (
+        lx < prof.minX - edgeTolM ||
+        lx > prof.maxX + edgeTolM ||
+        lz < prof.minZ - edgeTolM ||
+        lz > prof.maxZ + edgeTolM
+      ) {
+        continue;
+      }
+      let hit = pointInPoly(lx, lz, px, pz);
+      if (!hit && edgeTolM > 0) {
+        const tolSq = edgeTolM * edgeTolM;
+        const pLen = px.length;
+        for (let i = 0, j = pLen - 1; i < pLen; j = i++) {
+          const ax = px[j];
+          const az = pz[j];
+          const vx = px[i] - ax;
+          const vz = pz[i] - az;
+          const lenSq = vx * vx + vz * vz;
+          let t = lenSq > 1e-8 ? ((lx - ax) * vx + (lz - az) * vz) / lenSq : 0;
+          if (t < 0) t = 0;
+          else if (t > 1) t = 1;
+          const dx = lx - (ax + vx * t);
+          const dz = lz - (az + vz * t);
+          if (dx * dx + dz * dz <= tolSq) {
+            hit = true;
+            break;
+          }
+        }
+      }
+      if (!hit) continue;
+      const bedY = evalWaterProfileAt(prof, lx, lz) - WATER_RIVERBED_DEPTH_M;
+      if (bedY < best) best = bedY;
+    } else {
+      const n = Math.floor(pts.length / 2);
+      if (n < 2) continue;
+      const halfW = Math.max(1.2, (w.widthDm * 0.1) * 0.5) + edgeTolM;
+      if (
+        lx < prof.minX - halfW ||
+        lx > prof.maxX + halfW ||
+        lz < prof.minZ - halfW ||
+        lz > prof.maxZ + halfW
+      ) {
+        continue;
+      }
+      const halfWSq = halfW * halfW;
+      let sAccum = 0;
+      for (let k = 0; k < n - 1; k++) {
+        const ax = pts[k * 2] * 0.1;
+        const az = pts[k * 2 + 1] * 0.1;
+        const bx = pts[(k + 1) * 2] * 0.1;
+        const bz = pts[(k + 1) * 2 + 1] * 0.1;
+        const vx = bx - ax;
+        const vz = bz - az;
+        const len = Math.hypot(vx, vz);
+        if (len >= 0.05) {
+          let t = ((lx - ax) * vx + (lz - az) * vz) / (len * len);
+          if (t < 0) t = 0;
+          else if (t > 1) t = 1;
+          const dx = lx - (ax + vx * t);
+          const dz = lz - (az + vz * t);
+          if (dx * dx + dz * dz <= halfWSq) {
+            const wY = evalLinearWaterY(prof, sAccum + len * t);
+            const bedY = wY - WATER_RIVERBED_DEPTH_M;
+            if (bedY < best) best = bedY;
+          }
+        }
+        sAccum += len;
+      }
+    }
+  }
+  return best;
+}
+
+/**
+ * Computes commutative, byte-for-byte identical riverbed border caps on the 4 shared edges
+ * between this tile and its cardinal neighbors (north/south/west/east). A shared border vertex
+ * is lowered ONLY when both adjacent tiles contain water at that seam point, taking `min(capA, capB)`
+ * so neither side builds an earthen dam across a river and zero seam cracks appear.
+ */
+export function computeSymmetricBorderRiverbedCaps(
+  tileWater: ReadonlyArray<TileWater> | undefined,
+  tileWaterProfiles: TileWaterProfiles | null,
+  srcN: number,
+  tileSizeM: number,
+  spacingM: number,
+  neighborTiles?: {
+    north?: { water?: ReadonlyArray<TileWater> } | null;
+    south?: { water?: ReadonlyArray<TileWater> } | null;
+    west?: { water?: ReadonlyArray<TileWater> } | null;
+    east?: { water?: ReadonlyArray<TileWater> } | null;
+  } | null,
+  neighborGrids?: {
+    north?: DecodedHeightGrid | null;
+    south?: DecodedHeightGrid | null;
+    west?: DecodedHeightGrid | null;
+    east?: DecodedHeightGrid | null;
+  } | null
+): Float32Array | null {
+  if (!tileWater || tileWater.length === 0 || !tileWaterProfiles || !neighborTiles || !neighborGrids) {
+    return null;
+  }
+  const halfTile = tileSizeM * 0.5;
+  const maxIdx = srcN - 1;
+  let caps: Float32Array | null = null;
+  const setCap = (idx: number, y: number) => {
+    if (!caps) {
+      caps = new Float32Array(srcN * srcN);
+      caps.fill(Infinity);
+    }
+    if (y < caps[idx]) caps[idx] = y;
+  };
+
+  const sides: Array<'north' | 'south' | 'west' | 'east'> = ['north', 'south', 'west', 'east'];
+  for (const side of sides) {
+    const nTile = neighborTiles[side];
+    const nGrid = neighborGrids[side];
+    const nWater = nTile?.water;
+    if (!nWater || nWater.length === 0 || !nGrid) continue;
+    const nProfiles = buildTileWaterProfiles(nWater, nGrid, tileSizeM);
+    for (let i = 1; i < maxIdx; i++) {
+      const coord = -halfTile + i * spacingM;
+      let idx = 0;
+      let lxA = 0;
+      let lzA = 0;
+      let lxB = 0;
+      let lzB = 0;
+      if (side === 'north') {
+        idx = i;
+        lxA = coord; lzA = -halfTile;
+        lxB = coord; lzB = halfTile;
+      } else if (side === 'south') {
+        idx = maxIdx * srcN + i;
+        lxA = coord; lzA = halfTile;
+        lxB = coord; lzB = -halfTile;
+      } else if (side === 'west') {
+        idx = i * srcN;
+        lxA = -halfTile; lzA = coord;
+        lxB = halfTile; lzB = coord;
+      } else {
+        idx = i * srcN + maxIdx;
+        lxA = halfTile; lzA = coord;
+        lxB = -halfTile; lzB = coord;
+      }
+      const capA = evalRiverbedCapAtPoint(tileWater, tileWaterProfiles, lxA, lzA);
+      if (!Number.isFinite(capA)) continue;
+      const capB = evalRiverbedCapAtPoint(nWater, nProfiles, lxB, lzB);
+      if (!Number.isFinite(capB)) continue;
+      setCap(idx, capA < capB ? capA : capB);
+    }
+  }
+  return caps;
+}
+
+/**
  * Experimental-only riverbed carving for linear rivers and streams (`!w.isPolygon`):
  * - Uses the exact same rendered quad elevations (including the bend-safe `WATER_MAX_SLOPE` clamp)
  *   as `buildWaterGeometryData`.
  * - Inside the channel (`d <= halfW`), targets `min(heightsY, rawHeightsY, waterY - 0.5 m)` so
  *   neither bridge approach fills nor DEM bridge mounds bury the river.
- * - Outside the channel (`halfW < d <= halfW + 28 m`), shapes smooth `1:1.5` banks downward only.
- * - Respects `protectedMask` (actual ground roads, junctions, cut walls) and locked tile borders,
- *   and applies a fast non-cliff floor propagation from locked vertices so carving NEVER creates
- *   new `> 4 m` terrain jump edges (`jg > 4.0 && jg - jr >= 2.0`, invariant `I9`).
+ * - Outside the channel (`halfW < d <= halfW + 20 m`), shapes crisp banks downward only.
+ * - Respects `protectedMask` (actual ground roads, junctions, cut walls) and locked tile borders
+ *   (except where symmetric `borderRiverCap` opens a shared river seam), and applies a fast
+ *   non-cliff floor propagation from locked vertices so carving avoids new `> 4 m` terrain jump
+ *   edges (`jg > 4.0 && jg - jr >= 2.0`, invariant `I9`).
  */
 export function carveLinearRiverbedsAndBanksExperimental(
   heightsY: Float32Array,
@@ -610,16 +787,39 @@ export function carveLinearRiverbedsAndBanksExperimental(
   waterProfiles: TileWaterProfiles | null,
   protectedMask?: Uint8Array | null,
   wallMasks?: { horiz: Uint8Array; vert: Uint8Array } | null,
-  forceChannelMask?: Uint8Array | null
+  forceChannelMask?: Uint8Array | null,
+  borderRiverCap?: Float32Array | null
 ): void {
   if (!water || water.length === 0 || !waterProfiles) return;
   const halfTile = tileSizeM * 0.5;
   const invSpacing = 1 / spacingM;
-  const maxBankSearchM = 28.0;
+  const maxBankSearchM = 20.0;
+  const bankRisePerM = Math.max(1 / WATER_BANK_RUN_PER_M, Math.min(0.95, 3.8 / spacingM));
   const total = srcN * srcN;
   const targetY = new Float32Array(heightsY);
   const inChannel = new Uint8Array(total);
   let loweredAny = false;
+
+  if (borderRiverCap) {
+    const maxIdx = srcN - 1;
+    const applyBorderCap = (idx: number) => {
+      if (protectedMask && protectedMask[idx]) return;
+      const cap = borderRiverCap[idx];
+      if (!Number.isFinite(cap)) return;
+      const eff = rawHeightsY[idx] < cap ? rawHeightsY[idx] : cap;
+      inChannel[idx] = 1;
+      if (targetY[idx] > eff) {
+        targetY[idx] = eff;
+        loweredAny = true;
+      }
+    };
+    for (let i = 1; i < maxIdx; i++) {
+      applyBorderCap(i);
+      applyBorderCap(maxIdx * srcN + i);
+      applyBorderCap(i * srcN);
+      applyBorderCap(i * srcN + maxIdx);
+    }
+  }
 
   for (let wi = 0; wi < water.length; wi++) {
     const w = water[wi];
@@ -695,7 +895,7 @@ export function carveLinearRiverbedsAndBanksExperimental(
               loweredAny = true;
             }
           } else {
-            const maxBankY = bedY + (dist - halfW) / WATER_BANK_RUN_PER_M;
+            const maxBankY = bedY + (dist - halfW) * bankRisePerM;
             if (rawHeightsY[idx] > bedY && targetY[idx] > maxBankY) {
               targetY[idx] = maxBankY;
               loweredAny = true;
@@ -710,21 +910,24 @@ export function carveLinearRiverbedsAndBanksExperimental(
 
   // Enforce non-cliff continuity upward from locked border/road/wall vertices so carving avoids
   // new > 4 m terrain jump edges on open banks (invariant I9). Open river channel vertices under
-  // or immediately next to bridges (`forceChannelMask`) stay pinned at `bedY` so narrow bridge
-  // abutments can never refill the riverbed with an earthen dam blocking water flow.
+  // or immediately next to bridges (`forceChannelMask`) and shared river borders (`borderRiverCap`)
+  // stay pinned at `bedY` so dams can never refill the riverbed blocking water flow.
   const safeY = new Float32Array(targetY);
   const hardLocked = new Uint8Array(total);
   const propLocked = new Uint8Array(total);
   for (let r = 0; r < srcN; r++) {
     for (let c = 0; c < srcN; c++) {
       const idx = r * srcN + c;
-      if (
-        r === 0 ||
-        r === srcN - 1 ||
-        c === 0 ||
-        c === srcN - 1 ||
-        (protectedMask && protectedMask[idx])
-      ) {
+      const isBorder = r === 0 || r === srcN - 1 || c === 0 || c === srcN - 1;
+      const isProtected = Boolean(protectedMask && protectedMask[idx]);
+      const isOpenRiverBorder =
+        isBorder &&
+        !isProtected &&
+        Boolean(borderRiverCap && Number.isFinite(borderRiverCap[idx]));
+      if (isOpenRiverBorder) {
+        propLocked[idx] = 1;
+        safeY[idx] = targetY[idx];
+      } else if (isBorder || isProtected) {
         hardLocked[idx] = 1;
         propLocked[idx] = 1;
         safeY[idx] = heightsY[idx];
