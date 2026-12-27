@@ -2,12 +2,14 @@ import type { ConformedRoadProfile, RetainingWallPolyline } from '../aburraGeome
 import type { SolvedBridgeGroup, SolvedGroupEdge } from '../bridgeSolver';
 import type { ComputedJunction, ProfileEndpointBinding } from '../roadJunctions';
 import { evalJunctionSurfaceY, fitJunctionPlane, MAX_VEHICULAR_ROAD_CLASS } from '../roadJunctions';
-import type { DecodedHeightGrid } from '../types';
+import type { DecodedHeightGrid, RenderRoad } from '../types';
 import {
   DESNIVEL_CONNECT_TOL_M,
   DESNIVEL_LEVEL_STEP_M,
   DESNIVEL_MAX_RAMP_SLOPE,
   type DesnivelAnalysisResult,
+  type DesnivelCrossingDecision,
+  type DesnivelRoundaboutRing,
 } from './decisionDesnivel';
 import { pointToSegDist2D, unitDir2D } from './topologiaCruces';
 
@@ -640,6 +642,8 @@ export function solveDepressedRoadsFromDecisions(
     maxTraceM?: number;
     spacingM?: number;
     roadSurfaceLiftM?: number;
+    sampleTerrainY?: (wx: number, wz: number) => number;
+    roundaboutElevations?: ReadonlyArray<RoundaboutRingElevation>;
   }
 ): DepressedRoadsSolveResult {
   const empty: DepressedRoadsSolveResult = {
@@ -1039,9 +1043,20 @@ export function solveDepressedRoadsFromDecisions(
     if (s.halfW * 2 > prev) upperWidthByOsm.set(s.osmId, s.halfW * 2);
   }
 
+  const roundaboutElevations =
+    options?.roundaboutElevations ??
+    (options?.sampleTerrainY && desnivel.roundaboutRings && desnivel.roundaboutRings.length > 0
+      ? computeRoundaboutRingElevations(desnivel, options.sampleTerrainY)
+      : []);
+
   for (let ci = 0; ci < depressCrossings.length; ci++) {
     const c = depressCrossings[ci];
-    const upperRefY = sampleFieldY(c.wx, c.wz, 2) + roadSurfaceLiftM;
+    const ringRefY =
+      roundaboutElevations.length > 0
+        ? findRoundaboutTargetForCrossing(roundaboutElevations, c)
+        : null;
+    const upperRefY =
+      (ringRefY !== null ? ringRefY : sampleFieldY(c.wx, c.wz, 2)) + roadSurfaceLiftM;
     const gapM = Math.max(DESNIVEL_LEVEL_STEP_M, c.upperOffsetM - c.lowerOffsetM);
     const targetY = upperRefY - gapM;
     let upperHalfW = 4.0;
@@ -3210,5 +3225,550 @@ export function buildOverpassAbutmentsForTrenchExperimental(
   }
 
   return specs;
+}
+
+export const ROUNDABOUT_LEVEL_PERCENTILE = 0.65;
+
+export interface RoundaboutRingElevation {
+  key: string;
+  osmIds: number[];
+  segIds: string[];
+  centerX: number;
+  centerZ: number;
+  radiusM: number;
+  targetTerrainY: number;
+  depressedLowerOsmIds: number[];
+  aNivelCrossingKeys: string[];
+  samplePtsXZ: Float64Array;
+  bboxMinX: number;
+  bboxMaxX: number;
+  bboxMinZ: number;
+  bboxMaxZ: number;
+}
+
+/**
+ * Computes a border-invariant leveled elevation for a detected roundabout ring by taking
+ * the specified percentile (default p65) of world-space terrain samples along the ring so
+ * a DEM depression pit on one side does not drag the entire glorieta downward.
+ */
+export function computeRoundaboutRingTargetY(
+  ring: DesnivelRoundaboutRing,
+  sampleRawTerrainY: (wx: number, wz: number) => number,
+  percentile = ROUNDABOUT_LEVEL_PERCENTILE
+): number {
+  const vals: number[] = [];
+  const pts = ring.samplePtsXZ;
+  for (let i = 0; i < pts.length; i += 2) {
+    const y = sampleRawTerrainY(pts[i], pts[i + 1]);
+    if (Number.isFinite(y)) vals.push(y);
+  }
+  if (vals.length === 0) return sampleRawTerrainY(ring.centerX, ring.centerZ);
+  vals.sort((a, b) => a - b);
+  const clampedP = Math.max(0, Math.min(1, percentile));
+  const idx = clampedP * (vals.length - 1);
+  const i0 = Math.floor(idx);
+  const i1 = Math.min(vals.length - 1, i0 + 1);
+  const f = idx - i0;
+  return vals[i0] * (1 - f) + vals[i1] * f;
+}
+
+/** Computes leveled elevations for all roundabout-over-trench rings in a DesnivelAnalysisResult. */
+export function computeRoundaboutRingElevations(
+  desnivel: DesnivelAnalysisResult,
+  sampleRawTerrainY: (wx: number, wz: number) => number,
+  percentile = ROUNDABOUT_LEVEL_PERCENTILE
+): RoundaboutRingElevation[] {
+  const rings = desnivel.roundaboutRings;
+  if (!rings || rings.length === 0) return [];
+  return rings.map((r) => ({
+    key: r.key,
+    osmIds: r.osmIds,
+    segIds: r.segIds,
+    centerX: r.centerX,
+    centerZ: r.centerZ,
+    radiusM: r.radiusM,
+    targetTerrainY: computeRoundaboutRingTargetY(r, sampleRawTerrainY, percentile),
+    depressedLowerOsmIds: r.depressedLowerOsmIds,
+    aNivelCrossingKeys: r.aNivelCrossingKeys,
+    samplePtsXZ: r.samplePtsXZ,
+    bboxMinX: r.bboxMinX,
+    bboxMaxX: r.bboxMaxX,
+    bboxMinZ: r.bboxMinZ,
+    bboxMaxZ: r.bboxMaxZ,
+  }));
+}
+
+/** Returns true when world point (wx, wz) lies within maxDistM of the roundabout ring polyline. */
+export function isPointOnRoundaboutRing(
+  wx: number,
+  wz: number,
+  ring: RoundaboutRingElevation,
+  maxDistM = 4.5
+): boolean {
+  if (
+    wx < ring.bboxMinX - maxDistM ||
+    wx > ring.bboxMaxX + maxDistM ||
+    wz < ring.bboxMinZ - maxDistM ||
+    wz > ring.bboxMaxZ + maxDistM
+  ) {
+    return false;
+  }
+  const maxSq = maxDistM * maxDistM;
+  const pts = ring.samplePtsXZ;
+  for (let i = 0; i < pts.length; i += 2) {
+    const dx = pts[i] - wx;
+    const dz = pts[i + 1] - wz;
+    if (dx * dx + dz * dz <= maxSq) return true;
+  }
+  return false;
+}
+
+/** Finds the leveled terrain target elevation if a crossing's upper span belongs to a roundabout ring. */
+export function findRoundaboutTargetForCrossing(
+  rings: ReadonlyArray<RoundaboutRingElevation>,
+  crossing: DesnivelCrossingDecision
+): number | null {
+  for (let i = 0; i < rings.length; i++) {
+    const ring = rings[i];
+    if (ring.aNivelCrossingKeys.includes(crossing.key)) return ring.targetTerrainY;
+    if (
+      Math.abs(crossing.upperOffsetM) <= 0.05 &&
+      crossing.upperOsmIds.some((oid) => ring.osmIds.includes(oid)) &&
+      isPointOnRoundaboutRing(crossing.wx, crossing.wz, ring, 8.0)
+    ) {
+      return ring.targetTerrainY;
+    }
+  }
+  return null;
+}
+
+/** Finds the matching roundabout elevation entry for a world point (optionally filtered by osmId). */
+export function findRoundaboutRingAtPoint(
+  rings: ReadonlyArray<RoundaboutRingElevation>,
+  wx: number,
+  wz: number,
+  osmId?: number,
+  maxDistM = 4.5
+): RoundaboutRingElevation | null {
+  for (let i = 0; i < rings.length; i++) {
+    const ring = rings[i];
+    if (osmId !== undefined && !ring.osmIds.includes(osmId)) continue;
+    if (isPointOnRoundaboutRing(wx, wz, ring, maxDistM)) return ring;
+  }
+  return null;
+}
+
+/**
+ * Levels all non-bridge profiles and junctions belonging to detected roundabout-over-trench rings
+ * to the exact border-invariant world elevation (`targetTerrainY + roadLiftM`), eliminating DEM
+ * trench tilt and cross-border steps.
+ */
+export function applyRoundaboutRingLevelingExperimental(
+  profiles: ReadonlyArray<ConformedRoadProfile>,
+  bindings: ReadonlyArray<ProfileEndpointBinding>,
+  junctions: ReadonlyArray<ComputedJunction>,
+  roundaboutElevations: ReadonlyArray<RoundaboutRingElevation>,
+  tileCenterX: number,
+  tileCenterZ: number,
+  roadLiftM: number,
+  recomputeNormals: (prof: ConformedRoadProfile) => void,
+  depressedProfiles?: ReadonlySet<number>
+): {
+  ringProfileIndices: Set<number>;
+  ringJunctionIds: Set<string>;
+  blendedRadialIndices: Set<number>;
+  touchedCount: number;
+} {
+  const ringProfileIndices = new Set<number>();
+  const ringJunctionIds = new Set<string>();
+  const blendedRadialIndices = new Set<number>();
+  let touchedCount = 0;
+  if (roundaboutElevations.length === 0) {
+    return { ringProfileIndices, ringJunctionIds, blendedRadialIndices, touchedCount };
+  }
+
+  // 1. Identify & level non-bridge (and layer <= 1 bridge) profiles strictly on each ring
+  for (let i = 0; i < profiles.length; i++) {
+    if (depressedProfiles && depressedProfiles.has(i)) continue;
+    const p = profiles[i];
+    if (!p || p.road.tunnel || p.road.layer > 1 || p.road.layer < 0 || p.count < 2) continue;
+    const oid = p.road.osmId;
+    let matchedRing: RoundaboutRingElevation | null = null;
+    for (let ri = 0; ri < roundaboutElevations.length; ri++) {
+      const ring = roundaboutElevations[ri];
+      if (!ring.osmIds.includes(oid)) continue;
+      // Verify start, mid, and end all lie on the ring (prevents touching unrelated segments)
+      const midIdx = p.count >> 1;
+      const last = p.count - 1;
+      if (
+        isPointOnRoundaboutRing(p.xs[0] + tileCenterX, p.zs[0] + tileCenterZ, ring, 4.5) &&
+        isPointOnRoundaboutRing(p.xs[midIdx] + tileCenterX, p.zs[midIdx] + tileCenterZ, ring, 4.5) &&
+        isPointOnRoundaboutRing(p.xs[last] + tileCenterX, p.zs[last] + tileCenterZ, ring, 4.5)
+      ) {
+        matchedRing = ring;
+        break;
+      }
+    }
+    if (!matchedRing) continue;
+    const targetY = matchedRing.targetTerrainY + roadLiftM;
+    let changed = false;
+    for (let k = 0; k < p.count; k++) {
+      if (
+        Math.abs(p.ys[k] - targetY) > 1e-4 ||
+        Math.abs(p.leftYs[k] - targetY) > 1e-4 ||
+        Math.abs(p.rightYs[k] - targetY) > 1e-4
+      ) {
+        p.ys[k] = targetY;
+        p.leftYs[k] = targetY;
+        p.rightYs[k] = targetY;
+        changed = true;
+      }
+    }
+    if (changed) {
+      recomputeNormals(p);
+      touchedCount++;
+    }
+    ringProfileIndices.add(i);
+  }
+
+  // Track junctions bound to depressed profiles or higher-layer viaduct decks so we never level them
+  const excludedJuncIds = new Set<string>();
+  for (let i = 0; i < profiles.length; i++) {
+    const p = profiles[i];
+    const bind = bindings[i];
+    if (!p || !bind) continue;
+    const isDep = Boolean(depressedProfiles && depressedProfiles.has(i));
+    const isHighLayer = p.road.layer >= 2;
+    if (!isDep && !isHighLayer) continue;
+    if (bind.startJunction) excludedJuncIds.add(bind.startJunction.id);
+    if (bind.endJunction) excludedJuncIds.add(bind.endJunction.id);
+  }
+
+  // 2. Level every junction on each ring (border-invariant: matches both bound profiles and
+  //    junction centers lying directly on ring.samplePtsXZ, e.g. when a micro-connector was
+  //    consumed by splitAndTrim on the neighbor side of a tile border).
+  const ringJuncIdToTarget = new Map<string, number>();
+  for (let i = 0; i < profiles.length; i++) {
+    if (!ringProfileIndices.has(i)) continue;
+    const p = profiles[i];
+    const bind = bindings[i];
+    if (!bind) continue;
+    const midIdx = p.count >> 1;
+    const ring = findRoundaboutRingAtPoint(
+      roundaboutElevations,
+      p.xs[midIdx] + tileCenterX,
+      p.zs[midIdx] + tileCenterZ,
+      p.road.osmId,
+      4.5
+    );
+    if (!ring) continue;
+    const targetY = ring.targetTerrainY + roadLiftM;
+    if (bind.startJunction && !excludedJuncIds.has(bind.startJunction.id)) {
+      ringJuncIdToTarget.set(bind.startJunction.id, targetY);
+    }
+    if (bind.endJunction && !excludedJuncIds.has(bind.endJunction.id)) {
+      ringJuncIdToTarget.set(bind.endJunction.id, targetY);
+    }
+  }
+
+  for (let ji = 0; ji < junctions.length; ji++) {
+    const j = junctions[ji];
+    if (excludedJuncIds.has(j.id)) continue;
+    let targetY = ringJuncIdToTarget.get(j.id);
+    if (targetY === undefined) {
+      const wx = j.worldCenterX ?? j.centerX + tileCenterX;
+      const wz = j.worldCenterZ ?? j.centerZ + tileCenterZ;
+      for (let ri = 0; ri < roundaboutElevations.length; ri++) {
+        const ring = roundaboutElevations[ri];
+        if (!isPointOnRoundaboutRing(wx, wz, ring, 3.0)) continue;
+        const candY = ring.targetTerrainY + roadLiftM;
+        if (Math.abs(j.surfaceY - candY) > 7.5) continue;
+        targetY = candY;
+        ringJuncIdToTarget.set(j.id, candY);
+        break;
+      }
+    }
+    if (targetY === undefined) continue;
+    j.surfaceY = targetY;
+    j.planeSlopeX = 0;
+    j.planeSlopeZ = 0;
+    ringJunctionIds.add(j.id);
+    touchedCount++;
+  }
+
+  // 3. Ensure every ring profile endpoint bound to a leveled ring junction locks cleanly to targetY
+  for (let i = 0; i < profiles.length; i++) {
+    if (!ringProfileIndices.has(i)) continue;
+    const p = profiles[i];
+    const bind = bindings[i];
+    if (!bind) continue;
+    let changed = false;
+    const sTarget = bind.startJunction ? ringJuncIdToTarget.get(bind.startJunction.id) : undefined;
+    if (sTarget !== undefined && Math.abs(p.ys[0] - sTarget) > 1e-4) {
+      p.ys[0] = sTarget;
+      p.leftYs[0] = sTarget;
+      p.rightYs[0] = sTarget;
+      changed = true;
+    }
+    const last = p.count - 1;
+    const eTarget = bind.endJunction ? ringJuncIdToTarget.get(bind.endJunction.id) : undefined;
+    if (eTarget !== undefined && Math.abs(p.ys[last] - eTarget) > 1e-4) {
+      p.ys[last] = eTarget;
+      p.leftYs[last] = eTarget;
+      p.rightYs[last] = eTarget;
+      changed = true;
+    }
+    if (changed) recomputeNormals(p);
+  }
+
+  // 4. Smoothly blend non-ring, non-bridge, non-depressed radial approach profiles into leveled
+  //    ring junctions (prevents vertical cliffs when a ring junction rises/falls by 2-6 m).
+  for (let i = 0; i < profiles.length; i++) {
+    if (ringProfileIndices.has(i)) continue;
+    if (depressedProfiles && depressedProfiles.has(i)) continue;
+    const p = profiles[i];
+    const bind = bindings[i];
+    if (!p || !bind || p.isBridge || p.road.tunnel || p.road.layer !== 0 || p.count < 2) continue;
+    if (p.road.roadClass > MAX_VEHICULAR_ROAD_CLASS) continue;
+    const sTarget = bind.startJunction ? ringJuncIdToTarget.get(bind.startJunction.id) : undefined;
+    const eTarget = bind.endJunction ? ringJuncIdToTarget.get(bind.endJunction.id) : undefined;
+    if (sTarget === undefined && eTarget === undefined) continue;
+
+    const last = p.count - 1;
+    const totalLen = Math.max(0.1, p.dists[last]);
+    const dyStart =
+      sTarget !== undefined && bind.startJunction && bind.startLeg
+        ? evalJunctionSurfaceY(bind.startJunction, p.xs[0], p.zs[0]) - p.ys[0]
+        : 0;
+    const dyEnd =
+      eTarget !== undefined && bind.endJunction && bind.endLeg
+        ? evalJunctionSurfaceY(bind.endJunction, p.xs[last], p.zs[last]) - p.ys[last]
+        : 0;
+    if (Math.abs(dyStart) <= 0.01 && Math.abs(dyEnd) <= 0.01) {
+      blendedRadialIndices.add(i);
+      continue;
+    }
+
+    const blendLenStart = Math.min(totalLen, Math.max(30.0, Math.abs(dyStart) / 0.08));
+    const blendLenEnd = Math.min(totalLen, Math.max(30.0, Math.abs(dyEnd) / 0.08));
+    const useLinearStart = Math.abs(dyStart) / Math.max(0.1, blendLenStart) > 0.08;
+    const useLinearEnd = Math.abs(dyEnd) / Math.max(0.1, blendLenEnd) > 0.08;
+
+    for (let k = 0; k < p.count; k++) {
+      const dS = p.dists[k];
+      const dE = totalLen - dS;
+      let delta = 0;
+      if (sTarget !== undefined && eTarget !== undefined) {
+        const u = Math.max(0, Math.min(1, dS / totalLen));
+        delta = dyStart * (1 - u) + dyEnd * u;
+      } else if (sTarget !== undefined) {
+        const t = Math.max(0, 1 - dS / Math.max(0.1, blendLenStart));
+        delta = dyStart * (useLinearStart ? t : t * t * (3 - 2 * t));
+      } else if (eTarget !== undefined) {
+        const t = Math.max(0, 1 - dE / Math.max(0.1, blendLenEnd));
+        delta = dyEnd * (useLinearEnd ? t : t * t * (3 - 2 * t));
+      }
+      if (Math.abs(delta) > 1e-4) {
+        p.ys[k] += delta;
+        p.leftYs[k] += delta;
+        p.rightYs[k] += delta;
+      }
+    }
+    recomputeNormals(p);
+    blendedRadialIndices.add(i);
+    touchedCount++;
+  }
+
+  return { ringProfileIndices, ringJunctionIds, blendedRadialIndices, touchedCount };
+}
+
+/**
+ * Resolves and linearly interpolates (centerline + leftYs/rightYs) any vehicular L0 micro-segment
+ * (< maxLenM, default 2.0 m) left unsolved or omitted from `solvedRoadProfilesByOsmId` when it
+ * connects two solved spans (e.g. L0 <-> L1 BR joints on a roundabout ring).
+ */
+export function resolveUnsolvedMicroConnectorsExperimental(
+  profiles: ReadonlyArray<ConformedRoadProfile>,
+  renderRoads: ReadonlyArray<RenderRoad>,
+  solvedRoadProfilesByOsmId: Record<number, number[][]>,
+  recomputeNormals?: (prof: ConformedRoadProfile) => void,
+  maxLenM = 2.0,
+  snapTolM = 1.5
+): number {
+  let resolved = 0;
+
+  interface SolvedEndSample {
+    x: number;
+    z: number;
+    y: number;
+    lX: number;
+    lZ: number;
+    lY: number;
+    rX: number;
+    rZ: number;
+    rY: number;
+    osmId: number;
+  }
+
+  const endSamples: SolvedEndSample[] = [];
+  for (let i = 0; i < profiles.length; i++) {
+    const p = profiles[i];
+    if (!p || p.count < 2 || p.road.tunnel) continue;
+    const last = p.count - 1;
+    for (const idx of [0, last]) {
+      endSamples.push({
+        x: p.xs[idx],
+        z: p.zs[idx],
+        y: p.ys[idx],
+        lX: p.xs[idx] + p.lOffX[idx],
+        lZ: p.zs[idx] + p.lOffZ[idx],
+        lY: p.leftYs[idx],
+        rX: p.xs[idx] + p.rOffX[idx],
+        rZ: p.zs[idx] + p.rOffZ[idx],
+        rY: p.rightYs[idx],
+        osmId: p.road.osmId,
+      });
+    }
+  }
+
+  // Also include packed solved endpoints (covers bridges/roads trimmed right up to junctions)
+  const packedEnds: Array<{ x: number; y: number; z: number; osmId: number }> = [];
+  for (const [k, pls] of Object.entries(solvedRoadProfilesByOsmId)) {
+    const oid = Number(k);
+    if (!Array.isArray(pls)) continue;
+    for (let pi = 0; pi < pls.length; pi++) {
+      const pl = pls[pi];
+      if (!pl || pl.length < 6) continue;
+      packedEnds.push({ x: pl[0], y: pl[1], z: pl[2], osmId: oid });
+      const n = pl.length;
+      packedEnds.push({ x: pl[n - 3], y: pl[n - 2], z: pl[n - 1], osmId: oid });
+    }
+  }
+
+  const findNearestProfileEnd = (x: number, z: number, excludeOsmId: number): SolvedEndSample | null => {
+    let best: SolvedEndSample | null = null;
+    let bestD = snapTolM;
+    for (let i = 0; i < endSamples.length; i++) {
+      const s = endSamples[i];
+      if (s.osmId === excludeOsmId) continue;
+      const d = Math.hypot(s.x - x, s.z - z);
+      if (d < bestD) {
+        bestD = d;
+        best = s;
+      }
+    }
+    return best;
+  };
+
+  const findNearestPackedEnd = (x: number, z: number, excludeOsmId: number): { x: number; y: number; z: number } | null => {
+    let best: { x: number; y: number; z: number } | null = null;
+    let bestD = snapTolM;
+    for (let i = 0; i < packedEnds.length; i++) {
+      const s = packedEnds[i];
+      if (s.osmId === excludeOsmId) continue;
+      const d = Math.hypot(s.x - x, s.z - z);
+      if (d < bestD) {
+        bestD = d;
+        best = s;
+      }
+    }
+    return best;
+  };
+
+  // Pass 1: Interpolate any existing short L0 profile (centerline + geometrically matched leftYs/rightYs)
+  for (let i = 0; i < profiles.length; i++) {
+    const p = profiles[i];
+    if (!p || p.isBridge || p.road.tunnel || p.road.layer !== 0 || p.count < 2) continue;
+    if (p.road.roadClass > MAX_VEHICULAR_ROAD_CLASS) continue;
+    const totalLen = p.dists[p.count - 1];
+    if (totalLen <= 0 || totalLen >= maxLenM) continue;
+    const last = p.count - 1;
+    const sEnd = findNearestProfileEnd(p.xs[0], p.zs[0], p.road.osmId);
+    const eEnd = findNearestProfileEnd(p.xs[last], p.zs[last], p.road.osmId);
+    if (!sEnd || !eEnd) continue;
+
+    const p0Lx = p.xs[0] + p.lOffX[0];
+    const p0Lz = p.zs[0] + p.lOffZ[0];
+    const p0Rx = p.xs[0] + p.rOffX[0];
+    const p0Rz = p.zs[0] + p.rOffZ[0];
+    const sSame =
+      Math.hypot(sEnd.lX - p0Lx, sEnd.lZ - p0Lz) <= Math.hypot(sEnd.lX - p0Rx, sEnd.lZ - p0Rz);
+    const sL = sSame ? sEnd.lY : sEnd.rY;
+    const sR = sSame ? sEnd.rY : sEnd.lY;
+
+    const pnLx = p.xs[last] + p.lOffX[last];
+    const pnLz = p.zs[last] + p.lOffZ[last];
+    const pnRx = p.xs[last] + p.rOffX[last];
+    const pnRz = p.zs[last] + p.rOffZ[last];
+    const eSame =
+      Math.hypot(eEnd.lX - pnLx, eEnd.lZ - pnLz) <= Math.hypot(eEnd.lX - pnRx, eEnd.lZ - pnRz);
+    const eL = eSame ? eEnd.lY : eEnd.rY;
+    const eR = eSame ? eEnd.rY : eEnd.lY;
+
+    let changed = false;
+    for (let k = 0; k < p.count; k++) {
+      const t = Math.max(0, Math.min(1, p.dists[k] / totalLen));
+      const ny = sEnd.y + (eEnd.y - sEnd.y) * t;
+      const nl = sL + (eL - sL) * t;
+      const nr = sR + (eR - sR) * t;
+      if (Math.abs(p.ys[k] - ny) > 1e-4 || Math.abs(p.leftYs[k] - nl) > 1e-4 || Math.abs(p.rightYs[k] - nr) > 1e-4) {
+        p.ys[k] = ny;
+        p.leftYs[k] = nl;
+        p.rightYs[k] = nr;
+        changed = true;
+      }
+    }
+    if (changed) {
+      if (recomputeNormals) recomputeNormals(p);
+      const packed: number[] = new Array(p.count * 3);
+      for (let k = 0; k < p.count; k++) {
+        packed[k * 3] = Math.round(p.xs[k] * 100) * 0.01;
+        packed[k * 3 + 1] = Math.round(p.ys[k] * 100) * 0.01;
+        packed[k * 3 + 2] = Math.round(p.zs[k] * 100) * 0.01;
+      }
+      solvedRoadProfilesByOsmId[p.road.osmId] = [packed];
+      resolved++;
+    }
+  }
+
+  // Pass 2: Synthesize packed linearly-interpolated centerline for vehicular L0 micro-connectors
+  // (< maxLenM) that were consumed by junction trimming so none stay NO_SOLVED.
+  for (let i = 0; i < renderRoads.length; i++) {
+    const r = renderRoads[i];
+    if (r.bridge || r.tunnel || r.layer !== 0 || r.roadClass > MAX_VEHICULAR_ROAD_CLASS) continue;
+    if (solvedRoadProfilesByOsmId[r.osmId]?.length) continue;
+    const pts = r.ptsDm;
+    if (!pts || pts.length < 4) continue;
+    const n = Math.floor(pts.length / 2);
+    const cumD = new Float64Array(n);
+    for (let k = 1; k < n; k++) {
+      cumD[k] =
+        cumD[k - 1] +
+        Math.hypot((pts[k * 2] - pts[(k - 1) * 2]) * 0.1, (pts[k * 2 + 1] - pts[(k - 1) * 2 + 1]) * 0.1);
+    }
+    const totalLen = cumD[n - 1];
+    if (totalLen <= 0.01 || totalLen >= maxLenM) continue;
+
+    const sx = pts[0] * 0.1;
+    const sz = pts[1] * 0.1;
+    const ex = pts[(n - 1) * 2] * 0.1;
+    const ez = pts[(n - 1) * 2 + 1] * 0.1;
+    const sEnd = findNearestPackedEnd(sx, sz, r.osmId);
+    const eEnd = findNearestPackedEnd(ex, ez, r.osmId);
+    if (!sEnd || !eEnd) continue;
+
+    const packed: number[] = new Array(n * 3);
+    for (let k = 0; k < n; k++) {
+      const t = Math.max(0, Math.min(1, cumD[k] / totalLen));
+      const y = sEnd.y + (eEnd.y - sEnd.y) * t;
+      packed[k * 3] = Math.round(pts[k * 2] * 0.1 * 100) * 0.01;
+      packed[k * 3 + 1] = Math.round(y * 100) * 0.01;
+      packed[k * 3 + 2] = Math.round(pts[k * 2 + 1] * 0.1 * 100) * 0.01;
+    }
+    solvedRoadProfilesByOsmId[r.osmId] = [packed];
+    resolved++;
+  }
+
+  return resolved;
 }
 

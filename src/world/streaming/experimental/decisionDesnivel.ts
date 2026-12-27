@@ -47,6 +47,7 @@ export interface DesnivelRoadSeg {
   bridge: boolean;
   tunnel: boolean;
   layer: number;
+  oneway: number;
   xs: Float64Array;
   zs: Float64Array;
   totalLen: number;
@@ -69,6 +70,7 @@ export interface DesnivelRoadInput {
   bridge: boolean;
   tunnel: boolean;
   layer: number;
+  oneway?: number;
   worldXZ: ArrayLike<number>;
 }
 
@@ -117,12 +119,31 @@ export interface DesnivelCrossingDecision {
   verticalGapM: number;
 }
 
+export interface DesnivelRoundaboutRing {
+  key: string;
+  osmIds: number[];
+  segIds: string[];
+  centerX: number;
+  centerZ: number;
+  radiusM: number;
+  perimeterM: number;
+  /** Canonical world-space points sampled every ~2 m along the ring polyline. */
+  samplePtsXZ: Float64Array;
+  bboxMinX: number;
+  bboxMaxX: number;
+  bboxMinZ: number;
+  bboxMaxZ: number;
+  depressedLowerOsmIds: number[];
+  aNivelCrossingKeys: string[];
+}
+
 export interface DesnivelAnalysisResult {
   nodes: DesnivelLevelNode[];
   crossings: DesnivelCrossingDecision[];
   nodeByKey: Map<string, DesnivelLevelNode>;
   requiredRampM: number;
   levelStepM: number;
+  roundaboutRings?: DesnivelRoundaboutRing[];
 }
 
 function quantizeDm(v: number): number {
@@ -187,6 +208,7 @@ function canonicalizeSeg(input: DesnivelRoadInput): DesnivelRoadSeg | null {
     bridge: Boolean(input.bridge),
     tunnel: Boolean(input.tunnel),
     layer: Number.isFinite(input.layer) ? input.layer : 0,
+    oneway: input.oneway === 1 || input.oneway === -1 ? input.oneway : 0,
     xs,
     zs,
     totalLen,
@@ -239,6 +261,7 @@ export function collectDesnivelRoadInputsFromTiles(
         bridge: Boolean(r.bridge),
         tunnel: Boolean(r.tunnel),
         layer: r.layer ?? 0,
+        oneway: r.oneway ?? 0,
         worldXZ,
       });
     }
@@ -954,13 +977,389 @@ export function computeDesnivelDecisions(
   }));
 
   const nodes = Array.from(nodeByKey.values()).sort((a, b) => a.key.localeCompare(b.key));
+  const roundaboutRings = detectRoundaboutRingsOverDepressedRoads(segs, crossings);
   return {
     nodes,
     crossings,
     nodeByKey,
     requiredRampM: DESNIVEL_MIN_RAMP_LEN_M,
     levelStepM: DESNIVEL_LEVEL_STEP_M,
+    ...(roundaboutRings.length > 0 ? { roundaboutRings } : {}),
   };
+}
+
+const ROUNDABOUT_MIN_PERIM_M = 55.0;
+const ROUNDABOUT_MAX_PERIM_M = 420.0;
+const ROUNDABOUT_MIN_RADIUS_M = 10.0;
+const ROUNDABOUT_MAX_RADIUS_M = 68.0;
+const ROUNDABOUT_MIN_RADIUS_RATIO = 0.55;
+const ROUNDABOUT_MAX_RADIUS_CV = 0.25;
+const ROUNDABOUT_MAX_BBOX_ASPECT = 1.65;
+const ROUNDABOUT_MAX_CYCLE_SEGS = 28;
+const ROUNDABOUT_SAMPLE_SPACING_M = 2.0;
+
+function samplePolylineWorldXZ(segsOrdered: ReadonlyArray<{ seg: DesnivelRoadSeg; forward: boolean }>, spacingM: number): Float64Array {
+  const out: number[] = [];
+  for (let si = 0; si < segsOrdered.length; si++) {
+    const { seg, forward } = segsOrdered[si];
+    const n = seg.xs.length;
+    for (let k = 1; k < n; k++) {
+      const i0 = forward ? k - 1 : n - k;
+      const i1 = forward ? k : n - k - 1;
+      const x0 = seg.xs[i0];
+      const z0 = seg.zs[i0];
+      const x1 = seg.xs[i1];
+      const z1 = seg.zs[i1];
+      const d = Math.hypot(x1 - x0, z1 - z0);
+      const steps = Math.max(1, Math.ceil(d / spacingM));
+      for (let s = 0; s < steps; s++) {
+        const t = s / steps;
+        out.push(quantizeDm(x0 + (x1 - x0) * t), quantizeDm(z0 + (z1 - z0) * t));
+      }
+    }
+  }
+  return new Float64Array(out);
+}
+
+function minDistToSamplePtsXZ(wx: number, wz: number, ptsXZ: Float64Array): number {
+  let bestSq = Infinity;
+  for (let i = 0; i < ptsXZ.length; i += 2) {
+    const dx = ptsXZ[i] - wx;
+    const dz = ptsXZ[i + 1] - wz;
+    const d2 = dx * dx + dz * dz;
+    if (d2 < bestSq) bestSq = d2;
+  }
+  return Math.sqrt(bestSq);
+}
+
+/**
+ * Pure world-space detector for closed oneway vehicular roundabout cycles (diameter ~20-120 m)
+ * that contain at least one `a_nivel` span crossing over a depressed road (`deprimido` /
+ * `tunel_o_capa_neg`). Deterministic and independent of tile borders when neighbor tiles are loaded.
+ */
+export function detectRoundaboutRingsOverDepressedRoads(
+  segs: ReadonlyArray<DesnivelRoadSeg>,
+  crossings: ReadonlyArray<DesnivelCrossingDecision>
+): DesnivelRoundaboutRing[] {
+  const depCrossings = crossings.filter(
+    (c) => (c.mode === 'deprimido' || c.mode === 'tunel_o_capa_neg') && Math.abs(c.upperOffsetM) <= 0.05
+  );
+  if (depCrossings.length === 0) return [];
+
+  const candSegs = segs.filter(
+    (s) =>
+      s.roadClass <= DESNIVEL_MAX_VEHICULAR_CLASS &&
+      !s.tunnel &&
+      s.layer >= 0 &&
+      (s.oneway === 1 || s.oneway === -1)
+  );
+  if (candSegs.length < 2) return [];
+
+  // Cluster endpoints within DESNIVEL_CONNECT_TOL_M (1.5 m) using union-find so micro-connectors
+  // (< 1.5 m) and border splits merge seamlessly into a single cycle graph.
+  const epCount = candSegs.length * 2;
+  const epX = new Float64Array(epCount);
+  const epZ = new Float64Array(epCount);
+  const parent = new Int32Array(epCount);
+  for (let i = 0; i < candSegs.length; i++) {
+    const s = candSegs[i];
+    epX[i * 2] = s.startX;
+    epZ[i * 2] = s.startZ;
+    epX[i * 2 + 1] = s.endX;
+    epZ[i * 2 + 1] = s.endZ;
+    parent[i * 2] = i * 2;
+    parent[i * 2 + 1] = i * 2 + 1;
+  }
+  const find = (x: number): number => {
+    let r = x;
+    while (parent[r] !== r) r = parent[r];
+    let c = x;
+    while (parent[c] !== r) {
+      const nxt = parent[c];
+      parent[c] = r;
+      c = nxt;
+    }
+    return r;
+  };
+  const union = (a: number, b: number) => {
+    const ra = find(a);
+    const rb = find(b);
+    if (ra === rb) return;
+    if (ra < rb) parent[rb] = ra;
+    else parent[ra] = rb;
+  };
+
+  const cellM = 3.0;
+  const buckets = new Map<string, number[]>();
+  for (let i = 0; i < epCount; i++) {
+    const k = `${Math.floor(epX[i] / cellM)}_${Math.floor(epZ[i] / cellM)}`;
+    let arr = buckets.get(k);
+    if (!arr) {
+      arr = [];
+      buckets.set(k, arr);
+    }
+    arr.push(i);
+  }
+  const tolSq = DESNIVEL_CONNECT_TOL_M * DESNIVEL_CONNECT_TOL_M;
+  for (let i = 0; i < epCount; i++) {
+    const cx = Math.floor(epX[i] / cellM);
+    const cz = Math.floor(epZ[i] / cellM);
+    for (let dz = -1; dz <= 1; dz++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        const arr = buckets.get(`${cx + dx}_${cz + dz}`);
+        if (!arr) continue;
+        for (let ai = 0; ai < arr.length; ai++) {
+          const j = arr[ai];
+          if (j <= i) continue;
+          const ddx = epX[j] - epX[i];
+          const ddz = epZ[j] - epZ[i];
+          if (ddx * ddx + ddz * ddz <= tolSq) union(i, j);
+        }
+      }
+    }
+  }
+
+  interface DirEdge {
+    seg: DesnivelRoadSeg;
+    forward: boolean;
+    from: number;
+    to: number;
+    inDirX: number;
+    inDirZ: number;
+    outDirX: number;
+    outDirZ: number;
+  }
+
+  const outEdges = new Map<number, DirEdge[]>();
+  const microSegs: Array<{ seg: DesnivelRoadSeg; cluster: number }> = [];
+  for (let i = 0; i < candSegs.length; i++) {
+    const s = candSegs[i];
+    const cStart = find(i * 2);
+    const cEnd = find(i * 2 + 1);
+    const forward = s.oneway === 1;
+    const from = forward ? cStart : cEnd;
+    const to = forward ? cEnd : cStart;
+    if (from === to) {
+      if (s.totalLen <= DESNIVEL_CONNECT_TOL_M * 1.5) {
+        microSegs.push({ seg: s, cluster: from });
+      }
+      continue;
+    }
+    const [sdx, sdz] = segInwardDir(s, forward);
+    const [edx, edz] = segOutwardDir(s, !forward);
+    const edge: DirEdge = {
+      seg: s,
+      forward,
+      from,
+      to,
+      inDirX: sdx,
+      inDirZ: sdz,
+      outDirX: edx,
+      outDirZ: edz,
+    };
+    let arr = outEdges.get(from);
+    if (!arr) {
+      arr = [];
+      outEdges.set(from, arr);
+    }
+    arr.push(edge);
+  }
+  outEdges.forEach((arr) => {
+    arr.sort((a, b) => a.seg.osmId - b.seg.osmId || a.seg.id.localeCompare(b.seg.id));
+  });
+
+  // Restrict DFS roots to clusters belonging to edges whose osmId is an `a_nivel` upper crossing
+  // over a depressed road (fast & focused).
+  const aNivelUpperOsmIds = new Set<number>();
+  for (let i = 0; i < depCrossings.length; i++) {
+    for (const oid of depCrossings[i].upperOsmIds) aNivelUpperOsmIds.add(oid);
+  }
+  const seedClusters: number[] = [];
+  const seedSeen = new Set<number>();
+  outEdges.forEach((arr, from) => {
+    if (arr.some((e) => aNivelUpperOsmIds.has(e.seg.osmId)) && !seedSeen.has(from)) {
+      seedSeen.add(from);
+      seedClusters.push(from);
+    }
+  });
+  seedClusters.sort((a, b) => a - b);
+
+  const seenCycleKeys = new Set<string>();
+  const results: DesnivelRoundaboutRing[] = [];
+  const visitedNodes = new Set<number>();
+  const pathEdges: DirEdge[] = [];
+
+  const validateAndRecord = (cycleEdges: DirEdge[], cycleNodes: number[]) => {
+    let perim = 0;
+    for (let i = 0; i < cycleEdges.length; i++) perim += cycleEdges[i].seg.totalLen;
+    if (perim < ROUNDABOUT_MIN_PERIM_M || perim > ROUNDABOUT_MAX_PERIM_M) return;
+
+    const samplePtsXZ = samplePolylineWorldXZ(cycleEdges, ROUNDABOUT_SAMPLE_SPACING_M);
+    const nSamples = samplePtsXZ.length / 2;
+    if (nSamples < 12) return;
+
+    let sumX = 0;
+    let sumZ = 0;
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minZ = Infinity;
+    let maxZ = -Infinity;
+    for (let i = 0; i < nSamples; i++) {
+      const x = samplePtsXZ[i * 2];
+      const z = samplePtsXZ[i * 2 + 1];
+      sumX += x;
+      sumZ += z;
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+      if (z < minZ) minZ = z;
+      if (z > maxZ) maxZ = z;
+    }
+    const cx = sumX / nSamples;
+    const cz = sumZ / nSamples;
+    const spanX = maxX - minX;
+    const spanZ = maxZ - minZ;
+    const aspect = Math.max(spanX, spanZ) / Math.max(1.0, Math.min(spanX, spanZ));
+    if (aspect > ROUNDABOUT_MAX_BBOX_ASPECT) return;
+
+    let sumR = 0;
+    let minR = Infinity;
+    let maxR = 0;
+    for (let i = 0; i < nSamples; i++) {
+      const r = Math.hypot(samplePtsXZ[i * 2] - cx, samplePtsXZ[i * 2 + 1] - cz);
+      sumR += r;
+      if (r < minR) minR = r;
+      if (r > maxR) maxR = r;
+    }
+    const meanR = sumR / nSamples;
+    if (meanR < ROUNDABOUT_MIN_RADIUS_M || meanR > ROUNDABOUT_MAX_RADIUS_M) return;
+    if (minR / Math.max(1e-4, maxR) < ROUNDABOUT_MIN_RADIUS_RATIO) return;
+
+    let varR = 0;
+    for (let i = 0; i < nSamples; i++) {
+      const dr = Math.hypot(samplePtsXZ[i * 2] - cx, samplePtsXZ[i * 2 + 1] - cz) - meanR;
+      varR += dr * dr;
+    }
+    if (Math.sqrt(varR / nSamples) / meanR > ROUNDABOUT_MAX_RADIUS_CV) return;
+
+    // Check monotonic angular winding around centroid (rejects figure-8s and sharp U-turns)
+    let sumAngle = 0;
+    let posAngle = 0;
+    let negAngle = 0;
+    for (let i = 0; i < nSamples; i++) {
+      const j = (i + 1) % nSamples;
+      const ax = samplePtsXZ[i * 2] - cx;
+      const az = samplePtsXZ[i * 2 + 1] - cz;
+      const bx = samplePtsXZ[j * 2] - cx;
+      const bz = samplePtsXZ[j * 2 + 1] - cz;
+      const ang = Math.atan2(ax * bz - az * bx, ax * bx + az * bz);
+      sumAngle += ang;
+      if (ang > 0) posAngle += ang;
+      else negAngle += -ang;
+    }
+    const absSum = Math.abs(sumAngle);
+    if (absSum < 1.7 * Math.PI || absSum > 2.3 * Math.PI) return;
+    if (Math.min(posAngle, negAngle) > 0.35) return;
+
+    // Collect segment IDs & OSM IDs including micro-connectors sitting on cycle clusters
+    const clusterSet = new Set<number>(cycleNodes);
+    const segIdSet = new Set<string>();
+    const osmIdSet = new Set<number>();
+    for (let i = 0; i < cycleEdges.length; i++) {
+      segIdSet.add(cycleEdges[i].seg.id);
+      osmIdSet.add(cycleEdges[i].seg.osmId);
+    }
+    for (let i = 0; i < microSegs.length; i++) {
+      if (clusterSet.has(microSegs[i].cluster)) {
+        segIdSet.add(microSegs[i].seg.id);
+        osmIdSet.add(microSegs[i].seg.osmId);
+      }
+    }
+
+    // Must contain at least one `a_nivel` upper span crossing over a depressed road
+    const aNivelCrossingKeys: string[] = [];
+    const lowerOsmSet = new Set<number>();
+    for (let ci = 0; ci < depCrossings.length; ci++) {
+      const c = depCrossings[ci];
+      if (!c.upperOsmIds.some((oid) => osmIdSet.has(oid))) continue;
+      if (minDistToSamplePtsXZ(c.wx, c.wz, samplePtsXZ) > 8.0) continue;
+      aNivelCrossingKeys.push(c.key);
+      for (const loid of c.lowerOsmIds) lowerOsmSet.add(loid);
+    }
+    if (aNivelCrossingKeys.length === 0) return;
+
+    const segIds = Array.from(segIdSet).sort();
+    const key = segIds.join('|');
+    if (seenCycleKeys.has(key)) return;
+    seenCycleKeys.add(key);
+
+    results.push({
+      key: `rb_${segIds[0]}_${Math.round(cx)}_${Math.round(cz)}`,
+      osmIds: Array.from(osmIdSet).sort((a, b) => a - b),
+      segIds,
+      centerX: round2(cx),
+      centerZ: round2(cz),
+      radiusM: round2(meanR),
+      perimeterM: round1(perim),
+      samplePtsXZ,
+      bboxMinX: minX,
+      bboxMaxX: maxX,
+      bboxMinZ: minZ,
+      bboxMaxZ: maxZ,
+      depressedLowerOsmIds: Array.from(lowerOsmSet).sort((a, b) => a - b),
+      aNivelCrossingKeys: aNivelCrossingKeys.sort(),
+    });
+  };
+
+  const MAX_VISITS_PER_SEED = 6000;
+  for (let si = 0; si < seedClusters.length; si++) {
+    const startCluster = seedClusters[si];
+    visitedNodes.clear();
+    pathEdges.length = 0;
+    const pathNodes: number[] = [startCluster];
+    let visits = 0;
+
+    const dfs = (cur: number, lenSoFar: number, prevOutX: number, prevOutZ: number, hasPrev: boolean) => {
+      if (visits++ > MAX_VISITS_PER_SEED) return;
+      if (pathEdges.length >= ROUNDABOUT_MAX_CYCLE_SEGS) return;
+      const arr = outEdges.get(cur);
+      if (!arr) return;
+      for (let i = 0; i < arr.length; i++) {
+        const e = arr[i];
+        const nextLen = lenSoFar + e.seg.totalLen;
+        if (nextLen > ROUNDABOUT_MAX_PERIM_M) continue;
+        if (hasPrev) {
+          const dot = prevOutX * e.inDirX + prevOutZ * e.inDirZ;
+          if (dot < -0.15) continue;
+        }
+        if (e.to === startCluster && pathEdges.length >= 1) {
+          // Ensure closing turn is smooth as well
+          const first = pathEdges[0];
+          const closeDot = e.outDirX * first.inDirX + e.outDirZ * first.inDirZ;
+          if (closeDot >= -0.15) {
+            pathEdges.push(e);
+            validateAndRecord(pathEdges, pathNodes);
+            pathEdges.pop();
+          }
+          continue;
+        }
+        if (seedSeen.has(e.to) && e.to < startCluster) continue; // canonical seed root: visit each cycle from its smallest seed cluster
+        if (visitedNodes.has(e.to)) continue;
+        visitedNodes.add(e.to);
+        pathEdges.push(e);
+        pathNodes.push(e.to);
+        dfs(e.to, nextLen, e.outDirX, e.outDirZ, true);
+        pathNodes.pop();
+        pathEdges.pop();
+        visitedNodes.delete(e.to);
+      }
+    };
+
+    visitedNodes.add(startCluster);
+    dfs(startCluster, 0, 0, 0, false);
+  }
+
+  results.sort((a, b) => a.key.localeCompare(b.key));
+  return results;
 }
 
 function fmtSignedM(v: number): string {

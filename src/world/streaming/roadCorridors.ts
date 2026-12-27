@@ -43,6 +43,24 @@ export interface CorridorMedianQuad {
   nx: number; ny: number; nz: number;
 }
 
+export interface CorridorMedianRunHit {
+  k: number;
+  hit: SegHit;
+}
+
+export interface ValidatedCorridorRun {
+  i: number;
+  j: number;
+  hits: CorridorMedianRunHit[];
+}
+
+export interface RebuildCorridorMediansOptions {
+  /** Skip any corridor pair touching a profile index in this set. */
+  skipProfileIndices?: ReadonlySet<number>;
+  /** Recompute edge-to-edge gap from current trimmed lateral offsets instead of initial hit.gapM. */
+  useFinalGeometry?: boolean;
+}
+
 export interface CorridorAnalysisResult {
   /** Per-profile per-station boolean mask: true if left side (+perp) faces another carriageway in the same corridor. */
   leftInterior: Array<Uint8Array | null>;
@@ -52,9 +70,11 @@ export interface CorridorAnalysisResult {
   medians: CorridorMedianQuad[];
   /** Number of detected parallel carriageway pairs forming corridors. */
   pairCount: number;
+  /** Validated corridor runs (populated in smoothTransitions/experimental mode for post-elevation median rebuild). */
+  validatedRuns?: ValidatedCorridorRun[];
 }
 
-interface SegHit {
+export interface SegHit {
   otherProfileIdx: number;
   otherSegIdx: number;
   otherT: number;
@@ -238,11 +258,6 @@ export function detectAndHarmonizeRoadCorridors(
     bT: number;
   }
   const pairLinks: PairLink[] = [];
-  interface ValidatedCorridorRun {
-    i: number;
-    j: number;
-    hits: Array<{ k: number; hit: SegHit }>;
-  }
   const validatedRuns: ValidatedCorridorRun[] = [];
 
   let pairCount = 0;
@@ -508,15 +523,51 @@ export function detectAndHarmonizeRoadCorridors(
   }
 
   // Build median quads strictly from validated corridor runs at the harmonized height
+  const builtMedians = buildCorridorMedianQuadsFromRuns(
+    profiles,
+    validatedRuns,
+    smoothTransitions
+  );
+  for (let mi = 0; mi < builtMedians.length; mi++) medians.push(builtMedians[mi]);
+
+  if (smoothTransitions) {
+    return { leftInterior, rightInterior, medians, pairCount, validatedRuns };
+  }
+  return { leftInterior, rightInterior, medians, pairCount };
+}
+
+/**
+ * Builds corridor median quads from validated corridor runs using the current
+ * coordinates, lateral offsets, and elevations of `profiles`.
+ */
+export function buildCorridorMedianQuadsFromRuns(
+  profiles: ReadonlyArray<ConformedRoadProfile>,
+  validatedRuns: ReadonlyArray<ValidatedCorridorRun>,
+  smoothTransitions: boolean,
+  options?: RebuildCorridorMediansOptions
+): CorridorMedianQuad[] {
+  const medians: CorridorMedianQuad[] = [];
+  const skipProfiles = options?.skipProfileIndices;
+  const useFinalGeometry = Boolean(options?.useFinalGeometry);
+
   for (let ri = 0; ri < validatedRuns.length; ri++) {
     const { i, j, hits } = validatedRuns[ri];
     const pi = profiles[i];
     const pj = profiles[j];
+    if (!pi || !pj || pi.count < 2 || pj.count < 2) continue;
+    if (useFinalGeometry) {
+      if (pi.isBridge || pj.isBridge || pi.road.tunnel || pj.road.tunnel) continue;
+      if (skipProfiles && (skipProfiles.has(i) || skipProfiles.has(j))) continue;
+    }
     let prev: { ix: number; iy: number; iz: number; ox: number; oy: number; oz: number; gap: number; nx: number; ny: number; nz: number } | null = null;
     for (let hi = 0; hi < hits.length; hi++) {
       const { k, hit } = hits[hi];
+      if (k < 0 || k >= pi.count) {
+        prev = null;
+        continue;
+      }
       // Skip overlapping carriageways (gap <= 0.1 m)
-      if (hit.gapM <= 0.1) {
+      if (!useFinalGeometry && hit.gapM <= 0.1) {
         prev = null;
         continue;
       }
@@ -528,6 +579,10 @@ export function detectAndHarmonizeRoadCorridors(
       const iy = iLeft ? pi.leftYs[k] : pi.rightYs[k];
 
       const o0 = hit.otherSegIdx;
+      if (o0 < 0 || o0 >= pj.count) {
+        prev = null;
+        continue;
+      }
       const o1 = Math.min(pj.count - 1, o0 + 1);
       const t = hit.otherT;
       const olOffX = pj.lOffX[o0] + (pj.lOffX[o1] - pj.lOffX[o0]) * t;
@@ -540,6 +595,20 @@ export function detectAndHarmonizeRoadCorridors(
       const oz = hit.projZ + (hit.otherSideIsLeft ? olOffZ : orOffZ);
       const oy = hit.otherSideIsLeft ? oLeftY : oRightY;
 
+      let gap = hit.gapM;
+      if (useFinalGeometry) {
+        gap = Math.hypot(ox - ix, oz - iz);
+        if (gap <= 0.1) {
+          prev = null;
+          continue;
+        }
+        // Guard against inverted edge ordering after lateral trimming
+        if ((ox - ix) * (hit.projX - pi.xs[k]) + (oz - iz) * (hit.projZ - pi.zs[k]) <= 0) {
+          prev = null;
+          continue;
+        }
+      }
+
       if (smoothTransitions && Math.abs(iy - oy) > CORRIDOR_MEDIAN_MAX_DY_M) {
         prev = null;
         continue;
@@ -549,7 +618,7 @@ export function detectAndHarmonizeRoadCorridors(
       const cur = {
         ix, iy: iy - 0.015, iz,
         ox, oy: oy - 0.015, oz,
-        gap: hit.gapM,
+        gap,
         nx: pi.nxs[k], ny: pi.nys[k], nz: pi.nzs[k],
       };
 
@@ -569,8 +638,26 @@ export function detectAndHarmonizeRoadCorridors(
       prev = cur;
     }
   }
+  return medians;
+}
 
-  return { leftInterior, rightInterior, medians, pairCount };
+/**
+ * Rebuilds `corridorInfo.medians` from the final post-bridge, post-trench, post-trim
+ * `profiles` so median strips never float at pre-elevation heights or cross bridge decks.
+ * Intended strictly for experimental mode.
+ */
+export function rebuildCorridorMediansFromFinalProfiles(
+  corridorInfo: CorridorAnalysisResult,
+  profiles: ReadonlyArray<ConformedRoadProfile>,
+  options?: Omit<RebuildCorridorMediansOptions, 'useFinalGeometry'>
+): CorridorMedianQuad[] {
+  if (!corridorInfo.validatedRuns || corridorInfo.validatedRuns.length === 0) {
+    return [];
+  }
+  return buildCorridorMedianQuadsFromRuns(profiles, corridorInfo.validatedRuns, true, {
+    ...options,
+    useFinalGeometry: true,
+  });
 }
 
 /**

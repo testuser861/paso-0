@@ -24,7 +24,10 @@ import {
 } from './experimental/decisionDesnivel';
 import {
   applyDepressedProfileAndRampCapExperimental,
+  computeRoundaboutRingElevations,
+  findRoundaboutRingAtPoint,
   isDirectBridgeAccessContinuation,
+  isPointOnRoundaboutRing,
   isRealRoadCrossingUnderBridge,
   lowerJunctionsForDepressedRampsExperimental,
   relockModifiedAccessRoadsToJunctionsExperimental,
@@ -33,6 +36,7 @@ import {
   straightenANivelBridgeNodes,
   tryFallbackToClassicBridgeSolutionExperimental,
   type DepressedSideStreetShortfall,
+  type RoundaboutRingElevation,
 } from './experimental/elevacionPuentes';
 
 const tileWaterProfileCache = new WeakMap<TileData, TileWaterProfiles>();
@@ -278,6 +282,8 @@ export interface SolvedBridgeGroup {
   underpassDepressions?: UnderpassDepression[];
   /** Optional world-space depressed road edges solved from decisionDesnivel (experimental only). */
   desnivelDepressedEdges?: SolvedGroupEdge[];
+  /** Optional roundabout-over-trench leveled ring elevation affecting this group (experimental only). */
+  roundaboutElevations?: RoundaboutRingElevation[];
 }
 
 export interface BridgeSolveResult {
@@ -305,6 +311,8 @@ export interface BridgeSolveResult {
   modifiedSideStreetProfiles?: Set<number>;
   /** Side streets lacking length to blend into a lowered ramp junction at <= 12% (experimental only). */
   insufficientDepressedSideStreets?: DepressedSideStreetShortfall[];
+  /** Leveled roundabout-over-trench ring elevations computed from world terrain (experimental only). */
+  roundaboutElevations?: RoundaboutRingElevation[];
 }
 
 // ============================================================================
@@ -1345,7 +1353,8 @@ function sampleObstacleClearanceAtPoint(
   bridgeSegDirX = 1,
   bridgeSegDirZ = 0,
   desnivelSkipLowerOsmIds?: ReadonlySet<number>,
-  desnivelDepressedLookup?: ReadonlyMap<number, ReadonlyArray<SolvedGroupEdge>>
+  desnivelDepressedLookup?: ReadonlyMap<number, ReadonlyArray<SolvedGroupEdge>>,
+  desnivelRoundaboutElevations?: ReadonlyArray<RoundaboutRingElevation>
 ): {
   minY: number;
   hasObstacle: boolean;
@@ -1439,6 +1448,12 @@ function sampleObstacleClearanceAtPoint(
         if (depEdges && depEdges.length > 0) {
           const depSample = projectOntoSolvedEdgeSample(qx, qz, depEdges, 2.5);
           if (depSample && depSample.y < ry) ry = depSample.y;
+        }
+        if (experimental && desnivelRoundaboutElevations && desnivelRoundaboutElevations.length > 0) {
+          const rbHit = findRoundaboutRingAtPoint(desnivelRoundaboutElevations, qx, qz, o.osmId, 4.5);
+          if (rbHit) {
+            ry = rbHit.targetTerrainY + ROAD_SURFACE_LIFT_M;
+          }
         }
         const dep = roadDepressMap?.get(o.osmId) ?? 0;
         if (dep > 0) ry -= dep;
@@ -2025,11 +2040,26 @@ function solveSingleBridgeGroup(
     skipLowerOsmIds: ReadonlySet<number>;
     depressedLookup: ReadonlyMap<number, ReadonlyArray<SolvedGroupEdge>>;
     depressedEdges: SolvedGroupEdge[];
+    roundaboutRing?: RoundaboutRingElevation;
+    allRoundaboutElevations?: ReadonlyArray<RoundaboutRingElevation>;
   }
 ): SolvedBridgeGroup {
   const selfOsmIds = new Set<number>(raw.osmIds);
   let activeRaw = raw;
   let { nodes, edgeRefs } = buildGroupNodesAndEdges(activeRaw, sampleFieldY);
+  if (experimental && desnivelOpts?.role === 'a_nivel' && desnivelOpts.roundaboutRing) {
+    const rb = desnivelOpts.roundaboutRing;
+    const rbSurfaceY = rb.targetTerrainY + ROAD_SURFACE_LIFT_M;
+    for (let i = 0; i < nodes.length; i++) {
+      const nd = nodes[i];
+      if (nd.isBridge || isPointOnRoundaboutRing(nd.wx, nd.wz, rb, 4.5)) {
+        nd.groundY = rbSurfaceY;
+        nd.anchorY = rbSurfaceY;
+        nd.y = rbSurfaceY;
+        nd.envY = rbSurfaceY;
+      }
+    }
+  }
 
   const makePopulateClearances = (
     curRaw: RawBridgeGroup,
@@ -2120,7 +2150,8 @@ function solveSingleBridgeGroup(
               btx,
               btz,
               desnivelOpts?.skipLowerOsmIds,
-              desnivelOpts?.depressedLookup
+              desnivelOpts?.depressedLookup,
+              desnivelOpts?.allRoundaboutElevations
             );
             if (res.hasObstacle) {
               anyObstacle = true;
@@ -2497,6 +2528,7 @@ function solveSingleBridgeGroup(
       desnivelOpts && desnivelOpts.depressedEdges.length > 0
         ? desnivelOpts.depressedEdges
         : undefined,
+    ...(desnivelOpts?.roundaboutRing ? { roundaboutElevations: [desnivelOpts.roundaboutRing] } : {}),
   };
 }
 
@@ -2865,19 +2897,25 @@ export function solveBridgeGroupsInWorld(
   // Experimental-only: compute grade-separation decisions & depressed-road world profiles
   let desnivel: DesnivelAnalysisResult | null = null;
   let depressedRes: ReturnType<typeof solveDepressedRoadsFromDecisions> | null = null;
+  let roundaboutElevations: RoundaboutRingElevation[] = [];
   const desnivelOptsByGroup = new Array<{
     role: 'a_nivel' | 'sube' | 'hunde';
     offsetM: number;
     skipLowerOsmIds: ReadonlySet<number>;
     depressedLookup: ReadonlyMap<number, ReadonlyArray<SolvedGroupEdge>>;
     depressedEdges: SolvedGroupEdge[];
+    roundaboutRing?: RoundaboutRingElevation;
+    allRoundaboutElevations?: ReadonlyArray<RoundaboutRingElevation>;
   } | undefined>(rawGroups.length);
 
   if (experimental) {
     desnivel = computeDesnivelDecisions(collectDesnivelRoadInputsFromTiles(tileEntries));
     if (desnivel.crossings.length > 0) {
+      roundaboutElevations = computeRoundaboutRingElevations(desnivel, sampleTerrainY);
       depressedRes = solveDepressedRoadsFromDecisions(desnivel, allRoads, sampleFieldY, {
         hasCoverageAt: coverage.hasAt,
+        sampleTerrainY,
+        roundaboutElevations,
       });
       for (let i = 0; i < rawGroups.length; i++) {
         const rg = rawGroups[i];
@@ -2938,12 +2976,27 @@ export function solveBridgeGroupsInWorld(
           for (let ei = 0; ei < list.length; ei++) depEdgeSet.add(list[ei]);
         }
 
+        let roundaboutRing: RoundaboutRingElevation | undefined;
+        if (role === 'a_nivel' && roundaboutElevations.length > 0 && rg.bridgeSegs.length > 0) {
+          const b0 = rg.bridgeSegs[0];
+          const midK = b0.xs.length >> 1;
+          roundaboutRing = findRoundaboutRingAtPoint(
+            roundaboutElevations,
+            b0.xs[midK],
+            b0.zs[midK],
+            b0.osmId,
+            4.5
+          ) ?? undefined;
+        }
+
         desnivelOptsByGroup[i] = {
           role,
           offsetM,
           skipLowerOsmIds,
           depressedLookup: depressedRes.edgesByOsmId,
           depressedEdges: Array.from(depEdgeSet),
+          ...(roundaboutRing ? { roundaboutRing } : {}),
+          ...(roundaboutElevations.length > 0 ? { allRoundaboutElevations: roundaboutElevations } : {}),
         };
       }
 
@@ -3060,7 +3113,7 @@ export function solveBridgeGroupsInWorld(
         }
         fp = extraKeys.size > 0 ? Array.from(extraKeys).sort().join(',') : fp;
       }
-      fp = `${fp}:d1`;
+      fp = `${fp}:d2`;
     }
     groupFingerprints[i] = fp;
   }
@@ -4455,6 +4508,20 @@ export function solveBridgeProfilesFromApproaches(
   groupsList.sort((a, b) => a.layer - b.layer || a.groupKey.localeCompare(b.groupKey));
   impossibleBridges.sort((a, b) => a.layer - b.layer || a.groupKey.localeCompare(b.groupKey));
 
+  const roundaboutElevations: RoundaboutRingElevation[] = [];
+  if (experimental) {
+    const seenRb = new Set<string>();
+    solvedGroups.forEach((sg) => {
+      if (!sg.roundaboutElevations) return;
+      for (const rb of sg.roundaboutElevations) {
+        if (seenRb.has(rb.key)) continue;
+        seenRb.add(rb.key);
+        roundaboutElevations.push(rb);
+      }
+    });
+    roundaboutElevations.sort((a, b) => a.key.localeCompare(b.key));
+  }
+
   return {
     pillarsByProfile,
     justifiedHighBridge,
@@ -4468,5 +4535,6 @@ export function solveBridgeProfilesFromApproaches(
     ...(loweredJunctionIds ? { loweredJunctionIds } : {}),
     ...(modifiedSideStreetProfiles ? { modifiedSideStreetProfiles } : {}),
     ...(insufficientDepressedSideStreets ? { insufficientDepressedSideStreets } : {}),
+    ...(experimental && roundaboutElevations.length > 0 ? { roundaboutElevations } : {}),
   };
 }

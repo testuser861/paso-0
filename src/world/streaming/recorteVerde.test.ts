@@ -11,8 +11,12 @@ import {
   collectOverpassAndClosingWallPolylines,
   lowerTerrainUnderFinalSurfaces,
 } from './experimental/terrenoPlanta';
-import type { RawNonIndexedGeometryData } from './aburraGeometry';
-import type { CorridorMedianQuad } from './roadCorridors';
+import type { ConformedRoadProfile, RawNonIndexedGeometryData } from './aburraGeometry';
+import {
+  detectAndHarmonizeRoadCorridors,
+  rebuildCorridorMediansFromFinalProfiles,
+  type CorridorMedianQuad,
+} from './roadCorridors';
 
 function makeFlatQuadGeom(
   x0: number, z0: number, x1: number, z1: number, y: number
@@ -195,4 +199,104 @@ test('lowerTerrainUnderFinalSurfaces blocks downward relaxation across extraWall
   assert.ok(withWall.heightsY[idxTrench] <= 3.0 - 0.055 + 1e-4, 'trench interior lowers cleanly under road');
   assert.equal(withWall.heightsY[idxGround], 10.0, 'ground vertex behind closing wall stays intact (no wedge)');
   assert.ok(withoutWall.heightsY[idxGround] < 10.0, 'without wall mask, relaxation drags ground vertex down');
+});
+
+function makeParallelProfile(osmId: number, z: number, y: number, halfW = 3.5): ConformedRoadProfile {
+  const n = 11;
+  const xs = new Float32Array(n);
+  const zs = new Float32Array(n);
+  const ys = new Float32Array(n);
+  const leftYs = new Float32Array(n);
+  const rightYs = new Float32Array(n);
+  const dists = new Float32Array(n);
+  const lOffX = new Float32Array(n);
+  const lOffZ = new Float32Array(n);
+  const rOffX = new Float32Array(n);
+  const rOffZ = new Float32Array(n);
+  const perpX = new Float32Array(n);
+  const perpZ = new Float32Array(n);
+  const nxs = new Float32Array(n);
+  const nys = new Float32Array(n);
+  const nzs = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    xs[i] = -25 + i * 5;
+    zs[i] = z;
+    ys[i] = y;
+    leftYs[i] = y;
+    rightYs[i] = y;
+    dists[i] = i * 5;
+    lOffZ[i] = -halfW;
+    rOffZ[i] = halfW;
+    perpZ[i] = -1;
+    nys[i] = 1;
+  }
+  return {
+    road: {
+      osmId,
+      roadClass: 1,
+      widthM: halfW * 2,
+      oneway: 1,
+      name: `way-${osmId}`,
+      bridge: false,
+      tunnel: false,
+      layer: 0,
+      ptsDm: new Int32Array(0),
+    },
+    isBridge: false,
+    halfW,
+    yOff: 0,
+    count: n,
+    xs,
+    zs,
+    ys,
+    leftYs,
+    rightYs,
+    dists,
+    lOffX,
+    lOffZ,
+    rOffX,
+    rOffZ,
+    perpX,
+    perpZ,
+    nxs,
+    nys,
+    nzs,
+  } as unknown as ConformedRoadProfile;
+}
+
+test('rebuildCorridorMediansFromFinalProfiles tracks depressed trenches and suppresses split-grade/bridge quads (classic unchanged)', () => {
+  const sample192 = () => 192.0;
+  const noop = () => {};
+
+  // Classic mode: unchanged behavior and no validatedRuns stored
+  const classicA = makeParallelProfile(101, -5.5, 192.0);
+  const classicB = makeParallelProfile(102, 5.5, 192.0);
+  const classicCorr = detectAndHarmonizeRoadCorridors([classicA, classicB], sample192, noop, 500, 20, false);
+  assert.ok(classicCorr.medians.length > 0);
+  assert.equal(classicCorr.validatedRuns, undefined);
+  assert.ok(classicCorr.medians.every((q) => Math.abs(q.y0 - (192.0 - 0.015)) < 1e-3));
+
+  // Experimental mode: both carriageways initially ~192 m, then lowered to ~183 m
+  const expA = makeParallelProfile(201, -5.5, 192.0);
+  const expB = makeParallelProfile(202, 5.5, 192.0);
+  const expCorr = detectAndHarmonizeRoadCorridors([expA, expB], sample192, noop, 500, 20, true, sample192);
+  assert.ok(expCorr.medians.length > 0);
+  assert.ok(expCorr.validatedRuns && expCorr.validatedRuns.length > 0);
+
+  // Twin trench depression to 183 m: rebuilt medians follow 183 m (none left floating > 188 m)
+  expA.ys.fill(183.0); expA.leftYs.fill(183.0); expA.rightYs.fill(183.0);
+  expB.ys.fill(183.0); expB.leftYs.fill(183.0); expB.rightYs.fill(183.0);
+  const lowered = rebuildCorridorMediansFromFinalProfiles(expCorr, [expA, expB]);
+  assert.ok(lowered.length > 0);
+  assert.ok(lowered.every((q) => Math.max(q.y0, q.y1, q.y2, q.y3) < 188.0));
+  assert.ok(lowered.every((q) => Math.abs(q.y0 - (183.0 - 0.015)) < 1e-3));
+
+  // Split-grade (one depressed to 183 m, other stays 192 m): median suppressed
+  expB.ys.fill(192.0); expB.leftYs.fill(192.0); expB.rightYs.fill(192.0);
+  assert.equal(rebuildCorridorMediansFromFinalProfiles(expCorr, [expA, expB]).length, 0);
+
+  // Bridge conversion at equal height: median suppressed
+  expB.ys.fill(183.0); expB.leftYs.fill(183.0); expB.rightYs.fill(183.0);
+  expA.isBridge = true;
+  assert.equal(rebuildCorridorMediansFromFinalProfiles(expCorr, [expA, expB]).length, 0);
 });

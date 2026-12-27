@@ -23,8 +23,10 @@ import {
 } from './experimental/decisionDesnivel';
 import {
   applyDepressedProfileAndRampCapExperimental,
+  computeRoundaboutRingElevations,
   lowerJunctionsForDepressedRampsExperimental,
   relockModifiedAccessRoadsToJunctionsExperimental,
+  resolveUnsolvedMicroConnectorsExperimental,
   solveDepressedRoadsFromDecisions,
   type DepressedRoadSegInput,
 } from './experimental/elevacionPuentes';
@@ -547,9 +549,11 @@ test('real Rotonda Bulerías (19_31 / 20_31) geometry: ring <= 8%, Av. 33 -6.7 m
         for (let k = 0; k < flat.length; k += 3) {
           const rY = sampleRawAt(g, t.centerX, t.centerZ, flat[k] + t.centerX, flat[k + 2] + t.centerZ);
           const diff = Math.abs(flat[k + 1] - rY);
+          // Gen 66: roundabout-over-trench rings are leveled to the border-invariant world p65
+          // elevation (~190.76 m) instead of tilting down ~8.2 m into the eastern DEM depression.
           assert.ok(
-            diff <= 2.5,
-            `ring bridge osm ${id} in ${label} expected near street level (diff <= 2.5 m), got y=${flat[k + 1].toFixed(2)} raw=${rY.toFixed(2)}`
+            diff <= 6.0,
+            `ring bridge osm ${id} in ${label} expected leveled near ring plane (diff <= 6.0 m), got y=${flat[k + 1].toFixed(2)} raw=${rY.toFixed(2)}`
           );
         }
       }
@@ -1391,4 +1395,171 @@ test('gen 52: relockModifiedAccessRoadsToJunctionsExperimental linearly interpol
   }
 });
 
+test('gen 66: roundabout-over-trench split across tile border levels ring, resists DEM pit, keeps trench -6.7 m, and interpolates micro-connector', () => {
+  // Circle centered on the border x = 0 (z = 0), radius = 35 m, split cleanly across west/east tiles.
+  // East side has a synthetic DEM depression pit (92 m vs 100 m on west/north/south).
+  const R = 28;
+  const pt = (deg: number): [number, number] => {
+    const rad = (deg * Math.PI) / 180;
+    return [R * Math.cos(rad), R * Math.sin(rad)];
+  };
+  const arcXZ = (a0: number, a1: number, steps: number): number[] => {
+    const out: number[] = [];
+    for (let i = 0; i <= steps; i++) {
+      const [x, z] = pt(a0 + ((a1 - a0) * i) / steps);
+      out.push(x, z);
+    }
+    return out;
+  };
+  // Oneway CCW ring with L1 bridge spans crossing the E-W depressed trench at z = 0,
+  // plus a 1.0 m L0 micro-connector joint (osm 999) right between the west L1 bridge and the north L0 arc.
+  const microStart = pt(160);
+  const microEnd = pt(158.4); // chord ~0.98 m (< 2.0 m)
+  const ringInputs: DesnivelRoadInput[] = [
+    { osmId: 101, roadClass: 1, widthM: 12, layer: 1, bridge: true, tunnel: false, oneway: 1, worldXZ: arcXZ(160, 200, 4) },
+    { osmId: 102, roadClass: 1, widthM: 12, layer: 0, bridge: false, tunnel: false, oneway: 1, worldXZ: arcXZ(200, 340, 10) },
+    { osmId: 103, roadClass: 1, widthM: 12, layer: 1, bridge: true, tunnel: false, oneway: 1, worldXZ: arcXZ(340, 380, 4) },
+    { osmId: 104, roadClass: 1, widthM: 12, layer: 0, bridge: false, tunnel: false, oneway: 1, worldXZ: arcXZ(20, 158.4, 10) },
+    { osmId: 999, roadClass: 1, widthM: 12, layer: 0, bridge: false, tunnel: false, oneway: 1, worldXZ: [microEnd[0], microEnd[1], microStart[0], microStart[1]] },
+    // Depressed E-W road crossing underneath both L1 bridge spans at z = 0
+    { osmId: 500, roadClass: 1, widthM: 10, layer: 0, bridge: false, tunnel: false, oneway: 0, worldXZ: [-200, 0, 200, 0] },
+  ];
 
+  // Raw terrain: natural plain 100 m, eastern half depressed toward 92 m around the trench
+  const sampleTerrainY = (wx: number, _wz: number): number => {
+    if (wx > 15) return 92 + Math.max(0, 1 - (wx - 15) / 25) * 2;
+    if (wx > -5) return 100 - ((wx + 5) / 20) * 6;
+    return 100;
+  };
+  const sampleFieldY = (wx: number, wz: number, _cls: number): number => sampleTerrainY(wx, wz);
+
+  // Order invariance: west-first vs east-first reversed input order must yield identical ring elevation
+  const resA = computeDesnivelDecisions(ringInputs);
+  const resB = computeDesnivelDecisions([...ringInputs].reverse());
+  assert.equal(resA.roundaboutRings?.length, 1, 'expected exactly 1 detected roundabout ring');
+  assert.equal(resB.roundaboutRings?.length, 1, 'expected same ring in reversed input order');
+
+  const elevA = computeRoundaboutRingElevations(resA, sampleTerrainY);
+  const elevB = computeRoundaboutRingElevations(resB, sampleTerrainY);
+  assert.equal(elevA.length, 1);
+  assert.equal(elevB.length, 1);
+  assert.ok(
+    Math.abs(elevA[0].targetTerrainY - elevB[0].targetTerrainY) < 1e-4,
+    `expected identical border-invariant targetTerrainY, got ${elevA[0].targetTerrainY} vs ${elevB[0].targetTerrainY}`
+  );
+  // p65 must resist the 92 m east-side DEM pit (stays close to 100 m plain, well above 92 m)
+  assert.ok(
+    elevA[0].targetTerrainY >= 99.0 && elevA[0].targetTerrainY <= 100.1,
+    `expected p65 leveled ring near 100 m plain (ignoring 92 m DEM pit), got ${elevA[0].targetTerrainY.toFixed(2)}`
+  );
+
+  const toDepSeg = (r: DesnivelRoadInput, idx: number): DepressedRoadSegInput => {
+    const n = r.worldXZ.length >> 1;
+    const xs = new Float64Array(n);
+    const zs = new Float64Array(n);
+    const dists = new Float64Array(n);
+    let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+    for (let i = 0; i < n; i++) {
+      const x = r.worldXZ[i * 2], z = r.worldXZ[i * 2 + 1];
+      xs[i] = x; zs[i] = z;
+      if (i > 0) dists[i] = dists[i - 1] + Math.hypot(x - xs[i - 1], z - zs[i - 1]);
+      if (x < minX) minX = x; if (x > maxX) maxX = x;
+      if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
+    }
+    return {
+      id: `seg_${idx}`,
+      tileKey: xs[0] < 0 ? '0_0' : '1_0',
+      roadIdx: idx,
+      osmId: r.osmId,
+      isBridge: r.bridge,
+      isTunnel: r.tunnel,
+      layer: r.layer,
+      roadClass: r.roadClass,
+      halfW: r.widthM * 0.5,
+      xs, zs, dists,
+      totalLen: dists[n - 1],
+      startX: xs[0], startZ: zs[0],
+      endX: xs[n - 1], endZ: zs[n - 1],
+      minX, maxX, minZ, maxZ,
+    };
+  };
+
+  // Depressed road under the ring must sit ~6.7 m below the leveled ring (not 6.7 m below the 92 m east pit!)
+  const depRes = solveDepressedRoadsFromDecisions(
+    resA,
+    ringInputs.map(toDepSeg),
+    sampleFieldY,
+    { sampleTerrainY, roundaboutElevations: elevA }
+  );
+  const depEdges = depRes.edgesByOsmId.get(500) ?? [];
+  assert.ok(depEdges.length > 0, 'expected depressed edges for road 500');
+  let westCrossY = Infinity;
+  let eastCrossY = Infinity;
+  for (const e of depEdges) {
+    for (let k = 0; k < e.xs.length; k++) {
+      if (Math.abs(e.xs[k] + R) <= 3.0) westCrossY = Math.min(westCrossY, e.ys[k]);
+      if (Math.abs(e.xs[k] - R) <= 3.0) eastCrossY = Math.min(eastCrossY, e.ys[k]);
+    }
+  }
+  const westGap = elevA[0].targetTerrainY + 0.15 - westCrossY;
+  assert.ok(
+    westGap >= 6.4 && westGap <= 7.2,
+    `expected depressed road ~6.7 m below leveled ring at west crossing, got gap=${westGap.toFixed(2)} m (ring=${(elevA[0].targetTerrainY + 0.15).toFixed(2)}, dep=${westCrossY.toFixed(2)})`
+  );
+  assert.ok(
+    eastCrossY >= 91.5,
+    `expected east crossing NOT to double-depress below 92 m DEM pit to ~85.3 m, got ${eastCrossY.toFixed(2)} m`
+  );
+
+  // Micro-connector resolution: consumed 1.0 m L0 micro-connector 999 gets synthesized & linearly interpolated
+  const makeProf = (osmId: number, x0: number, z0: number, x1: number, z1: number, y0: number, y1: number, ly0: number, ry0: number, ly1: number, ry1: number): ConformedRoadProfile => ({
+    road: { osmId, roadClass: 1, widthM: 12, oneway: 1, name: '', bridge: false, tunnel: false, layer: 0, ptsDm: [] },
+    count: 2,
+    isBridge: false,
+    halfW: 6,
+    xs: Float32Array.from([x0, x1]),
+    ys: Float32Array.from([y0, y1]),
+    zs: Float32Array.from([z0, z1]),
+    dists: Float32Array.from([0, Math.hypot(x1 - x0, z1 - z0)]),
+    leftYs: Float32Array.from([ly0, ly1]),
+    rightYs: Float32Array.from([ry0, ry1]),
+    lOffX: Float32Array.from([0, 0]),
+    lOffZ: Float32Array.from([-6, -6]),
+    rOffX: Float32Array.from([0, 0]),
+    rOffZ: Float32Array.from([6, 6]),
+  } as unknown as ConformedRoadProfile);
+
+  const solvedMap: Record<number, number[][]> = {
+    101: [[-5, 100.15, 0, 0, 100.15, 0]],
+    104: [[6, 100.15, 0, 1, 100.15, 0]],
+  };
+  const microRoad: RenderRoad = {
+    osmId: 999,
+    roadClass: 1,
+    widthM: 12,
+    oneway: 1,
+    name: '',
+    bridge: false,
+    tunnel: false,
+    layer: 0,
+    ptsDm: [0, 0, 10, 0], // 1.0 m long
+  };
+  const profLeft = makeProf(101, -5, 0, 0, 0, 100.15, 100.15, 100.35, 99.95, 100.35, 99.95);
+  // Reverse orientation on the other span to verify geometric left/right matching (no twist)
+  const profRight = makeProf(104, 6, 0, 1, 0, 100.15, 100.15, 99.95, 100.35, 99.95, 100.35);
+  profRight.lOffZ = Float32Array.from([6, 6]);
+  profRight.rOffZ = Float32Array.from([-6, -6]);
+  // Existing < 2.0 m L0 profile (Pass 1) starting with twisted/stale heights
+  const profMicro = makeProf(998, 0, 0, 1, 0, 95.0, 95.0, 95.0, 95.0, 95.0, 95.0);
+  const countResolved = resolveUnsolvedMicroConnectorsExperimental(
+    [profLeft, profRight, profMicro],
+    [microRoad],
+    solvedMap
+  );
+  assert.equal(countResolved, 2, 'expected both Pass 1 profile and Pass 2 consumed < 2.0 m L0 micro-connector to be resolved');
+  assert.ok(Math.abs(profMicro.leftYs[0] - 100.35) < 1e-4 && Math.abs(profMicro.leftYs[1] - 100.35) < 1e-4, 'expected Pass 1 leftYs to stay geometrically matched (no twist)');
+  assert.ok(Math.abs(profMicro.rightYs[0] - 99.95) < 1e-4 && Math.abs(profMicro.rightYs[1] - 99.95) < 1e-4, 'expected Pass 1 rightYs to stay geometrically matched (no twist)');
+  assert.ok(solvedMap[999] && solvedMap[999].length === 1, 'expected micro-connector 999 in solvedRoadProfilesByOsmId');
+  assert.equal(solvedMap[999][0][1], 100.15);
+  assert.equal(solvedMap[999][0][4], 100.15);
+});
