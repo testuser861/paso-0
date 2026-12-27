@@ -124,7 +124,10 @@ export function buildBridgeApproachSidewalkWidthMulFn(
   const totalLen = prof.dists[prof.count - 1];
   if (totalLen <= 0.05) return null;
 
-  const findConnectedBridgeSidewalkWidth = (x: number, z: number): number | null => {
+  const sampleProfEndY = (p: ConformedRoadProfile, idx: number): number =>
+    p.ys ? p.ys[idx] : 0.5 * (p.leftYs[idx] + p.rightYs[idx]);
+
+  const findConnectedBridgeSidewalkWidth = (x: number, z: number, y: number): number | null => {
     let bestDist = 0.6;
     let bestWidth: number | null = null;
     for (let oi = 0; oi < profiles.length; oi++) {
@@ -136,6 +139,8 @@ export function buildBridgeApproachSidewalkWidthMulFn(
       const d1 = Math.hypot(op.xs[ol] - x, op.zs[ol] - z);
       const d = Math.min(d0, d1);
       if (d <= bestDist) {
+        const opY = sampleProfEndY(op, d0 <= d1 ? 0 : ol);
+        if (Math.abs(opY - y) > 1.5) continue;
         bestDist = d;
         const brSwW = op.road.roadClass >= 1 && op.road.roadClass <= 3 ? bridgeSidewalkWidthM : 0.0;
         bestWidth = brSwW + bridgeParapetThicknessM;
@@ -144,8 +149,16 @@ export function buildBridgeApproachSidewalkWidthMulFn(
     return bestWidth;
   };
 
-  const startBridgeTargetW = findConnectedBridgeSidewalkWidth(prof.xs[0], prof.zs[0]);
-  const endBridgeTargetW = findConnectedBridgeSidewalkWidth(prof.xs[prof.count - 1], prof.zs[prof.count - 1]);
+  const startBridgeTargetW = findConnectedBridgeSidewalkWidth(
+    prof.xs[0],
+    prof.zs[0],
+    sampleProfEndY(prof, 0)
+  );
+  const endBridgeTargetW = findConnectedBridgeSidewalkWidth(
+    prof.xs[prof.count - 1],
+    prof.zs[prof.count - 1],
+    sampleProfEndY(prof, prof.count - 1)
+  );
   if (startBridgeTargetW === null && endBridgeTargetW === null) return null;
 
   const bridgeTaperStartLen =

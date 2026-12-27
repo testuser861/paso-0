@@ -4,6 +4,7 @@ import {
   buildAndenesFromPlanta,
   type AndenesPlantaProfile,
 } from './experimental/andenesPlanta';
+import { buildBridgeApproachSidewalkWidthMulFn } from './experimental/andenes';
 import type { RenderRoad, TileData } from './types';
 import type { ComputedJunction } from './roadJunctions';
 
@@ -505,4 +506,40 @@ test('andenesPlanta: oblique depressed border road subtracts long neighbor conti
     );
   }
 });
+
+test('andenes: buildBridgeApproachSidewalkWidthMulFn ignores overhead bridge separated by > 1.5 m in Y', () => {
+  const mkProf = (osmId: number, x0: number, x1: number, y: number, isBridge: boolean) => {
+    const p = makeStraightProfile(osmId, x0, 0, x1, 0, 3.5, 1, y, y, isBridge);
+    const dists = Float32Array.from([0, Math.abs(x1 - x0)]);
+    const ys = Float32Array.from([y, y]);
+    return { ...p, dists, ys } as never;
+  };
+  const trenchRoad = mkProf(701, 0, 40, 180.2, false);
+  const overheadBridge = mkProf(702, 40, 60, 187.0, true);
+  const coLevelBridge = mkProf(703, 40, 60, 180.2, true);
+
+  // Overhead bridge 6.8 m above endpoint must NOT trigger approach sidewalk tapering
+  const overheadFn = buildBridgeApproachSidewalkWidthMulFn(
+    0,
+    [trenchRoad, overheadBridge],
+    true,
+    0.8,
+    0.4,
+    2.0
+  );
+  assert.equal(overheadFn, null);
+
+  // Co-level bridge meeting at same elevation MUST still trigger tapering
+  const coLevelFn = buildBridgeApproachSidewalkWidthMulFn(
+    0,
+    [trenchRoad, coLevelBridge],
+    true,
+    0.8,
+    0.4,
+    2.0
+  );
+  assert.ok(coLevelFn !== null);
+  assert.ok(Math.abs(coLevelFn!(40) - 0.6) < 0.01);
+});
+
 

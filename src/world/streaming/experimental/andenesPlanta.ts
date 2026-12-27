@@ -1114,7 +1114,8 @@ function appendNeighborGroundRoads(
   profiles: ReadonlyArray<AndenesPlantaProfile>,
   sampleLocalHeightY: ((lx: number, lz: number) => number) | null | undefined,
   sidewalkWidthM: number,
-  fullAsphaltByBand: IntPath[][]
+  fullAsphaltByBand: IntPath[][],
+  eligibleByBand: IntPath[][]
 ): void {
   if (!neighborTiles) return;
   const entries: ReadonlyArray<readonly [TileData | null | undefined, number, number]> = [
@@ -1129,19 +1130,18 @@ function appendNeighborGroundRoads(
   ];
 
   // Index own ground profile vertices by OSM ID so neighbor border-crossing roads inherit
-  // the exact solved road Y instead of cutting phantom notches into upper/lower bands.
-  const ownByOsm = bandPlan.hasConflicts ? new Map<number, AndenesPlantaProfile[]>() : null;
-  if (ownByOsm) {
-    for (let i = 0; i < profiles.length; i++) {
-      const p = profiles[i];
-      if (p.isBridge || p.road.tunnel || p.road.roadClass > MAX_VEHICULAR_ROAD_CLASS || p.count < 2) continue;
-      let list = ownByOsm.get(p.road.osmId);
-      if (!list) {
-        list = [];
-        ownByOsm.set(p.road.osmId, list);
-      }
-      list.push(p);
+  // the exact solved road Y (avoiding phantom notches into upper/lower bands) AND so
+  // eligible continuations extend into eligibleByBand (avoiding miter-bevel V-notches at borders).
+  const ownByOsm = new Map<number, AndenesPlantaProfile[]>();
+  for (let i = 0; i < profiles.length; i++) {
+    const p = profiles[i];
+    if (p.isBridge || p.road.tunnel || p.road.roadClass > MAX_VEHICULAR_ROAD_CLASS || p.count < 2) continue;
+    let list = ownByOsm.get(p.road.osmId);
+    if (!list) {
+      list = [];
+      ownByOsm.set(p.road.osmId, list);
     }
+    list.push(p);
   }
   const pad = Math.max(0.5, sidewalkWidthM + 0.6);
   const estimateNeighborSegY = (
@@ -1190,10 +1190,12 @@ function appendNeighborGroundRoads(
     maxX: number,
     minZ: number,
     maxZ: number,
-    segY: number | null
+    segY: number | null,
+    alsoEligible: boolean
   ) => {
     if (!bandPlan.hasConflicts) {
       fullAsphaltByBand[0].push(path);
+      if (alsoEligible) eligibleByBand[0].push(path);
       return;
     }
     let matched = false;
@@ -1212,12 +1214,46 @@ function appendNeighborGroundRoads(
       }
       if (overlap) {
         fullAsphaltByBand[b].push(path);
+        if (alsoEligible) eligibleByBand[b].push(path);
         matched = true;
       }
     }
     if (!matched && segY === null) {
-      for (let b = 0; b < bandPlan.bandCount; b++) fullAsphaltByBand[b].push(path);
+      for (let b = 0; b < bandPlan.bandCount; b++) {
+        fullAsphaltByBand[b].push(path);
+        if (alsoEligible) eligibleByBand[b].push(path);
+      }
     }
+  };
+
+  const hasOwnEligibleBorderMatch = (
+    osmId: number,
+    ax: number,
+    az: number,
+    bx: number,
+    bz: number
+  ): boolean => {
+    const list = ownByOsm.get(osmId);
+    if (!list) return false;
+    const vx = bx - ax;
+    const vz = bz - az;
+    const l2 = vx * vx + vz * vz;
+    for (let li = 0; li < list.length; li++) {
+      const p = list[li];
+      if (!isEligibleRoadClass(p.road.roadClass)) continue;
+      for (const idx of [0, p.count - 1]) {
+        const px = p.xs[idx];
+        const pz = p.zs[idx];
+        const t =
+          l2 > 1e-8
+            ? Math.max(0, Math.min(1, ((px - ax) * vx + (pz - az) * vz) / l2))
+            : 0;
+        if (Math.hypot(px - (ax + vx * t), pz - (az + vz * t)) <= 2.0) {
+          return true;
+        }
+      }
+    }
+    return false;
   };
 
   for (let ei = 0; ei < entries.length; ei++) {
@@ -1229,6 +1265,7 @@ function appendNeighborGroundRoads(
       const pts = rd.ptsDm;
       const n = pts.length >> 1;
       if (n < 2) continue;
+      const isElig = isEligibleRoadClass(rd.roadClass);
       const halfW = Math.max(SW_MIN_HALF_WIDTH_M, rd.widthM * 0.5);
       const qPad = halfW + 2.0;
       for (let k = 0; k < n - 1; k++) {
@@ -1241,18 +1278,20 @@ function appendNeighborGroundRoads(
         const q = makeSegmentCapsulePathMm(ax, az, bx, bz, halfW);
         if (!q) continue;
         const segY = bandPlan.hasConflicts ? estimateNeighborSegY(rd.osmId, ax, az, bx, bz) : null;
+        const alsoElig = isElig && hasOwnEligibleBorderMatch(rd.osmId, ax, az, bx, bz);
         pushToMatchingBands(
           q,
           Math.min(ax, bx) - halfW,
           Math.max(ax, bx) + halfW,
           Math.min(az, bz) - halfW,
           Math.max(az, bz) + halfW,
-          segY
+          segY,
+          alsoElig
         );
         if (n > 2 && k < n - 2) {
           const cap = makeRoundCapMm(bx, bz, halfW, 8);
           const capY = bandPlan.hasConflicts ? estimateNeighborSegY(rd.osmId, bx, bz, bx, bz) : null;
-          pushToMatchingBands(cap, bx - halfW, bx + halfW, bz - halfW, bz + halfW, capY);
+          pushToMatchingBands(cap, bx - halfW, bx + halfW, bz - halfW, bz + halfW, capY, false);
         }
       }
     }
@@ -1477,7 +1516,8 @@ export function computeAndenesPlantaPolygonsMm(input: BuildAndenesPlantaInput): 
     }
   }
 
-  // 3. Add neighbor ground roads ONLY as subtraction masks in matching vertical bands.
+  // 3. Add neighbor ground roads as subtraction masks (and eligible same-OSM continuations
+  //    into eligibleByBand so borders never suffer miter-bevel V-notches or oblique gaps).
   appendNeighborGroundRoads(
     neighborTiles,
     tileSizeM,
@@ -1486,7 +1526,8 @@ export function computeAndenesPlantaPolygonsMm(input: BuildAndenesPlantaInput): 
     profiles,
     sampleLocalHeightY,
     sidewalkWidthM,
-    fullAsphaltByBand
+    fullAsphaltByBand,
+    eligibleByBand
   );
 
   const halfMm = toMm(halfM);
