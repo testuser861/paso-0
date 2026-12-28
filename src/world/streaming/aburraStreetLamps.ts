@@ -1,9 +1,24 @@
-import type { DecodedHeightGrid, TileBuilding, TileData, TilePropPoint, TileWater } from './types';
+import type {
+  DecodedHeightGrid,
+  TileBuilding,
+  TileCrossing,
+  TileData,
+  TilePropPoint,
+  TileRail,
+  TileTree,
+  TileWater,
+} from './types';
 import type {
   ConformedRoadProfile,
   TileOrientedPropInstance,
 } from './geometry/common';
-import { SIDEWALK_CURB_HEIGHT_M, SIDEWALK_WIDTH_M, BRIDGE_SIDEWALK_WIDTH_M } from './geometry/common';
+import {
+  BRIDGE_SIDEWALK_WIDTH_M,
+  SIDEWALK_CURB_HEIGHT_M,
+  SIDEWALK_WIDTH_M,
+  TREE_ROW_SPACING_M,
+} from './geometry/common';
+import type { ComputedJunction } from './roadJunctions';
 import { sampleLocalTileHeightY } from './geometry/terrain';
 import { pointInPolyXZ } from './geometry/terrainGrading';
 
@@ -26,6 +41,18 @@ export const ABURRA_LAMP_MIN_SPACING_SAME_SIDE_M = 18.0;
  */
 export const ABURRA_LAMP_TILE_BORDER_INSET_M = 6.75;
 export const ABURRA_LAMP_MAX_PER_TILE = 96;
+
+/** Real-world obstacle clearances (meters) from existing TileData layers. */
+export const ABURRA_LAMP_CROSSING_CLEARANCE_M = 3.2;
+export const ABURRA_LAMP_SIGNAL_CLEARANCE_M = 3.0;
+export const ABURRA_LAMP_TREE_CLEARANCE_M = 2.8;
+export const ABURRA_LAMP_RAIL_VIADUCT_CLEARANCE_M = 5.0;
+export const ABURRA_LAMP_RAIL_SURFACE_CLEARANCE_M = 4.2;
+export const ABURRA_LAMP_RAIL_CABLE_CLEARANCE_M = 3.5;
+export const ABURRA_LAMP_RAIL_VERTICAL_CLEARANCE_M = 8.5;
+
+/** Longitudinal nudge candidates tried before rejecting or flipping a lamp. */
+const NUDGE_OFFSETS_M: ReadonlyArray<number> = [0, 1.5, -1.5, 3.0, -3.0];
 
 export interface AburraLampSpacingRule {
   spacingM: number;
@@ -56,11 +83,31 @@ export function getAburraLampSpacingForRoadClass(
   return { spacingM: 42, alternateSides: false, skip: false };
 }
 
+/**
+ * Compresses longitudinal spacing by up to ~28% on tight curves so light pools
+ * stay continuously on the carriageway instead of drifting outward.
+ */
+export function computeCurvatureSpacingFactor(
+  t0x: number,
+  t0z: number,
+  t1x: number,
+  t1z: number
+): number {
+  const dot = clamp(t0x * t1x + t0z * t1z, -1, 1);
+  // Straight or gentle bend (<= ~18 deg): keep nominal spacing
+  if (dot >= 0.95) return 1.0;
+  // Tight bend (>= ~42 deg): compress to 0.72 (-28%)
+  if (dot <= 0.74) return 0.72;
+  const u = (0.95 - dot) / (0.95 - 0.74);
+  return 1.0 - u * 0.28;
+}
+
 export interface AburraStreetLampParams {
   tile: TileData;
   roadProfiles: ReadonlyArray<ConformedRoadProfile>;
   gradedGrid: DecodedHeightGrid;
   tileSizeM: number;
+  junctions?: ReadonlyArray<ComputedJunction>;
   sidewalkWidthM?: number;
   bridgeSidewalkWidthM?: number;
   maxLampsPerTile?: number;
@@ -72,6 +119,12 @@ interface PlacedLampEntry {
   z: number;
   fx: number;
   fz: number;
+}
+
+interface PointObstacle {
+  x: number;
+  z: number;
+  radiusSq: number;
 }
 
 interface BboxRoadSeg {
@@ -109,12 +162,31 @@ interface BboxWater {
   maxZ: number;
 }
 
+interface BboxRailSeg {
+  ax: number;
+  az: number;
+  bx: number;
+  bz: number;
+  ay: number | null;
+  by: number | null;
+  isBridge: boolean;
+  clearance: number;
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+}
+
 function hashGridKey(cx: number, cz: number): number {
   return ((cx + 2048) << 12) ^ (cz + 2048);
 }
 
 function clamp(v: number, lo: number, hi: number): number {
   return v < lo ? lo : v > hi ? hi : v;
+}
+
+function quadrantIndex(x: number, z: number): number {
+  return (x >= 0 ? 1 : 0) + (z >= 0 ? 2 : 0);
 }
 
 function buildBuildingIndex(buildings: ReadonlyArray<TileBuilding>): BboxBuilding[] {
@@ -216,6 +288,101 @@ function buildRoadSegIndex(roadProfiles: ReadonlyArray<ConformedRoadProfile>): B
   return out;
 }
 
+function buildPointObstacles(
+  crossings: ReadonlyArray<TileCrossing> | undefined,
+  signals: ReadonlyArray<TilePropPoint> | undefined,
+  trees: ReadonlyArray<TileTree> | undefined
+): PointObstacle[] {
+  const out: PointObstacle[] = [];
+  if (crossings) {
+    const rSq = ABURRA_LAMP_CROSSING_CLEARANCE_M * ABURRA_LAMP_CROSSING_CLEARANCE_M;
+    for (let i = 0; i < crossings.length; i++) {
+      const c = crossings[i];
+      out.push({ x: c.xDm * 0.1, z: c.zDm * 0.1, radiusSq: rSq });
+    }
+  }
+  if (signals) {
+    const rSq = ABURRA_LAMP_SIGNAL_CLEARANCE_M * ABURRA_LAMP_SIGNAL_CLEARANCE_M;
+    for (let i = 0; i < signals.length; i++) {
+      const s = signals[i];
+      out.push({ x: s.xDm * 0.1, z: s.zDm * 0.1, radiusSq: rSq });
+    }
+  }
+  if (trees) {
+    const rSq = ABURRA_LAMP_TREE_CLEARANCE_M * ABURRA_LAMP_TREE_CLEARANCE_M;
+    for (let i = 0; i < trees.length; i++) {
+      const entry = trees[i];
+      if (entry.kind === 'tree' && entry.ptsDm.length >= 2) {
+        out.push({ x: entry.ptsDm[0] * 0.1, z: entry.ptsDm[1] * 0.1, radiusSq: rSq });
+      } else if (entry.kind === 'tree_row' && entry.ptsDm.length >= 4) {
+        const count = Math.floor(entry.ptsDm.length / 2);
+        let nextDist = 0;
+        let accum = 0;
+        for (let k = 0; k < count - 1; k++) {
+          const ax = entry.ptsDm[k * 2] * 0.1;
+          const az = entry.ptsDm[k * 2 + 1] * 0.1;
+          const bx = entry.ptsDm[(k + 1) * 2] * 0.1;
+          const bz = entry.ptsDm[(k + 1) * 2 + 1] * 0.1;
+          const segLen = Math.hypot(bx - ax, bz - az);
+          if (segLen < 0.2) continue;
+          while (accum + segLen >= nextDist) {
+            const t = clamp((nextDist - accum) / segLen, 0, 1);
+            out.push({
+              x: ax + (bx - ax) * t,
+              z: az + (bz - az) * t,
+              radiusSq: rSq,
+            });
+            nextDist += TREE_ROW_SPACING_M;
+          }
+          accum += segLen;
+        }
+      }
+    }
+  }
+  return out;
+}
+
+function buildRailSegIndex(rail: ReadonlyArray<TileRail> | undefined): BboxRailSeg[] {
+  const out: BboxRailSeg[] = [];
+  if (!rail) return out;
+  for (let i = 0; i < rail.length; i++) {
+    const r = rail[i];
+    if (r.tunnel) continue;
+    const pts = r.ptsDm;
+    const n = Math.floor(pts.length / 2);
+    if (n < 2) continue;
+    const isCable = r.kind === 'gondola' || r.kind === 'cable_car';
+    const isViaduct = r.bridge || r.kind === 'subway' || r.kind === 'light_rail';
+    const clearance = isCable
+      ? ABURRA_LAMP_RAIL_CABLE_CLEARANCE_M
+      : isViaduct
+        ? ABURRA_LAMP_RAIL_VIADUCT_CLEARANCE_M
+        : ABURRA_LAMP_RAIL_SURFACE_CLEARANCE_M;
+    const hasY = Boolean(r.yDm && r.yDm.length >= n);
+    for (let k = 0; k < n - 1; k++) {
+      const ax = pts[k * 2] * 0.1;
+      const az = pts[k * 2 + 1] * 0.1;
+      const bx = pts[(k + 1) * 2] * 0.1;
+      const bz = pts[(k + 1) * 2 + 1] * 0.1;
+      out.push({
+        ax,
+        az,
+        bx,
+        bz,
+        ay: hasY ? r.yDm![k] * 0.1 : null,
+        by: hasY ? r.yDm![k + 1] * 0.1 : null,
+        isBridge: Boolean(r.bridge),
+        clearance,
+        minX: Math.min(ax, bx) - clearance,
+        maxX: Math.max(ax, bx) + clearance,
+        minZ: Math.min(az, bz) - clearance,
+        maxZ: Math.max(az, bz) + clearance,
+      });
+    }
+  }
+  return out;
+}
+
 function isBlockedByBuilding(
   x: number,
   z: number,
@@ -243,6 +410,56 @@ function isBlockedByBuilding(
         return true;
       }
     }
+  }
+  return false;
+}
+
+function isBlockedByPointObstacle(
+  x: number,
+  z: number,
+  obstacles: ReadonlyArray<PointObstacle>
+): boolean {
+  for (let i = 0; i < obstacles.length; i++) {
+    const o = obstacles[i];
+    const dx = x - o.x;
+    const dz = z - o.z;
+    if (dx * dx + dz * dz < o.radiusSq) return true;
+  }
+  return false;
+}
+
+function isBlockedByRail(
+  x: number,
+  baseY: number,
+  z: number,
+  extraPadM: number,
+  railSegs: ReadonlyArray<BboxRailSeg>
+): boolean {
+  for (let i = 0; i < railSegs.length; i++) {
+    const s = railSegs[i];
+    if (
+      x < s.minX - extraPadM ||
+      x > s.maxX + extraPadM ||
+      z < s.minZ - extraPadM ||
+      z > s.maxZ + extraPadM
+    ) {
+      continue;
+    }
+    const vx = s.bx - s.ax;
+    const vz = s.bz - s.az;
+    const lenSq = vx * vx + vz * vz;
+    const t = lenSq > 1e-6 ? clamp(((x - s.ax) * vx + (z - s.az) * vz) / lenSq, 0, 1) : 0;
+    const dx = x - (s.ax + vx * t);
+    const dz = z - (s.az + vz * t);
+    const lim = s.clearance + extraPadM;
+    if (dx * dx + dz * dz >= lim * lim) continue;
+    // Allow ground poles cleanly below very high elevated viaducts / cable cars
+    if (s.ay !== null && s.by !== null) {
+      const railY = s.ay + (s.by - s.ay) * t;
+      if (railY - baseY > ABURRA_LAMP_RAIL_VERTICAL_CLEARANCE_M) continue;
+      if (baseY - railY > ABURRA_LAMP_RAIL_VERTICAL_CLEARANCE_M) continue;
+    }
+    return true;
   }
   return false;
 }
@@ -300,6 +517,22 @@ function isOnOtherRoadAsphalt(
     const segY = s.ay + (s.by - s.ay) * t;
     // Allow ground poles cleanly underneath high viaducts (> 2.4 m vertical separation)
     if (Math.abs(segY - y) < 2.4) return true;
+  }
+  return false;
+}
+
+function isInsideJunctionInterior(
+  x: number,
+  y: number,
+  z: number,
+  junctions: ReadonlyArray<ComputedJunction>
+): boolean {
+  for (let i = 0; i < junctions.length; i++) {
+    const j = junctions[i];
+    if (x < j.minX || x > j.maxX || z < j.minZ || z > j.maxZ) continue;
+    if (j.polyX.length < 3) continue;
+    if (Math.abs(j.surfaceY - y) > 2.4) continue;
+    if (pointInPolyXZ(x, z, j.polyX, j.polyZ)) return true;
   }
   return false;
 }
@@ -378,14 +611,18 @@ function snapOsmLampToRoad(
 /**
  * Generates deterministic nocturnal streetlamp placements for a Valle de Aburrá `near` tile:
  * - Preserves real OSM `highway=street_lamp` nodes first inside the spatial grid.
- * - Populates vehicular roads (and viaduct/bridge parapets) using the classic spacing/alternation
- *   rules adapted to solved 3D `roadProfiles`, raised sidewalks, hills, tunnels, buildings, and water.
- * - Uses a half-spacing border inset so adjacent tiles never double-up lamps across seams.
+ * - Excludes tunnels, buildings, water, crossings, traffic signals, tree trunks, rail/Metro
+ *   viaducts/cables, crossing asphalt at same elevation, and junction interiors.
+ * - Anchors priority corner lamps near owned intersections before longitudinal sampling.
+ * - Compresses spacing on tight curves, tries local ±1.5–3.0 m nudges on obstacle hits, and
+ *   balances the per-tile lamp cap fairly across all four tile quadrants.
+ * - Enforces a half-spacing border inset so adjacent tiles never double-up across seams.
  */
 export function generateAburraTileStreetLamps(
   params: AburraStreetLampParams
 ): TileOrientedPropInstance[] {
   const { tile, roadProfiles, gradedGrid, tileSizeM } = params;
+  const junctions = params.junctions ?? [];
   const sidewalkWidthM = params.sidewalkWidthM ?? SIDEWALK_WIDTH_M;
   const bridgeSidewalkWidthM = params.bridgeSidewalkWidthM ?? BRIDGE_SIDEWALK_WIDTH_M;
   const maxLamps = params.maxLampsPerTile ?? ABURRA_LAMP_MAX_PER_TILE;
@@ -402,6 +639,8 @@ export function generateAburraTileStreetLamps(
   const cellSize = ABURRA_LAMP_MIN_SPACING_SAME_SIDE_M;
 
   const grid = new Map<number, PlacedLampEntry[]>();
+  const quadCounts = [0, 0, 0, 0];
+  const softQuadCap = Math.ceil(maxLamps / 4) + 2;
   const out: TileOrientedPropInstance[] = [];
 
   const registerGrid = (x: number, z: number, fx: number, fz: number): void => {
@@ -412,6 +651,7 @@ export function generateAburraTileStreetLamps(
       grid.set(key, bucket);
     }
     bucket.push({ x, z, fx, fz });
+    quadCounts[quadrantIndex(x, z)]++;
   };
 
   const canPlaceAtSpacing = (x: number, z: number, fx: number, fz: number): boolean => {
@@ -457,11 +697,153 @@ export function generateAburraTileStreetLamps(
     registerGrid(x, z, Math.cos(snapped.rotY), -Math.sin(snapped.rotY));
   }
 
+  if (out.length >= maxLamps || (roadProfiles.length === 0 && junctions.length === 0)) {
+    return out;
+  }
+
+  const buildings = buildBuildingIndex(tile.buildings);
+  const waterList = buildWaterIndex(tile.water);
+  const roadSegs = buildRoadSegIndex(roadProfiles);
+  const pointObstacles = buildPointObstacles(tile.crossings, tile.trafficSignals, tile.trees);
+  const railSegs = buildRailSegIndex(tile.rail);
+
+  const poleClearanceM = 0.42;
+  const headClearanceM = 0.25;
+  const asphaltPadM = 0.14;
+
+  const tryPlaceCandidate = (
+    lx: number,
+    baseY: number,
+    refRoadY: number,
+    lz: number,
+    fx: number,
+    fz: number,
+    ownProfileIdx: number,
+    isBridge: boolean,
+    hasSidewalk: boolean,
+    slopeX: number,
+    slopeZ: number,
+    enforceSoftQuadCap: boolean
+  ): boolean => {
+    if (out.length >= maxLamps) return false;
+    if (lx < minX || lx > maxX || lz < minZ || lz > maxZ) return false;
+    if (enforceSoftQuadCap && quadCounts[quadrantIndex(lx, lz)] >= softQuadCap) return false;
+
+    if (isOnOtherRoadAsphalt(lx, refRoadY, lz, ownProfileIdx, asphaltPadM, roadSegs)) return false;
+    if (junctions.length > 0 && !isBridge && isInsideJunctionInterior(lx, refRoadY, lz, junctions)) {
+      return false;
+    }
+
+    const headX = lx + fx * ABURRA_LAMP_ARM_REACH_M;
+    const headZ = lz + fz * ABURRA_LAMP_ARM_REACH_M;
+
+    if (railSegs.length > 0) {
+      if (isBlockedByRail(lx, baseY, lz, 0.2, railSegs)) return false;
+      if (isBlockedByRail(headX, baseY, headZ, 0.15, railSegs)) return false;
+    }
+
+    if (!isBridge) {
+      if (isBlockedByPointObstacle(lx, lz, pointObstacles)) return false;
+      if (isInWater(lx, lz, waterList)) return false;
+      if (isBlockedByBuilding(lx, lz, poleClearanceM, buildings)) return false;
+      if (isBlockedByBuilding(headX, headZ, headClearanceM, buildings)) return false;
+      const groundY = sampleLocalTileHeightY(gradedGrid, tileSizeM, lx, lz);
+      if (Math.abs(baseY - groundY) > 1.8) return false;
+    }
+
+    if (!canPlaceAtSpacing(lx, lz, fx, fz)) return false;
+
+    const rotY = Math.atan2(-fz, fx);
+    out.push({
+      x: lx,
+      y: baseY,
+      z: lz,
+      rotY,
+      hasSidewalk,
+      slopeX,
+      slopeZ,
+    });
+    registerGrid(lx, lz, fx, fz);
+    return true;
+  };
+
+  // 2) Priority intersection corner anchors (~4.5–6 m from leg cut mouth or corner curve)
+  if (junctions.length > 0) {
+    const cornerBudget = Math.min(maxLamps, out.length + Math.max(4, Math.floor(maxLamps * 0.35)));
+    const sortedJunctions = junctions
+      .filter((j) => j.ownedByTile && j.legs.length >= 3)
+      .slice()
+      .sort((a, b) => {
+        if (a.minRoadClass !== b.minRoadClass) return a.minRoadClass - b.minRoadClass;
+        return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+      });
+
+    for (let ji = 0; ji < sortedJunctions.length && out.length < cornerBudget; ji++) {
+      const j = sortedJunctions[ji];
+      const hasSw = j.minRoadClass >= 1 && j.minRoadClass <= 3;
+      const curbOff = hasSw
+        ? Math.min(ABURRA_LAMP_CURB_OFFSET_M, Math.max(0.36, sidewalkWidthM * 0.45))
+        : 0.52;
+
+      for (let ci = 0; ci < j.corners.length && out.length < cornerBudget; ci++) {
+        const c = j.corners[ci];
+        if (!c.ptsX.length || !c.outNX.length) continue;
+        const mid = Math.floor(c.ptsX.length / 2);
+        const rawX = c.ptsX[mid];
+        const rawZ = c.ptsZ[mid];
+        const outNx = c.outNX[mid];
+        const outNz = c.outNZ[mid];
+        const outLen = Math.hypot(outNx, outNz);
+        if (outLen < 0.1) continue;
+        const unx = outNx / outLen;
+        const unz = outNz / outLen;
+
+        // Place just off the corner curve facing inward across the intersection apron
+        const lx = rawX + unx * curbOff;
+        const lz = rawZ + unz * curbOff;
+        const roadY = j.surfaceY + (lx - j.centerX) * j.planeSlopeX + (lz - j.centerZ) * j.planeSlopeZ;
+        const baseY = hasSw ? roadY + SIDEWALK_CURB_HEIGHT_M : roadY + 0.02;
+        const fx = -unx;
+        const fz = -unz;
+
+        // Tangent along corner curve for ±1.5–3.0 m local nudge
+        const tx = -unz;
+        const tz = unx;
+        for (let ni = 0; ni < NUDGE_OFFSETS_M.length; ni++) {
+          const nudge = NUDGE_OFFSETS_M[ni];
+          const nxPos = lx + tx * nudge;
+          const nzPos = lz + tz * nudge;
+          const nRoadY =
+            j.surfaceY + (nxPos - j.centerX) * j.planeSlopeX + (nzPos - j.centerZ) * j.planeSlopeZ;
+          const nBaseY = hasSw ? nRoadY + SIDEWALK_CURB_HEIGHT_M : nRoadY + 0.02;
+          if (
+            tryPlaceCandidate(
+              nxPos,
+              nBaseY,
+              nRoadY,
+              nzPos,
+              fx,
+              fz,
+              -1,
+              false,
+              hasSw,
+              j.planeSlopeX,
+              j.planeSlopeZ,
+              true
+            )
+          ) {
+            break;
+          }
+        }
+      }
+    }
+  }
+
   if (out.length >= maxLamps || roadProfiles.length === 0) {
     return out;
   }
 
-  // 2) Sort road profiles by importance (class 0 -> 4), then deterministic osmId
+  // 3) Sort road profiles by importance (class 0 -> 4), then deterministic osmId
   const orderedIndices: number[] = [];
   for (let i = 0; i < roadProfiles.length; i++) {
     const p = roadProfiles[i];
@@ -480,123 +862,142 @@ export function generateAburraTileStreetLamps(
     return a - b;
   });
 
-  const buildings = buildBuildingIndex(tile.buildings);
-  const waterList = buildWaterIndex(tile.water);
-  const roadSegs = buildRoadSegIndex(roadProfiles);
-
-  const poleClearanceM = 0.42;
-  const headClearanceM = 0.25;
-  const asphaltPadM = 0.14;
-
-  for (let oi = 0; oi < orderedIndices.length; oi++) {
-    if (out.length >= maxLamps) break;
-    const profIdx = orderedIndices[oi];
-    const prof = roadProfiles[profIdx];
-    const isBridge = Boolean(prof.road.bridge);
-    const roadClass = prof.road.roadClass;
-    const rule = getAburraLampSpacingForRoadClass(roadClass, prof.halfW * 2, isBridge);
-    const hasSidewalk = !isBridge && roadClass >= 1 && roadClass <= 3;
-
-    const lateralDist = isBridge
-      ? prof.halfW + Math.min(Math.max(0.32, bridgeSidewalkWidthM * 0.55), 0.55)
-      : hasSidewalk
-        ? prof.halfW + Math.min(ABURRA_LAMP_CURB_OFFSET_M, Math.max(0.36, sidewalkWidthM * 0.45))
-        : prof.halfW + (roadClass === 0 ? 0.58 : 0.42);
-
-    let segStartDist = 0;
-    let nextStation = Math.min(rule.spacingM * 0.5, 10);
-    let stepIndex = 0;
-
-    for (let k = 0; k < prof.count - 1; k++) {
+  // Two-pass longitudinal fill:
+  // - Pass 0 enforces soft per-quadrant balance so no single avenue starves other zones.
+  // - Pass 1 backfills remaining budget if one quadrant lacks roads (river/mountain tiles).
+  const runLongitudinalPass = (enforceSoftQuadCap: boolean): void => {
+    for (let oi = 0; oi < orderedIndices.length; oi++) {
       if (out.length >= maxLamps) break;
-      const ax = prof.xs[k];
-      const ay = prof.ys[k];
-      const az = prof.zs[k];
-      const bx = prof.xs[k + 1];
-      const by = prof.ys[k + 1];
-      const bz = prof.zs[k + 1];
-      const vx = bx - ax;
-      const vz = bz - az;
-      const segLen = Math.hypot(vx, vz);
-      if (segLen < 0.5) continue;
+      const profIdx = orderedIndices[oi];
+      const prof = roadProfiles[profIdx];
+      const isBridge = Boolean(prof.road.bridge);
+      const roadClass = prof.road.roadClass;
+      const rule = getAburraLampSpacingForRoadClass(roadClass, prof.halfW * 2, isBridge);
+      const hasSidewalk = !isBridge && roadClass >= 1 && roadClass <= 3;
 
-      const tx = vx / segLen;
-      const tz = vz / segLen;
-      // Right-hand perpendicular normal in XZ plane (matches Caldas clásico)
-      const nx = tz;
-      const nz = -tx;
-      const longSlope = clamp((by - ay) / segLen, -0.25, 0.25);
-      const slopeX = tx * longSlope;
-      const slopeZ = tz * longSlope;
-      const segEndDist = segStartDist + segLen;
+      const lateralDist = isBridge
+        ? prof.halfW + Math.min(Math.max(0.32, bridgeSidewalkWidthM * 0.55), 0.55)
+        : hasSidewalk
+          ? prof.halfW + Math.min(ABURRA_LAMP_CURB_OFFSET_M, Math.max(0.36, sidewalkWidthM * 0.45))
+          : prof.halfW + (roadClass === 0 ? 0.58 : 0.42);
 
-      while (nextStation <= segEndDist && out.length < maxLamps) {
-        const localS = nextStation - segStartDist;
-        const frac = localS / segLen;
-        const cx = ax + vx * frac;
-        const cy = ay + (by - ay) * frac;
-        const cz = az + vz * frac;
+      let segStartDist = 0;
+      let nextStation = Math.min(rule.spacingM * 0.5, 10);
+      let stepIndex = 0;
+      let prevTx = 0;
+      let prevTz = 0;
+      let hasPrevTan = false;
 
-        const preferredSide: -1 | 1 = rule.alternateSides ? (stepIndex % 2 === 0 ? 1 : -1) : 1;
-        const sideOrder: ReadonlyArray<-1 | 1> = rule.alternateSides
-          ? [preferredSide, preferredSide === 1 ? -1 : 1]
-          : [1, -1];
+      for (let k = 0; k < prof.count - 1; k++) {
+        if (out.length >= maxLamps) break;
+        const ax = prof.xs[k];
+        const ay = prof.ys[k];
+        const az = prof.zs[k];
+        const bx = prof.xs[k + 1];
+        const by = prof.ys[k + 1];
+        const bz = prof.zs[k + 1];
+        const vx = bx - ax;
+        const vz = bz - az;
+        const segLen = Math.hypot(vx, vz);
+        if (segLen < 0.5) continue;
 
-        for (let si = 0; si < sideOrder.length; si++) {
-          const side = sideOrder[si];
-          const lx = cx + nx * side * lateralDist;
-          const lz = cz + nz * side * lateralDist;
+        const tx = vx / segLen;
+        const tz = vz / segLen;
+        // Look ahead one segment so curvature compression activates entering a bend
+        let curveFactor = 1.0;
+        if (hasPrevTan) {
+          curveFactor = Math.min(curveFactor, computeCurvatureSpacingFactor(prevTx, prevTz, tx, tz));
+        }
+        if (k + 2 < prof.count) {
+          const nvx = prof.xs[k + 2] - bx;
+          const nvz = prof.zs[k + 2] - bz;
+          const nLen = Math.hypot(nvx, nvz);
+          if (nLen >= 0.5) {
+            curveFactor = Math.min(
+              curveFactor,
+              computeCurvatureSpacingFactor(tx, tz, nvx / nLen, nvz / nLen)
+            );
+          }
+        }
+        const effectiveSpacingM = Math.max(
+          ABURRA_LAMP_MIN_SPACING_ANY_M,
+          rule.spacingM * curveFactor
+        );
 
-          if (lx < minX || lx > maxX || lz < minZ || lz > maxZ) continue;
+        // Right-hand perpendicular normal in XZ plane (matches Caldas clásico)
+        const nx = tz;
+        const nz = -tx;
+        const longSlope = clamp((by - ay) / segLen, -0.25, 0.25);
+        const slopeX = tx * longSlope;
+        const slopeZ = tz * longSlope;
+        const segEndDist = segStartDist + segLen;
 
-          // Facing direction from pole directly toward road centerline
-          const fx = -nx * side;
-          const fz = -nz * side;
+        while (nextStation <= segEndDist && out.length < maxLamps) {
+          const localS = nextStation - segStartDist;
+          const preferredSide: -1 | 1 = rule.alternateSides ? (stepIndex % 2 === 0 ? 1 : -1) : 1;
+          const sideOrder: ReadonlyArray<-1 | 1> = rule.alternateSides
+            ? [preferredSide, preferredSide === 1 ? -1 : 1]
+            : [1, -1];
 
-          if (isOnOtherRoadAsphalt(lx, cy, lz, profIdx, asphaltPadM, roadSegs)) continue;
+          let placed = false;
+          for (let si = 0; si < sideOrder.length && !placed; si++) {
+            const side = sideOrder[si];
+            const fx = -nx * side;
+            const fz = -nz * side;
 
-          if (!isBridge) {
-            if (isInWater(lx, lz, waterList)) continue;
-            if (isBlockedByBuilding(lx, lz, poleClearanceM, buildings)) continue;
-            const headX = lx + fx * ABURRA_LAMP_ARM_REACH_M;
-            const headZ = lz + fz * ABURRA_LAMP_ARM_REACH_M;
-            if (isBlockedByBuilding(headX, headZ, headClearanceM, buildings)) continue;
+            // Try exact station first, then ±1.5 m and ±3.0 m longitudinal nudges
+            for (let ni = 0; ni < NUDGE_OFFSETS_M.length; ni++) {
+              const nudgedLocalS = localS + NUDGE_OFFSETS_M[ni];
+              if (nudgedLocalS < 0 || nudgedLocalS > segLen) continue;
+              const frac = nudgedLocalS / segLen;
+              const cx = ax + vx * frac;
+              const cy = ay + (by - ay) * frac;
+              const cz = az + vz * frac;
+              const lx = cx + nx * side * lateralDist;
+              const lz = cz + nz * side * lateralDist;
+              const baseY = hasSidewalk
+                ? cy + SIDEWALK_CURB_HEIGHT_M
+                : isBridge
+                  ? cy + 0.04
+                  : cy + 0.02;
+
+              if (
+                tryPlaceCandidate(
+                  lx,
+                  baseY,
+                  cy,
+                  lz,
+                  fx,
+                  fz,
+                  profIdx,
+                  isBridge,
+                  hasSidewalk,
+                  slopeX,
+                  slopeZ,
+                  enforceSoftQuadCap
+                )
+              ) {
+                placed = true;
+                break;
+              }
+            }
           }
 
-          if (!canPlaceAtSpacing(lx, lz, fx, fz)) continue;
-
-          const baseY = hasSidewalk
-            ? cy + SIDEWALK_CURB_HEIGHT_M
-            : isBridge
-              ? cy + 0.04
-              : cy + 0.02;
-
-          // Avoid ground poles buried deep under an artificial fill or floating awkwardly
-          if (!isBridge) {
-            const groundY = sampleLocalTileHeightY(gradedGrid, tileSizeM, lx, lz);
-            if (Math.abs(baseY - groundY) > 1.8) continue;
-          }
-
-          const rotY = Math.atan2(-fz, fx);
-          out.push({
-            x: lx,
-            y: baseY,
-            z: lz,
-            rotY,
-            hasSidewalk,
-            slopeX,
-            slopeZ,
-          });
-          registerGrid(lx, lz, fx, fz);
-          break;
+          stepIndex++;
+          nextStation += effectiveSpacingM;
         }
 
-        stepIndex++;
-        nextStation += rule.spacingM;
+        prevTx = tx;
+        prevTz = tz;
+        hasPrevTan = true;
+        segStartDist = segEndDist;
       }
-
-      segStartDist = segEndDist;
     }
+  };
+
+  runLongitudinalPass(true);
+  if (out.length < maxLamps) {
+    runLongitudinalPass(false);
   }
 
   return out;

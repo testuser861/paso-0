@@ -388,6 +388,7 @@ export function resolveTrafficSignalElevationY(
 
 export interface TileStreetLampContext {
   roadProfiles: ReadonlyArray<ConformedRoadProfile>;
+  junctions?: ReadonlyArray<ComputedJunction>;
   sidewalkWidthM: number;
   bridgeSidewalkWidthM: number;
 }
@@ -459,6 +460,7 @@ export function buildTilePropPlacements(
     streetLamps = generateAburraTileStreetLamps({
       tile,
       roadProfiles: streetLampContext.roadProfiles,
+      junctions: streetLampContext.junctions,
       gradedGrid: grid,
       tileSizeM,
       sidewalkWidthM: streetLampContext.sidewalkWidthM,

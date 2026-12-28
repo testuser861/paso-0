@@ -1,12 +1,20 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  ABURRA_LAMP_CROSSING_CLEARANCE_M,
   ABURRA_LAMP_MIN_SPACING_ANY_M,
+  ABURRA_LAMP_RAIL_CABLE_CLEARANCE_M,
+  ABURRA_LAMP_RAIL_SURFACE_CLEARANCE_M,
+  ABURRA_LAMP_RAIL_VIADUCT_CLEARANCE_M,
+  ABURRA_LAMP_SIGNAL_CLEARANCE_M,
   ABURRA_LAMP_TILE_BORDER_INSET_M,
+  ABURRA_LAMP_TREE_CLEARANCE_M,
+  computeCurvatureSpacingFactor,
   generateAburraTileStreetLamps,
   getAburraLampSpacingForRoadClass,
 } from './aburraStreetLamps';
 import { SIDEWALK_CURB_HEIGHT_M, type ConformedRoadProfile } from './geometry/common';
+import type { ComputedJunction } from './roadJunctions';
 import type { DecodedHeightGrid, RenderRoad, TileData } from './types';
 
 function makeFlatGrid(tileSizeM = 500, heightY = 10): DecodedHeightGrid {
@@ -260,4 +268,235 @@ test('computes hillside longitudinal slope gradient cleanly for pool alignment a
     assert.ok(Math.abs((l.slopeX ?? 0) - 0.1) < 1e-3, `expected slopeX ~0.1, got ${l.slopeX}`);
     assert.ok(Math.abs(l.slopeZ ?? 0) < 1e-3);
   }
+});
+
+test('excludes crossings, traffic signals, single trees, and tree rows with real clearances', () => {
+  const road = makeProfile(201, 2, 7.0, [[-120, 10, 0], [120, 10, 0]]);
+  // Nominal stations for roadClass=2 (spacing 30, first at 10): x = -110, -80, -50, -20, 10, 40, 70, 100
+  const tile = makeBaseTile({
+    crossings: [{ osmId: 1, kind: 'crossing', xDm: -1100, zDm: 40, yDm: 100 }], // (-110, 4)
+    trafficSignals: [{ osmId: 2, xDm: -800, zDm: -40, yDm: 100 }], // (-80, -4)
+    trees: [
+      { osmId: 3, kind: 'tree', ptsDm: [-500, 40] }, // (-50, 4)
+      { osmId: 4, kind: 'tree_row', ptsDm: [100, -40, 400, -40] }, // (10,-4)..(40,-4) every 8m
+    ],
+  });
+  const grid = makeFlatGrid(500, 10);
+
+  const lamps = generateAburraTileStreetLamps({
+    tile,
+    roadProfiles: [road],
+    gradedGrid: grid,
+    tileSizeM: 500,
+  });
+
+  assert.ok(lamps.length >= 4, `expected nudged/remaining lamps, got ${lamps.length}`);
+  for (const l of lamps) {
+    assert.ok(
+      Math.hypot(l.x - -110, l.z - 4) >= ABURRA_LAMP_CROSSING_CLEARANCE_M - 1e-3,
+      `lamp too close to crossing: (${l.x}, ${l.z})`
+    );
+    assert.ok(
+      Math.hypot(l.x - -80, l.z - -4) >= ABURRA_LAMP_SIGNAL_CLEARANCE_M - 1e-3,
+      `lamp too close to traffic signal: (${l.x}, ${l.z})`
+    );
+    assert.ok(
+      Math.hypot(l.x - -50, l.z - 4) >= ABURRA_LAMP_TREE_CLEARANCE_M - 1e-3,
+      `lamp too close to tree: (${l.x}, ${l.z})`
+    );
+    // Tree row runs x = 10..40 at z = -4 every 8 m (10, 18, 26, 34)
+    for (const tx of [10, 18, 26, 34]) {
+      assert.ok(
+        Math.hypot(l.x - tx, l.z - -4) >= ABURRA_LAMP_TREE_CLEARANCE_M - 1e-3,
+        `lamp too close to tree_row trunk (${tx}, -4): (${l.x}, ${l.z})`
+      );
+    }
+  }
+});
+
+test('excludes surface/viaduct/cable rail corridors, ignores tunnels, and allows poles far beneath elevated lines', () => {
+  const roadGround = makeProfile(301, 1, 7.0, [[-120, 10, 0], [120, 10, 0]]);
+  const roadBridge = makeProfile(302, 1, 7.0, [[-120, 10, 60], [120, 10, 60]], { bridge: true });
+  const tile = makeBaseTile({
+    rail: [
+      // Surface tram crossing at x = -80 (y = 10, within 8.5 m)
+      { osmId: 10, kind: 'tram', bridge: false, tunnel: false, layer: 0, name: 'Tranvia', ptsDm: [-800, -400, -800, 1000], yDm: [100, 100] },
+      // Elevated subway viaduct at x = -20 (y = 15, within 8.5 m => blocked)
+      { osmId: 11, kind: 'subway', bridge: true, tunnel: false, layer: 1, name: 'Metro', ptsDm: [-200, -400, -200, 1000], yDm: [150, 150] },
+      // Very high Metrocable directly over nominal station x = 52 (y = 28, delta 18 m > 8.5 m => allowed underneath)
+      { osmId: 12, kind: 'gondola', bridge: false, tunnel: false, layer: 2, name: 'Metrocable', ptsDm: [520, -400, 520, 1000], yDm: [280, 280] },
+      // Cable car at low elevation x = 100 (y = 14, within 8.5 m => blocked)
+      { osmId: 13, kind: 'cable_car', bridge: false, tunnel: false, layer: 1, name: 'Cable bajo', ptsDm: [1000, -400, 1000, 1000], yDm: [140, 140] },
+      // Underground tunnel at x = -50 (ignored)
+      { osmId: 14, kind: 'subway', bridge: false, tunnel: true, layer: -1, name: 'Tunel', ptsDm: [-500, -400, -500, 1000], yDm: [100, 100] },
+    ],
+  });
+  const grid = makeFlatGrid(500, 10);
+
+  const lamps = generateAburraTileStreetLamps({
+    tile,
+    roadProfiles: [roadGround, roadBridge],
+    gradedGrid: grid,
+    tileSizeM: 500,
+  });
+
+  assert.ok(lamps.length >= 6);
+  for (const l of lamps) {
+    assert.ok(Math.abs(l.x - -80) >= ABURRA_LAMP_RAIL_SURFACE_CLEARANCE_M - 0.05, `tram blocked failed at x=${l.x}`);
+    assert.ok(Math.abs(l.x - -20) >= ABURRA_LAMP_RAIL_VIADUCT_CLEARANCE_M - 0.05, `subway viaduct blocked failed at x=${l.x}`);
+    assert.ok(Math.abs(l.x - 100) >= ABURRA_LAMP_RAIL_CABLE_CLEARANCE_M - 0.05, `low cable car blocked failed at x=${l.x}`);
+  }
+  // High cable car at x = 52 should NOT suppress the nominal station right underneath it
+  assert.ok(lamps.some((l) => Math.abs(l.x - 52) < 1.0), 'expected lamp underneath high gondola cable');
+});
+
+test('places priority corner lamps facing inward at owned junctions and rejects junction interiors', () => {
+  const mkCorner = (px: number, pz: number, outNx: number, outNz: number) => ({
+    ptsX: [px - outNz * 2, px, px + outNz * 2],
+    ptsZ: [pz + outNx * 2, pz, pz - outNx * 2],
+    outNX: [outNx, outNx, outNx],
+    outNZ: [outNz, outNz, outNz],
+  });
+
+  const junction = {
+    id: 'j_test_1',
+    centerX: 0,
+    centerZ: 0,
+    ownedByTile: true,
+    minRoadClass: 2,
+    legs: [{}, {}, {}, {}],
+    corners: [
+      mkCorner(8, 8, Math.SQRT1_2, Math.SQRT1_2),
+      mkCorner(-8, 8, -Math.SQRT1_2, Math.SQRT1_2),
+    ],
+    polyX: [-10, 10, 10, -10],
+    polyZ: [-10, -10, 10, 10],
+    surfaceY: 10,
+    planeSlopeX: 0,
+    planeSlopeZ: 0,
+    minX: -10,
+    maxX: 10,
+    minZ: -10,
+    maxZ: 10,
+  } as unknown as ComputedJunction;
+
+  const roadA = makeProfile(401, 2, 7.0, [[-80, 10, 0], [80, 10, 0]]);
+  const tile = makeBaseTile();
+  const grid = makeFlatGrid(500, 10);
+
+  const lamps = generateAburraTileStreetLamps({
+    tile,
+    roadProfiles: [roadA],
+    gradedGrid: grid,
+    tileSizeM: 500,
+    junctions: [junction],
+  });
+
+  // Expect corner lamps near (±8, 8) facing inward toward (0, 0)
+  const cornerLamps = lamps.filter((l) => Math.hypot(Math.abs(l.x) - 8, l.z - 8) < 4.0);
+  assert.equal(cornerLamps.length, 2, `expected 2 corner lamps, got ${cornerLamps.length}`);
+  for (const l of cornerLamps) {
+    const fx = Math.cos(l.rotY);
+    const fz = -Math.sin(l.rotY);
+    const toCenterDot = fx * -l.x + fz * -l.z;
+    assert.ok(toCenterDot > 0, `expected corner lamp to face inward toward junction center`);
+  }
+  // No lamp placed inside junction interior polygon [-10..10] x [-10..10]
+  for (const l of lamps) {
+    assert.ok(
+      !(Math.abs(l.x) < 9.9 && Math.abs(l.z) < 9.9),
+      `lamp placed inside junction interior: (${l.x}, ${l.z})`
+    );
+  }
+});
+
+test('computeCurvatureSpacingFactor compresses spacing monotonically up to 28% on tight curves', () => {
+  const straight = computeCurvatureSpacingFactor(1, 0, 1, 0);
+  const gentle = computeCurvatureSpacingFactor(1, 0, Math.cos(Math.PI / 18), Math.sin(Math.PI / 18)); // 10 deg
+  const medium = computeCurvatureSpacingFactor(1, 0, Math.cos(Math.PI / 6), Math.sin(Math.PI / 6)); // 30 deg
+  const sharp = computeCurvatureSpacingFactor(1, 0, Math.cos(Math.PI / 3), Math.sin(Math.PI / 3)); // 60 deg
+  assert.equal(straight, 1.0);
+  assert.equal(gentle, 1.0);
+  assert.ok(medium < 1.0 && medium > 0.72, `expected intermediate curve factor, got ${medium}`);
+  assert.equal(sharp, 0.72);
+
+  // Curved polyline should yield more lamps than a straight polyline of identical length
+  const straightPts: Array<[number, number, number]> = [
+    [-100, 10, 0],
+    [-50, 10, 0],
+    [0, 10, 0],
+    [50, 10, 0],
+    [100, 10, 0],
+  ];
+  const curvedPts: Array<[number, number, number]> = [];
+  const segs = 8;
+  const radius = 65;
+  for (let i = 0; i <= segs; i++) {
+    const a = (i / segs) * Math.PI;
+    curvedPts.push([Math.cos(a) * radius, 10, Math.sin(a) * radius]);
+  }
+  const tile = makeBaseTile();
+  const grid = makeFlatGrid(500, 10);
+  const straightLamps = generateAburraTileStreetLamps({
+    tile,
+    roadProfiles: [makeProfile(501, 2, 7.0, straightPts)],
+    gradedGrid: grid,
+    tileSizeM: 500,
+  });
+  const curvedLamps = generateAburraTileStreetLamps({
+    tile,
+    roadProfiles: [makeProfile(502, 2, 7.0, curvedPts)],
+    gradedGrid: grid,
+    tileSizeM: 500,
+  });
+  assert.ok(
+    curvedLamps.length >= straightLamps.length,
+    `expected curved road (${curvedLamps.length}) to have >= lamps than straight (${straightLamps.length})`
+  );
+});
+
+test('nudges lamps longitudinally by +-1.5/3.0m instead of dropping or flipping sides on point obstacles', () => {
+  const road = makeProfile(601, 2, 7.0, [[-40, 10, 0], [40, 10, 0]]);
+  // First nominal station is s=10 => x = -30, preferred side = +1 => z = -lateralDist (~ -3.98)
+  // Place a single tree right on (-30, -4)
+  const tile = makeBaseTile({
+    trees: [{ osmId: 901, kind: 'tree', ptsDm: [-300, -40] }],
+  });
+  const grid = makeFlatGrid(500, 10);
+  const lamps = generateAburraTileStreetLamps({
+    tile,
+    roadProfiles: [road],
+    gradedGrid: grid,
+    tileSizeM: 500,
+  });
+
+  // Lamp should still exist near x = -30 on the same side (z < 0), nudged ~3.0 m away from (-30, -4)
+  const nudged = lamps.find((l) => l.x > -34 && l.x < -26 && l.z < 0);
+  assert.ok(nudged, `expected nudged lamp near (-30, -4) on z<0 side, got ${JSON.stringify(lamps)}`);
+  const offset = Math.abs(nudged.x - -30);
+  assert.ok(offset >= ABURRA_LAMP_TREE_CLEARANCE_M - 0.1, `expected nudge to clear tree radius, got offset=${offset}`);
+});
+
+test('balances limited tile lamp budget fairly across quadrants before backfilling', () => {
+  // Primary avenue running across -X half (Q0 and Q2)
+  const westAve = makeProfile(701, 0, 10.0, [[-200, 10, -180], [-200, 10, 180]]);
+  const westAve2 = makeProfile(702, 0, 10.0, [[-120, 10, -180], [-120, 10, 180]]);
+  // Secondary road running across +X half (Q1 and Q3)
+  const eastRoad = makeProfile(703, 2, 7.0, [[120, 10, -180], [120, 10, 180]]);
+  const tile = makeBaseTile();
+  const grid = makeFlatGrid(500, 10);
+
+  const lamps = generateAburraTileStreetLamps({
+    tile,
+    roadProfiles: [westAve, westAve2, eastRoad],
+    gradedGrid: grid,
+    tileSizeM: 500,
+    maxLampsPerTile: 16,
+  });
+
+  assert.equal(lamps.length, 16);
+  const eastCount = lamps.filter((l) => l.x > 0).length;
+  const westCount = lamps.filter((l) => l.x < 0).length;
+  assert.ok(eastCount >= 4, `expected soft quadrant cap to preserve east road lamps, got east=${eastCount}, west=${westCount}`);
+  assert.ok(westCount >= 4, `expected west road lamps too, got east=${eastCount}, west=${westCount}`);
 });

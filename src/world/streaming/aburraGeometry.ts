@@ -2158,6 +2158,7 @@ function buildTileNearGeometryBundleInternal(
       : undefined,
     {
       roadProfiles,
+      junctions: junctionNetwork.junctions,
       sidewalkWidthM: SIDEWALK_WIDTH_M,
       bridgeSidewalkWidthM: BRIDGE_SIDEWALK_WIDTH_M,
     }
