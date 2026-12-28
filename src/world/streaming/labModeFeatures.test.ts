@@ -560,6 +560,64 @@ test('relockBridgeAbutmentSeams blends angled ground road elevation within 3.5 m
   assert.ok(Math.abs(ground.ys[2] - 0.4) < 1e-4, `expected far end y untouched at 0.4, got ${ground.ys[2]}`);
 });
 
+test('relockBridgeAbutmentSeams preserves sloped junction cross-slope when experimental is true', () => {
+  const hw = 4.5;
+  const mkBridge = (y: number): ConformedRoadProfile => ({
+    road: makeRoad(-30, [[0, 0], [10, 0], [20, 0]], { bridge: true, widthM: hw * 2 }),
+    isBridge: true,
+    halfW: hw,
+    yOff: 0.15,
+    count: 3,
+    xs: new Float32Array([0, 10, 20]),
+    zs: new Float32Array([0, 0, 0]),
+    ys: new Float32Array([y, y, y]),
+    leftYs: new Float32Array([y, y, y]),
+    rightYs: new Float32Array([y, y, y]),
+    lOffX: new Float32Array([0, 0, 0]),
+    lOffZ: new Float32Array([hw, hw, hw]),
+    rOffX: new Float32Array([0, 0, 0]),
+    rOffZ: new Float32Array([-hw, -hw, -hw]),
+    perpX: new Float32Array([0, 0, 0]),
+    perpZ: new Float32Array([1, 1, 1]),
+    dists: new Float32Array([0, 10, 20]),
+    nxs: new Float32Array([0, 0, 0]),
+    nys: new Float32Array([1, 1, 1]),
+    nzs: new Float32Array([0, 0, 0]),
+  } as ConformedRoadProfile);
+
+  // Sloped ground junction (slopeZ = -0.064 -> 0.576 m drop across a 9 m bridge deck)
+  const junc = {
+    id: 'j_sloped',
+    centerX: -10,
+    centerZ: 0,
+    surfaceY: 203.6,
+    planeSlopeX: -0.04,
+    planeSlopeZ: -0.064,
+    legs: [],
+    corners: [],
+    polyX: [],
+    polyZ: [],
+  };
+  const leg = { cutX: 0, cutZ: 0, leftX: 0, leftZ: -hw, rightX: 0, rightZ: hw };
+  const bind = [{ startJunction: junc as never, startLeg: leg as never, endJunction: null, endLeg: null }];
+
+  // Classic mode (experimental = false) keeps flat centerline lock
+  const classicBridge = mkBridge(203.15);
+  relockBridgeAbutmentSeams([classicBridge], bind, () => {}, 500, undefined, false);
+  assert.ok(Math.abs(classicBridge.leftYs[0] - classicBridge.ys[0]) < 1e-4, 'classic mode keeps flat leftY');
+  assert.ok(Math.abs(classicBridge.rightYs[0] - classicBridge.ys[0]) < 1e-4, 'classic mode keeps flat rightY');
+
+  // Experimental mode matches sloped junction plane at both left and right corners
+  const expBridge = mkBridge(203.15);
+  relockBridgeAbutmentSeams([expBridge], bind, () => {}, 500, undefined, true);
+  const expectedC = 203.6 + (-0.04) * 10 + (-0.064) * 0;
+  const expectedL = expectedC + (-0.064) * hw;
+  const expectedR = expectedC + (-0.064) * (-hw);
+  assert.ok(Math.abs(expBridge.ys[0] - expectedC) < 1e-4, `expected center ${expectedC}, got ${expBridge.ys[0]}`);
+  assert.ok(Math.abs(expBridge.leftYs[0] - expectedL) < 1e-4, `expected left ${expectedL}, got ${expBridge.leftYs[0]}`);
+  assert.ok(Math.abs(expBridge.rightYs[0] - expectedR) < 1e-4, `expected right ${expectedR}, got ${expBridge.rightYs[0]}`);
+});
+
 test('acute nearly-parallel roads taper sidewalks cleanly without overhang, overlap, or inverted faces', () => {
   const grid = makeFlatGrid(11, 0);
   const deg = (d: number) => (d * Math.PI) / 180;

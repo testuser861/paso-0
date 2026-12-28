@@ -1284,7 +1284,8 @@ function buildCornerCurve(
 function buildJunctionPolygon(
   legs: JunctionLeg[],
   centerX: number,
-  centerZ: number
+  centerZ: number,
+  fixAcuteCollapseSegCross = false
 ): {
   corners: JunctionCornerCurve[];
   polyX: number[];
@@ -1340,140 +1341,160 @@ function buildJunctionPolygon(
    * (legA.right <-> legB.left) onto a shared split apex.
    */
   const tryAssembleWithAcuteCollapse = (): boolean => {
-    // Check each adjacent corner (legA.right -> legB.left); if legA's mouth overlaps legB's mouth
-    // or the corner goes backwards relative to the radial ordering around center, merge those two
-    // inner vertices at their midpoint / ray intersection.
-    const cCorners: JunctionCornerCurve[] = [];
-    const cX: number[] = [];
-    const cZ: number[] = [];
-    const cIsLeg: boolean[] = [];
-
-    const rightXArr = new Array<number>(k);
-    const rightZArr = new Array<number>(k);
-    const leftXArr = new Array<number>(k);
-    const leftZArr = new Array<number>(k);
-    for (let i = 0; i < k; i++) {
-      leftXArr[i] = legs[i].leftX;
-      leftZArr[i] = legs[i].leftZ;
-      rightXArr[i] = legs[i].rightX;
-      rightZArr[i] = legs[i].rightZ;
-    }
-
-    for (let i = 0; i < k; i++) {
-      const ni = (i + 1) % k;
-      const a = legs[i];
-      const b = legs[ni];
-      const gap = normalizeAngleDiffPositive(a.angle, b.angle);
-      if (gap < Math.PI * 0.45) {
-        // Test whether legA.right and legB.left cross in angular order around center
-        const angR = Math.atan2(rightZArr[i] - centerZ, rightXArr[i] - centerX);
-        const angL = Math.atan2(leftZArr[ni] - centerZ, leftXArr[ni] - centerX);
-        const innerGap = normalizeAngleDiffPositive(angR, angL);
-        const segCross =
-          ((rightXArr[i] - leftXArr[i]) * (leftZArr[ni] - leftZArr[i]) -
-            (rightZArr[i] - leftZArr[i]) * (leftXArr[ni] - leftXArr[i])) > 0 &&
-          ((leftXArr[ni] - rightXArr[i]) * (rightZArr[ni] - rightZArr[i]) -
-            (leftZArr[ni] - rightZArr[i]) * (rightXArr[ni] - rightXArr[i])) < 0;
-        if (innerGap > Math.PI || segCross) {
-          // Collapse the inverted inner vertices to their midpoint (clamped outside center)
-          const mx = 0.5 * (rightXArr[i] + leftXArr[ni]);
-          const mz = 0.5 * (rightZArr[i] + leftZArr[ni]);
-          rightXArr[i] = mx;
-          rightZArr[i] = mz;
-          leftXArr[ni] = mx;
-          leftZArr[ni] = mz;
-        }
-      }
-    }
-
-    const buildLoop = (includeCutPts: boolean): { x: number[]; z: number[]; leg: boolean[] } => {
-      const lx: number[] = [];
-      const lz: number[] = [];
-      const lFlag: boolean[] = [];
+    const attemptCollapse = (collapseOnInnerGap: boolean): boolean => {
+      // Check each adjacent corner (legA.right -> legB.left); if legA's mouth overlaps legB's mouth
+      // (or, on fallback, goes backwards relative to the radial ordering around center), merge those
+      // two inner vertices at their midpoint.
+      const cCorners: JunctionCornerCurve[] = [];
+      const rightXArr = new Array<number>(k);
+      const rightZArr = new Array<number>(k);
+      const leftXArr = new Array<number>(k);
+      const leftZArr = new Array<number>(k);
       for (let i = 0; i < k; i++) {
-        const a = legs[i];
-        const ldx = leftXArr[i] - rightXArr[i];
-        const ldz = leftZArr[i] - rightZArr[i];
-        const mouthLen = Math.hypot(ldx, ldz);
-        const leftMoved = Math.hypot(leftXArr[i] - a.leftX, leftZArr[i] - a.leftZ) > 1e-4;
-        const rightMoved = Math.hypot(rightXArr[i] - a.rightX, rightZArr[i] - a.rightZ) > 1e-4;
-        if (mouthLen > 0.05) {
-          lx.push(leftXArr[i]);
-          lz.push(leftZArr[i]);
-          lFlag.push(true);
-        }
-        if (includeCutPts && (leftMoved || rightMoved)) {
-          lx.push(a.cutX);
-          lz.push(a.cutZ);
-          lFlag.push(true);
-        }
-        lx.push(rightXArr[i]);
-        lz.push(rightZArr[i]);
-        lFlag.push(false);
+        leftXArr[i] = legs[i].leftX;
+        leftZArr[i] = legs[i].leftZ;
+        rightXArr[i] = legs[i].rightX;
+        rightZArr[i] = legs[i].rightZ;
       }
-      return { x: lx, z: lz, leg: lFlag };
+
+      for (let i = 0; i < k; i++) {
+        const ni = (i + 1) % k;
+        const a = legs[i];
+        const b = legs[ni];
+        const gap = normalizeAngleDiffPositive(a.angle, b.angle);
+        if (gap < Math.PI * 0.45) {
+          // Test whether legA.right and legB.left cross in angular order around center
+          const angR = Math.atan2(rightZArr[i] - centerZ, rightXArr[i] - centerX);
+          const angL = Math.atan2(leftZArr[ni] - centerZ, leftXArr[ni] - centerX);
+          const innerGap = normalizeAngleDiffPositive(angR, angL);
+          let segCross: boolean;
+          if (fixAcuteCollapseSegCross) {
+            // Proper segment-segment intersection between leg mouth i (left->right) and leg mouth ni (left->right).
+            const ax = leftXArr[i];
+            const az = leftZArr[i];
+            const bx = rightXArr[i];
+            const bz = rightZArr[i];
+            const cx = leftXArr[ni];
+            const cz = leftZArr[ni];
+            const dx = rightXArr[ni];
+            const dz = rightZArr[ni];
+            const d1 = (bx - ax) * (cz - az) - (bz - az) * (cx - ax);
+            const d2 = (bx - ax) * (dz - az) - (bz - az) * (dx - ax);
+            const d3 = (dx - cx) * (az - cz) - (dz - cz) * (ax - cx);
+            const d4 = (dx - cx) * (bz - cz) - (dz - cz) * (bx - cx);
+            segCross =
+              ((d1 > 0 && d2 < 0) || (d1 < 0 && d2 > 0)) &&
+              ((d3 > 0 && d4 < 0) || (d3 < 0 && d4 > 0));
+          } else {
+            segCross =
+              ((rightXArr[i] - leftXArr[i]) * (leftZArr[ni] - leftZArr[i]) -
+                (rightZArr[i] - leftZArr[i]) * (leftXArr[ni] - leftXArr[i])) > 0 &&
+              ((leftXArr[ni] - rightXArr[i]) * (rightZArr[ni] - rightZArr[i]) -
+                (leftZArr[ni] - rightZArr[i]) * (rightXArr[ni] - rightXArr[i])) < 0;
+          }
+          if (segCross || (collapseOnInnerGap && innerGap > Math.PI)) {
+            // Collapse the inverted inner vertices to their midpoint (clamped outside center)
+            const mx = 0.5 * (rightXArr[i] + leftXArr[ni]);
+            const mz = 0.5 * (rightZArr[i] + leftZArr[ni]);
+            rightXArr[i] = mx;
+            rightZArr[i] = mz;
+            leftXArr[ni] = mx;
+            leftZArr[ni] = mz;
+          }
+        }
+      }
+
+      const buildLoop = (includeCutPts: boolean): { x: number[]; z: number[]; leg: boolean[] } => {
+        const lx: number[] = [];
+        const lz: number[] = [];
+        const lFlag: boolean[] = [];
+        for (let i = 0; i < k; i++) {
+          const a = legs[i];
+          const ldx = leftXArr[i] - rightXArr[i];
+          const ldz = leftZArr[i] - rightZArr[i];
+          const mouthLen = Math.hypot(ldx, ldz);
+          const leftMoved = Math.hypot(leftXArr[i] - a.leftX, leftZArr[i] - a.leftZ) > 1e-4;
+          const rightMoved = Math.hypot(rightXArr[i] - a.rightX, rightZArr[i] - a.rightZ) > 1e-4;
+          if (mouthLen > 0.05) {
+            lx.push(leftXArr[i]);
+            lz.push(leftZArr[i]);
+            lFlag.push(true);
+          }
+          if (includeCutPts && (leftMoved || rightMoved)) {
+            lx.push(a.cutX);
+            lz.push(a.cutZ);
+            lFlag.push(true);
+          }
+          lx.push(rightXArr[i]);
+          lz.push(rightZArr[i]);
+          lFlag.push(false);
+        }
+        return { x: lx, z: lz, leg: lFlag };
+      };
+
+      for (let i = 0; i < k; i++) {
+        const ni = (i + 1) % k;
+        const gap = Math.hypot(leftXArr[ni] - rightXArr[i], leftZArr[ni] - rightZArr[i]);
+        const ptsX = gap > 0.05 ? [rightXArr[i], leftXArr[ni]] : [rightXArr[i]];
+        const ptsZ = gap > 0.05 ? [rightZArr[i], leftZArr[ni]] : [rightZArr[i]];
+        const outNX: number[] = [];
+        const outNZ: number[] = [];
+        for (let s = 0; s < ptsX.length; s++) {
+          const nx = ptsX[s] - centerX;
+          const nz = ptsZ[s] - centerZ;
+          const nl = Math.hypot(nx, nz) || 1;
+          outNX.push(nx / nl);
+          outNZ.push(nz / nl);
+        }
+        cCorners.push({
+          legIndexA: i,
+          legIndexB: ni,
+          ptsX,
+          ptsZ,
+          outNX,
+          outNZ,
+          isStraight: true,
+          effectiveRadiusM: 0,
+        });
+      }
+      const primary = buildLoop(true);
+      const fallbackLoop = buildLoop(false);
+      for (const candidate of [primary, fallbackLoop]) {
+        const cxArr = candidate.x;
+        const czArr = candidate.z;
+        const cFlagArr = candidate.leg;
+        const fX: number[] = [];
+        const fZ: number[] = [];
+        const fLeg: boolean[] = [];
+        for (let i = 0; i < cxArr.length; i++) {
+          if (fX.length > 0 && Math.hypot(cxArr[i] - fX[fX.length - 1], czArr[i] - fZ[fZ.length - 1]) < 0.05) {
+            fLeg[fLeg.length - 1] = fLeg[fLeg.length - 1] || cFlagArr[i];
+            continue;
+          }
+          fX.push(cxArr[i]);
+          fZ.push(czArr[i]);
+          fLeg.push(cFlagArr[i]);
+        }
+        if (fX.length >= 3 && Math.hypot(fX[0] - fX[fX.length - 1], fZ[0] - fZ[fZ.length - 1]) < 0.05) {
+          fX.pop();
+          fZ.pop();
+          fLeg.pop();
+        }
+        if (fX.length >= 3 && !isPolygonSelfIntersecting(fX, fZ)) {
+          corners = cCorners;
+          polyX = fX;
+          polyZ = fZ;
+          polyEdgeIsLeg = fLeg;
+          return true;
+        }
+      }
+      return false;
     };
 
-    for (let i = 0; i < k; i++) {
-      const ni = (i + 1) % k;
-      const gap = Math.hypot(leftXArr[ni] - rightXArr[i], leftZArr[ni] - rightZArr[i]);
-      const ptsX = gap > 0.05 ? [rightXArr[i], leftXArr[ni]] : [rightXArr[i]];
-      const ptsZ = gap > 0.05 ? [rightZArr[i], leftZArr[ni]] : [rightZArr[i]];
-      const outNX: number[] = [];
-      const outNZ: number[] = [];
-      for (let s = 0; s < ptsX.length; s++) {
-        const nx = ptsX[s] - centerX;
-        const nz = ptsZ[s] - centerZ;
-        const nl = Math.hypot(nx, nz) || 1;
-        outNX.push(nx / nl);
-        outNZ.push(nz / nl);
-      }
-      cCorners.push({
-        legIndexA: i,
-        legIndexB: ni,
-        ptsX,
-        ptsZ,
-        outNX,
-        outNZ,
-        isStraight: true,
-        effectiveRadiusM: 0,
-      });
+    if (fixAcuteCollapseSegCross) {
+      if (attemptCollapse(false)) return true;
     }
-    const primary = buildLoop(true);
-    const fallbackLoop = buildLoop(false);
-    void cX;
-    void cZ;
-    void cIsLeg;
-    for (const candidate of [primary, fallbackLoop]) {
-      const cxArr = candidate.x;
-      const czArr = candidate.z;
-      const cFlagArr = candidate.leg;
-      const fX: number[] = [];
-      const fZ: number[] = [];
-      const fLeg: boolean[] = [];
-      for (let i = 0; i < cxArr.length; i++) {
-        if (fX.length > 0 && Math.hypot(cxArr[i] - fX[fX.length - 1], czArr[i] - fZ[fZ.length - 1]) < 0.05) {
-          fLeg[fLeg.length - 1] = fLeg[fLeg.length - 1] || cFlagArr[i];
-          continue;
-        }
-        fX.push(cxArr[i]);
-        fZ.push(czArr[i]);
-        fLeg.push(cFlagArr[i]);
-      }
-      if (fX.length >= 3 && Math.hypot(fX[0] - fX[fX.length - 1], fZ[0] - fZ[fZ.length - 1]) < 0.05) {
-        fX.pop();
-        fZ.pop();
-        fLeg.pop();
-      }
-      if (fX.length >= 3 && !isPolygonSelfIntersecting(fX, fZ)) {
-        corners = cCorners;
-        polyX = fX;
-        polyZ = fZ;
-        polyEdgeIsLeg = fLeg;
-        return true;
-      }
-    }
-    return false;
+    return attemptCollapse(true);
   };
 
   /**
@@ -1825,6 +1846,11 @@ export interface TileJunctionNetworkOptions {
    * into an inverted triangle/wedge.
    */
   absorbInternalDeg2Chains?: boolean;
+  /**
+   * Use true segment-segment intersection in `tryAssembleWithAcuteCollapse` so separated
+   * adjacent legs are never falsely collapsed into the junction interior (experimental).
+   */
+  fixAcuteCollapseSegCross?: boolean;
   /**
    * Optional neighboring tile road lists (in world-offset coordinates relative to the neighbor's
    * tile center). When provided, real matched RenderRoad widths are merged across center and
@@ -2407,7 +2433,8 @@ export function computeTileJunctionNetwork(
     const { corners, polyX, polyZ, polyEdgeIsLeg, usedConvexHull, triIndices } = buildJunctionPolygon(
       legs,
       centerX,
-      centerZ
+      centerZ,
+      options?.fixAcuteCollapseSegCross === true
     );
     if (polyX.length < 3 || triIndices.length < 3) continue;
 

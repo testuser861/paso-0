@@ -662,3 +662,39 @@ test('andenesPlanta: neighbor eligible continuation only enters owning border ba
   assert.equal(foundEast, true, 'east sidewalk must remain present up to the north border');
 });
 
+test('ground sidewalk excludes co-level active bridge sidewalk and parapet footprint', () => {
+  const groundRoad = makeStraightProfile(2001, -20, 0, 20, 0, 3.5, 1, 203.4, 203.4, false);
+  const coLevelBridge = makeStraightProfile(2002, -20, 9.6, 20, 9.6, 4.5, 1, 203.15, 203.15, true);
+  // Bridge north carriageway edge is at z = 9.6 - 4.5 = 5.1;
+  // active bridgeSidewalk (0.9) + parapet (0.26) reaches z = 3.94 (trimmed at 3.96).
+  // Ground road south asphalt edge is at z = 3.5; its raw 2.0 m sidewalk would reach z = 5.5
+  // and overlap both the parapet (3.94..4.20) and bridgeSidewalk (4.20..5.10).
+  const res = buildAndenesFromPlanta({
+    plantaUnificada: null,
+    profiles: [groundRoad, coLevelBridge],
+    tileSizeM: 120,
+    sidewalkWidthM: 2.0,
+    sidewalkCurbHeightM: 0.14,
+    bridgeSidewalkWidthM: 0.9,
+    bridgeParapetThicknessM: 0.26,
+    sampleLocalHeightY: () => 203.2,
+  });
+  assert.ok(res.geometry);
+  checkValidMesh(res.geometry);
+  const { positions: p, normals: n } = res.geometry;
+  let foundBetween = false;
+  for (let i = 0; i < p.length; i += 9) {
+    const ny = (n[i + 1] + n[i + 4] + n[i + 7]) / 3;
+    if (ny < 0.7) continue;
+    const cx = (p[i] + p[i + 3] + p[i + 6]) / 3;
+    const cz = (p[i + 2] + p[i + 5] + p[i + 8]) / 3;
+    if (cx < -10 || cx > 10) continue;
+    assert.ok(
+      !(cz > 4.02 && cz < 5.5),
+      `ground sidewalk should not overlap active bridge sidewalk/parapet at (${cx.toFixed(2)}, ${cz.toFixed(2)})`
+    );
+    if (cz >= 3.52 && cz <= 3.94) foundBetween = true;
+  }
+  assert.equal(foundBetween, true, 'ground sidewalk must still exist between road curb (3.5) and bridge parapet (3.96)');
+});
+

@@ -4706,7 +4706,8 @@ export function relockBridgeAbutmentSeams(
   bindings: ReadonlyArray<ProfileEndpointBinding>,
   recomputeNormals: (prof: ConformedRoadProfile) => void,
   tileSizeM?: number,
-  skipProfiles?: ReadonlySet<number>
+  skipProfiles?: ReadonlySet<number>,
+  experimental = false
 ): void {
   const half = tileSizeM ? tileSizeM * 0.5 : Infinity;
   const findLocalAccess = (lx: number, lz: number, bridgeIdx: number) => {
@@ -4859,8 +4860,21 @@ export function relockBridgeAbutmentSeams(
         const jY = evalJunctionSurfaceY(junc, bp.xs[endIdx], bp.zs[endIdx]);
         if (Math.abs(bp.ys[endIdx] - jY) <= 0.5) {
           bp.ys[endIdx] = jY;
-          bp.leftYs[endIdx] = jY;
-          bp.rightYs[endIdx] = jY;
+          if (experimental) {
+            bp.leftYs[endIdx] = evalJunctionSurfaceY(
+              junc,
+              bp.xs[endIdx] + bp.lOffX[endIdx],
+              bp.zs[endIdx] + bp.lOffZ[endIdx]
+            );
+            bp.rightYs[endIdx] = evalJunctionSurfaceY(
+              junc,
+              bp.xs[endIdx] + bp.rOffX[endIdx],
+              bp.zs[endIdx] + bp.rOffZ[endIdx]
+            );
+          } else {
+            bp.leftYs[endIdx] = jY;
+            bp.rightYs[endIdx] = jY;
+          }
           bpChanged = true;
         }
       }
@@ -5456,8 +5470,21 @@ export function solveBridgeProfilesFromApproaches(
         const jY = evalJunctionSurfaceY(junc, bp.xs[endIdx], bp.zs[endIdx]);
         if (bp.ys[endIdx] <= jY + 0.5) {
           bp.ys[endIdx] = jY;
-          bp.leftYs[endIdx] = jY;
-          bp.rightYs[endIdx] = jY;
+          if (experimental) {
+            bp.leftYs[endIdx] = evalJunctionSurfaceY(
+              junc,
+              bp.xs[endIdx] + bp.lOffX[endIdx],
+              bp.zs[endIdx] + bp.lOffZ[endIdx]
+            );
+            bp.rightYs[endIdx] = evalJunctionSurfaceY(
+              junc,
+              bp.xs[endIdx] + bp.rOffX[endIdx],
+              bp.zs[endIdx] + bp.rOffZ[endIdx]
+            );
+          } else {
+            bp.leftYs[endIdx] = jY;
+            bp.rightYs[endIdx] = jY;
+          }
         }
       }
     };

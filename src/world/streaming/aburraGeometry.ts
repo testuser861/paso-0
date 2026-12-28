@@ -5977,7 +5977,9 @@ function buildRoadAndTunnelData(
       if (isParallel && isAbutmentApproach) return false;
       const l2 = len * len;
       const tol = isParallel ? Math.max(0.5, hw + outerPadM - 0.05) : Math.max(0.5, hw - 0.15 + outerPadM);
+      const coreTol = Math.max(0.4, hw + 0.05);
       const maxDy = isParallel ? 2.2 : 1.5;
+      let hitCount = 0;
       for (const s of [0, 0.25, 0.5, 0.75, 1.0]) {
         const px = p0x + (p1x - p0x) * s;
         const pz = p0z + (p1z - p0z) * s;
@@ -5986,8 +5988,13 @@ function buildRoadAndTunnelData(
         const cx = ax + vx * t;
         const cz = az + vz * t;
         const cy = ay + (by - ay) * t;
-        if (Math.hypot(px - cx, pz - cz) <= tol && Math.abs(py - cy) <= maxDy) {
-          return true;
+        if (Math.abs(py - cy) <= maxDy) {
+          const d = Math.hypot(px - cx, pz - cz);
+          if (d <= tol) {
+            hitCount++;
+            if (hitCount >= 2) return true;
+            if (s > 0 && s < 1 && d <= coreTol) return true;
+          }
         }
       }
       return false;
@@ -10600,6 +10607,7 @@ export function buildTileNearGeometryBundle(
           skipStraightSameWidthDeg2: true,
           maxPlaneSlope: 0.12,
           absorbInternalDeg2Chains: true,
+          fixAcuteCollapseSegCross: true,
           neighborRoadSources,
         }
       : hasGlobalGraph
@@ -11149,7 +11157,8 @@ export function buildTileNearGeometryBundle(
     bindings,
     recomputeProfileNormals,
     tileSizeM,
-    useExp ? expLockedAndBlendedProfiles : undefined
+    useExp ? expLockedAndBlendedProfiles : undefined,
+    useExp
   );
   if (useExp) {
     relockShortConnectorSeams(
@@ -11218,6 +11227,8 @@ export function buildTileNearGeometryBundle(
         sidewalkSkirtDropM: SIDEWALK_SKIRT_DROP_M,
         bridgeSidewalkWidthM: BRIDGE_SIDEWALK_WIDTH_M,
         bridgeParapetThicknessM: BRIDGE_PARAPET_THICKNESS_M,
+        corridorLeftInterior: corridorInfo.leftInterior,
+        corridorRightInterior: corridorInfo.rightInterior,
       }
     : null;
   const expAndenesNestedMm = expAndenesInput ? computeAndenesPlantaPolygonsMm(expAndenesInput) : null;
@@ -11754,7 +11765,7 @@ export function buildTileMidGeometryBundle(
     tile.crossings,
     sampleSmoothedH,
     useExp
-      ? { pruneSyntheticStubs: !hasGlobalGraph, preserveBridgeConnectedStubs: true, skipStraightSameWidthDeg2: true, maxPlaneSlope: 0.12, absorbInternalDeg2Chains: true }
+      ? { pruneSyntheticStubs: !hasGlobalGraph, preserveBridgeConnectedStubs: true, skipStraightSameWidthDeg2: true, maxPlaneSlope: 0.12, absorbInternalDeg2Chains: true, fixAcuteCollapseSegCross: true }
       : hasGlobalGraph
         ? undefined
         : { pruneSyntheticStubs: true, skipStraightSameWidthDeg2: true }
@@ -12209,7 +12220,8 @@ export function buildTileMidGeometryBundle(
     bindings,
     recomputeProfileNormals,
     undefined,
-    useExp ? expLockedAndBlendedProfilesMid : undefined
+    useExp ? expLockedAndBlendedProfilesMid : undefined,
+    useExp
   );
   if (useExp) {
     relockShortConnectorSeams(
@@ -12246,6 +12258,8 @@ export function buildTileMidGeometryBundle(
         sidewalkSkirtDropM: SIDEWALK_SKIRT_DROP_M,
         bridgeSidewalkWidthM: BRIDGE_SIDEWALK_WIDTH_M,
         bridgeParapetThicknessM: BRIDGE_PARAPET_THICKNESS_M,
+        corridorLeftInterior: corridorInfo.leftInterior,
+        corridorRightInterior: corridorInfo.rightInterior,
       }
     : null;
   const midExpAndenesNestedMm = midExpAndenesInput ? computeAndenesPlantaPolygonsMm(midExpAndenesInput) : null;

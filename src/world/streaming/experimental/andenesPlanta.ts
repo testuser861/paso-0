@@ -101,6 +101,9 @@ export interface BuildAndenesPlantaInput {
   sidewalkSkirtDropM?: number;
   bridgeSidewalkWidthM?: number;
   bridgeParapetThicknessM?: number;
+  /** Optional corridor interior masks matching buildRoadAndTunnelData so suppressed bridge sidewalks aren't carved from ground sidewalks. */
+  corridorLeftInterior?: ReadonlyArray<Uint8Array | null>;
+  corridorRightInterior?: ReadonlyArray<Uint8Array | null>;
   /** Optional precomputed boolean sidewalk polygons (in tile-local mm) from computeAndenesPlantaPolygonsMm. */
   precomputedNestedMm?: NestedPolyMm[] | null;
 }
@@ -1653,30 +1656,138 @@ export function computeAndenesPlantaPolygonsMm(input: BuildAndenesPlantaInput): 
     }
   }
 
-  // 2b. Subtract own co-level vehicular bridge decks from fullAsphaltByBand ONLY (never
-  //     eligibleByBand) so ground sidewalks meeting a co-level bridge never wrap across the
-  //     bridge deck, while elevated viaducts (> SW_VERTICAL_BAND_M away) leave ground sidewalks intact.
+  // 2b. Subtract own co-level vehicular bridge decks (plus active bridge sidewalk/parapet on
+  //     sides that are not opened for a co-level road or interior twin corridor) from
+  //     fullAsphaltByBand ONLY (never eligibleByBand) so ground sidewalks meeting a co-level
+  //     bridge neither wrap across the bridge deck nor slice through/float above the parapet
+  //     and bridge sidewalk, while elevated viaducts (> SW_VERTICAL_BAND_M away) leave ground
+  //     sidewalks intact.
   const bridgePad = Math.max(0.5, sidewalkWidthM + 0.6);
+  const corrLeftArr = input.corridorLeftInterior;
+  const corrRightArr = input.corridorRightInterior;
+  const isBridgeEdgeOpen = (
+    p0x: number,
+    p0z: number,
+    p0y: number,
+    p1x: number,
+    p1z: number,
+    p1y: number,
+    bDirX: number,
+    bDirZ: number,
+    outerPadM: number,
+    bStartX: number,
+    bStartZ: number,
+    bEndX: number,
+    bEndZ: number
+  ): boolean => {
+    for (let oi = 0; oi < profiles.length; oi++) {
+      const op = profiles[oi];
+      if (op.isBridge || op.road.tunnel || op.road.roadClass > MAX_VEHICULAR_ROAD_CLASS || op.count < 2) continue;
+      const oLast = op.count - 1;
+      const isApproach =
+        Math.hypot(op.xs[0] - bStartX, op.zs[0] - bStartZ) <= 2.2 ||
+        Math.hypot(op.xs[0] - bEndX, op.zs[0] - bEndZ) <= 2.2 ||
+        Math.hypot(op.xs[oLast] - bStartX, op.zs[oLast] - bStartZ) <= 2.2 ||
+        Math.hypot(op.xs[oLast] - bEndX, op.zs[oLast] - bEndZ) <= 2.2;
+      const hw = op.halfW;
+      const coreTol = Math.max(0.4, hw + 0.05);
+      for (let ok = 0; ok < op.count - 1; ok++) {
+        const ax = op.xs[ok];
+        const az = op.zs[ok];
+        const bx = op.xs[ok + 1];
+        const bz = op.zs[ok + 1];
+        const vx = bx - ax;
+        const vz = bz - az;
+        const len = Math.hypot(vx, vz);
+        if (len < 1e-3) continue;
+        const absDot = Math.abs((vx / len) * bDirX + (vz / len) * bDirZ);
+        const isParallel = absDot >= 0.92;
+        if (isParallel && isApproach) continue;
+        const l2 = len * len;
+        const tol = isParallel ? Math.max(0.5, hw + outerPadM - 0.05) : Math.max(0.5, hw - 0.15 + outerPadM);
+        const maxDy = isParallel ? 2.2 : 1.5;
+        const ay = op.ys ? op.ys[ok] : 0.5 * (op.leftYs[ok] + op.rightYs[ok]);
+        const by = op.ys ? op.ys[ok + 1] : 0.5 * (op.leftYs[ok + 1] + op.rightYs[ok + 1]);
+        let hitCount = 0;
+        for (const s of [0, 0.25, 0.5, 0.75, 1.0]) {
+          const px = p0x + (p1x - p0x) * s;
+          const pz = p0z + (p1z - p0z) * s;
+          const py = p0y + (p1y - p0y) * s;
+          const t = Math.max(0, Math.min(1, ((px - ax) * vx + (pz - az) * vz) / l2));
+          const cx = ax + vx * t;
+          const cz = az + vz * t;
+          const cy = ay + (by - ay) * t;
+          if (Math.abs(py - cy) <= maxDy) {
+            const d = Math.hypot(px - cx, pz - cz);
+            if (d <= tol) {
+              hitCount++;
+              if (hitCount >= 2 || (s > 0 && s < 1 && d <= coreTol)) return true;
+            }
+          }
+        }
+      }
+    }
+    return false;
+  };
   for (let pi = 0; pi < profiles.length; pi++) {
     const p = profiles[pi];
     if (!p.isBridge || p.road.tunnel || p.road.roadClass > MAX_VEHICULAR_ROAD_CLASS || p.count < 2) continue;
+    const hasBrSw = p.road.roadClass >= 1 && p.road.roadClass <= 3;
+    const outerPadFull = hasBrSw ? bridgeSidewalkWidthM + bridgeParapetThicknessM : 0;
+    const outerTrimM = hasBrSw ? bridgeSidewalkWidthM + Math.max(0, bridgeParapetThicknessM - 0.02) : 0;
+    const bLast = p.count - 1;
+    const bSx = p.xs[0];
+    const bSz = p.zs[0];
+    const bEx = p.xs[bLast];
+    const bEz = p.zs[bLast];
+    const corrL = corrLeftArr?.[pi] ?? null;
+    const corrR = corrRightArr?.[pi] ?? null;
     for (let k = 0; k < p.count - 1; k++) {
-      const lx0 = p.xs[k] + p.lOffX[k];
-      const lz0 = p.zs[k] + p.lOffZ[k];
-      const rx0 = p.xs[k] + p.rOffX[k];
-      const rz0 = p.zs[k] + p.rOffZ[k];
-      const rx1 = p.xs[k + 1] + p.rOffX[k + 1];
-      const rz1 = p.zs[k + 1] + p.rOffZ[k + 1];
-      const lx1 = p.xs[k + 1] + p.lOffX[k + 1];
-      const lz1 = p.zs[k + 1] + p.lOffZ[k + 1];
+      let lx0 = p.xs[k] + p.lOffX[k];
+      let lz0 = p.zs[k] + p.lOffZ[k];
+      let rx0 = p.xs[k] + p.rOffX[k];
+      let rz0 = p.zs[k] + p.rOffZ[k];
+      let rx1 = p.xs[k + 1] + p.rOffX[k + 1];
+      let rz1 = p.zs[k + 1] + p.rOffZ[k + 1];
+      let lx1 = p.xs[k + 1] + p.lOffX[k + 1];
+      let lz1 = p.zs[k + 1] + p.lOffZ[k + 1];
+      const y0 = p.ys ? p.ys[k] : 0.5 * (p.leftYs[k] + p.rightYs[k]);
+      const y1 = p.ys ? p.ys[k + 1] : 0.5 * (p.leftYs[k + 1] + p.rightYs[k + 1]);
+      if (!Number.isFinite(y0) || !Number.isFinite(y1)) continue;
+      if (outerTrimM > 0) {
+        const dx = p.xs[k + 1] - p.xs[k];
+        const dz = p.zs[k + 1] - p.zs[k];
+        const len = Math.hypot(dx, dz) || 1;
+        const bdx = dx / len;
+        const bdz = dz / len;
+        const openL =
+          (corrL != null && (corrL[k] === 1 || corrL[k + 1] === 1)) ||
+          isBridgeEdgeOpen(lx0, lz0, p.leftYs[k], lx1, lz1, p.leftYs[k + 1], bdx, bdz, outerPadFull, bSx, bSz, bEx, bEz);
+        const openR =
+          (corrR != null && (corrR[k] === 1 || corrR[k + 1] === 1)) ||
+          isBridgeEdgeOpen(rx0, rz0, p.rightYs[k], rx1, rz1, p.rightYs[k + 1], bdx, bdz, outerPadFull, bSx, bSz, bEx, bEz);
+        if (!openL) {
+          const l0 = Math.hypot(p.lOffX[k], p.lOffZ[k]) || 1;
+          const l1 = Math.hypot(p.lOffX[k + 1], p.lOffZ[k + 1]) || 1;
+          lx0 += (p.lOffX[k] / l0) * outerTrimM;
+          lz0 += (p.lOffZ[k] / l0) * outerTrimM;
+          lx1 += (p.lOffX[k + 1] / l1) * outerTrimM;
+          lz1 += (p.lOffZ[k + 1] / l1) * outerTrimM;
+        }
+        if (!openR) {
+          const r0 = Math.hypot(p.rOffX[k], p.rOffZ[k]) || 1;
+          const r1 = Math.hypot(p.rOffX[k + 1], p.rOffZ[k + 1]) || 1;
+          rx0 += (p.rOffX[k] / r0) * outerTrimM;
+          rz0 += (p.rOffZ[k] / r0) * outerTrimM;
+          rx1 += (p.rOffX[k + 1] / r1) * outerTrimM;
+          rz1 += (p.rOffZ[k + 1] / r1) * outerTrimM;
+        }
+      }
       const qMinX = Math.min(lx0, rx0, rx1, lx1);
       const qMaxX = Math.max(lx0, rx0, rx1, lx1);
       const qMinZ = Math.min(lz0, rz0, rz1, lz1);
       const qMaxZ = Math.max(lz0, rz0, rz1, lz1);
       if (qMaxX < -maxBoundM || qMinX > maxBoundM || qMaxZ < -maxBoundM || qMinZ > maxBoundM) continue;
-      const y0 = p.ys ? p.ys[k] : 0.5 * (p.leftYs[k] + p.rightYs[k]);
-      const y1 = p.ys ? p.ys[k + 1] : 0.5 * (p.leftYs[k + 1] + p.rightYs[k + 1]);
-      if (!Number.isFinite(y0) || !Number.isFinite(y1)) continue;
       const qMinY = Math.min(y0, y1);
       const qMaxY = Math.max(y0, y1);
       const q = makeQuadMm(lx0, lz0, rx0, rz0, rx1, rz1, lx1, lz1);

@@ -1438,3 +1438,162 @@ test('absorbInternalDeg2Chains does not absorb long (> 18 m) degree-2 detours re
   assert.equal(net.ownedJunctions[0].legs.length, 6, 'long (> 18 m) deg-2 loop must NOT be absorbed');
 });
 
+test('fixAcuteCollapseSegCross preserves separated leg mouths and prevents triangular sidewalk intrusion (experimental)', () => {
+  const N = 126;
+  const tileSize = 500;
+  const grid = makeHeightGrid(N, tileSize, () => 200);
+  // Multi-leg junction with two genuinely crossing acute-fork legs (east ~10° and ~28°)
+  // plus a well-separated adjacent south leg (~103°) whose right/left mouths are > 10 m apart.
+  // The old bogus segCross check falsely collapsed the ~28° leg's right edge with the ~103° leg's left edge,
+  // carving a concave notch into the junction that experimental sidewalks filled as a blocking triangle.
+  const roads = [
+    makeRoad([[-60, -10], [0, 0]], { osmId: 301, roadClass: 1, widthM: 9.0 }),
+    makeRoad([[0, 0], [8, -45]], { osmId: 302, roadClass: 2, widthM: 7.0 }),
+    makeRoad([[0, 0], [50, 9]], { osmId: 303, roadClass: 1, widthM: 9.0 }),
+    makeRoad([[0, 0], [50, 26]], { osmId: 304, roadClass: 1, widthM: 7.0 }),
+    makeRoad([[0, 0], [-14, 58]], { osmId: 305, roadClass: 2, widthM: 7.0 }),
+  ];
+  const graph = buildSyntheticGraphFromRoads(roads, 0, 0);
+
+  const classicNet = computeTileJunctionNetwork(graph, roads, 0, 0, tileSize, grid);
+  const expNet = computeTileJunctionNetwork(
+    graph,
+    roads,
+    0,
+    0,
+    tileSize,
+    grid,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    { fixAcuteCollapseSegCross: true }
+  );
+  assert.equal(classicNet.ownedJunctions.length, 1);
+  assert.equal(expNet.ownedJunctions.length, 1);
+  const jExp = expNet.ownedJunctions[0];
+  assert.equal(jExp.usedConvexHull, false);
+
+  // Every leg's full mouth outer corners must remain on the experimental junction polygon boundary
+  // when not genuinely overlapping its neighbor.
+  const distToPoly = (px: number, pz: number, xs: number[], zs: number[]) => {
+    let best = Infinity;
+    for (let i = 0; i < xs.length; i++) {
+      const k = (i + 1) % xs.length;
+      const vx = xs[k] - xs[i];
+      const vz = zs[k] - zs[i];
+      const l2 = vx * vx + vz * vz;
+      const t = l2 > 1e-8 ? Math.max(0, Math.min(1, ((px - xs[i]) * vx + (pz - zs[i]) * vz) / l2)) : 0;
+      const d = Math.hypot(px - (xs[i] + vx * t), pz - (zs[i] + vz * t));
+      if (d < best) best = d;
+    }
+    return best;
+  };
+  const leg28 = jExp.legs.find((l) => Math.abs(l.dirX - 0.88) < 0.08 && l.dirZ > 0.35)!;
+  const legSouth = jExp.legs.find((l) => l.dirZ > 0.85)!;
+  assert.ok(leg28 && legSouth, 'expected both the ~28° and south legs');
+  assert.ok(
+    distToPoly(leg28.rightX, leg28.rightZ, jExp.polyX, jExp.polyZ) < 0.05,
+    `~28° leg right mouth corner must stay on junction boundary (got ${distToPoly(leg28.rightX, leg28.rightZ, jExp.polyX, jExp.polyZ).toFixed(2)} m)`
+  );
+  assert.ok(
+    distToPoly(legSouth.leftX, legSouth.leftZ, jExp.polyX, jExp.polyZ) < 0.05,
+    `south leg left mouth corner must stay on junction boundary (got ${distToPoly(legSouth.leftX, legSouth.leftZ, jExp.polyX, jExp.polyZ).toFixed(2)} m)`
+  );
+
+  // Full experimental bundle must emit zero sidewalk top triangles inside the junction polygon.
+  const tile = makeTile(roads);
+  const bundle = buildTileNearGeometryBundle(tile, grid, tileSize, 50, undefined, graph, undefined, null, 'clasico', false, true);
+  const swPos = bundle.sidewalks?.positions;
+  assert.ok(swPos && swPos.length > 0, 'expected experimental sidewalks');
+  const pip = (x: number, z: number, xs: number[], zs: number[]) => {
+    let inside = false;
+    for (let i = 0, k = xs.length - 1; i < xs.length; k = i++) {
+      if ((zs[i] > z) !== (zs[k] > z) && x < ((xs[k] - xs[i]) * (z - zs[i])) / (zs[k] - zs[i]) + xs[i]) {
+        inside = !inside;
+      }
+    }
+    return inside;
+  };
+  let insideTris = 0;
+  for (let t = 0; t < swPos.length / 9; t++) {
+    const i = t * 9;
+    const x0 = swPos[i], y0 = swPos[i + 1], z0 = swPos[i + 2];
+    const x1 = swPos[i + 3], y1 = swPos[i + 4], z1 = swPos[i + 5];
+    const x2 = swPos[i + 6], y2 = swPos[i + 7], z2 = swPos[i + 8];
+    const ny = (z1 - z0) * (x2 - x0) - (x1 - x0) * (z2 - z0);
+    const nlen = Math.hypot((y1 - y0) * (z2 - z0) - (z1 - z0) * (y2 - y0), ny, (x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0));
+    if (nlen < 1e-6 || Math.abs(ny / nlen) < 0.5) continue;
+    const cx = (x0 + x1 + x2) / 3;
+    const cz = (z0 + z1 + z2) / 3;
+    if (pip(cx, cz, jExp.polyX, jExp.polyZ)) insideTris++;
+  }
+  assert.equal(insideTris, 0, 'expected zero sidewalk triangles intruding into the junction');
+});
+
+test('fixAcuteCollapseSegCross preserves offset parallel carriageway mouths when innerGap > PI without self-intersection', () => {
+  const N = 126;
+  const tileSize = 500;
+  const grid = makeHeightGrid(N, tileSize, () => 200);
+  // Two offset eastbound one-way legs (like dual carriageways entering parallel bridges) where
+  // the southern leg exits farther east so its left mouth corner has a slightly smaller polar angle
+  // around the junction center than the northern leg's right mouth corner (innerGap > PI, realSeg = false,
+  // separated by > 5 m), plus an acute southern branch that genuinely overlaps the southern leg.
+  const roads = [
+    makeRoad([[-60, -8], [-10, -2]], { osmId: 401, roadClass: 1, widthM: 9.0 }),
+    makeRoad([[-10, -2], [-4, 5]], { osmId: 407, roadClass: 1, widthM: 9.0 }),   // internal cluster connector (9.22 m)
+    makeRoad([[-10, -2], [45, 8]], { osmId: 402, roadClass: 1, widthM: 9.0 }),   // northern carriageway
+    makeRoad([[-4, 5], [50, 15]], { osmId: 403, roadClass: 1, widthM: 9.0 }),    // southern carriageway (offset east)
+    makeRoad([[-4, 5], [45, 28]], { osmId: 404, roadClass: 1, widthM: 7.0 }),    // acute branch crossing 403
+    makeRoad([[-10, -2], [-12, 48]], { osmId: 405, roadClass: 2, widthM: 7.0 }),
+    makeRoad([[-10, -2], [-8, -50]], { osmId: 406, roadClass: 2, widthM: 7.0 }),
+  ];
+  const graph = buildSyntheticGraphFromRoads(roads, 0, 0);
+  const expNet = computeTileJunctionNetwork(
+    graph,
+    roads,
+    0,
+    0,
+    tileSize,
+    grid,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    { fixAcuteCollapseSegCross: true, absorbInternalDeg2Chains: true }
+  );
+  assert.equal(expNet.ownedJunctions.length, 1);
+  const j = expNet.ownedJunctions[0];
+  assert.equal(j.usedConvexHull, false);
+
+  const distToPoly = (px: number, pz: number, xs: number[], zs: number[]) => {
+    let best = Infinity;
+    for (let i = 0; i < xs.length; i++) {
+      const k = (i + 1) % xs.length;
+      const vx = xs[k] - xs[i];
+      const vz = zs[k] - zs[i];
+      const l2 = vx * vx + vz * vz;
+      const t = l2 > 1e-8 ? Math.max(0, Math.min(1, ((px - xs[i]) * vx + (pz - zs[i]) * vz) / l2)) : 0;
+      best = Math.min(best, Math.hypot(px - (xs[i] + vx * t), pz - (zs[i] + vz * t)));
+    }
+    return best;
+  };
+  // Identify the two parallel eastbound legs (slope ~0.18, excluding the steeper acute southern branch ~0.47)
+  const eastLegs = j.legs
+    .filter((l) => l.dirX > 0.9 && Math.abs(l.dirZ / l.dirX) < 0.25)
+    .sort((a, b) => a.cutZ - b.cutZ);
+  assert.equal(eastLegs.length, 2, 'expected two parallel eastbound legs');
+  const northLeg = eastLegs[0];
+  const southLeg = eastLegs[1];
+  assert.ok(
+    distToPoly(northLeg.rightX, northLeg.rightZ, j.polyX, j.polyZ) < 0.05,
+    `northern carriageway right corner must not collapse (got ${distToPoly(northLeg.rightX, northLeg.rightZ, j.polyX, j.polyZ).toFixed(2)} m)`
+  );
+  assert.ok(
+    distToPoly(southLeg.leftX, southLeg.leftZ, j.polyX, j.polyZ) < 0.05,
+    `southern carriageway left corner must not collapse (got ${distToPoly(southLeg.leftX, southLeg.leftZ, j.polyX, j.polyZ).toFixed(2)} m)`
+  );
+});
+
+
+
