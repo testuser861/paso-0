@@ -53,4 +53,21 @@ if (unexpectedFailures.length > 0) {
   process.exit(1);
 }
 
+const FORBIDDEN_DEAD_FILES = [
+  'src/world/streaming/skylinesRoadNetwork.ts',
+  'src/world/streaming/skylinesRoadNetwork.test.ts',
+  'src/world/streaming/hybridRoadPipeline.ts',
+  'src/world/streaming/globalRoadElevation.ts',
+  'src/world/streaming/globalRoadElevation.test.ts',
+];
+
+const resurrectedFiles = FORBIDDEN_DEAD_FILES.filter((p) => fs.existsSync(p));
+if (resurrectedFiles.length > 0) {
+  console.error(`Archivos obsoletos reintroducidos (${resurrectedFiles.length}):`);
+  for (const p of resurrectedFiles) {
+    console.error(`  - ${p}`);
+  }
+  process.exit(1);
+}
+
 console.log('OK: no hay fallos fuera de la línea base.');
