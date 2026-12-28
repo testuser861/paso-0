@@ -20,8 +20,8 @@ Al leer este archivo, **debes ejecutar automáticamente el flujo completo de la 
 
 ## 2. Reglas innegociables (leer siempre primero)
 
-1. **Todo cambio va detrás del flag experimental** (`experimental: true` / `smoothSidewalkTransitions` cuando `roadMode === 'clasico'`).
-   - El modo **clásico (`experimental: false`)** debe permanecer **100 % idéntico byte a byte** (verificado por el test #1 de `9_63` en `src/world/streaming/experimentalRoads.test.ts`).
+1. **Todo cambio nuevo (`gen>=89`) va detrás de `useNewExp`** (`experimental: true` cuando `roadMode === 'clasico'`).
+   - Tras la promoción de `gen=89`, el **modo por defecto (`experimental: false`)** debe permanecer **100 % idéntico byte a byte** mientras se trabaja en `useNewExp`, verificado con `npx tsx tools/red-vial/audit.ts --muestra --huella`: huella global **`82ad8ad3dc1c43cddce29b358cfb1367c4106efdcc15fce3c2c283570c1e2b2c`** (reanclada en `gen=91`; la huella previa a la promoción `bea21ae0…` ya no aplica).
 2. **Solo soluciones algorítmicas generales.**
    - **PROHIBIDO** hardcodear IDs de OSM (`osmId`), IDs de cruces (`j_*`) o coordenadas específicas. La regla debe corregir ese patrón geométrico en **todo** el mapa.
 3. **No alterar la vara de medir.**
@@ -49,12 +49,12 @@ Al leer este archivo, **debes ejecutar automáticamente el flujo completo de la 
 | `src/world/streaming/roadCorridors.ts` | Análisis de corredores paralelos y recorte de calzadas solapadas (`1 104` líneas; `smoothTrim` delega mezcla/interiores/sincronización a `experimental/recorteCalzadas.ts`). |
 | `src/world/streaming/roadJunctions.ts` | Construcción del grafo y polígonos de intersecciones (`3 745` líneas; `evalJunctionSurfaceY`, esquinas, patas; ganchos experimentales hacia `experimental/topologiaCruces.ts`). |
 | `src/world/streaming/bridgeSolver.ts` | Resolución global de puentes y rampas de acceso (`3 879` líneas; ganchos experimentales hacia `experimental/elevacionPuentes.ts`). |
-| `src/world/streaming/geometryCache.ts` | Caché IndexedDB LRU (`GEOMETRY_GENERATOR_VERSION` actual: **`44`**). Separada con sufijo `:exp` para experimental. |
+| `src/world/streaming/geometryCache.ts` | Caché IndexedDB LRU (`GEOMETRY_GENERATOR_VERSION` actual: **`91`**). Separada con sufijo `:exp` para experimental (`useNewExp`). |
 | `src/world/streaming/experimentalRoads.test.ts` | Suite de regresión experimental (15/15 tests): identidad byte a byte del clásico en `9_63`, bordes sin cruces falsos, puentes, laderas, costuras en `9_65`, transiciones suaves de aceras mixtas en `9_65`, deduplicación de aceras paralelas `cls=5` solapadas, corredores en ladera `10_60`/`10_59`, muros acotados en `10_61`, curva de `10_60` sin doble muro, reconciliación de muros `cut`/aletas en `10_61`/`10_60`, continuidad vial + transición suave de aceras/parapetos en puentes (`9_62`), aislamiento entre capas en corredores + transición suave de altura y ancho en empalmes de grado 2 (`10_63`), anchos reales en cruces de borde + eliminación de vértices rezagados tras corte + cierre al ras de bifurcaciones escalonadas (`10_62`), y preservación de calles de cruce en bifurcaciones + proyección angular sin grieta + marcas sin huérfanos + recorte de aceras contra quads ingleteados (`9_63`). |
 | `src/world/streaming/bridgeSolverExperimental.test.ts` | Tests sintéticos del solver de puentes en modo experimental (gálibos, fallbacks y protección de calles laterales). |
 | `tools/red-vial/audit.ts` | Auditoría global de invariantes `I1..I16` sobre muestra representativa de 51 tiles (`--muestra --experimental --comparar`, además de `--resumen`, `--huella`, `--solo` y `--guardar-base`). |
 | `tools/red-vial/comparar.ts` / `comparar.test.ts` | Comparación automática contra línea base por invariante y top 5 de tiles con regresión (3/3 tests). |
-| `tools/red-vial/base-clasico.json` / `base-experimental.json` | Líneas base congeladas de la muestra de 51 tiles (`gen=43`, fecha `2026-12-25`). |
+| `tools/red-vial/base-clasico.json` / `base-experimental.json` | Líneas base congeladas de la muestra de 51 tiles (`gen=91`, fecha `2026-12-28`, huella global `82ad8ad3dc1c43cddce29b358cfb1367c4106efdcc15fce3c2c283570c1e2b2c`). |
 | `tools/red-vial/tolerancias-comparacion.json` | Tolerancias por invariante (`I1..I16` y `puentes_imposibles`) usadas por `--comparar`. |
 | `src/world/streaming/redVialAudit.ts` | Definición de invariantes `I1..I16` (solo lectura; no modificar). |
 | `src/game3d/LabModeController.ts` | Controlador del Modo Laboratorio (cámara libre, toggle experimental, zoom mínimo `2.5 m`, `panSpeed` mínimo `4`). |
@@ -611,3 +611,10 @@ const res = buildTileNearGeometryBundle(
   - `npx tsc --noEmit`: **0 errores**.
   - Tests: `waterProfile.test.ts` **11/11 PASS**, `tuneles.test.ts` + `tunelesGeometria.test.ts` + `tunnelDiagnostics.test.ts` + `andenesPlanta.test.ts` + `terrenoPlanta.test.ts` + `bridgeSolverExperimental.test.ts` PASS, `experimentalRoads.test.ts` **15/16 PASS** (único fallo previo en `gen=88`: parapeto `9_62` `439.965` vs `439.718`), `roadJunctions.test.ts` **23/27 PASS** (4 aserciones heredadas previas a `gen=89`).
 
+### Actualización `gen=91` — Reanclaje de red de seguridad (huella y líneas base) y limpieza
+- **Nueva huella de referencia del modo por defecto (`experimental=false`):** **`82ad8ad3dc1c43cddce29b358cfb1367c4106efdcc15fce3c2c283570c1e2b2c`** (confirmada idéntica con `--muestra --huella` y `--muestra --experimental --huella` mientras `useNewExp` no tenga cambios nuevos). La huella anterior (`bea21ae0ea33af00e7c8e27c87f6cd6ed0bbf5a132d5c1f68d9238a5462cdeb1`) correspondía al modo clásico legado previo a `gen=89` y queda obsoleta como referencia del default. **No debe cambiar mientras se trabaja en `useNewExp`.**
+- **Líneas base regeneradas desde `gen=91` (`2026-12-28`, 51 tiles):**
+  - `tools/red-vial/base-clasico.json` (`experimental: false`, `version_generador: 91`, reporte `docs/aburra/auditoria/2026-12-28.json`).
+  - `tools/red-vial/base-experimental.json` (`experimental: true`, `version_generador: 91`, reporte `docs/aburra/auditoria/2026-12-28-experimental.json`).
+  - Invariantes idénticos en ambas bases: `I1: 50`, `I2: 0`, `i2_puentes: 0`, `I3: 13.33 m²`, `I4: 288.09 m²`, `I5: 6366`, `I6: 89.61%`, `I7: 18`, `I8: 13`, `I9: 1950`, `I10: 11`, `I11: 1`, `I12: 145.08 m²`, `I13: 15469`, `I14: 296`, `I15: 99.62%`, `I16: 0%`, `puentes_imposibles: 4`.
+- **Limpieza y guarda CI:** eliminados nuevamente los 5 archivos obsoletos de `skylines`/`hibrido`/`globalRoadElevation` (`6.206` líneas) y añadida verificación en `tools/ci/check-tests.mjs` para impedir su reintroducción.
