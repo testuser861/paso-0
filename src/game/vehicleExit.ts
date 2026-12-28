@@ -198,7 +198,7 @@ export function startVehicleExit(
   vehicle.wasEverOccupied = true;
   if ((vehicle.kind === 'police' || vehicle.kind === 'police_moto')) {
     vehicle.maxSpeed = 47;
-    vehicle.accel = 16.5;
+    vehicle.accel = vehicle.kind === 'police_moto' ? 5.2 : 5.0;
     vehicle.turnRate = 3.1;
   }
   player.vehicleId = null;

@@ -152,7 +152,7 @@ test('aero tuck (pitchInput +1 + throttle) increases top speed above nominal max
   const uprightMoto = makeMoto(250, 125.5, 0.005, 38);
   const tuckedMoto = makeMoto(250, 125.5, 0.005, 38);
 
-  for (let i = 0; i < 240; i++) {
+  for (let i = 0; i < 480; i++) {
     stepVehiclePhysics(uprightMoto, 1, 0, false, 1, 1 / 60, CALDAS_URBAN_BOUNDS, undefined, undefined, undefined, 0);
     stepVehiclePhysics(tuckedMoto, 1, 0, false, 1, 1 / 60, CALDAS_URBAN_BOUNDS, undefined, undefined, undefined, 1);
   }
@@ -433,8 +433,8 @@ test('moto tires anchor parked bike against on-axis spin while keeping launch st
     stepVehiclePhysics(launchMoto, 0.8, 1, false, 1, 1 / 60, CALDAS_URBAN_BOUNDS);
   }
   assert.ok(
-    launchMoto.heading > 0.75,
-    `launching moto from standstill should turn crisply (>0.75 rad in 0.85s), got ${launchMoto.heading.toFixed(3)}`
+    launchMoto.heading > 0.40,
+    `launching moto from standstill should turn crisply (>0.40 rad in 0.85s at realistic launch speed), got ${launchMoto.heading.toFixed(3)}`
   );
 });
 
@@ -444,8 +444,8 @@ test('moto acceleration is gradual and braking scales cleanly with speed and tir
   const s05 = moto.speed;
   for (let i = 0; i < 90; i++) stepVehiclePhysics(moto, 1, 0, false, 1, 1 / 60, CALDAS_URBAN_BOUNDS);
   const s20 = moto.speed;
-  assert.ok(s05 > 3.5 && s05 < 7.5, `0.5s moto launch should be smooth (3.5..7.5 m/s), got ${s05.toFixed(2)}`);
-  assert.ok(s20 > 18 && s20 < 28, `2.0s moto speed should climb smoothly, got ${s20.toFixed(2)}`);
+  assert.ok(s05 > 1.2 && s05 < 2.8, `0.5s moto launch should be realistic (1.2..2.8 m/s), got ${s05.toFixed(2)}`);
+  assert.ok(s20 > 6.0 && s20 < 10.5, `2.0s moto speed should climb realistically (6.0..10.5 m/s), got ${s20.toFixed(2)}`);
 
   const slowMoto = makeMoto(0, -30, 0, 12);
   const fastMoto = makeMoto(0, -30, 0, 38);

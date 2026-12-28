@@ -569,7 +569,7 @@ export function stepPoliceArrestSequence(
       veh.occupiedBy = 'none';
       if ((veh.kind === 'police' || veh.kind === 'police_moto')) {
         veh.maxSpeed = 47;
-        veh.accel = 16.5;
+        veh.accel = veh.kind === 'police_moto' ? 5.2 : 5.0;
         veh.turnRate = 3.1;
       }
     }
@@ -661,7 +661,7 @@ export function stepPoliceArrestSequence(
     veh.occupiedBy = 'none';
     if ((veh.kind === 'police' || veh.kind === 'police_moto')) {
       veh.maxSpeed = 47;
-      veh.accel = 16.5;
+      veh.accel = veh.kind === 'police_moto' ? 5.2 : 5.0;
       veh.turnRate = 3.1;
     }
   }

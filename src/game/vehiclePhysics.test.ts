@@ -2110,9 +2110,9 @@ test('gradual acceleration and speed-dependent tire-friction braking with real g
   const speed15s = accelCar.speed;
   for (let i = 0; i < 90; i++) stepVehiclePhysics(accelCar, 1, 0, false, 1.0, 1 / 60, CALDAS_URBAN_BOUNDS);
   const speed30s = accelCar.speed;
-  assert.ok(speed05s > 2.5 && speed05s < 5.5, `0.5s launch speed should be gradual (2.5..5.5 m/s), got ${speed05s.toFixed(2)}`);
-  assert.ok(speed15s > 9.0 && speed15s < 16.5, `1.5s speed should build progressively, got ${speed15s.toFixed(2)}`);
-  assert.ok(speed30s > 20.0 && speed30s < 30.0, `3.0s speed should climb strongly yet realistically, got ${speed30s.toFixed(2)}`);
+  assert.ok(speed05s > 1.2 && speed05s < 2.5, `0.5s launch speed should be realistic (1.2..2.5 m/s), got ${speed05s.toFixed(2)}`);
+  assert.ok(speed15s > 4.2 && speed15s < 7.2, `1.5s speed should build progressively (4.2..7.2 m/s), got ${speed15s.toFixed(2)}`);
+  assert.ok(speed30s > 9.0 && speed30s < 13.8, `3.0s speed should climb realistically (9.0..13.8 m/s), got ${speed30s.toFixed(2)}`);
 
   // 2) Speed-dependent braking: stopping from high speed (34 m/s) has lower initial tire decel & builds brakeHeat vs slow (12 m/s)
   const slowBrake = makeSedan(12);

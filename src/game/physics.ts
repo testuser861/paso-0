@@ -1304,7 +1304,7 @@ export function stepVehiclePhysics(
   const isPlayerPolice = v.kind === 'police' && v.occupiedBy === 'player';
   const prof = CAR_HANDLING_PROFILES[isPlayerPolice ? 'wolverine' : v.kind] ?? CAR_HANDLING_PROFILES.wolverine;
   const effMaxSpeed = isPlayerPolice ? Math.min(v.maxSpeed, 36) : v.maxSpeed;
-  const effAccel = isPlayerPolice ? Math.min(v.accel, 10.4) : v.accel;
+  const effAccel = isPlayerPolice ? Math.min(v.accel, 4.15) : v.accel;
   const effTurnRate = isPlayerPolice ? Math.min(v.turnRate, 2.6) : v.turnRate;
   const spec = getVehicleChassisSpec(v.kind);
   const Lf = Math.max(0.9, spec.wheels[0].x);
@@ -1397,9 +1397,10 @@ export function stepVehiclePhysics(
   v.handbraking = handbrake;
 
   const fwdNorm = Math.max(0, v.speed / Math.max(1, effMaxSpeed));
-  const launchRamp = 0.83 + 0.17 * Math.min(1, fwdNorm / 0.12);
-  const torqueCurve = (1.12 - 0.34 * fwdNorm * fwdNorm) * launchRamp;
-  const aeroDrag = 0.00046 * v.speed * absSpeed;
+  const launchRamp = 0.72 + 0.28 * Math.min(1, fwdNorm / 0.10);
+  // Real cars pull strongest in low gears, then taper sharply toward top speed as gearing lengthens
+  const torqueCurve = Math.max(0.28, 1.18 - 0.86 * Math.pow(fwdNorm, 0.90)) * launchRamp;
+  const aeroDrag = 0.00062 * v.speed * absSpeed;
   const driveTraction = airborne ? 0 : (0.35 + 0.65 * tireContactScale) * Math.min(1.04, effGrip);
   const policeCatchupBoost = v.kind === 'police' && v.sirenOn && v.accel > 20;
   const maxTireLongAccel = policeCatchupBoost
@@ -1486,11 +1487,12 @@ export function stepVehiclePhysics(
       // Sustained controllable drift: brief entry speed scrub loads front tires for crisp flick, then throttle sustains drift cruise
       const entryFlickDrag = Math.abs(v.lateralSpeed) < 2.2 ? 3.4 : 0;
       const targetDriftSpeed = effMaxSpeed * (0.54 + 0.16 * effThrottle);
-      const rawDrive = effAccel * torqueCurve * effThrottle * driveTraction * (Math.abs(v.lateralSpeed) < 2.2 ? 0.78 : 0.96);
+      const driftDriveBase = Math.max(effAccel * torqueCurve, 5.0);
+      const rawDrive = driftDriveBase * effThrottle * driveTraction * (Math.abs(v.lateralSpeed) < 2.2 ? 0.85 : 1.0);
       const driftDrag =
-        0.78 +
+        0.65 +
         entryFlickDrag +
-        0.025 * absSpeed +
+        0.022 * absSpeed +
         (v.speed > targetDriftSpeed ? (v.speed - targetDriftSpeed) * 0.65 : 0);
       driftLongAccel = rawDrive - driftDrag - aeroDrag + slopeAccel;
       v.speed += driftLongAccel * dt;
@@ -1541,7 +1543,7 @@ export function stepVehiclePhysics(
     } else {
       brakeHeat *= Math.exp(-0.95 * dt);
       v.reversing = true;
-      const revDrive = effAccel * 0.58 * effThrottle * driveTraction;
+      const revDrive = effAccel * 0.98 * effThrottle * driveTraction;
       v.speed += (revDrive - aeroDrag + slopeAccel) * dt;
     }
   } else {
@@ -1731,7 +1733,7 @@ export function stepVehiclePhysics(
 
     if (!airborne && baseGrip > 0.01) {
       const speedPlanar = Math.hypot(u, vLat);
-      if (speedPlanar < 0.28 && !rearLocked && lossT === 0) {
+      if (speedPlanar < 0.28 && !rearLocked && lossT === 0 && Math.abs(effThrottle) < 0.05) {
         // Static rubber-asphalt friction locks parked/creeping tires: wheels can turn visually without spinning chassis
         u *= Math.exp(-9 * sdt);
         vLat = 0;
@@ -6216,7 +6218,7 @@ export function hijackVehicle(
   if ((vehicle.kind === 'police' || vehicle.kind === 'police_moto')) {
     vehicle.sirenOn = true;
     vehicle.maxSpeed = 36;
-    vehicle.accel = 10.4;
+    vehicle.accel = vehicle.kind === 'police_moto' ? 4.6 : 4.15;
     vehicle.turnRate = 2.6;
   }
 

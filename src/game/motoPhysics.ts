@@ -262,9 +262,10 @@ export function stepMotoPhysics(
   v.handbraking = handbrake;
 
   const fwdNorm = Math.max(0, v.speed / Math.max(1, effMaxSpeed));
-  const launchRamp = 0.70 + 0.30 * Math.min(1, fwdNorm / 0.14);
-  const torqueCurve = (1.12 - 0.32 * fwdNorm * fwdNorm) * launchRamp;
-  const dragCoeff = 0.00044 * (1 - 0.30 * v.motoTuck);
+  const launchRamp = 0.68 + 0.32 * Math.min(1, fwdNorm / 0.12);
+  // 200-300cc bike: brisk low-gear takeoff, realistic power/drag taper past mid-range speeds
+  const torqueCurve = Math.max(0.28, 1.16 - 0.84 * Math.pow(fwdNorm, 0.88)) * launchRamp;
+  const dragCoeff = 0.00058 * (1 - 0.34 * v.motoTuck);
   const aeroDrag = dragCoeff * v.speed * absSpeed;
 
   const motoPeakMu = 1.54;
@@ -346,10 +347,11 @@ export function stepMotoPhysics(
     } else if (activeMotoDrift && clampedThrottle > 0.05 && !engineFlooded) {
       // Sustained controllable flat-track drift: rear tire spins/slides cleanly as long as player maintains throttle & steer control
       const targetDriftSpeed = effMaxSpeed * (0.50 + 0.14 * clampedThrottle);
-      const rawDrive = v.accel * torqueCurve * clampedThrottle * driveTraction * 0.80;
+      const driftDriveBase = Math.max(v.accel * torqueCurve, 6.2);
+      const rawDrive = driftDriveBase * clampedThrottle * driveTraction * 0.92;
       const driftDrag =
-        0.92 +
-        0.032 * absSpeed +
+        0.62 +
+        0.028 * absSpeed +
         (v.speed > targetDriftSpeed ? (v.speed - targetDriftSpeed) * 0.65 : 0);
       motoDriftLongAccel = rawDrive - driftDrag - aeroDrag + slopeAccel;
       v.speed += motoDriftLongAccel * dt;

@@ -41,7 +41,7 @@ export const VEHICLE_SPECS: Record<VehicleKind, VehicleSpec> = {
   taxi: {
     name: 'Taxi Caldeño',
     maxSpeed: 34, // ~122 km/h
-    accel: 9.8,
+    accel: 3.85,
     turnRate: 2.55,
     lengthM: 4.35,
     widthM: 1.82,
@@ -53,7 +53,7 @@ export const VEHICLE_SPECS: Record<VehicleKind, VehicleSpec> = {
   zapatico: {
     name: 'Taxi Zapatico',
     maxSpeed: 31, // ~112 km/h agile city taxi
-    accel: 10.6,
+    accel: 4.05,
     turnRate: 2.9,
     lengthM: 3.56,
     widthM: 1.62,
@@ -65,7 +65,7 @@ export const VEHICLE_SPECS: Record<VehicleKind, VehicleSpec> = {
   wolverine: {
     name: 'Renol Wolverine',
     maxSpeed: 37, // ~133 km/h practical 1.6L Colombian compact sedan
-    accel: 10.8,
+    accel: 4.15,
     turnRate: 2.68,
     lengthM: 4.36,
     widthM: 1.80,
@@ -78,7 +78,7 @@ export const VEHICLE_SPECS: Record<VehicleKind, VehicleSpec> = {
   memeo: {
     name: 'Cheveroni Memeo',
     maxSpeed: 36, // ~130 km/h classic 1.5L Colombian compact sedan
-    accel: 10.6,
+    accel: 4.0,
     turnRate: 2.74,
     lengthM: 4.24,
     widthM: 1.76,
@@ -91,7 +91,7 @@ export const VEHICLE_SPECS: Record<VehicleKind, VehicleSpec> = {
   salanto: {
     name: 'Mía Salanto',
     maxSpeed: 34, // ~122 km/h agile Colombian city hatchback
-    accel: 11.2,
+    accel: 4.25,
     turnRate: 2.98,
     lengthM: 3.60,
     widthM: 1.62,
@@ -104,7 +104,7 @@ export const VEHICLE_SPECS: Record<VehicleKind, VehicleSpec> = {
   suv: {
     name: 'Campero 4x4 Montaña',
     maxSpeed: 33,
-    accel: 9.0,
+    accel: 3.6,
     turnRate: 2.2,
     lengthM: 4.75,
     widthM: 2.02,
@@ -115,8 +115,8 @@ export const VEHICLE_SPECS: Record<VehicleKind, VehicleSpec> = {
   },
   police: {
     name: 'Patrulla Policía Caldas',
-    maxSpeed: 47, // ~169 km/h aggressive pursuit pickup
-    accel: 15.6,
+    maxSpeed: 47, // ~169 km/h pursuit pickup
+    accel: 5.0,
     turnRate: 2.75,
     lengthM: 5.05,
     widthM: 2.04,
@@ -127,8 +127,8 @@ export const VEHICLE_SPECS: Record<VehicleKind, VehicleSpec> = {
   },
   police_moto: {
     name: 'Moto Policía Caldas',
-    maxSpeed: 46, // ~166 km/h agile Honda XRE 300 pursuit bike
-    accel: 16.2,
+    maxSpeed: 46, // ~166 km/h Honda XRE 300 pursuit bike
+    accel: 5.2,
     turnRate: 3.55,
     lengthM: 2.28,
     widthM: 0.88,
@@ -140,7 +140,7 @@ export const VEHICLE_SPECS: Record<VehicleKind, VehicleSpec> = {
   bus: {
     name: 'Bus La Valeria',
     maxSpeed: 29, // ~104 km/h Marcopolo Senior / Hino inter-municipal bus
-    accel: 6.9,
+    accel: 2.35,
     turnRate: 1.85,
     lengthM: 7.8,
     widthM: 2.34,
@@ -152,7 +152,7 @@ export const VEHICLE_SPECS: Record<VehicleKind, VehicleSpec> = {
   moto: {
     name: 'Moto Urbana 200',
     maxSpeed: 41, // ~148 km/h
-    accel: 14.0,
+    accel: 4.6,
     turnRate: 3.35,
     lengthM: 2.15,
     widthM: 0.85,

@@ -485,7 +485,7 @@ export function stepHijackSequence(
     if ((vehicle.kind === 'police' || vehicle.kind === 'police_moto')) {
       vehicle.sirenOn = true;
       vehicle.maxSpeed = 36;
-      vehicle.accel = 10.4;
+      vehicle.accel = vehicle.kind === 'police_moto' ? 4.6 : 4.15;
       vehicle.turnRate = 2.6;
     }
     player.vehicleId = vehicle.id;
