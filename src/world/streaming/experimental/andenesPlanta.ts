@@ -1,6 +1,6 @@
 import ClipperLib from 'clipper-lib';
 import * as THREE from 'three';
-import type { ArchLayerBuffer } from '../../../game3d/buildingArchitecture';
+import { ensureFastLayerCap, finalizeFastLayerBuf, makeFastLayerBuf, type FastLayerBuffer } from '../geometry/common';
 import { evalJunctionSurfaceY, MAX_VEHICULAR_ROAD_CLASS, type ComputedJunction } from '../roadJunctions';
 import type { DecodedHeightGrid, RenderRoad, TileData } from '../types';
 import {
@@ -3053,7 +3053,7 @@ function isSameTileBorderEdge(
 }
 
 function emitTopTri(
-  buf: ArchLayerBuffer,
+  buf: FastLayerBuffer,
   ax: number, ay: number, az: number,
   bx: number, by: number, bz: number,
   cx: number, cy: number, cz: number
@@ -3076,9 +3076,14 @@ function emitTopTri(
     );
     if (maxEdge > 1e-4 && (2 * areaXZ) / maxEdge < SW_COLLINEAR_SLIVER_MAX_H_M) return;
   }
-  const p = crossY >= 0 ? [ax, ay, az, bx, by, bz, cx, cy, cz] : [ax, ay, az, cx, cy, cz, bx, by, bz];
-  const ux = p[3] - p[0], uy = p[4] - p[1], uz = p[5] - p[2];
-  const vx = p[6] - p[0], vy = p[7] - p[1], vz = p[8] - p[2];
+  const p1x = crossY >= 0 ? bx : cx;
+  const p1y = crossY >= 0 ? by : cy;
+  const p1z = crossY >= 0 ? bz : cz;
+  const p2x = crossY >= 0 ? cx : bx;
+  const p2y = crossY >= 0 ? cy : by;
+  const p2z = crossY >= 0 ? cz : bz;
+  const ux = p1x - ax, uy = p1y - ay, uz = p1z - az;
+  const vx = p2x - ax, vy = p2y - ay, vz = p2z - az;
   let nx = uy * vz - uz * vy;
   let ny = uz * vx - ux * vz;
   let nz = ux * vy - uy * vx;
@@ -3093,19 +3098,34 @@ function emitTopTri(
   if (ny < 0) {
     nx = -nx; ny = -ny; nz = -nz;
   }
-  const [r, g, b] = SW_COLOR_TOP;
-  buf.pos.push(p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7], p[8]);
-  buf.norm.push(nx, ny, nz, nx, ny, nz, nx, ny, nz);
-  buf.uv.push(
-    p[0] * 0.25, p[2] * 0.25,
-    p[3] * 0.25, p[5] * 0.25,
-    p[6] * 0.25, p[8] * 0.25
-  );
-  buf.col.push(r, g, b, r, g, b, r, g, b);
+  const v = buf.vCount;
+  if (v + 3 > (buf.uv.length >>> 1)) ensureFastLayerCap(buf, 3);
+  const pos = buf.pos;
+  const norm = buf.norm;
+  const uv = buf.uv;
+  const col = buf.col;
+  const i3 = v * 3;
+  const i2 = v * 2;
+  const r = SW_COLOR_TOP[0];
+  const g = SW_COLOR_TOP[1];
+  const b = SW_COLOR_TOP[2];
+  pos[i3] = ax; pos[i3 + 1] = ay; pos[i3 + 2] = az;
+  pos[i3 + 3] = p1x; pos[i3 + 4] = p1y; pos[i3 + 5] = p1z;
+  pos[i3 + 6] = p2x; pos[i3 + 7] = p2y; pos[i3 + 8] = p2z;
+  norm[i3] = nx; norm[i3 + 1] = ny; norm[i3 + 2] = nz;
+  norm[i3 + 3] = nx; norm[i3 + 4] = ny; norm[i3 + 5] = nz;
+  norm[i3 + 6] = nx; norm[i3 + 7] = ny; norm[i3 + 8] = nz;
+  uv[i2] = ax * 0.25; uv[i2 + 1] = az * 0.25;
+  uv[i2 + 2] = p1x * 0.25; uv[i2 + 3] = p1z * 0.25;
+  uv[i2 + 4] = p2x * 0.25; uv[i2 + 5] = p2z * 0.25;
+  col[i3] = r; col[i3 + 1] = g; col[i3 + 2] = b;
+  col[i3 + 3] = r; col[i3 + 4] = g; col[i3 + 5] = b;
+  col[i3 + 6] = r; col[i3 + 7] = g; col[i3 + 8] = b;
+  buf.vCount = v + 3;
 }
 
 function emitVerticalEdgeQuad(
-  buf: ArchLayerBuffer,
+  buf: FastLayerBuffer,
   ax: number, aTopY: number, aBotY: number, az: number,
   bx: number, bTopY: number, bBotY: number, bz: number,
   outNX: number, outNZ: number,
@@ -3114,21 +3134,51 @@ function emitVerticalEdgeQuad(
 ): void {
   if (!Number.isFinite(aTopY) || !Number.isFinite(bTopY)) return;
   if (aTopY <= aBotY + 1e-4 && bTopY <= bBotY + 1e-4) return;
-  const [r, g, b] = color;
+  const v = buf.vCount;
+  if (v + 6 > (buf.uv.length >>> 1)) ensureFastLayerCap(buf, 6);
+  const pos = buf.pos;
+  const norm = buf.norm;
+  const uv = buf.uv;
+  const col = buf.col;
+  const i3 = v * 3;
+  const i2 = v * 2;
+  const r = color[0];
+  const g = color[1];
+  const b = color[2];
   const dot = -(bz - az) * outNX + (bx - ax) * outNZ;
   if (dot >= 0) {
-    buf.pos.push(ax, aBotY, az, bx, bBotY, bz, bx, bTopY, bz);
-    buf.pos.push(ax, aBotY, az, bx, bTopY, bz, ax, aTopY, az);
-    buf.uv.push(0, u0, 0, u1, 0.12, u1, 0, u0, 0.12, u1, 0.12, u0);
+    pos[i3] = ax; pos[i3 + 1] = aBotY; pos[i3 + 2] = az;
+    pos[i3 + 3] = bx; pos[i3 + 4] = bBotY; pos[i3 + 5] = bz;
+    pos[i3 + 6] = bx; pos[i3 + 7] = bTopY; pos[i3 + 8] = bz;
+    pos[i3 + 9] = ax; pos[i3 + 10] = aBotY; pos[i3 + 11] = az;
+    pos[i3 + 12] = bx; pos[i3 + 13] = bTopY; pos[i3 + 14] = bz;
+    pos[i3 + 15] = ax; pos[i3 + 16] = aTopY; pos[i3 + 17] = az;
+    uv[i2] = 0; uv[i2 + 1] = u0;
+    uv[i2 + 2] = 0; uv[i2 + 3] = u1;
+    uv[i2 + 4] = 0.12; uv[i2 + 5] = u1;
+    uv[i2 + 6] = 0; uv[i2 + 7] = u0;
+    uv[i2 + 8] = 0.12; uv[i2 + 9] = u1;
+    uv[i2 + 10] = 0.12; uv[i2 + 11] = u0;
   } else {
-    buf.pos.push(ax, aBotY, az, bx, bTopY, bz, bx, bBotY, bz);
-    buf.pos.push(ax, aBotY, az, ax, aTopY, az, bx, bTopY, bz);
-    buf.uv.push(0, u0, 0.12, u1, 0, u1, 0, u0, 0.12, u0, 0.12, u1);
+    pos[i3] = ax; pos[i3 + 1] = aBotY; pos[i3 + 2] = az;
+    pos[i3 + 3] = bx; pos[i3 + 4] = bTopY; pos[i3 + 5] = bz;
+    pos[i3 + 6] = bx; pos[i3 + 7] = bBotY; pos[i3 + 8] = bz;
+    pos[i3 + 9] = ax; pos[i3 + 10] = aBotY; pos[i3 + 11] = az;
+    pos[i3 + 12] = ax; pos[i3 + 13] = aTopY; pos[i3 + 14] = az;
+    pos[i3 + 15] = bx; pos[i3 + 16] = bTopY; pos[i3 + 17] = bz;
+    uv[i2] = 0; uv[i2 + 1] = u0;
+    uv[i2 + 2] = 0.12; uv[i2 + 3] = u1;
+    uv[i2 + 4] = 0; uv[i2 + 5] = u1;
+    uv[i2 + 6] = 0; uv[i2 + 7] = u0;
+    uv[i2 + 8] = 0.12; uv[i2 + 9] = u0;
+    uv[i2 + 10] = 0.12; uv[i2 + 11] = u1;
   }
   for (let i = 0; i < 6; i++) {
-    buf.norm.push(outNX, 0, outNZ);
-    buf.col.push(r, g, b);
+    const o = i3 + i * 3;
+    norm[o] = outNX; norm[o + 1] = 0; norm[o + 2] = outNZ;
+    col[o] = r; col[o + 1] = g; col[o + 2] = b;
   }
+  buf.vCount = v + 6;
 }
 
 function ringToFloat32LocalM(path: IntPath): Float32Array {
@@ -3173,7 +3223,8 @@ function flipLongInteriorDiagonals(verts: ReadonlyArray<[number, number]>, tris:
     const dz = verts[b][1] - verts[a][1];
     return dx * dx + dz * dz;
   };
-  const edgeKey = (a: number, b: number): string => (a < b ? `${a}_${b}` : `${b}_${a}`);
+  const vertStride = verts.length;
+  const edgeKey = (a: number, b: number): number => (a < b ? a * vertStride + b : b * vertStride + a);
 
   // Normalize all triangles to positive orientation once for clean convex quad checks.
   for (let i = 0; i < nTris; i++) {
@@ -3186,7 +3237,7 @@ function flipLongInteriorDiagonals(verts: ReadonlyArray<[number, number]>, tris:
   }
 
   for (let pass = 0; pass < maxPasses; pass++) {
-    const adj = new Map<string, number[]>();
+    const adj = new Map<number, number[]>();
     for (let ti = 0; ti < nTris; ti++) {
       const t = tris[ti];
       for (let e = 0; e < 3; e++) {
@@ -3290,17 +3341,29 @@ export function buildAndenesFromPlanta(input: BuildAndenesPlantaInput): BuildAnd
     input.worldDepressedEdges
   );
 
-  const buf: ArchLayerBuffer = { pos: [], norm: [], uv: [], col: [], matParams: [] };
+  const buf = makeFastLayerBuf(4096);
   const outPolys: AndenesPlantaPolygon[] = [];
   let totalAreaM2 = 0;
 
-  const yCache = new Map<string, number>();
+  const yCacheNum = new Map<number, number>();
+  let yCacheStr: Map<string, number> | null = null;
   const getY = (x: number, z: number, bandId: number): number => {
-    const key = `${bandId}_${Math.round(x * 1000)}_${Math.round(z * 1000)}`;
-    const hit = yCache.get(key);
+    const ix = Math.round(x * 1000);
+    const iz = Math.round(z * 1000);
+    if (bandId >= 0 && bandId < 8192 && ix >= -524288 && ix < 524288 && iz >= -524288 && iz < 524288) {
+      const key = bandId * 1_099_511_627_776 + (ix + 524288) * 1_048_576 + (iz + 524288);
+      const hit = yCacheNum.get(key);
+      if (hit !== undefined) return hit;
+      const y = evalSidewalkY(x, z, bandId);
+      yCacheNum.set(key, y);
+      return y;
+    }
+    if (!yCacheStr) yCacheStr = new Map<string, number>();
+    const key = `${bandId}_${ix}_${iz}`;
+    const hit = yCacheStr.get(key);
     if (hit !== undefined) return hit;
     const y = evalSidewalkY(x, z, bandId);
-    yCache.set(key, y);
+    yCacheStr.set(key, y);
     return y;
   };
 
@@ -3311,7 +3374,14 @@ export function buildAndenesFromPlanta(input: BuildAndenesPlantaInput): BuildAnd
   const cxMax = Math.ceil(halfM / SW_CELL_SIZE_M) - 1;
   const czMin = Math.floor(-halfM / SW_CELL_SIZE_M);
   const czMax = Math.ceil(halfM / SW_CELL_SIZE_M) - 1;
-  const cellPolys = new Map<string, { bandId: number; c: number; r: number; polys: NestedPolyMm[] }>();
+  interface IndexedNestedPoly {
+    poly: NestedPolyMm;
+    holeBoxes: Array<{ minX: number; maxX: number; minY: number; maxY: number }>;
+  }
+  const cSpan = cxMax - cxMin + 2;
+  const rSpan = czMax - czMin + 2;
+  const crSpan = cSpan * rSpan;
+  const cellPolys = new Map<number, { bandId: number; c: number; r: number; polys: IndexedNestedPoly[] }>();
 
   const emitRingEdges = (ring: Array<[number, number]>, isHole: boolean, bandId: number) => {
     let vDist = 0;
@@ -3382,24 +3452,35 @@ export function buildAndenesFromPlanta(input: BuildAndenesPlantaInput): BuildAnd
     }
 
     const bb = computePathBBoxMm(poly.outer);
+    const holeBoxes = poly.holes.length > 0 ? poly.holes.map(computePathBBoxMm) : [];
+    const indexed: IndexedNestedPoly = { poly, holeBoxes };
     const c0 = Math.max(cxMin, Math.floor(bb.minX / cellMm));
     const c1 = Math.min(cxMax, Math.floor(bb.maxX / cellMm));
     const r0 = Math.max(czMin, Math.floor(bb.minY / cellMm));
     const r1 = Math.min(czMax, Math.floor(bb.maxY / cellMm));
     for (let r = r0; r <= r1; r++) {
+      const rOff = (r - czMin) * cSpan;
       for (let c = c0; c <= c1; c++) {
-        const key = `${bandId}_${c}_${r}`;
+        const key = bandId * crSpan + rOff + (c - cxMin);
         let entry = cellPolys.get(key);
         if (!entry) {
           entry = { bandId, c, r, polys: [] };
           cellPolys.set(key, entry);
         }
-        entry.polys.push(poly);
+        entry.polys.push(indexed);
       }
     }
   }
 
   // Triangulate each (band, cell) independently against its exact local rectangle.
+  const cellClipper = new ClipperLib.Clipper();
+  const cellTree = new ClipperLib.PolyTree();
+  const cellRect: IntPath = [
+    { X: 0, Y: 0 },
+    { X: 0, Y: 0 },
+    { X: 0, Y: 0 },
+    { X: 0, Y: 0 },
+  ];
   for (const [, entry] of cellPolys) {
     const { bandId, c, r, polys } = entry;
     const x0 = Math.max(-halfMm, c * cellMm);
@@ -3408,22 +3489,23 @@ export function buildAndenesFromPlanta(input: BuildAndenesPlantaInput): BuildAnd
     const z1 = Math.min(halfMm, (r + 1) * cellMm);
     if (x1 <= x0 || z1 <= z0) continue;
 
-    const cellRect: IntPath = [
-      { X: x0, Y: z0 },
-      { X: x1, Y: z0 },
-      { X: x1, Y: z1 },
-      { X: x0, Y: z1 },
-    ];
-    const clipper = new ClipperLib.Clipper();
+    cellRect[0].X = x0; cellRect[0].Y = z0;
+    cellRect[1].X = x1; cellRect[1].Y = z0;
+    cellRect[2].X = x1; cellRect[2].Y = z1;
+    cellRect[3].X = x0; cellRect[3].Y = z1;
+    cellClipper.Clear();
+    cellTree.Clear();
     for (let i = 0; i < polys.length; i++) {
-      clipper.AddPath(polys[i].outer, ClipperLib.PolyType.ptSubject, true);
-      for (let hi = 0; hi < polys[i].holes.length; hi++) {
-        clipper.AddPath(polys[i].holes[hi], ClipperLib.PolyType.ptSubject, true);
+      const { poly, holeBoxes } = polys[i];
+      cellClipper.AddPath(poly.outer, ClipperLib.PolyType.ptSubject, true);
+      for (let hi = 0; hi < poly.holes.length; hi++) {
+        const hb = holeBoxes[hi];
+        if (hb.maxX < x0 || hb.minX > x1 || hb.maxY < z0 || hb.minY > z1) continue;
+        cellClipper.AddPath(poly.holes[hi], ClipperLib.PolyType.ptSubject, true);
       }
     }
-    clipper.AddPath(cellRect, ClipperLib.PolyType.ptClip, true);
-    const cellTree = new ClipperLib.PolyTree();
-    clipper.Execute(
+    cellClipper.AddPath(cellRect, ClipperLib.PolyType.ptClip, true);
+    cellClipper.Execute(
       ClipperLib.ClipType.ctIntersection,
       cellTree,
       ClipperLib.PolyFillType.pftNonZero,
@@ -3479,16 +3561,8 @@ export function buildAndenesFromPlanta(input: BuildAndenesPlantaInput): BuildAnd
     }
   }
 
-  if (buf.pos.length === 0) {
-    return { geometry: null, polygons: outPolys, totalAreaM2 };
-  }
   return {
-    geometry: {
-      positions: new Float32Array(buf.pos),
-      normals: new Float32Array(buf.norm),
-      uvs: new Float32Array(buf.uv),
-      colors: new Float32Array(buf.col),
-    },
+    geometry: finalizeFastLayerBuf(buf),
     polygons: outPolys,
     totalAreaM2,
   };
@@ -3551,8 +3625,9 @@ interface WallSurfPrim {
   sub?: JunctionSubPolyMm;
 }
 
-interface FootPolyBBox {
-  poly: NestedPolyMm;
+interface FootRingBBox {
+  ring: IntPath;
+  isHole: boolean;
   minX: number;
   maxX: number;
   minZ: number;
@@ -3562,7 +3637,7 @@ interface FootPolyBBox {
 interface BandFootprint {
   segBuckets: Array<ExtBoundarySeg[] | null>;
   primBuckets: Array<WallSurfPrim[] | null>;
-  polyBoxes: FootPolyBBox[];
+  ringBoxes: FootRingBBox[];
 }
 
 function pointInRingMm(xm: number, zm: number, ring: IntPath): boolean {
@@ -3783,18 +3858,26 @@ export function alignAndClipWallsToFootprint<T extends RetainingWallPolylineLike
     const inputs = footInputsByBand[b];
     if (inputs.length === 0) continue;
 
+    // Avoid PolyTree during the large ctUnion: clipper-lib v6 runs an O(N^2) FixupFirstLefts2
+    // pass on PolyTree splits (~1s on dense tiles), while flat IntPath[] output keeps exact
+    // CCW-outer / CW-hole orientation and is ~14x faster.
     const clipper = new ClipperLib.Clipper();
     clipper.AddPaths(simplifyPathsExactCollinearMm(inputs), ClipperLib.PolyType.ptSubject, true);
-    const footTree = new ClipperLib.PolyTree();
+    const footSol: IntPath[] = [];
     clipper.Execute(
       ClipperLib.ClipType.ctUnion,
-      footTree,
+      footSol,
       ClipperLib.PolyFillType.pftNonZero,
       ClipperLib.PolyFillType.pftNonZero
     );
-    const footNested: NestedPolyMm[] = [];
-    collectPolysFromPolyTree(footTree, footNested, 10_000, 10_000);
-    if (footNested.length === 0) continue;
+    const keptRings: Array<{ ring: IntPath; isHole: boolean }> = [];
+    for (let i = 0; i < footSol.length; i++) {
+      const ring = footSol[i];
+      const area = ringSignedAreaMm2(ring);
+      if (Math.abs(area) < 10_000) continue;
+      keptRings.push({ ring, isHole: area < 0 });
+    }
+    if (keptRings.length === 0) continue;
 
     const segBuckets: Array<ExtBoundarySeg[] | null> = new Array(dim * dim).fill(null);
     const insertSeg = (seg: ExtBoundarySeg) => {
@@ -3839,14 +3922,14 @@ export function alignAndClipWallsToFootprint<T extends RetainingWallPolylineLike
       }
     };
 
-    const polyBoxes: FootPolyBBox[] = [];
-    for (let i = 0; i < footNested.length; i++) {
-      const fp = footNested[i];
-      addRingSegs(fp.outer);
-      for (let hi = 0; hi < fp.holes.length; hi++) addRingSegs(fp.holes[hi]);
-      const bb = computePathBBoxMm(fp.outer);
-      polyBoxes.push({
-        poly: fp,
+    const ringBoxes: FootRingBBox[] = [];
+    for (let i = 0; i < keptRings.length; i++) {
+      const kr = keptRings[i];
+      addRingSegs(kr.ring);
+      const bb = computePathBBoxMm(kr.ring);
+      ringBoxes.push({
+        ring: kr.ring,
+        isHole: kr.isHole,
         minX: bb.minX * invScale,
         maxX: bb.maxX * invScale,
         minZ: bb.minY * invScale,
@@ -3879,7 +3962,7 @@ export function alignAndClipWallsToFootprint<T extends RetainingWallPolylineLike
       }
     }
 
-    bandFootprints[b] = { segBuckets, primBuckets, polyBoxes };
+    bandFootprints[b] = { segBuckets, primBuckets, ringBoxes };
     validBandCount++;
   }
 
@@ -3968,24 +4051,15 @@ export function alignAndClipWallsToFootprint<T extends RetainingWallPolylineLike
   ): boolean => {
     const xm = toMm(x);
     const zm = toMm(z);
-    let inside = false;
-    for (let i = 0; i < bf.polyBoxes.length; i++) {
-      const pb = bf.polyBoxes[i];
-      if (x < pb.minX || x > pb.maxX || z < pb.minZ || z > pb.maxZ) continue;
-      if (pointInRingMm(xm, zm, pb.poly.outer)) {
-        let inHole = false;
-        for (let hi = 0; hi < pb.poly.holes.length; hi++) {
-          if (pointInRingMm(xm, zm, pb.poly.holes[hi])) {
-            inHole = true;
-            break;
-          }
-        }
-        if (!inHole) {
-          inside = true;
-          break;
-        }
+    let winding = 0;
+    for (let i = 0; i < bf.ringBoxes.length; i++) {
+      const rb = bf.ringBoxes[i];
+      if (x < rb.minX || x > rb.maxX || z < rb.minZ || z > rb.maxZ) continue;
+      if (pointInRingMm(xm, zm, rb.ring)) {
+        winding += rb.isHole ? -1 : 1;
       }
     }
+    const inside = winding > 0;
     if (!inside) return false;
     if (refY !== undefined && levelTolM !== undefined) {
       if (pointLevelCompatibilityInBand(bf, x, z, refY, levelTolM) === 'other') {

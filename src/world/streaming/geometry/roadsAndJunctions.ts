@@ -221,19 +221,20 @@ import {
   clamp01,
   clamp,
   smoothstep01,
-  makeLayerBuf,
-  finalizeLayerBuf,
-  pushTri,
-  pushTriSmooth,
-  pushBox,
+  makeFastLayerBuf,
+  finalizeFastLayerBuf,
+  pushFastTri as pushTri,
+  pushFastTriSmooth as pushTriSmooth,
+  pushFastBox as pushBox,
   mergeRawNonIndexedGeometry,
   signedRingAreaXZ,
-  pushOrientedQuad,
+  pushFastOrientedQuad as pushOrientedQuad,
   pushOrientedWallPrism,
   pushTaperedWingPrism,
   pushWaterTriUp,
   pushTopTriUp,
   pushRotatedBox,
+  type FastLayerBuffer,
   isPlazaParkName,
   type RoadSegMaskEntry,
   type NeighborHeightGrids,
@@ -264,7 +265,7 @@ import { pointInPolyXZ, segmentsIntersect2D } from './terrainGrading';
 export const SKIRT_MIN_CLEARANCE_M = 0.05;
 
 export function appendConformedRoadRibbon(
-  buf: ArchLayerBuffer,
+  buf: FastLayerBuffer,
   prof: ConformedRoadProfile,
   grid: DecodedHeightGrid,
   tileSizeM: number,
@@ -275,9 +276,9 @@ export function appendConformedRoadRibbon(
   leftInterior?: Uint8Array | null,
   rightInterior?: Uint8Array | null,
   bridgePillars?: ReadonlyArray<BridgePillarSpec> | null,
-  bridgeSidewalkBuf?: ArchLayerBuffer | null,
-  bridgeConcreteBuf?: ArchLayerBuffer | null,
-  bridgeMarkingsBuf?: ArchLayerBuffer | null,
+  bridgeSidewalkBuf?: FastLayerBuffer | null,
+  bridgeConcreteBuf?: FastLayerBuffer | null,
+  bridgeMarkingsBuf?: FastLayerBuffer | null,
   bridgeJoinedStart = false,
   bridgeJoinedEnd = false,
   smoothSkirts = false
@@ -792,7 +793,7 @@ export function buildPlazaPolygonChecker(
  * no lane lines, no white edges, no skirts/curbs, skipping any portion inside plazas or vehicular roadways.
  */
 export function appendFootpathRibbon(
-  buf: ArchLayerBuffer,
+  buf: FastLayerBuffer,
   prof: ConformedRoadProfile,
   gradedGrid: DecodedHeightGrid,
   tileSizeM: number,
@@ -911,12 +912,12 @@ export function buildRoadAndTunnelData(
   bridgeSidewalks: RawNonIndexedGeometryData | null;
   bridgeMarkings: RawNonIndexedGeometryData | null;
 } {
-  const roadBuf = makeLayerBuf();
-  const footpathBuf = makeLayerBuf();
-  const bridgeBuf = makeLayerBuf();
-  const portalBuf = makeLayerBuf();
-  const bridgeSidewalkBuf = makeLayerBuf();
-  const bridgeMarkingsBuf = makeLayerBuf();
+  const roadBuf = makeFastLayerBuf(2048);
+  const footpathBuf = makeFastLayerBuf(512);
+  const bridgeBuf = makeFastLayerBuf(256);
+  const portalBuf = makeFastLayerBuf(256);
+  const bridgeSidewalkBuf = makeFastLayerBuf(256);
+  const bridgeMarkingsBuf = makeFastLayerBuf(256);
 
   for (let i = 0; i < roads.length; i++) {
     const r = roads[i];
@@ -1378,12 +1379,12 @@ export function buildRoadAndTunnelData(
   }
 
   return {
-    roads: finalizeLayerBuf(roadBuf),
-    footpaths: finalizeLayerBuf(footpathBuf),
-    bridges: finalizeLayerBuf(bridgeBuf),
-    tunnelPortals: finalizeLayerBuf(portalBuf),
-    bridgeSidewalks: finalizeLayerBuf(bridgeSidewalkBuf),
-    bridgeMarkings: finalizeLayerBuf(bridgeMarkingsBuf),
+    roads: finalizeFastLayerBuf(roadBuf),
+    footpaths: finalizeFastLayerBuf(footpathBuf),
+    bridges: finalizeFastLayerBuf(bridgeBuf),
+    tunnelPortals: finalizeFastLayerBuf(portalBuf),
+    bridgeSidewalks: finalizeFastLayerBuf(bridgeSidewalkBuf),
+    bridgeMarkings: finalizeFastLayerBuf(bridgeMarkingsBuf),
   };
 }
 
@@ -1404,9 +1405,9 @@ export function buildJunctionGeometryAndMarkings(
   collisionMeta: Uint8Array;
   triCount: number;
 } {
-  const juncBuf = makeLayerBuf();
-  const markBuf = makeLayerBuf();
-  const concBuf = makeLayerBuf();
+  const juncBuf = makeFastLayerBuf(1024);
+  const markBuf = makeFastLayerBuf(512);
+  const concBuf = makeFastLayerBuf(256);
   const triCoords: number[] = [];
   const triMeta: number[] = [];
 
@@ -1873,9 +1874,9 @@ export function buildJunctionGeometryAndMarkings(
   }
 
   return {
-    geometry: finalizeLayerBuf(juncBuf),
-    markings: finalizeLayerBuf(markBuf),
-    concreteGeometry: finalizeLayerBuf(concBuf),
+    geometry: finalizeFastLayerBuf(juncBuf),
+    markings: finalizeFastLayerBuf(markBuf),
+    concreteGeometry: finalizeFastLayerBuf(concBuf),
     collisionTris: new Float32Array(triCoords),
     collisionMeta: new Uint8Array(triMeta),
     triCount: triMeta.length,
@@ -1887,7 +1888,7 @@ export function buildJunctionGeometryAndMarkings(
  * so parks and plazas hug hillside curvature and follow the road-graded heightfield underneath streets.
  */
 export function emitSubdividedConformedTri(
-  buf: ArchLayerBuffer,
+  buf: FastLayerBuffer,
   grid: DecodedHeightGrid,
   tileSizeM: number,
   yOffset: number,
@@ -1999,7 +2000,7 @@ export function emitSubdividedConformedTri(
 }
 
 export function appendPolygonFlat(
-  buf: ArchLayerBuffer,
+  buf: FastLayerBuffer,
   ptsDm: ReadonlyArray<number>,
   grid: DecodedHeightGrid,
   tileSizeM: number,

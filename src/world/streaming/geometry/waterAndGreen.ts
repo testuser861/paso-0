@@ -221,19 +221,20 @@ import {
   clamp01,
   clamp,
   smoothstep01,
-  makeLayerBuf,
-  finalizeLayerBuf,
-  pushTri,
-  pushTriSmooth,
+  makeFastLayerBuf,
+  finalizeFastLayerBuf,
+  pushFastTri as pushTri,
+  pushFastTriSmooth as pushTriSmooth,
   pushBox,
   mergeRawNonIndexedGeometry,
   signedRingAreaXZ,
   pushOrientedQuad,
   pushOrientedWallPrism,
   pushTaperedWingPrism,
-  pushWaterTriUp,
+  pushFastWaterTriUp as pushWaterTriUp,
   pushTopTriUp,
   pushRotatedBox,
+  type FastLayerBuffer,
   isPlazaParkName,
   type NeighborHeightGrids,
   type NeighborTileData,
@@ -260,7 +261,7 @@ import { sampleLocalTileHeightY } from './terrain';
 import { emitSubdividedConformedTri, appendPolygonFlat } from './roadsAndJunctions';
 
 export function appendContinuousLinearWaterRibbon(
-  buf: ArchLayerBuffer,
+  buf: FastLayerBuffer,
   w: TileWater,
   prof: TileWaterProfiles['byWaterIndex'][number],
   grid: DecodedHeightGrid,
@@ -419,7 +420,7 @@ export function buildWaterGeometryData(
   waterProfiles?: TileWaterProfiles | null,
   continuousRibbon = false
 ): RawNonIndexedGeometryData | null {
-  const buf = makeLayerBuf();
+  const buf = makeFastLayerBuf(256);
   const profiles = waterProfiles ?? buildTileWaterProfiles(water, grid, tileSizeM);
 
   for (let i = 0; i < water.length; i++) {
@@ -501,13 +502,13 @@ export function buildWaterGeometryData(
       }
     }
   }
-  return finalizeLayerBuf(buf);
+  return finalizeFastLayerBuf(buf);
 }
 
 
 
 export function appendCorridorMediansToBuf(
-  buf: ArchLayerBuffer,
+  buf: FastLayerBuffer,
   corridorInfo: CorridorAnalysisResult | null | undefined,
   kind: 'grass' | 'concrete',
   greenClipIndex?: GreenClipObstacleIndex | null
@@ -578,7 +579,7 @@ export function buildGreenGeometryData(
   maxDepth = 6,
   greenClipIndex?: GreenClipObstacleIndex | null
 ): RawNonIndexedGeometryData | null {
-  const buf = makeLayerBuf();
+  const buf = makeFastLayerBuf(8192);
   for (let i = 0; i < green.length; i++) {
     const g = green[i];
     if (g.kind === 3) continue; // skip broad urban landuse tint to avoid covering terrain/roads
@@ -590,7 +591,7 @@ export function buildGreenGeometryData(
     appendPolygonFlat(buf, g.ptsDm, grid, tileSizeM, 0.02, r, gr, b, true, maxEdgeM, maxDepth, greenClipIndex, g.kind === 2);
   }
   appendCorridorMediansToBuf(buf, corridorInfo, 'grass', greenClipIndex);
-  return finalizeLayerBuf(buf);
+  return finalizeFastLayerBuf(buf);
 }
 
 export function buildPlazasGeometryData(
@@ -601,7 +602,7 @@ export function buildPlazasGeometryData(
   maxEdgeM = 16.0,
   corridorInfo?: CorridorAnalysisResult | null
 ): RawNonIndexedGeometryData | null {
-  const buf = makeLayerBuf();
+  const buf = makeFastLayerBuf(512);
   const seenIds = new Set<number>();
   for (let i = 0; i < plazas.length; i++) {
     const pl = plazas[i];
@@ -616,7 +617,7 @@ export function buildPlazasGeometryData(
     }
   }
   appendCorridorMediansToBuf(buf, corridorInfo, 'concrete');
-  return finalizeLayerBuf(buf);
+  return finalizeFastLayerBuf(buf);
 }
 
 export { isPlazaParkName };

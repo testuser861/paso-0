@@ -128,37 +128,47 @@ function nextDepStamp(neededLen: number): Int32Array {
  * so cm rounding inside ClipperLib never misses a real overlap while diagonal AABB
  * false hits skip ClipperLib entirely.
  */
+function triAxisSeparated(
+  nx: number, nz: number,
+  p0x: number, p0z: number, p1x: number, p1z: number, p2x: number, p2z: number,
+  q0x: number, q0z: number, q1x: number, q1z: number, q2x: number, q2z: number,
+  padSq: number
+): boolean {
+  const nLenSq = nx * nx + nz * nz;
+  if (nLenSq < 1e-16) return false;
+  const pa = p0x * nx + p0z * nz;
+  const pb = p1x * nx + p1z * nz;
+  const pc = p2x * nx + p2z * nz;
+  const pMin = pa < pb ? (pa < pc ? pa : pc) : (pb < pc ? pb : pc);
+  const pMax = pa > pb ? (pa > pc ? pa : pc) : (pb > pc ? pb : pc);
+  const qa = q0x * nx + q0z * nz;
+  const qb = q1x * nx + q1z * nz;
+  const qc = q2x * nx + q2z * nz;
+  const qMin = qa < qb ? (qa < qc ? qa : qc) : (qb < qc ? qb : qc);
+  const qMax = qa > qb ? (qa > qc ? qa : qc) : (qb > qc ? qb : qc);
+  if (pMax < qMin) {
+    const gap = qMin - pMax;
+    return gap * gap > padSq * nLenSq;
+  }
+  if (qMax < pMin) {
+    const gap = pMin - qMax;
+    return gap * gap > padSq * nLenSq;
+  }
+  return false;
+}
+
 function tri2DOverlapsTri2D(
   a0x: number, a0z: number, a1x: number, a1z: number, a2x: number, a2z: number,
   b0x: number, b0z: number, b1x: number, b1z: number, b2x: number, b2z: number,
   padM = 0.02
 ): boolean {
-  const sep = (
-    nx: number, nz: number,
-    p0x: number, p0z: number, p1x: number, p1z: number, p2x: number, p2z: number,
-    q0x: number, q0z: number, q1x: number, q1z: number, q2x: number, q2z: number
-  ): boolean => {
-    const nLen = Math.hypot(nx, nz);
-    if (nLen < 1e-8) return false;
-    const tol = padM * nLen;
-    const pa = p0x * nx + p0z * nz;
-    const pb = p1x * nx + p1z * nz;
-    const pc = p2x * nx + p2z * nz;
-    const pMin = pa < pb ? (pa < pc ? pa : pc) : (pb < pc ? pb : pc);
-    const pMax = pa > pb ? (pa > pc ? pa : pc) : (pb > pc ? pb : pc);
-    const qa = q0x * nx + q0z * nz;
-    const qb = q1x * nx + q1z * nz;
-    const qc = q2x * nx + q2z * nz;
-    const qMin = qa < qb ? (qa < qc ? qa : qc) : (qb < qc ? qb : qc);
-    const qMax = qa > qb ? (qa > qc ? qa : qc) : (qb > qc ? qb : qc);
-    return pMax + tol < qMin || qMax + tol < pMin;
-  };
-  if (sep(-(a1z - a0z), a1x - a0x, a0x, a0z, a1x, a1z, a2x, a2z, b0x, b0z, b1x, b1z, b2x, b2z)) return false;
-  if (sep(-(a2z - a1z), a2x - a1x, a0x, a0z, a1x, a1z, a2x, a2z, b0x, b0z, b1x, b1z, b2x, b2z)) return false;
-  if (sep(-(a0z - a2z), a0x - a2x, a0x, a0z, a1x, a1z, a2x, a2z, b0x, b0z, b1x, b1z, b2x, b2z)) return false;
-  if (sep(-(b1z - b0z), b1x - b0x, a0x, a0z, a1x, a1z, a2x, a2z, b0x, b0z, b1x, b1z, b2x, b2z)) return false;
-  if (sep(-(b2z - b1z), b2x - b1x, a0x, a0z, a1x, a1z, a2x, a2z, b0x, b0z, b1x, b1z, b2x, b2z)) return false;
-  if (sep(-(b0z - b2z), b0x - b2x, a0x, a0z, a1x, a1z, a2x, a2z, b0x, b0z, b1x, b1z, b2x, b2z)) return false;
+  const padSq = padM * padM;
+  if (triAxisSeparated(-(a1z - a0z), a1x - a0x, a0x, a0z, a1x, a1z, a2x, a2z, b0x, b0z, b1x, b1z, b2x, b2z, padSq)) return false;
+  if (triAxisSeparated(-(a2z - a1z), a2x - a1x, a0x, a0z, a1x, a1z, a2x, a2z, b0x, b0z, b1x, b1z, b2x, b2z, padSq)) return false;
+  if (triAxisSeparated(-(a0z - a2z), a0x - a2x, a0x, a0z, a1x, a1z, a2x, a2z, b0x, b0z, b1x, b1z, b2x, b2z, padSq)) return false;
+  if (triAxisSeparated(-(b1z - b0z), b1x - b0x, a0x, a0z, a1x, a1z, a2x, a2z, b0x, b0z, b1x, b1z, b2x, b2z, padSq)) return false;
+  if (triAxisSeparated(-(b2z - b1z), b2x - b1x, a0x, a0z, a1x, a1z, a2x, a2z, b0x, b0z, b1x, b1z, b2x, b2z, padSq)) return false;
+  if (triAxisSeparated(-(b0z - b2z), b0x - b2x, a0x, a0z, a1x, a1z, a2x, a2z, b0x, b0z, b1x, b1z, b2x, b2z, padSq)) return false;
   return true;
 }
 
@@ -303,7 +313,7 @@ function triToClipperPath(t: GreenClipObstacleTri): ClipperLib.IntPoint[] {
 function segRectToClipperPath(s: DepressedTrenchZoneSeg, padM = 0.05): ClipperLib.IntPoint[] | null {
   const dx = s.bx - s.ax;
   const dz = s.bz - s.az;
-  const len = Math.hypot(dx, dz);
+  const len = Math.sqrt(dx * dx + dz * dz);
   if (len < 0.05) return null;
   const nx = (-dz / len) * (s.halfW + padM);
   const nz = (dx / len) * (s.halfW + padM);
@@ -317,6 +327,20 @@ function segRectToClipperPath(s: DepressedTrenchZoneSeg, padM = 0.05): ClipperLi
   ];
   return ensureCCW(toClipperPath(pts));
 }
+
+const sharedGreenClipper = new ClipperLib.Clipper();
+const sharedGreenTree = new ClipperLib.PolyTree();
+const scratchSubjTri: ClipperLib.IntPoint[] = [
+  { X: 0, Y: 0 },
+  { X: 0, Y: 0 },
+  { X: 0, Y: 0 },
+];
+const scratchSubjQuad: ClipperLib.IntPoint[] = [
+  { X: 0, Y: 0 },
+  { X: 0, Y: 0 },
+  { X: 0, Y: 0 },
+  { X: 0, Y: 0 },
+];
 
 function extractClippedPolys(tree: ClipperLib.PolyTree): ClippedPoly2D[] {
   const out: ClippedPoly2D[] = [];
@@ -470,26 +494,32 @@ export function clipGreenTriangleByBand(
 
   if (!clipPaths || clipPaths.length === 0) return null;
 
-  const subj = ensureCCW(toClipperPath([
-    { x: ax, z: az },
-    { x: bx, z: bz },
-    { x: cx, z: cz },
-  ]));
-  if (Math.abs(ClipperLib.Clipper.Area(subj)) < GREEN_OBSTACLE_SLIVER_AREA_M2 * GREEN_CLIP_SCALE * GREEN_CLIP_SCALE) {
+  scratchSubjTri[0].X = Math.round(ax * GREEN_CLIP_SCALE); scratchSubjTri[0].Y = Math.round(az * GREEN_CLIP_SCALE);
+  scratchSubjTri[1].X = Math.round(bx * GREEN_CLIP_SCALE); scratchSubjTri[1].Y = Math.round(bz * GREEN_CLIP_SCALE);
+  scratchSubjTri[2].X = Math.round(cx * GREEN_CLIP_SCALE); scratchSubjTri[2].Y = Math.round(cz * GREEN_CLIP_SCALE);
+  const subjArea =
+    (scratchSubjTri[1].X - scratchSubjTri[0].X) * (scratchSubjTri[2].Y - scratchSubjTri[0].Y) -
+    (scratchSubjTri[1].Y - scratchSubjTri[0].Y) * (scratchSubjTri[2].X - scratchSubjTri[0].X);
+  if (Math.abs(subjArea) * 0.5 < GREEN_OBSTACLE_SLIVER_AREA_M2 * GREEN_CLIP_SCALE * GREEN_CLIP_SCALE) {
     return [];
   }
+  if (subjArea < 0) {
+    const tx = scratchSubjTri[1].X, ty = scratchSubjTri[1].Y;
+    scratchSubjTri[1].X = scratchSubjTri[2].X; scratchSubjTri[1].Y = scratchSubjTri[2].Y;
+    scratchSubjTri[2].X = tx; scratchSubjTri[2].Y = ty;
+  }
 
-  const c = new ClipperLib.Clipper();
-  c.AddPath(subj, ClipperLib.PolyType.ptSubject, true);
-  c.AddPaths(clipPaths, ClipperLib.PolyType.ptClip, true);
-  const tree = new ClipperLib.PolyTree();
-  c.Execute(
+  sharedGreenClipper.Clear();
+  sharedGreenTree.Clear();
+  sharedGreenClipper.AddPath(scratchSubjTri, ClipperLib.PolyType.ptSubject, true);
+  sharedGreenClipper.AddPaths(clipPaths, ClipperLib.PolyType.ptClip, true);
+  sharedGreenClipper.Execute(
     ClipperLib.ClipType.ctDifference,
-    tree,
+    sharedGreenTree,
     ClipperLib.PolyFillType.pftNonZero,
     ClipperLib.PolyFillType.pftNonZero
   );
-  return extractClippedPolys(tree);
+  return extractClippedPolys(sharedGreenTree);
 }
 
 /**
@@ -579,25 +609,24 @@ export function clipCorridorGrassMedianQuad(
 
   if (!clipPaths || clipPaths.length === 0) return null;
 
-  const subj = ensureCCW(toClipperPath([
-    { x: q.x0, z: q.z0 },
-    { x: q.x1, z: q.z1 },
-    { x: q.x2, z: q.z2 },
-    { x: q.x3, z: q.z3 },
-  ]));
-  if (Math.abs(ClipperLib.Clipper.Area(subj)) < GREEN_OBSTACLE_SLIVER_AREA_M2 * GREEN_CLIP_SCALE * GREEN_CLIP_SCALE) {
+  scratchSubjQuad[0].X = Math.round(q.x0 * GREEN_CLIP_SCALE); scratchSubjQuad[0].Y = Math.round(q.z0 * GREEN_CLIP_SCALE);
+  scratchSubjQuad[1].X = Math.round(q.x1 * GREEN_CLIP_SCALE); scratchSubjQuad[1].Y = Math.round(q.z1 * GREEN_CLIP_SCALE);
+  scratchSubjQuad[2].X = Math.round(q.x2 * GREEN_CLIP_SCALE); scratchSubjQuad[2].Y = Math.round(q.z2 * GREEN_CLIP_SCALE);
+  scratchSubjQuad[3].X = Math.round(q.x3 * GREEN_CLIP_SCALE); scratchSubjQuad[3].Y = Math.round(q.z3 * GREEN_CLIP_SCALE);
+  ensureCCW(scratchSubjQuad);
+  if (Math.abs(ClipperLib.Clipper.Area(scratchSubjQuad)) < GREEN_OBSTACLE_SLIVER_AREA_M2 * GREEN_CLIP_SCALE * GREEN_CLIP_SCALE) {
     return [];
   }
 
-  const c = new ClipperLib.Clipper();
-  c.AddPath(subj, ClipperLib.PolyType.ptSubject, true);
-  c.AddPaths(clipPaths, ClipperLib.PolyType.ptClip, true);
-  const tree = new ClipperLib.PolyTree();
-  c.Execute(
+  sharedGreenClipper.Clear();
+  sharedGreenTree.Clear();
+  sharedGreenClipper.AddPath(scratchSubjQuad, ClipperLib.PolyType.ptSubject, true);
+  sharedGreenClipper.AddPaths(clipPaths, ClipperLib.PolyType.ptClip, true);
+  sharedGreenClipper.Execute(
     ClipperLib.ClipType.ctDifference,
-    tree,
+    sharedGreenTree,
     ClipperLib.PolyFillType.pftNonZero,
     ClipperLib.PolyFillType.pftNonZero
   );
-  return extractClippedPolys(tree);
+  return extractClippedPolys(sharedGreenTree);
 }

@@ -466,6 +466,199 @@ export function finalizeLayerBuf(buf: ArchLayerBuffer, includeMatParams = false)
   };
 }
 
+export interface FastLayerBuffer {
+  pos: Float32Array;
+  norm: Float32Array;
+  uv: Float32Array;
+  col: Float32Array;
+  vCount: number;
+}
+
+export function makeFastLayerBuf(initialVerts = 512): FastLayerBuffer {
+  const cap = initialVerts > 0 ? initialVerts : 64;
+  return {
+    pos: new Float32Array(cap * 3),
+    norm: new Float32Array(cap * 3),
+    uv: new Float32Array(cap * 2),
+    col: new Float32Array(cap * 3),
+    vCount: 0,
+  };
+}
+
+export function ensureFastLayerCap(buf: FastLayerBuffer, addVerts: number): void {
+  const need = buf.vCount + addVerts;
+  const cap = buf.uv.length >>> 1;
+  if (need <= cap) return;
+  let nextCap = cap > 0 ? cap : 64;
+  while (nextCap < need) nextCap *= 2;
+  const nPos = new Float32Array(nextCap * 3);
+  nPos.set(buf.pos);
+  buf.pos = nPos;
+  const nNorm = new Float32Array(nextCap * 3);
+  nNorm.set(buf.norm);
+  buf.norm = nNorm;
+  const nUv = new Float32Array(nextCap * 2);
+  nUv.set(buf.uv);
+  buf.uv = nUv;
+  const nCol = new Float32Array(nextCap * 3);
+  nCol.set(buf.col);
+  buf.col = nCol;
+}
+
+export function finalizeFastLayerBuf(buf: FastLayerBuffer): RawNonIndexedGeometryData | null {
+  const vc = buf.vCount;
+  if (vc === 0) return null;
+  const v3 = vc * 3;
+  const v2 = vc * 2;
+  return {
+    positions: buf.pos.slice(0, v3),
+    normals: buf.norm.slice(0, v3),
+    uvs: buf.uv.slice(0, v2),
+    colors: buf.col.slice(0, v3),
+  };
+}
+
+export function pushFastTri(
+  buf: FastLayerBuffer,
+  ax: number, ay: number, az: number,
+  bx: number, by: number, bz: number,
+  cx: number, cy: number, cz: number,
+  nx: number, ny: number, nz: number,
+  au: number, av: number,
+  bu: number, bv: number,
+  cu: number, cv: number,
+  r: number, g: number, b: number
+): void {
+  const v = buf.vCount;
+  if (v + 3 > (buf.uv.length >>> 1)) ensureFastLayerCap(buf, 3);
+  const p = buf.pos;
+  const n = buf.norm;
+  const u = buf.uv;
+  const c = buf.col;
+  const i3 = v * 3;
+  const i2 = v * 2;
+  p[i3] = ax; p[i3 + 1] = ay; p[i3 + 2] = az;
+  p[i3 + 3] = bx; p[i3 + 4] = by; p[i3 + 5] = bz;
+  p[i3 + 6] = cx; p[i3 + 7] = cy; p[i3 + 8] = cz;
+  n[i3] = nx; n[i3 + 1] = ny; n[i3 + 2] = nz;
+  n[i3 + 3] = nx; n[i3 + 4] = ny; n[i3 + 5] = nz;
+  n[i3 + 6] = nx; n[i3 + 7] = ny; n[i3 + 8] = nz;
+  u[i2] = au; u[i2 + 1] = av;
+  u[i2 + 2] = bu; u[i2 + 3] = bv;
+  u[i2 + 4] = cu; u[i2 + 5] = cv;
+  c[i3] = r; c[i3 + 1] = g; c[i3 + 2] = b;
+  c[i3 + 3] = r; c[i3 + 4] = g; c[i3 + 5] = b;
+  c[i3 + 6] = r; c[i3 + 7] = g; c[i3 + 8] = b;
+  buf.vCount = v + 3;
+}
+
+export function pushFastTriSmooth(
+  buf: FastLayerBuffer,
+  ax: number, ay: number, az: number, anx: number, any: number, anz: number, au: number, av: number,
+  bx: number, by: number, bz: number, bnx: number, bny: number, bnz: number, bu: number, bv: number,
+  cx: number, cy: number, cz: number, cnx: number, cny: number, cnz: number, cu: number, cv: number,
+  r: number, g: number, b: number
+): void {
+  const v = buf.vCount;
+  if (v + 3 > (buf.uv.length >>> 1)) ensureFastLayerCap(buf, 3);
+  const p = buf.pos;
+  const n = buf.norm;
+  const u = buf.uv;
+  const c = buf.col;
+  const i3 = v * 3;
+  const i2 = v * 2;
+  p[i3] = ax; p[i3 + 1] = ay; p[i3 + 2] = az;
+  p[i3 + 3] = bx; p[i3 + 4] = by; p[i3 + 5] = bz;
+  p[i3 + 6] = cx; p[i3 + 7] = cy; p[i3 + 8] = cz;
+  n[i3] = anx; n[i3 + 1] = any; n[i3 + 2] = anz;
+  n[i3 + 3] = bnx; n[i3 + 4] = bny; n[i3 + 5] = bnz;
+  n[i3 + 6] = cnx; n[i3 + 7] = cny; n[i3 + 8] = cnz;
+  u[i2] = au; u[i2 + 1] = av;
+  u[i2 + 2] = bu; u[i2 + 3] = bv;
+  u[i2 + 4] = cu; u[i2 + 5] = cv;
+  c[i3] = r; c[i3 + 1] = g; c[i3 + 2] = b;
+  c[i3 + 3] = r; c[i3 + 4] = g; c[i3 + 5] = b;
+  c[i3 + 6] = r; c[i3 + 7] = g; c[i3 + 8] = b;
+  buf.vCount = v + 3;
+}
+
+export function pushFastBox(
+  buf: FastLayerBuffer,
+  cx: number,
+  minY: number,
+  cz: number,
+  halfW: number,
+  height: number,
+  halfD: number,
+  r: number,
+  g: number,
+  b: number,
+  topTint = 1.04,
+  sideShade = 0.88
+): void {
+  const x0 = cx - halfW;
+  const x1 = cx + halfW;
+  const z0 = cz - halfD;
+  const z1 = cz + halfD;
+  const y0 = minY;
+  const y1 = minY + height;
+  ensureFastLayerCap(buf, 30);
+  // Top (+Y)
+  pushFastTri(buf, x0, y1, z0, x0, y1, z1, x1, y1, z1, 0, 1, 0, 0, 0, 0, 1, 1, 1, r * topTint, g * topTint, b * topTint);
+  pushFastTri(buf, x0, y1, z0, x1, y1, z1, x1, y1, z0, 0, 1, 0, 0, 0, 1, 1, 1, 0, r * topTint, g * topTint, b * topTint);
+  // North (-Z)
+  pushFastTri(buf, x1, y0, z0, x0, y1, z0, x1, y1, z0, 0, 0, -1, 0, 0, 1, 1, 0, 1, r * sideShade, g * sideShade, b * sideShade);
+  pushFastTri(buf, x1, y0, z0, x0, y0, z0, x0, y1, z0, 0, 0, -1, 0, 0, 1, 0, 1, 1, r * sideShade, g * sideShade, b * sideShade);
+  // South (+Z)
+  pushFastTri(buf, x0, y0, z1, x1, y1, z1, x0, y1, z1, 0, 0, 1, 0, 0, 1, 1, 0, 1, r * sideShade, g * sideShade, b * sideShade);
+  pushFastTri(buf, x0, y0, z1, x1, y0, z1, x1, y1, z1, 0, 0, 1, 0, 0, 1, 0, 1, 1, r * sideShade, g * sideShade, b * sideShade);
+  // West (-X)
+  pushFastTri(buf, x0, y0, z0, x0, y1, z1, x0, y1, z0, -1, 0, 0, 0, 0, 1, 1, 0, 1, r * (sideShade * 0.94), g * (sideShade * 0.94), b * (sideShade * 0.94));
+  pushFastTri(buf, x0, y0, z0, x0, y0, z1, x0, y1, z1, -1, 0, 0, 0, 0, 1, 0, 1, 1, r * (sideShade * 0.94), g * (sideShade * 0.94), b * (sideShade * 0.94));
+  // East (+X)
+  pushFastTri(buf, x1, y0, z1, x1, y1, z0, x1, y1, z1, 1, 0, 0, 0, 0, 1, 1, 0, 1, r * (sideShade * 0.94), g * (sideShade * 0.94), b * (sideShade * 0.94));
+  pushFastTri(buf, x1, y0, z1, x1, y0, z0, x1, y1, z0, 1, 0, 0, 0, 0, 1, 0, 1, 1, r * (sideShade * 0.94), g * (sideShade * 0.94), b * (sideShade * 0.94));
+}
+
+export function pushFastOrientedQuad(
+  buf: FastLayerBuffer,
+  ax: number, ay: number, az: number,
+  bx: number, by: number, bz: number,
+  cx: number, cy: number, cz: number,
+  dx: number, dy: number, dz: number,
+  nx: number, ny: number, nz: number,
+  u0: number, v0: number, u1: number, v1: number,
+  r: number, g: number, b: number
+): void {
+  const ux = bx - ax, uy = by - ay, uz = bz - az;
+  const vx = cx - ax, vy = cy - ay, vz = cz - az;
+  const fx = uy * vz - uz * vy;
+  const fy = uz * vx - ux * vz;
+  const fz = ux * vy - uy * vx;
+  if (fx * nx + fy * ny + fz * nz >= 0) {
+    pushFastTri(buf, ax, ay, az, bx, by, bz, cx, cy, cz, nx, ny, nz, u0, v0, u1, v0, u1, v1, r, g, b);
+    pushFastTri(buf, ax, ay, az, cx, cy, cz, dx, dy, dz, nx, ny, nz, u0, v0, u1, v1, u0, v1, r, g, b);
+  } else {
+    pushFastTri(buf, ax, ay, az, cx, cy, cz, bx, by, bz, nx, ny, nz, u0, v0, u1, v1, u1, v0, r, g, b);
+    pushFastTri(buf, ax, ay, az, dx, dy, dz, cx, cy, cz, nx, ny, nz, u0, v0, u0, v1, u1, v1, r, g, b);
+  }
+}
+
+export function pushFastWaterTriUp(
+  buf: FastLayerBuffer,
+  ax: number, ay: number, az: number, au: number, av: number,
+  bx: number, by: number, bz: number, bu: number, bv: number,
+  cx: number, cy: number, cz: number, cu: number, cv: number
+): void {
+  const crossY = (bx - ax) * (cz - az) - (bz - az) * (cx - ax);
+  if (Math.abs(crossY) < 1e-6) return;
+  if (crossY <= 0) {
+    pushFastTri(buf, ax, ay, az, bx, by, bz, cx, cy, cz, 0, 1, 0, au, av, bu, bv, cu, cv, 1, 1, 1);
+  } else {
+    pushFastTri(buf, ax, ay, az, cx, cy, cz, bx, by, bz, 0, 1, 0, au, av, cu, cv, bu, bv, 1, 1, 1);
+  }
+}
+
 export function pushTri(
   buf: ArchLayerBuffer,
   ax: number, ay: number, az: number,

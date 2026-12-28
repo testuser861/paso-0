@@ -1816,7 +1816,7 @@ export function gradeTerrainHeightsUnderRoads(
             const pz = az + vz * t;
             const nx = nx0 + (nx1 - nx0) * t;
             const nz = nz0 + (nz1 - nz0) * t;
-            const nLen = Math.hypot(nx, nz) || 1;
+            const nLen = Math.sqrt(nx * nx + nz * nz) || 1;
             const dx = gx - px;
             const dz = gz - pz;
             const signedOut = (dx * nx + dz * nz) / nLen;
@@ -1970,7 +1970,7 @@ export function gradeTerrainHeightsUnderRoads(
         const dzz = gz - (az + vz * t);
         const ipx = p0x + (p1x - p0x) * t;
         const ipz = p0z + (p1z - p0z) * t;
-        const ipLen = Math.hypot(ipx, ipz) || 1;
+        const ipLen = Math.sqrt(ipx * ipx + ipz * ipz) || 1;
         const lat = (dxx * ipx + dzz * ipz) / ipLen;
         const rawFLat = 0.5 + 0.5 * lat * invHalfW;
         const fLat = clamp01(rawFLat);
@@ -1991,9 +1991,8 @@ export function gradeTerrainHeightsUnderRoads(
         const rowOff = rz * srcN;
         for (let cx = c0; cx <= c1; cx++) {
           const gx = -halfTile + cx * spacingM;
-          let t = ((gx - ax) * vx + (gz - az) * vz) * invLenSq;
-          if (t < 0) t = 0;
-          else if (t > 1) t = 1;
+          const rawT = ((gx - ax) * vx + (gz - az) * vz) * invLenSq;
+          const t = rawT < 0 ? 0 : rawT > 1 ? 1 : rawT;
           const px = ax + vx * t;
           const pz = az + vz * t;
           const dx = gx - px;
@@ -2005,7 +2004,7 @@ export function gradeTerrainHeightsUnderRoads(
           const dist = Math.sqrt(dSq);
           const ipx = p0x + (p1x - p0x) * t;
           const ipz = p0z + (p1z - p0z) * t;
-          const ipLen = Math.hypot(ipx, ipz) || 1;
+          const ipLen = Math.sqrt(ipx * ipx + ipz * ipz) || 1;
           const lat = (dx * ipx + dz * ipz) / ipLen;
           const fLat = clamp01(0.5 + 0.5 * lat * invHalfW);
           const lY = ly0 + (ly1 - ly0) * t;
@@ -2014,7 +2013,6 @@ export function gradeTerrainHeightsUnderRoads(
 
           if (isPed) {
             if (actualGroundRoadMask && dist <= fpHalfW && (!linearWaterMask || !linearWaterMask[idx])) {
-              const rawT = ((gx - ax) * vx + (gz - az) * vz) * invLenSq;
               if (rawT >= -1e-4 && rawT <= 1.0001) {
                 actualGroundRoadMask[idx] = 1;
               }
@@ -2029,7 +2027,6 @@ export function gradeTerrainHeightsUnderRoads(
           }
 
           if (actualGroundRoadMask && dist <= fpHalfW) {
-            const rawT = ((gx - ax) * vx + (gz - az) * vz) * invLenSq;
             if (rawT >= -1e-4 && rawT <= 1.0001) {
               actualGroundRoadMask[idx] = 1;
             }
@@ -2069,7 +2066,7 @@ export function gradeTerrainHeightsUnderRoads(
           const dzz = gz - (az + vz * t);
           const ipx = p0x + (p1x - p0x) * t;
           const ipz = p0z + (p1z - p0z) * t;
-          const ipLen = Math.hypot(ipx, ipz) || 1;
+          const ipLen = Math.sqrt(ipx * ipx + ipz * ipz) || 1;
           const lat = (dxx * ipx + dzz * ipz) / ipLen;
           const fLat = clamp01(0.5 + 0.5 * lat * invHalfW);
           const lY = ly0 + (ly1 - ly0) * t;
@@ -2421,29 +2418,87 @@ export function gradeTerrainHeightsUnderRoads(
     const rev = (pass & 1) === 1;
     if (!rev) {
       for (let r = 0; r < srcN; r++) {
+        const rowOff = r * srcN;
         for (let c = 0; c < srcN; c++) {
-          const i = r * srcN + c;
+          const i = rowOff + c;
+          const gI = graded[i];
           if (c + 1 < srcN) {
-            const ch = relaxEdge(i, r, c, i + 1, r, c + 1, hardOnly);
-            if (ch > maxChg) maxChg = ch;
+            const j = i + 1;
+            const gJ = graded[j];
+            const grDiff = gI > gJ ? gI - gJ : gJ - gI;
+            if (hardOnly) {
+              if (grDiff > 4.0) {
+                const ch = relaxEdge(i, r, c, j, r, c + 1, true);
+                if (ch > maxChg) maxChg = ch;
+              }
+            } else {
+              const dd = Math.abs((gI - srcHeightsY[i]) - (gJ - srcHeightsY[j]));
+              if (grDiff > 4.0 || dd > maxStepDelta) {
+                const ch = relaxEdge(i, r, c, j, r, c + 1, false);
+                if (ch > maxChg) maxChg = ch;
+              }
+            }
           }
           if (r + 1 < srcN) {
-            const ch = relaxEdge(i, r, c, i + srcN, r + 1, c, hardOnly);
-            if (ch > maxChg) maxChg = ch;
+            const j = i + srcN;
+            const gI2 = graded[i];
+            const gJ = graded[j];
+            const grDiff = gI2 > gJ ? gI2 - gJ : gJ - gI2;
+            if (hardOnly) {
+              if (grDiff > 4.0) {
+                const ch = relaxEdge(i, r, c, j, r + 1, c, true);
+                if (ch > maxChg) maxChg = ch;
+              }
+            } else {
+              const dd = Math.abs((gI2 - srcHeightsY[i]) - (gJ - srcHeightsY[j]));
+              if (grDiff > 4.0 || dd > maxStepDelta) {
+                const ch = relaxEdge(i, r, c, j, r + 1, c, false);
+                if (ch > maxChg) maxChg = ch;
+              }
+            }
           }
         }
       }
     } else {
       for (let r = srcN - 1; r >= 0; r--) {
+        const rowOff = r * srcN;
         for (let c = srcN - 1; c >= 0; c--) {
-          const i = r * srcN + c;
+          const i = rowOff + c;
+          const gI = graded[i];
           if (c > 0) {
-            const ch = relaxEdge(i, r, c, i - 1, r, c - 1, hardOnly);
-            if (ch > maxChg) maxChg = ch;
+            const j = i - 1;
+            const gJ = graded[j];
+            const grDiff = gI > gJ ? gI - gJ : gJ - gI;
+            if (hardOnly) {
+              if (grDiff > 4.0) {
+                const ch = relaxEdge(i, r, c, j, r, c - 1, true);
+                if (ch > maxChg) maxChg = ch;
+              }
+            } else {
+              const dd = Math.abs((gI - srcHeightsY[i]) - (gJ - srcHeightsY[j]));
+              if (grDiff > 4.0 || dd > maxStepDelta) {
+                const ch = relaxEdge(i, r, c, j, r, c - 1, false);
+                if (ch > maxChg) maxChg = ch;
+              }
+            }
           }
           if (r > 0) {
-            const ch = relaxEdge(i, r, c, i - srcN, r - 1, c, hardOnly);
-            if (ch > maxChg) maxChg = ch;
+            const j = i - srcN;
+            const gI2 = graded[i];
+            const gJ = graded[j];
+            const grDiff = gI2 > gJ ? gI2 - gJ : gJ - gI2;
+            if (hardOnly) {
+              if (grDiff > 4.0) {
+                const ch = relaxEdge(i, r, c, j, r - 1, c, true);
+                if (ch > maxChg) maxChg = ch;
+              }
+            } else {
+              const dd = Math.abs((gI2 - srcHeightsY[i]) - (gJ - srcHeightsY[j]));
+              if (grDiff > 4.0 || dd > maxStepDelta) {
+                const ch = relaxEdge(i, r, c, j, r - 1, c, false);
+                if (ch > maxChg) maxChg = ch;
+              }
+            }
           }
         }
       }

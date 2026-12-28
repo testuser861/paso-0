@@ -469,6 +469,30 @@ function buildBridgeWorldContextForTile(
   };
 }
 
+function packSolvedRoadProfilesByOsmId(
+  roadProfiles: ReadonlyArray<ConformedRoadProfile>
+): Record<number, number[][]> {
+  const solvedRoadProfilesByOsmId: Record<number, number[][]> = {};
+  for (let i = 0; i < roadProfiles.length; i++) {
+    const prof = roadProfiles[i];
+    if (prof.count < 2) continue;
+    const packed: number[] = new Array(prof.count * 3);
+    for (let k = 0; k < prof.count; k++) {
+      packed[k * 3] = Math.round(prof.xs[k] * 100) * 0.01;
+      packed[k * 3 + 1] = Math.round(prof.ys[k] * 100) * 0.01;
+      packed[k * 3 + 2] = Math.round(prof.zs[k] * 100) * 0.01;
+    }
+    const existing = solvedRoadProfilesByOsmId[prof.road.osmId];
+    if (existing) existing.push(packed);
+    else solvedRoadProfilesByOsmId[prof.road.osmId] = [packed];
+  }
+  return solvedRoadProfilesByOsmId;
+}
+
+interface SolvedRoadProfilesOnlyResult {
+  solvedRoadProfilesByOsmId: Record<number, number[][]>;
+}
+
 /**
  * Builds the full detailed near-ring geometry bundle for a tile (local coordinates relative to tile center).
  */
@@ -486,6 +510,68 @@ export function buildTileNearGeometryBundle(
   experimental = false,
   skipNeighborTunnelAnchor = false
 ): TileNearGeometryBundle {
+  return buildTileNearGeometryBundleInternal(
+    tile,
+    grid,
+    tileSizeM,
+    heightSpacingM,
+    neighbors,
+    globalGraph,
+    neighborTiles,
+    extraBridgeContext,
+    roadMode,
+    hasLabEdits,
+    experimental,
+    skipNeighborTunnelAnchor,
+    false
+  );
+}
+
+function buildTileNearGeometryBundleInternal(
+  tile: TileData,
+  grid: DecodedHeightGrid,
+  tileSizeM: number,
+  heightSpacingM: number,
+  neighbors: NeighborHeightGrids | undefined,
+  globalGraph: DecodedGraphBin | null | undefined,
+  neighborTiles: NeighborTileData | undefined,
+  extraBridgeContext: BridgeWorldContext | null | undefined,
+  roadMode: RoadNetworkMode,
+  hasLabEdits: boolean,
+  experimental: boolean,
+  skipNeighborTunnelAnchor: boolean,
+  profilesOnly: false
+): TileNearGeometryBundle;
+function buildTileNearGeometryBundleInternal(
+  tile: TileData,
+  grid: DecodedHeightGrid,
+  tileSizeM: number,
+  heightSpacingM: number,
+  neighbors: NeighborHeightGrids | undefined,
+  globalGraph: DecodedGraphBin | null | undefined,
+  neighborTiles: NeighborTileData | undefined,
+  extraBridgeContext: BridgeWorldContext | null | undefined,
+  roadMode: RoadNetworkMode,
+  hasLabEdits: boolean,
+  experimental: boolean,
+  skipNeighborTunnelAnchor: boolean,
+  profilesOnly: true
+): SolvedRoadProfilesOnlyResult;
+function buildTileNearGeometryBundleInternal(
+  tile: TileData,
+  grid: DecodedHeightGrid,
+  tileSizeM: number,
+  heightSpacingM: number,
+  neighbors: NeighborHeightGrids | undefined,
+  globalGraph: DecodedGraphBin | null | undefined,
+  neighborTiles: NeighborTileData | undefined,
+  extraBridgeContext: BridgeWorldContext | null | undefined,
+  roadMode: RoadNetworkMode = 'clasico',
+  hasLabEdits = false,
+  experimental = false,
+  skipNeighborTunnelAnchor = false,
+  profilesOnly = false
+): TileNearGeometryBundle | SolvedRoadProfilesOnlyResult {
   const hasUrban = tile.buildings.length > 0 || tile.renderRoads.length > 0;
   const useExp = experimental && roadMode === 'clasico';
   const hasGlobalGraph = !hasLabEdits && Boolean(globalGraph && globalGraph.nodeCount > 0);
@@ -1431,6 +1517,22 @@ export function buildTileNearGeometryBundle(
   if (useExp) {
     corridorInfo.medians = rebuildCorridorMediansFromFinalProfiles(corridorInfo, roadProfiles);
   }
+  // Fast path for neighbor tunnel portal anchor lookups: return exact solved road profiles
+  // without running Clipper sidewalks, wall alignment, meshing, props, buildings, or surfaceIndex.
+  if (profilesOnly) {
+    const solvedRoadProfilesByOsmId = packSolvedRoadProfilesByOsmId(roadProfiles);
+    if (useExp) {
+      resolveUnsolvedMicroConnectorsExperimental(
+        roadProfiles,
+        effectiveRoads,
+        solvedRoadProfilesByOsmId,
+        (p) => recomputeProfileNormals(p),
+        2.0,
+        1.5
+      );
+    }
+    return { solvedRoadProfilesByOsmId };
+  }
   // Count any bridge decks > 12 m above raw terrain without real obstacle underneath
   let bridgeCount = 0;
   let unjustifiedHighBridgeCount = 0;
@@ -1622,7 +1724,7 @@ export function buildTileNearGeometryBundle(
     }
     return bestJY;
   };
-  const hostBundleCache = new Map<string, TileNearGeometryBundle>();
+  const hostBundleCache = new Map<string, SolvedRoadProfilesOnlyResult>();
   const neighborSlots: ReadonlyArray<{ key: keyof NeighborTileData; dx: number; dz: number }> = [
     { key: 'north', dx: 0, dz: -1 },
     { key: 'south', dx: 0, dz: 1 },
@@ -1644,7 +1746,7 @@ export function buildTileNearGeometryBundle(
     }
 
     // Portal lives in an adjacent neighbor tile: resolve its exact solved approach road
-    // elevation once (with recursion disabled) so both tiles share identical tunnel height.
+    // elevation once (profiles only, with recursion disabled) so both tiles share identical tunnel height.
     if (!skipNeighborTunnelAnchor && neighborTiles && neighbors) {
       let outerOsmId: number | null = null;
       if (portal.outerSegmentId) {
@@ -1680,7 +1782,7 @@ export function buildTileNearGeometryBundle(
             subGrids[back.key] = grid;
             subTiles[back.key] = tile;
           }
-          hostBundle = buildTileNearGeometryBundle(
+          hostBundle = buildTileNearGeometryBundleInternal(
             nt,
             ng,
             tileSizeM,
@@ -1691,6 +1793,7 @@ export function buildTileNearGeometryBundle(
             extraBridgeContext,
             roadMode,
             false,
+            true,
             true,
             true
           );
@@ -2044,20 +2147,7 @@ export function buildTileNearGeometryBundle(
     bridgeGroupInfoByOsmId[osmId] = info;
   });
 
-  const solvedRoadProfilesByOsmId: Record<number, number[][]> = {};
-  for (let i = 0; i < roadProfiles.length; i++) {
-    const prof = roadProfiles[i];
-    if (prof.count < 2) continue;
-    const packed: number[] = new Array(prof.count * 3);
-    for (let k = 0; k < prof.count; k++) {
-      packed[k * 3] = Math.round(prof.xs[k] * 100) * 0.01;
-      packed[k * 3 + 1] = Math.round(prof.ys[k] * 100) * 0.01;
-      packed[k * 3 + 2] = Math.round(prof.zs[k] * 100) * 0.01;
-    }
-    const existing = solvedRoadProfilesByOsmId[prof.road.osmId];
-    if (existing) existing.push(packed);
-    else solvedRoadProfilesByOsmId[prof.road.osmId] = [packed];
-  }
+  const solvedRoadProfilesByOsmId = packSolvedRoadProfilesByOsmId(roadProfiles);
   if (useExp) {
     resolveUnsolvedMicroConnectorsExperimental(
       roadProfiles,
@@ -2836,20 +2926,11 @@ export function buildTileMidGeometryBundle(
     tile.buildings,
     neighborTiles
   );
-  const midPlantaUnificada = useExp
-    ? buildPlantaUnificadaForTile({
-        tile,
-        tileSizeM,
-        neighborTiles,
-        overrideSelfRoads: effectiveRoads,
-        junctions: junctionNetwork.junctions,
-      })
-    : null;
   const sidewalks = mergeRawNonIndexedGeometry(
     useExp && midExpAndenesInput
       ? buildAndenesFromPlanta({
           ...midExpAndenesInput,
-          plantaUnificada: midPlantaUnificada,
+          plantaUnificada: null,
           nearWallFn,
           precomputedNestedMm: midExpAndenesNestedMm,
         }).geometry
