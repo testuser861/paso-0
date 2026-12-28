@@ -1695,7 +1695,7 @@ export class AburraStreamingWorld {
       }
     };
 
-    const mountTileProps = (props: TilePropPlacements): void => {
+    const mountTileProps = (props: TilePropPlacements, includeStreetFurniture: boolean): void => {
       const pGeos = this.materials.props;
       if (!pGeos) return;
 
@@ -1707,6 +1707,8 @@ export class AburraStreamingWorld {
       if (this.treeSystem && tileTrees.length > 0) {
         this.treeSystem.registerTile(key, tile.centerX, tile.centerZ, tileTrees, tileIsParkMask);
       }
+
+      if (!includeStreetFurniture) return;
 
       if (props.streetLamps.length > 0 && this.materials.iron && this.materials.lampBulb) {
         const count = props.streetLamps.length;
@@ -1880,7 +1882,7 @@ export class AburraStreamingWorld {
       addMesh(bundle.trim, this.materials.trim, 'buildings-trim', false, 0, false, true);
       addMesh(bundle.roofs, this.materials.roofs, 'buildings-roofs', false, 0, true, true);
       addMesh(bundle.windows, this.materials.windows, 'buildings-windows', false, 0, false, false);
-      mountTileProps(bundle.props);
+      mountTileProps(bundle.props, true);
     } else if (bundle.ring === 'mid') {
       addMesh(bundle.green, this.materials.green, 'green', false, 0, false, true);
       addMesh(bundle.plazas, plazaMat, 'plazas', false, 1, false, true);
@@ -1918,7 +1920,7 @@ export class AburraStreamingWorld {
       addMesh(bundle.water, this.materials.water, 'water', false, 1, false, false);
       addMesh(bundle.rail, this.materials.rail, 'rail', false, 2, true, true);
       addMesh(bundle.buildingsSimple, this.materials.buildingsSimple, 'buildings-simple', true, 0, true, true);
-      mountTileProps(bundle.props);
+      mountTileProps(bundle.props, false);
     }
 
     this.rootGroup.add(group);

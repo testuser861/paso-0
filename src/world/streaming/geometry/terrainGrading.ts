@@ -962,9 +962,29 @@ export function extractRetainingWallPolylines(
   }
 
   // 2) Junction corner curves (NEVER leg mouths `polyEdgeIsLeg`)
+  const junctionExclMap = bindings ? new Map<ComputedJunction, number[]>() : null;
+  if (bindings && junctionExclMap) {
+    for (let bi = 0; bi < bindings.length; bi++) {
+      const b = bindings[bi];
+      const osm = profiles[bi]?.road.osmId;
+      if (osm === undefined) continue;
+      if (b.startJunction) {
+        let arr = junctionExclMap.get(b.startJunction);
+        if (!arr) { arr = []; junctionExclMap.set(b.startJunction, arr); }
+        if (!arr.includes(osm)) arr.push(osm);
+      }
+      if (b.endJunction && b.endJunction !== b.startJunction) {
+        let arr = junctionExclMap.get(b.endJunction);
+        if (!arr) { arr = []; junctionExclMap.set(b.endJunction, arr); }
+        if (!arr.includes(osm)) arr.push(osm);
+      }
+    }
+  }
+  const emptyExcl: number[] = [];
   for (let ji = 0; ji < junctions.length; ji++) {
     const j = junctions[ji];
     if (!j.ownedByTile || j.usedConvexHull) continue;
+    const jExcl = junctionExclMap?.get(j) ?? emptyExcl;
     for (let ci = 0; ci < j.corners.length; ci++) {
       const c = j.corners[ci];
       const pCount = c.ptsX.length;
@@ -1004,17 +1024,7 @@ export function extractRetainingWallPolylines(
         const x = c.ptsX[s] + nx * usePad;
         const z = c.ptsZ[s] + nz * usePad;
         const sY = evalJunctionSurfaceY(j, x, z) + curbLift;
-        const excl: number[] = [];
-        if (bindings) {
-          for (let bi = 0; bi < bindings.length; bi++) {
-            const b = bindings[bi];
-            if (b.startJunction === j || b.endJunction === j) {
-              const osm = profiles[bi]?.road.osmId;
-              if (osm !== undefined && !excl.includes(osm)) excl.push(osm);
-            }
-          }
-        }
-        const curPt = makeChainPt(x, z, nx, nz, sY, rawGrid, tileSizeM, waterProtection, -1, excl);
+        const curPt = makeChainPt(x, z, nx, nz, sY, rawGrid, tileSizeM, waterProtection, -1, jExcl);
         if (!prevPt) {
           pts.push(curPt);
         } else {
@@ -1479,6 +1489,36 @@ export function clampProfilesForMaxWallHeight(
       if (b?.endJunction) protectedJunctions.add(b.endJunction);
     }
     const borderSafeM = halfTile - 40.0;
+    const wCount = walls.length;
+    const wMinX = new Float32Array(wCount);
+    const wMaxX = new Float32Array(wCount);
+    const wMinZ = new Float32Array(wCount);
+    const wMaxZ = new Float32Array(wCount);
+    const wTargetH = new Float32Array(wCount);
+    const wHasExcess = new Uint8Array(wCount);
+    for (let wi = 0; wi < wCount; wi++) {
+      const wp = walls[wi];
+      const th = wallTargetHeight(wp);
+      wTargetH[wi] = th;
+      let mnX = Infinity, mxX = -Infinity, mnZ = Infinity, mxZ = -Infinity;
+      let anyEx = false;
+      for (let i = 0; i < wp.xs.length; i++) {
+        if (wp.yTops[i] - wp.yBots[i] <= th) continue;
+        anyEx = true;
+        const wx = wp.xs[i], wz = wp.zs[i];
+        if (wx < mnX) mnX = wx;
+        if (wx > mxX) mxX = wx;
+        if (wz < mnZ) mnZ = wz;
+        if (wz > mxZ) mxZ = wz;
+      }
+      if (anyEx) {
+        wHasExcess[wi] = 1;
+        wMinX[wi] = mnX - 22.0;
+        wMaxX[wi] = mxX + 22.0;
+        wMinZ[wi] = mnZ - 22.0;
+        wMaxZ[wi] = mxZ + 22.0;
+      }
+    }
     let junctionChanged = false;
     for (let ji = 0; ji < junctions.length; ji++) {
       const j = junctions[ji];
@@ -1491,14 +1531,22 @@ export function clampProfilesForMaxWallHeight(
       let jWorstEx = 0;
       let jCutEx = 0;
       let jFillEx = 0;
-      for (let wi = 0; wi < walls.length; wi++) {
+      for (let wi = 0; wi < wCount; wi++) {
+        if (!wHasExcess[wi]) continue;
+        if (
+          j.centerX < wMinX[wi] || j.centerX > wMaxX[wi] ||
+          j.centerZ < wMinZ[wi] || j.centerZ > wMaxZ[wi]
+        ) {
+          continue;
+        }
         const wp = walls[wi];
-        const targetMaxWallH = wallTargetHeight(wp);
+        const targetMaxWallH = wTargetH[wi];
         for (let i = 0; i < wp.xs.length; i++) {
           const h = wp.yTops[i] - wp.yBots[i];
           if (h <= targetMaxWallH) continue;
-          const d = Math.hypot(wp.xs[i] - j.centerX, wp.zs[i] - j.centerZ);
-          if (d <= 22.0) {
+          const dx = wp.xs[i] - j.centerX;
+          const dz = wp.zs[i] - j.centerZ;
+          if (dx * dx + dz * dz <= 484.0) {
             const ex = h - targetMaxWallH;
             if (ex > jWorstEx) jWorstEx = ex;
             if (wp.kind === 'cut' && ex > jCutEx) jCutEx = ex;

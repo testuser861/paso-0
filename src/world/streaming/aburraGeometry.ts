@@ -2809,49 +2809,10 @@ export function buildTileMidGeometryBundle(
   }
   const gradedGrid: DecodedHeightGrid =
     gradedHeightsY === grid.heightsY ? grid : { ...grid, heightsY: gradedHeightsY };
-  const midExpSeamRoadSources = useExp
-    ? [
-        { centerX: tile.centerX, centerZ: tile.centerZ, renderRoads: effectiveRoads },
-        ...(neighborTiles
-          ? (['north', 'south', 'west', 'east', 'nw', 'ne', 'sw', 'se'] as const)
-              .map((k) => neighborTiles[k])
-              .filter((nt): nt is TileData => Boolean(nt && nt.renderRoads.length > 0))
-              .map((nt) => ({ centerX: nt.centerX, centerZ: nt.centerZ, renderRoads: nt.renderRoads }))
-          : []),
-      ]
-    : [];
-  const midExpAndenesInput = useExp
-    ? {
-        plantaUnificada: null as PlantaUnificadaResult | null,
-        profiles: roadProfiles,
-        junctions: junctionNetwork.junctions,
-        tileSizeM,
-        tileCenterX: tile.centerX,
-        tileCenterZ: tile.centerZ,
-        neighborTiles,
-        gradedGrid,
-        sampleLocalHeightY: (lx: number, lz: number) => sampleLocalTileHeightY(gradedGrid, tileSizeM, lx, lz),
-        sampleSeamFieldY: createSymmetricBorderSeamFieldY({
-          tileCenterX: tile.centerX,
-          tileCenterZ: tile.centerZ,
-          tileSizeM,
-          roadSources: midExpSeamRoadSources,
-          sampleFieldByClass: (lx, lz, roadClass) => sampleRoadHeightFieldY(roadFields, roadClass, lx, lz),
-          roadYOffsetM: midYOff,
-          maxCrossSlope: ROAD_MAX_CROSS_SLOPE,
-          sidewalkWidthM: SIDEWALK_WIDTH_M,
-        }),
-        sidewalkWidthM: SIDEWALK_WIDTH_M,
-        sidewalkCurbHeightM: SIDEWALK_CURB_HEIGHT_M,
-        sidewalkSkirtDropM: SIDEWALK_SKIRT_DROP_M,
-        bridgeSidewalkWidthM: BRIDGE_SIDEWALK_WIDTH_M,
-        bridgeParapetThicknessM: BRIDGE_PARAPET_THICKNESS_M,
-        corridorLeftInterior: corridorInfo.leftInterior,
-        corridorRightInterior: corridorInfo.rightInterior,
-      }
-    : null;
-  const midExpAndenesNestedMm = midExpAndenesInput ? computeAndenesPlantaPolygonsMm(midExpAndenesInput) : null;
-  if (useExp && midExpAndenesNestedMm) {
+  // MID ring (750–3,200 m away) uses lightweight road-edge sidewalks instead of full
+  // clipper2-wasm boolean sidewalk unions/curbs, keeping distant streets crisp while slashing
+  // MID build time and GPU vertex count.
+  if (useExp) {
     if (expDepressedProfiles && expDepressedProfiles.size > 0) {
       const trenchWalls = buildTrenchRetainingWalls({
         profiles: roadProfiles,
@@ -2877,24 +2838,6 @@ export function buildTileMidGeometryBundle(
         wallPolylines.push(...trenchWalls);
       }
     }
-    const aligned = alignAndClipWallsToFootprint(
-      wallPolylines,
-      midExpAndenesNestedMm,
-      roadProfiles,
-      junctionNetwork.junctions,
-      tileSizeM,
-      RETAINING_WALL_MIN_LENGTH_M,
-      3.2,
-      0.22,
-      {
-        tileCenterX: tile.centerX,
-        tileCenterZ: tile.centerZ,
-        sidewalkWidthM: SIDEWALK_WIDTH_M,
-        footBuryM: RETAINING_WALL_FOOT_BURY_M,
-      }
-    );
-    wallPolylines = aligned.polylines;
-    wallSurfaceClip = aligned;
     wallPolylines = reconcileCutWallsWithGradedTerrain(
       wallPolylines,
       gradedGrid,
@@ -2950,25 +2893,18 @@ export function buildTileMidGeometryBundle(
     neighborTiles
   );
   const sidewalks = mergeRawNonIndexedGeometry(
-    useExp && midExpAndenesInput
-      ? buildAndenesFromPlanta({
-          ...midExpAndenesInput,
-          plantaUnificada: null,
-          nearWallFn,
-          precomputedNestedMm: midExpAndenesNestedMm,
-        }).geometry
-      : buildSidewalksGeometryData(
-          baseRoads,
-          grid,
-          tileSizeM,
-          roadProfiles,
-          sidewalkSkipMasks,
-          junctionNetwork.junctions,
-          bindings,
-          nearWallFn,
-          neighborTiles,
-          false
-        ),
+    buildSidewalksGeometryData(
+      baseRoads,
+      grid,
+      tileSizeM,
+      roadProfiles,
+      sidewalkSkipMasks,
+      junctionNetwork.junctions,
+      bindings,
+      nearWallFn,
+      neighborTiles,
+      false
+    ),
     bridgeSidewalks
   );
   const retainingWallBuilt = buildRetainingWallsMeshFromPolylines(

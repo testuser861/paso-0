@@ -2922,10 +2922,30 @@ export function promoteOverTrenchToBridgeExperimental(
   const centerlineClrM = Math.max(2.5, minClearanceM);
 
   // 1) Promote hanging vehicular road profiles that genuinely span across a depressed carriageway
+  const roadSegs: typeof segs = [];
   for (let pi = 0; pi < profiles.length; pi++) {
     if (depressedProfiles.has(pi)) continue;
     const p = profiles[pi];
     if (!p || p.count < 2 || p.isBridge || p.road.tunnel || p.road.roadClass > MAX_VEHICULAR_ROAD_CLASS) continue;
+
+    let pMinX = Infinity, pMaxX = -Infinity, pMinZ = Infinity, pMaxZ = -Infinity;
+    for (let k = 0; k < p.count; k++) {
+      const wx = p.xs[k] + tileCenterX;
+      const wz = p.zs[k] + tileCenterZ;
+      if (wx < pMinX) pMinX = wx;
+      if (wx > pMaxX) pMaxX = wx;
+      if (wz < pMinZ) pMinZ = wz;
+      if (wz > pMaxZ) pMaxZ = wz;
+    }
+    const pad = p.halfW;
+    roadSegs.length = 0;
+    for (let si = 0; si < segs.length; si++) {
+      const s = segs[si];
+      if (s.osmId === p.road.osmId) continue;
+      if (s.maxX < pMinX - pad || s.minX > pMaxX + pad || s.maxZ < pMinZ - pad || s.minZ > pMaxZ + pad) continue;
+      roadSegs.push(s);
+    }
+    if (roadSegs.length === 0) continue;
 
     let totalLen = 0;
     let overLen = 0;
@@ -2944,17 +2964,15 @@ export function promoteOverTrenchToBridgeExperimental(
       const mz = 0.5 * (az + bz);
       const my = 0.5 * (p.ys[k] + p.ys[k + 1]);
       let segOver = false;
-      for (let si = 0; si < segs.length; si++) {
-        const s = segs[si];
-        if (s.osmId === p.road.osmId) continue;
-        const pad = p.halfW;
+      for (let si = 0; si < roadSegs.length; si++) {
+        const s = roadSegs[si];
         if (mx < s.minX - pad || mx > s.maxX + pad || mz < s.minZ - pad || mz > s.maxZ + pad) continue;
         const r = pointToSegDist2D(mx, mz, s.ax, s.az, s.bx, s.bz);
         const depY = s.ay + (s.by - s.ay) * r.t;
         const clearance = my - depY;
         const absDot = Math.abs(rtx * s.tx + rtz * s.tz);
         const isParallelFlank = absDot >= 0.78 && r.dist > s.halfW;
-        if (clearance >= minClearanceM && r.dist <= s.halfW + p.halfW - 0.1 && !isParallelFlank) {
+        if (clearance >= minClearanceM && r.dist <= s.halfW + pad - 0.1 && !isParallelFlank) {
           segOver = true;
           if (clearance >= centerlineClrM && r.dist <= s.halfW + 0.5 && absDot < 0.78) {
             crossesTransverse = true;
@@ -2981,9 +2999,9 @@ export function promoteOverTrenchToBridgeExperimental(
   // 2) Promote junctions that genuinely sit directly over a depressed carriageway (center inside
   //    corridor OR >= 50% of world-aligned polygon samples overhang). Edge-grazing junctions remain
   //    ground junctions so `clipJunctionsAgainstLowerLevelRoadsExperimental` trims them cleanly.
-  const isOverDepressed = (wx: number, wz: number, deckY: number): boolean => {
-    for (let si = 0; si < segs.length; si++) {
-      const s = segs[si];
+  const isOverDepressedList = (wx: number, wz: number, deckY: number, list: typeof segs): boolean => {
+    for (let si = 0; si < list.length; si++) {
+      const s = list[si];
       if (wx < s.minX || wx > s.maxX || wz < s.minZ || wz > s.maxZ) continue;
       const r = pointToSegDist2D(wx, wz, s.ax, s.az, s.bx, s.bz);
       const depY = s.ay + (s.by - s.ay) * r.t;
@@ -2995,28 +3013,28 @@ export function promoteOverTrenchToBridgeExperimental(
   };
 
   const sampleStepM = 1.5;
+  const jSegs: typeof segs = [];
   for (let ji = 0; ji < junctions.length; ji++) {
     const j = junctions[ji];
     if (j.isBridgeDeck || j.polyX.length < 3) continue;
 
-    // Fast bbox rejection against all depressed segments
+    // Fast bbox pre-filter against all depressed segments
     const jMinWX = j.minX + tileCenterX;
     const jMaxWX = j.maxX + tileCenterX;
     const jMinWZ = j.minZ + tileCenterZ;
     const jMaxWZ = j.maxZ + tileCenterZ;
-    let bboxHit = false;
+    jSegs.length = 0;
     for (let si = 0; si < segs.length; si++) {
       const s = segs[si];
       if (s.maxX < jMinWX || s.minX > jMaxWX || s.maxZ < jMinWZ || s.minZ > jMaxWZ) continue;
-      bboxHit = true;
-      break;
+      jSegs.push(s);
     }
-    if (!bboxHit) continue;
+    if (jSegs.length === 0) continue;
 
     const cWX = j.centerX + tileCenterX;
     const cWZ = j.centerZ + tileCenterZ;
     const cY = evalJunctionSurfaceY(j, j.centerX, j.centerZ);
-    let hangsOver = isOverDepressed(cWX, cWZ, cY);
+    let hangsOver = isOverDepressedList(cWX, cWZ, cY, jSegs);
 
     if (!hangsOver) {
       let totalSamples = 0;
@@ -3030,7 +3048,7 @@ export function promoteOverTrenchToBridgeExperimental(
           if (!pointInRingXZLocal(lx, lz, j.polyX, j.polyZ)) continue;
           totalSamples++;
           const jY = evalJunctionSurfaceY(j, lx, lz);
-          if (isOverDepressed(wx, wz, jY)) hitSamples++;
+          if (isOverDepressedList(wx, wz, jY, jSegs)) hitSamples++;
         }
       }
       if (totalSamples > 0 && hitSamples / totalSamples >= 0.5) {

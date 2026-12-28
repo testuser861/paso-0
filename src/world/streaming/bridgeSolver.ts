@@ -1372,6 +1372,20 @@ function evalEdgeSurfaceAtPoint(
   return bestY;
 }
 
+interface ObstacleClearanceResult {
+  minY: number;
+  hasObstacle: boolean;
+  kind: string | null;
+  baseObstacleY: number;
+  reqClr: number;
+  obstacleOsmId: number;
+  obstacleRoadClass: number;
+  obstacleX: number;
+  obstacleZ: number;
+}
+
+const _depSampleScratch = { y: 0, groundY: 0 };
+
 function sampleObstacleClearanceAtPoint(
   px: number,
   pz: number,
@@ -1401,18 +1415,10 @@ function sampleObstacleClearanceAtPoint(
   desnivelSkipLowerOsmIds?: ReadonlySet<number>,
   desnivelDepressedLookup?: ReadonlyMap<number, ReadonlyArray<SolvedGroupEdge>>,
   desnivelRoundaboutElevations?: ReadonlyArray<RoundaboutRingElevation>,
-  desnivelSkipLowerCrossings?: ReadonlyArray<{ osmId: number; wx: number; wz: number; radiusM: number }>
-): {
-  minY: number;
-  hasObstacle: boolean;
-  kind: string | null;
-  baseObstacleY: number;
-  reqClr: number;
-  obstacleOsmId: number;
-  obstacleRoadClass: number;
-  obstacleX: number;
-  obstacleZ: number;
-} {
+  desnivelSkipLowerCrossings?: ReadonlyArray<{ osmId: number; wx: number; wz: number; radiusM: number }>,
+  out?: ObstacleClearanceResult,
+  skipGridQuery = false
+): ObstacleClearanceResult {
   let minY = -Infinity;
   let hasObstacle = false;
   let kind: string | null = null;
@@ -1447,7 +1453,7 @@ function sampleObstacleClearanceAtPoint(
   };
 
   // 1. Ground vehicular roads (+5.5 m)
-  roadGrid.query(px, pz, selfHalfW + 12, roadScratch);
+  if (!skipGridQuery) roadGrid.query(px, pz, selfHalfW + 12, roadScratch);
   for (let i = 0; i < roadScratch.length; i++) {
     const o = roadScratch[i];
     if (o.isBridge || o.isTunnel || o.roadClass > MAX_VEHICULAR_ROAD_CLASS) continue;
@@ -1455,6 +1461,12 @@ function sampleObstacleClearanceAtPoint(
     // Skip lower roads that decisionDesnivel decided to sink beneath this at-grade upper span
     // (legacy/pedestrian fallback only; experimental vehicular a_nivel uses per-crossing checks below)
     if (desnivelSkipLowerOsmIds && desnivelSkipLowerOsmIds.has(o.osmId)) continue;
+    const pad = o.halfW + 0.65;
+    const qMinX = (px < bridgeCenterX ? px : bridgeCenterX) - pad;
+    const qMaxX = (px > bridgeCenterX ? px : bridgeCenterX) + pad;
+    const qMinZ = (pz < bridgeCenterZ ? pz : bridgeCenterZ) - pad;
+    const qMaxZ = (pz > bridgeCenterZ ? pz : bridgeCenterZ) + pad;
+    if (o.maxX < qMinX || o.minX > qMaxX || o.maxZ < qMinZ || o.minZ > qMaxZ) continue;
     const isAbutOsm = abutmentOsmIds.has(o.osmId);
     // Only skip a directly-connected abutment approach right inside the abutment zone
     if (isAbutOsm && distToNearestAbutment <= Math.max(o.halfW + selfHalfW + 1.5, 5.0)) {
@@ -1463,12 +1475,7 @@ function sampleObstacleClearanceAtPoint(
     if (experimental && isAbutOsm && distToNearestAbutment <= Math.max(o.halfW + selfHalfW + 3.0, 9.0)) {
       continue;
     }
-    const pad = o.halfW + 0.65;
     const padSq = pad * pad;
-    const qMinX = (px < bridgeCenterX ? px : bridgeCenterX) - pad;
-    const qMaxX = (px > bridgeCenterX ? px : bridgeCenterX) + pad;
-    const qMinZ = (pz < bridgeCenterZ ? pz : bridgeCenterZ) - pad;
-    const qMaxZ = (pz > bridgeCenterZ ? pz : bridgeCenterZ) + pad;
     const oxs = o.xs;
     const ozs = o.zs;
     for (let k = 0; k < oxs.length - 1; k++) {
@@ -1520,8 +1527,10 @@ function sampleObstacleClearanceAtPoint(
             if (sc.osmId !== o.osmId) continue;
             if (Math.hypot(qx - sc.wx, qz - sc.wz) <= sc.radiusM) {
               if (depEdges && depEdges.length > 0) {
-                const depNear = projectOntoSolvedEdgeSample(qx, qz, depEdges, Math.max(o.halfW + 2.5, 4.5));
-                if (depNear && depNear.y < depNear.groundY - 0.5) {
+                if (
+                  projectOntoSolvedEdgeSampleInto(qx, qz, depEdges, Math.max(o.halfW + 2.5, 4.5), _depSampleScratch) &&
+                  _depSampleScratch.y < _depSampleScratch.groundY - 0.5
+                ) {
                   skipHere = true;
                   break;
                 }
@@ -1539,8 +1548,9 @@ function sampleObstacleClearanceAtPoint(
           }
         }
         if (depEdges && depEdges.length > 0) {
-          const depSample = projectOntoSolvedEdgeSample(qx, qz, depEdges, 2.5);
-          if (depSample && depSample.y < ry) ry = depSample.y;
+          if (projectOntoSolvedEdgeSampleInto(qx, qz, depEdges, 2.5, _depSampleScratch) && _depSampleScratch.y < ry) {
+            ry = _depSampleScratch.y;
+          }
         }
         if (experimental && desnivelRoundaboutElevations && desnivelRoundaboutElevations.length > 0) {
           const rbHit = findRoundaboutRingAtPoint(desnivelRoundaboutElevations, qx, qz, o.osmId, 4.5);
@@ -1567,12 +1577,20 @@ function sampleObstacleClearanceAtPoint(
   }
 
   // 2. Rail lines (+6.0 m under soffit)
-  railGrid.query(px, pz, selfHalfW + 4, railScratch);
+  if (!skipGridQuery) railGrid.query(px, pz, selfHalfW + 4, railScratch);
   for (let i = 0; i < railScratch.length; i++) {
     const r = railScratch[i];
     if (r.isTunnel) continue;
-    const { dist } = pointToSegDistXZ(px, pz, r.ax, r.az, r.bx, r.bz);
-    if (dist <= 2.2) {
+    if (px < r.minX - 2.2 || px > r.maxX + 2.2 || pz < r.minZ - 2.2 || pz > r.maxZ + 2.2) continue;
+    const rvx = r.bx - r.ax;
+    const rvz = r.bz - r.az;
+    const rl2 = rvx * rvx + rvz * rvz;
+    let rt = rl2 > 1e-10 ? ((px - r.ax) * rvx + (pz - r.az) * rvz) / rl2 : 0;
+    if (rt < 0) rt = 0;
+    else if (rt > 1) rt = 1;
+    const rdx = px - (r.ax + rvx * rt);
+    const rdz = pz - (r.az + rvz * rt);
+    if (rdx * rdx + rdz * rdz <= 4.84) {
       update(
         r.baseY + BRIDGE_RAIL_CLEARANCE_M + BRIDGE_DECK_THICKNESS_M + 0.15,
         r.baseY,
@@ -1583,9 +1601,10 @@ function sampleObstacleClearanceAtPoint(
   }
 
   // 3. ALL rendered water bodies (+1.5 m under soffit)
-  waterGrid.query(px, pz, selfHalfW + 6, waterScratch);
+  if (!skipGridQuery) waterGrid.query(px, pz, selfHalfW + 6, waterScratch);
   for (let i = 0; i < waterScratch.length; i++) {
     const w = waterScratch[i];
+    if (px < w.minX - 6 || px > w.maxX + 6 || pz < w.minZ - 6 || pz > w.maxZ + 6) continue;
     if (w.isPolygon) {
       if (pointInWaterPolyXZ(px, pz, w.ptsDm, w.ox, w.oz)) {
         const wy = w.profile
@@ -1664,6 +1683,18 @@ function sampleObstacleClearanceAtPoint(
     }
   }
 
+  if (out) {
+    out.minY = minY;
+    out.hasObstacle = hasObstacle;
+    out.kind = kind;
+    out.baseObstacleY = baseObstacleY;
+    out.reqClr = reqClr;
+    out.obstacleOsmId = obstacleOsmId;
+    out.obstacleRoadClass = obstacleRoadClass;
+    out.obstacleX = obstacleX;
+    out.obstacleZ = obstacleZ;
+    return out;
+  }
   return { minY, hasObstacle, kind, baseObstacleY, reqClr, obstacleOsmId, obstacleRoadClass, obstacleX, obstacleZ };
 }
 
@@ -2877,6 +2908,17 @@ function solveSingleBridgeGroup(
     const roadScratch: WorldRoadSeg[] = [];
     const railScratch: WorldRailSeg[] = [];
     const waterScratch: WorldWaterObstacle[] = [];
+    const probeResultScratch: ObstacleClearanceResult = {
+      minY: -Infinity,
+      hasObstacle: false,
+      kind: null,
+      baseObstacleY: 0,
+      reqClr: 0,
+      obstacleOsmId: -1,
+      obstacleRoadClass: -1,
+      obstacleX: 0,
+      obstacleZ: 0,
+    };
     const distToNearestAbut = (wx: number, wz: number): number => {
       let best = Infinity;
       for (let i = 0; i < curRaw.abutmentPoints.length; i++) {
@@ -2928,6 +2970,10 @@ function solveSingleBridgeGroup(
             : [-probeHalfW, -er.seg.halfW * 0.5, 0, er.seg.halfW * 0.5, probeHalfW];
           const btx = dx / l;
           const btz = dz / l;
+          // Query spatial grids once per node with a radius covering all 5 lateral deck probes
+          roadGrid.query(nd.wx, nd.wz, probeHalfW + er.seg.halfW + 12, roadScratch);
+          railGrid.query(nd.wx, nd.wz, probeHalfW + er.seg.halfW + 4, railScratch);
+          waterGrid.query(nd.wx, nd.wz, probeHalfW + er.seg.halfW + 6, waterScratch);
           for (let oi = 0; oi < offsets.length; oi++) {
             const sx = nd.wx + px * offsets[oi];
             const sz = nd.wz + pz * offsets[oi];
@@ -2960,7 +3006,9 @@ function solveSingleBridgeGroup(
               desnivelOpts?.skipLowerOsmIds,
               desnivelOpts?.depressedLookup,
               desnivelOpts?.allRoundaboutElevations,
-              desnivelOpts?.skipLowerCrossings
+              desnivelOpts?.skipLowerCrossings,
+              probeResultScratch,
+              true
             );
             if (res.hasObstacle) {
               anyObstacle = true;
@@ -4646,16 +4694,21 @@ export function computeSmartBridgePillars(
 // Binding solved world groups onto a tile's local ConformedRoadProfile[]
 // ============================================================================
 
-function projectOntoSolvedEdgeSample(
+function projectOntoSolvedEdgeSampleInto(
   wx: number,
   wz: number,
   edges: ReadonlyArray<SolvedGroupEdge>,
-  maxDistM = 2.0
-): { y: number; groundY: number } | null {
+  maxDistM: number,
+  out: { y: number; groundY: number }
+): boolean {
   let bestDistSq = maxDistM * maxDistM;
   let bestFound = false;
   let bestY = 0;
   let bestGroundY = 0;
+  const minPx = wx - maxDistM;
+  const maxPx = wx + maxDistM;
+  const minPz = wz - maxDistM;
+  const maxPz = wz + maxDistM;
   for (let ei = 0; ei < edges.length; ei++) {
     const e = edges[ei];
     const xs = e.xs;
@@ -4665,8 +4718,10 @@ function projectOntoSolvedEdgeSample(
     for (let k = 0; k < xs.length - 1; k++) {
       const ax = xs[k];
       const bx = xs[k + 1];
+      if ((ax < minPx && bx < minPx) || (ax > maxPx && bx > maxPx)) continue;
       const az = zs[k];
       const bz = zs[k + 1];
+      if ((az < minPz && bz < minPz) || (az > maxPz && bz > maxPz)) continue;
       const vx = bx - ax;
       const vz = bz - az;
       const l2 = vx * vx + vz * vz;
@@ -4684,7 +4739,20 @@ function projectOntoSolvedEdgeSample(
       }
     }
   }
-  return bestFound ? { y: bestY, groundY: bestGroundY } : null;
+  if (!bestFound) return false;
+  out.y = bestY;
+  out.groundY = bestGroundY;
+  return true;
+}
+
+function projectOntoSolvedEdgeSample(
+  wx: number,
+  wz: number,
+  edges: ReadonlyArray<SolvedGroupEdge>,
+  maxDistM = 2.0
+): { y: number; groundY: number } | null {
+  const out = { y: 0, groundY: 0 };
+  return projectOntoSolvedEdgeSampleInto(wx, wz, edges, maxDistM, out) ? out : null;
 }
 
 function projectOntoSolvedEdge(

@@ -121,6 +121,7 @@ import {
   buildGreenClipObstacleIndex,
   clipCorridorGrassMedianQuad,
   clipGreenTriangleByBand,
+  hasGreenClipObstacleInAABB,
   type GreenClipObstacleIndex,
 } from '../experimental/recorteVerde';
 import {
@@ -1170,6 +1171,43 @@ export function buildRoadAndTunnelData(
   // In experimental mode, open bridge sidewalks & parapets on any outer edge segment crossed by
   // or colliding with a co-level non-bridge vehicular road (e.g. an exit/branch ramp leaving a
   // roundabout bridge deck or a frontage road departing side-by-side from the same junction).
+  const coLevelProfiles: Array<{
+    op: ConformedRoadProfile;
+    minX: number;
+    maxX: number;
+    minZ: number;
+    maxZ: number;
+    sX: number;
+    sZ: number;
+    eX: number;
+    eZ: number;
+  }> = [];
+  if (smoothSkirts) {
+    for (let oi = 0; oi < profiles.length; oi++) {
+      const op = profiles[oi];
+      if (op.isBridge || op.road.tunnel || op.road.roadClass > MAX_VEHICULAR_ROAD_CLASS || op.count < 2) continue;
+      let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+      for (let ok = 0; ok < op.count; ok++) {
+        const ox = op.xs[ok], oz = op.zs[ok];
+        if (ox < minX) minX = ox;
+        if (ox > maxX) maxX = ox;
+        if (oz < minZ) minZ = oz;
+        if (oz > maxZ) maxZ = oz;
+      }
+      const oLast = op.count - 1;
+      coLevelProfiles.push({
+        op,
+        minX: minX - op.halfW,
+        maxX: maxX + op.halfW,
+        minZ: minZ - op.halfW,
+        maxZ: maxZ + op.halfW,
+        sX: op.xs[0],
+        sZ: op.zs[0],
+        eX: op.xs[oLast],
+        eZ: op.zs[oLast],
+      });
+    }
+  }
   const isBridgeEdgeOpenByCoLevelRoad = (
     p0x: number,
     p0z: number,
@@ -1185,6 +1223,10 @@ export function buildRoadAndTunnelData(
     bEndX = Infinity,
     bEndZ = Infinity
   ): boolean => {
+    const eMinX = (p0x < p1x ? p0x : p1x) - outerPadM - 0.5;
+    const eMaxX = (p0x > p1x ? p0x : p1x) + outerPadM + 0.5;
+    const eMinZ = (p0z < p1z ? p0z : p1z) - outerPadM - 0.5;
+    const eMaxZ = (p0z > p1z ? p0z : p1z) + outerPadM + 0.5;
     const testSeg = (
       ax: number,
       az: number,
@@ -1195,6 +1237,8 @@ export function buildRoadAndTunnelData(
       hw: number,
       isAbutmentApproach = false
     ): boolean => {
+      if ((ax < eMinX - hw && bx < eMinX - hw) || (ax > eMaxX + hw && bx > eMaxX + hw)) return false;
+      if ((az < eMinZ - hw && bz < eMinZ - hw) || (az > eMaxZ + hw && bz > eMaxZ + hw)) return false;
       const vx = bx - ax;
       const vz = bz - az;
       const len = Math.hypot(vx, vz);
@@ -1226,15 +1270,15 @@ export function buildRoadAndTunnelData(
       }
       return false;
     };
-    for (let oi = 0; oi < profiles.length; oi++) {
-      const op = profiles[oi];
-      if (op.isBridge || op.road.tunnel || op.road.roadClass > MAX_VEHICULAR_ROAD_CLASS || op.count < 2) continue;
-      const oLast = op.count - 1;
+    for (let oi = 0; oi < coLevelProfiles.length; oi++) {
+      const cp = coLevelProfiles[oi];
+      if (cp.maxX < eMinX || cp.minX > eMaxX || cp.maxZ < eMinZ || cp.minZ > eMaxZ) continue;
+      const op = cp.op;
       const isApproach =
-        Math.hypot(op.xs[0] - bStartX, op.zs[0] - bStartZ) <= 2.2 ||
-        Math.hypot(op.xs[0] - bEndX, op.zs[0] - bEndZ) <= 2.2 ||
-        Math.hypot(op.xs[oLast] - bStartX, op.zs[oLast] - bStartZ) <= 2.2 ||
-        Math.hypot(op.xs[oLast] - bEndX, op.zs[oLast] - bEndZ) <= 2.2;
+        Math.hypot(cp.sX - bStartX, cp.sZ - bStartZ) <= 2.2 ||
+        Math.hypot(cp.sX - bEndX, cp.sZ - bEndZ) <= 2.2 ||
+        Math.hypot(cp.eX - bStartX, cp.eZ - bStartZ) <= 2.2 ||
+        Math.hypot(cp.eX - bEndX, cp.eZ - bEndZ) <= 2.2;
       for (let ok = 0; ok < op.count - 1; ok++) {
         if (
           testSeg(
@@ -1511,6 +1555,36 @@ export function buildJunctionGeometryAndMarkings(
     return bestY;
   };
 
+  const deckCheckProfiles: Array<{
+    pr: ConformedRoadProfile;
+    minX: number;
+    maxX: number;
+    minZ: number;
+    maxZ: number;
+  }> = [];
+  if (fixWinding && roadProfiles) {
+    for (let pi = 0; pi < roadProfiles.length; pi++) {
+      const pr = roadProfiles[pi];
+      if (!pr || pr.isBridge || pr.road.tunnel || pr.road.roadClass > MAX_VEHICULAR_ROAD_CLASS || pr.count < 2) continue;
+      let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+      for (let k = 0; k < pr.count; k++) {
+        const x = pr.xs[k], z = pr.zs[k];
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (z < minZ) minZ = z;
+        if (z > maxZ) maxZ = z;
+      }
+      deckCheckProfiles.push({
+        pr,
+        minX: minX - pr.halfW - 1.0,
+        maxX: maxX + pr.halfW + 1.0,
+        minZ: minZ - pr.halfW - 1.0,
+        maxZ: maxZ + pr.halfW + 1.0,
+      });
+    }
+  }
+  const deckQx = [0, 0, 0, 0];
+  const deckQz = [0, 0, 0, 0];
   for (let ji = 0; ji < junctions.length; ji++) {
     const j = junctions[ji];
     if (!j.ownedByTile) continue;
@@ -1526,11 +1600,18 @@ export function buildJunctionGeometryAndMarkings(
 
     const jHasSw = j.legs.some((l) => l.roadClass >= 1 && l.roadClass <= 3);
     const jSwPad = jHasSw ? SIDEWALK_WIDTH_M : 0;
+    const jDeckCandidates =
+      deckCheckProfiles.length > 0
+        ? deckCheckProfiles.filter(
+            (dp) => dp.maxX >= j.minX - 2 && dp.minX <= j.maxX + 2 && dp.maxZ >= j.minZ - 2 && dp.minZ <= j.maxZ + 2
+          )
+        : [];
     const hitsAdjacentRoadDeck = (sx: number, sz: number, refY: number): boolean => {
-      if (!fixWinding || !roadProfiles) return false;
-      for (let pi = 0; pi < roadProfiles.length; pi++) {
-        const pr = roadProfiles[pi];
-        if (!pr || pr.isBridge || pr.road.tunnel || pr.road.roadClass > MAX_VEHICULAR_ROAD_CLASS || pr.count < 2) continue;
+      if (jDeckCandidates.length === 0) return false;
+      for (let pi = 0; pi < jDeckCandidates.length; pi++) {
+        const dp = jDeckCandidates[pi];
+        if (sx < dp.minX || sx > dp.maxX || sz < dp.minZ || sz > dp.maxZ) continue;
+        const pr = dp.pr;
         for (let k = 0; k < pr.count - 1; k++) {
           const l0x = pr.xs[k] + pr.lOffX[k], l0z = pr.zs[k] + pr.lOffZ[k];
           const r0x = pr.xs[k] + pr.rOffX[k], r0z = pr.zs[k] + pr.rOffZ[k];
@@ -1544,9 +1625,9 @@ export function buildJunctionGeometryAndMarkings(
           if (sz < minZ || sz > maxZ) continue;
           const roadMidY = 0.5 * (pr.ys[k] + pr.ys[k + 1]);
           if (roadMidY > refY + 1.2 || roadMidY < refY - 3.2) continue;
-          const qx = [l0x, l1x, r1x, r0x];
-          const qz = [l0z, l1z, r1z, r0z];
-          if (pointInPolyXZ(sx, sz, qx, qz)) return true;
+          deckQx[0] = l0x; deckQx[1] = l1x; deckQx[2] = r1x; deckQx[3] = r0x;
+          deckQz[0] = l0z; deckQz[1] = l1z; deckQz[2] = r1z; deckQz[3] = r0z;
+          if (pointInPolyXZ(sx, sz, deckQx, deckQz)) return true;
         }
       }
       return false;
@@ -1899,28 +1980,80 @@ export function emitSubdividedConformedTri(
   maxEdgeSq: number,
   depth: number,
   greenClipIndex?: GreenClipObstacleIndex | null,
-  clipTrenchVoid = false
+  clipTrenchVoid = false,
+  knownObstacleFree = false
 ): void {
+  let skipClipCheck = knownObstacleFree;
   if (depth > 0) {
     const dabSq = (bx - ax) * (bx - ax) + (bz - az) * (bz - az);
     const dbcSq = (cx - bx) * (cx - bx) + (cz - bz) * (cz - bz);
     const dcaSq = (ax - cx) * (ax - cx) + (az - cz) * (az - cz);
-    if (dabSq > maxEdgeSq || dbcSq > maxEdgeSq || dcaSq > maxEdgeSq) {
-      const mx = (ax + bx) * 0.5;
-      const mz = (az + bz) * 0.5;
-      const my = sampleLocalTileHeightY(grid, tileSizeM, mx, mz) + yOffset;
-      const nx = (bx + cx) * 0.5;
-      const nz = (bz + cz) * 0.5;
-      const ny = sampleLocalTileHeightY(grid, tileSizeM, nx, nz) + yOffset;
-      const ox = (cx + ax) * 0.5;
-      const oz = (cz + az) * 0.5;
-      const oy = sampleLocalTileHeightY(grid, tileSizeM, ox, oz) + yOffset;
-      const nextDepth = depth - 1;
-      emitSubdividedConformedTri(buf, grid, tileSizeM, yOffset, ax, az, ay, mx, mz, my, ox, oz, oy, r, g, b, maxEdgeSq, nextDepth, greenClipIndex, clipTrenchVoid);
-      emitSubdividedConformedTri(buf, grid, tileSizeM, yOffset, mx, mz, my, bx, bz, by, nx, nz, ny, r, g, b, maxEdgeSq, nextDepth, greenClipIndex, clipTrenchVoid);
-      emitSubdividedConformedTri(buf, grid, tileSizeM, yOffset, ox, oz, oy, nx, nz, ny, cx, cz, cy, r, g, b, maxEdgeSq, nextDepth, greenClipIndex, clipTrenchVoid);
-      emitSubdividedConformedTri(buf, grid, tileSizeM, yOffset, mx, mz, my, nx, nz, ny, ox, oz, oy, r, g, b, maxEdgeSq, nextDepth, greenClipIndex, clipTrenchVoid);
-      return;
+    const maxSq = dabSq > dbcSq ? (dabSq > dcaSq ? dabSq : dcaSq) : (dbcSq > dcaSq ? dbcSq : dcaSq);
+    if (maxSq > maxEdgeSq) {
+      let shouldSplit = true;
+      let mx = 0, mz = 0, my = 0;
+      let nx = 0, nz = 0, ny = 0;
+      let ox = 0, oz = 0, oy = 0;
+      let midsComputed = false;
+
+      if (!skipClipCheck && greenClipIndex && maxSq <= 64.0 * 64.0) {
+        const minX = (ax < bx ? (ax < cx ? ax : cx) : (bx < cx ? bx : cx)) - 0.5;
+        const maxX = (ax > bx ? (ax > cx ? ax : cx) : (bx > cx ? bx : cx)) + 0.5;
+        const minZ = (az < bz ? (az < cz ? az : cz) : (bz < cz ? bz : cz)) - 0.5;
+        const maxZ = (az > bz ? (az > cz ? az : cz) : (bz > cz ? bz : cz)) + 0.5;
+        const minY = (ay < by ? (ay < cy ? ay : cy) : (by < cy ? by : cy)) - 0.6;
+        const maxY = (ay > by ? (ay > cy ? ay : cy) : (by > cy ? by : cy)) + 0.6;
+        if (
+          !hasGreenClipObstacleInAABB(minX, maxX, minZ, maxZ, minY, maxY, greenClipIndex, {
+            clipTrenchVoid,
+          })
+        ) {
+          skipClipCheck = true;
+        }
+      }
+
+      if (skipClipCheck) {
+        // Open area far from roads/bridges/trenches: only keep splitting if edges > 16 m
+        // or midpoint terrain curvature deviates > 0.08 m from the flat triangle plane.
+        if (maxSq <= 16.0 * 16.0) {
+          mx = (ax + bx) * 0.5;
+          mz = (az + bz) * 0.5;
+          my = sampleLocalTileHeightY(grid, tileSizeM, mx, mz) + yOffset;
+          nx = (bx + cx) * 0.5;
+          nz = (bz + cz) * 0.5;
+          ny = sampleLocalTileHeightY(grid, tileSizeM, nx, nz) + yOffset;
+          ox = (cx + ax) * 0.5;
+          oz = (cz + az) * 0.5;
+          oy = sampleLocalTileHeightY(grid, tileSizeM, ox, oz) + yOffset;
+          midsComputed = true;
+          const errAB = Math.abs(my - (ay + by) * 0.5);
+          const errBC = Math.abs(ny - (by + cy) * 0.5);
+          const errCA = Math.abs(oy - (cy + ay) * 0.5);
+          if (errAB <= 0.08 && errBC <= 0.08 && errCA <= 0.08) {
+            shouldSplit = false;
+          }
+        }
+      }
+
+      if (shouldSplit) {
+        if (!midsComputed) {
+          mx = (ax + bx) * 0.5;
+          mz = (az + bz) * 0.5;
+          my = sampleLocalTileHeightY(grid, tileSizeM, mx, mz) + yOffset;
+          nx = (bx + cx) * 0.5;
+          nz = (bz + cz) * 0.5;
+          ny = sampleLocalTileHeightY(grid, tileSizeM, nx, nz) + yOffset;
+          ox = (cx + ax) * 0.5;
+          oz = (cz + az) * 0.5;
+          oy = sampleLocalTileHeightY(grid, tileSizeM, ox, oz) + yOffset;
+        }
+        const nextDepth = depth - 1;
+        emitSubdividedConformedTri(buf, grid, tileSizeM, yOffset, ax, az, ay, mx, mz, my, ox, oz, oy, r, g, b, maxEdgeSq, nextDepth, greenClipIndex, clipTrenchVoid, skipClipCheck);
+        emitSubdividedConformedTri(buf, grid, tileSizeM, yOffset, mx, mz, my, bx, bz, by, nx, nz, ny, r, g, b, maxEdgeSq, nextDepth, greenClipIndex, clipTrenchVoid, skipClipCheck);
+        emitSubdividedConformedTri(buf, grid, tileSizeM, yOffset, ox, oz, oy, nx, nz, ny, cx, cz, cy, r, g, b, maxEdgeSq, nextDepth, greenClipIndex, clipTrenchVoid, skipClipCheck);
+        emitSubdividedConformedTri(buf, grid, tileSizeM, yOffset, mx, mz, my, nx, nz, ny, ox, oz, oy, r, g, b, maxEdgeSq, nextDepth, greenClipIndex, clipTrenchVoid, skipClipCheck);
+        return;
+      }
     }
   }
 
@@ -1944,7 +2077,7 @@ export function emitSubdividedConformedTri(
   const fny = normY / len;
   const fnz = normZ / len;
 
-  if (greenClipIndex) {
+  if (greenClipIndex && !skipClipCheck) {
     const clipped = clipGreenTriangleByBand(
       ax, ay, az, bx, by, bz, cx, cy, cz, greenClipIndex, { clipTrenchVoid }
     );

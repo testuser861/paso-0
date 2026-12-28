@@ -395,6 +395,77 @@ export function isWithinGreenClipBand(
 }
 
 /**
+ * Fast zero-allocation check for whether any obstacle triangle or (optionally) depressed
+ * trench corridor intersects the given XZ AABB and vertical Y band. Used to skip fine
+ * subdivision and Clipper calls on open park/forest triangles far from roads and trenches.
+ */
+export function hasGreenClipObstacleInAABB(
+  minX: number,
+  maxX: number,
+  minZ: number,
+  maxZ: number,
+  minY: number,
+  maxY: number,
+  index: GreenClipObstacleIndex,
+  options?: { clipTrenchVoid?: boolean }
+): boolean {
+  const triCount = index.tris.length;
+  const checkDep = Boolean(options?.clipTrenchVoid && index.depressedSegs.length > 0);
+  if (triCount === 0 && !checkDep) return false;
+
+  const invCell = 1 / index.cellSizeM;
+  const gx0 = Math.floor(minX * invCell);
+  const gx1 = Math.floor(maxX * invCell);
+  const gz0 = Math.floor(minZ * invCell);
+  const gz1 = Math.floor(maxZ * invCell);
+
+  if (triCount > 0) {
+    const stamps = nextTriStamp(triCount);
+    const token = greenTriStampToken;
+    for (let gx = gx0; gx <= gx1; gx++) {
+      for (let gz = gz0; gz <= gz1; gz++) {
+        const bucket = index.cells.get(cellKey(gx, gz));
+        if (!bucket) continue;
+        for (let bi = 0; bi < bucket.length; bi++) {
+          const ti = bucket[bi];
+          if (stamps[ti] === token) continue;
+          stamps[ti] = token;
+          const t = index.tris[ti];
+          if (t.maxX < minX || t.minX > maxX || t.maxZ < minZ || t.minZ > maxZ) continue;
+          if (!isWithinGreenClipBand(minY, maxY, t.minY, t.maxY, t.isBridge)) continue;
+          return true;
+        }
+      }
+    }
+  }
+
+  if (checkDep) {
+    const depStamps = nextDepStamp(index.depressedSegs.length);
+    const depToken = greenDepStampToken;
+    for (let gx = gx0; gx <= gx1; gx++) {
+      for (let gz = gz0; gz <= gz1; gz++) {
+        const bucket = index.depCells.get(cellKey(gx, gz));
+        if (!bucket) continue;
+        for (let bi = 0; bi < bucket.length; bi++) {
+          const si = bucket[bi];
+          if (depStamps[si] === depToken) continue;
+          depStamps[si] = depToken;
+          const s = index.depressedSegs[si];
+          if (s.maxX < minX || s.minX > maxX || s.maxZ < minZ || s.minZ > maxZ) continue;
+          const depMinY = s.ay < s.by ? s.ay : s.by;
+          const depMaxY = s.ay > s.by ? s.ay : s.by;
+          if (maxY >= depMinY - GREEN_TRENCH_VOID_BELOW_M && minY <= depMaxY + GREEN_TRENCH_VOID_ABOVE_M) {
+            return true;
+          }
+        }
+      }
+    }
+  }
+
+  return false;
+}
+
+/**
  * Clips a single green triangle (in XZ with vertex heights ay/by/cy) against overlapping
  * road/intersection/bridge/sidewalk triangles in the matching vertical Y band, and optionally
  * against open-cut depressed trench corridors.

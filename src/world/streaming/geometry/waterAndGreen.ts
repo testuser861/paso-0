@@ -574,9 +574,9 @@ export function buildGreenGeometryData(
   green: ReadonlyArray<TileGreenArea>,
   grid: DecodedHeightGrid,
   tileSizeM: number,
-  maxEdgeM = 4.0,
+  maxEdgeM = 8.0,
   corridorInfo?: CorridorAnalysisResult | null,
-  maxDepth = 6,
+  maxDepth = 5,
   greenClipIndex?: GreenClipObstacleIndex | null
 ): RawNonIndexedGeometryData | null {
   const buf = makeFastLayerBuf(8192);
@@ -587,8 +587,11 @@ export function buildGreenGeometryData(
     const r = g.kind === 0 ? 0.34 : g.kind === 1 ? 0.28 : 0.30;
     const gr = g.kind === 0 ? 0.56 : g.kind === 1 ? 0.62 : 0.52;
     const b = g.kind === 0 ? 0.30 : g.kind === 1 ? 0.26 : 0.24;
-    // Conformed tightly onto the road-graded heightfield (edges <= 4 m) at +0.02 m
-    appendPolygonFlat(buf, g.ptsDm, grid, tileSizeM, 0.02, r, gr, b, true, maxEdgeM, maxDepth, greenClipIndex, g.kind === 2);
+    // Parks conform at <= 8 m; broad forests (kind === 2) conform at <= 12 m.
+    // Triangles near roads, bridges, or depressed trenches still run exact Clipper2 subtraction.
+    const polyMaxEdgeM = g.kind === 2 ? Math.max(maxEdgeM, 12.0) : maxEdgeM;
+    const polyMaxDepth = g.kind === 2 ? Math.min(maxDepth, 4) : maxDepth;
+    appendPolygonFlat(buf, g.ptsDm, grid, tileSizeM, 0.02, r, gr, b, true, polyMaxEdgeM, polyMaxDepth, greenClipIndex, g.kind === 2);
   }
   appendCorridorMediansToBuf(buf, corridorInfo, 'grass', greenClipIndex);
   return finalizeFastLayerBuf(buf);
