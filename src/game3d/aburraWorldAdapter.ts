@@ -22,6 +22,13 @@ import {
   type StuckTileEvent,
   type ZoneBuildTimingSummary,
 } from './AburraStreamingWorld';
+import {
+  clampStreamingDt,
+  createStreamingSyncGateState,
+  resolveMicroDetailCullDistM,
+  resolveTreeLodScale,
+  shouldRunStreamingSync,
+} from './aburraPerf';
 import { StartupProgressAggregator } from './startupProgress';
 import type { TextureCompressionCaps } from './textureCompression';
 import type { BuildingShadowContext } from '../game/buildingShadowCull';
@@ -207,6 +214,17 @@ function createDummyPrecompileGroup(materials: AburraMaterialBundle): {
     materials.roofs,
     materials.windows,
     materials.buildingsSimple,
+    materials.midTerrain,
+    materials.midGreen,
+    materials.midPlazas,
+    materials.midSidewalks,
+    materials.midRoads,
+    materials.midIntersections,
+    materials.midRoadMarkings,
+    materials.midBridges,
+    materials.midRetainingWalls,
+    materials.midWater,
+    materials.midRail,
   ];
   const seen = new Set<THREE.Material>();
   for (let i = 0; i < matList.length; i++) {
@@ -332,6 +350,8 @@ export function createValleWorldProps3D(
   let lastFocusX = 0;
   let lastFocusZ = 0;
   let hasLastFocus = false;
+  let lastFocusNowMs = 0;
+  const syncGate = createStreamingSyncGateState();
   let teleportFocusLock: { x: number; z: number; untilMs: number } | null = null;
   const loadedTilesScratch: TileData[] = [];
 
@@ -894,19 +914,23 @@ export function createValleWorldProps3D(
       let vz = 0;
       let movingFast = false;
 
+      let forceSync = false;
       if (teleportFocusLock) {
         const distToLock = Math.hypot(_camWorldPos.x - teleportFocusLock.x, _camWorldPos.z - teleportFocusLock.z);
         if (nowMs >= teleportFocusLock.untilMs || distToLock < 180) {
           teleportFocusLock = null;
+          forceSync = true;
         } else {
           focusX = teleportFocusLock.x;
           focusZ = teleportFocusLock.z;
+          forceSync = true;
         }
       }
 
       if (!teleportFocusLock) {
-        const rawVx = hasLastFocus ? (focusX - lastFocusX) * 60 : 0;
-        const rawVz = hasLastFocus ? (focusZ - lastFocusZ) * 60 : 0;
+        const dtSec = hasLastFocus ? clampStreamingDt((nowMs - lastFocusNowMs) / 1000) : 1 / 60;
+        const rawVx = hasLastFocus ? (focusX - lastFocusX) / dtSec : 0;
+        const rawVz = hasLastFocus ? (focusZ - lastFocusZ) / dtSec : 0;
         const speed = Math.hypot(rawVx, rawVz);
         vx = speed > 120 ? 0 : rawVx;
         vz = speed > 120 ? 0 : rawVz;
@@ -915,11 +939,28 @@ export function createValleWorldProps3D(
 
       lastFocusX = focusX;
       lastFocusZ = focusZ;
+      lastFocusNowMs = nowMs;
       hasLastFocus = true;
 
-      streamer.update(focusX, focusZ, vx, vz, movingFast);
-      world.syncFromStreamer(focusX, focusZ);
+      if (shouldRunStreamingSync(syncGate, focusX, focusZ, movingFast, nowMs, forceSync)) {
+        streamer.update(focusX, focusZ, vx, vz, movingFast);
+        world.syncFromStreamer(focusX, focusZ);
+      }
       world.flushBuildQueue(DEFAULT_MAX_TILES_PER_FRAME, DEFAULT_UPLOAD_BUDGET_MS);
+
+      const tileSize = streamer.getManifest()?.tileSize ?? 500;
+      const tileHalfDiag = tileSize * Math.SQRT1_2;
+      const resScale =
+        budgets?.resolutionScale ??
+        (preset === 'low' ? 0.65 : preset === 'medium' ? 0.5 : 1.0);
+      const detailCullDistM = resolveMicroDetailCullDistM(preset, dynamicLodScale, resScale);
+      const furnitureCullDistM = Math.max(
+        (budgets?.lampCullDistM ?? 220) + tileHalfDiag,
+        620
+      );
+      world.updateDetailCulling(focusX, focusZ, detailCullDistM, furnitureCullDistM);
+      world.setTreeLodScale(resolveTreeLodScale(dynamicLodScale, resScale));
+
       const frustumM = budgets?.shadowFrustumM ?? 60;
       const castDistM = (budgets?.shadowCastChunkDistM ?? frustumM + 55) * Math.max(0.5, dynamicLodScale);
       const sFocusX = shadowCtx?.focusX ?? focusX;
@@ -927,7 +968,17 @@ export function createValleWorldProps3D(
       const sSunX = shadowCtx?.sunDirX ?? _sunDir.x;
       const sSunZ = shadowCtx?.sunDirZ ?? _sunDir.z;
       const activeShadows = shadowsEnabled && (budgets ? budgets.shadowMapSize > 0 : true);
-      world.updateShadows(sFocusX, sFocusZ, sSunX, sSunZ, frustumM, castDistM, activeShadows);
+      const allowFurnitureShadows = (budgets?.shadowMapSize ?? 1024) > 512;
+      world.updateShadows(
+        sFocusX,
+        sFocusZ,
+        sSunX,
+        sSunZ,
+        frustumM,
+        castDistM,
+        activeShadows,
+        allowFurnitureShadows
+      );
       world.updateTrees(cameraOrPos, nowMs);
       world.updateInvariantOverlayFocus(lastFocusX, lastFocusZ);
       lastWorldStats = world.getStats();

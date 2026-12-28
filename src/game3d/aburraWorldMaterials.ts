@@ -42,6 +42,18 @@ export interface AburraMaterialBundle {
   lampBulb?: THREE.Material;
   signalTrim?: THREE.Material;
   signalLens?: THREE.Material;
+  // Lightweight Lambert/opaque materials for distant `mid` tiles (>= 750m away)
+  midTerrain?: THREE.Material;
+  midRoads?: THREE.Material;
+  midIntersections?: THREE.Material;
+  midRoadMarkings?: THREE.Material;
+  midBridges?: THREE.Material;
+  midRetainingWalls?: THREE.Material;
+  midWater?: THREE.Material;
+  midGreen?: THREE.Material;
+  midPlazas?: THREE.Material;
+  midSidewalks?: THREE.Material;
+  midRail?: THREE.Material;
   props?: AburraPropGeometries;
   /** Optional environment uniform updater (no-op for headless test bundles). */
   updateEnvironment?: (timeSec: number, nightAmount: number, rainAmount: number) => void;
@@ -108,7 +120,20 @@ export function createAburraWorldMaterials(
     )
   );
 
-  const baseTerrain = terrain;
+  // Distant coarse base terrain (up to 8-10 km) skips bumpMap derivatives & custom cavity-AO ALU
+  // while keeping identical grass texture, vertex colors, roughness, and PBR lighting response.
+  const baseTerrain = track(
+    new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      vertexColors: true,
+      map: textures.grassMap,
+      roughness: 0.92,
+      metalness: 0.0,
+      polygonOffset: true,
+      polygonOffsetFactor: 4,
+      polygonOffsetUnits: 4,
+    })
+  );
 
   const roads = track(
     enhanceWorldStandardMaterial(
@@ -611,6 +636,102 @@ export function createAburraWorldMaterials(
   retainingWalls.shadowSide = THREE.DoubleSide;
   rail.shadowSide = THREE.DoubleSide;
 
+  // Lightweight mid-ring materials (>= 750m away, ~1-3 px tall at 640x360 internal res).
+  // Eliminates bump derivatives, roughness fetches, Fresnel, envMap lookups, and transparent river flow.
+  const midTerrain = baseTerrain;
+  const midGreen = track(
+    new THREE.MeshLambertMaterial({
+      color: 0xffffff,
+      vertexColors: true,
+      map: textures.grassMap,
+      polygonOffset: true,
+      polygonOffsetFactor: 2,
+      polygonOffsetUnits: 2,
+    })
+  );
+  const midPlazas = track(
+    new THREE.MeshLambertMaterial({
+      color: 0xf2ebe0,
+      vertexColors: true,
+      map: textures.cobbleMap,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+    })
+  );
+  const midSidewalks = track(
+    new THREE.MeshLambertMaterial({
+      color: 0xe6dfd3,
+      vertexColors: true,
+      map: textures.cobbleMap,
+      polygonOffset: true,
+      polygonOffsetFactor: -3,
+      polygonOffsetUnits: -3,
+    })
+  );
+  const midRoads = track(
+    new THREE.MeshLambertMaterial({
+      color: 0xffffff,
+      vertexColors: true,
+      map: textures.asphaltMap,
+      polygonOffset: true,
+      polygonOffsetFactor: -4,
+      polygonOffsetUnits: -4,
+    })
+  );
+  const midIntersections = track(
+    new THREE.MeshLambertMaterial({
+      color: 0xffffff,
+      vertexColors: true,
+      map: textures.asphaltPlainMap,
+      polygonOffset: true,
+      polygonOffsetFactor: -6,
+      polygonOffsetUnits: -6,
+    })
+  );
+  const midRoadMarkings = track(
+    new THREE.MeshLambertMaterial({
+      color: 0xffffff,
+      vertexColors: true,
+      polygonOffset: true,
+      polygonOffsetFactor: -8,
+      polygonOffsetUnits: -8,
+    })
+  );
+  const midBridges = track(
+    new THREE.MeshLambertMaterial({
+      color: 0xffffff,
+      vertexColors: true,
+      map: textures.asphaltPlainMap,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+    })
+  );
+  const midRetainingWalls = track(
+    new THREE.MeshLambertMaterial({
+      color: 0xffffff,
+      vertexColors: true,
+      map: retainingWallMap,
+    })
+  );
+  const midRail = track(
+    new THREE.MeshLambertMaterial({
+      color: 0xd4d4d8,
+      vertexColors: true,
+    })
+  );
+  const midWater = track(
+    new THREE.MeshLambertMaterial({
+      color: 0x0e7490,
+      emissive: 0x062d38,
+      emissiveIntensity: 0.2,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+    })
+  );
+
   return {
     terrain,
     baseTerrain,
@@ -637,6 +758,17 @@ export function createAburraWorldMaterials(
     lampBulb,
     signalTrim,
     signalLens,
+    midTerrain,
+    midRoads,
+    midIntersections,
+    midRoadMarkings,
+    midBridges,
+    midRetainingWalls,
+    midWater,
+    midGreen,
+    midPlazas,
+    midSidewalks,
+    midRail,
     props,
     updateEnvironment: (() => {
       let lastNightBucket = -1;

@@ -3,6 +3,7 @@ import { setDynamicSurfaceProvider, setDynamicSurfaceRoadSegments } from '../gam
 import { setDynamicDrivableSegments } from '../game/populationStreaming';
 import { StaticColliderIndex } from '../game/staticColliderIndex';
 import { shouldBuildingChunkCastShadow } from '../game/buildingShadowCull';
+import { shouldShowTileMicroDetail, shouldShowTileStreetFurniture } from './aburraPerf';
 import type { RoadNode, RoadSegment } from '../game/types';
 import {
   BASE_CELLS_PER_SIDE,
@@ -162,6 +163,11 @@ interface TileRig {
   trees: TileTreeInput[];
   isParkMask: Uint8Array | null;
   shadowCasters: THREE.Object3D[];
+  furnitureShadowCasters: THREE.Object3D[];
+  detailMeshes: THREE.Object3D[];
+  furnitureMeshes: THREE.Object3D[];
+  detailVisible: boolean;
+  furnitureVisible: boolean;
   shadowsActive: boolean;
   junctionDebug?: JunctionDebugData;
   junctionSummaries?: DiagnosticJunctionSummary[];
@@ -461,7 +467,7 @@ export class AburraStreamingWorld {
   private readonly baseRigs = new Map<string, BaseSupertileRig>();
   private readonly lodRigs = new Map<string, LodSupertileRig>();
   private readonly buildQueue: BuildJob[] = [];
-  private readonly queuedJobKeys = new Set<string>();
+  private readonly queuedJobsByKey = new Map<string, BuildJob>();
 
   // Async geometry worker pool & IndexedDB cache (enabled via options.useGeometryWorkers or options.geometryPool)
   private readonly useAsyncTileBuilds: boolean;
@@ -557,6 +563,19 @@ export class AburraStreamingWorld {
   private treeSystem: TreeSystem | null = null;
   private ownsTreeSystem = false;
   private lastShadowsEnabled = true;
+  private lastAllowFurnitureShadows = true;
+  private shadowStateDirty = true;
+  private lastShadowFocusX = NaN;
+  private lastShadowFocusZ = NaN;
+  private lastShadowSunX = NaN;
+  private lastShadowSunZ = NaN;
+  private lastShadowFrustumM = NaN;
+  private lastShadowCastDistM = NaN;
+  private detailCullDirty = true;
+  private lastDetailFocusX = NaN;
+  private lastDetailFocusZ = NaN;
+  private lastDetailCullDistM = NaN;
+  private lastFurnitureCullDistM = NaN;
   private readonly debugPolyMat = new THREE.LineBasicMaterial({
     color: 0x22d3ee,
     depthTest: true,
@@ -1043,15 +1062,13 @@ export class AburraStreamingWorld {
 
   private enqueueJob(job: BuildJob): void {
     const jobKey = `${job.kind}:${job.key}`;
-    if (this.queuedJobKeys.has(jobKey)) {
-      const existing = this.buildQueue.find((j) => `${j.kind}:${j.key}` === jobKey);
-      if (existing) {
-        if (job.priority < existing.priority) existing.priority = job.priority;
-        if (job.targetRing) existing.targetRing = job.targetRing;
-      }
+    const existing = this.queuedJobsByKey.get(jobKey);
+    if (existing) {
+      if (job.priority < existing.priority) existing.priority = job.priority;
+      if (job.targetRing) existing.targetRing = job.targetRing;
       return;
     }
-    this.queuedJobKeys.add(jobKey);
+    this.queuedJobsByKey.set(jobKey, job);
     this.buildQueue.push(job);
   }
 
@@ -1534,14 +1551,16 @@ export class AburraStreamingWorld {
 
     // 2. Process base / lod / terrainNormals (and sync tiles if workers disabled)
     if (this.buildQueue.length > 0) {
-      this.buildQueue.sort((a, b) => a.priority - b.priority);
+      if (this.buildQueue.length > 1) {
+        this.buildQueue.sort((a, b) => a.priority - b.priority);
+      }
       while (this.buildQueue.length > 0) {
         const next = this.buildQueue[0];
         if (next.kind === 'tile' && tilesBuilt >= maxTiles) break;
         if (totalBuilt > 0 && this.nowMs() - t0 >= maxMs) break;
 
         const job = this.buildQueue.shift()!;
-        this.queuedJobKeys.delete(`${job.kind}:${job.key}`);
+        this.queuedJobsByKey.delete(`${job.kind}:${job.key}`);
 
         if (job.kind === 'tile') {
           const ring = job.targetRing ?? this.desiredTileRings.get(job.key);
@@ -1665,6 +1684,9 @@ export class AburraStreamingWorld {
     const geometries: THREE.BufferGeometry[] = [];
     const instancedMeshes: THREE.InstancedMesh[] = [];
     const shadowCasters: THREE.Object3D[] = [];
+    const furnitureShadowCasters: THREE.Object3D[] = [];
+    const detailMeshes: THREE.Object3D[] = [];
+    const furnitureMeshes: THREE.Object3D[] = [];
     let tileTrees: TileTreeInput[] = [];
     let tileIsParkMask: Uint8Array | null = null;
     const spriteMaterials: THREE.SpriteMaterial[] = [];
@@ -1676,7 +1698,8 @@ export class AburraStreamingWorld {
       withLodWinAttr = false,
       renderOrder = 0,
       castShadow = false,
-      receiveShadow = true
+      receiveShadow = true,
+      targetList?: THREE.Object3D[]
     ): void => {
       if (!geomData) return;
       const geom = this.trackGeometry(createNonIndexedBufferGeometry(geomData));
@@ -1692,6 +1715,9 @@ export class AburraStreamingWorld {
       group.add(mesh);
       if (castShadow) {
         shadowCasters.push(mesh);
+      }
+      if (targetList) {
+        targetList.push(mesh);
       }
     };
 
@@ -1729,11 +1755,12 @@ export class AburraStreamingWorld {
         bulbsInst.instanceMatrix.needsUpdate = true;
         lampsInst.computeBoundingSphere();
         bulbsInst.computeBoundingSphere();
-        lampsInst.castShadow = this.lastShadowsEnabled;
+        lampsInst.castShadow = this.lastShadowsEnabled && this.lastAllowFurnitureShadows;
         lampsInst.receiveShadow = true;
         group.add(lampsInst, bulbsInst);
         instancedMeshes.push(lampsInst, bulbsInst);
-        shadowCasters.push(lampsInst);
+        furnitureMeshes.push(lampsInst, bulbsInst);
+        furnitureShadowCasters.push(lampsInst);
       }
 
       if (
@@ -1782,13 +1809,14 @@ export class AburraStreamingWorld {
         postsInst.computeBoundingSphere();
         trimsInst.computeBoundingSphere();
         lensesInst.computeBoundingSphere();
-        postsInst.castShadow = this.lastShadowsEnabled;
+        postsInst.castShadow = this.lastShadowsEnabled && this.lastAllowFurnitureShadows;
         postsInst.receiveShadow = true;
-        trimsInst.castShadow = this.lastShadowsEnabled;
+        trimsInst.castShadow = this.lastShadowsEnabled && this.lastAllowFurnitureShadows;
         trimsInst.receiveShadow = true;
         group.add(postsInst, trimsInst, lensesInst);
         instancedMeshes.push(postsInst, trimsInst, lensesInst);
-        shadowCasters.push(postsInst, trimsInst);
+        furnitureMeshes.push(postsInst, trimsInst, lensesInst);
+        furnitureShadowCasters.push(postsInst, trimsInst);
       }
     };
 
@@ -1807,10 +1835,14 @@ export class AburraStreamingWorld {
 
     const terrainGeom = this.trackGeometry(createIndexedBufferGeometry(bundle.terrain));
     geometries.push(terrainGeom);
-    const terrainMesh = new THREE.Mesh(terrainGeom, this.materials.terrain);
+    const terrainMat =
+      ring === 'mid'
+        ? (this.materials.midTerrain ?? this.materials.baseTerrain)
+        : this.materials.terrain;
+    const terrainMesh = new THREE.Mesh(terrainGeom, terrainMat);
     terrainMesh.name = 'terrain';
     terrainMesh.renderOrder = -1;
-    terrainMesh.receiveShadow = true;
+    terrainMesh.receiveShadow = ring === 'near';
     terrainMesh.castShadow = false;
     terrainMesh.matrixAutoUpdate = false;
     terrainMesh.updateMatrix();
@@ -1884,42 +1916,58 @@ export class AburraStreamingWorld {
       addMesh(bundle.windows, this.materials.windows, 'buildings-windows', false, 0, false, false);
       mountTileProps(bundle.props, true);
     } else if (bundle.ring === 'mid') {
-      addMesh(bundle.green, this.materials.green, 'green', false, 0, false, true);
-      addMesh(bundle.plazas, plazaMat, 'plazas', false, 1, false, true);
-      addMesh(bundle.footpaths ?? null, plazaMat, 'footpaths', false, 1, false, true);
-      addMesh(bundle.roads, this.materials.roads, 'roads', false, 2, false, true);
+      const midGreenMat = this.materials.midGreen ?? this.materials.green;
+      const midPlazaMat = this.materials.midPlazas ?? plazaMat;
+      const midSidewalkMat = this.materials.midSidewalks ?? sidewalkMat;
+      const midRoadsMat = this.materials.midRoads ?? this.materials.roads;
+      const midIntersectionsMat =
+        this.materials.midIntersections ?? this.materials.intersections ?? this.materials.bridges;
+      const midRoadMarkingsMat =
+        this.materials.midRoadMarkings ?? this.materials.roadMarkings ?? this.materials.tunnelPortals;
+      const midBridgesMat = this.materials.midBridges ?? this.materials.bridges;
+      const midRetainingWallsMat =
+        this.materials.midRetainingWalls ?? this.materials.retainingWalls ?? this.materials.tunnelPortals;
+      const midWaterMat = this.materials.midWater ?? this.materials.water;
+      const midRailMat = this.materials.midRail ?? this.materials.rail;
+
+      addMesh(bundle.green, midGreenMat, 'green', false, 0, false, false);
+      addMesh(bundle.plazas, midPlazaMat, 'plazas', false, 1, false, false);
+      addMesh(bundle.footpaths ?? null, midPlazaMat, 'footpaths', false, 1, false, false, detailMeshes);
+      addMesh(bundle.roads, midRoadsMat, 'roads', false, 2, false, false);
       addMesh(
         bundle.intersections ?? null,
-        this.materials.intersections ?? this.materials.bridges,
+        midIntersectionsMat,
         'intersections',
         false,
         2,
         false,
-        true
+        false
       );
       addMesh(
         bundle.roadMarkings ?? null,
-        this.materials.roadMarkings ?? this.materials.tunnelPortals,
+        midRoadMarkingsMat,
         'road-markings',
         false,
         3,
         false,
-        true
+        false,
+        detailMeshes
       );
-      addMesh(bundle.sidewalks, sidewalkMat, 'sidewalks', false, 3, false, true);
-      addMesh(bundle.bridges, this.materials.bridges, 'bridges', false, 3, true, true);
+      addMesh(bundle.sidewalks, midSidewalkMat, 'sidewalks', false, 3, false, false, detailMeshes);
+      addMesh(bundle.bridges, midBridgesMat, 'bridges', false, 3, false, false);
       addMesh(
         bundle.retainingWalls ?? null,
-        this.materials.retainingWalls ?? this.materials.tunnelPortals,
+        midRetainingWallsMat,
         'retaining-walls',
         false,
         4,
-        true,
-        true
+        false,
+        false,
+        detailMeshes
       );
-      addMesh(bundle.water, this.materials.water, 'water', false, 1, false, false);
-      addMesh(bundle.rail, this.materials.rail, 'rail', false, 2, true, true);
-      addMesh(bundle.buildingsSimple, this.materials.buildingsSimple, 'buildings-simple', true, 0, true, true);
+      addMesh(bundle.water, midWaterMat, 'water', false, 1, false, false);
+      addMesh(bundle.rail, midRailMat, 'rail', false, 2, false, false);
+      addMesh(bundle.buildingsSimple, this.materials.buildingsSimple, 'buildings-simple', true, 0, false, false);
       mountTileProps(bundle.props, false);
     }
 
@@ -1963,6 +2011,11 @@ export class AburraStreamingWorld {
       trees: tileTrees,
       isParkMask: tileIsParkMask,
       shadowCasters,
+      furnitureShadowCasters,
+      detailMeshes,
+      furnitureMeshes,
+      detailVisible: true,
+      furnitureVisible: true,
       shadowsActive: this.lastShadowsEnabled,
       junctionDebug,
       plantaUnificadaDebug,
@@ -1978,6 +2031,8 @@ export class AburraStreamingWorld {
       this.attachPlantaUnificadaDebug(rig);
     }
     this.tileRigs.set(key, rig);
+    this.shadowStateDirty = true;
+    this.detailCullDirty = true;
     this.cachedPickTargets = null;
     this.applyLabVisibilityToRig(rig);
     this.tileDesiredSinceMs.delete(key);
@@ -1997,6 +2052,8 @@ export class AburraStreamingWorld {
     if (!rig) return false;
 
     this.tileRigs.delete(key);
+    this.shadowStateDirty = true;
+    this.detailCullDirty = true;
     this.cachedPickTargets = null;
     this.rootGroup.remove(rig.group);
     rig.group.clear();
@@ -2102,7 +2159,8 @@ export class AburraStreamingWorld {
 
     const mesh = new THREE.Mesh(geometry, this.materials.baseTerrain);
     mesh.name = `aburra-base-mesh-${key}`;
-    mesh.receiveShadow = true;
+    // Distant base supertiles sit far outside the local shadow frustum (covered by near tiles).
+    mesh.receiveShadow = false;
     mesh.castShadow = false;
     mesh.matrixAutoUpdate = false;
     mesh.updateMatrix();
@@ -2477,7 +2535,7 @@ export class AburraStreamingWorld {
     for (let i = this.buildQueue.length - 1; i >= 0; i--) {
       const job = this.buildQueue[i];
       if (job.kind === 'tile') {
-        this.queuedJobKeys.delete(`${job.kind}:${job.key}`);
+        this.queuedJobsByKey.delete(`${job.kind}:${job.key}`);
         this.buildQueue.splice(i, 1);
       }
     }
@@ -2515,7 +2573,7 @@ export class AburraStreamingWorld {
     for (let i = this.buildQueue.length - 1; i >= 0; i--) {
       const job = this.buildQueue[i];
       if (job.kind === 'tile') {
-        this.queuedJobKeys.delete(`${job.kind}:${job.key}`);
+        this.queuedJobsByKey.delete(`${job.kind}:${job.key}`);
         this.buildQueue.splice(i, 1);
       }
     }
@@ -2915,7 +2973,7 @@ export class AburraStreamingWorld {
       for (let i = this.buildQueue.length - 1; i >= 0; i--) {
         const job = this.buildQueue[i];
         if (job.kind === 'tile' && job.key === key) {
-          this.queuedJobKeys.delete(`${job.kind}:${job.key}`);
+          this.queuedJobsByKey.delete(`${job.kind}:${job.key}`);
           this.buildQueue.splice(i, 1);
         }
       }
@@ -3623,12 +3681,39 @@ export class AburraStreamingWorld {
     sunDirZ: number,
     shadowFrustumM: number,
     shadowCastDistM: number,
-    shadowsEnabled: boolean
+    shadowsEnabled: boolean,
+    allowFurnitureShadows = true
   ): void {
+    const prevShadowsEnabled = this.lastShadowsEnabled;
+    const prevFurnitureAllowed = this.lastAllowFurnitureShadows;
     this.lastShadowsEnabled = shadowsEnabled;
-    if (this.treeSystem) {
+    this.lastAllowFurnitureShadows = allowFurnitureShadows;
+    if (this.treeSystem && prevShadowsEnabled !== shadowsEnabled) {
       this.treeSystem.setShadowsEnabled(shadowsEnabled);
     }
+
+    const focusDeltaSq =
+      (focusX - this.lastShadowFocusX) * (focusX - this.lastShadowFocusX) +
+      (focusZ - this.lastShadowFocusZ) * (focusZ - this.lastShadowFocusZ);
+    const unchanged =
+      !this.shadowStateDirty &&
+      prevShadowsEnabled === shadowsEnabled &&
+      prevFurnitureAllowed === allowFurnitureShadows &&
+      focusDeltaSq < 4.0 &&
+      Math.abs(sunDirX - this.lastShadowSunX) < 0.004 &&
+      Math.abs(sunDirZ - this.lastShadowSunZ) < 0.004 &&
+      Math.abs(shadowFrustumM - this.lastShadowFrustumM) < 0.5 &&
+      Math.abs(shadowCastDistM - this.lastShadowCastDistM) < 0.5;
+    if (unchanged) return;
+
+    this.shadowStateDirty = false;
+    this.lastShadowFocusX = focusX;
+    this.lastShadowFocusZ = focusZ;
+    this.lastShadowSunX = sunDirX;
+    this.lastShadowSunZ = sunDirZ;
+    this.lastShadowFrustumM = shadowFrustumM;
+    this.lastShadowCastDistM = shadowCastDistM;
+
     const tileSize = this.streamer.getManifest()?.tileSize ?? 500;
     const tileRadius = tileSize * Math.SQRT1_2;
 
@@ -3645,13 +3730,86 @@ export class AburraStreamingWorld {
         shadowCastDistM,
         shadowsEnabled
       );
-      if (rig.shadowsActive === castSh) return;
-      rig.shadowsActive = castSh;
-      const casters = rig.shadowCasters;
-      for (let i = 0; i < casters.length; i++) {
-        casters[i].castShadow = castSh;
+      const castFurnSh = castSh && allowFurnitureShadows && rig.furnitureVisible;
+      if (rig.shadowsActive !== castSh) {
+        rig.shadowsActive = castSh;
+        const casters = rig.shadowCasters;
+        for (let i = 0; i < casters.length; i++) {
+          casters[i].castShadow = castSh;
+        }
+      }
+      const furnCasters = rig.furnitureShadowCasters;
+      for (let i = 0; i < furnCasters.length; i++) {
+        if (furnCasters[i].castShadow !== castFurnSh) {
+          furnCasters[i].castShadow = castFurnSh;
+        }
       }
     });
+  }
+
+  /**
+   * Hides sub-pixel micro-detail layers on distant `mid` tiles (`road-markings`, `footpaths`,
+   * `sidewalks`, `retaining-walls`) and out-of-range street furniture on `near` tiles with
+   * hysteresis. Terrain, roads, intersections, bridges, water, rail, and buildings remain visible.
+   */
+  updateDetailCulling(
+    focusX: number,
+    focusZ: number,
+    detailCullDistM: number,
+    furnitureCullDistM: number
+  ): void {
+    const focusDeltaSq =
+      (focusX - this.lastDetailFocusX) * (focusX - this.lastDetailFocusX) +
+      (focusZ - this.lastDetailFocusZ) * (focusZ - this.lastDetailFocusZ);
+    if (
+      !this.detailCullDirty &&
+      focusDeltaSq < 144.0 &&
+      Math.abs(detailCullDistM - this.lastDetailCullDistM) < 10 &&
+      Math.abs(furnitureCullDistM - this.lastFurnitureCullDistM) < 10
+    ) {
+      return;
+    }
+
+    this.detailCullDirty = false;
+    this.lastDetailFocusX = focusX;
+    this.lastDetailFocusZ = focusZ;
+    this.lastDetailCullDistM = detailCullDistM;
+    this.lastFurnitureCullDistM = furnitureCullDistM;
+
+    this.tileRigs.forEach((rig) => {
+      const dx = rig.centerX - focusX;
+      const dz = rig.centerZ - focusZ;
+      const distSq = dx * dx + dz * dz;
+
+      if (rig.detailMeshes.length > 0) {
+        const showDetail = shouldShowTileMicroDetail(distSq, rig.detailVisible, detailCullDistM);
+        if (showDetail !== rig.detailVisible) {
+          rig.detailVisible = showDetail;
+          for (let i = 0; i < rig.detailMeshes.length; i++) {
+            rig.detailMeshes[i].visible = showDetail;
+          }
+        }
+      }
+
+      if (rig.furnitureMeshes.length > 0) {
+        const showFurniture = shouldShowTileStreetFurniture(
+          distSq,
+          rig.furnitureVisible,
+          furnitureCullDistM
+        );
+        if (showFurniture !== rig.furnitureVisible) {
+          rig.furnitureVisible = showFurniture;
+          for (let i = 0; i < rig.furnitureMeshes.length; i++) {
+            rig.furnitureMeshes[i].visible = showFurniture;
+          }
+          this.shadowStateDirty = true;
+        }
+      }
+    });
+  }
+
+  setTreeLodScale(scale: number): void {
+    this.treeSystem?.setLodScale(scale);
   }
 
   getTreeSystem(): TreeSystem | null {
@@ -3848,7 +4006,7 @@ export class AburraStreamingWorld {
     for (let i = 0; i < lodKeys.length; i++) this.unloadLodSupertile(lodKeys[i]);
 
     this.buildQueue.length = 0;
-    this.queuedJobKeys.clear();
+    this.queuedJobsByKey.clear();
     this.nearRoadSegmentsCache.length = 0;
     this.nearRoadNodesCache.length = 0;
     this.nearNodeGameYCache.clear();

@@ -675,10 +675,13 @@ export function createWorldTextures(
     caps: compressionCaps,
     flipY: false,
   });
+  // Secondary bump & roughness maps gain virtually nothing past 4x anisotropy at 720p/360p,
+  // while color/albedo maps keep full requested anisotropy for crisp grazing roads & facades.
+  const auxAnisotropy = Math.min(4, maxAnisotropy);
   const asphaltBump = compressRgbaToTexture(asphBumpBuf, S, S, {
     isColor: false,
     isLinearGray: true,
-    anisotropy: maxAnisotropy,
+    anisotropy: auxAnisotropy,
     repeatX: 1,
     repeatY: 1,
     caps: compressionCaps,
@@ -687,7 +690,7 @@ export function createWorldTextures(
   const asphaltRoughness = compressRgbaToTexture(asphRoughBuf, S, S, {
     isColor: false,
     isLinearGray: true,
-    anisotropy: maxAnisotropy,
+    anisotropy: auxAnisotropy,
     repeatX: 1,
     repeatY: 1,
     caps: compressionCaps,
@@ -704,7 +707,7 @@ export function createWorldTextures(
   const cobbleBump = compressRgbaToTexture(cobBumpBuf, S, S, {
     isColor: false,
     isLinearGray: true,
-    anisotropy: maxAnisotropy,
+    anisotropy: auxAnisotropy,
     repeatX: 1,
     repeatY: 1,
     caps: compressionCaps,
@@ -713,7 +716,7 @@ export function createWorldTextures(
   const cobbleRoughness = compressRgbaToTexture(cobRoughBuf, S, S, {
     isColor: false,
     isLinearGray: true,
-    anisotropy: maxAnisotropy,
+    anisotropy: auxAnisotropy,
     repeatX: 1,
     repeatY: 1,
     caps: compressionCaps,
@@ -730,7 +733,7 @@ export function createWorldTextures(
   const facadeBump = compressRgbaToTexture(facBumpBuf, S, S, {
     isColor: false,
     isLinearGray: true,
-    anisotropy: maxAnisotropy,
+    anisotropy: auxAnisotropy,
     repeatX: 2,
     repeatY: 2,
     caps: compressionCaps,
@@ -739,7 +742,7 @@ export function createWorldTextures(
   const facadeRoughness = compressRgbaToTexture(facRoughBuf, S, S, {
     isColor: false,
     isLinearGray: true,
-    anisotropy: maxAnisotropy,
+    anisotropy: auxAnisotropy,
     repeatX: 2,
     repeatY: 2,
     caps: compressionCaps,
@@ -756,7 +759,7 @@ export function createWorldTextures(
   const roofBump = compressRgbaToTexture(roofBumpBuf, S, S, {
     isColor: false,
     isLinearGray: true,
-    anisotropy: maxAnisotropy,
+    anisotropy: auxAnisotropy,
     repeatX: 2,
     repeatY: 2,
     caps: compressionCaps,
@@ -765,7 +768,7 @@ export function createWorldTextures(
   const roofRoughness = compressRgbaToTexture(roofRoughBuf, S, S, {
     isColor: false,
     isLinearGray: true,
-    anisotropy: maxAnisotropy,
+    anisotropy: auxAnisotropy,
     repeatX: 2,
     repeatY: 2,
     caps: compressionCaps,
@@ -782,7 +785,7 @@ export function createWorldTextures(
   const grassBump = compressRgbaToTexture(grassBumpBuf, S, S, {
     isColor: false,
     isLinearGray: true,
-    anisotropy: maxAnisotropy,
+    anisotropy: auxAnisotropy,
     repeatX: 36,
     repeatY: 36,
     caps: compressionCaps,
@@ -808,7 +811,7 @@ export function createWorldTextures(
   const trimBump = compressRgbaToTexture(trimBumpBuf, TS, TS, {
     isColor: false,
     isLinearGray: true,
-    anisotropy: maxAnisotropy,
+    anisotropy: auxAnisotropy,
     repeatX: 1,
     repeatY: 1,
     caps: compressionCaps,
@@ -817,41 +820,50 @@ export function createWorldTextures(
   const trimRoughness = compressRgbaToTexture(trimRoughBuf, TS, TS, {
     isColor: false,
     isLinearGray: true,
-    anisotropy: maxAnisotropy,
+    anisotropy: auxAnisotropy,
     repeatX: 1,
     repeatY: 1,
     caps: compressionCaps,
     flipY: false,
   });
 
-  const allTextures: THREE.Texture[] = [
+  const colorTextures: THREE.Texture[] = [
     asphaltMap,
     asphaltPlainMap,
+    cobbleMap,
+    facadeMap,
+    roofMap,
+    trimMap,
+    grassMap,
+    windowMap,
+  ];
+  const auxTextures: THREE.Texture[] = [
     asphaltBump,
     asphaltRoughness,
-    cobbleMap,
     cobbleBump,
     cobbleRoughness,
-    facadeMap,
     facadeBump,
     facadeRoughness,
-    roofMap,
     roofBump,
     roofRoughness,
-    trimMap,
     trimBump,
     trimRoughness,
-    grassMap,
     grassBump,
-    windowMap,
   ];
 
   const setAnisotropy = (anisotropy: number) => {
-    const clamped = Math.max(1, Math.min(maxAnisotropy, anisotropy));
-    for (let i = 0; i < allTextures.length; i++) {
-      if (allTextures[i].anisotropy !== clamped) {
-        allTextures[i].anisotropy = clamped;
-        allTextures[i].needsUpdate = true;
+    const clampedColor = Math.max(1, Math.min(maxAnisotropy, anisotropy));
+    const clampedAux = Math.max(1, Math.min(4, clampedColor));
+    for (let i = 0; i < colorTextures.length; i++) {
+      if (colorTextures[i].anisotropy !== clampedColor) {
+        colorTextures[i].anisotropy = clampedColor;
+        colorTextures[i].needsUpdate = true;
+      }
+    }
+    for (let i = 0; i < auxTextures.length; i++) {
+      if (auxTextures[i].anisotropy !== clampedAux) {
+        auxTextures[i].anisotropy = clampedAux;
+        auxTextures[i].needsUpdate = true;
       }
     }
   };
@@ -879,8 +891,11 @@ export function createWorldTextures(
     contactShadowMap,
     setAnisotropy,
     dispose: () => {
-      for (let i = 0; i < allTextures.length; i++) {
-        allTextures[i].dispose();
+      for (let i = 0; i < colorTextures.length; i++) {
+        colorTextures[i].dispose();
+      }
+      for (let i = 0; i < auxTextures.length; i++) {
+        auxTextures[i].dispose();
       }
       contactShadowMap.dispose();
     },

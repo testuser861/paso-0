@@ -701,77 +701,88 @@ export function enhanceBuildingLodMaterial<T extends THREE.MeshLambertMaterial |
       '#include <opaque_fragment>',
       `{
         if (vLodWin.z > 0.0) {
-          float lodV = vLodWin.y;
-          float lodMaxV = vLodWin.z;
-          float cNight = clamp(uNightBlend, 0.0, 1.0);
-          float cDay = 1.0 - cNight;
+          vec3 lodCamDelta = cameraPosition - vLodWorldPos;
+          float camDistSq = dot(lodCamDelta, lodCamDelta);
+          float nightOn = smoothstep(0.16, 0.82, uNightBlend + uTwilight * 0.65);
+          // Beyond 950m in daylight, 1.5m window bays are sub-pixel at 360p/720p; skip procedural window ALU
+          if (camDistSq > 902500.0 && nightOn <= 0.01) {
+            // Keep bare lit vertex-colored building silhouette
+          } else {
+            float lodV = vLodWin.y;
+            float lodMaxV = vLodWin.z;
+            float cNight = clamp(uNightBlend, 0.0, 1.0);
+            float cDay = 1.0 - cNight;
 
-          // Subtle grounded ground-floor zócalo band (matches LOD0 1.55m base plinth)
-          float zocMask = 1.0 - smoothstep(0.42, 0.56, lodV);
-          outgoingLight = mix(outgoingLight, outgoingLight * 0.68, zocMask * 0.65);
+            // Subtle grounded ground-floor zócalo band (matches LOD0 1.55m base plinth)
+            float zocMask = 1.0 - smoothstep(0.42, 0.56, lodV);
+            outgoingLight = mix(outgoingLight, outgoingLight * 0.68, zocMask * 0.65);
 
-          // Crisp horizontal floor slab line for subtle architectural depth
-          float floorFrac = fract(lodV);
-          float slabLine = (1.0 - smoothstep(0.0, 0.07, floorFrac)) * step(0.85, lodV) * step(lodV, lodMaxV);
-          outgoingLight *= (1.0 - slabLine * 0.10);
+            // Crisp horizontal floor slab line (skip beyond 650m where sub-pixel)
+            float floorFrac = fract(lodV);
+            if (camDistSq < 422500.0) {
+              float slabLine = (1.0 - smoothstep(0.0, 0.07, floorFrac)) * step(0.85, lodV) * step(lodV, lodMaxV);
+              outgoingLight *= (1.0 - slabLine * 0.10);
+            }
 
-          // Compute exact LOD0-aligned window pane bounds inside each (1.5m x 3.0m) bay
-          float bayFrac = fract(vLodWin.x);
-          float floorIdx = floor(lodV);
-          bool isGroundFloor = floorIdx < 0.5;
-          float wy0 = isGroundFloor ? 0.38 : 0.04;
-          float wy1 = isGroundFloor ? 0.90 : 0.52;
+            // Compute exact LOD0-aligned window pane bounds inside each (1.5m x 3.0m) bay
+            float bayFrac = fract(vLodWin.x);
+            float floorIdx = floor(lodV);
+            bool isGroundFloor = floorIdx < 0.5;
+            float wy0 = isGroundFloor ? 0.38 : 0.04;
+            float wy1 = isGroundFloor ? 0.90 : 0.52;
 
-          // Gentle distance softening so tiny distant panes read cleanly in 0.5x pixel-retro output
-          float camDist = length(cameraPosition - vLodWorldPos);
-          float edgeSoft = clamp(0.05 + camDist * 0.00028, 0.05, 0.22);
+            // Gentle distance softening so tiny distant panes read cleanly in 0.5x pixel-retro output
+            float camDist = sqrt(camDistSq);
+            float edgeSoft = clamp(0.05 + camDist * 0.00028, 0.05, 0.22);
 
-          // Keep a narrow stone corner margin (horizontal pad ~ 0.15 bay) and roofline margin
-          float inFloorRange = step(0.36, lodV) * step(lodV, lodMaxV);
-          float paneX = smoothstep(0.16 - edgeSoft, 0.16 + edgeSoft, bayFrac)
-                      * (1.0 - smoothstep(0.84 - edgeSoft, 0.84 + edgeSoft, bayFrac));
-          float paneY = smoothstep(wy0 - edgeSoft, wy0 + edgeSoft, floorFrac)
-                      * (1.0 - smoothstep(wy1 - edgeSoft, wy1 + edgeSoft, floorFrac));
-          float glassMask = paneX * paneY * inFloorRange;
+            // Keep a narrow stone corner margin (horizontal pad ~ 0.15 bay) and roofline margin
+            float inFloorRange = step(0.36, lodV) * step(lodV, lodMaxV);
+            float paneX = smoothstep(0.16 - edgeSoft, 0.16 + edgeSoft, bayFrac)
+                        * (1.0 - smoothstep(0.84 - edgeSoft, 0.84 + edgeSoft, bayFrac));
+            float paneY = smoothstep(wy0 - edgeSoft, wy0 + edgeSoft, floorFrac)
+                        * (1.0 - smoothstep(wy1 - edgeSoft, wy1 + edgeSoft, floorFrac));
+            float glassMask = paneX * paneY * inFloorRange;
 
-          // Subtle sunlit bottom stone sill below each window pane on mid-range LOD1
-          float sillLine = paneX
-            * smoothstep(wy0 - 0.09, wy0 - 0.03, floorFrac)
-            * (1.0 - smoothstep(wy0 - 0.02, wy0 + 0.02, floorFrac))
-            * inFloorRange
-            * (1.0 - smoothstep(180.0, 420.0, camDist));
-          if (sillLine > 0.01) {
-            outgoingLight = mix(outgoingLight, outgoingLight * 1.18 + vec3(0.04), sillLine * 0.52 * (0.4 + cDay * 0.6));
-          }
-
-          if (glassMask > 0.01) {
-            // Neutral dark charcoal-slate daytime glass (avoids cool baby-blue wash from high altitude)
-            vec3 skyTint = mix(uHorizonColor * 0.45, uSkyTopColor * 0.35, 0.25);
-            vec3 dayGlass = mix(vec3(0.032, 0.036, 0.044), skyTint * 0.28, 0.26);
-            // Slightly deeper contrast on unlit LOD2 so windows stay crisp from 250-550m
-            vec3 nightDarkGlass = vec3(0.012, 0.020, 0.038);
-            vec3 glassBase = mix(dayGlass, nightDarkGlass, cNight) * mix(1.0, 0.92, ${isUnlitFlag});
-
-            // Deterministic per-window warm/cool illumination matching LOD0 at dusk & night
-            vec3 roomGlow = vec3(0.0);
-            float nightOn = smoothstep(0.16, 0.82, uNightBlend + uTwilight * 0.65);
-            if (nightOn > 0.01) {
-              vec2 bayCell = vec2(floor(vLodWin.x), floorIdx);
-              vec2 winId = floor(vec2(vLodWorldPos.x * 0.62 - vLodWorldPos.z * 0.58, vLodWorldPos.y * 0.34))
-                         + bayCell * vec2(3.1, 7.3);
-              float rSeed = lodWinHash(winId);
-              if (rSeed >= 0.48) {
-                float rWarmth = lodWinHash(winId + 13.7);
-                vec3 litCol = rWarmth > 0.86
-                  ? vec3(0.48, 0.72, 1.0)
-                  : mix(vec3(1.0, 0.72, 0.34), vec3(1.0, 0.88, 0.66), rWarmth * 0.9);
-                roomGlow = litCol * nightOn * mix(0.82, 0.74, ${isUnlitFlag});
+            // Subtle sunlit bottom stone sill below each window pane on mid-range LOD1 (<= 420m)
+            if (camDistSq < 176400.0) {
+              float sillLine = paneX
+                * smoothstep(wy0 - 0.09, wy0 - 0.03, floorFrac)
+                * (1.0 - smoothstep(wy0 - 0.02, wy0 + 0.02, floorFrac))
+                * inFloorRange
+                * (1.0 - smoothstep(180.0, 420.0, camDist));
+              if (sillLine > 0.01) {
+                outgoingLight = mix(outgoingLight, outgoingLight * 1.18 + vec3(0.04), sillLine * 0.52 * (0.4 + cDay * 0.6));
               }
             }
 
-            // Attenuate window contrast softly at extreme distances so pixel blocks don't strobe
-            float distFade = 1.0 - smoothstep(420.0, 1080.0, camDist) * 0.38;
-            outgoingLight = mix(outgoingLight, glassBase + roomGlow, glassMask * distFade * (0.86 + nightOn * 0.14));
+            if (glassMask > 0.01) {
+              // Neutral dark charcoal-slate daytime glass (avoids cool baby-blue wash from high altitude)
+              vec3 skyTint = mix(uHorizonColor * 0.45, uSkyTopColor * 0.35, 0.25);
+              vec3 dayGlass = mix(vec3(0.032, 0.036, 0.044), skyTint * 0.28, 0.26);
+              // Slightly deeper contrast on unlit LOD2 so windows stay crisp from 250-550m
+              vec3 nightDarkGlass = vec3(0.012, 0.020, 0.038);
+              vec3 glassBase = mix(dayGlass, nightDarkGlass, cNight) * mix(1.0, 0.92, ${isUnlitFlag});
+
+              // Deterministic per-window warm/cool illumination matching LOD0 at dusk & night
+              vec3 roomGlow = vec3(0.0);
+              if (nightOn > 0.01) {
+                vec2 bayCell = vec2(floor(vLodWin.x), floorIdx);
+                vec2 winId = floor(vec2(vLodWorldPos.x * 0.62 - vLodWorldPos.z * 0.58, vLodWorldPos.y * 0.34))
+                           + bayCell * vec2(3.1, 7.3);
+                float rSeed = lodWinHash(winId);
+                if (rSeed >= 0.48) {
+                  float rWarmth = lodWinHash(winId + 13.7);
+                  vec3 litCol = rWarmth > 0.86
+                    ? vec3(0.48, 0.72, 1.0)
+                    : mix(vec3(1.0, 0.72, 0.34), vec3(1.0, 0.88, 0.66), rWarmth * 0.9);
+                  roomGlow = litCol * nightOn * mix(0.82, 0.74, ${isUnlitFlag});
+                }
+              }
+
+              // Attenuate window contrast softly at extreme distances so pixel blocks don't strobe
+              float distFade = 1.0 - smoothstep(420.0, 1080.0, camDist) * 0.38;
+              outgoingLight = mix(outgoingLight, glassBase + roomGlow, glassMask * distFade * (0.86 + nightOn * 0.14));
+            }
           }
         }
       }

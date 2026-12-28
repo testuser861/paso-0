@@ -455,6 +455,7 @@ export class TreeSystem {
 
   // Shadow state & change detection
   private shadowsEnabled = true;
+  private lodScale = 1.0;
   private lastShadowSetHash = 0;
   private lastShadowSetCount = -1;
   private shadowRefreshNeeded = false;
@@ -1235,7 +1236,7 @@ export class TreeSystem {
     this.totalRegisteredTrees += n;
     this.lod2PoolState.count = this.totalRegisteredTrees;
 
-    const classifyR = TREE_LOD1_DIST_M + TREE_CLASSIFY_MARGIN_M;
+    const classifyR = TREE_LOD1_DIST_M * this.lodScale + TREE_CLASSIFY_MARGIN_M;
     if (!this.hasClassifiedOnce || this.tileIntersectsClassifyCircle(rec, this.lastCamX, this.lastCamZ, classifyR)) {
       this.dirty = true;
     }
@@ -1265,7 +1266,7 @@ export class TreeSystem {
     this.tiles.delete(tileKey);
     this.freeLod2Range(rec.lod2Start, rec.lod2Count);
 
-    const classifyR = TREE_LOD1_DIST_M + TREE_CLASSIFY_MARGIN_M;
+    const classifyR = TREE_LOD1_DIST_M * this.lodScale + TREE_CLASSIFY_MARGIN_M;
     if (!this.hasClassifiedOnce || this.tileIntersectsClassifyCircle(rec, this.lastCamX, this.lastCamZ, classifyR)) {
       this.dirty = true;
     }
@@ -1409,10 +1410,11 @@ export class TreeSystem {
     }
 
     const margin = TREE_CLASSIFY_MARGIN_M;
-    const lod0End = TREE_LOD0_DIST_M + margin; // 72 m
-    const lod1Start = Math.max(0, TREE_LOD0_FADE_START_M - margin); // 38 m
-    const lod1End = TREE_LOD1_DIST_M + margin; // 197 m
-    const shadowEnd = TREE_SHADOW_DIST_M + margin; // 87 m
+    const ls = this.lodScale;
+    const lod0End = TREE_LOD0_DIST_M * ls + margin;
+    const lod1Start = Math.max(0, TREE_LOD0_FADE_START_M * ls - margin);
+    const lod1End = TREE_LOD1_DIST_M * ls + margin;
+    const shadowEnd = TREE_SHADOW_DIST_M * ls + margin;
 
     const lod0EndSq = lod0End * lod0End;
     const lod1StartSq = lod1Start * lod1Start;
@@ -1715,6 +1717,22 @@ export class TreeSystem {
 
   getShadowsEnabled(): boolean {
     return this.shadowsEnabled;
+  }
+
+  /** Dynamically scales LOD0/LOD1/shadow transition distances (shader + classifier in lockstep). */
+  setLodScale(scale: number): void {
+    const clamped = Math.max(0.65, Math.min(1.05, Number.isFinite(scale) ? scale : 1.0));
+    if (Math.abs(clamped - this.lodScale) < 0.03) return;
+    this.lodScale = clamped;
+    this.materials.uniforms.uLod0FadeStart.value = TREE_LOD0_FADE_START_M * clamped;
+    this.materials.uniforms.uLod0Dist.value = TREE_LOD0_DIST_M * clamped;
+    this.materials.uniforms.uLod1FadeStart.value = TREE_LOD1_FADE_START_M * clamped;
+    this.materials.uniforms.uLod1Dist.value = TREE_LOD1_DIST_M * clamped;
+    this.dirty = true;
+  }
+
+  getLodScale(): number {
+    return this.lodScale;
   }
 
   setDebugLodColors(enabled: boolean): void {

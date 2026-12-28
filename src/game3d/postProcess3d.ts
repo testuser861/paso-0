@@ -877,11 +877,13 @@ export function createPostProcessPipeline(
     bloomA = new THREE.WebGLRenderTarget(bw, bh, bloomOpts);
     bloomB = new THREE.WebGLRenderTarget(bw, bh, bloomOpts);
     if (needGodRays) {
+      // God-ray shaders output scalar values clamped strictly to [0, 1], so UnsignedByteType
+      // halves VRAM and memory bandwidth compared to HalfFloatType with identical output.
       const godRayOpts: THREE.RenderTargetOptions = {
         minFilter: THREE.LinearFilter,
         magFilter: THREE.LinearFilter,
         format: THREE.RGBAFormat,
-        type: supportsHalfFloat ? THREE.HalfFloatType : THREE.UnsignedByteType,
+        type: THREE.UnsignedByteType,
         depthBuffer: false,
         stencilBuffer: false,
       };

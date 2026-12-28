@@ -55,6 +55,7 @@ export interface EffectiveRenderBudgets {
   pedSpawnMinM: number;
   pedSpawnMaxM: number;
   godRaysEnabled: boolean;
+  resolutionScale?: number;
 }
 
 export interface PerformanceTelemetry {
@@ -492,5 +493,6 @@ export function computeEffectiveBudgets(settings: GraphicsSettings): EffectiveRe
     pedSpawnMinM,
     pedSpawnMaxM,
     godRaysEnabled: settings.godRays,
+    resolutionScale: settings.resolutionScale,
   };
 }
