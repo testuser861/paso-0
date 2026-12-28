@@ -1,0 +1,1061 @@
+import * as THREE from 'three';
+import {
+  computeBuildingArchSpec,
+  emitEdgeArchitecturalDetails,
+  emitRooftopDetails,
+  ensureOutwardPolygonWinding,
+  pushVerticalQuad,
+  type ArchLayerBuffer,
+} from '../../../game3d/buildingArchitecture';
+import { sampleHeightGridBilinear } from '../aburraReaders';
+import {
+  buildTileRoadSurfaceIndex,
+  sampleTerrainTriangleY,
+  type SidewalkEmitMask,
+  type TileRoadSurfaceIndex,
+} from '../roadSurfaceIndex';
+import type { IntersectionExclusionZone } from '../roadIntersections';
+import {
+  bindCrossBorderJunctionLegs,
+  bindShortConnectorContinuations,
+  relockShortConnectorSeams,
+  GRADING_MAX_SLOPE,
+  MAX_TERRAIN_GRADE_DELTA_M,
+  MAX_VEHICULAR_ROAD_CLASS,
+  PEDESTRIAN_Y_OFFSET_M,
+  ROAD_UNIFIED_Y_OFFSET_M,
+  applyJunctionTransitionsToProfiles,
+  snapBorderProfilesToUnownedJunctions,
+  buildJunctionDebugData,
+  buildSyntheticGraphFromRoads,
+  computeTileJunctionNetwork,
+  evalJunctionSurfaceY,
+  isPointInAnyJunctionPolygon,
+  pointToPolygonSignedDistXZ,
+  splitAndTrimRoadsAtJunctions,
+  splitSyntheticSameLayerCrossings,
+  type ComputedJunction,
+  type JunctionDebugData,
+  type ProfileEndpointBinding,
+} from '../roadJunctions';
+import {
+  buildLinearWaterChannelMask,
+  buildTileWaterProfiles,
+  carveLinearRiverbedsAndBanksExperimental,
+  carveRiverbedsAndBanks,
+  computeSymmetricBorderRiverbedCaps,
+  evalLinearWaterY,
+  evalWaterProfileAt,
+  filterCulvertedLinearWaterExperimental,
+  stitchExperimentalLinearWaterProfiles,
+  WATER_MAX_SLOPE,
+  type TileWaterProfiles,
+} from '../waterProfile';
+import {
+  detectAndHarmonizeRoadCorridors,
+  rebuildCorridorMediansFromFinalProfiles,
+  trimOverlappingSameLayerCarriageways,
+  type CorridorAnalysisResult,
+} from '../roadCorridors';
+import {
+  BRIDGE_DECK_THICKNESS_M,
+  BRIDGE_GROUP_CACHE_MAX_ENTRIES,
+  BRIDGE_TILE_MARGIN_M,
+  hasBridgeInTileRectPlusMargin,
+  relockBridgeAbutmentSeams,
+  solveBridgeProfilesFromApproaches,
+  type BridgeGroupInfo,
+  type BridgeImpossibleEntry,
+  type BridgePillarSpec,
+  type BridgeWorldContext,
+  type BridgeWorldTileEntry,
+  type SolvedBridgeGroup,
+  type SolvedGroupEdge,
+} from '../bridgeSolver';
+import {
+  clipJunctionsAgainstLowerLevelRoadsExperimental,
+  experimentalPreprocessRoads,
+  filterExperimentalJunctionNetwork,
+  harmonizeChainedDegree2Transitions,
+  miterDegree2RoadSeams,
+  reconcileLegEndpointsWithClippedJunctionsExperimental,
+} from '../experimental/topologiaCruces';
+import {
+  RETAINING_WALL_EXP_TARGET_HEIGHT_M,
+  applyRoundaboutRingLevelingExperimental,
+  buildOverpassAbutmentsForTrenchExperimental,
+  buildTrenchRetainingWalls,
+  promoteOverTrenchToBridgeExperimental,
+  reconcileCutWallsWithGradedTerrain,
+  resolveUnsolvedMicroConnectorsExperimental,
+  type OverpassAbutmentSpec,
+} from '../experimental/elevacionPuentes';
+import {
+  applyExperimentalBifurcationTrim,
+  resolveOverlappingDualCarriageways,
+} from '../experimental/recorteCalzadas';
+import {
+  buildBridgeApproachSidewalkWidthMulFn,
+  buildDuplicateSidewalkChecker,
+  computeSmoothSidewalkCurbHeight,
+  emitTaperedCornerSidewalk,
+  isAcuteMixedCornerAtLegSide,
+} from '../experimental/andenes';
+import {
+  buildPlantaUnificadaDebugData,
+  buildPlantaUnificadaForTile,
+  type PlantaUnificadaDebugData,
+  type PlantaUnificadaResult,
+} from '../experimental/plantaUnificada';
+import {
+  alignAndClipWallsToFootprint,
+  buildAndenesFromPlanta,
+  computeAndenesPlantaPolygonsMm,
+} from '../experimental/andenesPlanta';
+import {
+  collectDepressedTrenchContainmentPolylines,
+  collectOverpassAndClosingWallPolylines,
+  lowerTerrainUnderFinalSurfaces,
+} from '../experimental/terrenoPlanta';
+import {
+  buildGreenClipObstacleIndex,
+  clipCorridorGrassMedianQuad,
+  clipGreenTriangleByBand,
+  type GreenClipObstacleIndex,
+} from '../experimental/recorteVerde';
+import {
+  solveTileTunnelsExperimental,
+  type SolveTileTunnelsResult,
+} from '../experimental/tuneles';
+import {
+  buildTunnelGeometryExperimental,
+  lowerTerrainAtTunnelPortalsExperimental,
+  type BuildTunnelGeometryResult,
+} from '../experimental/tunelesGeometria';
+
+import {
+  clipBuildingsAgainstRoads,
+  type ClippedBuildingEntry,
+} from '../buildingClip';
+import { extendFreeVehicularEnds } from '../freeEndSnap';
+
+import {
+  ensureCCWXZ,
+  polygonAreaXZ,
+  polygonBBoxXZ,
+  polygonPerimeterXZ,
+  polygonToConvexTrianglesCCW,
+  segmentToConvexStripCCW,
+  subtractConvexListFromPolygonXZ,
+  type Vec2XZ,
+} from '../polygonClip';
+import type {
+  DecodedGraphBin,
+  DecodedHeightGrid,
+  LodSupertileData,
+  RenderRoad,
+  TileBuilding,
+  TileData,
+  TileGreenArea,
+  TilePlaza,
+  TilePoi,
+  TileRail,
+  TileWater,
+} from '../types';
+import {
+  BRIDGE_SIDEWALK_WIDTH_M,
+  BRIDGE_PARAPET_THICKNESS_M,
+  BRIDGE_PARAPET_HEIGHT_M,
+  SIDEWALK_WIDTH_M,
+  TREE_ROW_SPACING_M,
+  BUILDING_BURY_DEPTH_M,
+  TERRAIN_SKIRT_DROP_M,
+  TERRAIN_NEAR_SAMPLE_STEP,
+  TERRAIN_MID_SAMPLE_STEP,
+  BASE_CELLS_PER_SIDE,
+  ROAD_NEAR_SUBDIV_STEP_M,
+  ROAD_MID_SUBDIV_STEP_M,
+  ROAD_MAX_CROSS_SLOPE,
+  ROAD_TERRAIN_CLEARANCE_M,
+  ROAD_SHOULDER_BLEND_M,
+  ROAD_SKIRT_WIDTH_M,
+  ROAD_SKIRT_DROP_M,
+  ROAD_MITER_LIMIT,
+  ROAD_MID_EXTRA_LIFT_M,
+  ROAD_CORNER_MAX_FILLET_M,
+  SIDEWALK_CURB_HEIGHT_M,
+  SIDEWALK_SKIRT_DROP_M,
+  ROAD_FIELD_SIGMA_SECONDARY_M,
+  ROAD_FIELD_SIGMA_PRIMARY_M,
+  ROAD_MAX_SLOPE_CHANGE_5M,
+  RETAINING_WALL_START_M,
+  RETAINING_WALL_END_M,
+  RETAINING_WALL_TALUD_MAX_M,
+  RETAINING_WALL_MAX_HEIGHT_M,
+  RETAINING_WALL_FILL_RUN_PER_M,
+  RETAINING_WALL_CUT_RUN_PER_M,
+  CUT_GRADING_MAX_SLOPE,
+  RETAINING_WALL_MIN_LENGTH_M,
+  RETAINING_WALL_GAP_BRIDGE_M,
+  RETAINING_WALL_SMOOTH_WINDOW_M,
+  RETAINING_WALL_FOOT_BURY_M,
+  RETAINING_WALL_COPING_H_M,
+  RETAINING_WALL_COPING_HALF_W_M,
+  RETAINING_WALL_WING_LEN_M,
+  RETAINING_WALL_WING_ANGLE_RAD,
+  RETAINING_WALL_WING_TIP_H_M,
+  RETAINING_WALL_MAX_SLOPE_PER_M,
+  MAX_PED_GRADE_DELTA_M,
+  WATER_PROTECT_BUFFER_M,
+  WATER_SURFACE_OFFSET_M,
+  WATER_CLEARANCE_M,
+  STYLE_WALL_COLORS,
+  STYLE_ROOF_COLORS,
+  STYLE_NAMES,
+  MAX_TILE_TRIM_VERTS,
+  MAX_TILE_TRIM_FLOATS,
+  graphYToGameY,
+  dmToGameY,
+  gameYToAltitudeM,
+  lerp,
+  clamp01,
+  clamp,
+  smoothstep01,
+  makeLayerBuf,
+  finalizeLayerBuf,
+  pushTri,
+  pushTriSmooth,
+  pushBox,
+  mergeRawNonIndexedGeometry,
+  signedRingAreaXZ,
+  pushOrientedQuad,
+  pushOrientedWallPrism,
+  pushTaperedWingPrism,
+  pushWaterTriUp,
+  pushTopTriUp,
+  pushRotatedBox,
+  type NeighborHeightGrids,
+  type NeighborTileData,
+  type RoadHeightFields,
+  type RawIndexedGeometryData,
+  type BaseSupertileGeometryData,
+  type RawNonIndexedGeometryData,
+  type TileTreeInstance,
+  type TileOrientedPropInstance,
+  type TilePropPlacements,
+  type MetroStationPlacement,
+  type RetainingWallSegment,
+  type RetainingWallPolyline,
+  type TileNearGeometryBundle,
+  type TileMidGeometryBundle,
+  type ConformedRoadProfile,
+  type WaterProtectionData,
+  type BuildingPolyEntry,
+  type ObstacleRoadSegEntry,
+  type TaludObstacleIndex,
+  type RoadNetworkMode,
+} from './common';
+import { sampleLocalTileHeightY } from './terrain';
+import { pointInPolyXZ } from './terrainGrading';
+import { buildPlazaPolygonChecker } from './roadsAndJunctions';
+
+export function hashPropSeed(osmId: number, idx: number): number {
+  let h = (Math.imul(osmId | 0, 374761393) + Math.imul(idx + 1, 668265263)) | 0;
+  h = Math.imul(h ^ (h >>> 13), 1274126177) | 0;
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+}
+
+export function findNearestRoadOrientation(
+  x: number,
+  z: number,
+  roads: ReadonlyArray<RenderRoad>,
+  mode: 'toward' | 'along'
+): number {
+  let bestDistSq = Infinity;
+  let bestRotY = 0;
+  for (let i = 0; i < roads.length; i++) {
+    const r = roads[i];
+    if (r.bridge || r.tunnel) continue;
+    const pts = r.ptsDm;
+    const n = Math.floor(pts.length / 2);
+    for (let k = 0; k < n - 1; k++) {
+      const ax = pts[k * 2] * 0.1;
+      const az = pts[k * 2 + 1] * 0.1;
+      const bx = pts[(k + 1) * 2] * 0.1;
+      const bz = pts[(k + 1) * 2 + 1] * 0.1;
+      const vx = bx - ax;
+      const vz = bz - az;
+      const lenSq = vx * vx + vz * vz;
+      if (lenSq < 1e-4) continue;
+      const t = Math.max(0, Math.min(1, ((x - ax) * vx + (z - az) * vz) / lenSq));
+      const px = ax + vx * t;
+      const pz = az + vz * t;
+      const dx = px - x;
+      const dz = pz - z;
+      const dSq = dx * dx + dz * dz;
+      if (dSq < bestDistSq) {
+        bestDistSq = dSq;
+        if (mode === 'toward' && dSq > 1e-4) {
+          bestRotY = Math.atan2(-dz, dx);
+        } else {
+          bestRotY = Math.atan2(-vz, vx);
+        }
+      }
+    }
+  }
+  return bestRotY;
+}
+
+export interface TrafficSignalElevationContext {
+  roadProfiles: ReadonlyArray<ConformedRoadProfile>;
+  rawGrid: DecodedHeightGrid;
+  sidewalkWidthM: number;
+  maxVehicularRoadClass?: number;
+}
+
+/**
+ * Resolves a traffic signal's base elevation against nearby solved vehicular road profiles
+ * when the graded terrain underneath has been excavated (e.g. a trench under a grade-level
+ * roundabout) or cut downward. Uses the ungraded reference height (`sg.yDm * 0.1` or `rawGrid`)
+ * to disambiguate vertically stacked layers without lifting ground signals onto high viaducts.
+ */
+export function resolveTrafficSignalElevationY(
+  x: number,
+  z: number,
+  sgYDm: number | undefined,
+  gradedY: number,
+  tileSizeM: number,
+  ctx: TrafficSignalElevationContext
+): number {
+  const maxCls = ctx.maxVehicularRoadClass ?? MAX_VEHICULAR_ROAD_CLASS;
+  const rawY = sampleLocalTileHeightY(ctx.rawGrid, tileSizeM, x, z);
+  const refY = typeof sgYDm === 'number' && Number.isFinite(sgYDm) && sgYDm !== 0 ? sgYDm * 0.1 : rawY;
+
+  let bestY: number | null = null;
+  let bestDeltaRef = Infinity;
+  let bestDist = Infinity;
+
+  for (let i = 0; i < ctx.roadProfiles.length; i++) {
+    const prof = ctx.roadProfiles[i];
+    if (!prof || prof.count < 2 || prof.road.tunnel || prof.road.roadClass > maxCls) continue;
+    const swW = prof.road.roadClass >= 1 && prof.road.roadClass <= 3 ? ctx.sidewalkWidthM : 0;
+    const maxDist = prof.halfW + swW + 3.0;
+    const maxDistSq = maxDist * maxDist;
+
+    let profBestDistSq = Infinity;
+    let profBestY = 0;
+    for (let k = 0; k < prof.count - 1; k++) {
+      const ax = prof.xs[k];
+      const az = prof.zs[k];
+      const bx = prof.xs[k + 1];
+      const bz = prof.zs[k + 1];
+      const vx = bx - ax;
+      const vz = bz - az;
+      const lenSq = vx * vx + vz * vz;
+      let t = lenSq > 1e-8 ? ((x - ax) * vx + (z - az) * vz) / lenSq : 0;
+      if (t < 0) t = 0;
+      else if (t > 1) t = 1;
+      const px = ax + vx * t;
+      const pz = az + vz * t;
+      const dSq = (x - px) * (x - px) + (z - pz) * (z - pz);
+      if (dSq < profBestDistSq) {
+        profBestDistSq = dSq;
+        profBestY = prof.ys[k] + (prof.ys[k + 1] - prof.ys[k]) * t;
+      }
+    }
+    if (profBestDistSq > maxDistSq) continue;
+
+    const deltaRef = Math.abs(profBestY - refY);
+    if (deltaRef > 2.5) continue;
+    const dist = Math.sqrt(profBestDistSq);
+    if (
+      bestY === null ||
+      deltaRef < bestDeltaRef - 0.5 ||
+      (Math.abs(deltaRef - bestDeltaRef) <= 0.5 && dist < bestDist)
+    ) {
+      bestY = profBestY;
+      bestDeltaRef = deltaRef;
+      bestDist = dist;
+    }
+  }
+
+  if (bestY !== null && bestY > gradedY + 0.35) {
+    return bestY;
+  }
+  return gradedY;
+}
+
+export function buildTilePropPlacements(
+  tile: TileData,
+  grid: DecodedHeightGrid,
+  tileSizeM: number,
+  signalElevContext?: TrafficSignalElevationContext
+): TilePropPlacements {
+  const trees: TileTreeInstance[] = [];
+  const rawTrees = tile.trees ?? [];
+  for (let i = 0; i < rawTrees.length; i++) {
+    const entry = rawTrees[i];
+    if (entry.kind === 'tree' && entry.ptsDm.length >= 2) {
+      const x = entry.ptsDm[0] * 0.1;
+      const z = entry.ptsDm[1] * 0.1;
+      const h0 = hashPropSeed(entry.osmId, 0);
+      const h1 = hashPropSeed(entry.osmId, 1);
+      const h2 = hashPropSeed(entry.osmId, 2);
+      trees.push({
+        x,
+        y: sampleLocalTileHeightY(grid, tileSizeM, x, z),
+        z,
+        scale: 0.8 + h0 * 0.55,
+        isPalm: h1 < 0.25,
+        rotY: h2 * Math.PI * 2,
+        colorIdx: Math.floor(h2 * 5) % 5,
+      });
+    } else if (entry.kind === 'tree_row' && entry.ptsDm.length >= 4) {
+      const count = Math.floor(entry.ptsDm.length / 2);
+      let nextDist = 0;
+      let accum = 0;
+      let localIdx = 0;
+      for (let k = 0; k < count - 1; k++) {
+        const ax = entry.ptsDm[k * 2] * 0.1;
+        const az = entry.ptsDm[k * 2 + 1] * 0.1;
+        const bx = entry.ptsDm[(k + 1) * 2] * 0.1;
+        const bz = entry.ptsDm[(k + 1) * 2 + 1] * 0.1;
+        const segLen = Math.hypot(bx - ax, bz - az);
+        if (segLen < 0.2) continue;
+        while (accum + segLen >= nextDist) {
+          const t = Math.max(0, Math.min(1, (nextDist - accum) / segLen));
+          const x = ax + (bx - ax) * t;
+          const z = az + (bz - az) * t;
+          const h0 = hashPropSeed(entry.osmId, localIdx * 3);
+          const h1 = hashPropSeed(entry.osmId, localIdx * 3 + 1);
+          const h2 = hashPropSeed(entry.osmId, localIdx * 3 + 2);
+          trees.push({
+            x,
+            y: sampleLocalTileHeightY(grid, tileSizeM, x, z),
+            z,
+            scale: 0.8 + h0 * 0.55,
+            isPalm: h1 < 0.25,
+            rotY: h2 * Math.PI * 2,
+            colorIdx: Math.floor(h2 * 5) % 5,
+          });
+          localIdx++;
+          nextDist += TREE_ROW_SPACING_M;
+        }
+        accum += segLen;
+      }
+    }
+  }
+
+  const streetLamps: TileOrientedPropInstance[] = [];
+  const rawLamps = tile.streetLamps ?? [];
+  for (let i = 0; i < rawLamps.length; i++) {
+    const lp = rawLamps[i];
+    const x = lp.xDm * 0.1;
+    const z = lp.zDm * 0.1;
+    streetLamps.push({
+      x,
+      y: sampleLocalTileHeightY(grid, tileSizeM, x, z),
+      z,
+      rotY: findNearestRoadOrientation(x, z, tile.renderRoads, 'toward'),
+    });
+  }
+
+  const trafficSignals: TileOrientedPropInstance[] = [];
+  const rawSignals = tile.trafficSignals ?? [];
+  for (let i = 0; i < rawSignals.length; i++) {
+    const sg = rawSignals[i];
+    const x = sg.xDm * 0.1;
+    const z = sg.zDm * 0.1;
+    const grdY = sampleLocalTileHeightY(grid, tileSizeM, x, z);
+    const y = signalElevContext
+      ? resolveTrafficSignalElevationY(x, z, sg.yDm, grdY, tileSizeM, signalElevContext)
+      : grdY;
+    trafficSignals.push({
+      x,
+      y,
+      z,
+      rotY: findNearestRoadOrientation(x, z, tile.renderRoads, 'along'),
+    });
+  }
+
+  return { trees, streetLamps, trafficSignals };
+}
+
+export function buildRailGeometryData(
+  rail: ReadonlyArray<TileRail>,
+  grid: DecodedHeightGrid,
+  tileSizeM: number
+): RawNonIndexedGeometryData | null {
+  const buf = makeLayerBuf();
+  for (let i = 0; i < rail.length; i++) {
+    const r = rail[i];
+    if (r.tunnel) continue;
+    const pts = r.ptsDm;
+    const n = Math.floor(pts.length / 2);
+    if (n < 2) continue;
+    const halfW = r.kind === 'gondola' || r.kind === 'cable_car' ? 0.45 : 3.2;
+    for (let k = 0; k < n - 1; k++) {
+      const x0 = pts[k * 2] * 0.1;
+      const z0 = pts[k * 2 + 1] * 0.1;
+      const x1 = pts[(k + 1) * 2] * 0.1;
+      const z1 = pts[(k + 1) * 2 + 1] * 0.1;
+      const dx = x1 - x0;
+      const dz = z1 - z0;
+      const len = Math.hypot(dx, dz);
+      if (len < 0.05) continue;
+      const px = (-dz / len) * halfW;
+      const pz = (dx / len) * halfW;
+      const y0 =
+        r.bridge && r.yDm && r.yDm[k] !== undefined
+          ? dmToGameY(r.yDm[k])
+          : sampleLocalTileHeightY(grid, tileSizeM, x0, z0) + 0.22;
+      const y1 =
+        r.bridge && r.yDm && r.yDm[k + 1] !== undefined
+          ? dmToGameY(r.yDm[k + 1])
+          : sampleLocalTileHeightY(grid, tileSizeM, x1, z1) + 0.22;
+      pushTri(buf, x0 + px, y0, z0 + pz, x1 + px, y1, z1 + pz, x1 - px, y1, z1 - pz, 0, 1, 0, 0, 0, 0, 1, 1, 1, 0.56, 0.58, 0.62);
+      pushTri(buf, x0 + px, y0, z0 + pz, x1 - px, y1, z1 - pz, x0 - px, y0, z0 - pz, 0, 1, 0, 0, 0, 1, 1, 1, 0, 0.56, 0.58, 0.62);
+      if (r.bridge) {
+        pushTri(buf, x0 - px, y0 - 1.2, z0 - pz, x1 - px, y1 - 1.2, z1 - pz, x1 + px, y1 - 1.2, z1 + pz, 0, -1, 0, 0, 0, 0, 1, 1, 1, 0.44, 0.46, 0.49);
+        pushTri(buf, x0 - px, y0 - 1.2, z0 - pz, x1 + px, y1 - 1.2, z1 + pz, x0 + px, y0 - 1.2, z0 + pz, 0, -1, 0, 0, 0, 1, 1, 1, 0, 0.44, 0.46, 0.49);
+      }
+    }
+    if (r.bridge && r.pillarsDm && r.pillarsDm.length >= 2) {
+      for (let p = 0; p < r.pillarsDm.length - 1; p += 2) {
+        const px = r.pillarsDm[p] * 0.1;
+        const pz = r.pillarsDm[p + 1] * 0.1;
+        const gy = sampleLocalTileHeightY(grid, tileSizeM, px, pz);
+        const h = Math.max(4, 8.0);
+        pushBox(buf, px, gy - 1.5, pz, 1.0, h + 1.5, 1.0, 0.62, 0.63, 0.66);
+      }
+    }
+  }
+  return finalizeLayerBuf(buf);
+}
+
+
+export function buildMetroStationsData(
+  pois: ReadonlyArray<TilePoi>,
+  rail: ReadonlyArray<TileRail>,
+  grid: DecodedHeightGrid,
+  tileSizeM: number
+): {
+  metroStationPlatforms: RawNonIndexedGeometryData | null;
+  metroStations: MetroStationPlacement[];
+} {
+  const stations: MetroStationPlacement[] = [];
+  const buf = makeLayerBuf();
+
+  for (let i = 0; i < pois.length; i++) {
+    const p = pois[i];
+    if (p.category !== 'metro_station') continue;
+
+    const px = p.xDm * 0.1;
+    const pz = p.zDm * 0.1;
+    const groundY = sampleLocalTileHeightY(grid, tileSizeM, px, pz);
+
+    // Find nearest non-tunnel rail segment to align platform alongside the line
+    let bestDistSq = Infinity;
+    let bestTx = 0;
+    let bestTz = 1;
+    let bestRailX = px;
+    let bestRailZ = pz;
+    let bestRailY: number | null = null;
+    let hasRail = false;
+
+    for (let rIdx = 0; rIdx < rail.length; rIdx++) {
+      const r = rail[rIdx];
+      if (r.tunnel) continue;
+      const isTransit = r.kind !== 'gondola' && r.kind !== 'cable_car';
+      const pts = r.ptsDm;
+      const n = Math.floor(pts.length / 2);
+      for (let k = 0; k < n - 1; k++) {
+        const x0 = pts[k * 2] * 0.1;
+        const z0 = pts[k * 2 + 1] * 0.1;
+        const x1 = pts[(k + 1) * 2] * 0.1;
+        const z1 = pts[(k + 1) * 2 + 1] * 0.1;
+        const vx = x1 - x0;
+        const vz = z1 - z0;
+        const lenSq = vx * vx + vz * vz;
+        if (lenSq < 0.01) continue;
+        const t = Math.max(0, Math.min(1, ((px - x0) * vx + (pz - z0) * vz) / lenSq));
+        const projX = x0 + t * vx;
+        const projZ = z0 + t * vz;
+        const dx = px - projX;
+        const dz = pz - projZ;
+        const dSq = (dx * dx + dz * dz) * (isTransit ? 1 : 4);
+        if (dSq < bestDistSq) {
+          bestDistSq = dSq;
+          const len = Math.sqrt(lenSq);
+          bestTx = vx / len;
+          bestTz = vz / len;
+          bestRailX = projX;
+          bestRailZ = projZ;
+          if (r.bridge && r.yDm && r.yDm[k] !== undefined && r.yDm[k + 1] !== undefined) {
+            bestRailY = dmToGameY(r.yDm[k] * (1 - t) + r.yDm[k + 1] * t);
+          } else {
+            bestRailY = null;
+          }
+          hasRail = true;
+        }
+      }
+    }
+
+    const nx = -bestTz;
+    const nz = bestTx;
+    let cx = px;
+    let cz = pz;
+    let trackSide = -1;
+    if (hasRail) {
+      const signedDist = (px - bestRailX) * nx + (pz - bestRailZ) * nz;
+      const absDist = Math.abs(signedDist);
+      if (absDist < 5.5) {
+        const sign = signedDist < 0 ? -1 : 1;
+        cx = bestRailX + nx * sign * 5.8;
+        cz = bestRailZ + nz * sign * 5.8;
+        trackSide = -sign;
+      } else {
+        trackSide = signedDist >= 0 ? -1 : 1;
+      }
+    }
+
+    const deckGroundY = sampleLocalTileHeightY(grid, tileSizeM, cx, cz);
+    const deckTopY =
+      bestRailY !== null && bestRailY > deckGroundY + 2.5 ? bestRailY + 0.6 : deckGroundY + 8.0;
+    const deckBottomY = deckTopY - 0.9;
+    const halfLen = 22.0;
+    const halfW = 2.5;
+
+    // 1. Concrete elevated deck
+    pushRotatedBox(buf, cx, deckBottomY, cz, bestTx, bestTz, halfLen, halfW, 0.9, 0.76, 0.78, 0.80);
+
+    // 2. Metro green trackside safety strip
+    const edgeOffset = trackSide * (halfW - 0.25);
+    pushRotatedBox(
+      buf,
+      cx + nx * edgeOffset,
+      deckTopY,
+      cz + nz * edgeOffset,
+      bestTx,
+      bestTz,
+      halfLen,
+      0.22,
+      0.18,
+      0.10,
+      0.56,
+      0.32
+    );
+
+    // 3. Support pillars down to ground (buried 1.5 m)
+    const pillarBaseY = Math.min(groundY, deckGroundY) - 1.5;
+    const pillarH = Math.max(2.0, deckBottomY - pillarBaseY);
+    for (const along of [-13.0, 13.0]) {
+      pushRotatedBox(
+        buf,
+        cx + bestTx * along,
+        pillarBaseY,
+        cz + bestTz * along,
+        bestTx,
+        bestTz,
+        1.1,
+        1.1,
+        pillarH,
+        0.64,
+        0.66,
+        0.70
+      );
+    }
+
+    // 4. Canopy posts & roof
+    const canopyH = 3.6;
+    const canopyTopY = deckTopY + canopyH;
+    for (const along of [-13.0, -4.3, 4.3, 13.0]) {
+      pushRotatedBox(
+        buf,
+        cx + bestTx * along,
+        deckTopY,
+        cz + bestTz * along,
+        bestTx,
+        bestTz,
+        0.22,
+        0.22,
+        canopyH,
+        0.34,
+        0.38,
+        0.43
+      );
+    }
+    pushRotatedBox(buf, cx, canopyTopY, cz, bestTx, bestTz, 17.0, 2.7, 0.35, 0.86, 0.89, 0.92);
+    // Metro green fascia strips on both canopy edges
+    for (const side of [-1, 1]) {
+      pushRotatedBox(
+        buf,
+        cx + nx * side * 2.68,
+        canopyTopY - 0.1,
+        cz + nz * side * 2.68,
+        bestTx,
+        bestTz,
+        17.0,
+        0.12,
+        0.48,
+        0.10,
+        0.56,
+        0.32
+      );
+    }
+
+    stations.push({
+      osmId: p.osmId,
+      name: p.name || 'Estación Metro',
+      x: cx,
+      y: deckTopY,
+      groundY: deckGroundY,
+      z: cz,
+      rotY: Math.atan2(bestTx, bestTz),
+      isElevated: true,
+    });
+  }
+
+  return {
+    metroStationPlatforms: finalizeLayerBuf(buf),
+    metroStations: stations,
+  };
+}
+
+export function buildingToLocalRing(b: TileBuilding): Array<[number, number]> {
+  const ring: Array<[number, number]> = [];
+  for (let i = 0; i < b.polyDm.length - 1; i += 2) {
+    ring.push([b.polyDm[i] * 0.1, b.polyDm[i + 1] * 0.1]);
+  }
+  return ring;
+}
+
+
+export function buildBuildingsNearData(
+  buildings: ReadonlyArray<TileBuilding>,
+  profiles?: ReadonlyArray<ConformedRoadProfile>,
+  junctions?: ReadonlyArray<ComputedJunction>,
+  tileSizeM = 500
+): {
+  walls: RawNonIndexedGeometryData | null;
+  trim: RawNonIndexedGeometryData | null;
+  roofs: RawNonIndexedGeometryData | null;
+  windows: RawNonIndexedGeometryData | null;
+  clipped: ClippedBuildingEntry[];
+} {
+  const wallsBuf = makeLayerBuf();
+  const trimBuf = makeLayerBuf();
+  const roofBuf = makeLayerBuf();
+  const winBuf = makeLayerBuf();
+
+  const clipped =
+    profiles && junctions
+      ? clipBuildingsAgainstRoads(buildings, profiles, junctions, tileSizeM, BUILDING_BURY_DEPTH_M)
+      : buildings.map((b): ClippedBuildingEntry => ({
+          source: b,
+          pieces: [
+            {
+              ring: ensureCCWXZ(buildingToLocalRing(b)),
+              bottomY: dmToGameY(b.baseYdm) - BUILDING_BURY_DEPTH_M,
+              isBridgeSpan: false,
+            },
+          ],
+          wasClipped: false,
+          wasOmitted: false,
+          isBridgeBuilding: false,
+        }));
+
+  // Prioritize landmark styles (church, industrial, hospital) and taller buildings
+  // when allocating the per-tile architectural trim vertex budget.
+  const trimAllowed = new Uint8Array(clipped.length);
+  if (clipped.length <= 40) {
+    trimAllowed.fill(1);
+  } else {
+    const candidates: number[] = [];
+    for (let i = 0; i < clipped.length; i++) {
+      const b = clipped[i].source;
+      if (b.floors >= 4 || b.styleCode >= 3) {
+        candidates.push(i);
+      }
+    }
+    candidates.sort((ia, ib) => {
+      const a = clipped[ia].source;
+      const b = clipped[ib].source;
+      const pa = (a.styleCode >= 3 ? 100 : 0) + a.floors;
+      const pb = (b.styleCode >= 3 ? 100 : 0) + b.floors;
+      return pb - pa || ia - ib;
+    });
+    for (let i = 0; i < candidates.length; i++) {
+      trimAllowed[candidates[i]] = 1;
+    }
+  }
+
+  for (let i = 0; i < clipped.length; i++) {
+    const entry = clipped[i];
+    if (entry.wasOmitted || entry.pieces.length === 0) continue;
+    const b = entry.source;
+    const baseGameY = dmToGameY(b.baseYdm);
+    const height = Math.max(2.6, b.heightDm * 0.1);
+    const topY = baseGameY + height;
+    const styleIdx = Math.max(0, Math.min(5, b.styleCode));
+    const styleName = STYLE_NAMES[styleIdx];
+    const [wr, wg, wb] = STYLE_WALL_COLORS[styleIdx];
+    const [rr, rg, rb] = STYLE_ROOF_COLORS[styleIdx];
+
+    for (let pi = 0; pi < entry.pieces.length; pi++) {
+      const piece = entry.pieces[pi];
+      if (piece.ring.length < 3) continue;
+      const poly = ensureOutwardPolygonWinding(piece.ring);
+      let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+      for (let k = 0; k < poly.length; k++) {
+        const px = poly[k][0];
+        const pz = poly[k][1];
+        if (px < minX) minX = px;
+        if (px > maxX) maxX = px;
+        if (pz < minZ) minZ = pz;
+        if (pz > maxZ) maxZ = pz;
+      }
+
+      const pieceBotY = piece.bottomY;
+      if (topY <= pieceBotY + 0.25) continue;
+      const arch = computeBuildingArchSpec(
+        String(b.osmId),
+        styleName,
+        maxX - minX,
+        maxZ - minZ,
+        height,
+        Math.max(1, b.floors)
+      );
+
+      const contour: THREE.Vector2[] = [];
+      for (let k = 0; k < poly.length; k++) {
+        contour.push(new THREE.Vector2(poly[k][0], poly[k][1]));
+      }
+
+      const canEmitTrim =
+        !piece.isBridgeSpan &&
+        arch.isHighDetail &&
+        trimAllowed[i] === 1 &&
+        trimBuf.pos.length < MAX_TILE_TRIM_FLOATS;
+
+      const winBaseY = piece.isBridgeSpan ? pieceBotY + 0.3 : baseGameY;
+
+      // Extruded walls
+      for (let e = 0; e < poly.length; e++) {
+        const p0 = poly[e];
+        const p1 = poly[(e + 1) % poly.length];
+        const dx = p1[0] - p0[0];
+        const dz = p1[1] - p0[1];
+        const edgeLen = Math.hypot(dx, dz);
+        if (edgeLen < 0.25) continue;
+        const nx = dz / edgeLen;
+        const nz = -dx / edgeLen;
+        const shade = 0.9 + 0.1 * Math.abs(nx);
+
+        pushVerticalQuad(
+          wallsBuf,
+          p0[0], p0[1],
+          p1[0], p1[1],
+          pieceBotY,
+          topY,
+          nx, nz,
+          {
+            r: wr * shade,
+            g: wg * shade,
+            b: wb * shade,
+            ao0: piece.isBridgeSpan ? 0.92 : 0.72,
+            ao1: 1.0,
+            u0: 0,
+            u1: edgeLen / 4,
+            v0: 0,
+            v1: (topY - pieceBotY) / 4,
+            styleNorm: arch.styleNorm,
+            seed: arch.seed,
+          }
+        );
+
+        if (canEmitTrim && trimBuf.pos.length < MAX_TILE_TRIM_FLOATS) {
+          const zocTopY = Math.min(topY - 0.5, baseGameY + 1.55);
+          emitEdgeArchitecturalDetails(
+            trimBuf,
+            p0[0], p0[1],
+            p1[0], p1[1],
+            nx, nz,
+            edgeLen,
+            pieceBotY,
+            baseGameY,
+            topY,
+            zocTopY,
+            Math.max(1, b.floors),
+            arch,
+            e,
+            wr, wg, wb,
+            wr * 0.76, wg * 0.76, wb * 0.78
+          );
+        }
+
+        // Simple glazed window strip per floor
+        const floorCount = Math.min(20, Math.max(1, b.floors));
+        if (edgeLen >= 3.2 && height >= 2.8) {
+          const floorH = height / floorCount;
+          const winCount = Math.max(1, Math.min(8, Math.floor(edgeLen / 3.4)));
+          const winW = Math.min(1.5, (edgeLen / winCount) * 0.52);
+          const winH = Math.min(1.45, floorH * 0.52);
+          for (let f = 0; f < floorCount; f++) {
+            const wy0 = baseGameY + f * floorH + floorH * 0.28;
+            if (wy0 < winBaseY) continue;
+            const wy1 = wy0 + winH;
+            if (wy1 > topY - 0.15) continue;
+            for (let wIdx = 0; wIdx < winCount; wIdx++) {
+              const tCenter = (wIdx + 0.5) / winCount;
+              const tHalf = (winW * 0.5) / edgeLen;
+              const wx0 = p0[0] + dx * (tCenter - tHalf) + nx * 0.04;
+              const wz0 = p0[1] + dz * (tCenter - tHalf) + nz * 0.04;
+              const wx1 = p0[0] + dx * (tCenter + tHalf) + nx * 0.04;
+              const wz1 = p0[1] + dz * (tCenter + tHalf) + nz * 0.04;
+              pushTri(winBuf, wx0, wy0, wz0, wx1, wy0, wz1, wx1, wy1, wz1, nx, 0, nz, 0, 0, 1, 0, 1, 1, 0.78, 0.86, 0.94);
+              pushTri(winBuf, wx0, wy0, wz0, wx1, wy1, wz1, wx0, wy1, wz0, nx, 0, nz, 0, 0, 1, 1, 0, 1, 0.78, 0.86, 0.94);
+            }
+          }
+        }
+      }
+
+      // Triangulated flat/cap roof (and underside ceiling for bridge-building spans)
+      const tris = THREE.ShapeUtils.triangulateShape(contour, []);
+      for (let t = 0; t < tris.length; t++) {
+        const [ia, ib, ic] = tris[t];
+        const a = contour[ia];
+        const bPt = contour[ib];
+        const c = contour[ic];
+        const crossY = (bPt.x - a.x) * (c.y - a.y) - (bPt.y - a.y) * (c.x - a.x);
+        if (crossY <= 0) {
+          pushTri(roofBuf, a.x, topY, a.y, bPt.x, topY, bPt.y, c.x, topY, c.y, 0, 1, 0, a.x / 6, a.y / 6, bPt.x / 6, bPt.y / 6, c.x / 6, c.y / 6, rr, rg, rb);
+          if (piece.isBridgeSpan) {
+            pushTri(wallsBuf, a.x, pieceBotY, a.y, c.x, pieceBotY, c.y, bPt.x, pieceBotY, bPt.y, 0, -1, 0, a.x / 6, a.y / 6, c.x / 6, c.y / 6, bPt.x / 6, bPt.y / 6, wr * 0.72, wg * 0.72, wb * 0.72);
+          }
+        } else {
+          pushTri(roofBuf, a.x, topY, a.y, c.x, topY, c.y, bPt.x, topY, bPt.y, 0, 1, 0, a.x / 6, a.y / 6, c.x / 6, c.y / 6, bPt.x / 6, bPt.y / 6, rr, rg, rb);
+          if (piece.isBridgeSpan) {
+            pushTri(wallsBuf, a.x, pieceBotY, a.y, bPt.x, pieceBotY, bPt.y, c.x, pieceBotY, c.y, 0, -1, 0, a.x / 6, a.y / 6, bPt.x / 6, bPt.y / 6, c.x / 6, c.y / 6, wr * 0.72, wg * 0.72, wb * 0.72);
+          }
+        }
+      }
+
+      if (
+        !piece.isBridgeSpan &&
+        arch.hasRooftopDetails &&
+        !arch.isPitched &&
+        trimBuf.pos.length < MAX_TILE_TRIM_FLOATS
+      ) {
+        const cx = (minX + maxX) * 0.5;
+        const cz = (minZ + maxZ) * 0.5;
+        const spanW = maxX - minX;
+        const spanD = maxZ - minZ;
+        if (spanW >= 5 && spanD >= 5) {
+          emitRooftopDetails(trimBuf, cx, cz, topY, spanW, spanD, 0, arch, wr, wg, wb);
+        }
+      }
+    }
+  }
+
+  return {
+    walls: finalizeLayerBuf(wallsBuf, true),
+    trim: finalizeLayerBuf(trimBuf),
+    roofs: finalizeLayerBuf(roofBuf),
+    windows: finalizeLayerBuf(winBuf),
+    clipped,
+  };
+}
+
+export function buildBuildingsMidSimpleData(
+  buildings: ReadonlyArray<TileBuilding>,
+  profiles?: ReadonlyArray<ConformedRoadProfile>,
+  junctions?: ReadonlyArray<ComputedJunction>,
+  tileSizeM = 500
+): RawNonIndexedGeometryData | null {
+  const buf = makeLayerBuf();
+  const clipped =
+    profiles && junctions
+      ? clipBuildingsAgainstRoads(buildings, profiles, junctions, tileSizeM, BUILDING_BURY_DEPTH_M)
+      : buildings.map((b): ClippedBuildingEntry => ({
+          source: b,
+          pieces: [
+            {
+              ring: ensureCCWXZ(buildingToLocalRing(b)),
+              bottomY: dmToGameY(b.baseYdm) - BUILDING_BURY_DEPTH_M,
+              isBridgeSpan: false,
+            },
+          ],
+          wasClipped: false,
+          wasOmitted: false,
+          isBridgeBuilding: false,
+        }));
+
+  for (let i = 0; i < clipped.length; i++) {
+    const entry = clipped[i];
+    if (entry.wasOmitted || entry.pieces.length === 0) continue;
+    const b = entry.source;
+    const baseGameY = dmToGameY(b.baseYdm);
+    const topY = baseGameY + Math.max(2.6, b.heightDm * 0.1);
+    const styleIdx = Math.max(0, Math.min(5, b.styleCode));
+    const [wr, wg, wb] = STYLE_WALL_COLORS[styleIdx];
+    const [rr, rg, rb] = STYLE_ROOF_COLORS[styleIdx];
+
+    for (let pi = 0; pi < entry.pieces.length; pi++) {
+      const piece = entry.pieces[pi];
+      const poly = ensureOutwardPolygonWinding(piece.ring);
+      if (poly.length < 3) continue;
+      const pieceBotY = piece.bottomY;
+      if (topY <= pieceBotY + 0.25) continue;
+
+      const contour: THREE.Vector2[] = [];
+      for (let k = 0; k < poly.length; k++) {
+        contour.push(new THREE.Vector2(poly[k][0], poly[k][1]));
+        const p0 = poly[k];
+        const p1 = poly[(k + 1) % poly.length];
+        const dx = p1[0] - p0[0];
+        const dz = p1[1] - p0[1];
+        const len = Math.hypot(dx, dz);
+        if (len < 0.25) continue;
+        const nx = dz / len;
+        const nz = -dx / len;
+        const shade = 0.85 + 0.15 * Math.abs(nx);
+        pushTri(buf, p0[0], pieceBotY, p0[1], p1[0], pieceBotY, p1[1], p1[0], topY, p1[1], nx, 0, nz, 0, 0, 1, 0, 1, 1, wr * shade, wg * shade, wb * shade);
+        pushTri(buf, p0[0], pieceBotY, p0[1], p1[0], topY, p1[1], p0[0], topY, p0[1], nx, 0, nz, 0, 0, 1, 1, 0, 1, wr * shade, wg * shade, wb * shade);
+      }
+
+      const tris = THREE.ShapeUtils.triangulateShape(contour, []);
+      for (let t = 0; t < tris.length; t++) {
+        const [ia, ib, ic] = tris[t];
+        const a = contour[ia];
+        const bPt = contour[ib];
+        const c = contour[ic];
+        const crossY = (bPt.x - a.x) * (c.y - a.y) - (bPt.y - a.y) * (c.x - a.x);
+        if (crossY <= 0) {
+          pushTri(buf, a.x, topY, a.y, bPt.x, topY, bPt.y, c.x, topY, c.y, 0, 1, 0, 0, 0, 1, 0, 0, 1, rr, rg, rb);
+        } else {
+          pushTri(buf, a.x, topY, a.y, c.x, topY, c.y, bPt.x, topY, bPt.y, 0, 1, 0, 0, 0, 0, 1, 1, 0, rr, rg, rb);
+        }
+      }
+    }
+  }
+  return finalizeLayerBuf(buf);
+}
+
+export function buildLodSupertileGeometryData(lod: LodSupertileData): RawNonIndexedGeometryData | null {
+  if (lod.volumes.length === 0) return null;
+  const buf = makeLayerBuf();
+  for (let i = 0; i < lod.volumes.length; i++) {
+    const v = lod.volumes[i];
+    const styleIdx = Math.max(0, Math.min(5, v.styleCode));
+    const [wr, wg, wb] = STYLE_WALL_COLORS[styleIdx];
+    const cx = v.cxDm * 0.1;
+    const cz = v.czDm * 0.1;
+    const hw = Math.max(1.0, v.widthDm * 0.05);
+    const hd = Math.max(1.0, v.depthDm * 0.05);
+    const baseGameY = dmToGameY(v.baseYdm) - BUILDING_BURY_DEPTH_M;
+    const h = Math.max(3.0, v.heightDm * 0.1) + BUILDING_BURY_DEPTH_M;
+    pushBox(buf, cx, baseGameY, cz, hw, h, hd, wr, wg, wb, 1.0, 0.86);
+  }
+  return finalizeLayerBuf(buf);
+}

@@ -2967,7 +2967,7 @@ export interface ProfileEndpointBinding {
   endVirtualDistM?: number;
 }
 
-interface MinimalRoadProfile {
+export interface MinimalRoadProfile {
   count: number;
   xs: Float32Array;
   zs: Float32Array;
@@ -3362,6 +3362,30 @@ export function applyJunctionTransitionsToProfiles(
         ys[last] = endTargetC;
         leftYs[last] = endTargetL;
         rightYs[last] = endTargetR;
+      }
+      if (
+        lockStartReal &&
+        lockEndReal &&
+        count >= 3 &&
+        totalLen > 0.25 &&
+        totalLen <= JUNCTION_TRANSITION_MAX_M
+      ) {
+        const chordSlope = Math.abs(endTargetC - startTargetC) / totalLen;
+        let maxSegSlope = 0;
+        for (let k = 0; k < last; k++) {
+          const segLen = Math.max(0.1, dists[k + 1] - dists[k]);
+          const segSl = Math.abs(ys[k + 1] - ys[k]) / segLen;
+          if (segSl > maxSegSlope) maxSegSlope = segSl;
+        }
+        // Only straighten when the interior introduces a hump/trough steeper than the chord
+        if (maxSegSlope > Math.max(0.14, chordSlope + 0.04)) {
+          for (let k = 1; k < last; k++) {
+            const u = Math.max(0, Math.min(1, dists[k] / totalLen));
+            ys[k] = startTargetC + (endTargetC - startTargetC) * u;
+            leftYs[k] = startTargetL + (endTargetL - startTargetL) * u;
+            rightYs[k] = startTargetR + (endTargetR - startTargetR) * u;
+          }
+        }
       }
     }
 

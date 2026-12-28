@@ -7,6 +7,7 @@ import type {
   ClippedJunctionPoly,
   ComputedJunction,
   JunctionLeg,
+  MinimalRoadProfile,
   ProfileEndpointBinding,
   SplitRoadSegment,
   TileJunctionNetwork,
@@ -2064,3 +2065,637 @@ export function reconcileLegEndpointsWithClippedJunctionsExperimental(
   }
   return adjusted;
 }
+
+export interface HarmonizeTightJunctionClustersOptions {
+  /** Max clear span length (m) of a connecting vehicular road segment to link two junctions. Default 16 m. */
+  maxConnectorLenM?: number;
+  /** Max global-graph centerline path length (m) between linked junctions when globalGraph is supplied. Default 28 m. */
+  maxGraphPathLenM?: number;
+  /** Max center-to-center distance (m) between linked junctions. Default 38 m. */
+  maxCenterDistM?: number;
+  /** Max allowed |dY| (m) between linked junctions to avoid merging grade-separated levels. Default 6.5 m. */
+  maxPairDyM?: number;
+  /** Max slope magnitude of the harmonized cluster plane (rise/run). Default 0.14 (14%). */
+  maxClusterSlope?: number;
+  /** Trigger harmonization only if a connector leg-cut slope exceeds this threshold. Default 0.16 (16%). */
+  triggerLegSlope?: number;
+  /** Trigger harmonization if any linked pair's center-to-center slope exceeds this threshold. Default 0.14 (14%). */
+  triggerCenterSlope?: number;
+  /** Blend weight [0..1] toward raw terrain height (defaults to 1.0 when globalGraph is supplied for exact border symmetry, 0.65 otherwise). */
+  rawHeightWeight?: number;
+  /** Max allowed vertical shift (m) of any junction from its anchor (rawY with globalGraph, origY otherwise). Default 4.5 m with globalGraph, 3.5 m otherwise. */
+  maxShiftFromOrigM?: number;
+  /** Max number of junctions harmonized onto a single shared plane. Larger components use gradient relaxation. Default 14. */
+  maxSinglePlaneNodes?: number;
+  /** Immutable global road graph for 100% tile-independent cluster topology across tile borders. */
+  globalGraph?: DecodedGraphBin | null;
+  /** Tile center XZ used to convert world coordinates to local coordinates for sampleRawH. */
+  tileCenterX?: number;
+  tileCenterZ?: number;
+  /** Current tile + neighbor RenderRoads used to disqualify bridge/tunnel/non-zero-layer junctions symmetrically across borders. */
+  gradeSepRoadSources?: ReadonlyArray<{
+    centerX: number;
+    centerZ: number;
+    renderRoads: ReadonlyArray<RenderRoad>;
+  }>;
+}
+
+function solveWeightedPlane3x3(
+  pts: ReadonlyArray<{ wx: number; wz: number; y: number; w: number }>,
+  maxSlope: number
+): { cx: number; cz: number; a: number; bx: number; bz: number } {
+  let wSum = 0;
+  let cx = 0;
+  let cz = 0;
+  for (let i = 0; i < pts.length; i++) {
+    const w = pts[i].w;
+    wSum += w;
+    cx += pts[i].wx * w;
+    cz += pts[i].wz * w;
+  }
+  if (wSum <= 1e-9) return { cx: 0, cz: 0, a: 0, bx: 0, bz: 0 };
+  cx /= wSum;
+  cz /= wSum;
+
+  let Sxx = 0;
+  let Sxz = 0;
+  let Szz = 0;
+  let Sx = 0;
+  let Sz = 0;
+  let Sxy = 0;
+  let Szy = 0;
+  let Sy = 0;
+  for (let i = 0; i < pts.length; i++) {
+    const w = pts[i].w;
+    const dx = pts[i].wx - cx;
+    const dz = pts[i].wz - cz;
+    const y = pts[i].y;
+    Sxx += w * dx * dx;
+    Sxz += w * dx * dz;
+    Szz += w * dz * dz;
+    Sx += w * dx;
+    Sz += w * dz;
+    Sxy += w * dx * y;
+    Szy += w * dz * y;
+    Sy += w * y;
+  }
+
+  let a = Sy / wSum;
+  let bx = 0;
+  let bz = 0;
+
+  if (pts.length >= 3) {
+    const M = [
+      [wSum, Sx, Sz],
+      [Sx, Sxx + 1e-4, Sxz],
+      [Sz, Sxz, Szz + 1e-4],
+    ];
+    const rhs = [Sy, Sxy, Szy];
+    let singular = false;
+    for (let i = 0; i < 3; i++) {
+      let piv = i;
+      for (let r = i + 1; r < 3; r++) {
+        if (Math.abs(M[r][i]) > Math.abs(M[piv][i])) piv = r;
+      }
+      if (Math.abs(M[piv][i]) < 1e-7) {
+        singular = true;
+        break;
+      }
+      if (piv !== i) {
+        const tmpR = M[i];
+        M[i] = M[piv];
+        M[piv] = tmpR;
+        const tmpB = rhs[i];
+        rhs[i] = rhs[piv];
+        rhs[piv] = tmpB;
+      }
+      for (let r = i + 1; r < 3; r++) {
+        const f = M[r][i] / M[i][i];
+        for (let c = i; c < 3; c++) M[r][c] -= f * M[i][c];
+        rhs[r] -= f * rhs[i];
+      }
+    }
+    if (!singular) {
+      const sol = [0, 0, 0];
+      for (let i = 2; i >= 0; i--) {
+        let s = rhs[i];
+        for (let c = i + 1; c < 3; c++) s -= M[i][c] * sol[c];
+        sol[i] = s / M[i][i];
+      }
+      if (Number.isFinite(sol[0]) && Number.isFinite(sol[1]) && Number.isFinite(sol[2])) {
+        a = sol[0];
+        bx = sol[1];
+        bz = sol[2];
+      }
+    }
+  } else if (pts.length === 2) {
+    const dx = pts[1].wx - pts[0].wx;
+    const dz = pts[1].wz - pts[0].wz;
+    const d2 = dx * dx + dz * dz;
+    if (d2 > 1e-4) {
+      const dy = pts[1].y - pts[0].y;
+      bx = (dy * dx) / d2;
+      bz = (dy * dz) / d2;
+    }
+  }
+
+  const mag = Math.hypot(bx, bz);
+  if (mag > maxSlope && mag > 1e-9) {
+    const scale = maxSlope / mag;
+    bx *= scale;
+    bz *= scale;
+    let rSum = 0;
+    for (let i = 0; i < pts.length; i++) {
+      const w = pts[i].w;
+      rSum += w * (pts[i].y - bx * (pts[i].wx - cx) - bz * (pts[i].wz - cz));
+    }
+    a = rSum / wSum;
+  }
+
+  return { cx, cz, a, bx, bz };
+}
+
+/**
+ * Harmonizes tightly-coupled at-grade vehicular junction clusters whose independently
+ * smoothed heights or tilted planes create excessive connector ramps (e.g., divided-avenue
+ * intersection complexes next to steep embankments where isotropic terrain smoothing bleeds
+ * the lower ravine into only one side of the intersection).
+ *
+ * - Strictly experimental-only (`useExp`), zero hardcoded IDs or coordinates.
+ * - Order-independent and world-canonical: when `globalGraph` is supplied, cluster edges,
+ *   triggers, fitted planes, and clamps are computed from global topology + neighbor-backed
+ *   raw DEM heights so adjacent tiles sharing junctions agree identically across borders.
+ * - Never touches bridges, tunnels, non-zero layers, or already-smooth intersections.
+ */
+export function harmonizeTightAtGradeJunctionClustersExperimental(
+  junctions: ReadonlyArray<ComputedJunction>,
+  profiles: ReadonlyArray<MinimalRoadProfile>,
+  bindings: ReadonlyArray<ProfileEndpointBinding>,
+  sampleRawH: (lx: number, lz: number) => number,
+  yOffsetM: number,
+  options?: HarmonizeTightJunctionClustersOptions
+): { clusterCount: number; adjustedJunctions: number } {
+  const globalGraph = options?.globalGraph ?? null;
+  const useGlobal = Boolean(globalGraph && globalGraph.nodeCount > 0);
+  const maxConnectorLenM = options?.maxConnectorLenM ?? 16.0;
+  const maxGraphPathLenM = options?.maxGraphPathLenM ?? 28.0;
+  const maxCenterDistM = options?.maxCenterDistM ?? 38.0;
+  const maxPairDyM = options?.maxPairDyM ?? 6.5;
+  const maxClusterSlope = options?.maxClusterSlope ?? 0.14;
+  const triggerLegSlope = options?.triggerLegSlope ?? 0.16;
+  const triggerCenterSlope = options?.triggerCenterSlope ?? 0.14;
+  const rawHeightWeight = Math.max(
+    0,
+    Math.min(1, options?.rawHeightWeight ?? (useGlobal ? 1.0 : 0.65))
+  );
+  const maxShift = options?.maxShiftFromOrigM ?? (useGlobal ? 4.5 : 3.5);
+  const maxSinglePlaneNodes = options?.maxSinglePlaneNodes ?? 14;
+  const tileCenterX = options?.tileCenterX ?? 0;
+  const tileCenterZ = options?.tileCenterZ ?? 0;
+
+  const jById = new Map<string, ComputedJunction>();
+  const nodeToJ = new Map<number, ComputedJunction>();
+  const disqualified = new Set<string>();
+  const rawYById = new Map<string, number>();
+
+  for (let i = 0; i < junctions.length; i++) {
+    const j = junctions[i];
+    jById.set(j.id, j);
+    if (j.isBridgeDeck) disqualified.add(j.id);
+    for (let k = 0; k < j.nodeIds.length; k++) {
+      nodeToJ.set(j.nodeIds[k], j);
+    }
+    const lx = useGlobal && options?.tileCenterX !== undefined ? j.worldCenterX - tileCenterX : j.centerX;
+    const lz = useGlobal && options?.tileCenterZ !== undefined ? j.worldCenterZ - tileCenterZ : j.centerZ;
+    const raw = sampleRawH(lx, lz);
+    rawYById.set(j.id, Number.isFinite(raw) ? raw + yOffsetM : j.surfaceY);
+  }
+
+  // Disqualify any junction incident to (or right beside) a bridge, tunnel, or non-zero-layer vehicular run
+  // so bridge/tunnel approach abutments stay flush and never shift relative to their deck.
+  if (useGlobal && options?.gradeSepRoadSources && options.gradeSepRoadSources.length > 0) {
+    const cell = 8.0;
+    const gradeSepBuckets = new Map<number, Array<{ wx: number; wz: number }>>();
+    for (let s = 0; s < options.gradeSepRoadSources.length; s++) {
+      const src = options.gradeSepRoadSources[s];
+      const roads = src.renderRoads;
+      for (let i = 0; i < roads.length; i++) {
+        const r = roads[i];
+        if (r.roadClass > MAX_VEHICULAR_ROAD_CLASS) continue;
+        if (!r.bridge && !r.tunnel && (r.layer ?? 0) === 0) continue;
+        const pts = r.ptsDm;
+        const n = Math.floor(pts.length / 2);
+        for (let k = 0; k < n; k++) {
+          const wx = pts[k * 2] * 0.1 + src.centerX;
+          const wz = pts[k * 2 + 1] * 0.1 + src.centerZ;
+          const key = (Math.floor(wx / cell) + 65536) * 131072 + (Math.floor(wz / cell) + 65536);
+          let b = gradeSepBuckets.get(key);
+          if (!b) {
+            b = [];
+            gradeSepBuckets.set(key, b);
+          }
+          b.push({ wx, wz });
+        }
+      }
+    }
+    if (gradeSepBuckets.size > 0 && globalGraph) {
+      const nearGradeSep = (wx: number, wz: number): boolean => {
+        const bx = Math.floor(wx / cell);
+        const bz = Math.floor(wz / cell);
+        for (let dx = -1; dx <= 1; dx++) {
+          for (let dz = -1; dz <= 1; dz++) {
+            const list = gradeSepBuckets.get((bx + dx + 65536) * 131072 + (bz + dz + 65536));
+            if (!list) continue;
+            for (let m = 0; m < list.length; m++) {
+              if (Math.hypot(wx - list[m].wx, wz - list[m].wz) < 8.0) return true;
+            }
+          }
+        }
+        return false;
+      };
+      for (let i = 0; i < junctions.length; i++) {
+        const j = junctions[i];
+        if (disqualified.has(j.id)) continue;
+        if (nearGradeSep(j.worldCenterX, j.worldCenterZ)) {
+          disqualified.add(j.id);
+          continue;
+        }
+        for (let k = 0; k < j.nodeIds.length; k++) {
+          const nid = j.nodeIds[k];
+          if (nearGradeSep(globalGraph.x[nid], globalGraph.z[nid])) {
+            disqualified.add(j.id);
+            break;
+          }
+        }
+      }
+    }
+  } else {
+    for (let i = 0; i < profiles.length; i++) {
+      const p = profiles[i];
+      const b = bindings[i];
+      if (!p || !b) continue;
+      const isGradeSep = Boolean(p.isBridge || p.road.bridge || p.road.tunnel || (p.road.layer ?? 0) !== 0);
+      if (isGradeSep && p.road.roadClass <= MAX_VEHICULAR_ROAD_CLASS) {
+        if (b.startJunction) disqualified.add(b.startJunction.id);
+        if (b.endJunction) disqualified.add(b.endJunction.id);
+      }
+    }
+  }
+
+  interface ShortEdge {
+    a: ComputedJunction;
+    b: ComputedJunction;
+    legAX: number;
+    legAZ: number;
+    legBX: number;
+    legBZ: number;
+    len: number;
+    cDist: number;
+  }
+
+  const edges: ShortEdge[] = [];
+  const adj = new Map<string, ShortEdge[]>();
+  const addAdj = (id: string, e: ShortEdge) => {
+    let list = adj.get(id);
+    if (!list) {
+      list = [];
+      adj.set(id, list);
+    }
+    list.push(e);
+  };
+
+  if (useGlobal && globalGraph) {
+    const bestEdgeByPair = new Map<string, ShortEdge>();
+    const findLegTrim = (j: ComputedJunction, fromNode: number, dirX: number, dirZ: number): number => {
+      let bestTrim = 0;
+      let bestDot = 0.5;
+      for (let k = 0; k < j.legs.length; k++) {
+        const l = j.legs[k];
+        if (l.fromNode === fromNode) {
+          const d = l.dirX * dirX + l.dirZ * dirZ;
+          if (d > bestDot) {
+            bestDot = d;
+            bestTrim = l.trimDistM;
+          }
+        }
+      }
+      return bestTrim;
+    };
+
+    const maxSteps = 24;
+    for (let i = 0; i < junctions.length; i++) {
+      const sj = junctions[i];
+      if (disqualified.has(sj.id)) continue;
+      const rawA = rawYById.get(sj.id)!;
+      for (let sni = 0; sni < sj.nodeIds.length; sni++) {
+        const startNode = sj.nodeIds[sni];
+        const o0 = globalGraph.offsets[startNode];
+        const o1 = globalGraph.offsets[startNode + 1];
+        for (let ei = o0; ei < o1; ei++) {
+          if (globalGraph.roadClass[ei] > MAX_VEHICULAR_ROAD_CLASS) continue;
+          let prev = startNode;
+          let cur = globalGraph.neighbors[ei];
+          const firstDx = globalGraph.x[cur] - globalGraph.x[startNode];
+          const firstDz = globalGraph.z[cur] - globalGraph.z[startNode];
+          const firstLen = Math.hypot(firstDx, firstDz);
+          if (firstLen < 1e-4) continue;
+          let pathLen = firstLen;
+          let steps = 1;
+          let prevDirX = firstDx / firstLen;
+          let prevDirZ = firstDz / firstLen;
+          let lastDirX = prevDirX;
+          let lastDirZ = prevDirZ;
+          let aborted = false;
+
+          while (!nodeToJ.has(cur) && steps < maxSteps && pathLen <= maxCenterDistM) {
+            const s0 = globalGraph.offsets[cur];
+            const s1 = globalGraph.offsets[cur + 1];
+            let next = -1;
+            let vehCount = 0;
+            for (let k = s0; k < s1; k++) {
+              if (globalGraph.roadClass[k] > MAX_VEHICULAR_ROAD_CLASS) continue;
+              const nb = globalGraph.neighbors[k];
+              if (nb === prev) continue;
+              vehCount++;
+              next = nb;
+            }
+            // Stop at unclustered vehicular forks to avoid jumping over unrelated intersections
+            if (next < 0 || vehCount > 1) {
+              aborted = true;
+              break;
+            }
+            const sx = globalGraph.x[next] - globalGraph.x[cur];
+            const sz = globalGraph.z[next] - globalGraph.z[cur];
+            const sl = Math.hypot(sx, sz);
+            if (sl > 1e-4) {
+              lastDirX = sx / sl;
+              lastDirZ = sz / sl;
+            }
+            pathLen += sl;
+            prev = cur;
+            cur = next;
+            steps++;
+          }
+          if (aborted) continue;
+          const ej = nodeToJ.get(cur);
+          if (!ej || ej.id === sj.id || disqualified.has(ej.id)) continue;
+          const wxA = sj.worldCenterX ?? sj.centerX;
+          const wzA = sj.worldCenterZ ?? sj.centerZ;
+          const wxB = ej.worldCenterX ?? ej.centerX;
+          const wzB = ej.worldCenterZ ?? ej.centerZ;
+          const cDist = Math.hypot(wxB - wxA, wzB - wzA);
+          if (cDist > maxCenterDistM || cDist < 0.25) continue;
+          const rawB = rawYById.get(ej.id)!;
+          if (Math.abs(rawB - rawA) > maxPairDyM + 1.5) continue;
+
+          const trimA = findLegTrim(sj, startNode, prevDirX, prevDirZ);
+          const trimB = findLegTrim(ej, cur, -lastDirX, -lastDirZ);
+          const clearSpan = Math.max(0.5, pathLen - trimA - trimB);
+          if (pathLen > maxGraphPathLenM && !(pathLen <= maxCenterDistM && clearSpan <= maxConnectorLenM)) {
+            continue;
+          }
+
+          const pairKey = sj.id < ej.id ? `${sj.id}|${ej.id}` : `${ej.id}|${sj.id}`;
+          const prevBest = bestEdgeByPair.get(pairKey);
+          if (prevBest && prevBest.len <= clearSpan) continue;
+          const edge: ShortEdge = {
+            a: sj.id < ej.id ? sj : ej,
+            b: sj.id < ej.id ? ej : sj,
+            legAX: sj.id < ej.id ? sj.centerX : ej.centerX,
+            legAZ: sj.id < ej.id ? sj.centerZ : ej.centerZ,
+            legBX: sj.id < ej.id ? ej.centerX : sj.centerX,
+            legBZ: sj.id < ej.id ? ej.centerZ : sj.centerZ,
+            len: clearSpan,
+            cDist,
+          };
+          bestEdgeByPair.set(pairKey, edge);
+        }
+      }
+    }
+
+    const sortedPairKeys = Array.from(bestEdgeByPair.keys()).sort();
+    for (let i = 0; i < sortedPairKeys.length; i++) {
+      const e = bestEdgeByPair.get(sortedPairKeys[i])!;
+      edges.push(e);
+      addAdj(e.a.id, e);
+      addAdj(e.b.id, e);
+    }
+  } else {
+    for (let i = 0; i < profiles.length; i++) {
+      const p = profiles[i];
+      const b = bindings[i];
+      if (!p || !b || p.count < 2) continue;
+      if (p.isBridge || p.road.bridge || p.road.tunnel || (p.road.layer ?? 0) !== 0) continue;
+      if (p.road.roadClass > MAX_VEHICULAR_ROAD_CLASS) continue;
+      const sj = b.startJunction;
+      const ej = b.endJunction;
+      const sl = b.startLeg;
+      const el = b.endLeg;
+      if (!sj || !ej || !sl || !el || sj.id === ej.id) continue;
+      if (disqualified.has(sj.id) || disqualified.has(ej.id)) continue;
+      const len = p.dists[p.count - 1];
+      if (len > maxConnectorLenM) continue;
+      const wxA = sj.worldCenterX ?? sj.centerX;
+      const wzA = sj.worldCenterZ ?? sj.centerZ;
+      const wxB = ej.worldCenterX ?? ej.centerX;
+      const wzB = ej.worldCenterZ ?? ej.centerZ;
+      const cDist = Math.hypot(wxB - wxA, wzB - wzA);
+      if (cDist > maxCenterDistM || cDist < 0.25) continue;
+      if (Math.abs(ej.surfaceY - sj.surfaceY) > maxPairDyM) continue;
+      const edge: ShortEdge = {
+        a: sj,
+        b: ej,
+        legAX: sl.cutX,
+        legAZ: sl.cutZ,
+        legBX: el.cutX,
+        legBZ: el.cutZ,
+        len,
+        cDist,
+      };
+      edges.push(edge);
+      addAdj(sj.id, edge);
+      addAdj(ej.id, edge);
+    }
+  }
+
+  if (edges.length === 0) return { clusterCount: 0, adjustedJunctions: 0 };
+
+  const visited = new Set<string>();
+  const sortedNodeIds = Array.from(adj.keys()).sort();
+  let clusterCount = 0;
+  let adjustedJunctions = 0;
+
+  for (let si = 0; si < sortedNodeIds.length; si++) {
+    const startId = sortedNodeIds[si];
+    if (visited.has(startId)) continue;
+    const compIds: string[] = [];
+    const queue = [startId];
+    visited.add(startId);
+    while (queue.length > 0) {
+      const cur = queue.shift()!;
+      compIds.push(cur);
+      const list = adj.get(cur) || [];
+      for (let k = 0; k < list.length; k++) {
+        const nbId = list[k].a.id === cur ? list[k].b.id : list[k].a.id;
+        if (!visited.has(nbId)) {
+          visited.add(nbId);
+          queue.push(nbId);
+        }
+      }
+    }
+    if (compIds.length < 2) continue;
+
+    // Collect unique edges inside this component and check if harmonization is needed
+    const compSet = new Set(compIds);
+    const compEdges: ShortEdge[] = [];
+    let needsHarmonize = false;
+    for (let k = 0; k < edges.length; k++) {
+      const e = edges[k];
+      if (!compSet.has(e.a.id) || !compSet.has(e.b.id)) continue;
+      compEdges.push(e);
+      if (useGlobal) {
+        const rawA = rawYById.get(e.a.id)!;
+        const rawB = rawYById.get(e.b.id)!;
+        const rawCenterSlope = Math.abs(rawB - rawA) / Math.max(1.0, e.cDist);
+        if (rawCenterSlope > triggerCenterSlope) {
+          needsHarmonize = true;
+        }
+      } else {
+        const ya = evalJunctionSurfaceY(e.a, e.legAX, e.legAZ);
+        const yb = evalJunctionSurfaceY(e.b, e.legBX, e.legBZ);
+        const legSlope = Math.abs(yb - ya) / Math.max(0.5, e.len);
+        const centerSlope = Math.abs(e.b.surfaceY - e.a.surfaceY) / Math.max(1.0, e.cDist);
+        if (legSlope > triggerLegSlope || centerSlope > triggerCenterSlope) {
+          needsHarmonize = true;
+        }
+      }
+    }
+    if (!needsHarmonize) continue;
+
+    compIds.sort();
+    clusterCount++;
+
+    if (compIds.length <= maxSinglePlaneNodes) {
+      const pts: Array<{ wx: number; wz: number; y: number; w: number }> = [];
+      for (let k = 0; k < compIds.length; k++) {
+        const j = jById.get(compIds[k])!;
+        const wx = j.worldCenterX ?? j.centerX;
+        const wz = j.worldCenterZ ?? j.centerZ;
+        const rawY = rawYById.get(j.id)!;
+        const targetY = rawY * rawHeightWeight + j.surfaceY * (1 - rawHeightWeight);
+        const w = Math.max(1, j.legs.length);
+        pts.push({ wx, wz, y: targetY, w });
+      }
+      const plane = solveWeightedPlane3x3(pts, maxClusterSlope);
+      for (let k = 0; k < compIds.length; k++) {
+        const j = jById.get(compIds[k])! as {
+          id: string;
+          surfaceY: number;
+          planeSlopeX: number;
+          planeSlopeZ: number;
+          worldCenterX?: number;
+          worldCenterZ?: number;
+          centerX: number;
+          centerZ: number;
+        };
+        const wx = j.worldCenterX ?? j.centerX;
+        const wz = j.worldCenterZ ?? j.centerZ;
+        const fittedY = plane.a + plane.bx * (wx - plane.cx) + plane.bz * (wz - plane.cz);
+        const anchorY = useGlobal ? rawYById.get(j.id)! : j.surfaceY;
+        const clampedY = Math.max(
+          anchorY - maxShift,
+          Math.min(anchorY + maxShift, fittedY)
+        );
+        if (
+          Math.abs(clampedY - j.surfaceY) > 1e-3 ||
+          Math.abs(plane.bx - j.planeSlopeX) > 1e-3 ||
+          Math.abs(plane.bz - j.planeSlopeZ) > 1e-3
+        ) {
+          j.surfaceY = clampedY;
+          j.planeSlopeX = plane.bx;
+          j.planeSlopeZ = plane.bz;
+          adjustedJunctions++;
+        }
+      }
+    } else {
+      // Large interconnected district: order-independent Jacobi gradient relaxation + local plane refit
+      const yMap = new Map<string, number>();
+      const anchorMap = new Map<string, number>();
+      const targetMap = new Map<string, number>();
+      for (let k = 0; k < compIds.length; k++) {
+        const j = jById.get(compIds[k])!;
+        const rawY = rawYById.get(j.id)!;
+        const anchorY = useGlobal ? rawY : j.surfaceY;
+        const targetY = rawY * rawHeightWeight + j.surfaceY * (1 - rawHeightWeight);
+        yMap.set(j.id, anchorY);
+        anchorMap.set(j.id, anchorY);
+        targetMap.set(j.id, targetY);
+      }
+      for (let iter = 0; iter < 40; iter++) {
+        const delta = new Map<string, number>();
+        const cnt = new Map<string, number>();
+        for (let k = 0; k < compEdges.length; k++) {
+          const e = compEdges[k];
+          const ya = yMap.get(e.a.id)!;
+          const yb = yMap.get(e.b.id)!;
+          const dy = yb - ya;
+          const maxDy = e.cDist * maxClusterSlope;
+          if (Math.abs(dy) > maxDy) {
+            const corr = (Math.abs(dy) - maxDy) * 0.45 * Math.sign(dy);
+            delta.set(e.a.id, (delta.get(e.a.id) ?? 0) + corr);
+            cnt.set(e.a.id, (cnt.get(e.a.id) ?? 0) + 1);
+            delta.set(e.b.id, (delta.get(e.b.id) ?? 0) - corr);
+            cnt.set(e.b.id, (cnt.get(e.b.id) ?? 0) + 1);
+          }
+        }
+        delta.forEach((dSum, id) => {
+          const cur = yMap.get(id)!;
+          const next = cur + dSum / cnt.get(id)!;
+          const anchored = next + (targetMap.get(id)! - next) * 0.04;
+          const anchor = anchorMap.get(id)!;
+          yMap.set(id, Math.max(anchor - maxShift, Math.min(anchor + maxShift, anchored)));
+        });
+      }
+      for (let k = 0; k < compIds.length; k++) {
+        const j = jById.get(compIds[k])! as {
+          id: string;
+          surfaceY: number;
+          planeSlopeX: number;
+          planeSlopeZ: number;
+          worldCenterX?: number;
+          worldCenterZ?: number;
+          centerX: number;
+          centerZ: number;
+        };
+        const nbs = adj.get(j.id) || [];
+        const localPts: Array<{ wx: number; wz: number; y: number; w: number }> = [
+          { wx: j.worldCenterX ?? j.centerX, wz: j.worldCenterZ ?? j.centerZ, y: yMap.get(j.id)!, w: 2 },
+        ];
+        for (let m = 0; m < nbs.length; m++) {
+          const nb = nbs[m].a.id === j.id ? nbs[m].b : nbs[m].a;
+          localPts.push({
+            wx: nb.worldCenterX ?? nb.centerX,
+            wz: nb.worldCenterZ ?? nb.centerZ,
+            y: yMap.get(nb.id)!,
+            w: 1,
+          });
+        }
+        const plane = solveWeightedPlane3x3(localPts, maxClusterSlope);
+        const newY = yMap.get(j.id)!;
+        if (
+          Math.abs(newY - j.surfaceY) > 1e-3 ||
+          Math.abs(plane.bx - j.planeSlopeX) > 1e-3 ||
+          Math.abs(plane.bz - j.planeSlopeZ) > 1e-3
+        ) {
+          j.surfaceY = newY;
+          j.planeSlopeX = plane.bx;
+          j.planeSlopeZ = plane.bz;
+          adjustedJunctions++;
+        }
+      }
+    }
+  }
+
+  return { clusterCount, adjustedJunctions };
+}
+

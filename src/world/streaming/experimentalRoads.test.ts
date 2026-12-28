@@ -1691,3 +1691,94 @@ test('15. experimental mode preserves cross-street 406666820, eliminates diagona
     'Expected sidewalk to be clipped cleanly outside mitered road corner at (191.0, 144.75)'
   );
 });
+
+test('16. experimental mode harmonizes tight at-grade intersection clusters symmetrically across borders (20_22 / 19_22)', async () => {
+  const streamer = makeDiskStreamer();
+  const t20 = await loadTileWithNeighbors(streamer, '20_22');
+  const t19 = await loadTileWithNeighbors(streamer, '19_22');
+
+  const b20 = buildTileNearGeometryBundle(
+    t20.tile,
+    t20.grid,
+    t20.manifest.tileSize,
+    t20.manifest.heightSpacing,
+    t20.neighbors,
+    t20.graph,
+    t20.neighborTiles,
+    null,
+    'clasico',
+    false,
+    true
+  );
+  const b19 = buildTileNearGeometryBundle(
+    t19.tile,
+    t19.grid,
+    t19.manifest.tileSize,
+    t19.manifest.heightSpacing,
+    t19.neighbors,
+    t19.graph,
+    t19.neighborTiles,
+    null,
+    'clasico',
+    false,
+    true
+  );
+
+  // 1) All shared junctions in the Av. 80 / Calle 76 complex must agree symmetrically across the 19_22 <-> 20_22 border
+  const sharedIds = [
+    'j_96291',
+    'j_96433',
+    'j_96277',
+    'j_109210',
+    'j_96472',
+    'j_96471',
+    'j_109239',
+    'j_109289',
+    'j_109281',
+    'j_109191',
+    'j_109282',
+  ];
+  assert.ok(b19.junctions && b20.junctions, 'Expected junctions array in both 19_22 and 20_22 bundles');
+  const j19 = b19.junctions;
+  const j20 = b20.junctions;
+  for (const id of sharedIds) {
+    const a = j19.find((j) => j.id === id);
+    const b = j20.find((j) => j.id === id);
+    assert.ok(a && b, `Expected shared junction ${id} in both 19_22 and 20_22`);
+    const dy = Math.abs(b.surfaceY - a.surfaceY);
+    assert.ok(dy <= 0.005, `Expected ${id} surfaceY parity <= 5 mm across 19_22/20_22, got ${(dy * 100).toFixed(2)} cm`);
+    assert.ok(
+      Math.abs(b.planeSlopeX - a.planeSlopeX) <= 0.002 && Math.abs(b.planeSlopeZ - a.planeSlopeZ) <= 0.002,
+      `Expected ${id} plane slope parity across 19_22/20_22`
+    );
+  }
+
+  // 2) Short connectors that previously blew up to 40–62% ramps must stay smooth (<= 16% end & max segment)
+  const checkConnector = (osmId: number, segIdx: number, maxAllowedPct: number) => {
+    const arr = b20.solvedRoadProfilesByOsmId?.[osmId];
+    assert.ok(arr && arr[segIdx], `Expected solved profile ${osmId}[${segIdx}] in 20_22`);
+    const a = arr[segIdx];
+    let len = 0;
+    let maxSeg = 0;
+    for (let k = 3; k < a.length; k += 3) {
+      const dl = Math.hypot(a[k] - a[k - 3], a[k + 2] - a[k - 1]);
+      len += dl;
+      if (dl > 0.1) maxSeg = Math.max(maxSeg, Math.abs(a[k + 1] - a[k - 2]) / dl);
+    }
+    const endSl = Math.abs(a[a.length - 2] - a[1]) / Math.max(0.1, len);
+    assert.ok(
+      endSl * 100 <= maxAllowedPct && maxSeg * 100 <= maxAllowedPct,
+      `Expected ${osmId}[${segIdx}] slope <= ${maxAllowedPct}%, got end=${(endSl * 100).toFixed(1)}% maxSeg=${(maxSeg * 100).toFixed(1)}%`
+    );
+  };
+  checkConnector(1569516420, 0, 16);
+  checkConnector(1125466403, 0, 16);
+  checkConnector(1125466404, 0, 16);
+  checkConnector(571136694, 0, 16);
+  checkConnector(571136692, 0, 16);
+  checkConnector(441448382, 0, 16);
+  checkConnector(1125466401, 0, 16);
+  checkConnector(343467690, 1, 16);
+  checkConnector(406070104, 0, 16);
+});
+
