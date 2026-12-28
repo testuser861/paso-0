@@ -1,6 +1,6 @@
 # Sistema de Túneles y Pasos a Desnivel (Modo Experimental) — Cola de Pasos
 
-Este archivo es la **única fuente de verdad** para implementar las **Fases 1, 2, 3 y 4** del sistema de túneles **y corregir las causas raíz de los pasos a desnivel / deprimidos** en el generador **experimental** (sin re-hornear `public/maps/aburra/` — **NO** incluye la Fase 5).
+Este archivo es la **única fuente de verdad** para implementar las **Fases 1, 2, 3, 4 y 5** del sistema de túneles **y corregir las causas raíz de los pasos a desnivel / deprimidos** (incluyendo falsos `layer < 0` en ladera y soterrados `cls=0`) en el generador **experimental** (sin re-hornear `public/maps/aburra/`).
 
 Está diseñado para ejecutarse **paso a paso** incluso desde una **cuenta o sesión nueva sin historial previo**.
 
@@ -20,19 +20,19 @@ Cuando el usuario escriba `continuar tuneles` (o `lee docs/aburra/tuneles/ESTADO
    - Corre **solo** las pruebas/comprobaciones indicadas en ese paso (ahorra créditos y contexto).
    - Actualiza este archivo (`docs/aburra/tuneles/ESTADO.md`):
      - Marca `[x]` el paso completado en la tabla.
-     - Incrementa `siguiente_paso` en `+1` (o ponlo en `13` si ya terminó el `12`).
+     - Incrementa `siguiente_paso` en `+1` (o ponlo en `19` si ya terminó el `18`).
      - Añade una línea breve al **Registro** al final (fecha, paso, archivos clave, resultado de tests).
 4. **Respuesta final al usuario (en español, breve y clara):**
-   - Di qué paso se completó, **en qué paso vamos** (ej. `Paso 2/12 completado`), **cuántos faltan** (ej. `Faltan 10 pasos`), y recuerda escribir `continuar tuneles` para seguir.
-   - Si acabas de terminar el paso `12/12`, cierra indicando que **el sistema de túneles ya está listo** (y que si vuelve a escribir `continuar tuneles` se lo confirmarás).
+   - Di qué paso se completó, **en qué paso vamos** (ej. `Paso 13/18 completado`), **cuántos faltan** (ej. `Faltan 5 pasos`), y recuerda escribir `continuar tuneles` para seguir.
+   - Si acabas de terminar el paso `18/18`, cierra indicando que **el sistema de túneles ya está listo** (y que si vuelve a escribir `continuar tuneles` se lo confirmarás).
 
 ---
 
 ## Estado actual
 
 - `siguiente_paso`: **13**
-- `total_pasos`: **12**
-- `fase_actual`: **Completado**
+- `total_pasos`: **18**
+- `fase_actual`: **Fase 5A (Falsos deprimidos en ladera y túneles cls=0)**
 
 ---
 
@@ -57,10 +57,12 @@ Cuando el usuario escriba `continuar tuneles` (o `lee docs/aburra/tuneles/ESTADO
 4. **Sin verificación post-resolución de colisión real:** una vez resueltas las cotas finales del puente y de la vía inferior, nadie comprueba `upperFinalY - lowerFinalY >= clearance`. Resultado: puentes que atraviesan la calzada inferior o flotan innecesariamente (ej. en Bulerías `19_31`, `972130363` queda en `187.2→184.8 m` mientras `972130362` queda en `192.2→193.3 m`).
 5. **Los túneles cerrados (`tunnel: true`) están excluidos de ambos motores:** `elevacionPuentes.ts:804`, `bridgeSolver.ts:1407` y `3902`, y `aburraGeometry.ts` (`if (r.tunnel) continue`).
 6. **Hallazgo real en 76 tiles (`base-clasico.json`):** `tunnel: true` = 3 tramos (en `17_35`, 2 vehiculares `cls=4, layer=-1, w=4m` tipo rampas/parqueadero + 1 peatonal `cls=5`); `layer < 0 && !tunnel` = 19 tramos (5 vehiculares `cls=3`). En `docs/aburra/auditoria/2026-12-27-experimental.json` (`gen=69`), las 10 violaciones `I7 tunel` están todas en `17_35`.
+7. **Falsos `tunel_o_capa_neg` en ladera (`tile_31_19`, `Carrera 22A` / `Carrera 23`, GPS `6.291811, -75.538132`):** Google Street View confirma que es una calle normal en pendiente empinada sin túnel ni deprimido. Sin embargo, `decisionDesnivel.ts:727,754,866` marca `hasTunnelOrNegLayer` y fuerza `tunel_o_capa_neg` (`HUNDE(-6.7m)`) para cualquier `layer < 0` aunque `tunnel === false`, generando 5 falsos desniveles y hundimientos artificiales (`56022684` `Δ-19.4 m`, `1410820980` `cls=5` `Δ-12.5 m`).
+8. **Autopistas `cls=0` excluidas de `vehicular_tunnel` (`tuneles.ts:122`):** `classifyUndergroundRoad` solo admite `roadClass >= 1 && roadClass <= 3`, por lo que soterrados reales `cls=0` (como **Parques del Río** `331 m` y **Túnel de Occidente** `641 m`) caen en `pedestrian_tunnel` y no se construyen como túnel vehicular.
 
 ---
 
-## Tabla de pasos (Fases 1, 2, 3 y 4 + correcciones raíz de desniveles)
+## Tabla de pasos (Fases 1–5 + correcciones raíz de desniveles y ladera)
 
 | # | Estado | Fase | Archivo de prompt | Objetivo corto |
 | :-: | :-: | :---: | --- | --- |
@@ -76,6 +78,12 @@ Cuando el usuario escriba `continuar tuneles` (o `lee docs/aburra/tuneles/ESTADO
 | 10 | `[x]` | 4A | `pasos/10.md` | Indexar piso de túnel en `roadSurfaceIndex.ts` (prioridad por `refY`) |
 | 11 | `[x]` | 4B | `pasos/11.md` | Ajuste mínimo de cámara, colisión y legibilidad interior en runtime |
 | 12 | `[x]` | Cierre | `pasos/12.md` | Verificación final, auditoría `--comparar`, registro en `algoritmovias.md` |
+| 13 | `[ ]` | 5A | `pasos/13.md` | Diagnóstico cuantitativo de falsos `layer < 0` en ladera (`31_19`) y túneles `cls=0` |
+| 14 | `[ ]` | 5B | `pasos/14.md` | Regla general anti-falsos `tunel_o_capa_neg` en `decisionDesnivel.ts` + tests |
+| 15 | `[ ]` | 5C | `pasos/15.md` | Cablear relieve / evitar excavación artificial en ladera (`elevacionPuentes.ts`) + versión |
+| 16 | `[ ]` | 5D | `pasos/16.md` | Incluir autopistas `roadClass === 0` en `vehicular_tunnel` (`tuneles.ts`) + tests |
+| 17 | `[ ]` | 5E | `pasos/17.md` | Depurar lista de teletransportes reales en `aburraConfig.ts` (quitar `tp_cra22a`) |
+| 18 | `[ ]` | Cierre F5 | `pasos/18.md` | Verificación final F5, `31_19` + `cls=0`, auditoría `--comparar` y `algoritmovias.md` |
 
 ---
 
