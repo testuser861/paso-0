@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import test from 'node:test';
-import type { RawNonIndexedGeometryData } from './aburraGeometry';
+import * as THREE from 'three';
+import { buildTileNearGeometryBundle, type RawNonIndexedGeometryData } from './aburraGeometry';
+import { decodeHeightBytes, decodeTileBytes } from './aburraReaders';
 import {
   buildTunnelChains,
   detectTunnelPortals,
@@ -9,9 +13,13 @@ import {
   type TunnelWorldSegmentInput,
 } from './experimental/tuneles';
 import {
+  buildTerrainPortalCutoutPredicate,
   buildTunnelGeometryExperimental,
   lowerTerrainAtTunnelPortalsExperimental,
 } from './experimental/tunelesGeometria';
+import { createPackAwareFetchBytes } from './mapPacks';
+import { TileStreamer } from './TileStreamer';
+import type { TileData } from './types';
 
 function makeSeg(
   osmId: number,
@@ -258,5 +266,147 @@ test('lowerTerrainAtTunnelPortalsExperimental rebaja solo la boca exterior y dej
   assert.equal(at(40, 0), 108);
   // El buffer original no fue mutado
   assert.equal(rawHeights[Math.round(tileSizeM * 0.5 / spacingM) * srcN + Math.round((-2 + tileSizeM * 0.5) / spacingM)], 108);
+});test('buildTerrainPortalCutoutPredicate omite la boca del portal y conserva el techo de montaña', () => {
+  const tun = makeSeg(501, [0, 100], [0, 0], { widthM: 8.4, roadClass: 0 });
+  const chains = buildTunnelChains([tun]);
+  const portals = detectTunnelPortals(chains, [tun]);
+  const westPortal = portals.find((p) => p.x === 0)!;
+  const terrain = (wx: number) => 100 + wx * 0.4; // rampa empinada: 100 m en boca -> 140 m adentro
+
+  const profile = solveTunnelChainProfile(chains[0], portals, terrain, {
+    sampleAnchorY: () => 100,
+  });
+  const omit = buildTerrainPortalCutoutPredicate({
+    portals: [westPortal],
+    profiles: [profile],
+    tileCenterX: 0,
+    tileCenterZ: 0,
+    spacingM: 4.0,
+    sampleWorldTerrainY: terrain,
+  });
+  assert.ok(omit, 'Expected cutout predicate for real portal');
+  // Triángulo exactamente en la boca (x=0..4, z=-2..2) debe omitirse
+  assert.equal(omit(0, 100, -2, 4, 101.6, 0, 0, 100, 2), true);
+  // Triángulo bien adentro bajo 30 m de montaña (x=70..74) debe conservarse
+  assert.equal(omit(70, 128, -2, 74, 129.6, 0, 70, 128, 2), false);
 });
 
+test('túnel somero (cut-and-cover) emite revestimiento exterior y muro frontal (headwall) válido', () => {
+  const tun = makeSeg(601, [0, 60], [0, 0], { widthM: 8.4, roadClass: 0 });
+  const chains = buildTunnelChains([tun]);
+  const portals = detectTunnelPortals(chains, [tun]);
+  const westPortal = portals.find((p) => p.x === 0)!;
+  const terrain = (wx: number) => 100 + wx * 0.35; // sobresale en x=0..18, ladera sube por encima del dintel
+
+  const profile = solveTunnelChainProfile(chains[0], portals, terrain, {
+    sampleAnchorY: () => 102,
+  });
+  const built = buildTunnelGeometryExperimental({
+    portals: [westPortal],
+    profiles: [profile],
+    tileCenterX: 0,
+    tileCenterZ: 0,
+    tileSizeM: 500,
+    sampleTerrainY: terrain,
+  });
+  assertValidGeometry(built.portalAndShellGeometry, 'shallowShell');
+  const sp = built.portalAndShellGeometry!.positions;
+  const sn = built.portalAndShellGeometry!.normals;
+  let sawOuterRoofUp = false;
+  for (let i = 0; i < sp.length; i += 9) {
+    const cx = (sp[i] + sp[i + 3] + sp[i + 6]) / 3;
+    const cy = (sp[i + 1] + sp[i + 4] + sp[i + 7]) / 3;
+    if (cx > 2 && cx < 14 && cy > 107.0 && sn[i + 1] > 0.9) sawOuterRoofUp = true;
+  }
+  assert.ok(sawOuterRoofUp, 'Expected outward-facing concrete roof (+Y) on shallow tunnel mouth');
+});
+
+test('Túnel de Occidente (5_18) despeja ambos portales en raycast 3D y conserva techo de montaña', async () => {
+  const mapsRoot = path.join(process.cwd(), 'public/maps/aburra');
+  const fetchPack = createPackAwareFetchBytes(async (url) => {
+    const rel = url.replace(/^\/maps\/aburra\//, '');
+    const buf = fs.readFileSync(path.join(mapsRoot, rel));
+    return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+  });
+  const streamer = new TileStreamer({
+    baseUrl: '/maps/aburra',
+    preset: 'high',
+    disableWorker: true,
+    fetchBytes: async (url) => {
+      const rel = url.replace(/^\/maps\/aburra\//, '');
+      const buf = fs.readFileSync(path.join(mapsRoot, rel));
+      return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+    },
+  });
+  const manifest = await streamer.loadManifest();
+  const graph = await streamer.loadGraph();
+  const sps = Math.round(manifest.tileSize / manifest.heightSpacing) + 1;
+  const load = async (k: string) => {
+    if (!manifest.tiles[k]) return null;
+    const [tb, hb] = await Promise.all([
+      fetchPack(`/maps/aburra/tiles/t_${k}.json.gz`),
+      fetchPack(`/maps/aburra/tiles/h_${k}.bin.gz`),
+    ]);
+    return {
+      tile: await decodeTileBytes(tb),
+      grid: await decodeHeightBytes(hb, sps, manifest.heightBase),
+    };
+  };
+  const cur = (await load('5_18'))!;
+  const dirs: [string, number, number][] = [
+    ['north', 0, -1], ['south', 0, 1], ['west', -1, 0], ['east', 1, 0],
+    ['nw', -1, -1], ['ne', 1, -1], ['sw', -1, 1], ['se', 1, 1],
+  ];
+  const ng: Record<string, any> = {};
+  const nt: Record<string, TileData> = {};
+  for (const [name, dx, dz] of dirs) {
+    const nb = await load(`${5 + dx}_${18 + dz}`);
+    if (nb) { ng[name] = nb.grid; nt[name] = nb.tile; }
+  }
+  const bundle = buildTileNearGeometryBundle(
+    cur.tile, cur.grid, manifest.tileSize, manifest.heightSpacing,
+    ng, graph, nt, null, 'clasico', false, true
+  );
+  const toMesh = (geom: { positions: Float32Array; indices?: Uint32Array | Uint16Array } | null | undefined) => {
+    if (!geom || geom.positions.length === 0) return null;
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(geom.positions, 3));
+    if (geom.indices) g.setIndex(new THREE.BufferAttribute(geom.indices, 1));
+    return new THREE.Mesh(g, new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }));
+  };
+  const terrainM = toMesh(bundle.terrain);
+  const portalM = toMesh(bundle.tunnelPortals);
+  const retM = toMesh(bundle.retainingWalls);
+  const swM = toMesh(bundle.sidewalks);
+  const rc = new THREE.Raycaster();
+  const cx = cur.tile.centerX;
+  const cz = cur.tile.centerZ;
+  const portals = bundle.tunnelDiagnostics!.portals;
+  assert.equal(portals.length, 2);
+
+  for (const p of portals) {
+    const lx = p.x - cx;
+    const lz = p.z - cz;
+    const rx = -p.dirZ;
+    const rz = p.dirX;
+    const py = p.solvedY!;
+    for (const lat of [-3, 0, 3]) {
+      for (const h of [1.6, 4.0]) {
+        rc.set(
+          new THREE.Vector3(lx - p.dirX * 12 + rx * lat, py + h, lz - p.dirZ * 12 + rz * lat),
+          new THREE.Vector3(p.dirX, 0, p.dirZ)
+        );
+        rc.near = 0;
+        rc.far = 42;
+        for (const [label, m] of [['terrain', terrainM], ['portal', portalM], ['retWalls', retM], ['sidewalks', swM]] as const) {
+          const hits = m ? rc.intersectObject(m, false).length : 0;
+          assert.equal(hits, 0, `Portal ${p.id} blocked by ${label} at lat=${lat}, h=${h}`);
+        }
+      }
+    }
+    rc.set(new THREE.Vector3(lx + p.dirX * 80, py + 2, lz + p.dirZ * 80), new THREE.Vector3(0, 1, 0));
+    rc.near = 0;
+    rc.far = 200;
+    assert.ok(terrainM && rc.intersectObject(terrainM, false).length > 0, `Expected mountain roof above ${p.id} at +80m`);
+  }
+});

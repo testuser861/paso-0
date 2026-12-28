@@ -1,5 +1,5 @@
 {
-  "version_generador": 84,
+  "version_generador": 86,
   "fecha": "2026-12-28",
   "modo": "muestra",
   "modo_vias": "clasico",
@@ -23,7 +23,7 @@
     "23_32",
     "9_63"
   ],
-  "duracion_s": 221,
+  "duracion_s": 212.4,
   "bajada_dtm": {
     "disponible": false,
     "tiles_con_dtm": 0,
@@ -55,17 +55,17 @@
       "unidad": "muestras",
       "pasa": true,
       "detalle": {
-        "muestras": 7842762,
+        "muestras": 7842811,
         "borde": 0
       }
     },
     "I3": {
-      "valor": 7.72,
+      "valor": 7.22,
       "unidad": "m²",
       "pasa": false,
       "detalle": {
-        "total_anden_m2": 705207.2,
-        "pct": 0.0011
+        "total_anden_m2": 705198,
+        "pct": 0.001
       }
     },
     "I4": {
@@ -75,21 +75,21 @@
       "detalle": {}
     },
     "I5": {
-      "valor": 6373,
+      "valor": 6372,
       "unidad": "violaciones",
       "pasa": false,
       "detalle": {
         "bocas_pata": 6953,
         "uniones_puente": 71,
-        "uniones_anden": 7552
+        "uniones_anden": 7555
       }
     },
     "I6": {
-      "valor": 89.57,
+      "valor": 89.59,
       "unidad": "%",
       "pasa": false,
       "detalle": {
-        "ok": 43653,
+        "ok": 43665,
         "total": 48738
       }
     },
@@ -113,7 +113,7 @@
       }
     },
     "I9": {
-      "valor": 1961,
+      "valor": 1968,
       "unidad": "aristas",
       "pasa": false,
       "detalle": {}
@@ -123,7 +123,7 @@
       "unidad": "violaciones",
       "pasa": false,
       "detalle": {
-        "muros_total": 174,
+        "muros_total": 173,
         "alas_borde": 0,
         "cortos_8m": 0,
         "cruzan_superficie": 10,
@@ -151,11 +151,11 @@
       }
     },
     "I13": {
-      "valor": 15492,
+      "valor": 15491,
       "unidad": "violaciones",
       "pasa": false,
       "detalle": {
-        "altura_gt_5cm": 15491,
+        "altura_gt_5cm": 15490,
         "clase5_en_roads": 1,
         "muros_clase5": 0
       }
@@ -176,7 +176,7 @@
       "unidad": "%",
       "pasa": true,
       "detalle": {
-        "dibujada_m": 251490.9,
+        "dibujada_m": 251492.7,
         "osm_m": 252453.2
       }
     },
@@ -998,10 +998,10 @@
       "i2_puentes": 0,
       "i3": 0.96,
       "i4": 62.46,
-      "i5": 243,
+      "i5": 242,
       "i7": 0,
       "i8": 3,
-      "i9": 79,
+      "i9": 87,
       "i10": 4,
       "i11": 0,
       "i12": 0,
@@ -1076,16 +1076,16 @@
       "tile": "21_31",
       "i2": 0,
       "i2_puentes": 0,
-      "i3": 0.5,
+      "i3": 0,
       "i4": 0,
       "i5": 116,
       "i7": 0,
       "i8": 0,
-      "i9": 47,
+      "i9": 46,
       "i10": 0,
       "i11": 0,
       "i12": 0,
-      "i13": 465,
+      "i13": 464,
       "i14": 0
     },
     {

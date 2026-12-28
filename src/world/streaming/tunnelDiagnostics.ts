@@ -432,6 +432,38 @@ export function mergeTileTunnelDiagnostics(
     return maxX >= zoneBBox.minX && minX <= zoneBBox.maxX && maxZ >= zoneBBox.minZ && minZ <= zoneBBox.maxZ;
   };
 
+  const computePackedChainBBox = (
+    c: TunnelDiagnosticChainSummary
+  ): { minX: number; maxX: number; minZ: number; maxZ: number } | null => {
+    if (c.packedPoints.length < 7) return null;
+    let mnX = Infinity;
+    let mxX = -Infinity;
+    let mnZ = Infinity;
+    let mxZ = -Infinity;
+    for (let k = 0; k + 6 < c.packedPoints.length; k += 7) {
+      const x = c.packedPoints[k];
+      const z = c.packedPoints[k + 1];
+      if (x < mnX) mnX = x;
+      if (x > mxX) mxX = x;
+      if (z < mnZ) mnZ = z;
+      if (z > mxZ) mxZ = z;
+    }
+    return { minX: mnX, maxX: mxX, minZ: mnZ, maxZ: mxZ };
+  };
+
+  const extractChainOsmSig = (chainId: string): string => {
+    const parts = chainId.split(':');
+    return parts.length >= 4 ? `${parts[1]}:${parts[3]}` : chainId;
+  };
+
+  const bboxesOverlap = (
+    a: { minX: number; maxX: number; minZ: number; maxZ: number },
+    b: { minX: number; maxX: number; minZ: number; maxZ: number }
+  ): boolean => a.maxX >= b.minX && a.minX <= b.maxX && a.maxZ >= b.minZ && a.minZ <= b.maxZ;
+
+  const chainBBoxMap = new Map<string, { minX: number; maxX: number; minZ: number; maxZ: number } | null>();
+  const secondaryBBoxMap = new Map<string, { minX: number; maxX: number; minZ: number; maxZ: number } | null>();
+
   if (tiles) {
     for (let i = 0; i < tiles.length; i++) {
       const t = tiles[i];
@@ -441,22 +473,32 @@ export function mergeTileTunnelDiagnostics(
 
       for (const c of t.chains) {
         if (chainMap.has(c.chainId)) continue;
-        if (zoneBBox && c.packedPoints.length >= 7) {
-          let mnX = Infinity;
-          let mxX = -Infinity;
-          let mnZ = Infinity;
-          let mxZ = -Infinity;
-          for (let k = 0; k + 6 < c.packedPoints.length; k += 7) {
-            const x = c.packedPoints[k];
-            const z = c.packedPoints[k + 1];
-            if (x < mnX) mnX = x;
-            if (x > mxX) mxX = x;
-            if (z < mnZ) mnZ = z;
-            if (z > mxZ) mxZ = z;
+        const cBox = computePackedChainBBox(c);
+        if (zoneBBox && cBox && !overlapsZoneXZ(cBox.minX, cBox.maxX, cBox.minZ, cBox.maxZ)) continue;
+
+        const osmSig = extractChainOsmSig(c.chainId);
+        let replacedKey: string | null = null;
+        let shadowed = false;
+        for (const [ek, ec] of chainMap) {
+          if (extractChainOsmSig(ek) !== osmSig) continue;
+          const eBox = chainBBoxMap.get(ek) ?? null;
+          if (cBox && eBox && !bboxesOverlap(cBox, eBox)) continue;
+          const cPortals = Object.keys(c.portalYs).length;
+          const ePortals = Object.keys(ec.portalYs).length;
+          if (cPortals > ePortals || (cPortals === ePortals && c.totalLengthM > ec.totalLengthM)) {
+            replacedKey = ek;
+          } else {
+            shadowed = true;
           }
-          if (!overlapsZoneXZ(mnX, mxX, mnZ, mxZ)) continue;
+          break;
+        }
+        if (shadowed) continue;
+        if (replacedKey) {
+          chainMap.delete(replacedKey);
+          chainBBoxMap.delete(replacedKey);
         }
         chainMap.set(c.chainId, c);
+        chainBBoxMap.set(c.chainId, cBox);
       }
 
       for (const p of t.portals) {
@@ -467,7 +509,8 @@ export function mergeTileTunnelDiagnostics(
 
       for (const sc of t.secondaryChains) {
         if (secondaryMap.has(sc.id)) continue;
-        if (zoneBBox && sc.polylinesXZ.length > 0) {
+        let sBox: { minX: number; maxX: number; minZ: number; maxZ: number } | null = null;
+        if (sc.polylinesXZ.length > 0) {
           let mnX = Infinity;
           let mxX = -Infinity;
           let mnZ = Infinity;
@@ -482,9 +525,31 @@ export function mergeTileTunnelDiagnostics(
               if (z > mxZ) mxZ = z;
             }
           }
-          if (!overlapsZoneXZ(mnX, mxX, mnZ, mxZ)) continue;
+          sBox = { minX: mnX, maxX: mxX, minZ: mnZ, maxZ: mxZ };
+          if (zoneBBox && !overlapsZoneXZ(mnX, mxX, mnZ, mxZ)) continue;
+        }
+
+        const scSig = `${sc.category}:${sc.osmIds.join(',')}`;
+        let replacedKey: string | null = null;
+        let shadowed = false;
+        for (const [ek, es] of secondaryMap) {
+          if (`${es.category}:${es.osmIds.join(',')}` !== scSig) continue;
+          const eBox = secondaryBBoxMap.get(ek) ?? null;
+          if (sBox && eBox && !bboxesOverlap(sBox, eBox)) continue;
+          if (sc.totalLengthM > es.totalLengthM) {
+            replacedKey = ek;
+          } else {
+            shadowed = true;
+          }
+          break;
+        }
+        if (shadowed) continue;
+        if (replacedKey) {
+          secondaryMap.delete(replacedKey);
+          secondaryBBoxMap.delete(replacedKey);
         }
         secondaryMap.set(sc.id, sc);
+        secondaryBBoxMap.set(sc.id, sBox);
       }
 
       for (const tw of t.trenchWalls) {

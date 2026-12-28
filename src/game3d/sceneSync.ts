@@ -448,7 +448,11 @@ export function syncEntitiesToScene(
       (Math.abs(rawBodyPitch) > 0.45 || Math.abs(v.pitchVel ?? 0) > 1.35);
 
     if (vehLod === 2) {
-      vehBaseY = surfaceHeightAtXZ(vx, vz);
+      vehBaseY = surfaceHeightAtXZ(
+        vx,
+        vz,
+        v.bodyY !== undefined && Number.isFinite(v.bodyY) ? v.bodyY : undefined
+      );
       const rootWorldY =
         v.bodyY !== undefined && Number.isFinite(v.bodyY) ? v.bodyY : vehBaseY + vertY;
       rig.root.position.set(vx, rootWorldY, vz);
@@ -719,7 +723,11 @@ export function syncEntitiesToScene(
       vehChassisPitch = rig.chassisPivot.rotation.z;
       vehChassisRoll = rig.chassisPivot.rotation.x;
     } else {
-      vehBaseY = surfaceHeightAtXZ(vx, vz);
+      vehBaseY = surfaceHeightAtXZ(
+        vx,
+        vz,
+        v.bodyY !== undefined && Number.isFinite(v.bodyY) ? v.bodyY : undefined
+      );
       const rootWorldY =
         v.bodyY !== undefined && Number.isFinite(v.bodyY) ? v.bodyY : vehBaseY + vertY;
       rig.root.position.set(vx, rootWorldY, vz);
@@ -807,7 +815,11 @@ export function syncEntitiesToScene(
         const hoodZ = vz + Math.sin(v.heading) * hoodOff;
         const wH = getWaterStateAtXZ(hoodX, hoodZ);
         const hoodBaseY = Math.max(
-          surfaceHeightAtXZ(hoodX, hoodZ),
+          surfaceHeightAtXZ(
+            hoodX,
+            hoodZ,
+            v.bodyY !== undefined && Number.isFinite(v.bodyY) ? v.bodyY : undefined
+          ),
           wH.inWater ? wH.waterSurfaceY : -999
         );
         if (v.onFire) {
@@ -1673,7 +1685,16 @@ export function syncEntitiesToScene(
   if (playerHasPistol && wVis.activelyAiming) {
     const pxAim = lngToX(activeSeatedVeh ? activeSeatedVeh.lng : player.lng);
     const pzAim = latToZ(activeSeatedVeh ? activeSeatedVeh.lat : player.lat);
-    const pyAim = surfaceHeightAtXZ(pxAim, pzAim) + (player.verticalY ?? 0) + (activeSeatedVeh ? 1.15 : 1.32);
+    const pyAim =
+      surfaceHeightAtXZ(
+        pxAim,
+        pzAim,
+        activeSeatedVeh && activeSeatedVeh.bodyY !== undefined && Number.isFinite(activeSeatedVeh.bodyY)
+          ? activeSeatedVeh.bodyY
+          : undefined
+      ) +
+      (player.verticalY ?? 0) +
+      (activeSeatedVeh ? 1.15 : 1.32);
     computeLiveCrosshairTarget(pxAim, pyAim, pzAim, Boolean(activeSeatedVeh));
   }
 
@@ -2202,7 +2223,7 @@ export function syncEntitiesToScene(
 
         _hlMainWorld.set(10.0, -0.35, 0);
         activeSeatedRig.motoForkPivot.localToWorld(_hlMainWorld);
-        const aheadGroundMain = surfaceHeightAtXZ(_hlMainWorld.x, _hlMainWorld.z);
+        const aheadGroundMain = surfaceHeightAtXZ(_hlMainWorld.x, _hlMainWorld.z, baseY);
         _hlMainWorld.y = Math.max(
           aheadGroundMain - 0.35,
           _hlMainWorld.y + (aheadGroundMain - baseY)

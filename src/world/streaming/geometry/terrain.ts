@@ -657,7 +657,18 @@ export function buildTileTerrainGeometryDataCore(
   spacingM: number,
   neighbors?: NeighborHeightGrids,
   hasUrbanFeatures = false,
-  sampleStep: number = TERRAIN_NEAR_SAMPLE_STEP
+  sampleStep: number = TERRAIN_NEAR_SAMPLE_STEP,
+  omitSurfaceTri?: ((
+    ax: number,
+    ay: number,
+    az: number,
+    bx: number,
+    by: number,
+    bz: number,
+    cx: number,
+    cy: number,
+    cz: number
+  ) => boolean) | null
 ): RawIndexedGeometryData {
   const srcN = rawGrid.samplesPerSide;
   const srcSegs = srcN - 1;
@@ -796,12 +807,41 @@ export function buildTileTerrainGeometryDataCore(
       const b = a + 1;
       const d = (rz + 1) * N + cx;
       const e = d + 1;
-      indices[ii++] = a;
-      indices[ii++] = d;
-      indices[ii++] = b;
-      indices[ii++] = b;
-      indices[ii++] = d;
-      indices[ii++] = e;
+      if (omitSurfaceTri) {
+        const av = a * 3;
+        const bv = b * 3;
+        const dv = d * 3;
+        const ev = e * 3;
+        if (
+          !omitSurfaceTri(
+            positions[av], positions[av + 1], positions[av + 2],
+            positions[dv], positions[dv + 1], positions[dv + 2],
+            positions[bv], positions[bv + 1], positions[bv + 2]
+          )
+        ) {
+          indices[ii++] = a;
+          indices[ii++] = d;
+          indices[ii++] = b;
+        }
+        if (
+          !omitSurfaceTri(
+            positions[bv], positions[bv + 1], positions[bv + 2],
+            positions[dv], positions[dv + 1], positions[dv + 2],
+            positions[ev], positions[ev + 1], positions[ev + 2]
+          )
+        ) {
+          indices[ii++] = b;
+          indices[ii++] = d;
+          indices[ii++] = e;
+        }
+      } else {
+        indices[ii++] = a;
+        indices[ii++] = d;
+        indices[ii++] = b;
+        indices[ii++] = b;
+        indices[ii++] = d;
+        indices[ii++] = e;
+      }
     }
   }
 
@@ -856,7 +896,13 @@ export function buildTileTerrainGeometryDataCore(
     indices[ii++] = eb1;
   }
 
-  return { positions, normals, uvs, colors, indices };
+  return {
+    positions,
+    normals,
+    uvs,
+    colors,
+    indices: ii === indices.length ? indices : indices.slice(0, ii),
+  };
 }
 
 /**

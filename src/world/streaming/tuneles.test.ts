@@ -1,5 +1,11 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import test from 'node:test';
+import { buildTileNearGeometryBundle } from './aburraGeometry';
+import { decodeHeightBytes, decodeTileBytes } from './aburraReaders';
+import { createPackAwareFetchBytes } from './mapPacks';
+import { TileStreamer } from './TileStreamer';
 import {
   buildTunnelChains,
   classifyUndergroundRoad,
@@ -41,6 +47,7 @@ function makeSeg(
 }
 
 test('classifyUndergroundRoad clasifica las 5 categorías correctamente', () => {
+  assert.equal(classifyUndergroundRoad({ tunnel: true, roadClass: 0, layer: -1 }), 'vehicular_tunnel');
   assert.equal(classifyUndergroundRoad({ tunnel: true, roadClass: 1, layer: -1 }), 'vehicular_tunnel');
   assert.equal(classifyUndergroundRoad({ tunnel: true, roadClass: 3, layer: 0 }), 'vehicular_tunnel');
   assert.equal(classifyUndergroundRoad({ tunnel: true, roadClass: 4, layer: -1 }), 'ramp_or_parking_tunnel');
@@ -461,5 +468,113 @@ test('TileRoadSurfaceIndex resuelve piso de túnel por refY sin arrastrar al tec
   assert.ok(Math.abs(sample.y - 100) < 0.02);
   assert.equal(sample.kind, SURFACE_KIND_TERRAIN);
 });
+test('solveTunnelChainProfile con portal real y dead_end enterrado en montaña (>8 m) mantiene cota plana sin anclar el extremo cortado', () => {
+  const approach = makeSeg(1200, [-50, 0], [0, 0], { roadClass: 0, tunnel: false, layer: -1, widthM: 8.4 });
+  const tun = makeSeg(1201, [0, 300], [0, 0], { roadClass: 0, tunnel: true, layer: -1, widthM: 8.4 });
+  const all = [approach, tun];
+  const chains = buildTunnelChains(all);
+  const portals = detectTunnelPortals(chains, all);
+  const terrain = (wx: number) => 723 + wx * 0.25; // crece a ~798 m en wx=300 (Δ = +75 m)
 
+  const profile = solveTunnelChainProfile(chains[0], portals, terrain, {
+    sampleAnchorY: () => 721.91,
+  });
+  assert.equal(Object.keys(profile.portalYs).length, 1);
+  assert.ok(Math.abs(profile.points[0].y - 721.91) < 1e-3);
+  assert.ok(Math.abs(profile.points[profile.points.length - 1].y - 721.91) < 1e-3);
+  assert.ok(profile.maxGrade < 1e-4, `Expected flat profile, got maxGrade=${profile.maxGrade}`);
 
+  const tile = makeSyntheticTile('0_0', 0, 0, 0, 0, [
+    makeRenderRoad(1200, [[-50, 0], [0, 0]], { roadClass: 0, tunnel: false, layer: -1, widthM: 8.4 }),
+    makeRenderRoad(1201, [[0, 0], [300, 0]], { roadClass: 0, tunnel: true, layer: -1, widthM: 8.4 }),
+  ]);
+  const res = solveTileTunnelsExperimental({
+    tile,
+    tileSizeM: 500,
+    sampleWorldTerrainY: terrain,
+    sampleAnchorY: () => 721.91,
+  });
+  assert.equal(res.portalsInTile.length, 1);
+  assert.equal(res.portalsInTile[0].outerKind, 'open_depressed');
+});
+
+test('Túnel de Occidente (5_18, 5_17, 4_17) genera 2 tubos vehiculares con cota idéntica entre tiles vecinos', async () => {
+  const mapsRoot = path.join(process.cwd(), 'public/maps/aburra');
+  const fetchPack = createPackAwareFetchBytes(async (url) => {
+    const rel = url.replace(/^\/maps\/aburra\//, '');
+    const buf = fs.readFileSync(path.join(mapsRoot, rel));
+    return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+  });
+  const streamer = new TileStreamer({
+    baseUrl: '/maps/aburra',
+    preset: 'high',
+    disableWorker: true,
+    fetchBytes: async (url) => {
+      const rel = url.replace(/^\/maps\/aburra\//, '');
+      const buf = fs.readFileSync(path.join(mapsRoot, rel));
+      return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+    },
+  });
+  const manifest = await streamer.loadManifest();
+  const graph = await streamer.loadGraph();
+  const sps = Math.round(manifest.tileSize / manifest.heightSpacing) + 1;
+  const cache = new Map<string, { tile: TileData; grid: any }>();
+
+  const load = async (k: string) => {
+    if (!manifest.tiles[k]) return null;
+    if (cache.has(k)) return cache.get(k)!;
+    const [tb, hb] = await Promise.all([
+      fetchPack(`/maps/aburra/tiles/t_${k}.json.gz`),
+      fetchPack(`/maps/aburra/tiles/h_${k}.bin.gz`),
+    ]);
+    const entry = {
+      tile: await decodeTileBytes(tb),
+      grid: await decodeHeightBytes(hb, sps, manifest.heightBase),
+    };
+    cache.set(k, entry);
+    return entry;
+  };
+
+  const build = async (tx: number, tz: number) => {
+    const cur = (await load(`${tx}_${tz}`))!;
+    const dirs: [string, number, number][] = [
+      ['north', 0, -1], ['south', 0, 1], ['west', -1, 0], ['east', 1, 0],
+      ['nw', -1, -1], ['ne', 1, -1], ['sw', -1, 1], ['se', 1, 1],
+    ];
+    const ng: Record<string, any> = {};
+    const nt: Record<string, TileData> = {};
+    for (const [name, dx, dz] of dirs) {
+      const nb = await load(`${tx + dx}_${tz + dz}`);
+      if (nb) { ng[name] = nb.grid; nt[name] = nb.tile; }
+    }
+    return buildTileNearGeometryBundle(
+      cur.tile, cur.grid, manifest.tileSize, manifest.heightSpacing,
+      ng, graph, nt, null, 'clasico', false, true
+    );
+  };
+
+  const b518 = await build(5, 18);
+  const b517 = await build(5, 17);
+  const b417 = await build(4, 17);
+
+  for (const [name, b] of [['5_18', b518], ['5_17', b517], ['4_17', b417]] as const) {
+    assert.ok(b.tunnelDiagnostics, `${name}: missing tunnelDiagnostics`);
+    assert.equal(b.tunnelDiagnostics.chains.length, 2, `${name}: expected 2 vehicular chains`);
+    assert.equal(b.tunnelDiagnostics.secondaryChains.length, 0, `${name}: expected 0 secondary chains`);
+    const ys = b.tunnelDiagnostics.chains.map((c) => Number(c.minY.toFixed(2))).sort((a, b) => a - b);
+    assert.deepEqual(ys, [721.91, 750.00], `${name}: unexpected tunnel elevations`);
+    for (const c of b.tunnelDiagnostics.chains) {
+      assert.ok(Math.abs(c.maxY - c.minY) < 0.01, `${name}: expected flat bore, got ${c.minY}..${c.maxY}`);
+    }
+  }
+  assert.equal(b518.tunnelDiagnostics!.portals.length, 2);
+
+  // Continuidad vertical en el borde compartido 5_18 <-> 5_17
+  const o18 = createRoadSurfaceSample();
+  const o17 = createRoadSurfaceSample();
+  b518.surfaceIndex.sampleWorldInPlace(-7248.1, -8967.8, 721.91, o18);
+  b517.surfaceIndex.sampleWorldInPlace(-7248.1, -8968.8, 721.91, o17);
+  assert.ok(Math.abs(o18.y - o17.y) < 0.01, `border 42785427 step=${Math.abs(o18.y - o17.y)}`);
+  assert.equal(o18.kind, SURFACE_KIND_ASPHALT);
+  assert.equal(o17.kind, SURFACE_KIND_ASPHALT);
+});

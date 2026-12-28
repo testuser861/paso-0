@@ -270,3 +270,58 @@ test('mergeTileTunnelDiagnostics deduplicates chains, portals, and trench walls 
   assert.equal(merged.depressedOsmIds.has(501), true);
   assert.deepEqual(merged.sourceTileKeys, ['10_10', '10_11']);
 });
+
+test('mergeTileTunnelDiagnostics deduplicates overlapping chains with different chainIds sharing category and OSM IDs', () => {
+  const mk = (tileKey: string, chainId: string, withPortal: boolean) =>
+    buildTileTunnelDiagnostics({
+      tileKey,
+      tileCenterX: 0,
+      tileCenterZ: 0,
+      expTunnels: {
+        profilesTouchingTile: [
+          {
+            chainId,
+            category: 'vehicular_tunnel',
+            points: [
+              { x: 10, z: 10, s: 0, y: 721.91, terrainY: 723, clearanceM: 1.09, isPortal: withPortal },
+              { x: 100, z: 100, s: 127, y: 721.91, terrainY: 760, clearanceM: 38.09, isPortal: false },
+            ],
+            minClearanceM: 1.09,
+            maxGrade: 0,
+            meetsClearance: true,
+            portalYs: withPortal ? { p_east: 721.91 } : {},
+            warnings: [],
+          },
+        ],
+        portalsInTile: withPortal
+          ? [
+              {
+                id: 'p_east',
+                chainId,
+                x: 10,
+                z: 10,
+                dirX: 0.707,
+                dirZ: 0.707,
+                rightX: -0.707,
+                rightZ: 0.707,
+                widthM: 8.4,
+                outerKind: 'open_depressed',
+              },
+            ]
+          : [],
+        rampOrParkingChains: [],
+        pedestrianChains: [],
+      },
+      expTunnelGeom: null,
+      depressedOsmIds: [],
+      wallPolylines: [],
+    })!;
+
+  const merged = mergeTileTunnelDiagnostics([
+    mk('5_17', 'tun:vehicular_tunnel:b:42785427:10954', false),
+    mk('5_18', 'tun:vehicular_tunnel:a:42785427:9518', true),
+  ]);
+  assert.equal(merged.chains.length, 1);
+  assert.equal(Object.keys(merged.chains[0].portalYs).length, 1);
+});
+

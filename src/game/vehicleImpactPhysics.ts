@@ -2429,7 +2429,11 @@ export function stepPassiveVehiclePhysics(
     if (!isOverturnedCar) {
       const sx = lngToX(v.lng);
       const sz = latToZ(v.lat);
-      const surfY = surfaceHeightAtXZ(sx, sz);
+      const surfY = surfaceHeightAtXZ(
+        sx,
+        sz,
+        v.bodyY !== undefined && Number.isFinite(v.bodyY) ? v.bodyY : undefined
+      );
       if (v.bodyY === undefined || !Number.isFinite(v.bodyY) || Math.abs(v.bodyY - surfY) > 0.2) {
         v.bodyY = surfY;
         v.verticalY = 0;

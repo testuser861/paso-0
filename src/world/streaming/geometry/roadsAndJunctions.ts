@@ -930,7 +930,7 @@ export function buildRoadAndTunnelData(
           for (let sp = 0; sp < skipExpTunnelPortals.length; sp++) {
             const dx = px - skipExpTunnelPortals[sp].lx;
             const dz = pz - skipExpTunnelPortals[sp].lz;
-            if (dx * dx + dz * dz <= 9.0) {
+            if (dx * dx + dz * dz <= 16.0) {
               replaced = true;
               break;
             }

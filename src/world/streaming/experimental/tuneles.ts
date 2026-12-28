@@ -119,7 +119,7 @@ export function classifyUndergroundRoad(
   road: Pick<RenderRoad, 'tunnel' | 'roadClass' | 'layer'>
 ): TunnelCategory {
   if (road.tunnel) {
-    if (road.roadClass >= 1 && road.roadClass <= 3) return 'vehicular_tunnel';
+    if (road.roadClass >= 0 && road.roadClass <= 3) return 'vehicular_tunnel';
     if (road.roadClass === 4) return 'ramp_or_parking_tunnel';
     return 'pedestrian_tunnel';
   }
@@ -909,9 +909,17 @@ export function solveTunnelChainProfile(
   const isPortalFlag = new Array<boolean>(n).fill(false);
   const portalIndices: Array<{ idx: number; anchorY: number; portalId: string }> = [];
   const portalYs: Record<string, number> = {};
+  let unanchoredMountainDeadEnd = false;
 
   if (!chain.isClosedLoop) {
     const candidateEnds = n === 1 ? [0] : [0, n - 1];
+    const resolvedEnds: Array<{
+      idx: number;
+      matched: TunnelPortal | null;
+      anchorY: number;
+      isReal: boolean;
+      terY: number;
+    }> = [];
     for (let e = 0; e < candidateEnds.length; e++) {
       const idx = candidateEnds[e];
       let matched: TunnelPortal | null = null;
@@ -924,15 +932,37 @@ export function solveTunnelChainProfile(
           matched = p;
         }
       }
+      const isReal = matched !== null && matched.outerKind !== 'dead_end';
       const anchorY = matched
         ? options?.sampleAnchorY
           ? options.sampleAnchorY(matched)
           : sampleTerrainY(matched.x, matched.z)
         : terrainYs[idx];
-      isPortalFlag[idx] = true;
-      const pid = matched ? matched.id : `end:${idx}`;
-      portalIndices.push({ idx, anchorY, portalId: pid });
-      portalYs[pid] = Math.round(anchorY * 1000) / 1000;
+      resolvedEnds.push({ idx, matched, anchorY, isReal, terY: terrainYs[idx] });
+    }
+
+    const realEnds = resolvedEnds.filter((r) => r.isReal);
+    const hasDeepDeadEnd =
+      realEnds.length > 0 &&
+      resolvedEnds.some((r) => !r.isReal && Math.abs(r.terY - realEnds[0].anchorY) > 8.0);
+
+    if (hasDeepDeadEnd) {
+      unanchoredMountainDeadEnd = true;
+      for (let e = 0; e < realEnds.length; e++) {
+        const re = realEnds[e];
+        isPortalFlag[re.idx] = true;
+        const pid = re.matched!.id;
+        portalIndices.push({ idx: re.idx, anchorY: re.anchorY, portalId: pid });
+        portalYs[pid] = Math.round(re.anchorY * 1000) / 1000;
+      }
+    } else {
+      for (let e = 0; e < resolvedEnds.length; e++) {
+        const re = resolvedEnds[e];
+        isPortalFlag[re.idx] = true;
+        const pid = re.matched ? re.matched.id : `end:${re.idx}`;
+        portalIndices.push({ idx: re.idx, anchorY: re.anchorY, portalId: pid });
+        portalYs[pid] = Math.round(re.anchorY * 1000) / 1000;
+      }
     }
   }
 
@@ -947,6 +977,9 @@ export function solveTunnelChainProfile(
         const dStart = ss[i];
         const dEnd = totalLen - ss[i];
         if (dStart < rampDist - 1e-4 || dEnd < rampDist - 1e-4) continue;
+      } else if (unanchoredMountainDeadEnd && portalIndices.length === 1) {
+        const distFromPortal = Math.abs(ss[i] - ss[portalIndices[0].idx]);
+        if (distFromPortal < rampDist - 1e-4) continue;
       }
       foundCore = true;
       const clr = capYs[i] + minClearanceM - ys[i];
@@ -960,12 +993,39 @@ export function solveTunnelChainProfile(
     return minCore;
   };
 
-  // Try smooth targetGrade first; if clearance isn't met, relax to maxGrade
-  let solvedYs = buildEnvelopeYs(ss, capYs, portalIndices, Math.min(targetGrade, maxGrade));
-  let coreClearance = computeCoreClearance(solvedYs);
-  if (coreClearance < minClearanceM - 0.05 && targetGrade < maxGrade) {
-    solvedYs = buildEnvelopeYs(ss, capYs, portalIndices, maxGrade);
+  let solvedYs: number[];
+  let coreClearance: number;
+  if (unanchoredMountainDeadEnd && portalIndices.length === 1) {
+    // Tunnel enters a hillside/mountain and leaves the tile window before emerging:
+    // keep a flat, border-symmetric grade from the real portal anchor instead of
+    // diving/climbing toward the clipped mountain-top height. Only push down beneath
+    // overhead roads when explicitly sampled.
+    const anchorY = portalIndices[0].anchorY;
+    const overheadCapYs = new Array<number>(n);
+    let hasOverheadDrop = false;
+    for (let i = 0; i < n; i++) {
+      let cap = anchorY;
+      if (options?.sampleOverheadRoadY) {
+        const ov = options.sampleOverheadRoadY(xs[i], zs[i]);
+        if (ov != null && Number.isFinite(ov) && ov - minClearanceM < cap) {
+          cap = ov - minClearanceM;
+          hasOverheadDrop = true;
+        }
+      }
+      overheadCapYs[i] = cap;
+    }
+    solvedYs = hasOverheadDrop
+      ? buildEnvelopeYs(ss, overheadCapYs, portalIndices, Math.min(targetGrade, maxGrade))
+      : new Array<number>(n).fill(anchorY);
     coreClearance = computeCoreClearance(solvedYs);
+  } else {
+    // Try smooth targetGrade first; if clearance isn't met, relax to maxGrade
+    solvedYs = buildEnvelopeYs(ss, capYs, portalIndices, Math.min(targetGrade, maxGrade));
+    coreClearance = computeCoreClearance(solvedYs);
+    if (coreClearance < minClearanceM - 0.05 && targetGrade < maxGrade) {
+      solvedYs = buildEnvelopeYs(ss, capYs, portalIndices, maxGrade);
+      coreClearance = computeCoreClearance(solvedYs);
+    }
   }
 
   // Build output points and measure actual maxGrade / minClearance
@@ -1114,7 +1174,7 @@ function collectNeighborTileList(
  * using world-space coordinates across the tile + neighbor ring.
  *
  * Strictly separates:
- *  - `vehicular_tunnel` (cls 1..3, tunnel: true) -> promoted to `profilesTouchingTile` & `portalsInTile`
+ *  - `vehicular_tunnel` (cls 0..3, tunnel: true) -> promoted to `profilesTouchingTile` & `portalsInTile`
  *  - `ramp_or_parking_tunnel` (cls 4, tunnel: true) -> returned in `rampOrParkingChains`
  *  - `pedestrian_tunnel` (cls >= 5, tunnel: true) -> returned in `pedestrianChains`
  *  - `open_depressed` (layer < 0, tunnel: false) -> excluded from tunnel chains (handled by open-trench solver)
@@ -1195,14 +1255,21 @@ export function solveTileTunnelsExperimental(
     })
   );
 
+  const profileByChainId = new Map<string, SolvedTunnelProfile>();
+  for (let i = 0; i < profilesTouchingTile.length; i++) {
+    profileByChainId.set(profilesTouchingTile[i].chainId, profilesTouchingTile[i]);
+  }
+
   const eps = 1e-4;
-  const portalsInTile = vehicularPortals.filter(
-    (p) =>
-      p.x >= tileMinX - eps &&
-      p.x <= tileMaxX + eps &&
-      p.z >= tileMinZ - eps &&
-      p.z <= tileMaxZ + eps
-  );
+  const portalsInTile = vehicularPortals.filter((p) => {
+    if (p.x < tileMinX - eps || p.x > tileMaxX + eps || p.z < tileMinZ - eps || p.z > tileMaxZ + eps) {
+      return false;
+    }
+    if (p.outerKind !== 'dead_end') return true;
+    const prof = profileByChainId.get(p.chainId);
+    // Do not emit concrete portals/cutouts for artificial neighbor-ring cuts buried deep inside a mountain
+    return prof ? Object.prototype.hasOwnProperty.call(prof.portalYs, p.id) : true;
+  });
 
   return {
     profilesTouchingTile,

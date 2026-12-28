@@ -133,6 +133,7 @@ import {
   type SolveTileTunnelsResult,
 } from './experimental/tuneles';
 import {
+  buildTerrainPortalCutoutPredicate,
   buildTunnelGeometryExperimental,
   lowerTerrainAtTunnelPortalsExperimental,
   type BuildTunnelGeometryResult,
@@ -479,7 +480,8 @@ export function buildTileNearGeometryBundle(
   extraBridgeContext?: BridgeWorldContext | null,
   roadMode: RoadNetworkMode = 'clasico',
   hasLabEdits = false,
-  experimental = false
+  experimental = false,
+  skipNeighborTunnelAnchor = false
 ): TileNearGeometryBundle {
   const hasUrban = tile.buildings.length > 0 || tile.renderRoads.length > 0;
   const useExp = experimental && roadMode === 'clasico';
@@ -1249,25 +1251,177 @@ export function buildTileNearGeometryBundle(
         TERRAIN_NEAR_SAMPLE_STEP
       )
     : null;
+  const sampleExpTunnelWorldTerrainY = (wx: number, wz: number): number =>
+    sampleLocalTileHeightY(grid, tileSizeM, wx - tile.centerX, wz - tile.centerZ, neighbors);
+  const findAnchorInSolvedData = (
+    lx: number,
+    lz: number,
+    outerSegmentId: string | undefined,
+    profiles: ReadonlyArray<ConformedRoadProfile>,
+    juncs: ReadonlyArray<ComputedJunction>
+  ): number | null => {
+    let outerOsmId: number | null = null;
+    if (outerSegmentId) {
+      const colonIdx = outerSegmentId.indexOf(':');
+      const parsed = Number(colonIdx >= 0 ? outerSegmentId.slice(0, colonIdx) : outerSegmentId);
+      if (Number.isFinite(parsed)) outerOsmId = parsed;
+    }
+    let bestExactD2 = 3.0 * 3.0;
+    let bestExactY: number | null = null;
+    let bestAnyD2 = 2.0 * 2.0;
+    let bestAnyY: number | null = null;
+    for (let i = 0; i < profiles.length; i++) {
+      const p = profiles[i];
+      if (!p || p.road.tunnel || p.count < 2) continue;
+      const isExactOsm = outerOsmId !== null && p.road.osmId === outerOsmId;
+      for (const endIdx of [0, p.count - 1]) {
+        const dx = p.xs[endIdx] - lx;
+        const dz = p.zs[endIdx] - lz;
+        const d2 = dx * dx + dz * dz;
+        if (isExactOsm && d2 <= bestExactD2) {
+          bestExactD2 = d2;
+          bestExactY = p.ys[endIdx];
+        } else if (p.road.roadClass <= MAX_VEHICULAR_ROAD_CLASS && d2 <= bestAnyD2) {
+          bestAnyD2 = d2;
+          bestAnyY = p.ys[endIdx];
+        }
+      }
+    }
+    if (bestExactY !== null) return bestExactY;
+    if (bestAnyY !== null) return bestAnyY;
+    let bestJD2 = 3.0 * 3.0;
+    let bestJY: number | null = null;
+    for (let i = 0; i < juncs.length; i++) {
+      const j = juncs[i];
+      const dx = j.centerX - lx;
+      const dz = j.centerZ - lz;
+      const d2 = dx * dx + dz * dz;
+      if (d2 <= bestJD2) {
+        bestJD2 = d2;
+        bestJY = j.surfaceY;
+      }
+    }
+    return bestJY;
+  };
+  const hostBundleCache = new Map<string, TileNearGeometryBundle>();
+  const neighborSlots: ReadonlyArray<{ key: keyof NeighborTileData; dx: number; dz: number }> = [
+    { key: 'north', dx: 0, dz: -1 },
+    { key: 'south', dx: 0, dz: 1 },
+    { key: 'west', dx: -1, dz: 0 },
+    { key: 'east', dx: 1, dz: 0 },
+    { key: 'nw', dx: -1, dz: -1 },
+    { key: 'ne', dx: 1, dz: -1 },
+    { key: 'sw', dx: -1, dz: 1 },
+    { key: 'se', dx: 1, dz: 1 },
+  ];
+  const sampleExpTunnelAnchorY = (portal: { x: number; z: number; outerSegmentId?: string }): number => {
+    const lx = portal.x - tile.centerX;
+    const lz = portal.z - tile.centerZ;
+    const half = tileSizeM * 0.5;
+    if (Math.abs(lx) <= half + 0.5 && Math.abs(lz) <= half + 0.5) {
+      const hit = findAnchorInSolvedData(lx, lz, portal.outerSegmentId, roadProfiles, junctionNetwork.junctions);
+      if (hit !== null) return hit;
+      return sampleLocalTileHeightY(gradedGrid, tileSizeM, lx, lz, neighbors);
+    }
+
+    // Portal lives in an adjacent neighbor tile: resolve its exact solved approach road
+    // elevation once (with recursion disabled) so both tiles share identical tunnel height.
+    if (!skipNeighborTunnelAnchor && neighborTiles && neighbors) {
+      let outerOsmId: number | null = null;
+      if (portal.outerSegmentId) {
+        const colonIdx = portal.outerSegmentId.indexOf(':');
+        const parsed = Number(colonIdx >= 0 ? portal.outerSegmentId.slice(0, colonIdx) : portal.outerSegmentId);
+        if (Number.isFinite(parsed)) outerOsmId = parsed;
+      }
+      for (let si = 0; si < neighborSlots.length; si++) {
+        const slot = neighborSlots[si];
+        const nt = neighborTiles[slot.key];
+        const ng = neighbors[slot.key];
+        if (!nt || !ng) continue;
+        const nlx = portal.x - nt.centerX;
+        const nlz = portal.z - nt.centerZ;
+        if (Math.abs(nlx) > half + 0.5 || Math.abs(nlz) > half + 0.5) continue;
+
+        let hostBundle = hostBundleCache.get(nt.id);
+        if (!hostBundle) {
+          const subGrids: NeighborHeightGrids = {};
+          const subTiles: NeighborTileData = {};
+          for (let oi = 0; oi < neighborSlots.length; oi++) {
+            const o = neighborSlots[oi];
+            const rx = o.dx - slot.dx;
+            const rz = o.dz - slot.dz;
+            if (Math.abs(rx) > 1 || Math.abs(rz) > 1 || (rx === 0 && rz === 0)) continue;
+            const dst = neighborSlots.find((s) => s.dx === rx && s.dz === rz);
+            if (!dst) continue;
+            subGrids[dst.key] = neighbors[o.key];
+            subTiles[dst.key] = neighborTiles[o.key];
+          }
+          const back = neighborSlots.find((s) => s.dx === -slot.dx && s.dz === -slot.dz);
+          if (back) {
+            subGrids[back.key] = grid;
+            subTiles[back.key] = tile;
+          }
+          hostBundle = buildTileNearGeometryBundle(
+            nt,
+            ng,
+            tileSizeM,
+            heightSpacingM,
+            subGrids,
+            globalGraph,
+            subTiles,
+            extraBridgeContext,
+            roadMode,
+            false,
+            true,
+            true
+          );
+          hostBundleCache.set(nt.id, hostBundle);
+        }
+
+        const solvedMap = hostBundle.solvedRoadProfilesByOsmId;
+        if (solvedMap) {
+          let bestExactD2 = 3.0 * 3.0;
+          let bestExactY: number | null = null;
+          let bestAnyD2 = 2.0 * 2.0;
+          let bestAnyY: number | null = null;
+          for (const [oidStr, polylines] of Object.entries(solvedMap)) {
+            const isExactOsm = outerOsmId !== null && Number(oidStr) === outerOsmId;
+            for (let pi = 0; pi < polylines.length; pi++) {
+              const arr = polylines[pi];
+              const cnt = Math.floor(arr.length / 3);
+              if (cnt < 2) continue;
+              for (const endIdx of [0, cnt - 1]) {
+                const dx = arr[endIdx * 3] - nlx;
+                const dz = arr[endIdx * 3 + 2] - nlz;
+                const d2 = dx * dx + dz * dz;
+                if (isExactOsm && d2 <= bestExactD2) {
+                  bestExactD2 = d2;
+                  bestExactY = arr[endIdx * 3 + 1];
+                } else if (d2 <= bestAnyD2) {
+                  bestAnyD2 = d2;
+                  bestAnyY = arr[endIdx * 3 + 1];
+                }
+              }
+            }
+          }
+          if (bestExactY !== null) return bestExactY;
+          if (bestAnyY !== null) return bestAnyY;
+        }
+        return sampleLocalTileHeightY(ng, tileSizeM, nlx, nlz);
+      }
+    }
+
+    return sampleLocalTileHeightY(gradedGrid, tileSizeM, lx, lz, neighbors);
+  };
   const expTunnels: SolveTileTunnelsResult | null = useExp
     ? solveTileTunnelsExperimental({
         tile,
         neighborTiles,
         tileSizeM,
-        sampleWorldTerrainY: (wx, wz) =>
-          sampleLocalTileHeightY(grid, tileSizeM, wx - tile.centerX, wz - tile.centerZ, neighbors),
+        sampleWorldTerrainY: sampleExpTunnelWorldTerrainY,
+        sampleAnchorY: sampleExpTunnelAnchorY,
       })
     : null;
-  const expTunnelGeom: BuildTunnelGeometryResult | null =
-    expTunnels && (expTunnels.portalsInTile.length > 0 || expTunnels.profilesTouchingTile.length > 0)
-      ? buildTunnelGeometryExperimental({
-          portals: expTunnels.portalsInTile,
-          profiles: expTunnels.profilesTouchingTile,
-          tileCenterX: tile.centerX,
-          tileCenterZ: tile.centerZ,
-          tileSizeM,
-        })
-      : null;
   const skipExpTunnelPortals =
     expTunnels && expTunnels.portalsInTile.length > 0
       ? expTunnels.portalsInTile.map((p) => ({
@@ -1429,6 +1583,19 @@ export function buildTileNearGeometryBundle(
               })
         )
       : null;
+  const sampleExpTunnelFinalTerrainY = (wx: number, wz: number): number =>
+    sampleLocalTileHeightY(finalGradedGrid, tileSizeM, wx - tile.centerX, wz - tile.centerZ, neighbors);
+  const expTunnelGeom: BuildTunnelGeometryResult | null =
+    expTunnels && (expTunnels.portalsInTile.length > 0 || expTunnels.profilesTouchingTile.length > 0)
+      ? buildTunnelGeometryExperimental({
+          portals: expTunnels.portalsInTile,
+          profiles: expTunnels.profilesTouchingTile,
+          tileCenterX: tile.centerX,
+          tileCenterZ: tile.centerZ,
+          tileSizeM,
+          sampleTerrainY: sampleExpTunnelFinalTerrainY,
+        })
+      : null;
   const finalTunnelPortals = mergeRawNonIndexedGeometry(
     mergeRawNonIndexedGeometry(
       mergeRawNonIndexedGeometry(tunnelPortals, junctionBuilt.concreteGeometry),
@@ -1440,6 +1607,17 @@ export function buildTileNearGeometryBundle(
     expTunnelGeom?.floorGeometry
       ? mergeRawNonIndexedGeometry(roads, expTunnelGeom.floorGeometry)
       : roads;
+  const omitTunnelPortalTerrainTri =
+    useExp && expTunnels && expTunnels.portalsInTile.length > 0
+      ? buildTerrainPortalCutoutPredicate({
+          portals: expTunnels.portalsInTile,
+          profiles: expTunnels.profilesTouchingTile,
+          tileCenterX: tile.centerX,
+          tileCenterZ: tile.centerZ,
+          spacingM: heightSpacingM,
+          sampleWorldTerrainY: sampleExpTunnelFinalTerrainY,
+        })
+      : null;
   const terrain = terrainClassic ?? buildTileTerrainGeometryDataCore(
     grid,
     finalGradedHeightsY,
@@ -1447,7 +1625,8 @@ export function buildTileNearGeometryBundle(
     heightSpacingM,
     neighbors,
     hasUrban,
-    TERRAIN_NEAR_SAMPLE_STEP
+    TERRAIN_NEAR_SAMPLE_STEP,
+    omitTunnelPortalTerrainTri
   );
   const tunnelFloorQuads: Float32Array | undefined =
     useExp && expTunnelGeom && expTunnelGeom.floorQuads.length > 0

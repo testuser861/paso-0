@@ -15,6 +15,12 @@ export interface BuildTunnelGeometryInput {
   interiorHeightM?: number;
   /** Optional width overrides keyed by chainId. */
   chainWidthsM?: ReadonlyMap<string, number> | Record<string, number>;
+  /**
+   * Optional world-space terrain height sampler. When provided, shallow/cut-and-cover
+   * tunnel segments where terrain lies below the vault roof emit an outward concrete shell
+   * and portal headwalls rise cleanly to cover the terrain cut edge.
+   */
+  sampleTerrainY?: (wx: number, wz: number) => number;
 }
 
 export interface BuildTunnelGeometryResult {
@@ -332,7 +338,8 @@ function addRotatedPortal(
   px: number,
   py: number,
   pz: number,
-  clearH: number
+  clearH: number,
+  headwallTopY?: number
 ): void {
   const { fx, fz, rx, rz } = resolvePortalBasis(portal);
   const clearW = Math.max(3.5, portal.widthM);
@@ -399,6 +406,22 @@ function addRotatedPortal(
     lintelHalfR - 0.05,
     trimR, trimG, trimB
   );
+
+  // Optional upper concrete headwall sealing any steep-hillside terrain cut edge above the lintel
+  if (headwallTopY !== undefined && Number.isFinite(headwallTopY) && headwallTopY > lintelTopY + 0.05) {
+    const hwTop = Math.min(headwallTopY + 0.8, lintelTopY + 12.0);
+    const hwH = hwTop - lintelTopY;
+    builder.addOrientedBox(
+      px + fx * pillarCenterF,
+      lintelTopY + hwH * 0.5,
+      pz + fz * pillarCenterF,
+      fx, fz, rx, rz,
+      pillarD * 0.5,
+      hwH * 0.5,
+      lintelHalfR + 0.5,
+      concR * 0.94, concG * 0.94, concB * 0.94
+    );
+  }
 
   // Flared wing walls (aletas) opening outward (-F) from both pillars
   const wingLen = 4.8;
@@ -514,6 +537,7 @@ export function buildTunnelGeometryExperimental(
 
   // 1. Rotated portals inside tile bounds
   const portalPad = 0.5;
+  const { sampleTerrainY } = input;
   for (let i = 0; i < portals.length; i++) {
     const p = portals[i];
     const px = p.x - tileCenterX;
@@ -521,7 +545,22 @@ export function buildTunnelGeometryExperimental(
     if (Math.abs(px) > half + portalPad || Math.abs(pz) > half + portalPad) continue;
     const py = resolvePortalElevation(p, profilesById);
     if (py === null || !Number.isFinite(py)) continue;
-    addRotatedPortal(shellBuilder, p, px, py, pz, clearH);
+    let headwallTopY: number | undefined;
+    if (sampleTerrainY) {
+      const { fx, fz, rx, rz } = resolvePortalBasis(p);
+      const lat = Math.max(3.5, p.widthM) * 0.5 + 1.5;
+      let maxTer = -Infinity;
+      for (const sIn of [0, 3, 6, 9]) {
+        for (const sLat of [-lat, 0, lat]) {
+          const ty = sampleTerrainY(p.x + fx * sIn + rx * sLat, p.z + fz * sIn + rz * sLat);
+          if (Number.isFinite(ty) && ty > maxTer) maxTer = ty;
+        }
+      }
+      if (Number.isFinite(maxTer) && maxTer > py + clearH + 1.15) {
+        headwallTopY = maxTer;
+      }
+    }
+    addRotatedPortal(shellBuilder, p, px, py, pz, clearH, headwallTopY);
   }
 
   // 2. Interior tube (floor + curb + walls + 3-facet vault) clipped cleanly to the tile rect
@@ -731,6 +770,92 @@ export function buildTunnelGeometryExperimental(
         0.31, 0.32, 0.35,
         0, -1, 0
       );
+
+      // Outer concrete cut-and-cover casing whenever terrain drops near/below the tunnel roof
+      // so protruding portal entries stay solid from exterior views instead of backface-culling.
+      if (sampleTerrainY) {
+        const w0xW = tileCenterX + x0;
+        const w0zW = tileCenterZ + z0;
+        const w1xW = tileCenterX + x1;
+        const w1zW = tileCenterZ + z1;
+        const terMin = Math.min(
+          sampleTerrainY(w0xW, w0zW),
+          sampleTerrainY(w1xW, w1zW),
+          sampleTerrainY(w0xW - r0x * wallHalfW, w0zW - r0z * wallHalfW),
+          sampleTerrainY(w0xW + r0x * wallHalfW, w0zW + r0z * wallHalfW),
+          sampleTerrainY(w1xW - r1x * wallHalfW, w1zW - r1z * wallHalfW),
+          sampleTerrainY(w1xW + r1x * wallHalfW, w1zW + r1z * wallHalfW)
+        );
+        if (terMin < Math.max(y0, y1) + clearH + 1.2) {
+          const outerWallHalfW = wallHalfW + 0.42;
+          const outerCrownHalfW = crownHalfW + 0.22;
+          const outerClearH = clearH + 0.48;
+          const outerHaunchH = wallHaunchH + 0.22;
+          const shellR = 0.50;
+          const shellG = 0.50;
+          const shellB = 0.48;
+
+          for (const side of [-1, 1] as const) {
+            const sOutX = side * inLeftX;
+            const sOutZ = side * inLeftZ;
+
+            const ow0x = x0 + side * r0x * outerWallHalfW;
+            const ow0z = z0 + side * r0z * outerWallHalfW;
+            const ow1x = x1 + side * r1x * outerWallHalfW;
+            const ow1z = z1 + side * r1z * outerWallHalfW;
+
+            const oh0x = x0 + side * r0x * outerCrownHalfW;
+            const oh0z = z0 + side * r0z * outerCrownHalfW;
+            const oh1x = x1 + side * r1x * outerCrownHalfW;
+            const oh1z = z1 + side * r1z * outerCrownHalfW;
+
+            // Outer vertical side wall (outward normal)
+            shellBuilder.addQuad(
+              ow1x, y1 - 0.3, ow1z,
+              ow0x, y0 - 0.3, ow0z,
+              ow0x, y0 + outerHaunchH, ow0z,
+              ow1x, y1 + outerHaunchH, ow1z,
+              0, v0 * 0.2, 1, v1 * 0.2,
+              shellR, shellG, shellB,
+              sOutX, 0, sOutZ
+            );
+
+            // Outer roof haunch (outward + upward normal)
+            const rise = outerClearH - outerHaunchH;
+            const run = outerWallHalfW - outerCrownHalfW;
+            const hl = Math.hypot(rise, run) || 1;
+            shellBuilder.addQuad(
+              ow1x, y1 + outerHaunchH, ow1z,
+              ow0x, y0 + outerHaunchH, ow0z,
+              oh0x, y0 + outerClearH, oh0z,
+              oh1x, y1 + outerClearH, oh1z,
+              0, v0 * 0.2, 0.5, v1 * 0.2,
+              shellR * 1.05, shellG * 1.05, shellB * 1.05,
+              sOutX * (rise / hl), run / hl, sOutZ * (rise / hl)
+            );
+          }
+
+          // Outer flat roof crown (upward normal +Y)
+          const ocl0x = x0 - r0x * outerCrownHalfW;
+          const ocl0z = z0 - r0z * outerCrownHalfW;
+          const ocr0x = x0 + r0x * outerCrownHalfW;
+          const ocr0z = z0 + r0z * outerCrownHalfW;
+          const ocl1x = x1 - r1x * outerCrownHalfW;
+          const ocl1z = z1 - r1z * outerCrownHalfW;
+          const ocr1x = x1 + r1x * outerCrownHalfW;
+          const ocr1z = z1 + r1z * outerCrownHalfW;
+
+          shellBuilder.addQuad(
+            ocr0x, y0 + outerClearH, ocr0z,
+            ocl0x, y0 + outerClearH, ocl0z,
+            ocl1x, y1 + outerClearH, ocl1z,
+            ocr1x, y1 + outerClearH, ocr1z,
+            0, v0 * 0.2, 1, v1 * 0.2,
+            shellR * 1.08, shellG * 1.08, shellB * 1.08,
+            0, 1, 0
+          );
+        }
+      }
     }
   }
 
@@ -847,4 +972,167 @@ export function lowerTerrainAtTunnelPortalsExperimental(
 
   return out ?? heightsY;
 }
+
+export interface BuildTerrainPortalCutoutInput {
+  portals: ReadonlyArray<TunnelPortal>;
+  profiles: ReadonlyArray<SolvedTunnelProfile>;
+  tileCenterX: number;
+  tileCenterZ: number;
+  spacingM: number;
+  interiorHeightM?: number;
+  sampleWorldTerrainY: (wx: number, wz: number) => number;
+}
+
+/**
+ * Returns a fast triangle predicate that omits terrain surface triangles strictly across
+ * each real tunnel portal's open doorway (and shallow cut-and-cover mouth until the
+ * natural hillside rises cleanly above the concrete portal roof). Prevents opaque green
+ * terrain curtains from blocking drivable tunnel entrances while keeping mountain roofs
+ * fully intact above the tunnel bore.
+ */
+export function buildTerrainPortalCutoutPredicate(
+  input: BuildTerrainPortalCutoutInput
+):
+  | ((
+      ax: number,
+      ay: number,
+      az: number,
+      bx: number,
+      by: number,
+      bz: number,
+      cx: number,
+      cy: number,
+      cz: number
+    ) => boolean)
+  | null {
+  const { portals, profiles, tileCenterX, tileCenterZ, spacingM, sampleWorldTerrainY } = input;
+  if (portals.length === 0 || !(spacingM > 0)) return null;
+
+  const clearH = Math.max(5.0, input.interiorHeightM ?? DEFAULT_TUNNEL_INTERIOR_HEIGHT_M);
+  const lintelTopOffset = clearH + 1.15;
+
+  const profilesById = new Map<string, SolvedTunnelProfile>();
+  for (let i = 0; i < profiles.length; i++) {
+    profilesById.set(profiles[i].chainId, profiles[i]);
+  }
+
+  interface PortalCutZone {
+    px: number;
+    pz: number;
+    fx: number;
+    fz: number;
+    rx: number;
+    rz: number;
+    halfW: number;
+    cutDepthInM: number;
+    ceilingY: number;
+    minBackM: number;
+    maxRadiusSq: number;
+  }
+
+  const zones: PortalCutZone[] = [];
+  for (let i = 0; i < portals.length; i++) {
+    const p = portals[i];
+    const py = resolvePortalElevation(p, profilesById);
+    if (py === null || !Number.isFinite(py)) continue;
+
+    const { fx, fz, rx, rz } = resolvePortalBasis(p);
+    const halfW = Math.max(3.5, p.widthM) * 0.5 + 0.45;
+    const roofY = py + lintelTopOffset;
+
+    // Walk inward until natural terrain across the entire portal width stays solidly
+    // above the lintel roof (with a short safety margin so no triangle dips into the mouth).
+    const maxWalkM = 48.0;
+    const stepM = 2.0;
+    let cutDepthInM = Math.max(spacingM * 1.5, 6.0);
+    for (let d = 0; d <= maxWalkM; d += stepM) {
+      const wx = p.x + fx * d;
+      const wz = p.z + fz * d;
+      const minTer = Math.min(
+        sampleWorldTerrainY(wx, wz),
+        sampleWorldTerrainY(wx - rx * halfW, wz - rz * halfW),
+        sampleWorldTerrainY(wx + rx * halfW, wz + rz * halfW)
+      );
+      if (minTer < roofY + 0.45) {
+        cutDepthInM = Math.max(cutDepthInM, d + spacingM * 0.75);
+      } else if (d > spacingM * 1.5) {
+        break;
+      }
+    }
+    cutDepthInM = Math.min(maxWalkM, cutDepthInM);
+    const minBackM = Math.min(spacingM * 0.5, 2.5);
+    const maxRadius = Math.hypot(Math.max(cutDepthInM, minBackM), halfW + spacingM) + spacingM;
+
+    zones.push({
+      px: p.x - tileCenterX,
+      pz: p.z - tileCenterZ,
+      fx,
+      fz,
+      rx,
+      rz,
+      halfW,
+      cutDepthInM,
+      ceilingY: roofY,
+      minBackM,
+      maxRadiusSq: maxRadius * maxRadius,
+    });
+  }
+
+  if (zones.length === 0) return null;
+
+  return (
+    ax: number,
+    ay: number,
+    az: number,
+    bx: number,
+    by: number,
+    bz: number,
+    cx: number,
+    cy: number,
+    cz: number
+  ): boolean => {
+    const mx = (ax + bx + cx) / 3;
+    const my = (ay + by + cy) / 3;
+    const mz = (az + bz + cz) / 3;
+    const minY = ay < by ? (ay < cy ? ay : cy) : by < cy ? by : cy;
+
+    for (let i = 0; i < zones.length; i++) {
+      const z = zones[i];
+      const cdx = mx - z.px;
+      const cdz = mz - z.pz;
+      if (cdx * cdx + cdz * cdz > z.maxRadiusSq) continue;
+      if (minY > z.ceilingY + 0.5) continue;
+
+      const cAlong = cdx * z.fx + cdz * z.fz;
+      const cLat = Math.abs(cdx * z.rx + cdz * z.rz);
+      if (
+        cAlong >= -z.minBackM &&
+        cAlong <= z.cutDepthInM &&
+        cLat <= z.halfW + 0.5 &&
+        my <= z.ceilingY + 0.65
+      ) {
+        return true;
+      }
+
+      // Also catch triangles whose corner pokes directly inside the open doorway
+      const verts: ReadonlyArray<readonly [number, number, number]> = [
+        [ax, ay, az],
+        [bx, by, bz],
+        [cx, cy, cz],
+      ];
+      for (let v = 0; v < 3; v++) {
+        const vx = verts[v][0] - z.px;
+        const vy = verts[v][1];
+        const vz = verts[v][2] - z.pz;
+        if (vy > z.ceilingY + 0.4) continue;
+        const along = vx * z.fx + vz * z.fz;
+        if (along < -z.minBackM * 0.5 || along > z.cutDepthInM) continue;
+        const lat = Math.abs(vx * z.rx + vz * z.rz);
+        if (lat <= z.halfW + 0.25) return true;
+      }
+    }
+    return false;
+  };
+}
+
 

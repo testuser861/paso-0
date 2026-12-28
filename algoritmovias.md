@@ -574,3 +574,26 @@ const res = buildTileNearGeometryBundle(
 - **Verificación (`gen=75`):** `waterProfile.test.ts` (ampliado con la sección completa `(-188..−176, 149)` de `254362057` estrictamente `< 428.54 m` + test sintético `forceChannelMask`) + `experimentalRoads.test.ts` + `terrenoPlanta.test.ts` **25/25 PASS** (modo clásico byte-idéntico). En `10_63`, `z=120..180`: `0` muestras bloqueando el río (`428.14 m` continuos bajo el puente). En la muestra de 51 tiles (`71` cruces puente-río): `blocked: 12 → 8` (3 de borde de tile, 3 de alcantarillas con vía a nivel real y 2 residuos de `~1 m` en `22_20`).
 - **Auditoría 51 tiles (`2026-12-27-experimental.json`, `gen=75` vs `gen=74`):** `I1: 65`, `I2: 0` (PASS), `I2P: 0` (PASS), `I3: 22.44 m²`, `I4: 296.8 m²`, `I5: 6313`, `I6: 90.1%`, `I7: 13`, `I8: 13`, `I9: 1709 → 1764` (`+55` estrictamente en los taludes canalizados inevitables bajo estribos altos cercanos), `I10: 10`, `I11: 2`, `I12: 145.08 m²`, `I13: 15303`, `I14: 266`, `I15: 99.62%` (PASS), `puentes_imposibles: 3`, puntos de control `14/25`.
 
+
+
+### Actualización `gen=86` (solo experimental) — Túneles vehiculares de autopista (`cls=0`), bocas abiertas y paridad entre tiles (Túnel de Occidente)
+
+- **Causas raíz:**
+  1. `classifyUndergroundRoad` (`experimental/tuneles.ts`) excluía `roadClass === 0`, enviando todos los túneles de autopista (Túnel de Occidente `42785427`/`973003189`, Parques del Río) a `pedestrian_tunnel` sin malla 3D ni `floorQuads`.
+  2. `aburraGeometry.ts` no pasaba `sampleAnchorY` (ni resolvía la vía de acceso cuando ésta vive en el tile vecino), dejando saltos verticales en las bocas (`1.24 m` en `42785427`, `2.41 m` en `973003189`) y desalineando cotas entre `5_18`, `5_17` y `4_17`.
+  3. `solveTunnelChainProfile` anclaba extremos cortados por la ventana de vecinos (`dead_end` profundo en ladera) a la cota superficial de la montaña, forzando pendientes imposibles y portales enterrados ficticios.
+  4. `lowerTerrainAtTunnelPortalsExperimental` solo rebajaba `1.5 m` hacia adentro, dejando una cortina de terreno tapando la entrada en pendientes pronunciadas; faltaban además `headwall` superior y revestimiento exterior en bocas someras (`cut-and-cover`).
+  5. `roadsAndJunctions.ts` emitía cajas grises clásicas sin rotar cerca de portales experimentales (`d2 <= 9.0`), `tunnelDiagnostics.ts` duplicaba cadenas con distinto `chainId` entre tiles vecinos, y `vehicleImpactPhysics.ts` / `sceneSync.ts` llamaban a `surfaceHeightAtXZ` sin `refY` (subiendo coches/sombras/farolas/mira al techo de la montaña dentro del túnel).
+- **Cambios (generales, sin IDs ni coordenadas, solo experimental):**
+  - `experimental/tuneles.ts`: `cls=0..3` → `vehicular_tunnel`; en cadenas con >=1 portal real y `dead_end` profundo (`|Δterreno| > 8.0 m`), el perfil se mantiene plano a la cota del portal real (solo desciende bajo vías superiores) sin inventar portales enterrados.
+  - `experimental/tunelesGeometria.ts` + `geometry/terrain.ts`: predicado opcional `omitSurfaceTri` (`buildTerrainPortalCutoutPredicate`) para recortar triángulos de terreno estrictamente en la boca abierta y tramo somero (preservando el techo de montaña arriba); `headwall` superior en laderas empinadas y revestimiento exterior en tramos someros.
+  - `aburraGeometry.ts`: `sampleExpTunnelAnchorY` usa la cota exacta de la vía de acceso resuelta (incluyendo resolución memoizada del tile vecino mediante `skipNeighborTunnelAnchor = true` para paridad exacta entre tiles) y ejecuta `buildTunnelGeometryExperimental` sobre `finalGradedGrid`.
+  - `geometry/roadsAndJunctions.ts`: amplía supresión de cajas clásicas en portales experimentales a `4 m` (`d2 <= 16.0`).
+  - `tunnelDiagnostics.ts`: deduplica cadenas superpuestas entre tiles por categoría + firma de OSM IDs + solape XZ.
+  - `vehicleImpactPhysics.ts` (`2432`) y `sceneSync.ts` (`451, 722, 810, 1676, 2205`): propaga `refY` (`v.bodyY` / `baseY`) a `surfaceHeightAtXZ` para conducción, vehículos detenidos, sombras, humo, mira y farolas de moto dentro de túneles.
+  - `geometryCache.ts`: `GEOMETRY_GENERATOR_VERSION` `85 → 86`.
+- **Verificación (`gen=86`):**
+  - `tuneles.test.ts` + `tunelesGeometria.test.ts` + `tunnelDiagnostics.test.ts`: **30/30 PASS** (incluye `Túnel de Occidente` `5_18`/`5_17`/`4_17` con ambos tubos en `721.91 m` y `750.00 m`, continuidad de borde `0.00 m`, **12/12 raycasts 3D despejados** en ambos portales y techo de montaña intacto a `+80 m`).
+  - Otros tiles `cls=0` (`7_71`, `8_71`, `22_29`, `22_30`): `0` errores / `0` NaN.
+  - `npx tsc --noEmit`: **0 errores**.
+  - `audit.ts --huella` (clásico): todos los invariantes `I1..I16` idénticos a `2026-12-27.json` (`gen=77`).
