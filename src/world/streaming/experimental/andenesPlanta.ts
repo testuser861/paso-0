@@ -37,6 +37,8 @@ const SW_SEAM_SEARCH_RADIUS_M = 12.0;
 const SW_VERTICAL_BAND_M = 1.5; // Keep evalSidewalkY and co-level asphalt subtraction strictly within 1.5 m
 const SW_BAND_CONFLICT_DY_M = 3.5; // Only split 2D sidewalk unions across genuine multi-level separations (> 3.5 m), not terraced hillsides
 const SW_SEAM_FIELD_TOL_M = 1.5; // Never snap a border vertex to a smoothed field from another elevation tier
+const SW_SEAM_TRENCH_TOL_M = 4.0; // Preserve deep depressed trenches (e.g. Avenida 33) whose road sits well below raw fieldY
+const SW_MULTI_LEVEL_SEAM_ALONG_M = 4.0; // Two seam crossings must be horizontally co-located (<= 4 m) to count as multi-level
 const SW_COLOR_TOP: readonly [number, number, number] = [0.96, 0.94, 0.90];
 const SW_COLOR_CURB: readonly [number, number, number] = [0.78, 0.76, 0.73];
 const SW_COLOR_SKIRT: readonly [number, number, number] = [0.74, 0.72, 0.69];
@@ -1174,7 +1176,15 @@ function appendNeighborGroundRoads(
   sampleLocalHeightY: ((lx: number, lz: number) => number) | null | undefined,
   sidewalkWidthM: number,
   fullAsphaltByBand: IntPath[][],
-  eligibleByBand: IntPath[][]
+  eligibleByBand: IntPath[][],
+  ensureCoLevelOwnAsphaltInBand?: (
+    bandId: number,
+    minX: number,
+    maxX: number,
+    minZ: number,
+    maxZ: number,
+    segY: number
+  ) => void
 ): void {
   if (!neighborTiles) return;
   const entries: ReadonlyArray<readonly [TileData | null | undefined, number, number]> = [
@@ -1309,13 +1319,20 @@ function appendNeighborGroundRoads(
     maxZ: number,
     segY: number | null,
     eligBands: ReadonlySet<number> | null,
-    strictVerticalBand = false
+    strictVerticalBand = false,
+    forceEligBands = false
   ) => {
     if (!bandPlan.hasConflicts && !strictVerticalBand) {
       fullAsphaltByBand[0].push(path);
       if (eligBands !== null && eligBands.has(0)) eligibleByBand[0].push(path);
       return;
     }
+    const ensureForBand = (b: number) => {
+      if (ensureCoLevelOwnAsphaltInBand && eligBands !== null && eligBands.has(b) && segY !== null) {
+        const swPad = sidewalkWidthM + 0.6;
+        ensureCoLevelOwnAsphaltInBand(b, minX - swPad, maxX + swPad, minZ - swPad, maxZ + swPad, segY);
+      }
+    };
     let matched = false;
     for (let b = 0; b < bandPlan.bandCount; b++) {
       const list = bandPlan.bandPrims[b];
@@ -1335,9 +1352,20 @@ function appendNeighborGroundRoads(
       }
       if (overlap) {
         fullAsphaltByBand[b].push(path);
-        if (eligBands !== null && eligBands.has(b)) eligibleByBand[b].push(path);
+        if (eligBands !== null && eligBands.has(b)) {
+          ensureForBand(b);
+          eligibleByBand[b].push(path);
+        }
         matched = true;
       }
+    }
+    if (!matched && forceEligBands && eligBands !== null && !strictVerticalBand) {
+      for (const b of eligBands) {
+        fullAsphaltByBand[b].push(path);
+        ensureForBand(b);
+        eligibleByBand[b].push(path);
+      }
+      matched = true;
     }
     if (!matched && segY === null && !strictVerticalBand) {
       for (let b = 0; b < bandPlan.bandCount; b++) {
@@ -1384,6 +1412,60 @@ function appendNeighborGroundRoads(
     return bands;
   };
 
+  const halfM = tileSizeM * 0.5;
+  const singleBand0 = new Set<number>([0]);
+  const resolveSpilloverBands = (
+    ax: number,
+    az: number,
+    bx: number,
+    bz: number,
+    halfW: number,
+    segY: number | null
+  ): { bands: Set<number> | null; forceNoOverlap: boolean } => {
+    if (!bandPlan.hasConflicts) return { bands: singleBand0, forceNoOverlap: false };
+    if (segY === null) return { bands: null, forceNoOverlap: false };
+    const minX = Math.min(ax, bx) - halfW;
+    const maxX = Math.max(ax, bx) + halfW;
+    const minZ = Math.min(az, bz) - halfW;
+    const maxZ = Math.max(az, bz) + halfW;
+    let bestBand = -1;
+    let bestDist = Infinity;
+    let bestDy = Infinity;
+    let anySpatialOverlap = false;
+    for (let b = 0; b < bandPlan.bandCount; b++) {
+      const list = bandPlan.bandPrims[b];
+      for (let i = 0; i < list.length; i++) {
+        const pr = list[i];
+        if (pr.maxX + pad < minX || maxX + pad < pr.minX || pr.maxZ + pad < minZ || maxZ + pad < pr.minZ) {
+          continue;
+        }
+        anySpatialOverlap = true;
+        if (segY < pr.yMin - SW_VERTICAL_BAND_M || segY > pr.yMax + SW_VERTICAL_BAND_M) {
+          continue;
+        }
+        const dx = Math.max(0, pr.minX - maxX, minX - pr.maxX);
+        const dz = Math.max(0, pr.minZ - maxZ, minZ - pr.maxZ);
+        const dist = Math.hypot(dx, dz);
+        const dy = Math.abs(segY - pr.y);
+        if (
+          dist < bestDist - 1e-3 ||
+          (Math.abs(dist - bestDist) <= 1e-3 && dy < bestDy - 1e-3)
+        ) {
+          bestDist = dist;
+          bestDy = dy;
+          bestBand = b;
+        }
+      }
+    }
+    if (bestBand >= 0) {
+      return { bands: new Set<number>([bestBand]), forceNoOverlap: false };
+    }
+    // No nearby own primitives at all in this conflicted tile: safe to emit in ground band 0.
+    return anySpatialOverlap
+      ? { bands: null, forceNoOverlap: false }
+      : { bands: singleBand0, forceNoOverlap: true };
+  };
+
   for (let ei = 0; ei < entries.length; ei++) {
     const [nt, ox, oz] = entries[ei];
     if (!nt || !nt.renderRoads) continue;
@@ -1397,6 +1479,7 @@ function appendNeighborGroundRoads(
       const isElig = !isBridge && isEligibleRoadClass(rd.roadClass);
       const halfW = Math.max(SW_MIN_HALF_WIDTH_M, rd.widthM * 0.5);
       const qPad = halfW + 2.0;
+      const spillPad = halfW + sidewalkWidthM + 0.5;
       for (let k = 0; k < n - 1; k++) {
         const ax = pts[k * 2] * 0.1 + ox;
         const az = pts[k * 2 + 1] * 0.1 + oz;
@@ -1412,7 +1495,19 @@ function appendNeighborGroundRoads(
             ? estimateNeighborSegY(rd.osmId, ax, az, bx, bz)
             : null;
         if (isBridge && segY === null) continue;
-        const eligBands = isElig ? getOwnEligibleBorderMatchBands(rd.osmId, ax, az, bx, bz) : null;
+        let eligBands = isElig ? getOwnEligibleBorderMatchBands(rd.osmId, ax, az, bx, bz) : null;
+        let forceSpill = false;
+        const touchesBorderSpill =
+          isElig &&
+          Math.max(ax, bx) >= -halfM - spillPad &&
+          Math.min(ax, bx) <= halfM + spillPad &&
+          Math.max(az, bz) >= -halfM - spillPad &&
+          Math.min(az, bz) <= halfM + spillPad;
+        if (!eligBands && touchesBorderSpill) {
+          const spill = resolveSpilloverBands(ax, az, bx, bz, halfW, segY);
+          eligBands = spill.bands;
+          forceSpill = spill.forceNoOverlap;
+        }
         pushToMatchingBands(
           q,
           Math.min(ax, bx) - halfW,
@@ -1421,7 +1516,8 @@ function appendNeighborGroundRoads(
           Math.max(az, bz) + halfW,
           segY,
           eligBands,
-          isBridge
+          isBridge,
+          forceSpill
         );
         if (n > 2 && k < n - 2) {
           const cap = makeRoundCapMm(bx, bz, halfW, 8);
@@ -1431,7 +1527,21 @@ function appendNeighborGroundRoads(
               ? estimateNeighborSegY(rd.osmId, bx, bz, bx, bz)
               : null;
           if (isBridge && capY === null) continue;
-          pushToMatchingBands(cap, bx - halfW, bx + halfW, bz - halfW, bz + halfW, capY, null, isBridge);
+          const capTouchesSpill =
+            isElig &&
+            Math.abs(bx) <= halfM + spillPad &&
+            Math.abs(bz) <= halfM + spillPad;
+          pushToMatchingBands(
+            cap,
+            bx - halfW,
+            bx + halfW,
+            bz - halfW,
+            bz + halfW,
+            capY,
+            capTouchesSpill ? eligBands : null,
+            isBridge,
+            capTouchesSpill ? forceSpill : false
+          );
         }
       }
     }
@@ -1480,6 +1590,17 @@ export function computeAndenesPlantaPolygonsMm(input: BuildAndenesPlantaInput): 
   const fullAsphaltByBand: IntPath[][] = Array.from({ length: bc }, () => []);
   const taperedBandByBand: IntPath[][] = Array.from({ length: bc }, () => []);
   const exclusionByBand: IntPath[][] = Array.from({ length: bc }, () => []);
+  const ownSubPrims: Array<{
+    key: string;
+    ownerBand: number;
+    minX: number;
+    maxX: number;
+    minZ: number;
+    maxZ: number;
+    yMin: number;
+    yMax: number;
+    paths: IntPath[];
+  }> = [];
 
   // 1. Add exact rendered ground road quads (lOff/rOff) into their owning vertical band.
   const hasBridgeProfile = profiles.some((op) => op.isBridge && !op.road.tunnel && op.count >= 2);
@@ -1527,6 +1648,23 @@ export function computeAndenesPlantaPolygonsMm(input: BuildAndenesPlantaInput): 
       if (extraRoadBands) {
         for (let ei = 0; ei < extraRoadBands.length; ei++) {
           fullAsphaltByBand[extraRoadBands[ei]].push(q);
+        }
+      }
+      if (bandPlan.hasConflicts) {
+        const y0 = p.ys ? p.ys[k] : 0.5 * (p.leftYs[k] + p.rightYs[k]);
+        const y1 = p.ys ? p.ys[k + 1] : 0.5 * (p.leftYs[k + 1] + p.rightYs[k + 1]);
+        if (Number.isFinite(y0) && Number.isFinite(y1)) {
+          ownSubPrims.push({
+            key: `r_${i}_${k}`,
+            ownerBand: bandId,
+            minX: Math.min(lx0, rx0, lx1, rx1),
+            maxX: Math.max(lx0, rx0, lx1, rx1),
+            minZ: Math.min(lz0, rz0, lz1, rz1),
+            maxZ: Math.max(lz0, rz0, lz1, rz1),
+            yMin: Math.min(y0, y1),
+            yMax: Math.max(y0, y1),
+            paths: [q],
+          });
         }
       }
       if (!isElig) continue;
@@ -1602,6 +1740,21 @@ export function computeAndenesPlantaPolygonsMm(input: BuildAndenesPlantaInput): 
           for (let ei = 0; ei < extraJuncBands.length; ei++) {
             pushSubPolyPathsMm(sub, fullAsphaltByBand[extraJuncBands[ei]]);
           }
+        }
+        if (bandPlan.hasConflicts) {
+          const jPaths: IntPath[] = [];
+          pushSubPolyPathsMm(sub, jPaths);
+          ownSubPrims.push({
+            key: `j_${ji}_${si}`,
+            ownerBand: bandId,
+            minX: sub.minX,
+            maxX: sub.maxX,
+            minZ: sub.minZ,
+            maxZ: sub.maxZ,
+            yMin: sub.yMin,
+            yMax: sub.yMax,
+            paths: jPaths,
+          });
         }
         if (jKind === 'pure') {
           pushSubPolyPathsMm(sub, eligiblePaths);
@@ -1812,7 +1965,23 @@ export function computeAndenesPlantaPolygonsMm(input: BuildAndenesPlantaInput): 
   }
 
   // 3. Add neighbor ground roads as subtraction masks (and eligible same-OSM continuations
-  //    into eligibleByBand so borders never suffer miter-bevel V-notches or oblique gaps).
+  //    or border-adjacent spillover segments into eligibleByBand so borders never suffer abrupt cutoffs).
+  const ensuredInBand = bandPlan.hasConflicts ? Array.from({ length: bc }, () => new Set<string>()) : null;
+  const ensureCoLevelOwnAsphaltInBand = ensuredInBand
+    ? (bandId: number, minX: number, maxX: number, minZ: number, maxZ: number, segY: number) => {
+        const seen = ensuredInBand[bandId];
+        const target = fullAsphaltByBand[bandId];
+        for (let i = 0; i < ownSubPrims.length; i++) {
+          const sp = ownSubPrims[i];
+          if (sp.ownerBand === bandId) continue;
+          if (sp.maxX < minX || maxX < sp.minX || sp.maxZ < minZ || maxZ < sp.minZ) continue;
+          if (segY < sp.yMin - SW_VERTICAL_BAND_M || segY > sp.yMax + SW_VERTICAL_BAND_M) continue;
+          if (seen.has(sp.key)) continue;
+          seen.add(sp.key);
+          for (let pi = 0; pi < sp.paths.length; pi++) target.push(sp.paths[pi]);
+        }
+      }
+    : undefined;
   appendNeighborGroundRoads(
     neighborTiles,
     tileSizeM,
@@ -1822,7 +1991,8 @@ export function computeAndenesPlantaPolygonsMm(input: BuildAndenesPlantaInput): 
     sampleLocalHeightY,
     sidewalkWidthM,
     fullAsphaltByBand,
-    eligibleByBand
+    eligibleByBand,
+    ensureCoLevelOwnAsphaltInBand
   );
 
   const halfMm = toMm(halfM);
@@ -2137,12 +2307,12 @@ function buildElevationSampler(
     x: number,
     z: number,
     bandId: number | undefined
-  ): { cands: Array<{ d: number; y: number; elig: boolean }>; hasOtherBand: boolean } => {
+  ): { cands: Array<{ d: number; y: number; elig: boolean }>; otherBandYs: number[] } => {
     const c = Math.max(0, Math.min(dim - 1, Math.floor((x + half) * invCell)));
     const r = Math.max(0, Math.min(dim - 1, Math.floor((z + half) * invCell)));
     const filterByBand = bandId !== undefined && bandPlan.hasConflicts;
     const bestByOwner = new Map<number, { d: number; y: number; elig: boolean }>();
-    let hasOtherBand = false;
+    const otherBandYs: number[] = [];
     const eList = edgeBuckets[r * dim + c];
     if (eList) {
       for (let i = 0; i < eList.length; i++) {
@@ -2154,11 +2324,11 @@ function buildElevationSampler(
         const dz = z - (e.az + e.vz * t);
         const d = Math.hypot(dx, dz);
         if (d <= 4.5) {
+          const y = e.ay + (e.by - e.ay) * t;
           if (filterByBand && e.bandId !== bandId) {
-            hasOtherBand = true;
+            if (Number.isFinite(y)) otherBandYs.push(y);
             continue;
           }
-          const y = e.ay + (e.by - e.ay) * t;
           if (Number.isFinite(y)) {
             const prev = bestByOwner.get(e.ownerId);
             if (!prev || d < prev.d) {
@@ -2174,18 +2344,18 @@ function buildElevationSampler(
         const jRef = jList[i];
         const d = distToJunctionRef(x, z, jRef);
         if (d <= 4.5) {
+          const y = evalJunctionSurfaceY(jRef.j, x, z);
           if (filterByBand && jRef.bandId !== bandId) {
-            hasOtherBand = true;
+            if (Number.isFinite(y)) otherBandYs.push(y);
             continue;
           }
-          const y = evalJunctionSurfaceY(jRef.j, x, z);
           if (Number.isFinite(y)) {
             bestByOwner.set(jRef.ownerId, { d, y, elig: jRef.elig });
           }
         }
       }
     }
-    return { cands: [...bestByOwner.values()], hasOtherBand };
+    return { cands: [...bestByOwner.values()], otherBandYs };
   };
 
   const pickSeamY = (
@@ -2271,35 +2441,87 @@ function buildElevationSampler(
         ? (evalMixedCornerCurbHeightM(x, z, mixedCornerTapers, curbHeightM, interiorY ?? undefined) ?? curbHeightM)
         : curbHeightM;
 
+    const hasMultiLevelSeamCrossing = (pts: SeamCrossPt[], along: number): boolean => {
+      const nearby: SeamCrossPt[] = [];
+      for (let i = 0; i < pts.length; i++) {
+        const p = pts[i];
+        if (Math.abs(p.along - along) <= SW_MULTI_LEVEL_SEAM_ALONG_M) {
+          nearby.push(p);
+        }
+      }
+      for (let i = 0; i < nearby.length; i++) {
+        for (let j = i + 1; j < nearby.length; j++) {
+          if (
+            Math.abs(nearby[i].along - nearby[j].along) <= SW_MULTI_LEVEL_SEAM_ALONG_M &&
+            Math.abs(nearby[i].y - nearby[j].y) > SW_BAND_CONFLICT_DY_M
+          ) {
+            return true;
+          }
+        }
+      }
+      return false;
+    };
+
+    const hasRealOtherBand =
+      interiorY !== null &&
+      gathered.otherBandYs.some((oy) => Math.abs(oy - interiorY) > SW_BAND_CONFLICT_DY_M);
+
     let seamY: number | null = null;
     if (minBorderD < SW_SEAM_BLEND_DIST_M) {
-      let crossY: number | null = null;
-      if (minBorderD === dEast) crossY = pickSeamY(seamEast, z, bandId, interiorY);
-      else if (minBorderD === dWest) crossY = pickSeamY(seamWest, z, bandId, interiorY);
-      else if (minBorderD === dSouth) crossY = pickSeamY(seamSouth, x, bandId, interiorY);
-      else crossY = pickSeamY(seamNorth, x, bandId, interiorY);
+      let seamPts: SeamCrossPt[];
+      let along: number;
+      if (minBorderD === dEast) {
+        seamPts = seamEast;
+        along = z;
+      } else if (minBorderD === dWest) {
+        seamPts = seamWest;
+        along = z;
+      } else if (minBorderD === dSouth) {
+        seamPts = seamSouth;
+        along = x;
+      } else {
+        seamPts = seamNorth;
+        along = x;
+      }
+      const isLocalMultiLevel = hasRealOtherBand || hasMultiLevelSeamCrossing(seamPts, along);
+      const crossY = pickSeamY(seamPts, along, bandId, isLocalMultiLevel ? interiorY : null);
 
       let fieldY: number | null = null;
       if (sampleSeamFieldY) {
         const fy = sampleSeamFieldY(x, z);
         if (Number.isFinite(fy)) fieldY = fy;
       }
-      const fieldAgreesWithLevel =
-        fieldY !== null &&
-        (interiorY === null || Math.abs(fieldY - interiorY) <= SW_SEAM_FIELD_TOL_M) &&
-        (crossY === null || Math.abs(fieldY - crossY) <= SW_SEAM_FIELD_TOL_M);
 
-      // In multi-level zones or whenever the smoothed field diverges (> 1.5 m) from the owning
-      // level/border crossing, prefer the level-matched symmetric border crossing over the
-      // averaged road field so upper and lower tile corners never pull toward each other.
-      if (fieldAgreesWithLevel) {
-        seamY = fieldY;
-      } else if (crossY !== null) {
-        seamY = crossY;
-      } else if (interiorY !== null) {
-        seamY = interiorY;
+      if (isLocalMultiLevel) {
+        // Multi-level border seam: never pull upper/lower decks toward their averaged road field.
+        const fieldAgreesWithLevel =
+          fieldY !== null &&
+          (interiorY === null || Math.abs(fieldY - interiorY) <= SW_SEAM_FIELD_TOL_M) &&
+          (crossY === null || Math.abs(fieldY - crossY) <= SW_SEAM_FIELD_TOL_M);
+        if (fieldAgreesWithLevel) {
+          seamY = fieldY;
+        } else if (crossY !== null) {
+          seamY = crossY;
+        } else if (interiorY !== null) {
+          seamY = interiorY;
+        } else {
+          seamY = fieldY;
+        }
       } else {
-        seamY = fieldY;
+        // Single-level border seam: prefer the strictly symmetric fieldY (Δ = 0.000 m across
+        // both tiles) so tile-local interiorY differences on sloped hills never cause vertical
+        // steps or warped triangles at the border. Keep crossY only for deep depressed trenches.
+        const isDepressedTrenchSeam =
+          crossY !== null && fieldY !== null && fieldY - crossY > SW_SEAM_TRENCH_TOL_M;
+        if (isDepressedTrenchSeam) {
+          seamY = crossY;
+        } else if (fieldY !== null) {
+          seamY = fieldY;
+        } else if (crossY !== null) {
+          seamY = crossY;
+        } else {
+          seamY = interiorY;
+        }
       }
     }
 
