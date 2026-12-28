@@ -2099,126 +2099,114 @@ export function createSymmetricBorderSeamFieldY(
   } = input;
   const tileHalfM = tileSizeM * 0.5;
   const snapBorderM = 0.25;
-  const mergeAlongM = 0.6;
   const mergeWidthM = 0.15;
+  const dupEpsM = 0.05;
   const outerBlendM = 4.0;
-  const longSampleHalfM = 4.0;
 
-  interface BorderRoadCross {
-    cx: number; // world X
-    cz: number; // world Z
-    along: number; // world coord along border axis
-    tx: number; // summed canonical unit tangent X
-    tz: number; // summed canonical unit tangent Z
+  interface BorderRoadSeg {
+    ax: number; // world X start
+    az: number; // world Z start
+    bx: number; // world X end
+    bz: number; // world Z end
+    vx: number; // bx - ax
+    vz: number; // bz - az
+    invLenSq: number;
+    px: number; // canonical unit normal X
+    pz: number; // canonical unit normal Z
     halfW: number;
     roadClass: number;
-    count: number;
-    // Cached symmetric surface plane coefficients (computed once after merge)
-    ux: number;
-    uz: number;
-    px: number;
-    pz: number;
-    hC: number;
-    gLong: number;
-    cs: number;
   }
 
-  const eastList: BorderRoadCross[] = [];
-  const westList: BorderRoadCross[] = [];
-  const southList: BorderRoadCross[] = [];
-  const northList: BorderRoadCross[] = [];
+  const eastList: BorderRoadSeg[] = [];
+  const westList: BorderRoadSeg[] = [];
+  const southList: BorderRoadSeg[] = [];
+  const northList: BorderRoadSeg[] = [];
 
   const eastX = tileCenterX + tileHalfM;
   const westX = tileCenterX - tileHalfM;
   const southZ = tileCenterZ + tileHalfM;
   const northZ = tileCenterZ - tileHalfM;
 
-  const canonicalizeTangent = (dx: number, dz: number): [number, number] | null => {
-    const len = Math.hypot(dx, dz);
-    if (len < 1e-4) return null;
-    let ux = dx / len;
-    let uz = dz / len;
+  const addSeg = (
+    list: BorderRoadSeg[],
+    ax: number,
+    az: number,
+    bx: number,
+    bz: number,
+    halfW: number,
+    roadClass: number
+  ) => {
+    const vx = bx - ax;
+    const vz = bz - az;
+    const lenSq = vx * vx + vz * vz;
+    if (lenSq < 1e-8) return;
+    // Canonical endpoint order so duplicate segments from overlapping tile sources match identically.
+    let sAx = ax, sAz = az, sBx = bx, sBz = bz;
+    if (sAx > sBx + 1e-6 || (Math.abs(sAx - sBx) <= 1e-6 && sAz > sBz)) {
+      sAx = bx; sAz = bz; sBx = ax; sBz = az;
+    }
+    for (let i = 0; i < list.length; i++) {
+      const e = list[i];
+      if (
+        e.roadClass === roadClass &&
+        Math.abs(e.halfW - halfW) <= mergeWidthM * 0.5 &&
+        Math.abs(e.ax - sAx) <= dupEpsM &&
+        Math.abs(e.az - sAz) <= dupEpsM &&
+        Math.abs(e.bx - sBx) <= dupEpsM &&
+        Math.abs(e.bz - sBz) <= dupEpsM
+      ) {
+        return;
+      }
+    }
+    const len = Math.sqrt(lenSq);
+    let ux = (sBx - sAx) / len;
+    let uz = (sBz - sAz) / len;
     if (ux < -1e-6 || (Math.abs(ux) <= 1e-6 && uz < 0)) {
       ux = -ux;
       uz = -uz;
     }
-    return [ux, uz];
-  };
-
-  const addCrossing = (
-    list: BorderRoadCross[],
-    cx: number,
-    cz: number,
-    along: number,
-    ux: number,
-    uz: number,
-    halfW: number,
-    roadClass: number
-  ) => {
-    for (let i = 0; i < list.length; i++) {
-      const c = list[i];
-      if (
-        c.roadClass === roadClass &&
-        Math.abs(c.halfW - halfW) <= mergeWidthM * 0.5 &&
-        Math.abs(c.along - along) <= mergeAlongM
-      ) {
-        const wSum = c.count + 1;
-        c.cx = (c.cx * c.count + cx) / wSum;
-        c.cz = (c.cz * c.count + cz) / wSum;
-        c.along = (c.along * c.count + along) / wSum;
-        // Align incoming tangent to existing summed direction so opposite-side stubs add coherently
-        const dot = c.tx * ux + c.tz * uz;
-        if (dot >= 0) {
-          c.tx += ux;
-          c.tz += uz;
-        } else {
-          c.tx -= ux;
-          c.tz -= uz;
-        }
-        c.count = wSum;
-        return;
-      }
-    }
     list.push({
-      cx, cz, along, tx: ux, tz: uz, halfW, roadClass, count: 1,
-      ux, uz, px: -uz, pz: ux, hC: 0, gLong: 0, cs: 0,
+      ax: sAx,
+      az: sAz,
+      bx: sBx,
+      bz: sBz,
+      vx: sBx - sAx,
+      vz: sBz - sAz,
+      invLenSq: 1 / lenSq,
+      px: -uz,
+      pz: ux,
+      halfW,
+      roadClass,
     });
   };
 
   const checkAxisCross = (
-    list: BorderRoadCross[],
+    list: BorderRoadSeg[],
     targetPerp: number,
     aPerp: number, bPerp: number,
     aAl: number, bAl: number,
     isXBorder: boolean,
-    ux: number, uz: number,
+    ax: number, az: number,
+    bx: number, bz: number,
     halfW: number,
     roadClass: number
   ) => {
     const da = aPerp - targetPerp;
     const db = bPerp - targetPerp;
-    // Also skip segments far outside this tile's border span (+margin)
+    // Skip segments whose along-border span lies completely outside this tile's border + margin.
     const minAl = Math.min(aAl, bAl);
     const maxAl = Math.max(aAl, bAl);
     const spanCenter = isXBorder ? tileCenterZ : tileCenterX;
     const spanPad = tileHalfM + halfW + sidewalkWidthM + outerBlendM + 4.0;
     if (maxAl < spanCenter - spanPad || minAl > spanCenter + spanPad) return;
 
-    const pushAt = (al: number) => {
-      const cx = isXBorder ? targetPerp : al;
-      const cz = isXBorder ? al : targetPerp;
-      addCrossing(list, cx, cz, al, ux, uz, halfW, roadClass);
-    };
-
-    if ((da < 0 && db > 0) || (da > 0 && db < 0)) {
-      const t = -da / (db - da);
-      pushAt(aAl + (bAl - aAl) * t);
-      return;
-    }
-    if (Math.abs(da) <= snapBorderM) {
-      pushAt(aAl);
-    } else if (Math.abs(db) <= snapBorderM) {
-      pushAt(bAl);
+    if (
+      (da < 0 && db > 0) ||
+      (da > 0 && db < 0) ||
+      Math.abs(da) <= snapBorderM ||
+      Math.abs(db) <= snapBorderM
+    ) {
+      addSeg(list, ax, az, bx, bz, halfW, roadClass);
     }
   };
 
@@ -2237,78 +2225,54 @@ export function createSymmetricBorderSeamFieldY(
         const az = src.centerZ + pts[k * 2 + 1] * 0.1;
         const bx = src.centerX + pts[(k + 1) * 2] * 0.1;
         const bz = src.centerZ + pts[(k + 1) * 2 + 1] * 0.1;
-        const tDir = canonicalizeTangent(bx - ax, bz - az);
-        if (!tDir) continue;
-        const [ux, uz] = tDir;
-        checkAxisCross(eastList, eastX, ax, bx, az, bz, true, ux, uz, halfW, r.roadClass);
-        checkAxisCross(westList, westX, ax, bx, az, bz, true, ux, uz, halfW, r.roadClass);
-        checkAxisCross(southList, southZ, az, bz, ax, bx, false, ux, uz, halfW, r.roadClass);
-        checkAxisCross(northList, northZ, az, bz, ax, bx, false, ux, uz, halfW, r.roadClass);
+        if (Math.hypot(bx - ax, bz - az) < 1e-4) continue;
+        checkAxisCross(eastList, eastX, ax, bx, az, bz, true, ax, az, bx, bz, halfW, r.roadClass);
+        checkAxisCross(westList, westX, ax, bx, az, bz, true, ax, az, bx, bz, halfW, r.roadClass);
+        checkAxisCross(southList, southZ, az, bz, ax, bx, false, ax, az, bx, bz, halfW, r.roadClass);
+        checkAxisCross(northList, northZ, az, bz, ax, bx, false, ax, az, bx, bz, halfW, r.roadClass);
       }
     }
   }
 
-  const finalizeList = (list: BorderRoadCross[]) => {
+  const evalList = (list: BorderRoadSeg[], wx: number, wz: number, lx: number, lz: number): number => {
+    let best: { seg: BorderRoadSeg; dSeg: number; planeY: number; innerR: number; norm: number } | null = null;
+    const candidates: Array<{ gap: number; planeY: number }> = [];
     for (let i = 0; i < list.length; i++) {
-      const c = list[i];
-      const len = Math.hypot(c.tx, c.tz);
-      if (len > 1e-4) {
-        c.ux = c.tx / len;
-        c.uz = c.tz / len;
-      }
-      // Canonical sign after averaging so floating-point sums never flip normal direction
-      if (c.ux < -1e-6 || (Math.abs(c.ux) <= 1e-6 && c.uz < 0)) {
-        c.ux = -c.ux;
-        c.uz = -c.uz;
-      }
-      c.px = -c.uz;
-      c.pz = c.ux;
-      const lcx = c.cx - tileCenterX;
-      const lcz = c.cz - tileCenterZ;
-      const hC = sampleFieldByClass(lcx, lcz, c.roadClass) + roadYOffsetM;
-      const hL = sampleFieldByClass(lcx + c.px * c.halfW, lcz + c.pz * c.halfW, c.roadClass) + roadYOffsetM;
-      const hR = sampleFieldByClass(lcx - c.px * c.halfW, lcz - c.pz * c.halfW, c.roadClass) + roadYOffsetM;
-      const rawCs = (hL - hR) / (2 * c.halfW);
-      const cs = Math.max(-maxCrossSlope, Math.min(maxCrossSlope, rawCs));
-      const hF = sampleFieldByClass(lcx + c.ux * longSampleHalfM, lcz + c.uz * longSampleHalfM, c.roadClass) + roadYOffsetM;
-      const hB = sampleFieldByClass(lcx - c.ux * longSampleHalfM, lcz - c.uz * longSampleHalfM, c.roadClass) + roadYOffsetM;
-      const gLong = (hF - hB) / (2 * longSampleHalfM);
-      c.hC = Number.isFinite(hC) ? hC : 0;
-      c.cs = Number.isFinite(cs) ? cs : 0;
-      c.gLong = Number.isFinite(gLong) ? gLong : 0;
-    }
-  };
-  finalizeList(eastList);
-  finalizeList(westList);
-  finalizeList(southList);
-  finalizeList(northList);
-
-  const evalList = (list: BorderRoadCross[], wx: number, wz: number, lx: number, lz: number): number => {
-    let best: { c: BorderRoadCross; absPerp: number; signedPerp: number; s: number; innerR: number; norm: number } | null = null;
-    const candidates: Array<{ c: BorderRoadCross; absPerp: number; gap: number; planeY: number; innerR: number }> = [];
-    for (let i = 0; i < list.length; i++) {
-      const c = list[i];
-      const dx = wx - c.cx;
-      const dz = wz - c.cz;
-      const dPerp = dx * c.px + dz * c.pz;
-      const s = dx * c.ux + dz * c.uz;
-      const innerR = c.halfW + sidewalkWidthM;
+      const seg = list[i];
+      const innerR = seg.halfW + sidewalkWidthM;
       const outerR = innerR + outerBlendM;
-      const absPerp = Math.abs(dPerp);
-      if (absPerp > outerR) continue;
+      let t = ((wx - seg.ax) * seg.vx + (wz - seg.az) * seg.vz) * seg.invLenSq;
+      if (t < 0) t = 0;
+      else if (t > 1) t = 1;
+      const qx = seg.ax + seg.vx * t;
+      const qz = seg.az + seg.vz * t;
+      const dqx = wx - qx;
+      const dqz = wz - qz;
+      const dSeg = Math.hypot(dqx, dqz);
+      if (dSeg > outerR) continue;
+      const qlx = qx - tileCenterX;
+      const qlz = qz - tileCenterZ;
+      const hC = sampleFieldByClass(qlx, qlz, seg.roadClass) + roadYOffsetM;
+      const hL = sampleFieldByClass(qlx + seg.px * seg.halfW, qlz + seg.pz * seg.halfW, seg.roadClass) + roadYOffsetM;
+      const hR = sampleFieldByClass(qlx - seg.px * seg.halfW, qlz - seg.pz * seg.halfW, seg.roadClass) + roadYOffsetM;
+      const rawCs = (hL - hR) / (2 * seg.halfW);
+      const cs = Math.max(-maxCrossSlope, Math.min(maxCrossSlope, rawCs));
+      const safeHC = Number.isFinite(hC) ? hC : 0;
+      const safeCs = Number.isFinite(cs) ? cs : 0;
+      const dPerp = dqx * seg.px + dqz * seg.pz;
       const clampedPerp = Math.max(-innerR, Math.min(innerR, dPerp));
-      const planeY = c.hC + c.gLong * s + c.cs * clampedPerp;
-      const gap = Math.max(0, absPerp - c.halfW);
-      candidates.push({ c, absPerp, gap, planeY, innerR });
-      const norm = absPerp / innerR;
-      if (!best || norm < best.norm - 1e-6 || (Math.abs(norm - best.norm) <= 1e-6 && c.roadClass < best.c.roadClass)) {
-        best = { c, absPerp, signedPerp: dPerp, s, innerR, norm };
+      const planeY = safeHC + safeCs * clampedPerp;
+      const gap = Math.max(0, dSeg - seg.halfW);
+      candidates.push({ gap, planeY });
+      const norm = dSeg / innerR;
+      if (!best || norm < best.norm - 1e-6 || (Math.abs(norm - best.norm) <= 1e-6 && seg.roadClass < best.seg.roadClass)) {
+        best = { seg, dSeg, planeY, innerR, norm };
       }
     }
     if (!best) {
       return sampleFieldByClass(lx, lz, 2) + roadYOffsetM;
     }
-    const refPlaneY = best.c.hC + best.c.gLong * best.s + best.c.cs * Math.max(-best.innerR, Math.min(best.innerR, best.signedPerp));
+    const refPlaneY = best.planeY;
     let roadPlaneY = refPlaneY;
     if (candidates.length > 1) {
       let wSum = 0;
@@ -2323,12 +2287,12 @@ export function createSymmetricBorderSeamFieldY(
       }
       if (wSum > 0) roadPlaneY = ySum / wSum;
     }
-    if (best.absPerp <= best.innerR) {
+    if (best.dSeg <= best.innerR) {
       return roadPlaneY;
     }
-    const u = Math.min(1, (best.absPerp - best.innerR) / outerBlendM);
+    const u = Math.min(1, (best.dSeg - best.innerR) / outerBlendM);
     const t = u * u * (3 - 2 * u);
-    const baseY = sampleFieldByClass(lx, lz, best.c.roadClass) + roadYOffsetM;
+    const baseY = sampleFieldByClass(lx, lz, best.seg.roadClass) + roadYOffsetM;
     return roadPlaneY * (1 - t) + baseY * t;
   };
 

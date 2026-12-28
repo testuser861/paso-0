@@ -787,6 +787,48 @@ test('createSymmetricBorderSeamFieldY: exact symmetry, cross-slope clamp, class 
     prev = cur;
   }
   assert.ok(maxJump < 0.2, `expected smooth blend across median, got max 0.1m step ${maxJump.toFixed(3)} m`);
+
+  // Near-tangent crossing road 100 m east on the same border must NOT extrapolate across a distant arterial.
+  const mainArtA: RenderRoad = { ...roadA, osmId: 301, roadClass: 1, widthM: 7.0, ptsDm: [0, 200, 0, 500] };
+  const mainArtB: RenderRoad = { ...roadA, osmId: 301, roadClass: 1, widthM: 7.0, ptsDm: [0, -500, 0, -200] };
+  const tangentA: RenderRoad = { ...roadA, osmId: 302, roadClass: 3, widthM: 6.0, ptsDm: [1000, 500, 1600, 483] }; // ~1.6 deg slope along border
+  const tangentB: RenderRoad = { ...roadA, osmId: 302, roadClass: 3, widthM: 6.0, ptsDm: [920, -498, 1000, -500] };
+  const slopedField = (wx: number, _wz: number, _cls: number) => 440 + 0.02 * wx;
+  const fnTanA = createSymmetricBorderSeamFieldY({
+    tileCenterX: 0,
+    tileCenterZ: 0,
+    tileSizeM: tileSize,
+    roadSources: [
+      { centerX: 0, centerZ: 0, renderRoads: [mainArtA, tangentA] },
+      { centerX: 0, centerZ: 100, renderRoads: [mainArtB, tangentB] },
+    ],
+    sampleFieldByClass: (lx, lz, cls) => slopedField(lx, lz, cls),
+    roadYOffsetM: 0.05,
+    maxCrossSlope: 0.085,
+    sidewalkWidthM: 1.8,
+  });
+  const fnTanB = createSymmetricBorderSeamFieldY({
+    tileCenterX: 0,
+    tileCenterZ: 100,
+    tileSizeM: tileSize,
+    roadSources: [
+      { centerX: 0, centerZ: 0, renderRoads: [mainArtA, tangentA] },
+      { centerX: 0, centerZ: 100, renderRoads: [mainArtB, tangentB] },
+    ],
+    sampleFieldByClass: (lx, lz, cls) => slopedField(lx, 100 + lz, cls),
+    roadYOffsetM: 0.05,
+    maxCrossSlope: 0.085,
+    sidewalkWidthM: 1.8,
+  });
+  for (const wx of [-4.5, -3.5, 0, 3.5, 4.5]) {
+    const ya = fnTanA(wx, 50);
+    const yb = fnTanB(wx, -50);
+    assert.ok(Math.abs(ya - yb) < 1e-6, `tangent border mismatch at wx=${wx}: A=${ya} B=${yb}`);
+    assert.ok(
+      Math.abs(ya - (440 + 0.05 + 0.02 * wx)) < 0.2,
+      `near-tangent road pulled distant arterial sidewalk at wx=${wx}: got ${ya.toFixed(3)}, expected ~${(440.05 + 0.02 * wx).toFixed(3)}`
+    );
+  }
 });
 
 test('andenesPlanta: diagonal neighbor border endpoint receives round cap so sidewalks never intrude into asphalt', () => {
