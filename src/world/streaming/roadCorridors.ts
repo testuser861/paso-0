@@ -1145,7 +1145,7 @@ export function trimOverlappingSameLayerCarriageways(
     for (let j = i + 1; j < n; j++) {
       if (!elig[j]) continue;
       const pj = profiles[j];
-      if (pi.isBridge !== pj.isBridge) continue;
+      if (pi.isBridge !== pj.isBridge && !smoothTrim) continue;
       if (pi.road.osmId === pj.road.osmId) continue;
       const pad = padI + pj.halfW;
       if (

@@ -89,6 +89,20 @@ export function isRealRoadCrossingUnderBridge(
     // Parallel or nearly parallel road beside a bridge: ignore frontage/service roads,
     // EXCEPT when the bridge carriageway deck physically overlaps the road surface away from the abutment.
     if (distToNearestAbutmentM <= 2.5) return false;
+    // Near a bridge abutment, parallel frontage/service roads converging into the same ground
+    // junction routinely graze the outer deck edge while fanning out laterally. Only treat a
+    // parallel road inside this convergence zone as an underpass obstacle when it actually runs
+    // underneath the bridge centerline (e.g. a stacked/double-decker viaduct).
+    const parallelAbutExcludeR = Math.max(bridgeHalfW + roadHalfW + 10.0, 18.0);
+    if (distToNearestAbutmentM <= parallelAbutExcludeR) {
+      let ct = ((bridgeCenterX - roadAx) * vx + (bridgeCenterZ - roadAz) * vz) / l2;
+      if (ct < 0) ct = 0;
+      else if (ct > 1) ct = 1;
+      const cdx = bridgeCenterX - (roadAx + vx * ct);
+      const cdz = bridgeCenterZ - (roadAz + vz * ct);
+      const cThr = roadHalfW + 0.05;
+      if (cdx * cdx + cdz * cdz > cThr * cThr) return false;
+    }
     let pt = ((probeX - roadAx) * vx + (probeZ - roadAz) * vz) / l2;
     if (pt < 0) pt = 0;
     else if (pt > 1) pt = 1;

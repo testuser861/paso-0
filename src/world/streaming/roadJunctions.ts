@@ -1820,6 +1820,12 @@ export interface TileJunctionNetworkOptions {
   /** Override max fitted junction plane slope (defaults to JUNCTION_MAX_PLANE_SLOPE = 0.30). */
   maxPlaneSlope?: number;
   /**
+   * Absorb multi-hop degree-2 intermediate curve nodes connecting two nodes inside the same
+   * junction cluster so they never leak as bogus internal legs that fold the junction polygon
+   * into an inverted triangle/wedge.
+   */
+  absorbInternalDeg2Chains?: boolean;
+  /**
    * Optional neighboring tile road lists (in world-offset coordinates relative to the neighbor's
    * tile center). When provided, real matched RenderRoad widths are merged across center and
    * neighbor tiles so border junctions use consistent real widths instead of roadClass defaults.
@@ -1829,6 +1835,58 @@ export interface TileJunctionNetworkOptions {
     centerZ: number;
     renderRoads: ReadonlyArray<RenderRoad>;
   }>;
+}
+
+/**
+ * Walks forward from `startNode -> firstNeighbor` through strictly non-candidate degree-2
+ * curvature vertices. If the chain reaches a different node belonging to `memberSet` within
+ * `maxPathLenM` meters, returns the intermediate nodes and edge keys so the entire internal
+ * cluster chain is absorbed instead of leaking as a fake leg inside the junction polygon.
+ */
+function findInternalClusterDeg2Chain(
+  topo: GlobalGraphTopology,
+  startNode: number,
+  firstNeighbor: number,
+  memberSet: ReadonlySet<number>,
+  maxPathLenM = JUNCTION_MAX_CLUSTER_DIST_M * 1.5,
+  maxHops = 12
+): { isInternal: boolean; midNodes: number[]; edgeKeys: string[] } {
+  if (memberSet.has(firstNeighbor) || topo.isCandidate[firstNeighbor]) {
+    return { isInternal: false, midNodes: [], edgeKeys: [] };
+  }
+  const gx = topo.graph.x;
+  const gz = topo.graph.z;
+  let total = Math.hypot(gx[firstNeighbor] - gx[startNode], gz[firstNeighbor] - gz[startNode]);
+  const midNodes: number[] = [];
+  const edgeKeys: string[] = [edgeKey(startNode, firstNeighbor)];
+  let prev = startNode;
+  let cur = firstNeighbor;
+  for (let hop = 0; hop < maxHops && total <= maxPathLenM; hop++) {
+    if (topo.isCandidate[cur]) {
+      return { isInternal: false, midNodes: [], edgeKeys: [] };
+    }
+    const s = topo.uOffsets[cur];
+    const e = topo.uOffsets[cur + 1];
+    if (e - s !== 2) {
+      return { isInternal: false, midNodes: [], edgeKeys: [] };
+    }
+    midNodes.push(cur);
+    const next = topo.uNeighbors[s] === prev ? topo.uNeighbors[s + 1] : topo.uNeighbors[s];
+    if (next === prev || next === startNode) {
+      return { isInternal: false, midNodes: [], edgeKeys: [] };
+    }
+    total += Math.hypot(gx[next] - gx[cur], gz[next] - gz[cur]);
+    if (total > maxPathLenM) {
+      return { isInternal: false, midNodes: [], edgeKeys: [] };
+    }
+    edgeKeys.push(edgeKey(cur, next));
+    if (memberSet.has(next)) {
+      return { isInternal: true, midNodes, edgeKeys };
+    }
+    prev = cur;
+    cur = next;
+  }
+  return { isInternal: false, midNodes: [], edgeKeys: [] };
 }
 
 /**
@@ -2140,6 +2198,8 @@ export function computeTileJunctionNetwork(
     const legs: JunctionLeg[] = [];
     const legByToNode = new Map<number, number>();
     let minRoadClass = 99;
+    let absorbedInternalNodes: number[] | undefined;
+    let prunedEdgeKeys: Set<string> | undefined;
 
     for (let i = 0; i < nodeList.length; i++) {
       const u = nodeList[i];
@@ -2148,6 +2208,20 @@ export function computeTileJunctionNetwork(
       for (let k = s; k < e; k++) {
         const v = topo.uNeighbors[k];
         if (memberSet.has(v)) continue; // Internal edge absorbed by junction
+        if (options?.absorbInternalDeg2Chains && nodeList.length > 1) {
+          const chain = findInternalClusterDeg2Chain(topo, u, v, memberSet);
+          if (chain.isInternal) {
+            if (!absorbedInternalNodes) absorbedInternalNodes = [];
+            for (let mi = 0; mi < chain.midNodes.length; mi++) {
+              absorbedInternalNodes.push(chain.midNodes[mi]);
+            }
+            if (!prunedEdgeKeys) prunedEdgeKeys = new Set<string>();
+            for (let ek = 0; ek < chain.edgeKeys.length; ek++) {
+              prunedEdgeKeys.add(chain.edgeKeys[ek]);
+            }
+            continue;
+          }
+        }
         const dx = gx[v] - gx[u];
         const dz = gz[v] - gz[u];
         const len = Math.hypot(dx, dz);
@@ -2218,7 +2292,6 @@ export function computeTileJunctionNetwork(
 
     // Prune buried degree-1 overshoot stubs on synthetic/Lab-edited graphs before trim/polygon generation.
     // Prevents an overshoot of 0.5–3 m past a crossing centerline from carving a giant V-wedge hole into a T-junction.
-    let prunedEdgeKeys: Set<string> | undefined;
     if (options?.pruneSyntheticStubs && legs.length >= 3) {
       const keep = new Uint8Array(legs.length);
       keep.fill(1);
@@ -2417,6 +2490,11 @@ export function computeTileJunctionNetwork(
     if (ownedByTile) ownedJunctions.push(junc);
     for (let i = 0; i < nodeList.length; i++) {
       nodeToJunction.set(nodeList[i], junc);
+    }
+    if (absorbedInternalNodes) {
+      for (let i = 0; i < absorbedInternalNodes.length; i++) {
+        nodeToJunction.set(absorbedInternalNodes[i], junc);
+      }
     }
   }
 

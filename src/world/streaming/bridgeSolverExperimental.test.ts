@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { buildTileNearGeometryBundle } from './aburraGeometry';
+import { buildTileNearGeometryBundle, type ConformedRoadProfile } from './aburraGeometry';
 import {
   applyPostResolutionGapGuard,
   classifyPedestrianOverTrenchOrANivel,
@@ -9,6 +9,10 @@ import {
   type SolvedBridgeGroup,
   type SolvedGroupEdge,
 } from './bridgeSolver';
+import { isRealRoadCrossingUnderBridge } from './experimental/elevacionPuentes';
+import { applyPendingLegContinuationsExperimental } from './experimental/topologiaCruces';
+import { trimOverlappingSameLayerCarriageways } from './roadCorridors';
+import type { ComputedJunction, JunctionLeg, SplitRoadSegment } from './roadJunctions';
 import type { DecodedHeightGrid, RenderRoad, TileData, TileWater } from './types';
 
 const TILE_SIZE_M = 500;
@@ -957,5 +961,186 @@ test('j) closed-loop pedestrian bridge crossing river twice keeps planar tilted 
     Math.abs(fpFlat[1] - nearestBridgeY) <= 0.15,
     `Expected footpath 912 start (${fpFlat[1].toFixed(2)}) locked to bridge (${nearestBridgeY.toFixed(2)})`
   );
+});
+
+test('isRealRoadCrossingUnderBridge ignores parallel frontage roads grazing a bridge deck edge near the abutment', () => {
+  // Bridge runs along +X at z=0 (halfW=4.5). A parallel service road runs along +X at z=5.0
+  // (halfW=3.5), grazing only the outer deck edge (probe at z=4.5) while diverging from the
+  // same ground junction near the abutment (distAbut=3.9..15.6 m).
+  for (const distAbut of [3.9, 7.8, 11.7, 15.6]) {
+    const hit = isRealRoadCrossingUnderBridge(
+      1, 0, // bridge dir +X
+      distAbut, 0, // bridge center
+      4.5, // bridgeHalfW
+      -10, 5.0, // parallel road start
+      60, 5.0, // parallel road end
+      3.5, // roadHalfW
+      distAbut,
+      false, // not in abutmentOsmIds (merges at the ground junction)
+      distAbut, 4.5 // outer deck-edge probe grazing the service road
+    );
+    assert.equal(hit, false, `parallel frontage road at distAbut=${distAbut} m must NOT lift the abutment`);
+  }
+});
+
+test('isRealRoadCrossingUnderBridge still detects stacked parallel roads directly underneath the bridge centerline', () => {
+  // Double-decker / stacked viaduct: parallel lower road sits at z=0.8 (directly under the
+  // bridge centerline at z=0, inside roadHalfW=3.5). Must still require full clearance.
+  const hit = isRealRoadCrossingUnderBridge(
+    1, 0,
+    8.0, 0,
+    4.5,
+    -10, 0.8,
+    60, 0.8,
+    3.5,
+    8.0,
+    false,
+    8.0, 0.0
+  );
+  assert.equal(hit, true, 'parallel road directly under bridge centerline must still be treated as an obstacle');
+});
+
+test('applyPendingLegContinuationsExperimental trims and binds a vehicular bridge continuation directly after a consumed ground leg', () => {
+  const fakeJunc = { id: 'j_test' } as ComputedJunction;
+  const fakeLeg: JunctionLeg = {
+    fromNode: 1,
+    toNode: 2,
+    dirX: 1,
+    dirZ: 0,
+    angle: 0,
+    widthM: 9,
+    roadClass: 1,
+    edgeLenM: 50,
+    cornerRadiusM: 4,
+    trimDistM: 18,
+    originX: 0,
+    originZ: 0,
+    cutX: 18,
+    cutZ: 0,
+    leftX: 18,
+    leftZ: -4.5,
+    rightX: 18,
+    rightZ: 4.5,
+    hasStopLine: false,
+    hasCrosswalk: false,
+  };
+  const bridgeSeg: SplitRoadSegment = {
+    road: makeRoad(200, [[10, 0], [60, 0]], { bridge: true, layer: 1, widthM: 9, roadClass: 1 }),
+    startJunction: null,
+    startLeg: null,
+    endJunction: null,
+    endLeg: null,
+    consumed: false,
+  };
+  const shortBridgeSeg: SplitRoadSegment = {
+    road: makeRoad(201, [[10, 20], [15, 20]], { bridge: true, layer: 1, widthM: 9, roadClass: 1 }),
+    startJunction: null,
+    startLeg: null,
+    endJunction: null,
+    endLeg: null,
+    consumed: false,
+  };
+  const sourceGround = makeRoad(100, [[0, 0], [10, 0]], { bridge: false, layer: 0, widthM: 9, roadClass: 1 });
+  const sourceGround2 = makeRoad(101, [[0, 20], [10, 20]], { bridge: false, layer: 0, widthM: 9, roadClass: 1 });
+  const out = [bridgeSeg, shortBridgeSeg];
+  applyPendingLegContinuationsExperimental(
+    out,
+    [
+      {
+        junction: fakeJunc,
+        leg: fakeLeg,
+        tipX: 10,
+        tipZ: 0,
+        remainingTrimM: 8,
+        sourceRoad: sourceGround,
+      },
+      {
+        junction: fakeJunc,
+        leg: { ...fakeLeg, cutX: 18, cutZ: 20, originZ: 20, leftZ: 15.5, rightZ: 24.5 },
+        tipX: 10,
+        tipZ: 20,
+        remainingTrimM: 8,
+        sourceRoad: sourceGround2,
+      },
+    ],
+    () => {}
+  );
+  assert.equal(bridgeSeg.consumed, false);
+  assert.equal(bridgeSeg.startJunction, fakeJunc);
+  assert.equal(bridgeSeg.startLeg, fakeLeg);
+  assert.equal(bridgeSeg.road.ptsDm[0], 180, 'bridge start should be trimmed onto junction cutX=18 m');
+  assert.equal(bridgeSeg.road.ptsDm[1], 0);
+  // Short bridge stub must never be deleted as consumed
+  assert.equal(shortBridgeSeg.consumed, false);
+  assert.equal(shortBridgeSeg.startJunction, null);
+});
+
+test('trimOverlappingSameLayerCarriageways trims co-level parallel bridge-vs-ground pair only in smoothTrim mode and ignores viaducts', () => {
+  const makeStraightProfile = (
+    osmId: number,
+    z: number,
+    y: number,
+    halfW: number,
+    isBridge: boolean
+  ): ConformedRoadProfile => {
+    const xs = new Float32Array([0, 10, 20]);
+    const zs = new Float32Array([z, z, z]);
+    const ys = new Float32Array([y, y, y]);
+    const lOffX = new Float32Array([0, 0, 0]);
+    const lOffZ = new Float32Array([-halfW, -halfW, -halfW]);
+    const rOffX = new Float32Array([0, 0, 0]);
+    const rOffZ = new Float32Array([halfW, halfW, halfW]);
+    const perpX = new Float32Array([0, 0, 0]);
+    const perpZ = new Float32Array([-1, -1, -1]);
+    return {
+      road: makeRoad(osmId, [[0, z], [20, z]], { bridge: isBridge, layer: isBridge ? 1 : 0, widthM: halfW * 2, roadClass: 1 }),
+      isBridge,
+      halfW,
+      count: 3,
+      xs,
+      zs,
+      ys,
+      leftYs: ys.slice(),
+      rightYs: ys.slice(),
+      lOffX,
+      lOffZ,
+      rOffX,
+      rOffZ,
+      perpX,
+      perpZ,
+      dists: new Float32Array([0, 10, 20]),
+      nxs: new Float32Array([0, 0, 0]),
+      nys: new Float32Array([1, 1, 1]),
+      nzs: new Float32Array([0, 0, 0]),
+      yOff: 0,
+    } as ConformedRoadProfile;
+  };
+
+  // Classic mode (smoothTrim=false) must NOT trim bridge-vs-ground pairs
+  const brClassic = makeStraightProfile(300, 0, 100.5, 4.5, true);
+  const grClassic = makeStraightProfile(301, 5.5, 100.0, 3.5, false);
+  assert.equal(trimOverlappingSameLayerCarriageways([brClassic, grClassic], undefined, null, 0.65, false), 0);
+  assert.ok(Math.abs(brClassic.rOffZ[1] - 4.5) < 1e-4);
+
+  // Experimental mode (smoothTrim=true) trims co-level overlap symmetrically and marks facing interior edges
+  const brExp = makeStraightProfile(300, 0, 100.5, 4.5, true);
+  const grExp = makeStraightProfile(301, 5.5, 100.0, 3.5, false);
+  const corr = {
+    pairCount: 0,
+    leftInterior: [null, null] as Array<Uint8Array | null>,
+    rightInterior: [null, null] as Array<Uint8Array | null>,
+    medians: [],
+  };
+  const trimmed = trimOverlappingSameLayerCarriageways([brExp, grExp], undefined, corr as any, 0.65, true);
+  assert.ok(trimmed > 0, 'Expected co-level bridge and frontage road overlap to be trimmed');
+  assert.ok(brExp.rOffZ[1] < 4.5 && grExp.lOffZ[1] > -3.5, 'Facing inner edges must pull back');
+  assert.equal(corr.rightInterior[0]?.[1], 1, 'Bridge facing side must be marked interior');
+  assert.equal(corr.leftInterior[1]?.[1], 1, 'Ground road facing side must be marked interior');
+
+  // Viaduct (ΔY = 5.7 m) must NOT be trimmed in either mode
+  const brHigh = makeStraightProfile(302, 0, 105.7, 4.5, true);
+  const grLow = makeStraightProfile(303, 5.5, 100.0, 3.5, false);
+  assert.equal(trimOverlappingSameLayerCarriageways([brHigh, grLow], undefined, null, 0.65, true), 0);
+  assert.ok(Math.abs(brHigh.rOffZ[1] - 4.5) < 1e-4);
 });
 

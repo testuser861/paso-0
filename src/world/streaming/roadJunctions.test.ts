@@ -1362,3 +1362,79 @@ test('Real baked Valle terrain & sidewalks: 9_63 (Caldas) & 21_28 (Medellin Cent
   }
   assert.equal(maxBorderDiff, 0, `shared graded border 9_63 east vs 10_63 west differs by ${maxBorderDiff} m`);
 });
+
+test('absorbInternalDeg2Chains absorbs internal degree-2 curve node in clustered junctions without changing classic mode', () => {
+  const N = 126;
+  const tileSize = 500;
+  const grid = makeHeightGrid(N, tileSize, () => 140);
+  // Two degree-3 junctions at (-4.5, 0) and (+4.5, 0) connected by a degree-2 curvature vertex at (0, -0.6)
+  // (chord = 9.0 m < 12 m cluster radius, so both degree-3 nodes cluster together).
+  const roads = [
+    makeRoad([[-60, 0], [-4.5, 0], [0, -0.6], [4.5, 0], [60, 0]], { osmId: 101, roadClass: 1, widthM: 10.5 }),
+    makeRoad([[-4.5, 0], [-20, 45]], { osmId: 102, roadClass: 1, widthM: 7.0 }),
+    makeRoad([[4.5, 0], [20, 45]], { osmId: 103, roadClass: 1, widthM: 7.0 }),
+  ];
+  const graph = buildSyntheticGraphFromRoads(roads, 0, 0);
+
+  // Classic (option omitted): keeps the leaked degree-2 vertex as a 5th bogus internal leg
+  const classicNet = computeTileJunctionNetwork(graph, roads, 0, 0, tileSize, grid);
+  assert.equal(classicNet.ownedJunctions.length, 1);
+  assert.equal(classicNet.ownedJunctions[0].legs.length, 5, 'classic mode behavior must remain untouched');
+
+  // Experimental (absorbInternalDeg2Chains: true): absorbs the intermediate deg-2 node and both internal edges
+  const expNet = computeTileJunctionNetwork(graph, roads, 0, 0, tileSize, grid, undefined, undefined, undefined, undefined, {
+    absorbInternalDeg2Chains: true,
+  });
+  assert.equal(expNet.ownedJunctions.length, 1);
+  const j = expNet.ownedJunctions[0];
+  assert.equal(j.legs.length, 4, `expected 4 clean external legs after absorbing internal deg-2 chain, got ${j.legs.length}`);
+  assert.ok(j.prunedEdgeKeys && j.prunedEdgeKeys.size === 2, 'both internal edges of the deg-2 chain must be marked pruned');
+  // Intermediate deg-2 vertex must map to the junction in nodeToJunction so splitAndTrim drops it cleanly
+  const midNode = expNet.matcher.match(0, -0.6);
+  assert.ok(midNode >= 0, 'intermediate deg-2 node must exist in graph');
+  assert.equal(expNet.nodeToJunction.get(midNode), j, 'absorbed deg-2 node must map to owning junction');
+  // Ensure no leg points inward to the cluster center with a short cut
+  for (const leg of j.legs) {
+    assert.ok(Math.hypot(leg.cutX - j.centerX, leg.cutZ - j.centerZ) >= 3.0, 'all surviving legs must exit the junction');
+  }
+});
+
+test('absorbInternalDeg2Chains does not absorb long (> 18 m) degree-2 detours returning to the same cluster', () => {
+  const N = 126;
+  const tileSize = 500;
+  const grid = makeHeightGrid(N, tileSize, () => 140);
+  // Two degree-3 nodes 7 m apart joined by a smooth circular degree-2 detour (~28 m path length > 18 m)
+  // with 10 hops and turn angles < 25° so every intermediate vertex stays a non-candidate deg-2 node.
+  const arcPts: [number, number][] = [[-3.5, 0]];
+  const cx = 0;
+  const cz = -5.5;
+  const radius = Math.hypot(-3.5 - cx, 0 - cz); // ~6.52 m
+  const startA = Math.atan2(0 - cz, -3.5 - cx);
+  // Go clockwise through the negative-Z half (cz = -12) around to (3.5, 0)
+  const endA = Math.atan2(0 - cz, 3.5 - cx);
+  const sweep = (Math.PI * 2) - (startA - endA); // ~245° > 180° => arcLen ≈ 28 m
+  const arcSteps = 10;
+  for (let s = 1; s < arcSteps; s++) {
+    const a = startA + (sweep * s) / arcSteps;
+    arcPts.push([
+      Math.round((cx + Math.cos(a) * radius) * 10) / 10,
+      Math.round((cz + Math.sin(a) * radius) * 10) / 10,
+    ]);
+  }
+  arcPts.push([3.5, 0]);
+  const roads = [
+    makeRoad([[-60, 0], [-3.5, 0]], { osmId: 201, roadClass: 1, widthM: 10.5 }),
+    makeRoad([[3.5, 0], [60, 0]], { osmId: 202, roadClass: 1, widthM: 10.5 }),
+    makeRoad(arcPts, { osmId: 203, roadClass: 1, widthM: 7.0 }),
+    makeRoad([[-3.5, 0], [-10, 40]], { osmId: 204, roadClass: 1, widthM: 7.0 }),
+    makeRoad([[3.5, 0], [10, 40]], { osmId: 205, roadClass: 1, widthM: 7.0 }),
+  ];
+  const graph = buildSyntheticGraphFromRoads(roads, 0, 0);
+  const net = computeTileJunctionNetwork(graph, roads, 0, 0, tileSize, grid, undefined, undefined, undefined, undefined, {
+    absorbInternalDeg2Chains: true,
+  });
+  assert.equal(net.ownedJunctions.length, 1);
+  // Both ends of the long (> 18 m) detour must remain external legs (not silently eaten)
+  assert.equal(net.ownedJunctions[0].legs.length, 6, 'long (> 18 m) deg-2 loop must NOT be absorbed');
+});
+

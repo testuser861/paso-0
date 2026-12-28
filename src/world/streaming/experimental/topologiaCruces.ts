@@ -1107,8 +1107,7 @@ export function applyPendingLegContinuationsExperimental(
   const isVehicularSurface = (seg: SplitRoadSegment): boolean =>
     !seg.consumed &&
     !seg.road.tunnel &&
-    !seg.road.bridge &&
-    seg.road.layer === 0 &&
+    (seg.road.bridge || seg.road.layer === 0) &&
     seg.road.roadClass <= MAX_VEHICULAR_ROAD_CLASS;
 
   for (const pending of pendingLegContinuations) {
@@ -1151,6 +1150,8 @@ export function applyPendingLegContinuationsExperimental(
       const segLen = segLenOf(p);
 
       if (segLen <= rem + 0.05 && !(match.atStart ? seg.endJunction : seg.startJunction)) {
+        // Never delete a bridge segment as consumed inside a ground junction mouth.
+        if (seg.road.bridge) break;
         // Completely inside the junction mouth; consume and continue to the next segment.
         seg.consumed = true;
         rem = Math.max(0, rem - segLen);

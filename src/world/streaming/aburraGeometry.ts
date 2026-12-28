@@ -5188,9 +5188,20 @@ function appendConformedRoadRibbon(
         }
       }
 
-      // Deck underside soffit (kept on bridgeBuf; downward normals are valid on bridges)
-      pushTri(buf, rswX0, ry0 - deckThick, rswZ0, rswX1, ry1 - deckThick, rswZ1, lswX1, ly1 - deckThick, lswZ1, 0, -1, 0, 0, v0, 0, v1, 1, v1, 0.68, 0.69, 0.70);
-      pushTri(buf, rswX0, ry0 - deckThick, rswZ0, lswX1, ly1 - deckThick, lswZ1, lswX0, ly0 - deckThick, lswZ0, 0, -1, 0, 0, v0, 1, v1, 1, v0, 0.68, 0.69, 0.70);
+      const skipLeftSwP = smoothSkirts && leftInterior != null && leftInterior[i] === 1;
+      const skipRightSwP = smoothSkirts && rightInterior != null && rightInterior[i] === 1;
+      // Deck underside soffit (kept on bridgeBuf; downward normals are valid on bridges).
+      // Pull the soffit edge back to the carriageway edge when the outer sidewalk/parapet is suppressed.
+      const soffitLX0 = skipLeftSwP ? lx0 : lswX0;
+      const soffitLZ0 = skipLeftSwP ? lz0 : lswZ0;
+      const soffitLX1 = skipLeftSwP ? lx1 : lswX1;
+      const soffitLZ1 = skipLeftSwP ? lz1 : lswZ1;
+      const soffitRX0 = skipRightSwP ? rx0 : rswX0;
+      const soffitRZ0 = skipRightSwP ? rz0 : rswZ0;
+      const soffitRX1 = skipRightSwP ? rx1 : rswX1;
+      const soffitRZ1 = skipRightSwP ? rz1 : rswZ1;
+      pushTri(buf, soffitRX0, ry0 - deckThick, soffitRZ0, soffitRX1, ry1 - deckThick, soffitRZ1, soffitLX1, ly1 - deckThick, soffitLZ1, 0, -1, 0, 0, v0, 0, v1, 1, v1, 0.68, 0.69, 0.70);
+      pushTri(buf, soffitRX0, ry0 - deckThick, soffitRZ0, soffitLX1, ly1 - deckThick, soffitLZ1, soffitLX0, ly0 - deckThick, soffitLZ0, 0, -1, 0, 0, v0, 0, v1, 1, v0, 0.68, 0.69, 0.70);
 
       // Integrated raised bridge sidewalks (roadClass <= 3) rendered with sidewalk material
       const curbH = bridgeSwW > 0 ? SIDEWALK_CURB_HEIGHT_M : 0.0;
@@ -5200,8 +5211,6 @@ function appendConformedRoadRibbon(
       const swR = smoothSkirts ? 0.96 : 0.94;
       const swG = smoothSkirts ? 0.94 : 0.92;
       const swB = smoothSkirts ? 0.90 : 0.88;
-      const skipLeftSwP = smoothSkirts && leftInterior != null && leftInterior[i] === 1;
-      const skipRightSwP = smoothSkirts && rightInterior != null && rightInterior[i] === 1;
       if (bridgeSwW > 0) {
         if (!skipLeftSwP) {
           pushTri(swOut, lswX0, ly0 + curbH, lswZ0, lswX1, ly1 + curbH, lswZ1, lx1, ly1 + curbH, lz1, 0, 1, 0, 0, swV0, 0, swV1, swOuterU, swV1, swR, swG, swB);
@@ -5736,6 +5745,14 @@ function buildRoadAndTunnelData(
   const epClusters: Array<{ cx: number; cz: number; cy: number; members: BridgeEpRef[]; hasBridge: boolean }> = [];
   const joinedBridgeStart = new Uint8Array(profiles.length);
   const joinedBridgeEnd = new Uint8Array(profiles.length);
+  if (smoothSkirts && bindings) {
+    for (let i = 0; i < profiles.length; i++) {
+      if (!profiles[i].isBridge) continue;
+      const b = bindings[i];
+      if (b?.startJunction && b?.startLeg) joinedBridgeStart[i] = 1;
+      if (b?.endJunction && b?.endLeg) joinedBridgeEnd[i] = 1;
+    }
+  }
   for (let i = 0; i < profiles.length; i++) {
     const p = profiles[i];
     if (p.road.roadClass > MAX_VEHICULAR_ROAD_CLASS || p.count < 2) continue;
@@ -5924,7 +5941,8 @@ function buildRoadAndTunnelData(
   }
 
   // In experimental mode, open bridge sidewalks & parapets on any outer edge segment crossed by
-  // a co-level non-bridge vehicular road (e.g. an exit/branch ramp leaving a roundabout bridge deck).
+  // or colliding with a co-level non-bridge vehicular road (e.g. an exit/branch ramp leaving a
+  // roundabout bridge deck or a frontage road departing side-by-side from the same junction).
   const isBridgeEdgeOpenByCoLevelRoad = (
     p0x: number,
     p0z: number,
@@ -5933,7 +5951,12 @@ function buildRoadAndTunnelData(
     p1z: number,
     p1y: number,
     bDirX: number,
-    bDirZ: number
+    bDirZ: number,
+    outerPadM = 0,
+    bStartX = Infinity,
+    bStartZ = Infinity,
+    bEndX = Infinity,
+    bEndZ = Infinity
   ): boolean => {
     const testSeg = (
       ax: number,
@@ -5942,16 +5965,19 @@ function buildRoadAndTunnelData(
       bx: number,
       bz: number,
       by: number,
-      hw: number
+      hw: number,
+      isAbutmentApproach = false
     ): boolean => {
       const vx = bx - ax;
       const vz = bz - az;
       const len = Math.hypot(vx, vz);
       if (len < 1e-3) return false;
       const absDot = Math.abs((vx / len) * bDirX + (vz / len) * bDirZ);
-      if (absDot >= 0.92) return false;
+      const isParallel = absDot >= 0.92;
+      if (isParallel && isAbutmentApproach) return false;
       const l2 = len * len;
-      const tol = Math.max(0.5, hw - 0.15);
+      const tol = isParallel ? Math.max(0.5, hw + outerPadM - 0.05) : Math.max(0.5, hw - 0.15 + outerPadM);
+      const maxDy = isParallel ? 2.2 : 1.5;
       for (const s of [0, 0.25, 0.5, 0.75, 1.0]) {
         const px = p0x + (p1x - p0x) * s;
         const pz = p0z + (p1z - p0z) * s;
@@ -5960,7 +5986,7 @@ function buildRoadAndTunnelData(
         const cx = ax + vx * t;
         const cz = az + vz * t;
         const cy = ay + (by - ay) * t;
-        if (Math.hypot(px - cx, pz - cz) <= tol && Math.abs(py - cy) <= 1.5) {
+        if (Math.hypot(px - cx, pz - cz) <= tol && Math.abs(py - cy) <= maxDy) {
           return true;
         }
       }
@@ -5969,6 +5995,12 @@ function buildRoadAndTunnelData(
     for (let oi = 0; oi < profiles.length; oi++) {
       const op = profiles[oi];
       if (op.isBridge || op.road.tunnel || op.road.roadClass > MAX_VEHICULAR_ROAD_CLASS || op.count < 2) continue;
+      const oLast = op.count - 1;
+      const isApproach =
+        Math.hypot(op.xs[0] - bStartX, op.zs[0] - bStartZ) <= 2.2 ||
+        Math.hypot(op.xs[0] - bEndX, op.zs[0] - bEndZ) <= 2.2 ||
+        Math.hypot(op.xs[oLast] - bStartX, op.zs[oLast] - bStartZ) <= 2.2 ||
+        Math.hypot(op.xs[oLast] - bEndX, op.zs[oLast] - bEndZ) <= 2.2;
       for (let ok = 0; ok < op.count - 1; ok++) {
         if (
           testSeg(
@@ -5978,7 +6010,8 @@ function buildRoadAndTunnelData(
             op.xs[ok + 1],
             op.zs[ok + 1],
             op.ys[ok + 1],
-            op.halfW
+            op.halfW,
+            isApproach
           )
         ) {
           return true;
@@ -5987,7 +6020,12 @@ function buildRoadAndTunnelData(
     }
     for (let bi = 0; bi < borderCoLevelSegs.length; bi++) {
       const bs = borderCoLevelSegs[bi];
-      if (testSeg(bs.ax, bs.az, bs.y, bs.bx, bs.bz, bs.y, bs.halfW)) {
+      const isApproach =
+        Math.hypot(bs.ax - bStartX, bs.az - bStartZ) <= 2.2 ||
+        Math.hypot(bs.ax - bEndX, bs.az - bEndZ) <= 2.2 ||
+        Math.hypot(bs.bx - bStartX, bs.bz - bStartZ) <= 2.2 ||
+        Math.hypot(bs.bx - bEndX, bs.bz - bEndZ) <= 2.2;
+      if (testSeg(bs.ax, bs.az, bs.y, bs.bx, bs.bz, bs.y, bs.halfW, isApproach)) {
         return true;
       }
     }
@@ -6001,6 +6039,16 @@ function buildRoadAndTunnelData(
       let brSkipR: Uint8Array | null = null;
       if (smoothSkirts && prof.count >= 2) {
         const segCount = prof.count - 1;
+        const bLast = prof.count - 1;
+        const bSx = prof.xs[0];
+        const bSz = prof.zs[0];
+        const bEx = prof.xs[bLast];
+        const bEz = prof.zs[bLast];
+        const outerPadM =
+          (prof.road.roadClass >= 1 && prof.road.roadClass <= 3 ? BRIDGE_SIDEWALK_WIDTH_M : 0) +
+          BRIDGE_PARAPET_THICKNESS_M;
+        const corrL = corridorInfo?.leftInterior[i] ?? null;
+        const corrR = corridorInfo?.rightInterior[i] ?? null;
         for (let s = 0; s < segCount; s++) {
           const dx = prof.xs[s + 1] - prof.xs[s];
           const dz = prof.zs[s + 1] - prof.zs[s];
@@ -6008,6 +6056,7 @@ function buildRoadAndTunnelData(
           const bdx = dx / len;
           const bdz = dz / len;
           if (
+            (corrL != null && (corrL[s] === 1 || corrL[s + 1] === 1)) ||
             isBridgeEdgeOpenByCoLevelRoad(
               prof.xs[s] + prof.lOffX[s],
               prof.zs[s] + prof.lOffZ[s],
@@ -6016,13 +6065,19 @@ function buildRoadAndTunnelData(
               prof.zs[s + 1] + prof.lOffZ[s + 1],
               prof.leftYs[s + 1],
               bdx,
-              bdz
+              bdz,
+              outerPadM,
+              bSx,
+              bSz,
+              bEx,
+              bEz
             )
           ) {
             if (!brSkipL) brSkipL = new Uint8Array(segCount);
             brSkipL[s] = 1;
           }
           if (
+            (corrR != null && (corrR[s] === 1 || corrR[s + 1] === 1)) ||
             isBridgeEdgeOpenByCoLevelRoad(
               prof.xs[s] + prof.rOffX[s],
               prof.zs[s] + prof.rOffZ[s],
@@ -6031,7 +6086,12 @@ function buildRoadAndTunnelData(
               prof.zs[s + 1] + prof.rOffZ[s + 1],
               prof.rightYs[s + 1],
               bdx,
-              bdz
+              bdz,
+              outerPadM,
+              bSx,
+              bSz,
+              bEx,
+              bEz
             )
           ) {
             if (!brSkipR) brSkipR = new Uint8Array(segCount);
@@ -10539,6 +10599,7 @@ export function buildTileNearGeometryBundle(
           preserveBridgeConnectedStubs: true,
           skipStraightSameWidthDeg2: true,
           maxPlaneSlope: 0.12,
+          absorbInternalDeg2Chains: true,
           neighborRoadSources,
         }
       : hasGlobalGraph
@@ -11693,7 +11754,7 @@ export function buildTileMidGeometryBundle(
     tile.crossings,
     sampleSmoothedH,
     useExp
-      ? { pruneSyntheticStubs: !hasGlobalGraph, preserveBridgeConnectedStubs: true, skipStraightSameWidthDeg2: true, maxPlaneSlope: 0.12 }
+      ? { pruneSyntheticStubs: !hasGlobalGraph, preserveBridgeConnectedStubs: true, skipStraightSameWidthDeg2: true, maxPlaneSlope: 0.12, absorbInternalDeg2Chains: true }
       : hasGlobalGraph
         ? undefined
         : { pruneSyntheticStubs: true, skipStraightSameWidthDeg2: true }
