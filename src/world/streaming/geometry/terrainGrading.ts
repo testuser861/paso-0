@@ -1689,7 +1689,8 @@ export function gradeTerrainHeightsUnderRoads(
   extraBorderSurfaceMaxY?: Float32Array | null,
   skipProfiles?: ReadonlySet<number>,
   experimentalLinearWater?: ReadonlyArray<TileWater> | null,
-  borderRiverCap?: Float32Array | null
+  borderRiverCap?: Float32Array | null,
+  lockBorderToExtraMaxY = false
 ): Float32Array {
   let hasGroundRoad = false;
   for (let i = 0; i < profiles.length; i++) {
@@ -2060,6 +2061,7 @@ export function gradeTerrainHeightsUnderRoads(
         const gz = -halfTile + rr * spacingM;
         const idx = rr * srcN + cc;
         if (rr <= 0 || rr >= srcN - 1 || cc <= 0 || cc >= srcN - 1) {
+          if (lockBorderToExtraMaxY) return;
           // On border vertices, clamp t and fLat without extrapolation so both tiles agree cleanly
           const rawT = ((gx - ax) * vx + (gz - az) * vz) * invLenSq;
           const t = clamp01(rawT);
@@ -2141,7 +2143,7 @@ export function gradeTerrainHeightsUnderRoads(
           const sd = pointToPolygonSignedDistXZ(gx, gz, j.polyX, j.polyZ);
           sdGrid[gRow + (cx - c0)] = sd;
           if (rz === 0 || rz === srcN - 1 || cx === 0 || cx === srcN - 1) {
-            if (sd <= tightPad) {
+            if (!lockBorderToExtraMaxY && sd <= tightPad) {
               const bIdx = rowOff + cx;
               const bY = evalJunctionSurfaceY(j, gx, gz) - tightClearance;
               if (bY < borderSurfaceMaxY[bIdx]) borderSurfaceMaxY[bIdx] = bY;
@@ -2174,7 +2176,7 @@ export function gradeTerrainHeightsUnderRoads(
         const tY = evalJunctionSurfaceY(j, gx, gz) - tightClearance;
         const idx = rr * srcN + cc;
         if (rr <= 0 || rr >= srcN - 1 || cc <= 0 || cc >= srcN - 1) {
-          if (tY < borderSurfaceMaxY[idx]) borderSurfaceMaxY[idx] = tY;
+          if (!lockBorderToExtraMaxY && tY < borderSurfaceMaxY[idx]) borderSurfaceMaxY[idx] = tY;
           return;
         }
         inTight[idx] = 1;

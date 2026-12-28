@@ -30,6 +30,8 @@ export interface LowerTerrainInput {
   bridgeGroundThresholdM?: number;
   /** Optional symmetric border surface max Y cap computed independently of interior relaxation. */
   neighborBorderMaxY?: Float32Array | null;
+  /** When true, border vertices are only constrained by neighborBorderMaxY and never lowered unilaterally by tile-local triangles. */
+  lockBorderVertices?: boolean;
   /** Optional predicate to skip lowering terrain beneath specific surface triangles (e.g. un-excavated depressed roads). */
   skipTriangle?: (
     ax: number, ay: number, az: number,
@@ -550,6 +552,7 @@ export function lowerTerrainUnderFinalSurfaces(input: LowerTerrainInput): {
     clearanceM = TERRAIN_SURFACE_CLEARANCE_M,
     bridgeGroundThresholdM = TERRAIN_BRIDGE_GROUND_THRESHOLD_M,
     neighborBorderMaxY = null,
+    lockBorderVertices = false,
     skipTriangle,
   } = input;
 
@@ -646,28 +649,60 @@ export function lowerTerrainUnderFinalSurfaces(input: LowerTerrainInput): {
         upperTerraceY[i2] = surfY;
       }
 
-      const deficit = terrY - (surfY - clearanceM);
+      const targetY = surfY - clearanceM;
+      const deficit = terrY - targetY;
       if (deficit <= 0) continue;
 
-      if (w0 > epsBary) {
-        const t0 = y0 - deficit;
-        if (t0 < maxY[i0]) {
-          maxY[i0] = t0;
-          pinned[i0] = 1;
+      const isBorderIdx = (idx: number): boolean => {
+        const r = Math.floor(idx / srcN);
+        const c = idx - r * srcN;
+        return r <= 0 || r >= srcN - 1 || c <= 0 || c >= srcN - 1;
+      };
+      const idxs = [i0, i1, i2];
+      const ws = [w0, w1, w2];
+      const ys = [y0, y1, y2];
+      const isB = [isBorderIdx(i0), isBorderIdx(i1), isBorderIdx(i2)];
+
+      let remaining = deficit;
+      let intCap = 0;
+      for (let kCorner = 0; kCorner < 3; kCorner++) {
+        if (!isB[kCorner] && ws[kCorner] > epsBary && ys[kCorner] > targetY) {
+          intCap += ws[kCorner] * (ys[kCorner] - targetY);
         }
       }
-      if (w1 > epsBary) {
-        const t1 = y1 - deficit;
-        if (t1 < maxY[i1]) {
-          maxY[i1] = t1;
-          pinned[i1] = 1;
+      if (intCap > 1e-9) {
+        const take = Math.min(remaining, intCap);
+        const alpha = take / intCap;
+        for (let kCorner = 0; kCorner < 3; kCorner++) {
+          if (!isB[kCorner] && ws[kCorner] > epsBary && ys[kCorner] > targetY) {
+            const nextY = ys[kCorner] - alpha * (ys[kCorner] - targetY);
+            if (nextY < maxY[idxs[kCorner]]) {
+              maxY[idxs[kCorner]] = nextY;
+              pinned[idxs[kCorner]] = 1;
+            }
+          }
         }
+        remaining -= take;
       }
-      if (w2 > epsBary) {
-        const t2 = y2 - deficit;
-        if (t2 < maxY[i2]) {
-          maxY[i2] = t2;
-          pinned[i2] = 1;
+      if (remaining > 1e-6 && !lockBorderVertices) {
+        let brdCap = 0;
+        for (let kCorner = 0; kCorner < 3; kCorner++) {
+          if (isB[kCorner] && ws[kCorner] > epsBary && ys[kCorner] > targetY) {
+            brdCap += ws[kCorner] * (ys[kCorner] - targetY);
+          }
+        }
+        if (brdCap > 1e-9) {
+          const take = Math.min(remaining, brdCap);
+          const alpha = take / brdCap;
+          for (let kCorner = 0; kCorner < 3; kCorner++) {
+            if (isB[kCorner] && ws[kCorner] > epsBary && ys[kCorner] > targetY) {
+              const nextY = ys[kCorner] - alpha * (ys[kCorner] - targetY);
+              if (nextY < maxY[idxs[kCorner]]) {
+                maxY[idxs[kCorner]] = nextY;
+                pinned[idxs[kCorner]] = 1;
+              }
+            }
+          }
         }
       }
     }

@@ -118,6 +118,7 @@ import {
   type TileTunnelDiagnostics,
 } from './tunnelDiagnostics';
 import {
+  TERRAIN_BRIDGE_GROUND_THRESHOLD_M,
   collectDepressedTrenchContainmentPolylines,
   collectOverpassAndClosingWallPolylines,
   lowerTerrainUnderFinalSurfaces,
@@ -280,6 +281,7 @@ import {
   BUILDING_BURY_DEPTH_M,
   ROAD_NEAR_SUBDIV_STEP_M,
   ROAD_MID_SUBDIV_STEP_M,
+  ROAD_MAX_CROSS_SLOPE,
   ROAD_TERRAIN_CLEARANCE_M,
   ROAD_MID_EXTRA_LIFT_M,
   TERRAIN_NEAR_SAMPLE_STEP,
@@ -794,23 +796,34 @@ export function buildTileNearGeometryBundle(
   const obstacleIndex = buildTaludObstacleIndex(tile.buildings, roadProfiles, tileSizeM);
   let expDepressedProfiles = useExp ? bridgeSolve.depressedProfiles : undefined;
   const collectWorldDepressedEdges = () => {
-    if (!useExp || !bridgeSolve.solvedGroups || bridgeSolve.solvedGroups.size === 0) return null;
+    if (!useExp) return null;
     const worldDepByOsm = new Map<number, SolvedGroupEdge[]>();
+    const allEdges: SolvedGroupEdge[] = [];
     const seenEdgeKey = new Set<string>();
-    bridgeSolve.solvedGroups.forEach((sg) => {
-      if (!sg.desnivelDepressedEdges) return;
-      for (let i = 0; i < sg.desnivelDepressedEdges.length; i++) {
-        const edge = sg.desnivelDepressedEdges[i];
-        if (seenEdgeKey.has(edge.edgeKey)) continue;
-        seenEdgeKey.add(edge.edgeKey);
-        let arr = worldDepByOsm.get(edge.osmId);
-        if (!arr) {
-          arr = [];
-          worldDepByOsm.set(edge.osmId, arr);
-        }
-        arr.push(edge);
+    const pushEdge = (edge: SolvedGroupEdge) => {
+      if (seenEdgeKey.has(edge.edgeKey)) return;
+      seenEdgeKey.add(edge.edgeKey);
+      allEdges.push(edge);
+      let arr = worldDepByOsm.get(edge.osmId);
+      if (!arr) {
+        arr = [];
+        worldDepByOsm.set(edge.osmId, arr);
       }
-    });
+      arr.push(edge);
+    };
+    if (bridgeSolve.worldDepressedEdges) {
+      for (let i = 0; i < bridgeSolve.worldDepressedEdges.length; i++) {
+        pushEdge(bridgeSolve.worldDepressedEdges[i]);
+      }
+    }
+    if (bridgeSolve.solvedGroups && bridgeSolve.solvedGroups.size > 0) {
+      bridgeSolve.solvedGroups.forEach((sg) => {
+        if (!sg.desnivelDepressedEdges) return;
+        for (let i = 0; i < sg.desnivelDepressedEdges.length; i++) {
+          pushEdge(sg.desnivelDepressedEdges[i]);
+        }
+      });
+    }
     if (worldDepByOsm.size === 0) return null;
     const worldHalfWByOsm = new Map<number, number>();
     const recordRoads = (list: ReadonlyArray<RenderRoad>) => {
@@ -828,9 +841,293 @@ export function buildTileNearGeometryBundle(
         if (nt?.renderRoads) recordRoads(nt.renderRoads);
       }
     }
-    return { worldDepByOsm, worldHalfWByOsm };
+    return { worldDepByOsm, worldHalfWByOsm, allEdges };
   };
   let expWorldDep = collectWorldDepressedEdges();
+  const buildExpBorderSurfaceMaxY = (): Float32Array | null => {
+    if (!useExp) return extraBorderSurfaceMaxY;
+    const srcN = grid.samplesPerSide;
+    const total = srcN * srcN;
+    const out = extraBorderSurfaceMaxY ? new Float32Array(extraBorderSurfaceMaxY) : new Float32Array(total).fill(Infinity);
+    const halfTile = tileSizeM * 0.5;
+    const tightClearance = ROAD_TERRAIN_CLEARANCE_M + 0.12;
+    let changed = false;
+
+    const stampBorderEdge = (
+      ax: number, az: number, bx: number, bz: number,
+      pad: number,
+      evalY: (gx: number, gz: number, tSeg: number) => number
+    ) => {
+      const padSq = pad * pad;
+      const minX = (ax < bx ? ax : bx) - pad;
+      const maxX = (ax > bx ? ax : bx) + pad;
+      const minZ = (az < bz ? az : bz) - pad;
+      const maxZ = (az > bz ? az : bz) + pad;
+      const touchesWest = minX <= -halfTile && maxX >= -halfTile;
+      const touchesEast = minX <= halfTile && maxX >= halfTile;
+      const touchesNorth = minZ <= -halfTile && maxZ >= -halfTile;
+      const touchesSouth = minZ <= halfTile && maxZ >= halfTile;
+      if (!touchesWest && !touchesEast && !touchesNorth && !touchesSouth) return;
+      const vx = bx - ax;
+      const vz = bz - az;
+      const lenSq = vx * vx + vz * vz;
+      const invLenSq = lenSq > 1e-6 ? 1 / lenSq : 0;
+
+      const stampVert = (r: number, c: number, tSeg: number) => {
+        const gx = -halfTile + c * heightSpacingM;
+        const gz = -halfTile + r * heightSpacingM;
+        const cap = evalY(gx, gz, tSeg) - tightClearance;
+        const idx = r * srcN + c;
+        if (cap < out[idx]) {
+          out[idx] = cap;
+          changed = true;
+        }
+      };
+
+      const checkHorizBorder = (r: number, zEdge: number) => {
+        const c0 = Math.max(0, Math.floor((minX + halfTile) / heightSpacingM));
+        const c1 = Math.min(srcN - 1, Math.ceil((maxX + halfTile) / heightSpacingM));
+        for (let c = c0; c <= c1; c++) {
+          const gx = -halfTile + c * heightSpacingM;
+          let t = invLenSq > 0 ? ((gx - ax) * vx + (zEdge - az) * vz) * invLenSq : 0;
+          if (t < 0) t = 0;
+          else if (t > 1) t = 1;
+          const dx = gx - (ax + vx * t);
+          const dz = zEdge - (az + vz * t);
+          if (dx * dx + dz * dz <= padSq) {
+            stampVert(r, c, t);
+            // If the road capsule reaches within one cell of this border vertex, lower the
+            // adjacent border corner of the shared 4 m terrain triangle symmetrically too.
+            if (c > 0) {
+              const gxL = -halfTile + (c - 1) * heightSpacingM;
+              const cx = ax + vx * t;
+              if (cx < gx && gx - cx < heightSpacingM && Math.abs(zEdge - (az + vz * t)) <= pad) {
+                stampVert(r, c - 1, t);
+              } else if (Math.abs(zEdge - az) <= pad && az >= -halfTile && az <= halfTile && ax >= gxL && ax <= gx) {
+                stampVert(r, c - 1, 0);
+              }
+            }
+            if (c < srcN - 1) {
+              const gxR = -halfTile + (c + 1) * heightSpacingM;
+              const cx = ax + vx * t;
+              if (cx > gx && cx - gx < heightSpacingM && Math.abs(zEdge - (az + vz * t)) <= pad) {
+                stampVert(r, c + 1, t);
+              } else if (Math.abs(zEdge - bz) <= pad && bx >= gx && bx <= gxR) {
+                stampVert(r, c + 1, 1);
+              }
+            }
+          } else if (c < srcN - 1) {
+            // Segment midpoint between border vertex c and c+1 might sit inside capsule even when endpoints don't
+            const gMid = gx + heightSpacingM * 0.5;
+            let tm = invLenSq > 0 ? ((gMid - ax) * vx + (zEdge - az) * vz) * invLenSq : 0;
+            if (tm < 0) tm = 0;
+            else if (tm > 1) tm = 1;
+            const dmx = gMid - (ax + vx * tm);
+            const dmz = zEdge - (az + vz * tm);
+            if (dmx * dmx + dmz * dmz <= padSq) {
+              stampVert(r, c, tm);
+              stampVert(r, c + 1, tm);
+            }
+          }
+        }
+      };
+
+      const checkVertBorder = (c: number, xEdge: number) => {
+        const r0 = Math.max(0, Math.floor((minZ + halfTile) / heightSpacingM));
+        const r1 = Math.min(srcN - 1, Math.ceil((maxZ + halfTile) / heightSpacingM));
+        for (let r = r0; r <= r1; r++) {
+          const gz = -halfTile + r * heightSpacingM;
+          let t = invLenSq > 0 ? ((xEdge - ax) * vx + (gz - az) * vz) * invLenSq : 0;
+          if (t < 0) t = 0;
+          else if (t > 1) t = 1;
+          const dx = xEdge - (ax + vx * t);
+          const dz = gz - (az + vz * t);
+          if (dx * dx + dz * dz <= padSq) {
+            stampVert(r, c, t);
+            if (r > 0) {
+              const cz = az + vz * t;
+              if (cz < gz && gz - cz < heightSpacingM && Math.abs(xEdge - (ax + vx * t)) <= pad) {
+                stampVert(r - 1, c, t);
+              } else if (Math.abs(xEdge - ax) <= pad && az >= gz - heightSpacingM && az <= gz) {
+                stampVert(r - 1, c, 0);
+              }
+            }
+            if (r < srcN - 1) {
+              const cz = az + vz * t;
+              if (cz > gz && cz - gz < heightSpacingM && Math.abs(xEdge - (ax + vx * t)) <= pad) {
+                stampVert(r + 1, c, t);
+              } else if (Math.abs(xEdge - bx) <= pad && bz >= gz && bz <= gz + heightSpacingM) {
+                stampVert(r + 1, c, 1);
+              }
+            }
+          } else if (r < srcN - 1) {
+            const gMid = gz + heightSpacingM * 0.5;
+            let tm = invLenSq > 0 ? ((xEdge - ax) * vx + (gMid - az) * vz) * invLenSq : 0;
+            if (tm < 0) tm = 0;
+            else if (tm > 1) tm = 1;
+            const dmx = xEdge - (ax + vx * tm);
+            const dmz = gMid - (az + vz * tm);
+            if (dmx * dmx + dmz * dmz <= padSq) {
+              stampVert(r, c, tm);
+              stampVert(r + 1, c, tm);
+            }
+          }
+        }
+      };
+
+      if (touchesNorth) checkHorizBorder(0, -halfTile);
+      if (touchesSouth) checkHorizBorder(srcN - 1, halfTile);
+      if (touchesWest) checkVertBorder(0, -halfTile);
+      if (touchesEast) checkVertBorder(srcN - 1, halfTile);
+    };
+
+    // 1. World-space depressed road edges (symmetric across A and B)
+    if (expWorldDep && expWorldDep.allEdges.length > 0) {
+      for (let ei = 0; ei < expWorldDep.allEdges.length; ei++) {
+        const e = expWorldDep.allEdges[ei];
+        if (e.roadClass > MAX_VEHICULAR_ROAD_CLASS) continue;
+        const halfW = Math.max(2.0, expWorldDep.worldHalfWByOsm.get(e.osmId) ?? e.halfW ?? 3.0);
+        const swPad = e.roadClass >= 1 && e.roadClass <= 3 ? SIDEWALK_WIDTH_M : 0;
+        const pad = halfW + swPad + 0.75;
+        const m = e.xs.length;
+        for (let k = 0; k < m - 1; k++) {
+          const d0 = e.groundYs[k] - e.ys[k];
+          const d1 = e.groundYs[k + 1] - e.ys[k + 1];
+          if (d0 <= 0.05 && d1 <= 0.05) continue;
+          const y0 = e.ys[k];
+          const y1 = e.ys[k + 1];
+          stampBorderEdge(
+            e.xs[k] - tile.centerX,
+            e.zs[k] - tile.centerZ,
+            e.xs[k + 1] - tile.centerX,
+            e.zs[k + 1] - tile.centerZ,
+            pad,
+            (_gx, _gz, tSeg) => y0 + (y1 - y0) * tSeg
+          );
+        }
+      }
+    }
+
+    // 2. All 9 tiles' non-bridge ground roads sampled on symmetric roadFields (including the
+    //    shared border terrain edge corners so 4 m border triangles never poke through sidewalks)
+    const roadEntries: ReadonlyArray<readonly [TileData | null | undefined, number, number]> = [
+      [tile, 0, 0],
+      [neighborTiles?.north, 0, -tileSizeM],
+      [neighborTiles?.south, 0, tileSizeM],
+      [neighborTiles?.west, -tileSizeM, 0],
+      [neighborTiles?.east, tileSizeM, 0],
+      [neighborTiles?.nw, -tileSizeM, -tileSizeM],
+      [neighborTiles?.ne, tileSizeM, -tileSizeM],
+      [neighborTiles?.sw, -tileSizeM, tileSizeM],
+      [neighborTiles?.se, tileSizeM, tileSizeM],
+    ];
+    for (let ei = 0; ei < roadEntries.length; ei++) {
+      const [nt, ox, oz] = roadEntries[ei];
+      if (!nt || !nt.renderRoads) continue;
+      for (let ri = 0; ri < nt.renderRoads.length; ri++) {
+        const road = nt.renderRoads[ri];
+        if (road.tunnel || road.bridge || road.roadClass > MAX_VEHICULAR_ROAD_CLASS) continue;
+        const pts = road.ptsDm;
+        const n = pts.length >> 1;
+        if (n < 2) continue;
+        const halfW = Math.max(2.0, road.widthM * 0.5);
+        const swPad = road.roadClass >= 1 && road.roadClass <= 3 ? SIDEWALK_WIDTH_M : 0;
+        const pad = halfW + swPad + 0.75;
+        for (let k = 0; k < n - 1; k++) {
+          const ax = pts[k * 2] * 0.1 + ox;
+          const az = pts[k * 2 + 1] * 0.1 + oz;
+          const bx = pts[(k + 1) * 2] * 0.1 + ox;
+          const bz = pts[(k + 1) * 2 + 1] * 0.1 + oz;
+          const len = Math.hypot(bx - ax, bz - az);
+          const pxUnit = len > 1e-4 ? -(bz - az) / len : 0;
+          const pzUnit = len > 1e-4 ? (bx - ax) / len : 1;
+          stampBorderEdge(ax, az, bx, bz, pad, (gx, gz) => {
+            const hC = sampleRoadHeightFieldY(roadFields, road.roadClass, gx, gz);
+            const hL = sampleRoadHeightFieldY(roadFields, road.roadClass, gx + pxUnit * halfW, gz + pzUnit * halfW);
+            const hR = sampleRoadHeightFieldY(roadFields, road.roadClass, gx - pxUnit * halfW, gz - pzUnit * halfW);
+            const rawSlope = (hL - hR) / Math.max(2.0, halfW * 2);
+            const clampedSlope = Math.max(-ROAD_MAX_CROSS_SLOPE, Math.min(ROAD_MAX_CROSS_SLOPE, rawSlope));
+            return hC - Math.abs(clampedSlope) * halfW + ROAD_UNIFIED_Y_OFFSET_M;
+          });
+        }
+      }
+    }
+
+    // 3. World-space solved bridge decks & access ramps hugging ground (symmetric across A and B)
+    if (bridgeSolve.solvedGroups && bridgeSolve.solvedGroups.size > 0) {
+      const seenBridgeEdgeKey = new Set<string>();
+      const stampSolvedEdge = (e: SolvedGroupEdge, allowPed: boolean) => {
+        if (seenBridgeEdgeKey.has(e.edgeKey)) return;
+        seenBridgeEdgeKey.add(e.edgeKey);
+        if (!allowPed && e.roadClass > MAX_VEHICULAR_ROAD_CLASS) return;
+        const halfW = Math.max(1.5, e.halfW ?? (expWorldDep?.worldHalfWByOsm.get(e.osmId) ?? 3.0));
+        const swPad = e.isBridge
+          ? (e.roadClass >= 1 && e.roadClass <= 3 ? BRIDGE_SIDEWALK_WIDTH_M + BRIDGE_PARAPET_THICKNESS_M : 0)
+          : (e.roadClass >= 1 && e.roadClass <= 3 ? SIDEWALK_WIDTH_M : 0);
+        const pad = halfW + swPad + 0.75;
+        const m = e.xs.length;
+        for (let k = 0; k < m - 1; k++) {
+          const y0 = e.ys[k];
+          const y1 = e.ys[k + 1];
+          const g0 = e.groundYs[k];
+          const g1 = e.groundYs[k + 1];
+          if (Math.min(y0 - g0, y1 - g1) > TERRAIN_BRIDGE_GROUND_THRESHOLD_M) continue;
+          stampBorderEdge(
+            e.xs[k] - tile.centerX,
+            e.zs[k] - tile.centerZ,
+            e.xs[k + 1] - tile.centerX,
+            e.zs[k + 1] - tile.centerZ,
+            pad,
+            (_gx, _gz, tSeg) => y0 + (y1 - y0) * tSeg
+          );
+        }
+      };
+      bridgeSolve.solvedGroups.forEach((sg) => {
+        for (let i = 0; i < sg.edges.length; i++) stampSolvedEdge(sg.edges[i], true);
+        for (let i = 0; i < sg.accessEdges.length; i++) stampSolvedEdge(sg.accessEdges[i], false);
+      });
+    }
+
+    // 4. Lowered ramp junctions touching the tile border (symmetric: both tiles own the same junction polygon)
+    if (bridgeSolve.loweredJunctionIds && bridgeSolve.loweredJunctionIds.size > 0) {
+      const invSp = 1 / heightSpacingM;
+      for (let ji = 0; ji < junctionNetwork.junctions.length; ji++) {
+        const j = junctionNetwork.junctions[ji];
+        if (j.isBridgeDeck || !bridgeSolve.loweredJunctionIds.has(j.id)) continue;
+        let hasSw = false;
+        for (let li = 0; li < j.legs.length; li++) {
+          const cls = j.legs[li].roadClass;
+          if (cls >= 1 && cls <= 3) { hasSw = true; break; }
+        }
+        const pad = (hasSw ? SIDEWALK_WIDTH_M : 0) + 0.75 + heightSpacingM;
+        const touchesBorder =
+          j.minX - pad <= -halfTile || j.maxX + pad >= halfTile ||
+          j.minZ - pad <= -halfTile || j.maxZ + pad >= halfTile;
+        if (!touchesBorder) continue;
+        const stampJ = (r: number, c: number) => {
+          const gx = -halfTile + c * heightSpacingM;
+          const gz = -halfTile + r * heightSpacingM;
+          if (pointToPolygonSignedDistXZ(gx, gz, j.polyX, j.polyZ) > pad) return;
+          const cap = evalJunctionSurfaceY(j, gx, gz) - tightClearance;
+          const idx = r * srcN + c;
+          if (cap < out[idx]) {
+            out[idx] = cap;
+            changed = true;
+          }
+        };
+        const c0 = Math.max(0, Math.floor((j.minX - pad + halfTile) * invSp));
+        const c1 = Math.min(srcN - 1, Math.ceil((j.maxX + pad + halfTile) * invSp));
+        const r0 = Math.max(0, Math.floor((j.minZ - pad + halfTile) * invSp));
+        const r1 = Math.min(srcN - 1, Math.ceil((j.maxZ + pad + halfTile) * invSp));
+        if (j.minZ - pad <= -halfTile) for (let c = c0; c <= c1; c++) stampJ(0, c);
+        if (j.maxZ + pad >= halfTile) for (let c = c0; c <= c1; c++) stampJ(srcN - 1, c);
+        if (j.minX - pad <= -halfTile) for (let r = r0; r <= r1; r++) stampJ(r, 0);
+        if (j.maxX + pad >= halfTile) for (let r = r0; r <= r1; r++) stampJ(r, srcN - 1);
+      }
+    }
+
+    return changed ? out : extraBorderSurfaceMaxY;
+  };
   const runExpOverpassPromoteAndClip = () => {
     if (!useExp) return;
     expWorldDep = collectWorldDepressedEdges();
@@ -949,6 +1246,7 @@ export function buildTileNearGeometryBundle(
         neighbors
       )
     : null;
+  let expBorderSurfaceMaxY = useExp ? buildExpBorderSurfaceMaxY() : extraBorderSurfaceMaxY;
   let gradedHeightsY = gradeTerrainHeightsUnderRoads(
     grid.heightsY,
     grid.samplesPerSide,
@@ -960,10 +1258,11 @@ export function buildTileNearGeometryBundle(
     wallPolylines,
     waterProtection,
     waterProfiles,
-    extraBorderSurfaceMaxY,
+    expBorderSurfaceMaxY,
     expLockedProfiles,
     useExp ? effectiveWater : undefined,
-    expBorderRiverCap
+    expBorderRiverCap,
+    useExp
   );
   const lifted = enforceZeroClippingPostLift(
     roadProfiles,
@@ -1025,10 +1324,11 @@ export function buildTileNearGeometryBundle(
       wallPolylines,
       waterProtection,
       waterProfiles,
-      extraBorderSurfaceMaxY,
+      expBorderSurfaceMaxY,
       expLockedProfiles,
       useExp ? effectiveWater : undefined,
-      expBorderRiverCap
+      expBorderRiverCap,
+      useExp
     );
     const lifted2 = enforceZeroClippingPostLift(
       roadProfiles,
@@ -1076,6 +1376,7 @@ export function buildTileNearGeometryBundle(
       expDepressedProfiles = bridgeSolve.depressedProfiles;
     }
     runExpOverpassPromoteAndClip();
+    if (useExp) expBorderSurfaceMaxY = buildExpBorderSurfaceMaxY();
     applyExpRoundaboutLeveling();
     expLockedProfiles = buildExpLockedProfiles();
     expLockedAndBlendedProfiles = buildExpLockedAndBlendedProfiles();
@@ -1165,6 +1466,7 @@ export function buildTileNearGeometryBundle(
         bridgeParapetThicknessM: BRIDGE_PARAPET_THICKNESS_M,
         corridorLeftInterior: corridorInfo.leftInterior,
         corridorRightInterior: corridorInfo.rightInterior,
+        worldDepressedEdges: expWorldDep ? expWorldDep.allEdges : null,
       }
     : null;
   const expAndenesNestedMm = expAndenesInput ? computeAndenesPlantaPolygonsMm(expAndenesInput) : null;
@@ -1530,6 +1832,8 @@ export function buildTileNearGeometryBundle(
       bridges,
       wallPolylines,
       extraWallPolylines,
+      neighborBorderMaxY: expBorderSurfaceMaxY,
+      lockBorderVertices: false,
     });
     finalGradedHeightsY = lowered.heightsY;
     finalGradedGrid = finalGradedHeightsY === grid.heightsY ? grid : { ...grid, heightsY: finalGradedHeightsY };

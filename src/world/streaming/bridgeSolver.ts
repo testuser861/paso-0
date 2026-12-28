@@ -312,6 +312,8 @@ export interface BridgeSolveResult {
   raisedJunctionIds?: Set<string>;
   /** Non-bridge profile indices depressed by decisionDesnivel (experimental only). */
   depressedProfiles?: Set<number>;
+  /** All world-space depressed road edges (from both worldDepressedRes and solvedGroups, experimental only). */
+  worldDepressedEdges?: SolvedGroupEdge[];
   /** Junction IDs lowered to follow a depressed road ramp (experimental only). */
   loweredJunctionIds?: Set<string>;
   /** Non-depressed side-street profile indices blended into a lowered ramp junction (experimental only). */
@@ -5090,8 +5092,22 @@ export function solveBridgeProfilesFromApproaches(
         let bestY: number | null = null;
         let bestDiff = -1;
         let bestFromANivel = false;
+        let coveredByNonFallback = false;
+        if (experimental && grps.length > 1) {
+          for (let gi = 0; gi < grps.length; gi++) {
+            const g = grps[gi];
+            if (g.info.fallbackToClassic) continue;
+            const eList = g.accessEdges.filter((e) => e.osmId === p.road.osmId);
+            const sample = projectOntoSolvedEdgeSample(wx, wz, eList, 1.5);
+            if (sample) {
+              coveredByNonFallback = true;
+              break;
+            }
+          }
+        }
         for (let gi = 0; gi < grps.length; gi++) {
           const g = grps[gi];
+          if (experimental && coveredByNonFallback && g.info.fallbackToClassic) continue;
           if (experimental && !g.info.hasObstacle && !g.info.aNivelSmoothed) continue;
           if (experimental && !g.info.osmIds.includes(p.road.osmId)) {
             const p0 = k > 0 ? k - 1 : k;
@@ -5905,6 +5921,13 @@ export function solveBridgeProfilesFromApproaches(
     roundaboutElevations.sort((a, b) => a.key.localeCompare(b.key));
   }
 
+  const worldDepressedEdgesOut: SolvedGroupEdge[] = [];
+  if (experimental && desnivelDepByOsm.size > 0) {
+    desnivelDepByOsm.forEach((arr) => {
+      for (let i = 0; i < arr.length; i++) worldDepressedEdgesOut.push(arr[i]);
+    });
+  }
+
   return {
     pillarsByProfile,
     justifiedHighBridge,
@@ -5915,6 +5938,7 @@ export function solveBridgeProfilesFromApproaches(
     solvedGroups,
     raisedJunctionIds,
     ...(experimental && depressedProfiles.size > 0 ? { depressedProfiles } : {}),
+    ...(worldDepressedEdgesOut.length > 0 ? { worldDepressedEdges: worldDepressedEdgesOut } : {}),
     ...(loweredJunctionIds ? { loweredJunctionIds } : {}),
     ...(modifiedSideStreetProfiles ? { modifiedSideStreetProfiles } : {}),
     ...(insufficientDepressedSideStreets ? { insufficientDepressedSideStreets } : {}),

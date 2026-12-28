@@ -108,6 +108,14 @@ export interface BuildAndenesPlantaInput {
   corridorRightInterior?: ReadonlyArray<Uint8Array | null>;
   /** Optional precomputed boolean sidewalk polygons (in tile-local mm) from computeAndenesPlantaPolygonsMm. */
   precomputedNestedMm?: NestedPolyMm[] | null;
+  /** Optional world-space depressed road edges so adjacent tiles agree identically on trench border seam heights. */
+  worldDepressedEdges?: ReadonlyArray<{
+    xs: Float64Array;
+    zs: Float64Array;
+    ys: Float64Array;
+    groundYs: Float64Array;
+    roadClass: number;
+  }> | null;
 }
 
 export interface AndenesPlantaPolygon {
@@ -2082,7 +2090,10 @@ function buildElevationSampler(
   sampleSeamFieldY: ((lx: number, lz: number) => number) | null | undefined,
   curbHeightM: number,
   mixedCornerTapers: ReadonlyArray<MixedCornerTaperInfo>,
-  bandPlan: VerticalBandPlan
+  bandPlan: VerticalBandPlan,
+  worldCenterX = 0,
+  worldCenterZ = 0,
+  worldDepressedEdges?: BuildAndenesPlantaInput['worldDepressedEdges']
 ): {
   evalSidewalkY: (x: number, z: number, bandId?: number) => number;
   distToAsphaltEdge: (x: number, z: number, bandId?: number) => number;
@@ -2097,7 +2108,7 @@ function buildElevationSampler(
 
   // Exact border-crossing points along the 4 tile seam lines tagged with bandId so adjacent tiles
   // evaluate identical sidewalk Y at every shared seam vertex without mixing elevation levels.
-  interface SeamCrossPt { along: number; y: number; elig: boolean; bandId: number }
+  interface SeamCrossPt { along: number; y: number; elig: boolean; bandId: number; fromWorldDep?: boolean }
   const seamEast: SeamCrossPt[] = [];
   const seamWest: SeamCrossPt[] = [];
   const seamSouth: SeamCrossPt[] = [];
@@ -2106,7 +2117,8 @@ function buildElevationSampler(
     ax: number, az: number, ay: number,
     bx: number, bz: number, by: number,
     elig: boolean,
-    bandId: number
+    bandId: number,
+    fromWorldDep = false
   ) => {
     const checkAxis = (
       aPerp: number, bPerp: number, aAl: number, bAl: number,
@@ -2115,16 +2127,16 @@ function buildElevationSampler(
       const da = aPerp - target;
       const db = bPerp - target;
       if (Math.abs(da) <= SW_SEAM_ENDPOINT_SNAP_M && Number.isFinite(ay)) {
-        out.push({ along: aAl, y: ay, elig, bandId });
+        out.push({ along: aAl, y: ay, elig, bandId, fromWorldDep });
       }
       if (Math.abs(db) <= SW_SEAM_ENDPOINT_SNAP_M && Number.isFinite(by)) {
-        out.push({ along: bAl, y: by, elig, bandId });
+        out.push({ along: bAl, y: by, elig, bandId, fromWorldDep });
       }
       if ((da < 0 && db > 0) || (da > 0 && db < 0)) {
         const t = -da / (db - da);
         const y = ay + (by - ay) * t;
         if (Number.isFinite(y)) {
-          out.push({ along: aAl + (bAl - aAl) * t, y, elig, bandId });
+          out.push({ along: aAl + (bAl - aAl) * t, y, elig, bandId, fromWorldDep });
         }
       }
     };
@@ -2263,6 +2275,34 @@ function buildElevationSampler(
         for (let hi = 0; hi < sub.holesXZ.length; hi++) {
           recordRingSeam(sub.holesXZ[hi].x, sub.holesXZ[hi].z);
         }
+      }
+    }
+  }
+
+  // Record world-space depressed road crossings symmetrically on both sides of every tile seam
+  // so a depressed trench ending at the border never causes one tile to pick crossY and the
+  // neighbor tile to pick fieldY across SW_SEAM_TRENCH_TOL_M.
+  if (worldDepressedEdges && worldDepressedEdges.length > 0) {
+    for (let ei = 0; ei < worldDepressedEdges.length; ei++) {
+      const e = worldDepressedEdges[ei];
+      if (e.roadClass > MAX_VEHICULAR_ROAD_CLASS) continue;
+      const isElig = e.roadClass >= 1 && e.roadClass <= 3;
+      const m = e.xs.length;
+      for (let k = 0; k < m - 1; k++) {
+        const drop0 = e.groundYs[k] - e.ys[k];
+        const drop1 = e.groundYs[k + 1] - e.ys[k + 1];
+        if (drop0 <= 0.25 && drop1 <= 0.25) continue;
+        recordEdgeSeamCrossings(
+          e.xs[k] - worldCenterX,
+          e.zs[k] - worldCenterZ,
+          e.ys[k],
+          e.xs[k + 1] - worldCenterX,
+          e.zs[k + 1] - worldCenterZ,
+          e.ys[k + 1],
+          isElig,
+          0,
+          true
+        );
       }
     }
   }
@@ -2510,11 +2550,28 @@ function buildElevationSampler(
       } else {
         // Single-level border seam: prefer the strictly symmetric fieldY (Δ = 0.000 m across
         // both tiles) so tile-local interiorY differences on sloped hills never cause vertical
-        // steps or warped triangles at the border. Keep crossY only for deep depressed trenches.
+        // steps or warped triangles at the border. Keep crossY only for true world-space
+        // depressed trenches (when worldDepressedEdges is supplied, both tiles agree identically).
+        const hasWorldDepList = worldDepressedEdges !== undefined;
+        let depCrossY: number | null = null;
+        if (hasWorldDepList) {
+          let bestDepD = SW_SEAM_SEARCH_RADIUS_M;
+          for (let i = 0; i < seamPts.length; i++) {
+            const p = seamPts[i];
+            if (!p.fromWorldDep) continue;
+            const d = Math.abs(p.along - along);
+            if (d < bestDepD - 1e-4) {
+              bestDepD = d;
+              depCrossY = p.y;
+            }
+          }
+        } else {
+          depCrossY = crossY;
+        }
         const isDepressedTrenchSeam =
-          crossY !== null && fieldY !== null && fieldY - crossY > SW_SEAM_TRENCH_TOL_M;
+          depCrossY !== null && fieldY !== null && fieldY - depCrossY > SW_SEAM_TRENCH_TOL_M;
         if (isDepressedTrenchSeam) {
-          seamY = crossY;
+          seamY = depCrossY;
         } else if (fieldY !== null) {
           seamY = fieldY;
         } else if (crossY !== null) {
@@ -2888,7 +2945,10 @@ export function buildAndenesFromPlanta(input: BuildAndenesPlantaInput): BuildAnd
     input.sampleSeamFieldY,
     curbHeightM,
     mixedCornerTapers,
-    bandPlan
+    bandPlan,
+    worldCenterX,
+    worldCenterZ,
+    input.worldDepressedEdges
   );
 
   const buf: ArchLayerBuffer = { pos: [], norm: [], uv: [], col: [], matParams: [] };

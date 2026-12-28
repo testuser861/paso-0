@@ -248,29 +248,37 @@ export function tryFallbackToClassicBridgeSolutionExperimental(
   let fbEdges = classicSolved.edges;
   let fbAccessEdges = classicSolved.accessEdges;
   let fbEdgesByOsmId = classicSolved.edgesByOsmId;
-  if (isGroundOrWaterOnly && classicSolved.accessEdges.length > 0) {
+  if (classicSolved.accessEdges.length > 0) {
     let bridgeMaxY = -Infinity;
+    let bridgeMinY = Infinity;
     let maxBridgeLift = 0;
     for (let bi = 0; bi < classicSolved.bridgeEdges.length; bi++) {
       const be = classicSolved.bridgeEdges[bi];
       for (let k = 0; k < be.ys.length; k++) {
         if (be.ys[k] > bridgeMaxY) bridgeMaxY = be.ys[k];
+        if (be.ys[k] < bridgeMinY) bridgeMinY = be.ys[k];
         const lift = be.ys[k] - be.groundYs[k];
         if (lift > maxBridgeLift) maxBridgeLift = lift;
       }
     }
-    const runawayLiftThresh = Math.max(2.0, maxBridgeLift + 2.0);
+    const runawayLiftThresh = isGroundOrWaterOnly
+      ? Math.max(2.0, maxBridgeLift + 2.0)
+      : Math.max(6.0, maxBridgeLift + 2.0);
     const droppedKeys = new Set<string>();
     for (let ai = 0; ai < classicSolved.accessEdges.length; ai++) {
       const ae = classicSolved.accessEdges[ai];
       let maxLift = -Infinity;
       let minLiftedY = Infinity;
+      let minGroundY = Infinity;
       for (let k = 0; k < ae.ys.length; k++) {
         const lift = ae.ys[k] - ae.groundYs[k];
         if (lift > maxLift) maxLift = lift;
         if (lift > 2.0 && ae.ys[k] < minLiftedY) minLiftedY = ae.ys[k];
+        if (ae.groundYs[k] < minGroundY) minGroundY = ae.groundYs[k];
       }
-      if (maxLift > runawayLiftThresh && minLiftedY > bridgeMaxY + 0.5) {
+      const isRunawayWater = isGroundOrWaterOnly && maxLift > runawayLiftThresh && minLiftedY > bridgeMaxY + 0.5;
+      const isRunawayRoad = !isGroundOrWaterOnly && maxLift > runawayLiftThresh && minGroundY < bridgeMinY - 1.5;
+      if (isRunawayWater || isRunawayRoad) {
         droppedKeys.add(ae.edgeKey);
       }
     }
