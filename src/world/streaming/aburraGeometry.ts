@@ -112,6 +112,7 @@ import {
   alignAndClipWallsToFootprint,
   buildAndenesFromPlanta,
   computeAndenesPlantaPolygonsMm,
+  createSymmetricBorderSeamFieldY,
 } from './experimental/andenesPlanta';
 import {
   buildTileTunnelDiagnostics,
@@ -526,6 +527,7 @@ export function buildTileNearGeometryBundle(
       ? {
           pruneSyntheticStubs: !hasGlobalGraph,
           preserveBridgeConnectedStubs: true,
+          preserveBorderConnectedStubs: true,
           skipStraightSameWidthDeg2: true,
           maxPlaneSlope: 0.12,
           absorbInternalDeg2Chains: true,
@@ -1447,6 +1449,12 @@ export function buildTileNearGeometryBundle(
   }
   const gradedGrid: DecodedHeightGrid =
     gradedHeightsY === grid.heightsY ? grid : { ...grid, heightsY: gradedHeightsY };
+  const expSeamRoadSources = useExp
+    ? [
+        { centerX: tile.centerX, centerZ: tile.centerZ, renderRoads: effectiveRoads },
+        ...(neighborRoadSources ?? []),
+      ]
+    : [];
   const expAndenesInput = useExp
     ? {
         plantaUnificada: null as PlantaUnificadaResult | null,
@@ -1458,7 +1466,16 @@ export function buildTileNearGeometryBundle(
         neighborTiles,
         gradedGrid,
         sampleLocalHeightY: (lx: number, lz: number) => sampleLocalTileHeightY(gradedGrid, tileSizeM, lx, lz),
-        sampleSeamFieldY: (lx: number, lz: number) => sampleSmoothedH(lx, lz, 2),
+        sampleSeamFieldY: createSymmetricBorderSeamFieldY({
+          tileCenterX: tile.centerX,
+          tileCenterZ: tile.centerZ,
+          tileSizeM,
+          roadSources: expSeamRoadSources,
+          sampleFieldByClass: (lx, lz, roadClass) => sampleRoadHeightFieldY(roadFields, roadClass, lx, lz),
+          roadYOffsetM: ROAD_UNIFIED_Y_OFFSET_M,
+          maxCrossSlope: ROAD_MAX_CROSS_SLOPE,
+          sidewalkWidthM: SIDEWALK_WIDTH_M,
+        }),
         sidewalkWidthM: SIDEWALK_WIDTH_M,
         sidewalkCurbHeightM: SIDEWALK_CURB_HEIGHT_M,
         sidewalkSkirtDropM: SIDEWALK_SKIRT_DROP_M,
@@ -2679,6 +2696,17 @@ export function buildTileMidGeometryBundle(
   }
   const gradedGrid: DecodedHeightGrid =
     gradedHeightsY === grid.heightsY ? grid : { ...grid, heightsY: gradedHeightsY };
+  const midExpSeamRoadSources = useExp
+    ? [
+        { centerX: tile.centerX, centerZ: tile.centerZ, renderRoads: effectiveRoads },
+        ...(neighborTiles
+          ? (['north', 'south', 'west', 'east', 'nw', 'ne', 'sw', 'se'] as const)
+              .map((k) => neighborTiles[k])
+              .filter((nt): nt is TileData => Boolean(nt && nt.renderRoads.length > 0))
+              .map((nt) => ({ centerX: nt.centerX, centerZ: nt.centerZ, renderRoads: nt.renderRoads }))
+          : []),
+      ]
+    : [];
   const midExpAndenesInput = useExp
     ? {
         plantaUnificada: null as PlantaUnificadaResult | null,
@@ -2690,7 +2718,16 @@ export function buildTileMidGeometryBundle(
         neighborTiles,
         gradedGrid,
         sampleLocalHeightY: (lx: number, lz: number) => sampleLocalTileHeightY(gradedGrid, tileSizeM, lx, lz),
-        sampleSeamFieldY: (lx: number, lz: number) => sampleSmoothedH(lx, lz, 2),
+        sampleSeamFieldY: createSymmetricBorderSeamFieldY({
+          tileCenterX: tile.centerX,
+          tileCenterZ: tile.centerZ,
+          tileSizeM,
+          roadSources: midExpSeamRoadSources,
+          sampleFieldByClass: (lx, lz, roadClass) => sampleRoadHeightFieldY(roadFields, roadClass, lx, lz),
+          roadYOffsetM: midYOff,
+          maxCrossSlope: ROAD_MAX_CROSS_SLOPE,
+          sidewalkWidthM: SIDEWALK_WIDTH_M,
+        }),
         sidewalkWidthM: SIDEWALK_WIDTH_M,
         sidewalkCurbHeightM: SIDEWALK_CURB_HEIGHT_M,
         sidewalkSkirtDropM: SIDEWALK_SKIRT_DROP_M,

@@ -1836,6 +1836,8 @@ export interface TileJunctionNetworkOptions {
   pruneSyntheticStubs?: boolean;
   /** When pruning synthetic stubs, never prune a leg whose path touches a bridge endpoint (bridge connectors look degree-1 in ground-only synthetic graphs). */
   preserveBridgeConnectedStubs?: boolean;
+  /** When pruning synthetic stubs, never prune a leg whose path reaches a tile border (cross-border continuations look degree-1 in per-tile synthetic graphs). */
+  preserveBorderConnectedStubs?: boolean;
   /** Skip straight-through 2-leg junctions with nearly equal widths so blank asphalt patches never erase markings. */
   skipStraightSameWidthDeg2?: boolean;
   /** Override max fitted junction plane slope (defaults to JUNCTION_MAX_PLANE_SLOPE = 0.30). */
@@ -2194,6 +2196,18 @@ export function computeTileJunctionNetwork(
       };
     }
   }
+  const preserveBorderStubs = Boolean(options?.preserveBorderConnectedStubs);
+  const isProtectedStubEndpoint =
+    isBridgeEndpoint || preserveBorderStubs
+      ? (wx: number, wz: number): boolean => {
+          if (preserveBorderStubs) {
+            const dlx = Math.abs(wx - tileCenterX);
+            const dlz = Math.abs(wz - tileCenterZ);
+            if (Math.abs(dlx - halfTile) <= 1.0 || Math.abs(dlz - halfTile) <= 1.0) return true;
+          }
+          return isBridgeEndpoint ? isBridgeEndpoint(wx, wz) : false;
+        }
+      : undefined;
 
   const clusterRoots = Array.from(clusterMap.keys()).sort((a, b) => candidates[a] - candidates[b]);
 
@@ -2340,7 +2354,7 @@ export function computeTileJunctionNetwork(
           leg.toNode,
           firstLenM,
           maxOtherHalfW + 1.0,
-          isBridgeEndpoint
+          isProtectedStubEndpoint
         );
         if (stub.isStub) {
           keep[i] = 0;

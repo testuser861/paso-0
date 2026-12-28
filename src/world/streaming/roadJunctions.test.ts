@@ -1595,5 +1595,34 @@ test('fixAcuteCollapseSegCross preserves offset parallel carriageway mouths when
   );
 });
 
+test('preserveBorderConnectedStubs keeps short cross-border leg on near-border synthetic junction', () => {
+  const N = 101;
+  const tileSize = 500;
+  const grid = makeHeightGrid(N, tileSize, () => 120);
+  // T-junction at (0, 247.9) only 2.1 m from the south tile border (z = 250).
+  const roads = [
+    makeRoad([[0, 200], [0, 247.9], [0, 250]], { osmId: 401, roadClass: 1, widthM: 7 }),
+    makeRoad([[-40, 247.9], [0, 247.9]], { osmId: 402, roadClass: 3, widthM: 6 }),
+  ];
+  const graph = buildSyntheticGraphFromRoads(roads, 0, 0);
 
+  const withoutProtect = computeTileJunctionNetwork(
+    graph, roads, 0, 0, tileSize, grid, ROAD_UNIFIED_Y_OFFSET_M, undefined, undefined, undefined,
+    { pruneSyntheticStubs: true, skipStraightSameWidthDeg2: true }
+  );
+  const withProtect = computeTileJunctionNetwork(
+    graph, roads, 0, 0, tileSize, grid, ROAD_UNIFIED_Y_OFFSET_M, undefined, undefined, undefined,
+    { pruneSyntheticStubs: true, preserveBorderConnectedStubs: true, skipStraightSameWidthDeg2: true }
+  );
 
+  // Without protection, the 2.1 m border stub is pruned so the junction collapses into a 2-leg elbow.
+  assert.equal(withoutProtect.ownedJunctions.length, 1);
+  assert.equal(withoutProtect.ownedJunctions[0].legs.length, 2);
+  // With preserveBorderConnectedStubs, the 3-leg junction and its south border leg are preserved.
+  assert.equal(withProtect.ownedJunctions.length, 1);
+  assert.equal(withProtect.ownedJunctions[0].legs.length, 3);
+  assert.ok(
+    withProtect.ownedJunctions[0].legs.some((l) => l.dirZ > 0.9),
+    'expected south border-crossing leg to be preserved'
+  );
+});

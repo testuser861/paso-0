@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildAndenesFromPlanta,
+  createSymmetricBorderSeamFieldY,
   type AndenesPlantaProfile,
 } from './experimental/andenesPlanta';
 import { buildBridgeApproachSidewalkWidthMulFn } from './experimental/andenes';
@@ -698,3 +699,150 @@ test('ground sidewalk excludes co-level active bridge sidewalk and parapet footp
   assert.equal(foundBetween, true, 'ground sidewalk must still exist between road curb (3.5) and bridge parapet (3.96)');
 });
 
+test('createSymmetricBorderSeamFieldY: exact symmetry, cross-slope clamp, class offset, and smooth parallel blend', () => {
+  const tileSize = 100;
+  // Steep 36% cross-slope hillside (worldX) + gentle -10% longitudinal slope (worldZ), with class-1 sitting 0.45 m lower than class-2.
+  const worldField = (wx: number, wz: number, cls: number) =>
+    440 - 0.36 * wx - 0.1 * wz + (cls <= 1 ? -0.45 : 0);
+
+  // Road split at shared border worldZ = 50 (south of tile A center 0, north of tile B center 100)
+  const roadA: RenderRoad = {
+    osmId: 101,
+    roadClass: 1,
+    widthM: 7.0,
+    oneway: 0,
+    name: 'Arterial A',
+    bridge: false,
+    tunnel: false,
+    layer: 0,
+    ptsDm: [-40, 200, 0, 500], // world (-4, 20) -> (0, 50)
+  };
+  const roadB: RenderRoad = {
+    osmId: 101,
+    roadClass: 1,
+    widthM: 7.0,
+    oneway: 0,
+    name: 'Arterial B',
+    bridge: false,
+    tunnel: false,
+    layer: 0,
+    ptsDm: [0, -500, 40, -200], // world (0, 50) -> (4, 80)
+  };
+  const sources = [
+    { centerX: 0, centerZ: 0, renderRoads: [roadA] },
+    { centerX: 0, centerZ: 100, renderRoads: [roadB] },
+  ];
+  const fnA = createSymmetricBorderSeamFieldY({
+    tileCenterX: 0,
+    tileCenterZ: 0,
+    tileSizeM: tileSize,
+    roadSources: sources,
+    sampleFieldByClass: (lx, lz, cls) => worldField(lx, lz, cls),
+    roadYOffsetM: 0.15,
+    maxCrossSlope: 0.085,
+    sidewalkWidthM: 2.0,
+  });
+  const fnB = createSymmetricBorderSeamFieldY({
+    tileCenterX: 0,
+    tileCenterZ: 100,
+    tileSizeM: tileSize,
+    roadSources: sources,
+    sampleFieldByClass: (lx, lz, cls) => worldField(lx, 100 + lz, cls),
+    roadYOffsetM: 0.15,
+    maxCrossSlope: 0.085,
+    sidewalkWidthM: 2.0,
+  });
+
+  // Shared border worldZ = 50: local z=+50 on tile A, z=-50 on tile B
+  for (const wx of [-5.5, -4.0, -3.5, 0, 3.5, 4.0, 5.5]) {
+    const ya = fnA(wx, 50);
+    const yb = fnB(wx, -50);
+    assert.ok(Math.abs(ya - yb) < 1e-6, `border mismatch at wx=${wx}: A=${ya} B=${yb}`);
+  }
+  // At road centerline (0, 50), must match class-1 field + unified 0.15 m offset (not class-2).
+  assert.ok(Math.abs(fnA(0, 50) - (worldField(0, 50, 1) + 0.15)) < 1e-3);
+  // At ±4.0 m across road, cross-slope must be clamped near 0.085 (far below raw 0.36 hillside drop of 2.88 m).
+  const spanDrop = Math.abs(fnA(-4.0, 50) - fnA(4.0, 50));
+  assert.ok(spanDrop < 1.1, `expected clamped cross-slope drop < 1.1 m over 8 m, got ${spanDrop.toFixed(3)} m`);
+
+  // Two parallel same-level roads 8.3 m apart: midpoint must blend smoothly (no discontinuous step).
+  const parA: RenderRoad = { ...roadA, osmId: 201, roadClass: 3, widthM: 6.0, ptsDm: [-40, 200, -40, 500] };
+  const parB: RenderRoad = { ...roadA, osmId: 202, roadClass: 3, widthM: 6.0, ptsDm: [43, 200, 43, 500] };
+  const stepField = (wx: number, _wz: number, _cls: number) => (wx < 0 ? 100.0 : 101.2);
+  const fnPar = createSymmetricBorderSeamFieldY({
+    tileCenterX: 0,
+    tileCenterZ: 0,
+    tileSizeM: tileSize,
+    roadSources: [{ centerX: 0, centerZ: 0, renderRoads: [parA, parB] }],
+    sampleFieldByClass: (lx, lz, cls) => stepField(lx, lz, cls),
+    roadYOffsetM: 0.15,
+    maxCrossSlope: 0.085,
+    sidewalkWidthM: 2.0,
+  });
+  let maxJump = 0;
+  let prev = fnPar(-2.0, 50);
+  for (let x = -1.9; x <= 2.3; x += 0.1) {
+    const cur = fnPar(x, 50);
+    maxJump = Math.max(maxJump, Math.abs(cur - prev));
+    prev = cur;
+  }
+  assert.ok(maxJump < 0.2, `expected smooth blend across median, got max 0.1m step ${maxJump.toFixed(3)} m`);
+});
+
+test('andenesPlanta: diagonal neighbor border endpoint receives round cap so sidewalks never intrude into asphalt', () => {
+  const tileSize = 100;
+  // Road inside tile ends diagonally at north border (z = -50), continuing in neighborTile north.
+  const ownRoad = makeStraightProfile(301, 0, -50, 12, -20, 3.5, 1, 100, 100, false);
+  const northRoad: RenderRoad = {
+    osmId: 301,
+    roadClass: 1,
+    widthM: 7.0,
+    oneway: 0,
+    name: 'DiagBorder',
+    bridge: false,
+    tunnel: false,
+    layer: 0,
+    // Starts at (-12, +20) in north tile = (-12, -80) world, ends at (0, +50) = (0, -50) world
+    ptsDm: [-120, 200, 0, 500],
+  };
+  const northTile: TileData = {
+    key: '0_-1',
+    tx: 0,
+    tz: -1,
+    centerX: 0,
+    centerZ: -100,
+    renderRoads: [northRoad],
+    buildings: [],
+    parks: [],
+    water: [],
+    rail: [],
+    trees: [],
+    streetLights: [],
+    trafficSignals: [],
+    crossings: [],
+  } as unknown as TileData;
+
+  const res = buildAndenesFromPlanta({
+    plantaUnificada: null,
+    profiles: [ownRoad],
+    tileSizeM: tileSize,
+    tileCenterX: 0,
+    tileCenterZ: 0,
+    neighborTiles: { north: northTile },
+    sidewalkWidthM: 2.0,
+    sidewalkCurbHeightM: 0.29,
+    sampleLocalHeightY: () => 99.85,
+  });
+  assert.ok(res.geometry);
+  checkValidMesh(res.geometry);
+  // No sidewalk triangle centroid should sit inside the north neighbor road's circular border cap (r=3.35 m).
+  const { positions: p, normals: n } = res.geometry;
+  for (let i = 0; i < p.length; i += 9) {
+    const ny = (n[i + 1] + n[i + 4] + n[i + 7]) / 3;
+    if (ny < 0.7) continue;
+    const cx = (p[i] + p[i + 3] + p[i + 6]) / 3;
+    const cz = (p[i + 2] + p[i + 5] + p[i + 8]) / 3;
+    const dCap = Math.hypot(cx - 0, cz - -50);
+    assert.ok(dCap >= 3.25, `sidewalk top triangle intruded into diagonal border road cap at (${cx.toFixed(2)}, ${cz.toFixed(2)}), d=${dCap.toFixed(2)} m`);
+  }
+});

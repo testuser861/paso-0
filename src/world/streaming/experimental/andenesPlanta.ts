@@ -1527,6 +1527,48 @@ function appendNeighborGroundRoads(
           isBridge,
           forceSpill
         );
+        if (k === 0 && (Math.abs(Math.abs(ax) - halfM) <= 1.5 || Math.abs(Math.abs(az) - halfM) <= 1.5)) {
+          const cap = makeRoundCapMm(ax, az, halfW, 16);
+          const capY = isBridge
+            ? estimateNeighborBridgeY(rd.osmId, ax, az, ax, az)
+            : bandPlan.hasConflicts
+              ? estimateNeighborSegY(rd.osmId, ax, az, ax, az)
+              : null;
+          if (!isBridge || capY !== null) {
+            pushToMatchingBands(
+              cap,
+              ax - halfW,
+              ax + halfW,
+              az - halfW,
+              az + halfW,
+              capY,
+              null,
+              isBridge,
+              false
+            );
+          }
+        }
+        if (k === n - 2 && (Math.abs(Math.abs(bx) - halfM) <= 1.5 || Math.abs(Math.abs(bz) - halfM) <= 1.5)) {
+          const cap = makeRoundCapMm(bx, bz, halfW, 16);
+          const capY = isBridge
+            ? estimateNeighborBridgeY(rd.osmId, bx, bz, bx, bz)
+            : bandPlan.hasConflicts
+              ? estimateNeighborSegY(rd.osmId, bx, bz, bx, bz)
+              : null;
+          if (!isBridge || capY !== null) {
+            pushToMatchingBands(
+              cap,
+              bx - halfW,
+              bx + halfW,
+              bz - halfW,
+              bz + halfW,
+              capY,
+              null,
+              isBridge,
+              false
+            );
+          }
+        }
         if (n > 2 && k < n - 2) {
           const cap = makeRoundCapMm(bx, bz, halfW, 8);
           const capY = isBridge
@@ -2082,6 +2124,293 @@ export function computeAndenesPlantaPolygonsMm(input: BuildAndenesPlantaInput): 
   return nested;
 }
 
+export interface SymmetricBorderSeamFieldInput {
+  tileCenterX: number;
+  tileCenterZ: number;
+  tileSizeM: number;
+  roadSources: ReadonlyArray<{
+    centerX: number;
+    centerZ: number;
+    renderRoads: ReadonlyArray<RenderRoad>;
+  }>;
+  sampleFieldByClass: (lx: number, lz: number, roadClass: number) => number;
+  roadYOffsetM: number;
+  maxCrossSlope: number;
+  sidewalkWidthM: number;
+}
+
+/**
+ * Evaluates a strictly tile-symmetric border elevation field that tracks each
+ * crossing vehicular road's actual roadClass, longitudinal slope, unified Y
+ * offset, and clamped cross-slope instead of pulling border sidewalks onto the
+ * raw class-2 hillside field. Both adjacent tiles read the same world-space
+ * road segments and merged crossing tangents, so shared border vertices match
+ * identically (Δ = 0).
+ */
+export function createSymmetricBorderSeamFieldY(
+  input: SymmetricBorderSeamFieldInput
+): (lx: number, lz: number) => number {
+  const {
+    tileCenterX,
+    tileCenterZ,
+    tileSizeM,
+    roadSources,
+    sampleFieldByClass,
+    roadYOffsetM,
+    maxCrossSlope,
+    sidewalkWidthM,
+  } = input;
+  const tileHalfM = tileSizeM * 0.5;
+  const snapBorderM = 0.25;
+  const mergeAlongM = 0.6;
+  const mergeWidthM = 0.15;
+  const outerBlendM = 4.0;
+  const longSampleHalfM = 4.0;
+
+  interface BorderRoadCross {
+    cx: number; // world X
+    cz: number; // world Z
+    along: number; // world coord along border axis
+    tx: number; // summed canonical unit tangent X
+    tz: number; // summed canonical unit tangent Z
+    halfW: number;
+    roadClass: number;
+    count: number;
+    // Cached symmetric surface plane coefficients (computed once after merge)
+    ux: number;
+    uz: number;
+    px: number;
+    pz: number;
+    hC: number;
+    gLong: number;
+    cs: number;
+  }
+
+  const eastList: BorderRoadCross[] = [];
+  const westList: BorderRoadCross[] = [];
+  const southList: BorderRoadCross[] = [];
+  const northList: BorderRoadCross[] = [];
+
+  const eastX = tileCenterX + tileHalfM;
+  const westX = tileCenterX - tileHalfM;
+  const southZ = tileCenterZ + tileHalfM;
+  const northZ = tileCenterZ - tileHalfM;
+
+  const canonicalizeTangent = (dx: number, dz: number): [number, number] | null => {
+    const len = Math.hypot(dx, dz);
+    if (len < 1e-4) return null;
+    let ux = dx / len;
+    let uz = dz / len;
+    if (ux < -1e-6 || (Math.abs(ux) <= 1e-6 && uz < 0)) {
+      ux = -ux;
+      uz = -uz;
+    }
+    return [ux, uz];
+  };
+
+  const addCrossing = (
+    list: BorderRoadCross[],
+    cx: number,
+    cz: number,
+    along: number,
+    ux: number,
+    uz: number,
+    halfW: number,
+    roadClass: number
+  ) => {
+    for (let i = 0; i < list.length; i++) {
+      const c = list[i];
+      if (
+        c.roadClass === roadClass &&
+        Math.abs(c.halfW - halfW) <= mergeWidthM * 0.5 &&
+        Math.abs(c.along - along) <= mergeAlongM
+      ) {
+        const wSum = c.count + 1;
+        c.cx = (c.cx * c.count + cx) / wSum;
+        c.cz = (c.cz * c.count + cz) / wSum;
+        c.along = (c.along * c.count + along) / wSum;
+        // Align incoming tangent to existing summed direction so opposite-side stubs add coherently
+        const dot = c.tx * ux + c.tz * uz;
+        if (dot >= 0) {
+          c.tx += ux;
+          c.tz += uz;
+        } else {
+          c.tx -= ux;
+          c.tz -= uz;
+        }
+        c.count = wSum;
+        return;
+      }
+    }
+    list.push({
+      cx, cz, along, tx: ux, tz: uz, halfW, roadClass, count: 1,
+      ux, uz, px: -uz, pz: ux, hC: 0, gLong: 0, cs: 0,
+    });
+  };
+
+  const checkAxisCross = (
+    list: BorderRoadCross[],
+    targetPerp: number,
+    aPerp: number, bPerp: number,
+    aAl: number, bAl: number,
+    isXBorder: boolean,
+    ux: number, uz: number,
+    halfW: number,
+    roadClass: number
+  ) => {
+    const da = aPerp - targetPerp;
+    const db = bPerp - targetPerp;
+    // Also skip segments far outside this tile's border span (+margin)
+    const minAl = Math.min(aAl, bAl);
+    const maxAl = Math.max(aAl, bAl);
+    const spanCenter = isXBorder ? tileCenterZ : tileCenterX;
+    const spanPad = tileHalfM + halfW + sidewalkWidthM + outerBlendM + 4.0;
+    if (maxAl < spanCenter - spanPad || minAl > spanCenter + spanPad) return;
+
+    const pushAt = (al: number) => {
+      const cx = isXBorder ? targetPerp : al;
+      const cz = isXBorder ? al : targetPerp;
+      addCrossing(list, cx, cz, al, ux, uz, halfW, roadClass);
+    };
+
+    if ((da < 0 && db > 0) || (da > 0 && db < 0)) {
+      const t = -da / (db - da);
+      pushAt(aAl + (bAl - aAl) * t);
+      return;
+    }
+    if (Math.abs(da) <= snapBorderM) {
+      pushAt(aAl);
+    } else if (Math.abs(db) <= snapBorderM) {
+      pushAt(bAl);
+    }
+  };
+
+  for (let si = 0; si < roadSources.length; si++) {
+    const src = roadSources[si];
+    const roads = src.renderRoads;
+    for (let ri = 0; ri < roads.length; ri++) {
+      const r = roads[ri];
+      if (r.tunnel || r.bridge || r.roadClass > MAX_VEHICULAR_ROAD_CLASS) continue;
+      const pts = r.ptsDm;
+      const n = pts.length >> 1;
+      if (n < 2) continue;
+      const halfW = Math.max(1.5, r.widthM * 0.5);
+      for (let k = 0; k < n - 1; k++) {
+        const ax = src.centerX + pts[k * 2] * 0.1;
+        const az = src.centerZ + pts[k * 2 + 1] * 0.1;
+        const bx = src.centerX + pts[(k + 1) * 2] * 0.1;
+        const bz = src.centerZ + pts[(k + 1) * 2 + 1] * 0.1;
+        const tDir = canonicalizeTangent(bx - ax, bz - az);
+        if (!tDir) continue;
+        const [ux, uz] = tDir;
+        checkAxisCross(eastList, eastX, ax, bx, az, bz, true, ux, uz, halfW, r.roadClass);
+        checkAxisCross(westList, westX, ax, bx, az, bz, true, ux, uz, halfW, r.roadClass);
+        checkAxisCross(southList, southZ, az, bz, ax, bx, false, ux, uz, halfW, r.roadClass);
+        checkAxisCross(northList, northZ, az, bz, ax, bx, false, ux, uz, halfW, r.roadClass);
+      }
+    }
+  }
+
+  const finalizeList = (list: BorderRoadCross[]) => {
+    for (let i = 0; i < list.length; i++) {
+      const c = list[i];
+      const len = Math.hypot(c.tx, c.tz);
+      if (len > 1e-4) {
+        c.ux = c.tx / len;
+        c.uz = c.tz / len;
+      }
+      // Canonical sign after averaging so floating-point sums never flip normal direction
+      if (c.ux < -1e-6 || (Math.abs(c.ux) <= 1e-6 && c.uz < 0)) {
+        c.ux = -c.ux;
+        c.uz = -c.uz;
+      }
+      c.px = -c.uz;
+      c.pz = c.ux;
+      const lcx = c.cx - tileCenterX;
+      const lcz = c.cz - tileCenterZ;
+      const hC = sampleFieldByClass(lcx, lcz, c.roadClass) + roadYOffsetM;
+      const hL = sampleFieldByClass(lcx + c.px * c.halfW, lcz + c.pz * c.halfW, c.roadClass) + roadYOffsetM;
+      const hR = sampleFieldByClass(lcx - c.px * c.halfW, lcz - c.pz * c.halfW, c.roadClass) + roadYOffsetM;
+      const rawCs = (hL - hR) / (2 * c.halfW);
+      const cs = Math.max(-maxCrossSlope, Math.min(maxCrossSlope, rawCs));
+      const hF = sampleFieldByClass(lcx + c.ux * longSampleHalfM, lcz + c.uz * longSampleHalfM, c.roadClass) + roadYOffsetM;
+      const hB = sampleFieldByClass(lcx - c.ux * longSampleHalfM, lcz - c.uz * longSampleHalfM, c.roadClass) + roadYOffsetM;
+      const gLong = (hF - hB) / (2 * longSampleHalfM);
+      c.hC = Number.isFinite(hC) ? hC : 0;
+      c.cs = Number.isFinite(cs) ? cs : 0;
+      c.gLong = Number.isFinite(gLong) ? gLong : 0;
+    }
+  };
+  finalizeList(eastList);
+  finalizeList(westList);
+  finalizeList(southList);
+  finalizeList(northList);
+
+  const evalList = (list: BorderRoadCross[], wx: number, wz: number, lx: number, lz: number): number => {
+    let best: { c: BorderRoadCross; absPerp: number; signedPerp: number; s: number; innerR: number; norm: number } | null = null;
+    const candidates: Array<{ c: BorderRoadCross; absPerp: number; gap: number; planeY: number; innerR: number }> = [];
+    for (let i = 0; i < list.length; i++) {
+      const c = list[i];
+      const dx = wx - c.cx;
+      const dz = wz - c.cz;
+      const dPerp = dx * c.px + dz * c.pz;
+      const s = dx * c.ux + dz * c.uz;
+      const innerR = c.halfW + sidewalkWidthM;
+      const outerR = innerR + outerBlendM;
+      const absPerp = Math.abs(dPerp);
+      if (absPerp > outerR) continue;
+      const clampedPerp = Math.max(-innerR, Math.min(innerR, dPerp));
+      const planeY = c.hC + c.gLong * s + c.cs * clampedPerp;
+      const gap = Math.max(0, absPerp - c.halfW);
+      candidates.push({ c, absPerp, gap, planeY, innerR });
+      const norm = absPerp / innerR;
+      if (!best || norm < best.norm - 1e-6 || (Math.abs(norm - best.norm) <= 1e-6 && c.roadClass < best.c.roadClass)) {
+        best = { c, absPerp, signedPerp: dPerp, s, innerR, norm };
+      }
+    }
+    if (!best) {
+      return sampleFieldByClass(lx, lz, 2) + roadYOffsetM;
+    }
+    const refPlaneY = best.c.hC + best.c.gLong * best.s + best.c.cs * Math.max(-best.innerR, Math.min(best.innerR, best.signedPerp));
+    let roadPlaneY = refPlaneY;
+    if (candidates.length > 1) {
+      let wSum = 0;
+      let ySum = 0;
+      for (let i = 0; i < candidates.length; i++) {
+        const cand = candidates[i];
+        // Never average two vertically separated road levels (e.g., overpass vs ground street)
+        if (Math.abs(cand.planeY - refPlaneY) > SW_VERTICAL_BAND_M) continue;
+        const w = 1 / ((cand.gap + 0.25) * (cand.gap + 0.25));
+        wSum += w;
+        ySum += w * cand.planeY;
+      }
+      if (wSum > 0) roadPlaneY = ySum / wSum;
+    }
+    if (best.absPerp <= best.innerR) {
+      return roadPlaneY;
+    }
+    const u = Math.min(1, (best.absPerp - best.innerR) / outerBlendM);
+    const t = u * u * (3 - 2 * u);
+    const baseY = sampleFieldByClass(lx, lz, best.c.roadClass) + roadYOffsetM;
+    return roadPlaneY * (1 - t) + baseY * t;
+  };
+
+  return (lx: number, lz: number): number => {
+    const dEast = Math.abs(tileHalfM - lx);
+    const dWest = Math.abs(lx + tileHalfM);
+    const dSouth = Math.abs(tileHalfM - lz);
+    const dNorth = Math.abs(lz + tileHalfM);
+    const minD = Math.min(dEast, dWest, dSouth, dNorth);
+    const wx = tileCenterX + lx;
+    const wz = tileCenterZ + lz;
+    if (minD === dEast && eastList.length > 0) return evalList(eastList, wx, wz, lx, lz);
+    if (minD === dWest && westList.length > 0) return evalList(westList, wx, wz, lx, lz);
+    if (minD === dSouth && southList.length > 0) return evalList(southList, wx, wz, lx, lz);
+    if (minD === dNorth && northList.length > 0) return evalList(northList, wx, wz, lx, lz);
+    return sampleFieldByClass(lx, lz, 2) + roadYOffsetM;
+  };
+}
+
 function buildElevationSampler(
   profiles: ReadonlyArray<AndenesPlantaProfile>,
   junctions: ReadonlyArray<ComputedJunction> | undefined,
@@ -2208,6 +2537,16 @@ function buildElevationSampler(
       const cy0 = p.ys ? p.ys[k] : 0.5 * (p.leftYs[k] + p.rightYs[k]);
       const cy1 = p.ys ? p.ys[k + 1] : 0.5 * (p.leftYs[k + 1] + p.rightYs[k + 1]);
       recordEdgeSeamCrossings(p.xs[k], p.zs[k], cy0, p.xs[k + 1], p.zs[k + 1], cy1, isElig, bandId);
+      recordEdgeSeamCrossings(lax, laz, p.leftYs[k], lbx, lbz, p.leftYs[k + 1], isElig, bandId);
+      recordEdgeSeamCrossings(rax, raz, p.rightYs[k], rbx, rbz, p.rightYs[k + 1], isElig, bandId);
+      // Record transverse end chords at endpoints near a tile border so diagonal crossings share
+      // the exact same cross-sloped road surface height on both tiles.
+      if (k === 0) {
+        recordEdgeSeamCrossings(lax, laz, p.leftYs[0], rax, raz, p.rightYs[0], isElig, bandId);
+      }
+      if (k === p.count - 2) {
+        recordEdgeSeamCrossings(lbx, lbz, p.leftYs[k + 1], rbx, rbz, p.rightYs[k + 1], isElig, bandId);
+      }
     }
   }
 
