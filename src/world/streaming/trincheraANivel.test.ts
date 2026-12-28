@@ -32,6 +32,11 @@ import {
 } from './experimental/terrenoPlanta';
 import { evalJunctionSurfaceY, type ComputedJunction, type ProfileEndpointBinding } from './roadJunctions';
 import type { DecodedHeightGrid } from './types';
+import { ensureClipperWasmNode } from '../../../tools/red-vial/clipperWasmNode';
+
+test.before(async () => {
+  await ensureClipperWasmNode();
+});
 
 function makeFlatGrid(tileSizeM: number, spacingM: number, heightY: number): DecodedHeightGrid {
   const sps = Math.round(tileSizeM / spacingM) + 1;

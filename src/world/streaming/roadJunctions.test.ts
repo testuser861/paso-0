@@ -44,6 +44,11 @@ import {
   type ProfileEndpointBinding,
 } from './roadJunctions';
 import { createRoadSurfaceSample, SURFACE_KIND_ASPHALT, SURFACE_KIND_BRIDGE } from './roadSurfaceIndex';
+import { ensureClipperWasmNode } from '../../../tools/red-vial/clipperWasmNode';
+
+test.before(async () => {
+  await ensureClipperWasmNode();
+});
 
 function makeHeightGrid(
   samplesPerSide: number,

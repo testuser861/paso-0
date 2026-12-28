@@ -14,6 +14,11 @@ import { applyPendingLegContinuationsExperimental } from './experimental/topolog
 import { trimOverlappingSameLayerCarriageways } from './roadCorridors';
 import type { ComputedJunction, JunctionLeg, SplitRoadSegment } from './roadJunctions';
 import type { DecodedHeightGrid, RenderRoad, TileData, TileWater } from './types';
+import { ensureClipperWasmNode } from '../../../tools/red-vial/clipperWasmNode';
+
+test.before(async () => {
+  await ensureClipperWasmNode();
+});
 
 const TILE_SIZE_M = 500;
 const HEIGHT_SPACING_M = 5;

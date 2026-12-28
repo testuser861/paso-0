@@ -17,6 +17,7 @@ export interface ClipperWasmInitOptions {
 
 let wasmModule: MainModule | null = null;
 let initPromise: Promise<boolean> | null = null;
+let hasWarnedInitError = false;
 
 // Reusable scratch buffers & Emscripten wrapper objects to minimize GC and embind overhead.
 let scratchBigInt = new BigInt64Array(4096 * 3);
@@ -67,7 +68,11 @@ export function initClipperWasm(options?: ClipperWasmInitOptions): Promise<boole
       wasmModule = M;
       initScratchHandles(M);
       return true;
-    } catch {
+    } catch (err) {
+      if (!hasWarnedInitError) {
+        hasWarnedInitError = true;
+        console.warn('[clipperWasm] Clipper2 WASM init failed; falling back to clipper-lib.', err);
+      }
       initPromise = null;
       return false;
     }
@@ -77,6 +82,10 @@ export function initClipperWasm(options?: ClipperWasmInitOptions): Promise<boole
 
 export function isClipperWasmReady(): boolean {
   return wasmModule !== null;
+}
+
+export function getClipperEngineName(): 'clipper2-wasm' | 'clipper-lib' {
+  return wasmModule !== null ? 'clipper2-wasm' : 'clipper-lib';
 }
 
 function ringSignedAreaInt(ring: ReadonlyArray<ClipperIntPt>): number {

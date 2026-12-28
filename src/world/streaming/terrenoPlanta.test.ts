@@ -9,6 +9,11 @@ import { createPackAwareFetchBytes } from './mapPacks';
 import { auditTileBundle } from './redVialAudit';
 import { sampleTerrainTriangleY } from './roadSurfaceIndex';
 import { TileStreamer } from './TileStreamer';
+import { ensureClipperWasmNode } from '../../../tools/red-vial/clipperWasmNode';
+
+test.before(async () => {
+  await ensureClipperWasmNode();
+});
 
 function makeFlatUpwardQuad(
   x0: number,

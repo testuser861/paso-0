@@ -1,4 +1,4 @@
-import { describe, it } from 'node:test';
+import { before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildPlantaUnificadaDebugData,
@@ -11,6 +11,11 @@ import {
 } from './experimental/plantaUnificada';
 import type { ComputedJunction } from './roadJunctions';
 import type { RenderRoad } from './types';
+import { ensureClipperWasmNode } from '../../../tools/red-vial/clipperWasmNode';
+
+before(async () => {
+  await ensureClipperWasmNode();
+});
 
 function makeRoad(
   osmId: number,

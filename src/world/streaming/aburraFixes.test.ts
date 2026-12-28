@@ -14,6 +14,11 @@ import { detectAndHarmonizeRoadCorridors } from './roadCorridors';
 import { computeTileJunctionNetwork, splitAndTrimRoadsAtJunctions } from './roadJunctions';
 import { TileStreamer } from './TileStreamer';
 import type { DecodedHeightGrid, RenderRoad, TileBuilding, TileData, TilePlaza } from './types';
+import { ensureClipperWasmNode } from '../../../tools/red-vial/clipperWasmNode';
+
+test.before(async () => {
+  await ensureClipperWasmNode();
+});
 
 function makeRealStreamer() {
   const root = path.resolve(process.cwd(), 'public/maps/aburra');

@@ -8,6 +8,11 @@ import {
 import { buildBridgeApproachSidewalkWidthMulFn } from './experimental/andenes';
 import type { RenderRoad, TileData } from './types';
 import type { ComputedJunction } from './roadJunctions';
+import { ensureClipperWasmNode } from '../../../tools/red-vial/clipperWasmNode';
+
+test.before(async () => {
+  await ensureClipperWasmNode();
+});
 
 function makeStraightProfile(
   osmId: number,

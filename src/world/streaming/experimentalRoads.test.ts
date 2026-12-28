@@ -28,6 +28,11 @@ import {
 } from './roadJunctions';
 import { TileStreamer } from './TileStreamer';
 import type { DecodedHeightGrid, TileData } from './types';
+import { ensureClipperWasmNode } from '../../../tools/red-vial/clipperWasmNode';
+
+test.before(async () => {
+  await ensureClipperWasmNode();
+});
 
 const MAPS_ROOT = path.join(process.cwd(), 'public/maps/aburra');
 

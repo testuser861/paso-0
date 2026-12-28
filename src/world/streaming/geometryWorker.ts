@@ -223,7 +223,10 @@ function isDedicatedWorkerContext(): boolean {
 }
 
 if (isDedicatedWorkerContext()) {
-  void initClipperWasm();
+  let workerClipperSettled = false;
+  const workerClipperInitPromise = initClipperWasm().finally(() => {
+    workerClipperSettled = true;
+  });
   let cachedGraph: DecodedGraphBin | null = null;
   let cachedManifest: AburraManifest | null = null;
   let cachedBaseUrl = '/maps/aburra';
@@ -505,7 +508,7 @@ if (isDedicatedWorkerContext()) {
           BRIDGE_TILE_MARGIN_M,
           neighborEntries
         );
-        const needsWasmWait = Boolean(msg.experimental && !isClipperWasmReady());
+        const needsWasmWait = !isClipperWasmReady() && !workerClipperSettled;
         if (!needsWasmWait && (!hasBridgesInRect || !cachedManifest)) {
           const { response, transfer } = handleGeometryBuildRequest(msg, cachedGraph, null, 0);
           if (cancelledIds.delete(msg.requestId)) {
@@ -516,7 +519,7 @@ if (isDedicatedWorkerContext()) {
         }
         void (async () => {
           if (needsWasmWait) {
-            await initClipperWasm();
+            await workerClipperInitPromise;
             if (cancelledIds.delete(msg.requestId)) {
               return;
             }

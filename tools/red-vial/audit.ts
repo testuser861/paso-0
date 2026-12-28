@@ -30,6 +30,8 @@ import { GEOMETRY_GENERATOR_VERSION } from '../../src/world/streaming/geometryCa
 import { createPackAwareFetchBytes } from '../../src/world/streaming/mapPacks';
 import { TileStreamer } from '../../src/world/streaming/TileStreamer';
 import type { DecodedHeightGrid, TileData } from '../../src/world/streaming/types';
+import { getClipperEngineName } from '../../src/world/streaming/experimental/clipperWasm';
+import { ensureClipperWasmNode } from './clipperWasmNode';
 import {
   compararContraBase,
   esPeorPuntoQue,
@@ -537,6 +539,7 @@ async function main() {
     toleranciasCfg = JSON.parse(fs.readFileSync(TOLERANCIAS_PATH, 'utf8')) as ToleranciasComparacionFile;
   }
 
+  const clipperEngine = await ensureClipperWasmNode();
   const tStart = Date.now();
   const streamer = makeStreamer();
   await streamer.init();
@@ -558,7 +561,7 @@ async function main() {
     selectedKeys = Object.keys(m.tiles).sort();
   }
 
-  console.log(`[red-vial/audit] Modo: --${mode} | Tiles objetivo: ${selectedKeys.length}`);
+  console.log(`[red-vial/audit] Modo: --${mode} | Motor recorte: ${clipperEngine} | Tiles objetivo: ${selectedKeys.length}`);
 
   const totals = emptyTotals();
   const borderTotals = {
@@ -1196,7 +1199,7 @@ async function main() {
     fs.writeFileSync(outPath, JSON.stringify(outReport, null, 2) + '\n', 'utf8');
   }
 
-  console.log(`\n=== RESUMEN INVARIANTES (--${mode}, modo_vias=${roadMode}${experimentalFlag ? ', experimental=true' : ''}, gen=${GEOMETRY_GENERATOR_VERSION}, ${selectedKeys.length} tiles, ${outReport.duracion_s} s) ===`);
+  console.log(`\n=== RESUMEN INVARIANTES (--${mode}, modo_vias=${roadMode}${experimentalFlag ? ', experimental=true' : ''}, gen=${GEOMETRY_GENERATOR_VERSION}, recorte=${getClipperEngineName()}, ${selectedKeys.length} tiles, ${outReport.duracion_s} s) ===`);
   for (const id of Object.keys(metrics) as InvariantId[]) {
     if (!wantInv(id)) continue;
     const mm = metrics[id];

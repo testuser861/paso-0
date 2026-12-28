@@ -37,6 +37,11 @@ import { createPackAwareFetchBytes } from './mapPacks';
 import { trimOverlappingSameLayerCarriageways } from './roadCorridors';
 import { evalJunctionSurfaceY, type ComputedJunction, type ProfileEndpointBinding } from './roadJunctions';
 import type { DecodedHeightGrid, RenderRoad, TileData } from './types';
+import { ensureClipperWasmNode } from '../../../tools/red-vial/clipperWasmNode';
+
+test.before(async () => {
+  await ensureClipperWasmNode();
+});
 
 const SYNTH_TILE_SIZE_M = 500;
 const SYNTH_SPACING_M = 5;
