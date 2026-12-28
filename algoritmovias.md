@@ -597,3 +597,17 @@ const res = buildTileNearGeometryBundle(
   - Otros tiles `cls=0` (`7_71`, `8_71`, `22_29`, `22_30`): `0` errores / `0` NaN.
   - `npx tsc --noEmit`: **0 errores**.
   - `audit.ts --huella` (clásico): todos los invariantes `I1..I16` idénticos a `2026-12-27.json` (`gen=77`).
+
+### Actualización `gen=89` — Promoción del generador experimental (`gen=88`) a modo por defecto
+- **Objetivo:** activar por defecto en todo el mapa de Aburrá (Valle de Aburrá 1:1 y Modo Laboratorio embebido/standalone) todo lo construido en el generador experimental hasta `gen=88`, y dejar la bandera `experimental` (`false` por defecto) reservada exclusivamente para cambios nuevos (`gen>=89`).
+- **Cambios:**
+  - `aburraGeometry.ts`: `useExp = roadMode === 'clasico' && !useLegacyClassic` (activo por defecto) y `useNewExp = experimental && roadMode === 'clasico' && !useLegacyClassic` (reservado para cambios nuevos `gen>=89`). Se mantiene `useLegacyClassic = false` opcional solo para comparativas y tests heredados, con caché de grupos de puente separado (`sharedLegacyClassicBridgeGroupCache`, `sharedBridgeGroupCache` para el default promovido y `sharedExperimentalBridgeGroupCache` para cambios futuros).
+  - `geometryCache.ts`: `GEOMETRY_GENERATOR_VERSION` `88 → 89` para regenerar caché de tiles con el nuevo comportamiento por defecto.
+  - `AburraStreamingWorld.ts`, `LabModeController.ts`, `labDiagnosticRenderer.ts`, `DeveloperMenuModal.tsx`, `CaldasWorld.tsx`, `LabModeOverlay.tsx`: `experimentalRoads` ahora controla solo cambios nuevos (`Experimental (cambios nuevos)`), `Ver planta unificada` y diagnósticos de desnivel funcionan directo sobre el generador por defecto, y la comparativa del Lab enfrenta `Legado` (`useLegacyClassic = true`) contra `Actual`.
+  - Tests: `experimentalRoads.test.ts`, `waterProfile.test.ts` y `roadJunctions.test.ts` pasan `useLegacyClassic = true` en los casos que explícitamente verifican la línea base clásica heredada.
+- **Verificación (`gen=89`):**
+  - Paridad byte-a-byte en `9_62` entre el nuevo default (`experimental=false`) y `experimental=true` (`roads`, `sidewalks`, `bridges` y `tunnelPortals` idénticos).
+  - `audit.ts --muestra` (sin `--experimental`, `2026-12-28.json`, `gen=89`, `experimental=false`): `I1: 49`, `I2: 0` (PASS), `I3: 13.33 m²`, `I4: 288.09 m²`, `I5: 6369`, `I6: 89.61%`, `I7: 18`, `I8: 13`, `I9: 1949`, `I10: 11`, `I11: 1`, `I12: 145.08 m²`, `I13: 15470`, `I14: 296`, `I15: 99.62%` (PASS) — alineado con `2026-12-28-experimental.json` (`gen=87`).
+  - `npx tsc --noEmit`: **0 errores**.
+  - Tests: `waterProfile.test.ts` **11/11 PASS**, `tuneles.test.ts` + `tunelesGeometria.test.ts` + `tunnelDiagnostics.test.ts` + `andenesPlanta.test.ts` + `terrenoPlanta.test.ts` + `bridgeSolverExperimental.test.ts` PASS, `experimentalRoads.test.ts` **15/16 PASS** (único fallo previo en `gen=88`: parapeto `9_62` `439.965` vs `439.718`), `roadJunctions.test.ts` **23/27 PASS** (4 aserciones heredadas previas a `gen=89`).
+

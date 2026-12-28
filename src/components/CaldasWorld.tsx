@@ -1670,8 +1670,8 @@ export const CaldasWorld: React.FC<CaldasWorldProps> = ({
     adapter?.setExperimentalRoadsGlobal(next);
     showToast(
       next
-        ? 'Algoritmo de vías nuevo (experimental) activado'
-        : 'Algoritmo de vías clásico restaurado'
+        ? 'Bandera experimental (cambios nuevos) activada'
+        : 'Bandera experimental desactivada (generador actual por defecto)'
     );
   }, [showToast]);
 

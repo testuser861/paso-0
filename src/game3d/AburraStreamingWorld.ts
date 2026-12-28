@@ -2545,8 +2545,8 @@ export class AburraStreamingWorld {
   }
 
   /**
-   * In-game Dev Menu switch: applies the experimental road algorithm globally across all streamed
-   * tiles (forces classic road mode when enabled). Never writes to edits/ or classic cache.
+   * In-game Dev Menu switch: applies NEW experimental road changes (post-gen=88) globally
+   * across all streamed tiles. The promoted gen=88 algorithm already runs by default.
    */
   setExperimentalRoadsGlobal(enabled: boolean, focusX?: number, focusZ?: number): void {
     const needsClassic = enabled && this.roadMode !== 'clasico';
@@ -2589,8 +2589,8 @@ export class AburraStreamingWorld {
   }
 
   /**
-   * Temporary Lab Mode switch: applies the experimental road algorithm ONLY to `activeTileKey`
-   * and its 8 neighbors. Never saves to edits/, never affects normal gameplay.
+   * Temporary Lab Mode switch: applies NEW experimental road changes (post-gen=88) ONLY to
+   * `activeTileKey` and its 8 neighbors. The promoted gen=88 algorithm already runs by default.
    */
   setExperimentalRoads(enabled: boolean, activeTileKey?: string): void {
     const prevKeys = new Set(this.experimentalActiveTileKeys);
@@ -2678,7 +2678,9 @@ export class AburraStreamingWorld {
         undefined,
         'clasico',
         patched.hasEdits,
-        exp
+        exp ? this.experimentalRoadsGlobal || this.experimentalRoads : false,
+        false,
+        !exp
       );
       const audit = auditTileBundle(tile, grid, bundle, manifest.tileSize, manifest.heightSpacing, neighbors, {
         maxMarkers: 2000,

@@ -382,6 +382,7 @@ import {
 
 const sharedBridgeGroupCache = new Map<string, SolvedBridgeGroup>();
 const sharedExperimentalBridgeGroupCache = new Map<string, SolvedBridgeGroup>();
+const sharedLegacyClassicBridgeGroupCache = new Map<string, SolvedBridgeGroup>();
 
 function buildBridgeWorldContextForTile(
   tile: TileData,
@@ -394,7 +395,8 @@ function buildBridgeWorldContextForTile(
   roadFields: RoadHeightFields,
   globalGraph: DecodedGraphBin | null | undefined,
   extraContext?: BridgeWorldContext | null,
-  experimental = false
+  experimental = false,
+  useLegacyClassic = false
 ): BridgeWorldContext {
   const tilesMap = new Map<string, BridgeWorldTileEntry>();
   if (extraContext) {
@@ -452,7 +454,11 @@ function buildBridgeWorldContextForTile(
       addEntry(neighborTiles[d], neighbors[d]);
     }
   }
-  const fallbackCache = experimental ? sharedExperimentalBridgeGroupCache : sharedBridgeGroupCache;
+  const fallbackCache = useLegacyClassic
+    ? sharedLegacyClassicBridgeGroupCache
+    : experimental
+      ? sharedExperimentalBridgeGroupCache
+      : sharedBridgeGroupCache;
   const groupCache = extraContext?.groupCache ?? fallbackCache;
   while (groupCache.size > BRIDGE_GROUP_CACHE_MAX_ENTRIES) {
     const oldest = groupCache.keys().next().value;
@@ -508,7 +514,8 @@ export function buildTileNearGeometryBundle(
   roadMode: RoadNetworkMode = 'clasico',
   hasLabEdits = false,
   experimental = false,
-  skipNeighborTunnelAnchor = false
+  skipNeighborTunnelAnchor = false,
+  useLegacyClassic = false
 ): TileNearGeometryBundle {
   return buildTileNearGeometryBundleInternal(
     tile,
@@ -523,7 +530,8 @@ export function buildTileNearGeometryBundle(
     hasLabEdits,
     experimental,
     skipNeighborTunnelAnchor,
-    false
+    false,
+    useLegacyClassic
   );
 }
 
@@ -540,7 +548,8 @@ function buildTileNearGeometryBundleInternal(
   hasLabEdits: boolean,
   experimental: boolean,
   skipNeighborTunnelAnchor: boolean,
-  profilesOnly: false
+  profilesOnly: false,
+  useLegacyClassic?: boolean
 ): TileNearGeometryBundle;
 function buildTileNearGeometryBundleInternal(
   tile: TileData,
@@ -555,7 +564,8 @@ function buildTileNearGeometryBundleInternal(
   hasLabEdits: boolean,
   experimental: boolean,
   skipNeighborTunnelAnchor: boolean,
-  profilesOnly: true
+  profilesOnly: true,
+  useLegacyClassic?: boolean
 ): SolvedRoadProfilesOnlyResult;
 function buildTileNearGeometryBundleInternal(
   tile: TileData,
@@ -570,10 +580,15 @@ function buildTileNearGeometryBundleInternal(
   hasLabEdits = false,
   experimental = false,
   skipNeighborTunnelAnchor = false,
-  profilesOnly = false
+  profilesOnly = false,
+  useLegacyClassic = false
 ): TileNearGeometryBundle | SolvedRoadProfilesOnlyResult {
   const hasUrban = tile.buildings.length > 0 || tile.renderRoads.length > 0;
-  const useExp = experimental && roadMode === 'clasico';
+  // Current promoted baseline (everything built through gen=88) runs by default.
+  // Any NEW change (gen>=89) MUST gate on `useNewExp` (`experimental = true`).
+  const useExp = roadMode === 'clasico' && !useLegacyClassic;
+  const useNewExp = experimental && roadMode === 'clasico' && !useLegacyClassic;
+  void useNewExp;
   const hasGlobalGraph = !hasLabEdits && Boolean(globalGraph && globalGraph.nodeCount > 0);
   const snappedFreeEnds = extendFreeVehicularEnds(
     tile.renderRoads,
@@ -822,7 +837,8 @@ function buildTileNearGeometryBundleInternal(
     roadFields,
     globalGraph,
     extraBridgeContext,
-    useExp
+    useNewExp,
+    useLegacyClassic
   );
   let bridgeSolve = solveBridgeProfilesFromApproaches(
     roadProfiles,
@@ -1793,9 +1809,10 @@ function buildTileNearGeometryBundleInternal(
             extraBridgeContext,
             roadMode,
             false,
+            experimental,
             true,
             true,
-            true
+            useLegacyClassic
           );
           hostBundleCache.set(nt.id, hostBundle);
         }
@@ -2275,10 +2292,15 @@ export function buildTileMidGeometryBundle(
   extraBridgeContext?: BridgeWorldContext | null,
   roadMode: RoadNetworkMode = 'clasico',
   hasLabEdits = false,
-  experimental = false
+  experimental = false,
+  useLegacyClassic = false
 ): TileMidGeometryBundle {
   const hasUrban = tile.buildings.length > 0 || tile.renderRoads.length > 0;
-  const useExp = experimental && roadMode === 'clasico';
+  // Current promoted baseline (everything built through gen=88) runs by default.
+  // Any NEW change (gen>=89) MUST gate on `useNewExp` (`experimental = true`).
+  const useExp = roadMode === 'clasico' && !useLegacyClassic;
+  const useNewExp = experimental && roadMode === 'clasico' && !useLegacyClassic;
+  void useNewExp;
   const hasGlobalGraph = !hasLabEdits && Boolean(globalGraph && globalGraph.nodeCount > 0);
   const snappedFreeEnds = extendFreeVehicularEnds(
     tile.renderRoads,
@@ -2434,7 +2456,8 @@ export function buildTileMidGeometryBundle(
     roadFields,
     globalGraph,
     extraBridgeContext,
-    useExp
+    useNewExp,
+    useLegacyClassic
   );
   let bridgeSolve = solveBridgeProfilesFromApproaches(
     roadProfiles,

@@ -555,7 +555,7 @@ test('real 22_29/22_30/22_31: Río Medellín border dams are removed in experime
     };
     return buildTileNearGeometryBundle(
       c.tile, c.grid, manifest.tileSize, manifest.heightSpacing,
-      neighbors, graph, neighborTiles, null, 'clasico', false, exp
+      neighbors, graph, neighborTiles, null, 'clasico', false, exp, false, !exp
     );
   };
 

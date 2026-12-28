@@ -1757,8 +1757,13 @@ export function stepWheelDrivenVehiclePhysics(
     v.rollSyncPitchVel = undefined;
     v.rollSyncRollVel = undefined;
     v.rollSyncYawVel = undefined;
-    const subSteps = clampedDt > 0.016 ? 2 : 1;
+    const subSteps = Math.max(1, Math.min(4, Math.ceil(clampedDt / (1 / 120))));
     const h = clampedDt / subSteps;
+    const onStuntRampNow = getRampRiseAtXZ(vx, vz) > 0.04;
+    let launchedFromStuntRamp = Boolean(v.launchedFromStuntRamp);
+    if (onStuntRampNow && Math.abs(v.speed) > 7.5) {
+      launchedFromStuntRamp = true;
+    }
     const pitchInvInertia = 1 / (halfWheelbase * halfWheelbase * 1.25);
     const rollInvInertia = 1 / (halfTrack * halfTrack * 1.45);
     const motoAllowFreePitch =
@@ -1772,7 +1777,6 @@ export function stepWheelDrivenVehiclePhysics(
     let touchdownHandledThisStep = false;
 
     for (let s = 0; s < subSteps; s++) {
-      const prevBodyYStep = bodyY;
       let totalForce = 0;
       let totalPitchTorque = 0;
       let totalRollTorque = 0;
@@ -1785,6 +1789,8 @@ export function stepWheelDrivenVehiclePhysics(
       let groundedZSum = 0;
       let rampSlopeTanSum = 0;
       let rampSlopeCount = 0;
+
+      let hasSustainedRampLip = false;
 
       for (let i = 0; i < wCount; i++) {
         const w = spec.wheels[i];
@@ -1810,8 +1816,8 @@ export function stepWheelDrivenVehiclePhysics(
 
           // Sample continuous surface gradient beneath rolling tire so suspension damper tracks
           // rising ramp/hill decks instead of fighting high-speed upward climb momentum.
-          // If gyF steps off the sharp ramp lip cliff (slopeF < -0.5) while slopeB is rising,
-          // retain slopeB so upward velocity isn't lost on the last 0.45m of the lip.
+          // Only retain rising slopeB off a sharp crest lip when the ramp behind is sustained
+          // over >= 2 sample steps (0.90m), so curbs/seams/spikes never act like ramp lips.
           let groundClimbVy = 0;
           if (Math.abs(v.speed) > 3.5) {
             const ds = 0.45;
@@ -1820,17 +1826,25 @@ export function stepWheelDrivenVehiclePhysics(
             const slopeF = (gyF - gy) / ds;
             const slopeB = (gy - gyB) / ds;
             if ((slopeF > 0.04 && slopeB > 0.025) || (slopeF < -0.04 && slopeB < -0.025)) {
-              const localSlopeTan = clamp((slopeF + slopeB) * 0.5, -0.82, 0.82);
-              groundClimbVy = v.speed * localSlopeTan;
-              if (localSlopeTan > 0.05) {
-                rampSlopeTanSum += localSlopeTan;
-                rampSlopeCount++;
+              const continuous = Math.abs(slopeF - slopeB) < 0.35;
+              if (continuous || onStuntRampNow) {
+                const localSlopeTan = clamp((slopeF + slopeB) * 0.5, -0.82, 0.82);
+                groundClimbVy = v.speed * localSlopeTan;
+                if (localSlopeTan > 0.05) {
+                  rampSlopeTanSum += localSlopeTan;
+                  rampSlopeCount++;
+                }
               }
             } else if (slopeB > 0.06 && slopeF < -0.45) {
-              const localSlopeTan = clamp(slopeB, 0, 0.85);
-              groundClimbVy = v.speed * localSlopeTan;
-              rampSlopeTanSum += localSlopeTan;
-              rampSlopeCount++;
+              const gyB2 = surfaceHeightFn(wx - cosH * (ds * 2), wz - sinH * (ds * 2), refY);
+              const slopeB2 = (gyB - gyB2) / ds;
+              if (onStuntRampNow || (slopeB2 > 0.05 && Math.abs(slopeB - slopeB2) < 0.25)) {
+                const localSlopeTan = clamp(Math.min(slopeB, onStuntRampNow ? 0.85 : slopeB2 + 0.05), 0, 0.85);
+                groundClimbVy = v.speed * localSlopeTan;
+                rampSlopeTanSum += localSlopeTan;
+                rampSlopeCount++;
+                hasSustainedRampLip = true;
+              }
             }
           }
 
@@ -1844,8 +1858,11 @@ export function stepWheelDrivenVehiclePhysics(
             cornerForce += over * WHEEL_SPRING_K * 2.6 - Math.min(0, relCornerVy) * 12;
           }
           if (cornerForce < 0) cornerForce = 0;
-          if (!isMoto && vertVel <= 0.25 && cornerForce > 210) {
-            cornerForce = 210;
+          // Symmetric force cap for both cars and motorcycles regardless of vertVel sign so
+          // instant curb/seam steps never explode the bump-stop into a vertical launch.
+          const maxCornerForce = isMoto ? 96 : onStuntRampNow ? 210 : 145;
+          if (cornerForce > maxCornerForce) {
+            cornerForce = maxCornerForce;
           }
 
           totalForce += cornerForce;
@@ -1862,12 +1879,13 @@ export function stepWheelDrivenVehiclePhysics(
       }
       lastGroundedWheels = groundedWheels;
 
-      // High-speed ramp-lip transition:
-      // 1) Preserve true slope climb momentum + strong speed-scaled rebound pop on stunt ramp decks.
-      // 2) Prevent trailing rear axle from slamming nose down during the 0.07s lip-clear overhang.
+      // Ramp-lip transition:
+      // 1) Preserve true slope climb momentum on stunt ramps and genuinely sustained ramps (>= 0.90m).
+      // 2) Add extra rebound pop & nose-down anti-dive strictly on registered stunt ramps.
+      // 3) Ordinary streets, hills, curbs, and seams never trigger artificial upward velocity boosts.
       const effRampSlopeTan = rampSlopeCount > 0 ? rampSlopeTanSum / rampSlopeCount : 0;
-      const onStuntRampNow = getRampRiseAtXZ(vx, vz) > 0.04;
-      if (groundedWheels > 0 && v.speed > 7.5 && effRampSlopeTan > 0.075) {
+      const allowSlopeLaunch = onStuntRampNow || hasSustainedRampLip;
+      if (groundedWheels > 0 && v.speed > 7.5 && effRampSlopeTan > 0.075 && allowSlopeLaunch) {
         const slopeSin = effRampSlopeTan / Math.hypot(1, effRampSlopeTan);
         const speedNormPop = clamp((v.speed - 9.0) / 26.0, 0, 1.35);
         const reboundPop = onStuntRampNow ? effRampSlopeTan * Math.pow(speedNormPop, 1.45) * 3.6 : 0;
@@ -1877,11 +1895,12 @@ export function stepWheelDrivenVehiclePhysics(
         }
       }
       const clearingRampLip =
+        (onStuntRampNow || launchedFromStuntRamp || hasSustainedRampLip) &&
         frontGrounded === 0 &&
         rearGrounded > 0 &&
         v.speed > 8.5 &&
         vertVel > 0.25 &&
-        (onStuntRampNow || terrainPitch > 0.06 || bodyPitch > 0.07);
+        (onStuntRampNow || hasSustainedRampLip || terrainPitch > 0.06 || bodyPitch > 0.07);
       if (clearingRampLip) {
         if (!isMoto && totalPitchTorque < 0) {
           totalPitchTorque *= 0.08;
@@ -2050,8 +2069,11 @@ export function stepWheelDrivenVehiclePhysics(
       }
 
       const isAirSubstepNow = groundedWheels === 0 && !v.fallen && bodyY - wheelMeanY > 0.14;
-      // Floaty low gravity only while rising from a ramp; full weight gravity once descending!
-      const effGravity = isAirSubstepNow && vertVel > 0 ? AIRBORNE_FLIGHT_GRAVITY : VEHICLE_GRAVITY;
+      // Floaty low gravity strictly while rising from a registered stunt ramp launch; full gravity everywhere else!
+      const effGravity =
+        isAirSubstepNow && vertVel > 0 && launchedFromStuntRamp
+          ? AIRBORNE_FLIGHT_GRAVITY
+          : VEHICLE_GRAVITY;
       const avgUpAccel = wCount > 0 ? totalForce / wCount : effGravity;
       const ay = avgUpAccel - effGravity;
       vertVel += ay * h;
@@ -2059,9 +2081,13 @@ export function stepWheelDrivenVehiclePhysics(
         vertVel *= Math.exp(-3.4 * h);
       }
       bodyY += vertVel * h;
+      if (!isAirSubstepNow && groundedWheels > 0 && vertVel <= 0.5 && !onStuntRampNow) {
+        launchedFromStuntRamp = false;
+      }
 
       const isAirSubstep = groundedWheels === 0 && bodyY - wheelMeanY > 0.12;
-      const onRisingRampLaunch = onStuntRampNow || effRampSlopeTan > 0.05 || vertVel > 1.0;
+      const onRisingRampLaunch =
+        onStuntRampNow || (hasSustainedRampLip && effRampSlopeTan > 0.05) || (launchedFromStuntRamp && vertVel > 1.0);
       const partialPitchContact =
         !isMoto &&
         !clearingRampLip &&
@@ -2134,16 +2160,28 @@ export function stepWheelDrivenVehiclePhysics(
         rollVel = 0;
       }
 
-      // Hard chassis floor anti-penetration guard (never sink below maxCompression under high-G landings)
-      const minBodyY = maxWheelGround - spec.maxCompression * 0.92;
+      // Hard chassis floor anti-penetration guard:
+      // - Blend single-wheel edge hits with wheelMeanY so one corner clipping a curb/seam never
+      //   lifts the whole chassis center.
+      // - Separate position correction from velocity: NEVER derive vertVel = deltaY / h, which
+      //   turns small instant steps into sky-high framerate-dependent launches.
+      const safePlaneGround = Math.max(
+        wheelMeanY - spec.maxCompression * 0.25,
+        Math.min(maxWheelGround, wheelMeanY + spec.maxCompression * 0.65)
+      );
+      const minBodyY = Math.max(
+        wheelMeanY - spec.maxCompression * 0.92,
+        safePlaneGround - spec.maxCompression * 0.92
+      );
       if (bodyY < minBodyY) {
         const hardLandVy = -vertVel;
-        const liftedVy = (minBodyY - prevBodyYStep) / h;
-        bodyY = minBodyY;
+        const penUp = minBodyY - bodyY;
+        const maxRiseStep = onStuntRampNow
+          ? penUp
+          : Math.max(0.05, vehPlanarSpd * h * 0.55);
+        bodyY = penUp > maxRiseStep ? bodyY + maxRiseStep : minBodyY;
         if (vertVel < 0) {
           vertVel = partialPitchContact || partialRollContact ? 0 : hardLandVy > 4.2 ? hardLandVy * 0.14 : 0;
-        } else if (liftedVy > vertVel && vehPlanarSpd > 6.0 && (terrainPitch > 0.05 || effRampSlopeTan > 0.05)) {
-          vertVel = vertVel + (liftedVy - vertVel) * 0.90;
         }
         if (hardLandVy > 2.2) {
           v.suspVel = clamp((v.suspVel ?? 0) - Math.min(2.8, hardLandVy * 0.32), -6.5, 6.5);
@@ -2157,6 +2195,7 @@ export function stepWheelDrivenVehiclePhysics(
       bodyY = wheelMeanY;
       vertVel = 0;
     }
+    v.launchedFromStuntRamp = launchedFromStuntRamp || undefined;
   }
 
   v.bodyY = bodyY;
@@ -2167,6 +2206,9 @@ export function stepWheelDrivenVehiclePhysics(
     inCarRolloverMode
       ? lastContactCorners === 0 && v.verticalY > 0.14
       : lastGroundedWheels === 0 && v.verticalY > 0.14;
+  if (!v.wasAirborne && lastGroundedWheels > 0 && !getRampRiseAtXZ(vx, vz)) {
+    v.launchedFromStuntRamp = undefined;
+  }
   if (v.wasAirborne && isPlayerRollAssistEligible) {
     assistTimer = LANDING_ASSIST_WINDOW_SEC;
   }

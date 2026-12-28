@@ -1467,18 +1467,15 @@ export class LabModeController {
     this.adapter.world.setExperimentalRoads(next, this.activeTileKey);
     if (next) {
       this.experimentalComparison = null;
-      this.setStatus(`Algoritmo experimental activado en ${this.activeTileKey} y sus 8 vecinos (temporal).`);
+      this.setStatus(`Bandera experimental (cambios nuevos) activada en ${this.activeTileKey} y sus 8 vecinos.`);
     } else {
-      this.showPlantaUnificada = false;
-      this.adapter.world.setShowPlantaUnificada(false);
       this.experimentalComparison = null;
-      this.setStatus('Algoritmo clásico restaurado.');
+      this.setStatus('Bandera experimental desactivada (generador actual por defecto).');
     }
     this.emitSnapshot(true);
   }
 
   toggleShowPlantaUnificada(): void {
-    if (!this.experimentalRoads) return;
     const next = !this.showPlantaUnificada;
     this.showPlantaUnificada = next;
     this.adapter.world.setShowPlantaUnificada(next);

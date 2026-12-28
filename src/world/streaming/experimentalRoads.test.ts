@@ -654,7 +654,7 @@ test('experimental tile 9_65 tapers mixed sidewalk transitions smoothly without 
   const t965 = await loadTileWithNeighbors(streamer, '9_65');
   const classic = buildTileNearGeometryBundle(
     t965.tile, t965.grid, t965.manifest.tileSize, t965.manifest.heightSpacing,
-    t965.neighbors, t965.graph, t965.neighborTiles, null, 'clasico', false, false
+    t965.neighbors, t965.graph, t965.neighborTiles, null, 'clasico', false, false, false, true
   );
   const exp = buildTileNearGeometryBundle(
     t965.tile, t965.grid, t965.manifest.tileSize, t965.manifest.heightSpacing,
@@ -902,7 +902,7 @@ test('experimental mode suppresses duplicate parallel cls=5 sidewalks while pres
   const synClassic = buildTileNearGeometryBundle(
     synTile, flatGrid, tileSize, spacing,
     { north: null, south: null, west: null, east: null, nw: null, ne: null, sw: null, se: null },
-    null, undefined, null, 'clasico', false, false
+    null, undefined, null, 'clasico', false, false, false, true
   );
   const synExp = buildTileNearGeometryBundle(
     synTile, flatGrid, tileSize, spacing,
@@ -967,7 +967,7 @@ test('experimental mode suppresses duplicate parallel cls=5 sidewalks while pres
     const t = await loadTileWithNeighbors(streamer, key);
     const c = buildTileNearGeometryBundle(
       t.tile, t.grid, t.manifest.tileSize, t.manifest.heightSpacing,
-      t.neighbors, t.graph, t.neighborTiles, null, 'clasico', false, false
+      t.neighbors, t.graph, t.neighborTiles, null, 'clasico', false, false, false, true
     );
     const e = buildTileNearGeometryBundle(
       t.tile, t.grid, t.manifest.tileSize, t.manifest.heightSpacing,
@@ -1057,7 +1057,7 @@ test('8. experimental mode eliminates sudden height cliff jumps on split-grade h
   const t1060 = await loadTileWithNeighbors(streamer, '10_60');
   const cls1060 = buildTileNearGeometryBundle(
     t1060.tile, t1060.grid, t1060.manifest.tileSize, t1060.manifest.heightSpacing,
-    t1060.neighbors, t1060.graph, t1060.neighborTiles, null, 'clasico', false, false
+    t1060.neighbors, t1060.graph, t1060.neighborTiles, null, 'clasico', false, false, false, true
   );
   const exp1060 = buildTileNearGeometryBundle(
     t1060.tile, t1060.grid, t1060.manifest.tileSize, t1060.manifest.heightSpacing,
@@ -1263,7 +1263,7 @@ test('12. experimental mode preserves bridge approach road stubs and transitions
   // Classic mode stays unaffected (sanity check that both builds succeed and exp differs)
   const cls = buildTileNearGeometryBundle(
     t962.tile, t962.grid, t962.manifest.tileSize, t962.manifest.heightSpacing,
-    t962.neighbors, t962.graph, t962.neighborTiles, null, 'clasico', false, false
+    t962.neighbors, t962.graph, t962.neighborTiles, null, 'clasico', false, false, false, true
   );
   assert.ok(cls.roads && exp.roads, 'Expected roads geometry in both classic and experimental 9_62');
   assert.ok(exp.sidewalks && exp.bridges, 'Expected sidewalks and bridges geometry in exp 9_62');

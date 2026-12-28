@@ -262,6 +262,7 @@ test('descending cars fall under full gravity rather than floaty ascent gravity'
     bodyY: 4.0,
     verticalVel: 6.0,
     wasAirborne: true,
+    launchedFromStuntRamp: true,
     groundedWheelCount: 0,
   });
   const descending = makeSedan({
@@ -269,6 +270,7 @@ test('descending cars fall under full gravity rather than floaty ascent gravity'
     bodyY: 4.0,
     verticalVel: -2.0,
     wasAirborne: true,
+    launchedFromStuntRamp: true,
     groundedWheelCount: 0,
   });
 
@@ -281,6 +283,68 @@ test('descending cars fall under full gravity rather than floaty ascent gravity'
   assert.ok(
     descDrop > ascDrop * 1.5,
     `descent gravity decel (${descDrop.toFixed(4)}) should be much stronger than ascent (${ascDrop.toFixed(4)})`
+  );
+});
+
+test('small steps, curbs, single-wheel edges, and seam spikes never sky-launch vehicles', () => {
+  const measurePeakVertY = (
+    kind: import('./types').VehicleKind,
+    spd: number,
+    hFn: (x: number, z: number) => number,
+    dt = 1 / 60,
+    steps = 120
+  ): number => {
+    const car = makeSedan({ kind, speed: spd });
+    let x = 0;
+    for (let i = 0; i < 30; i++) {
+      stepWheelDrivenVehiclePhysics(car, x, 0, dt, hFn);
+    }
+    let peak = 0;
+    for (let i = 0; i < steps; i++) {
+      x += spd * dt;
+      stepWheelDrivenVehiclePhysics(car, x, 0, dt, hFn);
+      if ((car.verticalY ?? 0) > peak) peak = car.verticalY ?? 0;
+    }
+    return peak;
+  };
+
+  const curb14 = (x: number) => (x < 8 ? 0 : 0.14);
+  const curb20 = (x: number) => (x < 8 ? 0 : 0.20);
+  const oneWheel30 = (x: number, z: number) => (x >= 8 && z > 0.2 ? 0.30 : 0);
+  const step50 = (x: number) => (x < 8 ? 0 : 0.50);
+  const spike50 = (x: number) => (x > 8 && x < 8.5 ? 0.50 : 0);
+
+  assert.ok(measurePeakVertY('wolverine', 20, curb14) < 0.05, 'sedan must not hop on 14cm curb');
+  assert.ok(measurePeakVertY('salanto', 20, curb14) < 0.05, 'salanto must not hop on 14cm curb');
+  assert.ok(measurePeakVertY('moto', 20, curb14) < 0.05, 'moto must not hop on 14cm curb');
+  assert.ok(measurePeakVertY('wolverine', 40, curb20) < 0.08, 'sedan must not launch on 20cm curb even at 40 m/s');
+  assert.ok(measurePeakVertY('wolverine', 20, oneWheel30) < 0.08, 'single wheel clipping 30cm edge must not launch car');
+  assert.ok(measurePeakVertY('wolverine', 20, step50, 1 / 60, 120) < 0.18, '50cm step at 60 FPS must not sky-launch');
+  assert.ok(measurePeakVertY('wolverine', 20, step50, 1 / 30, 60) < 0.18, '50cm step at 30 FPS must not sky-launch');
+  assert.ok(measurePeakVertY('moto', 20, step50, 1 / 60, 120) < 0.18, 'moto hitting 50cm step must not sky-launch');
+  assert.ok(measurePeakVertY('wolverine', 25, spike50, 1 / 60, 120) < 0.35, '50cm seam spike must not sky-launch');
+
+  // Non-stunt accidental airborne cars fall under full gravity immediately (not floaty ascent gravity)
+  const flat = () => 0;
+  const nonStuntAsc = makeSedan({
+    verticalY: 4.0,
+    bodyY: 4.0,
+    verticalVel: 6.0,
+    wasAirborne: true,
+    groundedWheelCount: 0,
+  });
+  const nonStuntDesc = makeSedan({
+    verticalY: 4.0,
+    bodyY: 4.0,
+    verticalVel: -2.0,
+    wasAirborne: true,
+    groundedWheelCount: 0,
+  });
+  stepWheelDrivenVehiclePhysics(nonStuntAsc, 0, 0, 1 / 60, flat);
+  stepWheelDrivenVehiclePhysics(nonStuntDesc, 0, 0, 1 / 60, flat);
+  assert.ok(
+    Math.abs(Math.abs(nonStuntAsc.verticalVel! - 6.0) - Math.abs(nonStuntDesc.verticalVel! - -2.0)) < 0.01,
+    'non-stunt airborne cars must use full gravity on both ascent and descent'
   );
 });
 

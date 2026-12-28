@@ -243,7 +243,7 @@ function assertJunctionInvariants(
   globalGraph?: DecodedGraphBin | null
 ) {
   const spacing = tileSizeM / (grid.samplesPerSide - 1);
-  const bundle = buildTileNearGeometryBundle(tile, grid, tileSizeM, spacing, undefined, globalGraph);
+  const bundle = buildTileNearGeometryBundle(tile, grid, tileSizeM, spacing, undefined, globalGraph, undefined, null, 'clasico', false, false, false, true);
   const junctions = bundle.junctions ?? [];
   assert.ok(junctions.length >= 1, `${label}: expected at least 1 junction`);
 
@@ -715,11 +715,11 @@ test('Real baked Valle tiles: Caldas 9_63 & Medellin Centro 23_31 invariants and
 
     // Measure build with real global graph
     const t0 = performance.now();
-    const bundle = buildTileNearGeometryBundle(tile, grid, manifest.tileSize, spacing, undefined, graph);
+    const bundle = buildTileNearGeometryBundle(tile, grid, manifest.tileSize, spacing, undefined, graph, undefined, null, 'clasico', false, false, false, true);
     const buildMs = performance.now() - t0;
 
     // Also build mid ring to ensure mid bundles never produce NaNs
-    const midBundle = buildTileMidGeometryBundle(tile, grid, manifest.tileSize, spacing, undefined, graph);
+    const midBundle = buildTileMidGeometryBundle(tile, grid, manifest.tileSize, spacing, undefined, graph, undefined, null, 'clasico', false, false, true);
     assert.ok(midBundle.terrain.positions.length > 0);
 
     const junctions = bundle.junctions ?? [];
@@ -831,7 +831,7 @@ test('Pedestrian ways (roadClass 5) never create junction legs, sit 4 cm lower, 
   const graph = buildSyntheticGraphFromRoads(roads, 0, 0);
   // Pedestrian edges must still be kept out of junction topology without mutating vehicular graph edges
   const tile = makeTile(roads);
-  const bundle = buildTileNearGeometryBundle(tile, grid, tileSize, spacing, undefined, graph);
+  const bundle = buildTileNearGeometryBundle(tile, grid, tileSize, spacing, undefined, graph, undefined, null, 'clasico', false, false, false, true);
   const junctions = bundle.junctions ?? [];
   assert.equal(junctions.length, 1, 'only the single vehicular X-crossing should form a junction');
   assert.equal(junctions[0].legs.length, 4);
@@ -916,7 +916,7 @@ test('Real baked Valle acceptance criteria: 9_63 (Caldas Parque Principal) & 21_
     const tile = streamer.getTile(id)!;
     const grid = streamer.getHeightGrid(id)!;
     const spacing = manifest.tileSize / (grid.samplesPerSide - 1);
-    const bundle = buildTileNearGeometryBundle(tile, grid, manifest.tileSize, spacing, undefined, graph);
+    const bundle = buildTileNearGeometryBundle(tile, grid, manifest.tileSize, spacing, undefined, graph, undefined, null, 'clasico', false, false, false, true);
     const owned = (bundle.junctions ?? []).filter((j) => j.ownedByTile);
 
     let pedLegs = 0;
@@ -1215,7 +1215,7 @@ test('Real baked Valle terrain & sidewalks: 9_63 (Caldas) & 21_28 (Medellin Cent
     const tile = streamer.getTile(id)!;
     const grid = streamer.getHeightGrid(id)!;
     const spacing = tileSizeM / (grid.samplesPerSide - 1);
-    const bundle = buildTileNearGeometryBundle(tile, grid, tileSizeM, spacing, undefined, graph);
+    const bundle = buildTileNearGeometryBundle(tile, grid, tileSizeM, spacing, undefined, graph, undefined, null, 'clasico', false, false, false, true);
     const gh = bundle.gradedHeightsY!;
     const N = grid.samplesPerSide;
     if (id === '9_63') {
@@ -1352,7 +1352,14 @@ test('Real baked Valle terrain & sidewalks: 9_63 (Caldas) & 21_28 (Medellin Cent
     tileSizeM,
     tileSizeM / (gridEast.samplesPerSide - 1),
     undefined,
-    graph
+    graph,
+    undefined,
+    null,
+    'clasico',
+    false,
+    false,
+    false,
+    true
   );
   const gradedEast = bundleEast.gradedHeightsY!;
   let maxBorderDiff = 0;

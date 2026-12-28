@@ -412,6 +412,8 @@ export interface Vehicle {
   groundedWheelCount?: number;
   /** True on previous physics step if vehicle had zero ground contact while elevated */
   wasAirborne?: boolean;
+  /** True while airborne strictly from a registered stunt ramp launch (gates floaty flight gravity & lip lift) */
+  launchedFromStuntRamp?: boolean;
   /** Internal hidden post-airborne window (s) for subtle wheel-down landing bias */
   airborneRollAssistTimer?: number;
   /** Cooldown (s) preventing one touchdown bounce from firing duplicate ground-slam FX */

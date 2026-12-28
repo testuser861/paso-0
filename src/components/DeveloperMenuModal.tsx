@@ -1048,8 +1048,8 @@ export const DeveloperMenuModal: React.FC<DeveloperMenuModalProps> = ({
                 }`}
               >
                 {experimentalRoads
-                  ? 'Algoritmo vías nuevo: ON'
-                  : 'Algoritmo vías nuevo: OFF'}
+                  ? 'Experimental (cambios nuevos): ON'
+                  : 'Experimental (cambios nuevos): OFF'}
               </button>
             )}
 

@@ -431,7 +431,7 @@ export function renderLabDiagnosticCapture(params: LabDiagnosticCaptureParams): 
   // Assign stable short tags (#1, #2, ...) for this capture
   const refTags = visibleEntries.map((_e, idx) => `#${idx + 1}`);
   const visibleRoadsOnly = visibleEntries.map((e) => e.road);
-  const useExpDiag = experimentalRoads && roadMode === 'clasico';
+  const useExpDiag = roadMode === 'clasico';
   const rawAnalysis = detectVisibleJunctionsAndOverlaps(
     visibleRoadsOnly,
     refTags,
@@ -576,7 +576,7 @@ export function renderLabDiagnosticCapture(params: LabDiagnosticCaptureParams): 
     : viewKind === 'zenital'
       ? 'CENITAL(N↑)'
       : 'PERSPECTIVA';
-  const expFlag = useExpDiag ? 1 : 0;
+  const expFlag = experimentalRoads ? 1 : 0;
   const dtmFlag = dtmAvailable === undefined ? '?' : dtmAvailable ? 1 : 0;
   const headerLine1 = isTunnelMode && mergedTunnelDiag
     ? `LAB DIAG [${viewTag}] | ${isoStamp} | tile=${activeTileKey} mode=${roadMode} exp=${expFlag} gen=${GEOMETRY_GENERATOR_VERSION} dtm=${dtmFlag} | ` +
@@ -589,7 +589,7 @@ export function renderLabDiagnosticCapture(params: LabDiagnosticCaptureParams): 
       ? ` near(${loadedNearTiles.length})=[${loadedNearTiles.slice(0, 12).join(',')}${loadedNearTiles.length > 12 ? ',..' : ''}]`
       : '';
   const expTilesStr =
-    useExpDiag && experimentalActiveTiles && experimentalActiveTiles.length > 0
+    experimentalRoads && experimentalActiveTiles && experimentalActiveTiles.length > 0
       ? ` expTiles=[${experimentalActiveTiles.join(',')}]`
       : '';
   const distStr = cameraDistance < 20 ? `${cameraDistance.toFixed(1)}m` : `${cameraDistance.toFixed(0)}m`;
@@ -723,7 +723,7 @@ export function renderLabDiagnosticCapture(params: LabDiagnosticCaptureParams): 
   const bridgeDumpLines = nearbyBridgeGroups.map((bi) => formatBridgeGroupSummaryLine(bi));
 
   const desnivelDumpLines: Array<{ text: string; mode: string }> = [];
-  if (experimentalRoads && params.roads.length > 0) {
+  if (useExpDiag && params.roads.length > 0) {
     const desnivelInputs: DesnivelRoadInput[] = [];
     for (let i = 0; i < params.roads.length; i++) {
       const r = params.roads[i];
