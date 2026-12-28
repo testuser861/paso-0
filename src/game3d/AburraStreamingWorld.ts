@@ -4,6 +4,14 @@ import { setDynamicDrivableSegments } from '../game/populationStreaming';
 import { StaticColliderIndex } from '../game/staticColliderIndex';
 import { shouldBuildingChunkCastShadow } from '../game/buildingShadowCull';
 import { shouldShowTileMicroDetail, shouldShowTileStreetFurniture } from './aburraPerf';
+import {
+  STREET_LAMP_ARM_REACH_M,
+  STREET_LAMP_LENS_HEIGHT_M,
+  STREET_LAMP_TARGET_REACH_M,
+  computeStreetSpotLightFade,
+  selectClosestStreetLampsInPlace,
+  type StreetLampPlacement,
+} from '../game/streetLamps';
 import type { RoadNode, RoadSegment } from '../game/types';
 import {
   BASE_CELLS_PER_SIDE,
@@ -169,6 +177,7 @@ interface TileRig {
   detailVisible: boolean;
   furnitureVisible: boolean;
   shadowsActive: boolean;
+  streetLamps: StreetLampPlacement[];
   junctionDebug?: JunctionDebugData;
   junctionSummaries?: DiagnosticJunctionSummary[];
   bridgeGroupInfoByOsmId?: Record<number, BridgeGroupInfo>;
@@ -370,6 +379,10 @@ function computeIsParkMask(
 }
 
 const _propDummy = new THREE.Object3D();
+const _lampPoolUp = new THREE.Vector3();
+const _lampPoolX = new THREE.Vector3();
+const _lampPoolZ = new THREE.Vector3();
+const _lampPoolMat = new THREE.Matrix4();
 const _sigPostMat = new THREE.Matrix4();
 const _sigLensLocalMat = new THREE.Matrix4();
 const _sigLensWorldMat = new THREE.Matrix4();
@@ -468,6 +481,18 @@ export class AburraStreamingWorld {
   private readonly lodRigs = new Map<string, LodSupertileRig>();
   private readonly buildQueue: BuildJob[] = [];
   private readonly queuedJobsByKey = new Map<string, BuildJob>();
+
+  // Nocturnal streetlamp dynamic SpotLight pool (identical to Caldas clásico)
+  private readonly lampSpotPool: THREE.SpotLight[] = [];
+  private readonly lampSpotTargets: THREE.Object3D[] = [];
+  private readonly activeStreetLampsCache: StreetLampPlacement[] = [];
+  private readonly bestLampIdx = new Int32Array(6);
+  private readonly bestLampDistSq = new Float64Array(6);
+  private streetLampCacheDirty = false;
+  private lastLampActive = false;
+  private lastLampRefX = Number.NaN;
+  private lastLampRefZ = Number.NaN;
+  private lastLampBudget = -1;
 
   // Async geometry worker pool & IndexedDB cache (enabled via options.useGeometryWorkers or options.geometryPool)
   private readonly useAsyncTileBuilds: boolean;
@@ -666,6 +691,21 @@ export class AburraStreamingWorld {
     this.rootGroup = new THREE.Group();
     this.rootGroup.name = 'aburra-streaming-world';
     this.scene.add(this.rootGroup);
+
+    // Pool of unshadowed downward-aimed SpotLights attached to closest streetlamps at night/rain
+    for (let i = 0; i < 6; i++) {
+      const spot = new THREE.SpotLight(0xffd691, 0, 32, 1.02, 0.82, 1.5);
+      spot.castShadow = false;
+      spot.matrixAutoUpdate = false;
+      const tgt = new THREE.Object3D();
+      tgt.matrixAutoUpdate = false;
+      spot.target = tgt;
+      spot.updateMatrixWorld();
+      tgt.updateMatrixWorld();
+      this.rootGroup.add(spot, tgt);
+      this.lampSpotPool.push(spot);
+      this.lampSpotTargets.push(tgt);
+    }
 
     if (this.syncPopulationSegments) {
       setDynamicSurfaceProvider(this.roadSurfaceManager);
@@ -1689,6 +1729,7 @@ export class AburraStreamingWorld {
     const furnitureMeshes: THREE.Object3D[] = [];
     let tileTrees: TileTreeInput[] = [];
     let tileIsParkMask: Uint8Array | null = null;
+    const tileStreetLamps: StreetLampPlacement[] = [];
     const spriteMaterials: THREE.SpriteMaterial[] = [];
     const textures: THREE.Texture[] = [];
     const addMesh = (
@@ -1742,6 +1783,18 @@ export class AburraStreamingWorld {
         const bulbsInst = new THREE.InstancedMesh(pGeos.lampBulbGeo, this.materials.lampBulb, count);
         lampsInst.name = 'street-lamps';
         bulbsInst.name = 'street-lamp-bulbs';
+
+        const conesInst =
+          this.materials.lampCone
+            ? new THREE.InstancedMesh(pGeos.lampConeGeo, this.materials.lampCone, count)
+            : null;
+        if (conesInst) {
+          conesInst.name = 'street-lamp-cones';
+          conesInst.renderOrder = 2;
+        }
+
+        const swIndices: number[] = [];
+        const flatIndices: number[] = [];
         for (let i = 0; i < count; i++) {
           const lp = props.streetLamps[i];
           _propDummy.position.set(lp.x, lp.y, lp.z);
@@ -1750,6 +1803,31 @@ export class AburraStreamingWorld {
           _propDummy.updateMatrix();
           lampsInst.setMatrixAt(i, _propDummy.matrix);
           bulbsInst.setMatrixAt(i, _propDummy.matrix);
+          if (conesInst) conesInst.setMatrixAt(i, _propDummy.matrix);
+
+          if (lp.hasSidewalk) swIndices.push(i);
+          else flatIndices.push(i);
+
+          // Record world-space luminaire head & road target for the dynamic SpotLight pool
+          const fx = Math.cos(lp.rotY);
+          const fz = -Math.sin(lp.rotY);
+          const wx = tile.centerX + lp.x;
+          const wz = tile.centerZ + lp.z;
+          const targetDrop = lp.hasSidewalk ? 0.06 : 0.02;
+          tileStreetLamps.push({
+            x: wx,
+            y: lp.y,
+            z: wz,
+            rotY: lp.rotY,
+            headX: wx + fx * STREET_LAMP_ARM_REACH_M,
+            headY: lp.y + STREET_LAMP_LENS_HEIGHT_M,
+            headZ: wz + fz * STREET_LAMP_ARM_REACH_M,
+            targetX: wx + fx * STREET_LAMP_TARGET_REACH_M,
+            targetY: lp.y - targetDrop,
+            targetZ: wz + fz * STREET_LAMP_TARGET_REACH_M,
+            roadClass: 2,
+            side: 1,
+          });
         }
         lampsInst.instanceMatrix.needsUpdate = true;
         bulbsInst.instanceMatrix.needsUpdate = true;
@@ -1761,6 +1839,44 @@ export class AburraStreamingWorld {
         instancedMeshes.push(lampsInst, bulbsInst);
         furnitureMeshes.push(lampsInst, bulbsInst);
         furnitureShadowCasters.push(lampsInst);
+
+        if (conesInst) {
+          conesInst.instanceMatrix.needsUpdate = true;
+          conesInst.computeBoundingSphere();
+          group.add(conesInst);
+          instancedMeshes.push(conesInst);
+          furnitureMeshes.push(conesInst);
+        }
+
+        if (this.materials.lampPool) {
+          const fillPoolInst = (
+            geo: THREE.BufferGeometry,
+            indices: number[],
+            meshName: string
+          ): void => {
+            if (indices.length === 0) return;
+            const poolInst = new THREE.InstancedMesh(geo, this.materials.lampPool!, indices.length);
+            poolInst.name = meshName;
+            poolInst.renderOrder = 1;
+            for (let pi = 0; pi < indices.length; pi++) {
+              const lp = props.streetLamps[indices[pi]];
+              _lampPoolUp.set(-(lp.slopeX ?? 0), 1, -(lp.slopeZ ?? 0)).normalize();
+              _lampPoolX.set(Math.cos(lp.rotY), 0, -Math.sin(lp.rotY));
+              _lampPoolZ.crossVectors(_lampPoolX, _lampPoolUp).normalize();
+              _lampPoolX.crossVectors(_lampPoolUp, _lampPoolZ).normalize();
+              _lampPoolMat.makeBasis(_lampPoolX, _lampPoolUp, _lampPoolZ);
+              _lampPoolMat.setPosition(lp.x, lp.y, lp.z);
+              poolInst.setMatrixAt(pi, _lampPoolMat);
+            }
+            poolInst.instanceMatrix.needsUpdate = true;
+            poolInst.computeBoundingSphere();
+            group.add(poolInst);
+            instancedMeshes.push(poolInst);
+            furnitureMeshes.push(poolInst);
+          };
+          fillPoolInst(pGeos.lampPoolSidewalkGeo, swIndices, 'street-lamp-pools-sw');
+          fillPoolInst(pGeos.lampPoolFlatGeo, flatIndices, 'street-lamp-pools-flat');
+        }
       }
 
       if (
@@ -2017,6 +2133,7 @@ export class AburraStreamingWorld {
       detailVisible: true,
       furnitureVisible: true,
       shadowsActive: this.lastShadowsEnabled,
+      streetLamps: tileStreetLamps,
       junctionDebug,
       plantaUnificadaDebug,
       junctionSummaries,
@@ -2031,6 +2148,9 @@ export class AburraStreamingWorld {
       this.attachPlantaUnificadaDebug(rig);
     }
     this.tileRigs.set(key, rig);
+    if (tileStreetLamps.length > 0) {
+      this.streetLampCacheDirty = true;
+    }
     this.shadowStateDirty = true;
     this.detailCullDirty = true;
     this.cachedPickTargets = null;
@@ -2086,6 +2206,10 @@ export class AburraStreamingWorld {
       this.invariantOverlayCounts = {};
     }
     rig.shadowCasters.length = 0;
+    if (rig.streetLamps.length > 0) {
+      rig.streetLamps.length = 0;
+      this.streetLampCacheDirty = true;
+    }
     rig.trees.length = 0;
     rig.isParkMask = null;
     if (this.treeSystem) {
@@ -3808,6 +3932,105 @@ export class AburraStreamingWorld {
     });
   }
 
+  /**
+   * Layers up to 6 unshadowed downward-aimed dynamic SpotLights onto the closest
+   * mounted streetlamps around `(refX, refZ)`, matching Caldas clásico verbatim.
+   * Zero allocations per frame; completely idle during dry daytime.
+   */
+  updateStreetLampLighting(
+    refX: number,
+    refZ: number,
+    nightAmount: number,
+    rainAmount: number,
+    maxStreetLights = 6
+  ): void {
+    const lampStrength = Math.max(nightAmount, rainAmount * 0.45);
+    const activeLightBudget = Math.max(0, Math.min(this.lampSpotPool.length, maxStreetLights));
+    if (this.streetLampCacheDirty) {
+      this.activeStreetLampsCache.length = 0;
+      this.tileRigs.forEach((rig) => {
+        if (rig.ring !== 'near' || rig.streetLamps.length === 0) return;
+        for (let i = 0; i < rig.streetLamps.length; i++) {
+          this.activeStreetLampsCache.push(rig.streetLamps[i]);
+        }
+      });
+      this.streetLampCacheDirty = false;
+      this.lastLampRefX = Number.NaN;
+    }
+
+    const lamps = this.activeStreetLampsCache;
+    const lampsActive = activeLightBudget > 0 && lampStrength > 0.1 && lamps.length > 0;
+    if (lampsActive) {
+      const movedSq =
+        (refX - this.lastLampRefX) * (refX - this.lastLampRefX) +
+        (refZ - this.lastLampRefZ) * (refZ - this.lastLampRefZ);
+      if (!this.lastLampActive || activeLightBudget !== this.lastLampBudget || movedSq > 4.0 || Number.isNaN(movedSq)) {
+        this.lastLampRefX = refX;
+        this.lastLampRefZ = refZ;
+        this.lastLampBudget = activeLightBudget;
+        selectClosestStreetLampsInPlace(
+          lamps,
+          refX,
+          refZ,
+          activeLightBudget,
+          this.bestLampIdx,
+          this.bestLampDistSq
+        );
+        for (let k = 0; k < activeLightBudget; k++) {
+          const idx = this.bestLampIdx[k];
+          if (idx < 0) continue;
+          const lp = lamps[idx];
+          const lightObj = this.lampSpotPool[k];
+          const targetObj = this.lampSpotTargets[k];
+          if (
+            Math.abs(lightObj.position.x - lp.headX) > 0.01 ||
+            Math.abs(lightObj.position.y - lp.headY) > 0.01 ||
+            Math.abs(lightObj.position.z - lp.headZ) > 0.01
+          ) {
+            lightObj.position.set(lp.headX, lp.headY, lp.headZ);
+            lightObj.updateMatrix();
+            lightObj.updateMatrixWorld(true);
+          }
+          if (
+            Math.abs(targetObj.position.x - lp.targetX) > 0.01 ||
+            Math.abs(targetObj.position.y - lp.targetY) > 0.01 ||
+            Math.abs(targetObj.position.z - lp.targetZ) > 0.01
+          ) {
+            targetObj.position.set(lp.targetX, lp.targetY, lp.targetZ);
+            targetObj.updateMatrix();
+            targetObj.updateMatrixWorld(true);
+          }
+        }
+      }
+
+      const baseSpotIntensity = lampStrength * 48.0;
+      for (let k = 0; k < this.lampSpotPool.length; k++) {
+        let nextInt = 0;
+        if (k < activeLightBudget) {
+          const idx = this.bestLampIdx[k];
+          if (idx >= 0) {
+            const lp = lamps[idx];
+            const dx = lp.headX - refX;
+            const dz = lp.headZ - refZ;
+            nextInt = baseSpotIntensity * computeStreetSpotLightFade(dx * dx + dz * dz, 20, 58);
+          }
+        }
+        if (Math.abs(this.lampSpotPool[k].intensity - nextInt) > 0.05) {
+          this.lampSpotPool[k].intensity = nextInt;
+        }
+      }
+      this.lastLampActive = true;
+    } else if (this.lastLampActive || activeLightBudget === 0) {
+      for (let k = 0; k < this.lampSpotPool.length; k++) {
+        if (this.lampSpotPool[k].intensity !== 0) {
+          this.lampSpotPool[k].intensity = 0;
+        }
+      }
+      this.lastLampActive = false;
+      this.lastLampBudget = activeLightBudget;
+    }
+  }
+
   setTreeLodScale(scale: number): void {
     this.treeSystem?.setLodScale(scale);
   }
@@ -4034,6 +4257,15 @@ export class AburraStreamingWorld {
       this.treeSystem = null;
       this.ownsTreeSystem = false;
     }
+    for (let i = 0; i < this.lampSpotPool.length; i++) {
+      this.rootGroup.remove(this.lampSpotPool[i]);
+      this.rootGroup.remove(this.lampSpotTargets[i]);
+      this.lampSpotPool[i].dispose();
+    }
+    this.lampSpotPool.length = 0;
+    this.lampSpotTargets.length = 0;
+    this.activeStreetLampsCache.length = 0;
+
     this.scene.remove(this.rootGroup);
     if (this.ownsMaterials) {
       this.materials.dispose();

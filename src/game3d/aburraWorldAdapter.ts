@@ -225,6 +225,8 @@ function createDummyPrecompileGroup(materials: AburraMaterialBundle): {
     materials.midRetainingWalls,
     materials.midWater,
     materials.midRail,
+    materials.lampCone,
+    materials.lampPool,
   ];
   const seen = new Set<THREE.Material>();
   for (let i = 0; i < matList.length; i++) {
@@ -841,14 +843,18 @@ export function createValleWorldProps3D(
       beaconColor: string,
       _nearbyRingXZ: { x: number; z: number } | null,
       nightAmount: number,
-      _playerXZ?: { x: number; z: number },
-      rainAmount = 0
+      playerXZ?: { x: number; z: number },
+      rainAmount = 0,
+      maxStreetLights = 6
     ) {
       lastTimeSec = timeSec;
       lastNightAmount = nightAmount;
       lastRainAmount = rainAmount;
       materials.updateEnvironment?.(timeSec, nightAmount, rainAmount);
       syncTreeEnv();
+      const refX = playerXZ?.x ?? lastFocusX;
+      const refZ = playerXZ?.z ?? lastFocusZ;
+      world.updateStreetLampLighting(refX, refZ, nightAmount, rainAmount, maxStreetLights);
       if (beaconTarget) {
         const origin = streamer.getManifest()?.origin ?? ABURRA_VALLEY_ORIGIN;
         const mPerDegLng = 111320 * Math.cos((origin.lat * Math.PI) / 180);

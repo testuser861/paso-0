@@ -284,6 +284,12 @@ export interface TileOrientedPropInstance {
   y: number;
   z: number;
   rotY: number;
+  /** True when mounted on a raised sidewalk curb (uses stepped light pool). */
+  hasSidewalk?: boolean;
+  /** Longitudinal terrain/road slope gradient dy/dx for tilting ground pools on hills. */
+  slopeX?: number;
+  /** Longitudinal terrain/road slope gradient dy/dz for tilting ground pools on hills. */
+  slopeZ?: number;
 }
 
 export interface TilePropPlacements {

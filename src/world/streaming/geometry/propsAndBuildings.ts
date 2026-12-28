@@ -258,6 +258,7 @@ import {
 import { sampleLocalTileHeightY } from './terrain';
 import { pointInPolyXZ } from './terrainGrading';
 import { buildPlazaPolygonChecker } from './roadsAndJunctions';
+import { generateAburraTileStreetLamps } from '../aburraStreetLamps';
 
 export function hashPropSeed(osmId: number, idx: number): number {
   let h = (Math.imul(osmId | 0, 374761393) + Math.imul(idx + 1, 668265263)) | 0;
@@ -385,11 +386,18 @@ export function resolveTrafficSignalElevationY(
   return gradedY;
 }
 
+export interface TileStreetLampContext {
+  roadProfiles: ReadonlyArray<ConformedRoadProfile>;
+  sidewalkWidthM: number;
+  bridgeSidewalkWidthM: number;
+}
+
 export function buildTilePropPlacements(
   tile: TileData,
   grid: DecodedHeightGrid,
   tileSizeM: number,
-  signalElevContext?: TrafficSignalElevationContext
+  signalElevContext?: TrafficSignalElevationContext,
+  streetLampContext?: TileStreetLampContext
 ): TilePropPlacements {
   const trees: TileTreeInstance[] = [];
   const rawTrees = tile.trees ?? [];
@@ -446,18 +454,30 @@ export function buildTilePropPlacements(
     }
   }
 
-  const streetLamps: TileOrientedPropInstance[] = [];
-  const rawLamps = tile.streetLamps ?? [];
-  for (let i = 0; i < rawLamps.length; i++) {
-    const lp = rawLamps[i];
-    const x = lp.xDm * 0.1;
-    const z = lp.zDm * 0.1;
-    streetLamps.push({
-      x,
-      y: sampleLocalTileHeightY(grid, tileSizeM, x, z),
-      z,
-      rotY: findNearestRoadOrientation(x, z, tile.renderRoads, 'toward'),
+  let streetLamps: TileOrientedPropInstance[];
+  if (streetLampContext) {
+    streetLamps = generateAburraTileStreetLamps({
+      tile,
+      roadProfiles: streetLampContext.roadProfiles,
+      gradedGrid: grid,
+      tileSizeM,
+      sidewalkWidthM: streetLampContext.sidewalkWidthM,
+      bridgeSidewalkWidthM: streetLampContext.bridgeSidewalkWidthM,
     });
+  } else {
+    streetLamps = [];
+    const rawLamps = tile.streetLamps ?? [];
+    for (let i = 0; i < rawLamps.length; i++) {
+      const lp = rawLamps[i];
+      const x = lp.xDm * 0.1;
+      const z = lp.zDm * 0.1;
+      streetLamps.push({
+        x,
+        y: sampleLocalTileHeightY(grid, tileSizeM, x, z),
+        z,
+        rotY: findNearestRoadOrientation(x, z, tile.renderRoads, 'toward'),
+      });
+    }
   }
 
   const trafficSignals: TileOrientedPropInstance[] = [];

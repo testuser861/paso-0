@@ -2,8 +2,10 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import {
   STREET_LAMP_ARM_REACH_M,
+  STREET_LAMP_CURB_OFFSET_M,
   STREET_LAMP_LENS_HEIGHT_M,
 } from '../game/streetLamps';
+import { SIDEWALK_CURB_HEIGHT_M } from '../world/streaming/geometry/common';
 
 function normalizeForMerge(g: THREE.BufferGeometry): THREE.BufferGeometry {
   const nonIndexed = g.index ? g.toNonIndexed() : g;
@@ -47,6 +49,9 @@ export interface AburraPropGeometries {
   crownLoGeo: THREE.BufferGeometry;
   lampPoleGeo: THREE.BufferGeometry;
   lampBulbGeo: THREE.BufferGeometry;
+  lampConeGeo: THREE.BufferGeometry;
+  lampPoolSidewalkGeo: THREE.BufferGeometry;
+  lampPoolFlatGeo: THREE.BufferGeometry;
   sigPostIronGeo: THREE.BufferGeometry;
   sigTrimGeo: THREE.BufferGeometry;
   sigLensGeo: THREE.BufferGeometry;
@@ -136,6 +141,45 @@ export function createAburraPropGeometries(): AburraPropGeometries {
   lampBulbGeo.rotateZ(-0.09);
   lampBulbGeo.translate(STREET_LAMP_ARM_REACH_M + 0.04, STREET_LAMP_LENS_HEIGHT_M + 0.005, 0);
 
+  // Subtle downward volumetric glow cone matching Caldas clásico (worldProps3d.ts)
+  const coneHeight = STREET_LAMP_LENS_HEIGHT_M - 0.1;
+  const lampConeGeo = new THREE.CylinderGeometry(0.24, 2.75, coneHeight, 12, 1, true);
+  const conePos = lampConeGeo.attributes.position as THREE.BufferAttribute;
+  const coneFade = new Float32Array(conePos.count);
+  for (let vi = 0; vi < conePos.count; vi++) {
+    const vy = conePos.getY(vi);
+    coneFade[vi] = Math.max(0, Math.min(1, (vy + coneHeight * 0.5) / coneHeight));
+  }
+  lampConeGeo.setAttribute('aConeT', new THREE.BufferAttribute(coneFade, 1));
+  lampConeGeo.translate(0, -coneHeight * 0.5, 0);
+  lampConeGeo.rotateZ(0.11);
+  lampConeGeo.translate(STREET_LAMP_ARM_REACH_M + 0.04, STREET_LAMP_LENS_HEIGHT_M - 0.02, 0);
+
+  // Ground light pool geometries sharing one continuous elliptical UV space centered over the lane
+  const poolCX = 2.15;
+  const poolRX = 5.65;
+  const poolRZ = 8.8;
+  const makePoolQuad = (xMin: number, xMax: number, yVal: number): THREE.BufferGeometry => {
+    const g = new THREE.PlaneGeometry(xMax - xMin, poolRZ * 2);
+    g.rotateX(-Math.PI / 2);
+    g.translate((xMin + xMax) * 0.5, yVal, 0);
+    const pos = g.attributes.position as THREE.BufferAttribute;
+    const uv = g.attributes.uv as THREE.BufferAttribute;
+    for (let vi = 0; vi < pos.count; vi++) {
+      uv.setXY(vi, 0.5 + (pos.getX(vi) - poolCX) / (poolRX * 2), 0.5 + pos.getZ(vi) / (poolRZ * 2));
+    }
+    uv.needsUpdate = true;
+    return normalizeForMerge(g);
+  };
+  // Relative to sidewalk pole base (y = roadY + SIDEWALK_CURB_HEIGHT_M)
+  const swQuad = makePoolQuad(-2.0, STREET_LAMP_CURB_OFFSET_M - 0.08, 0.022);
+  const rdQuad = makePoolQuad(STREET_LAMP_CURB_OFFSET_M + 0.04, 7.8, -SIDEWALK_CURB_HEIGHT_M + 0.032);
+  const lampPoolSidewalkGeo = mergeGeometries([swQuad, rdQuad], false);
+  swQuad.dispose();
+  rdQuad.dispose();
+  // Relative to highway/bridge/service pole base (y = roadY + 0.02..0.04)
+  const lampPoolFlatGeo = makePoolQuad(-1.8, 7.8, 0.025);
+
   // Traffic signal pole + cantilever arm + housing + yellow trim + lenses
   const sigIronParts: THREE.BufferGeometry[] = [];
   const sPost = new THREE.CylinderGeometry(0.11, 0.15, 5.4, 8);
@@ -160,6 +204,9 @@ export function createAburraPropGeometries(): AburraPropGeometries {
     crownLoGeo,
     lampPoleGeo,
     lampBulbGeo,
+    lampConeGeo,
+    lampPoolSidewalkGeo,
+    lampPoolFlatGeo,
     sigPostIronGeo,
     sigTrimGeo,
     sigLensGeo,
@@ -169,6 +216,9 @@ export function createAburraPropGeometries(): AburraPropGeometries {
       crownLoGeo.dispose();
       lampPoleGeo.dispose();
       lampBulbGeo.dispose();
+      lampConeGeo.dispose();
+      lampPoolSidewalkGeo.dispose();
+      lampPoolFlatGeo.dispose();
       sigPostIronGeo.dispose();
       sigTrimGeo.dispose();
       sigLensGeo.dispose();

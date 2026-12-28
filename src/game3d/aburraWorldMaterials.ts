@@ -40,6 +40,8 @@ export interface AburraMaterialBundle {
   treeCrown?: THREE.Material;
   iron?: THREE.Material;
   lampBulb?: THREE.Material;
+  lampCone?: THREE.Material;
+  lampPool?: THREE.Material;
   signalTrim?: THREE.Material;
   signalLens?: THREE.Material;
   // Lightweight Lambert/opaque materials for distant `mid` tiles (>= 750m away)
@@ -423,6 +425,126 @@ export function createAburraWorldMaterials(
       roughness: 0.2,
     })
   );
+  const lampConeOpacityUniform = { value: 0.0 };
+  const lampPoolOpacityUniform = { value: 0.0 };
+  const lampCone = track(
+    new THREE.ShaderMaterial({
+      uniforms: {
+        uColor: { value: new THREE.Color(0xffd27a) },
+        uOpacity: lampConeOpacityUniform,
+        uFadeStart: { value: 24.0 },
+        uFadeEnd: { value: 58.0 },
+      },
+      vertexShader: /* glsl */ `
+        attribute float aConeT;
+        varying float vConeT;
+        varying vec3 vNormalView;
+        varying vec3 vViewPos;
+        varying float vCamDist;
+        void main() {
+          vConeT = aConeT;
+          vec4 worldPos = vec4(position, 1.0);
+          #ifdef USE_INSTANCING
+            worldPos = instanceMatrix * worldPos;
+          #endif
+          vec4 wp = modelMatrix * worldPos;
+          vCamDist = length(cameraPosition - wp.xyz);
+          vec4 mvPos = viewMatrix * wp;
+          vViewPos = -mvPos.xyz;
+          vec3 nrm = normal;
+          #ifdef USE_INSTANCING
+            nrm = mat3(instanceMatrix) * nrm;
+          #endif
+          vNormalView = normalize(normalMatrix * nrm);
+          gl_Position = projectionMatrix * mvPos;
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        uniform vec3 uColor;
+        uniform float uOpacity;
+        uniform float uFadeStart;
+        uniform float uFadeEnd;
+        varying float vConeT;
+        varying vec3 vNormalView;
+        varying vec3 vViewPos;
+        varying float vCamDist;
+        void main() {
+          float camFade = 1.0 - smoothstep(uFadeStart, uFadeEnd, vCamDist);
+          if (camFade < 0.005) discard;
+          vec3 viewDir = normalize(vViewPos);
+          float edgeFade = pow(clamp(abs(dot(normalize(vNormalView), viewDir)), 0.0, 1.0), 1.9);
+          float vertFade = pow(vConeT, 1.85) * smoothstep(0.0, 0.22, vConeT);
+          float topSoft = smoothstep(1.0, 0.94, vConeT);
+          float alpha = edgeFade * vertFade * (0.65 + 0.35 * topSoft) * uOpacity * camFade;
+          if (alpha < 0.002) discard;
+          gl_FragColor = vec4(uColor * alpha, 1.0);
+        }
+      `,
+      transparent: true,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.FrontSide,
+    })
+  );
+  lampCone.visible = false;
+
+  const lampPool = track(
+    new THREE.ShaderMaterial({
+      uniforms: {
+        uColor: { value: new THREE.Color(0xffc96b) },
+        uCoreColor: { value: new THREE.Color(0xffe4a8) },
+        uOpacity: lampPoolOpacityUniform,
+        uFadeStart: { value: 210.0 },
+        uFadeEnd: { value: 380.0 },
+      },
+      vertexShader: /* glsl */ `
+        varying vec2 vUv;
+        varying float vCamDist;
+        void main() {
+          vUv = uv;
+          vec4 worldPos = vec4(position, 1.0);
+          #ifdef USE_INSTANCING
+            worldPos = instanceMatrix * worldPos;
+          #endif
+          vec4 wp = modelMatrix * worldPos;
+          vCamDist = length(cameraPosition - wp.xyz);
+          gl_Position = projectionMatrix * viewMatrix * wp;
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        uniform vec3 uColor;
+        uniform vec3 uCoreColor;
+        uniform float uOpacity;
+        uniform float uFadeStart;
+        uniform float uFadeEnd;
+        varying vec2 vUv;
+        varying float vCamDist;
+        void main() {
+          float camFade = 1.0 - smoothstep(uFadeStart, uFadeEnd, vCamDist);
+          if (camFade < 0.005) discard;
+          vec2 p = (vUv - 0.5) * 2.0;
+          float r2 = dot(p, p);
+          if (r2 >= 1.0) discard;
+          float r = sqrt(r2);
+          float core = exp(-r2 * 4.2);
+          float spread = (1.0 - r);
+          float glow = (core * 0.58 + spread * spread * 0.44) * smoothstep(1.0, 0.72, r);
+          float alpha = glow * uOpacity * camFade;
+          if (alpha < 0.002) discard;
+          vec3 col = mix(uColor, uCoreColor, core * 0.5);
+          gl_FragColor = vec4(col * alpha, 1.0);
+        }
+      `,
+      transparent: true,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -6,
+      polygonOffsetUnits: -6,
+      side: THREE.FrontSide,
+    })
+  );
+  lampPool.visible = false;
   const signalTrim = track(
     new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.45 })
   );
@@ -756,6 +878,8 @@ export function createAburraWorldMaterials(
     treeCrown,
     iron,
     lampBulb,
+    lampCone,
+    lampPool,
     signalTrim,
     signalLens,
     midTerrain,
@@ -783,6 +907,12 @@ export function createAburraWorldMaterials(
           lastNightBucket = nightBucket;
           nightBlendUniform.value = nightAmount;
           lampBulb.emissiveIntensity = 0.35 + nightAmount * 3.65 + rainAmount * 0.7;
+          const coneOpacity = Math.min(0.24, nightAmount * 0.19 + rainAmount * 0.065);
+          lampConeOpacityUniform.value = coneOpacity;
+          lampCone.visible = coneOpacity > 0.005;
+          const poolOpacity = Math.min(0.42, nightAmount * 0.34 + rainAmount * 0.11);
+          lampPoolOpacityUniform.value = poolOpacity;
+          lampPool.visible = poolOpacity > 0.005;
 
           const dryRoadEnv = 0.20 * (1 - nightAmount * 0.55);
           const roadEnv = dryRoadEnv + rainAmount * (1.35 - dryRoadEnv);

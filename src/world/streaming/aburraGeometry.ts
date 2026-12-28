@@ -2155,7 +2155,12 @@ function buildTileNearGeometryBundleInternal(
           sidewalkWidthM: SIDEWALK_WIDTH_M,
           maxVehicularRoadClass: MAX_VEHICULAR_ROAD_CLASS,
         }
-      : undefined
+      : undefined,
+    {
+      roadProfiles,
+      sidewalkWidthM: SIDEWALK_WIDTH_M,
+      bridgeSidewalkWidthM: BRIDGE_SIDEWALK_WIDTH_M,
+    }
   );
   const junctionDebug = buildJunctionDebugData(junctionNetwork.junctions);
 
