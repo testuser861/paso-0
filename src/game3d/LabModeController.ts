@@ -31,6 +31,7 @@ import {
   renderLabDiagnosticCapture,
   type LabDiagnosticCaptureResult,
 } from './labDiagnosticRenderer';
+import type { LabCaptureMode } from '../world/streaming/tunnelDiagnostics';
 import {
   LAB_DEFAULT_CAMERA_NEAR,
   clampLabCameraYOffset,
@@ -819,7 +820,7 @@ export class LabModeController {
    * Captures a high-contrast annotated PNG of the current Lab Mode view with all
    * visible road metadata, centerlines, junctions, conflicts, and a code dump footer.
    */
-  captureDiagnosticScreenshot(): LabDiagnosticCaptureResult | null {
+  captureDiagnosticScreenshot(mode: LabCaptureMode = 'all'): LabDiagnosticCaptureResult | null {
     const cam = this.adapter.getActiveCamera();
     if (!(cam instanceof THREE.PerspectiveCamera)) {
       this.setError('No hay cámara activa para capturar.');
@@ -917,9 +918,14 @@ export class LabModeController {
         experimentalActiveTiles: diag.experimentalActiveTiles,
         dtmAvailable: diag.dtmAvailable,
         seamSummaryNearTarget,
+        captureMode: mode,
+        tunnelDiagnostics: diag.tunnelDiagnostics,
+        depressedRoadOsmIds: diag.depressedRoadOsmIds,
       });
       this.setStatus(
-        `Captura lista: ${res.visibleRoadCount} vías, ${res.junctionCount} cruces, ${res.conflictCount} conflictos.`
+        mode === 'tunnels'
+          ? `Captura túneles y deprimidos lista: ${res.visibleRoadCount} vías subterráneas/deprimidas, ${res.junctionCount} cruces, ${res.conflictCount} conflictos.`
+          : `Captura lista: ${res.visibleRoadCount} vías, ${res.junctionCount} cruces, ${res.conflictCount} conflictos.`
       );
       return res;
     } catch (err) {

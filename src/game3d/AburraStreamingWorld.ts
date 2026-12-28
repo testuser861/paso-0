@@ -70,6 +70,7 @@ import {
 } from '../world/streaming/labDiagnosticCapture';
 import { filterDiagnosticJunctionsExperimental } from '../world/streaming/experimentalRoads';
 import type { PlantaUnificadaDebugData } from '../world/streaming/experimental/plantaUnificada';
+import type { TileTunnelDiagnostics } from '../world/streaming/tunnelDiagnostics';
 import { sampleHeightGridBilinear } from '../world/streaming/aburraReaders';
 import type { AburraLatLng, DecodedGraphBin, DecodedHeightGrid, SupertileRing, TileData, TileRing } from '../world/streaming/types';
 import type { AburraMaterialBundle } from './aburraWorldMaterials';
@@ -168,6 +169,7 @@ interface TileRig {
   debugGroup?: THREE.Group;
   debugGeometries?: THREE.BufferGeometry[];
   plantaUnificadaDebug?: PlantaUnificadaDebugData;
+  tunnelDiagnostics?: TileTunnelDiagnostics;
   plantaGroup?: THREE.Group;
   plantaGeometries?: THREE.BufferGeometry[];
   invariantGroup?: THREE.Group;
@@ -1797,6 +1799,7 @@ export class AburraStreamingWorld {
     let junctionSummaries: DiagnosticJunctionSummary[] | undefined;
     let bridgeGroupInfoByOsmId: Record<number, BridgeGroupInfo> | undefined;
     let solvedRoadProfilesByOsmId: Record<number, number[][]> | undefined;
+    let tunnelDiagnostics: TileTunnelDiagnostics | undefined;
 
     const terrainGeom = this.trackGeometry(createIndexedBufferGeometry(bundle.terrain));
     geometries.push(terrainGeom);
@@ -1829,6 +1832,7 @@ export class AburraStreamingWorld {
       }
       bridgeGroupInfoByOsmId = bundle.bridgeGroupInfoByOsmId ?? undefined;
       solvedRoadProfilesByOsmId = bundle.solvedRoadProfilesByOsmId ?? undefined;
+      tunnelDiagnostics = bundle.tunnelDiagnostics ?? undefined;
       this.roadSurfaceManager.insertTile(deserializeSurfaceIndex(bundle.surfaceIndex));
       hasSurfaceIndex = true;
 
@@ -1961,6 +1965,7 @@ export class AburraStreamingWorld {
       junctionSummaries,
       bridgeGroupInfoByOsmId,
       solvedRoadProfilesByOsmId,
+      tunnelDiagnostics,
     };
     if (this.showJunctions && junctionDebug) {
       this.attachJunctionDebug(rig);
@@ -3038,12 +3043,16 @@ export class AburraStreamingWorld {
     loadedNearTiles: string[];
     experimentalActiveTiles: string[];
     dtmAvailable: boolean;
+    tunnelDiagnostics: TileTunnelDiagnostics[];
+    depressedRoadOsmIds: Set<number>;
   } {
     const manifest = this.streamer.getManifest();
     const roads: DiagnosticRoadInput[] = [];
     const junctionDebugs: Array<{ tileKey: string; centerX: number; centerZ: number; debug: JunctionDebugData }> = [];
     const junctionSummaries: DiagnosticJunctionSummary[] = [];
     const bridgeInfosByOsmId = new Map<number, BridgeGroupInfo>();
+    const tunnelDiagnostics: TileTunnelDiagnostics[] = [];
+    const depressedRoadOsmIds = new Set<number>();
     const loadedNearTiles: string[] = [];
     const experimentalActiveTiles = this.experimentalRoadsGlobal
       ? Array.from(this.tileRigs.keys()).sort()
@@ -3060,6 +3069,8 @@ export class AburraStreamingWorld {
         loadedNearTiles,
         experimentalActiveTiles,
         dtmAvailable,
+        tunnelDiagnostics,
+        depressedRoadOsmIds,
       };
     }
 
@@ -3088,6 +3099,12 @@ export class AburraStreamingWorld {
           if (Number.isFinite(id) && !bridgeInfosByOsmId.has(id)) {
             bridgeInfosByOsmId.set(id, info);
           }
+        }
+      }
+      if (rig.tunnelDiagnostics) {
+        tunnelDiagnostics.push(rig.tunnelDiagnostics);
+        for (let di = 0; di < rig.tunnelDiagnostics.depressedOsmIds.length; di++) {
+          depressedRoadOsmIds.add(rig.tunnelDiagnostics.depressedOsmIds[di]);
         }
       }
 
@@ -3208,6 +3225,8 @@ export class AburraStreamingWorld {
       loadedNearTiles,
       experimentalActiveTiles,
       dtmAvailable,
+      tunnelDiagnostics,
+      depressedRoadOsmIds,
     };
   }
 

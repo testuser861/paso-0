@@ -42,6 +42,7 @@ import {
 } from 'lucide-react';
 import type { LabModeController, LabUiSnapshot } from '../game3d/LabModeController';
 import type { LabDiagnosticCaptureResult } from '../game3d/labDiagnosticRenderer';
+import type { LabCaptureMode } from '../world/streaming/tunnelDiagnostics';
 import {
   LAB_ROAD_TYPES,
   getRoadPreset,
@@ -118,7 +119,7 @@ export const LabModeOverlay: React.FC<LabModeOverlayProps> = ({
   onExit,
 }) => {
   const [tileInput, setTileInput] = useState(snapshot.activeTileKey);
-  const [openMenu, setOpenMenu] = useState<'none' | 'map' | 'view' | 'changes'>('none');
+  const [openMenu, setOpenMenu] = useState<'none' | 'map' | 'view' | 'changes' | 'capture'>('none');
   const [showSnapOptions, setShowSnapOptions] = useState(false);
   const [showBuildCustom, setShowBuildCustom] = useState(false);
   const [showHeightsPanel, setShowHeightsPanel] = useState(false);
@@ -131,12 +132,12 @@ export const LabModeOverlay: React.FC<LabModeOverlayProps> = ({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const tunnelTpIndexRef = useRef(0);
 
-  const handleTakeDiagnosticCapture = () => {
+  const handleTakeDiagnosticCapture = (mode: LabCaptureMode = 'all') => {
     setCapturing(true);
     setCaptureFeedback(null);
     setOpenMenu('none');
     try {
-      const res = controller.captureDiagnosticScreenshot();
+      const res = controller.captureDiagnosticScreenshot(mode);
       if (res) {
         setDiagnosticCapture(res);
       }
@@ -423,7 +424,7 @@ export const LabModeOverlay: React.FC<LabModeOverlayProps> = ({
     e.stopPropagation();
   };
 
-  const toggleMenu = (target: 'map' | 'view' | 'changes') => {
+  const toggleMenu = (target: 'map' | 'view' | 'changes' | 'capture') => {
     setOpenMenu((cur) => (cur === target ? 'none' : target));
   };
 
@@ -489,13 +490,20 @@ export const LabModeOverlay: React.FC<LabModeOverlayProps> = ({
       >
         <button
           type="button"
-          onClick={handleTakeDiagnosticCapture}
+          data-testid="lab-capture-menu-btn"
+          onClick={() => toggleMenu('capture')}
           disabled={capturing}
-          title="Tomar captura con datos técnicos de todas las vías visibles (P)"
-          className="flex items-center gap-2 px-3.5 py-2 rounded-2xl border backdrop-blur-md shadow-lg text-sm font-semibold transition-all cursor-pointer whitespace-nowrap shrink-0 bg-cyan-500/20 border-cyan-400/50 hover:bg-cyan-500/35 text-cyan-100 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300"
+          aria-expanded={openMenu === 'capture'}
+          title="Elegir tipo de captura diagnóstica"
+          className={`flex items-center gap-1.5 px-3.5 py-2 rounded-2xl border backdrop-blur-md shadow-lg text-sm font-semibold transition-all cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300 ${
+            openMenu === 'capture'
+              ? 'bg-cyan-500/90 border-cyan-200/80 text-slate-950'
+              : 'bg-cyan-500/20 border-cyan-400/50 hover:bg-cyan-500/35 text-cyan-100'
+          }`}
         >
           <Camera className="w-4 h-4 shrink-0" />
           <span>{capturing ? 'Capturando…' : 'Captura'}</span>
+          <ChevronDown className={`w-3.5 h-3.5 shrink-0 transition-transform ${openMenu === 'capture' ? 'rotate-180' : ''}`} />
         </button>
 
         <button
@@ -702,6 +710,60 @@ export const LabModeOverlay: React.FC<LabModeOverlayProps> = ({
               <span className="w-2.5 h-2.5 rounded-sm bg-[#243b5a] inline-block" /> Mapa
             </span>
           </div>
+        </div>
+      )}
+
+      {/* Capture Mode Popover */}
+      {openMenu === 'capture' && (
+        <div
+          data-testid="lab-capture-popover"
+          className={`fixed top-18 right-4 w-72 p-4 space-y-2.5 ${panelClass}`}
+          onPointerDown={stopProp}
+          onWheel={stopProp}
+        >
+          <div className="flex items-center justify-between">
+            <h3 className="text-sm font-bold text-white">Tipo de captura</h3>
+            <button
+              type="button"
+              onClick={() => setOpenMenu('none')}
+              className="p-1 rounded-lg hover:bg-white/10 text-slate-300 cursor-pointer"
+              aria-label="Cerrar captura"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          <button
+            type="button"
+            data-testid="lab-capture-all-btn"
+            disabled={capturing}
+            onClick={() => handleTakeDiagnosticCapture('all')}
+            className="w-full flex items-start gap-3 p-3 rounded-xl border bg-cyan-500/15 hover:bg-cyan-500/25 border-cyan-400/45 text-left transition-colors cursor-pointer disabled:opacity-50"
+          >
+            <Camera className="w-4 h-4 text-cyan-300 shrink-0 mt-0.5" />
+            <div className="min-w-0">
+              <div className="text-xs font-bold text-cyan-100">Todas las vías</div>
+              <div className="text-[11px] text-slate-300 leading-snug">
+                Incluye vías, cruces, puentes y conflictos visibles.
+              </div>
+            </div>
+          </button>
+
+          <button
+            type="button"
+            data-testid="lab-capture-tunnels-btn"
+            disabled={capturing}
+            onClick={() => handleTakeDiagnosticCapture('tunnels')}
+            className="w-full flex items-start gap-3 p-3 rounded-xl border bg-purple-500/15 hover:bg-purple-500/25 border-purple-400/50 text-left transition-colors cursor-pointer disabled:opacity-50"
+          >
+            <Route className="w-4 h-4 text-purple-300 shrink-0 mt-0.5" />
+            <div className="min-w-0">
+              <div className="text-xs font-bold text-purple-100">Túneles y deprimidos</div>
+              <div className="text-[11px] text-slate-300 leading-snug">
+                Ignora vías sobre tierra; incluye portales, gálibo, perfiles, cadenas y muros de trinchera.
+              </div>
+            </div>
+          </button>
         </div>
       )}
 
@@ -1898,19 +1960,31 @@ export const LabModeOverlay: React.FC<LabModeOverlayProps> = ({
           aria-modal="true"
           aria-label="Captura diagnóstica de vías"
         >
-          <div className="flex flex-col w-full max-w-6xl max-h-[92vh] rounded-2xl bg-[#0b1120] border border-cyan-400/40 shadow-2xl overflow-hidden">
+          <div
+            className={`flex flex-col w-full max-w-6xl max-h-[92vh] rounded-2xl bg-[#0b1120] border shadow-2xl overflow-hidden ${
+              diagnosticCapture.captureMode === 'tunnels' ? 'border-purple-400/50' : 'border-cyan-400/40'
+            }`}
+          >
             <div className="flex items-center justify-between gap-3 px-4 py-3 border-b border-white/10">
               <div className="flex flex-wrap items-center gap-2 min-w-0">
-                {diagnosticCapture.viewKind === 'zenital' ? (
+                {diagnosticCapture.captureMode === 'tunnels' ? (
+                  <Route className="w-4 h-4 text-purple-300 shrink-0" />
+                ) : diagnosticCapture.viewKind === 'zenital' ? (
                   <Compass className="w-4 h-4 text-emerald-300 shrink-0" />
                 ) : (
                   <Camera className="w-4 h-4 text-cyan-300 shrink-0" />
                 )}
                 <h2 className="text-sm font-bold text-white whitespace-nowrap">
-                  {diagnosticCapture.viewKind === 'zenital' ? 'Captura cenital (N↑)' : 'Captura diagnóstica'}
+                  {diagnosticCapture.captureMode === 'tunnels'
+                    ? 'Captura: Túneles y deprimidos'
+                    : diagnosticCapture.viewKind === 'zenital'
+                      ? 'Captura cenital (N↑)'
+                      : 'Captura diagnóstica'}
                 </h2>
                 <span className="text-xs text-slate-300 tabular-nums whitespace-nowrap">
-                  {diagnosticCapture.visibleRoadCount} vías · {diagnosticCapture.junctionCount} cruces ·{' '}
+                  {diagnosticCapture.visibleRoadCount}{' '}
+                  {diagnosticCapture.captureMode === 'tunnels' ? 'vías subt./depr.' : 'vías'} ·{' '}
+                  {diagnosticCapture.junctionCount} cruces ·{' '}
                   <span className={diagnosticCapture.conflictCount > 0 ? 'text-rose-300 font-semibold' : 'text-emerald-300'}>
                     {diagnosticCapture.conflictCount} conflictos
                   </span>
@@ -1937,7 +2011,11 @@ export const LabModeOverlay: React.FC<LabModeOverlayProps> = ({
             <div className="flex-1 overflow-auto bg-[#050811] p-3 flex items-start justify-center">
               <img
                 src={diagnosticCapture.dataUrl}
-                alt="Captura diagnóstica de las vías visibles con metadatos"
+                alt={
+                  diagnosticCapture.captureMode === 'tunnels'
+                    ? 'Captura diagnóstica exclusiva del sistema de túneles y vías deprimidas'
+                    : 'Captura diagnóstica de las vías visibles con metadatos'
+                }
                 className="max-w-full h-auto rounded-lg border border-white/10 shadow-xl"
               />
             </div>

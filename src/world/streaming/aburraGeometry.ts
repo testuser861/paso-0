@@ -114,6 +114,10 @@ import {
   computeAndenesPlantaPolygonsMm,
 } from './experimental/andenesPlanta';
 import {
+  buildTileTunnelDiagnostics,
+  type TileTunnelDiagnostics,
+} from './tunnelDiagnostics';
+import {
   collectDepressedTrenchContainmentPolylines,
   collectOverpassAndClosingWallPolylines,
   lowerTerrainUnderFinalSurfaces,
@@ -1601,6 +1605,26 @@ export function buildTileNearGeometryBundle(
     });
   }
 
+  let tunnelDiagnostics: TileTunnelDiagnostics | null = null;
+  if (useExp) {
+    const depOsmIds = new Set<number>();
+    if (expDepressedProfiles && expDepressedProfiles.size > 0) {
+      expDepressedProfiles.forEach((pi) => {
+        const dp = roadProfiles[pi];
+        if (dp) depOsmIds.add(dp.road.osmId);
+      });
+    }
+    tunnelDiagnostics = buildTileTunnelDiagnostics({
+      tileKey: tile.id,
+      tileCenterX: tile.centerX,
+      tileCenterZ: tile.centerZ,
+      expTunnels,
+      expTunnelGeom,
+      depressedOsmIds: depOsmIds,
+      wallPolylines,
+    });
+  }
+
   return {
     terrain,
     roads: finalRoads,
@@ -1634,6 +1658,7 @@ export function buildTileNearGeometryBundle(
     solvedRoadProfilesByOsmId,
     plantaUnificada,
     plantaUnificadaDebug,
+    tunnelDiagnostics,
     diagnostics: {
       unjustifiedHighBridgeCount,
       bridgeCount,

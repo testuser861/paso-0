@@ -38,6 +38,7 @@ import {
   type JunctionDebugData,
   type ProfileEndpointBinding,
 } from '../roadJunctions';
+import type { TileTunnelDiagnostics } from '../tunnelDiagnostics';
 import {
   buildLinearWaterChannelMask,
   buildTileWaterProfiles,
@@ -380,6 +381,8 @@ export interface TileNearGeometryBundle {
   plantaUnificada?: PlantaUnificadaResult | null;
   /** Lightweight 3D contour lines for Lab Mode inspection of `plantaUnificada` (experimental mode only). */
   plantaUnificadaDebug?: PlantaUnificadaDebugData | null;
+  /** Compact tunnel & depressed-road diagnostics for Lab Mode tunnel captures (experimental mode only). */
+  tunnelDiagnostics?: TileTunnelDiagnostics | null;
   /** Optional Round-2 geometry diagnostics (omitted from serialized cache). */
   diagnostics?: {
     unjustifiedHighBridgeCount: number;
