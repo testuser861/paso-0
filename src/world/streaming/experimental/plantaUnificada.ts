@@ -1,4 +1,5 @@
 import ClipperLib from 'clipper-lib';
+import { clipperIntersectPolyTree, clipperUnionPaths } from './clipperWasm';
 import type { ComputedJunction } from '../roadJunctions';
 import type { RenderRoad, TileData } from '../types';
 
@@ -585,58 +586,6 @@ function appendRingSegments(
   }
 }
 
-function collectPolyNode(
-  node: ClipperLib.PolyNode,
-  outPolygons: PlantaPolygonMm[],
-  tileCenterXMm: number,
-  tileCenterZMm: number,
-  outlineSegs: number[]
-): void {
-  const outerRaw = node.Contour();
-  const outerClean = outerRaw && outerRaw.length >= 3 ? trimExactCollinear(outerRaw) : [];
-  if (outerClean.length >= 3) {
-    const outerArea = Math.abs(ClipperLib.Clipper.Area(outerClean));
-    if (outerArea >= MIN_POLY_AREA_MM2) {
-      const outerArr = pathToInt32Mm(outerClean);
-      appendRingSegments(outerArr, tileCenterXMm, tileCenterZMm, outlineSegs);
-
-      let holeAreaSum = 0;
-      const holes: PlantaRingMm[] = [];
-      const holeNodes = node.Childs();
-      for (let c = 0; c < holeNodes.length; c++) {
-        const holeNode = holeNodes[c];
-        const holeRaw = holeNode.Contour();
-        const holeClean = holeRaw && holeRaw.length >= 3 ? trimExactCollinear(holeRaw) : [];
-        if (holeClean.length >= 3) {
-          const ha = Math.abs(ClipperLib.Clipper.Area(holeClean));
-          if (ha >= MIN_POLY_AREA_MM2) {
-            holeAreaSum += ha;
-            const holeArr = pathToInt32Mm(holeClean);
-            holes.push({ ptsMm: holeArr });
-            appendRingSegments(holeArr, tileCenterXMm, tileCenterZMm, outlineSegs);
-          }
-        }
-        const islandNodes = holeNode.Childs();
-        for (let g = 0; g < islandNodes.length; g++) {
-          collectPolyNode(islandNodes[g], outPolygons, tileCenterXMm, tileCenterZMm, outlineSegs);
-        }
-      }
-
-      const netAreaM2 = Math.max(0, (outerArea - holeAreaSum) / (PLANTA_SCALE * PLANTA_SCALE));
-      outPolygons.push({
-        outer: { ptsMm: outerArr },
-        holes,
-        areaM2: netAreaM2,
-      });
-      return;
-    }
-  }
-  const children = node.Childs();
-  for (let c = 0; c < children.length; c++) {
-    collectPolyNode(children[c], outPolygons, tileCenterXMm, tileCenterZMm, outlineSegs);
-  }
-}
-
 /**
  * Computes the exact integer-millimeter unified asphalt footprint per layer for a tile,
  * uniting vehicular roads (and optional junctions) in world coordinates including neighbor
@@ -803,34 +752,48 @@ export function buildPlantaUnificadaForTile(input: BuildPlantaUnificadaInput): P
     if (subjectPaths.length === 0) continue;
 
     // Step 1: exact integer boolean union across world-space roads + junctions in this layer
-    const unionClipper = new ClipperLib.Clipper();
-    unionClipper.AddPaths(subjectPaths, ClipperLib.PolyType.ptSubject, true);
-    const unionPaths: IntPt[][] = [];
-    unionClipper.Execute(
-      ClipperLib.ClipType.ctUnion,
-      unionPaths,
-      ClipperLib.PolyFillType.pftNonZero,
-      ClipperLib.PolyFillType.pftNonZero
-    );
+    const unionPaths = clipperUnionPaths(subjectPaths);
     if (unionPaths.length === 0) continue;
 
-    // Step 2: exact integer clip to tile border rectangle preserving outer/hole hierarchy via PolyTree
-    const clipClipper = new ClipperLib.Clipper();
-    clipClipper.AddPaths(unionPaths, ClipperLib.PolyType.ptSubject, true);
-    clipClipper.AddPath(tileRectPath, ClipperLib.PolyType.ptClip, true);
-    const polyTree = new ClipperLib.PolyTree();
-    clipClipper.Execute(
-      ClipperLib.ClipType.ctIntersection,
-      polyTree,
-      ClipperLib.PolyFillType.pftNonZero,
-      ClipperLib.PolyFillType.pftNonZero
+    // Step 2: exact integer clip to tile border rectangle preserving outer/hole hierarchy
+    const clippedPolys = clipperIntersectPolyTree(
+      unionPaths,
+      [tileRectPath],
+      MIN_POLY_AREA_MM2,
+      MIN_POLY_AREA_MM2
     );
 
     const polygons: PlantaPolygonMm[] = [];
     const outlineSegs: number[] = [];
-    const topNodes = polyTree.Childs();
-    for (let c = 0; c < topNodes.length; c++) {
-      collectPolyNode(topNodes[c], polygons, tileCenterXMm, tileCenterZMm, outlineSegs);
+    for (let c = 0; c < clippedPolys.length; c++) {
+      const cp = clippedPolys[c];
+      const outerClean = cp.outer.length >= 3 ? trimExactCollinear(cp.outer) : [];
+      if (outerClean.length < 3) continue;
+      const outerArea = Math.abs(ClipperLib.Clipper.Area(outerClean));
+      if (outerArea < MIN_POLY_AREA_MM2) continue;
+
+      const outerArr = pathToInt32Mm(outerClean);
+      appendRingSegments(outerArr, tileCenterXMm, tileCenterZMm, outlineSegs);
+
+      let holeAreaSum = 0;
+      const holes: PlantaRingMm[] = [];
+      for (let h = 0; h < cp.holes.length; h++) {
+        const holeClean = cp.holes[h].length >= 3 ? trimExactCollinear(cp.holes[h]) : [];
+        if (holeClean.length < 3) continue;
+        const ha = Math.abs(ClipperLib.Clipper.Area(holeClean));
+        if (ha < MIN_POLY_AREA_MM2) continue;
+        holeAreaSum += ha;
+        const holeArr = pathToInt32Mm(holeClean);
+        holes.push({ ptsMm: holeArr });
+        appendRingSegments(holeArr, tileCenterXMm, tileCenterZMm, outlineSegs);
+      }
+
+      const netAreaM2 = Math.max(0, (outerArea - holeAreaSum) / (PLANTA_SCALE * PLANTA_SCALE));
+      polygons.push({
+        outer: { ptsMm: outerArr },
+        holes,
+        areaM2: netAreaM2,
+      });
     }
     if (polygons.length === 0) continue;
 

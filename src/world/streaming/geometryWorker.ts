@@ -27,6 +27,7 @@ import {
 } from './bridgeSolver';
 import { createPackAwareFetchBytes } from './mapPacks';
 import { decodeGraphBytes, decodeHeightBytes, decodeTileBytes } from './aburraReaders';
+import { initClipperWasm, isClipperWasmReady } from './experimental/clipperWasm';
 import type { AburraManifest, DecodedGraphBin, DecodedHeightGrid, TileData } from './types';
 
 export type GeometryWorkerRequest =
@@ -222,6 +223,7 @@ function isDedicatedWorkerContext(): boolean {
 }
 
 if (isDedicatedWorkerContext()) {
+  void initClipperWasm();
   let cachedGraph: DecodedGraphBin | null = null;
   let cachedManifest: AburraManifest | null = null;
   let cachedBaseUrl = '/maps/aburra';
@@ -503,7 +505,8 @@ if (isDedicatedWorkerContext()) {
           BRIDGE_TILE_MARGIN_M,
           neighborEntries
         );
-        if (!hasBridgesInRect || !cachedManifest) {
+        const needsWasmWait = Boolean(msg.experimental && !isClipperWasmReady());
+        if (!needsWasmWait && (!hasBridgesInRect || !cachedManifest)) {
           const { response, transfer } = handleGeometryBuildRequest(msg, cachedGraph, null, 0);
           if (cancelledIds.delete(msg.requestId)) {
             return;
@@ -512,10 +515,16 @@ if (isDedicatedWorkerContext()) {
           return;
         }
         void (async () => {
-          const { ctx: extraBridgeCtx, extraLoadMs } = await buildBridgeContextForRequest(
-            msg,
-            neighborEntries
-          );
+          if (needsWasmWait) {
+            await initClipperWasm();
+            if (cancelledIds.delete(msg.requestId)) {
+              return;
+            }
+          }
+          const { ctx: extraBridgeCtx, extraLoadMs } =
+            hasBridgesInRect && cachedManifest
+              ? await buildBridgeContextForRequest(msg, neighborEntries)
+              : { ctx: null, extraLoadMs: 0 };
           if (cancelledIds.delete(msg.requestId)) {
             return;
           }

@@ -1,4 +1,5 @@
 import ClipperLib from 'clipper-lib';
+import { clipperDifferencePolyTree } from './clipperWasm';
 import type { RawNonIndexedGeometryData } from '../aburraGeometry';
 import type { CorridorMedianQuad } from '../roadCorridors';
 
@@ -328,8 +329,6 @@ function segRectToClipperPath(s: DepressedTrenchZoneSeg, padM = 0.05): ClipperLi
   return ensureCCW(toClipperPath(pts));
 }
 
-const sharedGreenClipper = new ClipperLib.Clipper();
-const sharedGreenTree = new ClipperLib.PolyTree();
 const scratchSubjTri: ClipperLib.IntPoint[] = [
   { X: 0, Y: 0 },
   { X: 0, Y: 0 },
@@ -342,36 +341,30 @@ const scratchSubjQuad: ClipperLib.IntPoint[] = [
   { X: 0, Y: 0 },
 ];
 
-function extractClippedPolys(tree: ClipperLib.PolyTree): ClippedPoly2D[] {
-  const out: ClippedPoly2D[] = [];
+function diffAndConvertPolys(
+  subj: ClipperLib.IntPoint[],
+  clipPaths: ClipperLib.IntPoint[][]
+): ClippedPoly2D[] {
   const scaleInv = 1 / GREEN_CLIP_SCALE;
-  const scaleArea = GREEN_CLIP_SCALE * GREEN_CLIP_SCALE;
-  const minAreaScaled = GREEN_OBSTACLE_SLIVER_AREA_M2 * scaleArea;
-
-  const visitOuter = (node: ClipperLib.PolyNode) => {
-    const contour = node.Contour();
-    if (contour.length >= 3 && Math.abs(ClipperLib.Clipper.Area(contour)) >= minAreaScaled) {
-      const outer = contour.map((p) => ({ x: p.X * scaleInv, z: p.Y * scaleInv }));
-      const holes: Pt2XZ[][] = [];
-      const kids = node.Childs();
-      for (let i = 0; i < kids.length; i++) {
-        const holeNode = kids[i];
-        const hc = holeNode.Contour();
-        if (hc.length >= 3 && Math.abs(ClipperLib.Clipper.Area(hc)) >= minAreaScaled) {
-          holes.push(hc.map((p) => ({ x: p.X * scaleInv, z: p.Y * scaleInv })));
-        }
-        const grandKids = holeNode.Childs();
-        for (let j = 0; j < grandKids.length; j++) {
-          visitOuter(grandKids[j]);
-        }
-      }
-      out.push({ outer, holes });
+  const minAreaScaled = GREEN_OBSTACLE_SLIVER_AREA_M2 * GREEN_CLIP_SCALE * GREEN_CLIP_SCALE;
+  const nested = clipperDifferencePolyTree([subj], clipPaths, minAreaScaled, minAreaScaled);
+  const out: ClippedPoly2D[] = new Array(nested.length);
+  for (let i = 0; i < nested.length; i++) {
+    const np = nested[i];
+    const outer = new Array<Pt2XZ>(np.outer.length);
+    for (let k = 0; k < np.outer.length; k++) {
+      outer[k] = { x: np.outer[k].X * scaleInv, z: np.outer[k].Y * scaleInv };
     }
-  };
-
-  const roots = tree.Childs();
-  for (let i = 0; i < roots.length; i++) {
-    visitOuter(roots[i]);
+    const holes: Pt2XZ[][] = new Array(np.holes.length);
+    for (let h = 0; h < np.holes.length; h++) {
+      const hr = np.holes[h];
+      const hOut = new Array<Pt2XZ>(hr.length);
+      for (let k = 0; k < hr.length; k++) {
+        hOut[k] = { x: hr[k].X * scaleInv, z: hr[k].Y * scaleInv };
+      }
+      holes[h] = hOut;
+    }
+    out[i] = { outer, holes };
   }
   return out;
 }
@@ -509,17 +502,7 @@ export function clipGreenTriangleByBand(
     scratchSubjTri[2].X = tx; scratchSubjTri[2].Y = ty;
   }
 
-  sharedGreenClipper.Clear();
-  sharedGreenTree.Clear();
-  sharedGreenClipper.AddPath(scratchSubjTri, ClipperLib.PolyType.ptSubject, true);
-  sharedGreenClipper.AddPaths(clipPaths, ClipperLib.PolyType.ptClip, true);
-  sharedGreenClipper.Execute(
-    ClipperLib.ClipType.ctDifference,
-    sharedGreenTree,
-    ClipperLib.PolyFillType.pftNonZero,
-    ClipperLib.PolyFillType.pftNonZero
-  );
-  return extractClippedPolys(sharedGreenTree);
+  return diffAndConvertPolys(scratchSubjTri, clipPaths);
 }
 
 /**
@@ -618,15 +601,5 @@ export function clipCorridorGrassMedianQuad(
     return [];
   }
 
-  sharedGreenClipper.Clear();
-  sharedGreenTree.Clear();
-  sharedGreenClipper.AddPath(scratchSubjQuad, ClipperLib.PolyType.ptSubject, true);
-  sharedGreenClipper.AddPaths(clipPaths, ClipperLib.PolyType.ptClip, true);
-  sharedGreenClipper.Execute(
-    ClipperLib.ClipType.ctDifference,
-    sharedGreenTree,
-    ClipperLib.PolyFillType.pftNonZero,
-    ClipperLib.PolyFillType.pftNonZero
-  );
-  return extractClippedPolys(sharedGreenTree);
+  return diffAndConvertPolys(scratchSubjQuad, clipPaths);
 }

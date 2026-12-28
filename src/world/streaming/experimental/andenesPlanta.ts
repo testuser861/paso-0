@@ -1,4 +1,10 @@
 import ClipperLib from 'clipper-lib';
+import {
+  clipperDifferencePaths,
+  clipperInflatePaths,
+  clipperIntersectPolyTree,
+  clipperUnionPaths,
+} from './clipperWasm';
 import * as THREE from 'three';
 import { ensureFastLayerCap, finalizeFastLayerBuf, makeFastLayerBuf, type FastLayerBuffer } from '../geometry/common';
 import { evalJunctionSurfaceY, MAX_VEHICULAR_ROAD_CLASS, type ComputedJunction } from '../roadJunctions';
@@ -546,41 +552,6 @@ function evalMixedCornerCurbHeightM(
   return bestH;
 }
 
-function collectPolysFromPolyTree(
-  root: ClipperLib.PolyNode,
-  out: NestedPolyMm[],
-  minOuterMm2 = SW_MIN_POLY_AREA_MM2,
-  minHoleMm2 = SW_MIN_HOLE_AREA_MM2
-): void {
-  const stack: ClipperLib.PolyNode[] = root.Childs().slice();
-  while (stack.length > 0) {
-    const node = stack.pop()!;
-    if (!node.IsHole()) {
-      const outer = ensureOrientation(node.Contour(), true);
-      const outerArea = ringSignedAreaMm2(outer);
-      if (outerArea >= minOuterMm2) {
-        const holes: IntPath[] = [];
-        const childs = node.Childs();
-        for (let i = 0; i < childs.length; i++) {
-          const hNode = childs[i];
-          const hole = ensureOrientation(hNode.Contour(), false);
-          if (Math.abs(ringSignedAreaMm2(hole)) >= minHoleMm2) {
-            holes.push(hole);
-          }
-          const grandChilds = hNode.Childs();
-          for (let g = 0; g < grandChilds.length; g++) {
-            stack.push(grandChilds[g]);
-          }
-        }
-        out.push({ outer, holes });
-      }
-    } else {
-      const childs = node.Childs();
-      for (let i = 0; i < childs.length; i++) stack.push(childs[i]);
-    }
-  }
-}
-
 function simplifyRingExactCollinearMm(ring: IntPath): IntPath {
   const n = ring.length;
   if (n <= 3) return ring;
@@ -623,16 +594,7 @@ function unionPathsToPaths(paths: IntPath[]): IntPath[] {
   if (paths.length === 0) return [];
   const cleaned = simplifyPathsExactCollinearMm(paths);
   if (cleaned.length === 0) return [];
-  const clipper = new ClipperLib.Clipper();
-  clipper.AddPaths(cleaned, ClipperLib.PolyType.ptSubject, true);
-  const sol: IntPath[] = [];
-  clipper.Execute(
-    ClipperLib.ClipType.ctUnion,
-    sol,
-    ClipperLib.PolyFillType.pftNonZero,
-    ClipperLib.PolyFillType.pftNonZero
-  );
-  return sol;
+  return clipperUnionPaths(cleaned);
 }
 
 function ringFromXZArraysMm(xs: ReadonlyArray<number>, zs: ReadonlyArray<number>, wantCCW: boolean): IntPath | null {
@@ -718,18 +680,11 @@ function pushSubPolyPathsMm(sub: JunctionSubPolyMm, out: IntPath[]): void {
     out.push(sub.outer);
     return;
   }
-  const diff = new ClipperLib.Clipper();
-  diff.AddPath(sub.outer, ClipperLib.PolyType.ptSubject, true);
+  const holeClips: IntPath[] = new Array(sub.holes.length);
   for (let hi = 0; hi < sub.holes.length; hi++) {
-    diff.AddPath(ensureOrientation(sub.holes[hi], true), ClipperLib.PolyType.ptClip, true);
+    holeClips[hi] = ensureOrientation(sub.holes[hi], true);
   }
-  const sol: IntPath[] = [];
-  diff.Execute(
-    ClipperLib.ClipType.ctDifference,
-    sol,
-    ClipperLib.PolyFillType.pftNonZero,
-    ClipperLib.PolyFillType.pftNonZero
-  );
+  const sol = clipperDifferencePaths([sub.outer], holeClips);
   for (let i = 0; i < sol.length; i++) out.push(sol[i]);
 }
 
@@ -2067,14 +2022,12 @@ export function computeAndenesPlantaPolygonsMm(input: BuildAndenesPlantaInput): 
       const eligibleUnionRaw = unionPathsToPaths(eligiblePaths);
       if (eligibleUnionRaw.length > 0) {
         const eligibleClean = ClipperLib.Clipper.CleanPolygons(eligibleUnionRaw, SW_CLEAN_TOLERANCE_MM);
-        const offset = new ClipperLib.ClipperOffset(1.25, 80);
-        offset.AddPaths(
+        const bandPaths = clipperInflatePaths(
           eligibleClean,
-          ClipperLib.JoinType.jtMiter,
-          ClipperLib.EndType.etClosedPolygon
+          Math.round(sidewalkWidthM * PLANTA_SCALE),
+          1.25,
+          80
         );
-        const bandPaths: IntPath[] = [];
-        offset.Execute(bandPaths, Math.round(sidewalkWidthM * PLANTA_SCALE));
         for (let i = 0; i < bandPaths.length; i++) combinedBandInputs.push(bandPaths[i]);
       }
     }
@@ -2087,35 +2040,19 @@ export function computeAndenesPlantaPolygonsMm(input: BuildAndenesPlantaInput): 
     const subtractAll = unionPathsToPaths(
       exclusionMasks.length > 0 ? fullAsphaltPaths.concat(exclusionMasks) : fullAsphaltPaths
     );
-    const diffClipper = new ClipperLib.Clipper();
-    diffClipper.AddPaths(bandUnion, ClipperLib.PolyType.ptSubject, true);
-    if (subtractAll.length > 0) {
-      diffClipper.AddPaths(subtractAll, ClipperLib.PolyType.ptClip, true);
-    }
-    const diffPaths: IntPath[] = [];
-    diffClipper.Execute(
-      ClipperLib.ClipType.ctDifference,
-      diffPaths,
-      ClipperLib.PolyFillType.pftNonZero,
-      ClipperLib.PolyFillType.pftNonZero
-    );
+    const diffPaths = subtractAll.length > 0
+      ? clipperDifferencePaths(bandUnion, subtractAll)
+      : bandUnion;
     if (diffPaths.length === 0) continue;
 
     // 6. Intersect with exact tile bounds in integer mm to form clean tile seams.
     const cleanedDiff = ClipperLib.Clipper.CleanPolygons(diffPaths, SW_CLEAN_TOLERANCE_MM);
-    const clipClipper = new ClipperLib.Clipper();
-    clipClipper.AddPaths(cleanedDiff, ClipperLib.PolyType.ptSubject, true);
-    clipClipper.AddPath(tileRect, ClipperLib.PolyType.ptClip, true);
-    const polyTree = new ClipperLib.PolyTree();
-    clipClipper.Execute(
-      ClipperLib.ClipType.ctIntersection,
-      polyTree,
-      ClipperLib.PolyFillType.pftNonZero,
-      ClipperLib.PolyFillType.pftNonZero
+    const bandNested: NestedPolyMm[] = clipperIntersectPolyTree(
+      cleanedDiff,
+      [tileRect],
+      SW_MIN_POLY_AREA_MM2,
+      SW_MIN_HOLE_AREA_MM2
     );
-
-    const bandNested: NestedPolyMm[] = [];
-    collectPolysFromPolyTree(polyTree, bandNested);
     for (let i = 0; i < bandNested.length; i++) {
       bandNested[i].bandId = bandId;
       nested.push(bandNested[i]);
@@ -3473,14 +3410,13 @@ export function buildAndenesFromPlanta(input: BuildAndenesPlantaInput): BuildAnd
   }
 
   // Triangulate each (band, cell) independently against its exact local rectangle.
-  const cellClipper = new ClipperLib.Clipper();
-  const cellTree = new ClipperLib.PolyTree();
   const cellRect: IntPath = [
     { X: 0, Y: 0 },
     { X: 0, Y: 0 },
     { X: 0, Y: 0 },
     { X: 0, Y: 0 },
   ];
+  const cellSubjects: IntPath[] = [];
   for (const [, entry] of cellPolys) {
     const { bandId, c, r, polys } = entry;
     const x0 = Math.max(-halfMm, c * cellMm);
@@ -3493,27 +3429,22 @@ export function buildAndenesFromPlanta(input: BuildAndenesPlantaInput): BuildAnd
     cellRect[1].X = x1; cellRect[1].Y = z0;
     cellRect[2].X = x1; cellRect[2].Y = z1;
     cellRect[3].X = x0; cellRect[3].Y = z1;
-    cellClipper.Clear();
-    cellTree.Clear();
+    cellSubjects.length = 0;
     for (let i = 0; i < polys.length; i++) {
       const { poly, holeBoxes } = polys[i];
-      cellClipper.AddPath(poly.outer, ClipperLib.PolyType.ptSubject, true);
+      cellSubjects.push(poly.outer);
       for (let hi = 0; hi < poly.holes.length; hi++) {
         const hb = holeBoxes[hi];
         if (hb.maxX < x0 || hb.minX > x1 || hb.maxY < z0 || hb.minY > z1) continue;
-        cellClipper.AddPath(poly.holes[hi], ClipperLib.PolyType.ptSubject, true);
+        cellSubjects.push(poly.holes[hi]);
       }
     }
-    cellClipper.AddPath(cellRect, ClipperLib.PolyType.ptClip, true);
-    cellClipper.Execute(
-      ClipperLib.ClipType.ctIntersection,
-      cellTree,
-      ClipperLib.PolyFillType.pftNonZero,
-      ClipperLib.PolyFillType.pftNonZero
+    const cellNested: NestedPolyMm[] = clipperIntersectPolyTree(
+      cellSubjects,
+      [cellRect],
+      25_000,
+      10_000
     );
-
-    const cellNested: NestedPolyMm[] = [];
-    collectPolysFromPolyTree(cellTree, cellNested, 25_000, 10_000);
     if (cellNested.length === 0) continue;
 
     const snapCellEdgeMm = (valMm: number, isX: boolean): boolean =>
@@ -3858,18 +3789,9 @@ export function alignAndClipWallsToFootprint<T extends RetainingWallPolylineLike
     const inputs = footInputsByBand[b];
     if (inputs.length === 0) continue;
 
-    // Avoid PolyTree during the large ctUnion: clipper-lib v6 runs an O(N^2) FixupFirstLefts2
-    // pass on PolyTree splits (~1s on dense tiles), while flat IntPath[] output keeps exact
-    // CCW-outer / CW-hole orientation and is ~14x faster.
-    const clipper = new ClipperLib.Clipper();
-    clipper.AddPaths(simplifyPathsExactCollinearMm(inputs), ClipperLib.PolyType.ptSubject, true);
-    const footSol: IntPath[] = [];
-    clipper.Execute(
-      ClipperLib.ClipType.ctUnion,
-      footSol,
-      ClipperLib.PolyFillType.pftNonZero,
-      ClipperLib.PolyFillType.pftNonZero
-    );
+    // Avoid PolyTree during the large ctUnion: flat output keeps exact CCW-outer / CW-hole
+    // orientation and routes through Clipper2 WASM when initialized.
+    const footSol = clipperUnionPaths(simplifyPathsExactCollinearMm(inputs));
     const keptRings: Array<{ ring: IntPath; isHole: boolean }> = [];
     for (let i = 0; i < footSol.length; i++) {
       const ring = footSol[i];

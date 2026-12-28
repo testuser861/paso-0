@@ -1,4 +1,5 @@
 import ClipperLib from 'clipper-lib';
+import { clipperDifferencePolyTree, clipperUnionPaths } from './clipperWasm';
 import * as THREE from 'three';
 import type { ConformedRoadProfile } from '../aburraGeometry';
 import type { SolvedGroupEdge } from '../bridgeSolver';
@@ -1656,30 +1657,13 @@ export function clipJunctionsAgainstLowerLevelRoadsExperimental(
     if (origAreaMm2 < minPolyAreaMm2) continue;
 
     // Union the lower-level corridor capsules cleanly first
-    const clipUnion = new ClipperLib.Clipper();
-    clipUnion.AddPaths(clipCapsules, ClipperLib.PolyType.ptSubject, true);
-    let unionPaths: ClipperIntPt[][] = [];
-    clipUnion.Execute(
-      ClipperLib.ClipType.ctUnion,
-      unionPaths,
-      ClipperLib.PolyFillType.pftNonZero,
-      ClipperLib.PolyFillType.pftNonZero
-    );
+    let unionPaths = clipperUnionPaths(clipCapsules);
     if (unionPaths.length === 0) continue;
     unionPaths = ClipperLib.Clipper.CleanPolygons(unionPaths, cleanTolMm);
     if (unionPaths.length === 0) continue;
 
     // Subtract lower-level road footprint from junction polygon
-    const diff = new ClipperLib.Clipper();
-    diff.AddPath(subj, ClipperLib.PolyType.ptSubject, true);
-    diff.AddPaths(unionPaths, ClipperLib.PolyType.ptClip, true);
-    const polyTree = new ClipperLib.PolyTree();
-    diff.Execute(
-      ClipperLib.ClipType.ctDifference,
-      polyTree,
-      ClipperLib.PolyFillType.pftNonZero,
-      ClipperLib.PolyFillType.pftNonZero
-    );
+    const diffPolys = clipperDifferencePolyTree([subj], unionPaths, 0, 0);
 
     interface RawPoly {
       outerMm: ClipperIntPt[];
@@ -1692,60 +1676,47 @@ export function clipJunctionsAgainstLowerLevelRoadsExperimental(
     }
 
     const candidates: RawPoly[] = [];
-    const walk = (nodes: ClipperLib.PolyNode[]) => {
-      for (let i = 0; i < nodes.length; i++) {
-        const node = nodes[i];
-        if (!node.IsHole()) {
-          const rawOuter = node.Contour();
-          const outerMm = ClipperLib.Clipper.CleanPolygon(rawOuter, cleanTolMm);
-          if (outerMm.length >= 3) {
-            const outerArea = Math.abs(ClipperLib.Clipper.Area(outerMm));
-            const holesMm: ClipperIntPt[][] = [];
-            let holeArea = 0;
-            const children = node.Childs();
-            for (let c = 0; c < children.length; c++) {
-              const ch = children[c];
-              if (ch.IsHole()) {
-                const hc = ClipperLib.Clipper.CleanPolygon(ch.Contour(), cleanTolMm);
-                if (hc.length >= 3) {
-                  holesMm.push(hc);
-                  holeArea += Math.abs(ClipperLib.Clipper.Area(hc));
-                  // Nested islands inside holes become separate outer polygons
-                  walk(ch.Childs());
-                }
-              }
-            }
-            const netArea = outerArea - holeArea;
-            if (netArea >= minPolyAreaMm2) {
-              let mnX = Infinity;
-              let mnZ = Infinity;
-              for (let p = 0; p < outerMm.length; p++) {
-                if (outerMm[p].X < mnX) mnX = outerMm[p].X;
-                if (outerMm[p].Y < mnZ) mnZ = outerMm[p].Y;
-              }
-              const outerLocal = worldMmPathToLocalRing(outerMm, tileCenterX, tileCenterZ);
-              const holesLocal: Array<{ x: number[]; z: number[] }> = [];
-              for (let h = 0; h < holesMm.length; h++) {
-                const hl = worldMmPathToLocalRing(holesMm[h], tileCenterX, tileCenterZ);
-                if (hl.x.length >= 3) holesLocal.push(hl);
-              }
-              if (outerLocal.x.length >= 3) {
-                candidates.push({
-                  outerMm,
-                  holesMm,
-                  outerLocal,
-                  holesLocal,
-                  areaMm2: netArea,
-                  worldMinX: mnX,
-                  worldMinZ: mnZ,
-                });
-              }
-            }
-          }
+    for (let i = 0; i < diffPolys.length; i++) {
+      const dp = diffPolys[i];
+      const outerMm = ClipperLib.Clipper.CleanPolygon(dp.outer, cleanTolMm);
+      if (outerMm.length < 3) continue;
+      const outerArea = Math.abs(ClipperLib.Clipper.Area(outerMm));
+      const holesMm: ClipperIntPt[][] = [];
+      let holeArea = 0;
+      for (let c = 0; c < dp.holes.length; c++) {
+        const hc = ClipperLib.Clipper.CleanPolygon(dp.holes[c], cleanTolMm);
+        if (hc.length >= 3) {
+          holesMm.push(hc);
+          holeArea += Math.abs(ClipperLib.Clipper.Area(hc));
         }
       }
-    };
-    walk(polyTree.Childs());
+      const netArea = outerArea - holeArea;
+      if (netArea >= minPolyAreaMm2) {
+        let mnX = Infinity;
+        let mnZ = Infinity;
+        for (let p = 0; p < outerMm.length; p++) {
+          if (outerMm[p].X < mnX) mnX = outerMm[p].X;
+          if (outerMm[p].Y < mnZ) mnZ = outerMm[p].Y;
+        }
+        const outerLocal = worldMmPathToLocalRing(outerMm, tileCenterX, tileCenterZ);
+        const holesLocal: Array<{ x: number[]; z: number[] }> = [];
+        for (let h = 0; h < holesMm.length; h++) {
+          const hl = worldMmPathToLocalRing(holesMm[h], tileCenterX, tileCenterZ);
+          if (hl.x.length >= 3) holesLocal.push(hl);
+        }
+        if (outerLocal.x.length >= 3) {
+          candidates.push({
+            outerMm,
+            holesMm,
+            outerLocal,
+            holesLocal,
+            areaMm2: netArea,
+            worldMinX: mnX,
+            worldMinZ: mnZ,
+          });
+        }
+      }
+    }
 
     // Quick no-op check: if area barely changed (< 0.01 m²) and still 1 poly with 0 holes, leave untouched
     if (candidates.length === 1 && candidates[0].holesLocal.length === 0) {

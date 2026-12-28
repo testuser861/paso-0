@@ -34,6 +34,7 @@ import {
   type SerializableTileBundle,
 } from '../world/streaming/geometryCache';
 import { GeometryWorkerPool } from '../world/streaming/geometryWorkerPool';
+import { initClipperWasm } from '../world/streaming/experimental/clipperWasm';
 import type { BridgeGroupInfo } from '../world/streaming/bridgeSolver';
 import type { JunctionDebugData } from '../world/streaming/roadJunctions';
 import { AburraRoadSurfaceManager } from '../world/streaming/roadSurfaceIndex';
@@ -613,6 +614,7 @@ export class AburraStreamingWorld {
     this.regions = options.regions;
     this.ownsMaterials = options.ownsMaterials ?? false;
     this.nowMs = options.nowMs ?? nowDefault;
+    void initClipperWasm();
 
     if (options.geometryPool) {
       this.geometryPool = options.geometryPool;
