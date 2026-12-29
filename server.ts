@@ -73,9 +73,10 @@ const documentAnalysisCache = new DiskTtlCache<DocumentAnalysisPayload>({
 
 const inFlightDocumentAnalyses = new Map<string, Promise<DocumentAnalysisPayload>>();
 
-const buildingHeightCache = new TtlLruCache<BuildingHeightResult>({
-  maxEntries: 300,
-  defaultTtlMs: 24 * 60 * 60_000,
+const buildingHeightCache = new DiskTtlCache<BuildingHeightResult>({
+  filePath: path.join(__dirname, '.cache', 'building-heights.json'),
+  maxEntries: 500,
+  defaultTtlMs: 30 * 24 * 60 * 60_000,
 });
 
 function resolveMimeType(fileName: string, providedMime?: string): string | null {

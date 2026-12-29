@@ -1491,6 +1491,22 @@ export class LabModeController {
     return findHoveredLabArea(wx, wz, this.cachedAreaIndex);
   }
 
+  getLoadedTile(tileKey: string): TileData | null {
+    return this.adapter.streamer.getTile(tileKey);
+  }
+
+  getLoadedHeightGrid(tileKey: string) {
+    return this.adapter.streamer.getHeightGrid(tileKey);
+  }
+
+  getBuildingHeights25dDataset(): BuildingHeights25dDataset | null {
+    return this.heights25dDataset;
+  }
+
+  isUsing25dHeights(): boolean {
+    return this.heights25dEnabled && this.heights25dLoaded;
+  }
+
   private rebuildAreaHighlight(): void {
     this.clearGroup(this.areaHighlightGroup);
     const area = this.hoveredArea;

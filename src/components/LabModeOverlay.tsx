@@ -583,7 +583,7 @@ export const LabModeOverlay: React.FC<LabModeOverlayProps> = ({
         </div>
       )}
 
-      {/* Full-Screen Google Maps Lab Modal */}
+      {/* Full-Screen Valle de Aburrá 1:1 Lab Map Modal */}
       <LabMapModal
         open={openMenu === 'map'}
         manifest={manifest}
@@ -602,6 +602,10 @@ export const LabModeOverlay: React.FC<LabModeOverlayProps> = ({
           void controller.jumpToLatLng(lat, lng, label);
         }}
         getOsmAreaAtWorldXZ={(wx, wz) => controller.getAreaAtWorldXZ(wx, wz)}
+        getLoadedTile={(key) => controller.getLoadedTile(key)}
+        getLoadedHeightGrid={(key) => controller.getLoadedHeightGrid(key)}
+        heights25d={controller.getBuildingHeights25dDataset()}
+        use25dHeights={controller.isUsing25dHeights()}
       />
 
       {/* Capture Mode Popover */}
