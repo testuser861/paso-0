@@ -221,6 +221,11 @@ import {
   clamp01,
   clamp,
   smoothstep01,
+  makeFastLayerBuf,
+  finalizeFastLayerBuf,
+  pushFastTri,
+  pushFastTopTriUp,
+  type FastLayerBuffer,
   makeLayerBuf,
   finalizeLayerBuf,
   pushTri,
@@ -611,7 +616,7 @@ export function findCornerForLegSide(
 
 
 export function emitSidewalkQuadWithSkirts(
-  buf: ArchLayerBuffer,
+  buf: FastLayerBuffer,
   i0x: number, i0z: number, i0yTop: number, i0yBot: number,
   o0x: number, o0z: number, o0yTop: number, o0ySkirt: number,
   o1x: number, o1z: number, o1yTop: number, o1ySkirt: number,
@@ -672,11 +677,11 @@ export function emitSidewalkQuadWithSkirts(
   if (!innerOnWall) {
     // Inner curb face toward road/junction
     if (!flipVert) {
-      pushTri(buf, i0x, i0yBot, i0z, i1x, i1yBot, i1z, i1x, i1yTop, i1z, -nxAvg, 0, -nzAvg, 0, v0, 0, v1, 0.12, v1, 0.78, 0.76, 0.73);
-      pushTri(buf, i0x, i0yBot, i0z, i1x, i1yTop, i1z, i0x, i0yTop, i0z, -nxAvg, 0, -nzAvg, 0, v0, 0.12, v1, 0.12, v0, 0.78, 0.76, 0.73);
+      pushFastTri(buf, i0x, i0yBot, i0z, i1x, i1yBot, i1z, i1x, i1yTop, i1z, -nxAvg, 0, -nzAvg, 0, v0, 0, v1, 0.12, v1, 0.78, 0.76, 0.73);
+      pushFastTri(buf, i0x, i0yBot, i0z, i1x, i1yTop, i1z, i0x, i0yTop, i0z, -nxAvg, 0, -nzAvg, 0, v0, 0.12, v1, 0.12, v0, 0.78, 0.76, 0.73);
     } else {
-      pushTri(buf, i0x, i0yBot, i0z, i1x, i1yTop, i1z, i1x, i1yBot, i1z, -nxAvg, 0, -nzAvg, 0, v0, 0.12, v1, 0, v1, 0.78, 0.76, 0.73);
-      pushTri(buf, i0x, i0yBot, i0z, i0x, i0yTop, i0z, i1x, i1yTop, i1z, -nxAvg, 0, -nzAvg, 0, v0, 0.12, v0, 0.12, v1, 0.78, 0.76, 0.73);
+      pushFastTri(buf, i0x, i0yBot, i0z, i1x, i1yTop, i1z, i1x, i1yBot, i1z, -nxAvg, 0, -nzAvg, 0, v0, 0.12, v1, 0, v1, 0.78, 0.76, 0.73);
+      pushFastTri(buf, i0x, i0yBot, i0z, i0x, i0yTop, i0z, i1x, i1yTop, i1z, -nxAvg, 0, -nzAvg, 0, v0, 0.12, v0, 0.12, v1, 0.78, 0.76, 0.73);
     }
   }
   const outerOnWall =
@@ -707,11 +712,11 @@ export function emitSidewalkQuadWithSkirts(
       }
     }
     if (flipOuter) {
-      pushTri(buf, o0x, o0yTop, o0z, o0x, o0ySkirt, o0z, o1x, o1ySkirt, o1z, outNX, 0, outNZ, outerU0, v0, 0.65, v0, 0.65, v1, 0.74, 0.72, 0.69);
-      pushTri(buf, o0x, o0yTop, o0z, o1x, o1ySkirt, o1z, o1x, o1yTop, o1z, outNX, 0, outNZ, outerU0, v0, 0.65, v1, outerU1, v1, 0.74, 0.72, 0.69);
+      pushFastTri(buf, o0x, o0yTop, o0z, o0x, o0ySkirt, o0z, o1x, o1ySkirt, o1z, outNX, 0, outNZ, outerU0, v0, 0.65, v0, 0.65, v1, 0.74, 0.72, 0.69);
+      pushFastTri(buf, o0x, o0yTop, o0z, o1x, o1ySkirt, o1z, o1x, o1yTop, o1z, outNX, 0, outNZ, outerU0, v0, 0.65, v1, outerU1, v1, 0.74, 0.72, 0.69);
     } else {
-      pushTri(buf, o0x, o0yTop, o0z, o1x, o1ySkirt, o1z, o0x, o0ySkirt, o0z, outNX, 0, outNZ, outerU0, v0, 0.65, v1, 0.65, v0, 0.74, 0.72, 0.69);
-      pushTri(buf, o0x, o0yTop, o0z, o1x, o1yTop, o1z, o1x, o1ySkirt, o1z, outNX, 0, outNZ, outerU0, v0, outerU1, v1, 0.65, v1, 0.74, 0.72, 0.69);
+      pushFastTri(buf, o0x, o0yTop, o0z, o1x, o1ySkirt, o1z, o0x, o0ySkirt, o0z, outNX, 0, outNZ, outerU0, v0, 0.65, v1, 0.65, v0, 0.74, 0.72, 0.69);
+      pushFastTri(buf, o0x, o0yTop, o0z, o1x, o1yTop, o1z, o1x, o1ySkirt, o1z, outNX, 0, outNZ, outerU0, v0, outerU1, v1, 0.65, v1, 0.74, 0.72, 0.69);
     }
   }
   return true;
@@ -723,7 +728,7 @@ export function emitSidewalkQuadWithSkirts(
  * fillet radius is smaller than SIDEWALK_WIDTH_M so the naive parallel offset would invert.
  */
 export function emitCornerSidewalkFan(
-  buf: ArchLayerBuffer,
+  buf: FastLayerBuffer,
   c: ComputedJunction['corners'][number],
   legA: ComputedJunction['legs'][number],
   legB: ComputedJunction['legs'][number],
@@ -939,11 +944,11 @@ export function emitCornerSidewalkFan(
     const v1 = vDist / 4;
     const flipCurb = (pz1 - pz0) * nx - (px1 - px0) * nz < 0;
     if (!flipCurb) {
-      pushTri(buf, px0, yBot0, pz0, px1, yBot1, pz1, px1, yTop1, pz1, -nx, 0, -nz, 0, v0, 0, v1, 0.12, v1, 0.78, 0.76, 0.73);
-      pushTri(buf, px0, yBot0, pz0, px1, yTop1, pz1, px0, yTop0, pz0, -nx, 0, -nz, 0, v0, 0.12, v1, 0.12, v0, 0.78, 0.76, 0.73);
+      pushFastTri(buf, px0, yBot0, pz0, px1, yBot1, pz1, px1, yTop1, pz1, -nx, 0, -nz, 0, v0, 0, v1, 0.12, v1, 0.78, 0.76, 0.73);
+      pushFastTri(buf, px0, yBot0, pz0, px1, yTop1, pz1, px0, yTop0, pz0, -nx, 0, -nz, 0, v0, 0.12, v1, 0.12, v0, 0.78, 0.76, 0.73);
     } else {
-      pushTri(buf, px0, yBot0, pz0, px1, yTop1, pz1, px1, yBot1, pz1, -nx, 0, -nz, 0, v0, 0.12, v1, 0, v1, 0.78, 0.76, 0.73);
-      pushTri(buf, px0, yBot0, pz0, px0, yTop0, pz0, px1, yTop1, pz1, -nx, 0, -nz, 0, v0, 0.12, v0, 0.12, v1, 0.78, 0.76, 0.73);
+      pushFastTri(buf, px0, yBot0, pz0, px1, yTop1, pz1, px1, yBot1, pz1, -nx, 0, -nz, 0, v0, 0.12, v1, 0, v1, 0.78, 0.76, 0.73);
+      pushFastTri(buf, px0, yBot0, pz0, px0, yTop0, pz0, px1, yTop1, pz1, -nx, 0, -nz, 0, v0, 0.12, v0, 0.12, v1, 0.78, 0.76, 0.73);
     }
   }
   // Outer retaining skirt along outer chain (skip edges tucked inside adjacent straight sidewalks, walls, or acute shared seams)
@@ -976,15 +981,15 @@ export function emitCornerSidewalkFan(
       const ySk0 = yTop0 - SIDEWALK_SKIRT_DROP_M;
       const ySk1 = yTop1 - SIDEWALK_SKIRT_DROP_M;
       // Geometric normal of (ox0,yTop)->(ox1,ySk)->(ox0,ySk) is (dz, 0, -dx), matching (nx, 0, nz)
-      pushTri(buf, ox0, yTop0, oz0, ox1, ySk1, oz1, ox0, ySk0, oz0, nx, 0, nz, 0.5, 0, 0.65, dl / 4, 0.65, 0, 0.74, 0.72, 0.69);
-      pushTri(buf, ox0, yTop0, oz0, ox1, yTop1, oz1, ox1, ySk1, oz1, nx, 0, nz, 0.5, 0, 0.5, dl / 4, 0.65, dl / 4, 0.74, 0.72, 0.69);
+      pushFastTri(buf, ox0, yTop0, oz0, ox1, ySk1, oz1, ox0, ySk0, oz0, nx, 0, nz, 0.5, 0, 0.65, dl / 4, 0.65, 0, 0.74, 0.72, 0.69);
+      pushFastTri(buf, ox0, yTop0, oz0, ox1, yTop1, oz1, ox1, ySk1, oz1, nx, 0, nz, 0.5, 0, 0.5, dl / 4, 0.65, dl / 4, 0.74, 0.72, 0.69);
     }
   }
   return emitted > 0;
 }
 
 export function emitSidewalkEndCap(
-  buf: ArchLayerBuffer,
+  buf: FastLayerBuffer,
   ix: number, iz: number, iYTop: number, iYBot: number,
   ox: number, oz: number, oYTop: number, oYBot: number,
   capDirX: number, capDirZ: number,
@@ -1000,11 +1005,11 @@ export function emitSidewalkEndCap(
   // Geometric normal of (iBot, oBot, oTop) in XZ is proportional to (capDirX, capDirZ) when oriented outward.
   const crossY = (oz - iz) * capDirX - (ox - ix) * capDirZ;
   if (crossY >= 0) {
-    pushTri(buf, ix, iYBot, iz, ox, oYBot, oz, ox, oYTop, oz, capDirX, 0, capDirZ, 0, 0, 0.25, 0, 0.25, 0.12, 0.78, 0.76, 0.73);
-    pushTri(buf, ix, iYBot, iz, ox, oYTop, oz, ix, iYTop, iz, capDirX, 0, capDirZ, 0, 0, 0.25, 0.12, 0, 0.12, 0.78, 0.76, 0.73);
+    pushFastTri(buf, ix, iYBot, iz, ox, oYBot, oz, ox, oYTop, oz, capDirX, 0, capDirZ, 0, 0, 0.25, 0, 0.25, 0.12, 0.78, 0.76, 0.73);
+    pushFastTri(buf, ix, iYBot, iz, ox, oYTop, oz, ix, iYTop, iz, capDirX, 0, capDirZ, 0, 0, 0.25, 0.12, 0, 0.12, 0.78, 0.76, 0.73);
   } else {
-    pushTri(buf, ix, iYBot, iz, ox, oYTop, oz, ox, oYBot, oz, capDirX, 0, capDirZ, 0, 0, 0.25, 0.12, 0.25, 0, 0.78, 0.76, 0.73);
-    pushTri(buf, ix, iYBot, iz, ix, iYTop, iz, ox, oYTop, oz, capDirX, 0, capDirZ, 0, 0, 0, 0.12, 0.25, 0.12, 0.78, 0.76, 0.73);
+    pushFastTri(buf, ix, iYBot, iz, ox, oYTop, oz, ox, oYBot, oz, capDirX, 0, capDirZ, 0, 0, 0.25, 0.12, 0.25, 0, 0.78, 0.76, 0.73);
+    pushFastTri(buf, ix, iYBot, iz, ix, iYTop, iz, ox, oYTop, oz, capDirX, 0, capDirZ, 0, 0, 0, 0.12, 0.25, 0.12, 0.78, 0.76, 0.73);
   }
 }
 
@@ -1161,7 +1166,7 @@ export function buildSidewalkClipIndex(
  * (used for junction corner sidewalks so no triangular green holes open along the curb).
  */
 export function emitClippedSidewalkTopTri(
-  buf: ArchLayerBuffer,
+  buf: FastLayerBuffer,
   ax: number, ay: number, az: number, anx: number, any: number, anz: number, au: number, av: number,
   bx: number, by: number, bz: number, bnx: number, bny: number, bnz: number, bu: number, bv: number,
   cx: number, cy: number, cz: number, cnx: number, cny: number, cnz: number, cu: number, cv: number,
@@ -1177,13 +1182,13 @@ export function emitClippedSidewalkTopTri(
   const maxZ = Math.max(az, bz, cz);
   if (!clipIndex) {
     if (!preserveSlivers && sidewalkTriOverlapsRoadOrJunction(ax, az, bx, bz, cx, cz, hitsRoadOrJunc)) return false;
-    pushTopTriUp(buf, ax, ay, az, anx, any, anz, au, av, bx, by, bz, bnx, bny, bnz, bu, bv, cx, cy, cz, cnx, cny, cnz, cu, cv);
+    pushFastTopTriUp(buf, ax, ay, az, anx, any, anz, au, av, bx, by, bz, bnx, bny, bnz, bu, bv, cx, cy, cz, cnx, cny, cnz, cu, cv);
     return true;
   }
 
   const clips = clipIndex.query(minX, maxX, minZ, maxZ, ignoreJunctionIndex, ignoreProfileIndex);
   if (clips.length === 0) {
-    pushTopTriUp(buf, ax, ay, az, anx, any, anz, au, av, bx, by, bz, bnx, bny, bnz, bu, bv, cx, cy, cz, cnx, cny, cnz, cu, cv);
+    pushFastTopTriUp(buf, ax, ay, az, anx, any, anz, au, av, bx, by, bz, bnx, bny, bnz, bu, bv, cx, cy, cz, cnx, cny, cnz, cu, cv);
     return true;
   }
 
@@ -1193,7 +1198,7 @@ export function emitClippedSidewalkTopTri(
   const sub = subtractConvexListFromPolygonXZ(triCCW, clips, preserveSlivers ? 0.01 : 0.04);
   if (sub.inside.length === 0) {
     // Untouched
-    pushTopTriUp(buf, ax, ay, az, anx, any, anz, au, av, bx, by, bz, bnx, bny, bnz, bu, bv, cx, cy, cz, cnx, cny, cnz, cu, cv);
+    pushFastTopTriUp(buf, ax, ay, az, anx, any, anz, au, av, bx, by, bz, bnx, bny, bnz, bu, bv, cx, cy, cz, cnx, cny, cnz, cu, cv);
     return true;
   }
 
@@ -1243,7 +1248,7 @@ export function emitClippedSidewalkTopTri(
       const p2 = poly[k + 1];
       const i1 = interp(p1[0], p1[1]);
       const i2 = interp(p2[0], p2[1]);
-      pushTopTriUp(
+      pushFastTopTriUp(
         buf,
         p0[0], i0.y, p0[1], i0.nx, i0.ny, i0.nz, i0.u, i0.v,
         p1[0], i1.y, p1[1], i1.nx, i1.ny, i1.nz, i1.u, i1.v,
@@ -1267,7 +1272,7 @@ export function buildSidewalksGeometryData(
   neighborTiles?: NeighborTileData,
   smoothSidewalkTransitions = false
 ): RawNonIndexedGeometryData | null {
-  const buf = makeLayerBuf();
+  const buf = makeFastLayerBuf(4096);
   const profiles = precomputedProfiles ?? buildAllConformedRoadProfiles(roads, grid, tileSizeM, false);
   const hitsRoadOrJunc = buildVehicularRoadOverlapChecker(profiles, tileSizeM, junctions);
   const clipIndex = buildSidewalkClipIndex(profiles, tileSizeM, junctions, neighborTiles, smoothSidewalkTransitions);
@@ -2051,8 +2056,8 @@ export function buildSidewalksGeometryData(
               sidewalkWidthM: SIDEWALK_WIDTH_M,
               sidewalkCurbHeightM: SIDEWALK_CURB_HEIGHT_M,
               sidewalkSkirtDropM: SIDEWALK_SKIRT_DROP_M,
-              pushTri,
-              pushTopTriUp,
+              pushTri: pushFastTri,
+              pushTopTriUp: pushFastTopTriUp,
               segsProperlyIntersectXZ,
               emitClippedSidewalkTopTri,
               emitSidewalkQuadWithSkirts,
@@ -2098,10 +2103,7 @@ export function buildSidewalksGeometryData(
         let prevNz = c.outNZ[0];
         let allOk = true;
 
-        const savedPosLen = buf.pos.length;
-        const savedNormLen = buf.norm.length;
-        const savedUvLen = buf.uv.length;
-        const savedColLen = buf.col.length;
+        const savedVCount = buf.vCount;
 
         for (let s = 0; s < pCount - 1; s++) {
           const ix1 = c.ptsX[s + 1];
@@ -2148,15 +2150,12 @@ export function buildSidewalksGeometryData(
 
         // If any sub-quad of a convex corner was rejected/inverted, fall back to outer-apex fan for continuity
         if (!allOk && legA && legB && gap < Math.PI - 0.15) {
-          buf.pos.length = savedPosLen;
-          buf.norm.length = savedNormLen;
-          buf.uv.length = savedUvLen;
-          buf.col.length = savedColLen;
+          buf.vCount = savedVCount;
           emitCornerSidewalkFan(buf, c, legA, legB, evalEdgeY, hitsRoadOrJunc, jnx, jny, jnz, nearWallFn, clipIndex, ji, smoothSidewalkTransitions, smoothSidewalkTransitions, smoothSidewalkTransitions ? j : undefined);
         }
       }
     }
   }
 
-  return finalizeLayerBuf(buf);
+  return finalizeFastLayerBuf(buf);
 }

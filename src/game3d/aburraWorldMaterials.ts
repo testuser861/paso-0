@@ -58,6 +58,7 @@ export interface AburraMaterialBundle {
   midPlazas?: THREE.Material;
   midSidewalks?: THREE.Material;
   midRail?: THREE.Material;
+  midBuildingsSimple?: THREE.Material;
   props?: AburraPropGeometries;
   /** Optional environment uniform updater (no-op for headless test bundles). */
   updateEnvironment?: (timeSec: number, nightAmount: number, rainAmount: number) => void;
@@ -861,6 +862,13 @@ export function createAburraWorldMaterials(
       vertexColors: true,
     })
   );
+  // Plain Lambert material for mid-ring buildings (never receives aLodWin window ALU or casts shadows).
+  const midBuildingsSimple = track(
+    new THREE.MeshLambertMaterial({
+      color: 0xece2d6,
+      vertexColors: true,
+    })
+  );
   const midWater = track(
     new THREE.MeshLambertMaterial({
       color: 0x0e7490,
@@ -913,6 +921,7 @@ export function createAburraWorldMaterials(
     midPlazas,
     midSidewalks,
     midRail,
+    midBuildingsSimple,
     props,
     updateEnvironment: (() => {
       let lastNightBucket = -1;

@@ -185,7 +185,21 @@ export function clipBuildingsAgainstRoads(
       const nextActive: Vec2XZ[][] = [];
       let candHit = false;
       for (let pi = 0; pi < active.length; pi++) {
-        const res = subtractConvexListFromPolygonXZ(active[pi], [cand.ccw], 0.05);
+        const pieceRing = active[pi];
+        let pMinX = Infinity, pMaxX = -Infinity, pMinZ = Infinity, pMaxZ = -Infinity;
+        for (let vi = 0; vi < pieceRing.length; vi++) {
+          const px = pieceRing[vi][0];
+          const pz = pieceRing[vi][1];
+          if (px < pMinX) pMinX = px;
+          if (px > pMaxX) pMaxX = px;
+          if (pz < pMinZ) pMinZ = pz;
+          if (pz > pMaxZ) pMaxZ = pz;
+        }
+        if (pMaxX < cand.minX || pMinX > cand.maxX || pMaxZ < cand.minZ || pMinZ > cand.maxZ) {
+          nextActive.push(pieceRing);
+          continue;
+        }
+        const res = subtractConvexListFromPolygonXZ(pieceRing, [cand.ccw], 0.05);
         for (let oi = 0; oi < res.outside.length; oi++) nextActive.push(res.outside[oi]);
         for (let ii = 0; ii < res.inside.length; ii++) {
           const area = polygonAreaXZ(res.inside[ii]);

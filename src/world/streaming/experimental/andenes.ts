@@ -32,12 +32,12 @@ export interface SidewalkConstants {
   bridgeParapetThicknessM: number;
 }
 
-export interface TaperedCornerEmitDeps<TClipIndex> {
+export interface TaperedCornerEmitDeps<TClipIndex, TBuf = ArchLayerBufferLike> {
   sidewalkWidthM: number;
   sidewalkCurbHeightM: number;
   sidewalkSkirtDropM: number;
   pushTri: (
-    buf: ArchLayerBufferLike,
+    buf: TBuf,
     ax: number, ay: number, az: number,
     bx: number, by: number, bz: number,
     cx: number, cy: number, cz: number,
@@ -48,7 +48,7 @@ export interface TaperedCornerEmitDeps<TClipIndex> {
     r: number, g: number, b: number
   ) => void;
   pushTopTriUp: (
-    buf: ArchLayerBufferLike,
+    buf: TBuf,
     ax: number, ay: number, az: number, anx: number, any: number, anz: number, au: number, av: number,
     bx: number, by: number, bz: number, bnx: number, bny: number, bnz: number, bu: number, bv: number,
     cx: number, cy: number, cz: number, cnx: number, cny: number, cnz: number, cu: number, cv: number
@@ -58,7 +58,7 @@ export interface TaperedCornerEmitDeps<TClipIndex> {
     cx: number, cz: number, dx: number, dz: number
   ) => boolean;
   emitClippedSidewalkTopTri: (
-    buf: ArchLayerBufferLike,
+    buf: TBuf,
     ax: number, ay: number, az: number, anx: number, any: number, anz: number, au: number, av: number,
     bx: number, by: number, bz: number, bnx: number, bny: number, bnz: number, bu: number, bv: number,
     cx: number, cy: number, cz: number, cnx: number, cny: number, cnz: number, cu: number, cv: number,
@@ -69,7 +69,7 @@ export interface TaperedCornerEmitDeps<TClipIndex> {
     ignoreProfileIndex?: number
   ) => boolean;
   emitSidewalkQuadWithSkirts: (
-    buf: ArchLayerBufferLike,
+    buf: TBuf,
     i0x: number, i0z: number, i0yTop: number, i0yBot: number,
     o0x: number, o0z: number, o0yTop: number, o0ySkirt: number,
     o1x: number, o1z: number, o1yTop: number, o1ySkirt: number,
@@ -90,7 +90,7 @@ export interface TaperedCornerEmitDeps<TClipIndex> {
     fixOuterSkirtWinding?: boolean
   ) => boolean;
   emitSidewalkEndCap: (
-    buf: ArchLayerBufferLike,
+    buf: TBuf,
     ix: number, iz: number, iYTop: number, iYBot: number,
     ox: number, oz: number, oYTop: number, oYBot: number,
     capDirX: number, capDirZ: number,
@@ -476,8 +476,8 @@ export function isAcuteMixedCornerAtLegSide(
  *
  * Moved verbatim from aburraGeometry.ts.
  */
-export function emitTaperedCornerSidewalk<TClipIndex>(
-  buf: ArchLayerBufferLike,
+export function emitTaperedCornerSidewalk<TClipIndex, TBuf = ArchLayerBufferLike>(
+  buf: TBuf,
   c: ComputedJunction['corners'][number],
   legA: ComputedJunction['legs'][number],
   legB: ComputedJunction['legs'][number],
@@ -490,7 +490,7 @@ export function emitTaperedCornerSidewalk<TClipIndex>(
   nearWallFn: ((x: number, z: number) => boolean) | null | undefined,
   clipIndex: TClipIndex | null | undefined,
   ignoreJunctionIndex: number | undefined,
-  deps: TaperedCornerEmitDeps<TClipIndex>
+  deps: TaperedCornerEmitDeps<TClipIndex, TBuf>
 ): boolean {
   const {
     sidewalkWidthM: SIDEWALK_WIDTH_M,

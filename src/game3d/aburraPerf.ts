@@ -6,7 +6,7 @@
 
 export const DEFAULT_MICRO_DETAIL_CULL_DIST_M = 1150;
 export const DEFAULT_MICRO_DETAIL_HYSTERESIS_M = 150;
-export const DEFAULT_BUILDING_DETAIL_CULL_DIST_M = 540;
+export const DEFAULT_BUILDING_DETAIL_CULL_DIST_M = 440;
 export const DEFAULT_BUILDING_DETAIL_HYSTERESIS_M = 80;
 export const DEFAULT_FURNITURE_HYSTERESIS_M = 80;
 export const DEFAULT_STREAMING_SYNC_MIN_MOVE_M = 8;
@@ -137,8 +137,8 @@ export function resolveMicroDetailCullDistM(
 ): number {
   const scale = Math.max(0.65, Math.min(1.05, Number.isFinite(dynamicLodScale) ? dynamicLodScale : 1));
   const res = Number.isFinite(resolutionScale) ? resolutionScale : 1;
-  // At 50-65% internal resolution (e.g. 640x360), mid-ring micro-layers beyond 750m are sub-pixel.
-  const resFactor = res <= 0.55 ? 0.78 : res <= 0.7 ? 0.88 : 1.0;
+  // At 50-65% internal resolution (e.g. 640x360), mid-ring micro-layers beyond ~780m are sub-pixel.
+  const resFactor = res <= 0.55 ? 0.68 : res <= 0.7 ? 0.84 : 1.0;
   let base: number;
   switch (preset) {
     case 'low':
@@ -187,17 +187,18 @@ export function resolveBuildingDetailCullDistM(
 ): number {
   const scale = Math.max(0.65, Math.min(1.05, Number.isFinite(dynamicLodScale) ? dynamicLodScale : 1));
   const res = Number.isFinite(resolutionScale) ? resolutionScale : 1;
-  const resFactor = res <= 0.55 ? 0.78 : res <= 0.7 ? 0.88 : 1.0;
+  // At 50% internal res (360p), 1.4m window panes beyond ~250-600m (with tileHalfDiag) are sub-pixel.
+  const resFactor = res <= 0.55 ? 0.56 : res <= 0.7 ? 0.78 : 1.0;
   let base: number;
   switch (preset) {
     case 'low':
-      base = 420;
+      base = 360;
       break;
     case 'high':
-      base = 680;
+      base = 580;
       break;
     case 'ultra':
-      base = 850;
+      base = 760;
       break;
     case 'medium':
     case 'custom':

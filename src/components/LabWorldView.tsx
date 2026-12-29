@@ -8,6 +8,10 @@ import { TileStreamer } from '../world/streaming/TileStreamer';
 import { ABURRA_REGIONS } from '../world/aburraConfig';
 import type { AburraManifest } from '../world/streaming/types';
 import { tileKeyToCenterWorld } from '../world/streaming/labTools';
+import {
+  resolveBuildingDetailCullDistM,
+  resolveMicroDetailCullDistM,
+} from '../game3d/aburraPerf';
 
 interface LabWorldViewProps {
   initialTileKey?: string;
@@ -287,6 +291,20 @@ export const LabWorldView: React.FC<LabWorldViewProps> = ({
           // Keep build budget well below 16ms so streaming never stalls camera responsiveness
           world.flushBuildQueue(2, 6);
         }
+        const tileSize = streamer.getManifest()?.tileSize ?? 500;
+        const tileHalfDiag = tileSize * Math.SQRT1_2;
+        const detailCullDistM = resolveMicroDetailCullDistM('medium', 1, 0.75);
+        const buildingDetailCullDistM =
+          resolveBuildingDetailCullDistM('medium', 1, 0.75) + tileHalfDiag;
+        const furnitureCullDistM = 280 + tileHalfDiag;
+        world.updateDetailCulling(
+          target.x,
+          target.z,
+          detailCullDistM,
+          furnitureCullDistM,
+          120 + tileHalfDiag,
+          buildingDetailCullDistM
+        );
       }
       renderer.render(scene, camera);
     };

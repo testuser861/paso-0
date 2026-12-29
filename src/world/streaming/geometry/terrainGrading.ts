@@ -466,7 +466,7 @@ export function buildTaludObstacleIndex(
   profiles: ReadonlyArray<ConformedRoadProfile>,
   tileSizeM: number
 ): TaludObstacleIndex {
-  const cellSize = 16.0;
+  const cellSize = 8.0;
   const invCell = 1 / cellSize;
   const half = tileSizeM * 0.5;
   const gridDim = Math.max(1, Math.ceil(tileSizeM / cellSize));
@@ -570,7 +570,13 @@ export function buildTaludObstacleIndex(
       for (let i = 0; i < rs.length; i++) {
         const s = rs[i];
         if (s.osmId === ownOsmId) continue;
-        if (excludeOsmIds && excludeOsmIds.includes(s.osmId)) continue;
+        if (excludeOsmIds && excludeOsmIds.length > 0) {
+          let excluded = false;
+          for (let ei = 0; ei < excludeOsmIds.length; ei++) {
+            if (excludeOsmIds[ei] === s.osmId) { excluded = true; break; }
+          }
+          if (excluded) continue;
+        }
         let t = ((px - s.ax) * s.vx + (pz - s.az) * s.vz) * s.invLenSq;
         if (t < 0) t = 0;
         else if (t > 1) t = 1;
@@ -721,28 +727,63 @@ export function subdivideBoundarySegment(
   waterProtection: WaterProtectionData | null,
   maxStepM = 2.0
 ): void {
-  const len = Math.hypot(b.x - a.x, b.z - a.z);
+  const dx = b.x - a.x;
+  const dz = b.z - a.z;
+  const len = Math.sqrt(dx * dx + dz * dz);
   const steps = Math.max(1, Math.ceil(len / maxStepM));
-  for (let s = 1; s <= steps; s++) {
-    const t = s / steps;
-    if (s === steps) {
-      out.push(b);
-      continue;
+  if (steps === 1) {
+    out.push(b);
+    return;
+  }
+  const invSteps = 1 / steps;
+  const dnx = b.nx - a.nx;
+  const dnz = b.nz - a.nz;
+  const dsy = b.surfaceY - a.surfaceY;
+  const sameNormal = dnx === 0 && dnz === 0;
+  const hasWater = waterProtection != null;
+  const sps = rawGrid.samplesPerSide;
+  const spsM1 = sps - 1;
+  const half = tileSizeM * 0.5;
+  const invSpacing = spsM1 > 0 ? spsM1 / tileSizeM : 0;
+  const heightsY = rawGrid.heightsY;
+  for (let s = 1; s < steps; s++) {
+    const t = s * invSteps;
+    const x = a.x + dx * t;
+    const z = a.z + dz * t;
+    let nx = a.nx;
+    let nz = a.nz;
+    if (!sameNormal) {
+      nx += dnx * t;
+      nz += dnz * t;
+      const nl = Math.sqrt(nx * nx + nz * nz) || 1;
+      nx /= nl;
+      nz /= nl;
     }
-    const x = a.x + (b.x - a.x) * t;
-    const z = a.z + (b.z - a.z) * t;
-    let nx = a.nx + (b.nx - a.nx) * t;
-    let nz = a.nz + (b.nz - a.nz) * t;
-    const nl = Math.hypot(nx, nz) || 1;
-    nx /= nl;
-    nz /= nl;
-    const surfaceY = a.surfaceY + (b.surfaceY - a.surfaceY) * t;
-    const rawY = sampleLocalTileHeightY(rawGrid, tileSizeM, x, z);
+    const surfaceY = a.surfaceY + dsy * t;
+    let fx = (x + half) * invSpacing;
+    let fz = (z + half) * invSpacing;
+    if (fx < 0) fx = 0;
+    else if (fx > spsM1) fx = spsM1;
+    if (fz < 0) fz = 0;
+    else if (fz > spsM1) fz = spsM1;
+    const x0 = fx | 0;
+    const z0 = fz | 0;
+    const x1 = x0 < spsM1 ? x0 + 1 : x0;
+    const z1 = z0 < spsM1 ? z0 + 1 : z0;
+    const tx = fx - x0;
+    const tz = fz - z0;
+    const row0 = z0 * sps;
+    const row1 = z1 * sps;
+    const h00 = heightsY[row0 + x0];
+    const h10 = heightsY[row0 + x1];
+    const h01 = heightsY[row1 + x0];
+    const h11 = heightsY[row1 + x1];
+    const rawY = (h00 + (h10 - h00) * tx) * (1 - tz) + (h01 + (h11 - h01) * tx) * tz;
     const diff = surfaceY - rawY;
     const forceWaterCut =
-      waterProtection != null &&
+      hasWater &&
       diff < -0.5 &&
-      isNearWaterProtection(waterProtection, rawGrid.samplesPerSide, tileSizeM, x, z);
+      isNearWaterProtection(waterProtection!, sps, tileSizeM, x, z);
     out.push({
       x,
       z,
@@ -756,6 +797,7 @@ export function subdivideBoundarySegment(
       excludeOsmIds: a.excludeOsmIds,
     });
   }
+  out.push(b);
 }
 
 export function isNearWaterProtection(
@@ -784,7 +826,7 @@ export function makeChainPt(
   roadOsmId: number,
   excludeOsmIds?: number[]
 ): RawWallChainPt {
-  const nl = Math.hypot(nx, nz) || 1;
+  const nl = Math.sqrt(nx * nx + nz * nz) || 1;
   const unx = nx / nl;
   const unz = nz / nl;
   const rawY = sampleLocalTileHeightY(rawGrid, tileSizeM, x, z);
@@ -808,7 +850,9 @@ export function smoothPolylineTopHeights(
   if (n < 2) return new Float32Array(rawTop);
   const dists = new Float32Array(n);
   for (let i = 1; i < n; i++) {
-    dists[i] = dists[i - 1] + Math.hypot(xs[i] - xs[i - 1], zs[i] - zs[i - 1]);
+    const dx = xs[i] - xs[i - 1];
+    const dz = zs[i] - zs[i - 1];
+    dists[i] = dists[i - 1] + Math.sqrt(dx * dx + dz * dz);
   }
   const tmp = new Float32Array(n);
   const cur = new Float32Array(rawTop);
@@ -1136,7 +1180,9 @@ export function extractRetainingWallPolylines(
     if (n < 2) continue;
     const arc = new Float32Array(n);
     for (let i = 1; i < n; i++) {
-      arc[i] = arc[i - 1] + Math.hypot(pts[i].x - pts[i - 1].x, pts[i].z - pts[i - 1].z);
+      const dx = pts[i].x - pts[i - 1].x;
+      const dz = pts[i].z - pts[i - 1].z;
+      arc[i] = arc[i - 1] + Math.sqrt(dx * dx + dz * dz);
     }
 
     // Hysteresis extraction along the chain
@@ -1144,6 +1190,8 @@ export function extractRetainingWallPolylines(
     const runs: WallRun[] = [];
     let activeKind: 'cut' | 'fill' | null = null;
     let runStart = -1;
+    // 0 = untested, 1 = hit obstacle, 2 = no hit (reused by canBridgeGap in O(1))
+    const hitObsArr = obstacleIndex ? new Uint8Array(n) : null;
 
     for (let i = 0; i < n; i++) {
       const pt = pts[i];
@@ -1155,6 +1203,7 @@ export function extractRetainingWallPolylines(
       let hitObs = false;
       if (!onOuterMargin && !exceedsTalud && obstacleIndex && absDiff >= RETAINING_WALL_END_M) {
         hitObs = obstacleIndex.hitsObstacle(pt.x, pt.z, pt.nx, pt.nz, pt.diff, pt.roadOsmId, pt.excludeOsmIds);
+        hitObsArr![i] = hitObs ? 1 : 2;
       }
       const wantCutStart =
         !onOuterMargin &&
@@ -1212,13 +1261,16 @@ export function extractRetainingWallPolylines(
 
     // Bridge short gaps (< 8 m) only when every gap point actually needs a wall (or no obstacleIndex).
     const canBridgeGap = (aIdx: number, bIdx: number): boolean => {
-      if (!obstacleIndex) return true;
+      if (!obstacleIndex || !hitObsArr) return true;
       for (let g = aIdx + 1; g < bIdx; g++) {
         const gp = pts[g];
         if (gp.forceWaterCut || Math.abs(gp.diff) > RETAINING_WALL_TALUD_MAX_M) continue;
-        if (!obstacleIndex.hitsObstacle(gp.x, gp.z, gp.nx, gp.nz, gp.diff, gp.roadOsmId, gp.excludeOsmIds)) {
-          return false;
+        let state = hitObsArr[g];
+        if (state === 0) {
+          state = obstacleIndex.hitsObstacle(gp.x, gp.z, gp.nx, gp.nz, gp.diff, gp.roadOsmId, gp.excludeOsmIds) ? 1 : 2;
+          hitObsArr[g] = state;
         }
+        if (state !== 1) return false;
       }
       return true;
     };
@@ -2010,53 +2062,43 @@ export function gradeTerrainHeightsUnderRoads(
       const p0z = prof.perpZ[k];
       const p1x = prof.perpX[k + 1];
       const p1z = prof.perpZ[k + 1];
-
-      const evalSegTargetY = (gx: number, gz: number, clr: number): number => {
-        const rawT = ((gx - ax) * vx + (gz - az) * vz) * invLenSq;
-        const t = clamp01(rawT);
-        const dxx = gx - (ax + vx * t);
-        const dzz = gz - (az + vz * t);
-        const ipx = p0x + (p1x - p0x) * t;
-        const ipz = p0z + (p1z - p0z) * t;
-        const ipLen = Math.sqrt(ipx * ipx + ipz * ipz) || 1;
-        const lat = (dxx * ipx + dzz * ipz) / ipLen;
-        const rawFLat = 0.5 + 0.5 * lat * invHalfW;
-        const fLat = clamp01(rawFLat);
-        const lY = ly0 + (ly1 - ly0) * t;
-        const rY = ry0 + (ry1 - ry0) * t;
-        const clampedEdgeY = rY + (lY - rY) * fLat;
-        const extFLat = rawFLat < -0.6 ? -0.6 : rawFLat > 1.6 ? 1.6 : rawFLat;
-        const planeLatY = rY + (lY - rY) * extFLat;
-        const segSlope = ((ly1 + ry1) - (ly0 + ry0)) * 0.5;
-        const extT = rawT - t;
-        const longDrop = segSlope * extT;
-        const effY = Math.min(clampedEdgeY, planeLatY) + (longDrop < 0 ? Math.max(-1.5, longDrop) : 0);
-        return effY - clr;
-      };
+      const dly = ly1 - ly0;
+      const dry = ry1 - ry0;
+      const dpx = p1x - p0x;
+      const dpz = p1z - p0z;
+      const samePerp = Math.abs(dpx) < 1e-6 && Math.abs(dpz) < 1e-6;
+      const invP0Len = samePerp ? 1 / (Math.sqrt(p0x * p0x + p0z * p0z) || 1) : 1;
 
       for (let rz = r0; rz <= r1; rz++) {
         const gz = -halfTile + rz * spacingM;
+        const gzAz = gz - az;
+        const gzAzVz = gzAz * vz;
         const rowOff = rz * srcN;
         for (let cx = c0; cx <= c1; cx++) {
           const gx = -halfTile + cx * spacingM;
-          const rawT = ((gx - ax) * vx + (gz - az) * vz) * invLenSq;
+          const gxAx = gx - ax;
+          const rawT = (gxAx * vx + gzAzVz) * invLenSq;
           const t = rawT < 0 ? 0 : rawT > 1 ? 1 : rawT;
-          const px = ax + vx * t;
-          const pz = az + vz * t;
-          const dx = gx - px;
-          const dz = gz - pz;
+          const dx = gxAx - vx * t;
+          const dz = gzAz - vz * t;
           const dSq = dx * dx + dz * dz;
           if (dSq >= influenceRSq) continue;
 
           const idx = rowOff + cx;
           const dist = Math.sqrt(dSq);
-          const ipx = p0x + (p1x - p0x) * t;
-          const ipz = p0z + (p1z - p0z) * t;
-          const ipLen = Math.sqrt(ipx * ipx + ipz * ipz) || 1;
-          const lat = (dx * ipx + dz * ipz) / ipLen;
-          const fLat = clamp01(0.5 + 0.5 * lat * invHalfW);
-          const lY = ly0 + (ly1 - ly0) * t;
-          const rY = ry0 + (ry1 - ry0) * t;
+          let lat: number;
+          if (samePerp) {
+            lat = (dx * p0x + dz * p0z) * invP0Len;
+          } else {
+            const ipx = p0x + dpx * t;
+            const ipz = p0z + dpz * t;
+            const ipLen = Math.sqrt(ipx * ipx + ipz * ipz) || 1;
+            lat = (dx * ipx + dz * ipz) / ipLen;
+          }
+          const rawFLat = 0.5 + 0.5 * lat * invHalfW;
+          const fLat = rawFLat < 0 ? 0 : rawFLat > 1 ? 1 : rawFLat;
+          const lY = ly0 + dly * t;
+          const rY = ry0 + dry * t;
           const targetY = rY + (lY - rY) * fLat - clearance;
 
           if (isPed) {
@@ -2100,30 +2142,42 @@ export function gradeTerrainHeightsUnderRoads(
       const tc1 = Math.min(srcN - 2, Math.floor((tMaxX + halfTile) * invSpacing));
       const tr0 = Math.max(0, Math.floor((tMinZ + halfTile) * invSpacing));
       const tr1 = Math.min(srcN - 2, Math.floor((tMaxZ + halfTile) * invSpacing));
+      const fastSkipCellSq = (tightPad + spacingM * 1.42) * (tightPad + spacingM * 1.42);
+      const segMidSlope = ((ly1 + ry1) - (ly0 + ry0)) * 0.5;
 
       const markTightVert = (rr: number, cc: number) => {
         const gx = -halfTile + cc * spacingM;
         const gz = -halfTile + rr * spacingM;
         const idx = rr * srcN + cc;
+        const rawT = ((gx - ax) * vx + (gz - az) * vz) * invLenSq;
+        const t = rawT < 0 ? 0 : rawT > 1 ? 1 : rawT;
+        const dxx = gx - (ax + vx * t);
+        const dzz = gz - (az + vz * t);
+        let lat: number;
+        if (samePerp) {
+          lat = (dxx * p0x + dzz * p0z) * invP0Len;
+        } else {
+          const ipx = p0x + dpx * t;
+          const ipz = p0z + dpz * t;
+          const ipLen = Math.sqrt(ipx * ipx + ipz * ipz) || 1;
+          lat = (dxx * ipx + dzz * ipz) / ipLen;
+        }
+        const rawFLat = 0.5 + 0.5 * lat * invHalfW;
+        const fLat = rawFLat < 0 ? 0 : rawFLat > 1 ? 1 : rawFLat;
+        const lY = ly0 + dly * t;
+        const rY = ry0 + dry * t;
+        const clampedEdgeY = rY + (lY - rY) * fLat;
         if (rr <= 0 || rr >= srcN - 1 || cc <= 0 || cc >= srcN - 1) {
           if (lockBorderToExtraMaxY) return;
-          // On border vertices, clamp t and fLat without extrapolation so both tiles agree cleanly
-          const rawT = ((gx - ax) * vx + (gz - az) * vz) * invLenSq;
-          const t = clamp01(rawT);
-          const dxx = gx - (ax + vx * t);
-          const dzz = gz - (az + vz * t);
-          const ipx = p0x + (p1x - p0x) * t;
-          const ipz = p0z + (p1z - p0z) * t;
-          const ipLen = Math.sqrt(ipx * ipx + ipz * ipz) || 1;
-          const lat = (dxx * ipx + dzz * ipz) / ipLen;
-          const fLat = clamp01(0.5 + 0.5 * lat * invHalfW);
-          const lY = ly0 + (ly1 - ly0) * t;
-          const rY = ry0 + (ry1 - ry0) * t;
-          const tY = rY + (lY - rY) * fLat - tightClearance;
+          const tY = clampedEdgeY - tightClearance;
           if (tY < borderSurfaceMaxY[idx]) borderSurfaceMaxY[idx] = tY;
           return;
         }
-        const tY = evalSegTargetY(gx, gz, tightClearance);
+        const extFLat = rawFLat < -0.6 ? -0.6 : rawFLat > 1.6 ? 1.6 : rawFLat;
+        const planeLatY = rY + (lY - rY) * extFLat;
+        const longDrop = segMidSlope * (rawT - t);
+        const effY = (clampedEdgeY < planeLatY ? clampedEdgeY : planeLatY) + (longDrop < 0 ? (longDrop < -1.5 ? -1.5 : longDrop) : 0);
+        const tY = effY - tightClearance;
         inTight[idx] = 1;
         inDilated[idx] = 1;
         if (tY < minTightY[idx]) minTightY[idx] = tY;
@@ -2136,6 +2190,12 @@ export function gradeTerrainHeightsUnderRoads(
         for (let cCell = tc0; cCell <= tc1; cCell++) {
           const xA = -halfTile + cCell * spacingM;
           const xB = xA + spacingM;
+          // Fast corner rejection before testing triangle midpoints/centroid
+          const cellMidX = xA + spacingM * 0.5;
+          const cellMidZ = zA + spacingM * 0.5;
+          if (segDistSq2D(cellMidX, cellMidZ, ax, az, bx, bz, vx, vz, invLenSq) > fastSkipCellSq) {
+            continue;
+          }
           if (triTouchesCapsule(xA, zA, xA, zB, xB, zA, ax, az, bx, bz, vx, vz, invLenSq, tightPadSq)) {
             markTightVert(rCell, cCell);
             markTightVert(rCell + 1, cCell);
@@ -2154,6 +2214,7 @@ export function gradeTerrainHeightsUnderRoads(
   // Junction polygons (sloped least-squares planes)
   if (junctions && junctions.length > 0) {
     const sdMaxDist = SIDEWALK_WIDTH_M + dilationM + maxShoulderM;
+    let sdGridBuf = new Float32Array(256);
     for (let ji = 0; ji < junctions.length; ji++) {
       const j = junctions[ji];
       if (j.isBridgeDeck) continue;
@@ -2176,17 +2237,48 @@ export function gradeTerrainHeightsUnderRoads(
       const r1 = Math.min(srcN - 1, Math.max(0, Math.ceil((j.maxZ + searchPad + halfTile) * invSpacing)));
       const gW = c1 - c0 + 1;
       const gH = r1 - r0 + 1;
-      const sdGrid = new Float32Array(gW * gH);
-      sdGrid.fill(sdMaxDist + 10);
+      const needSd = gW * gH;
+      if (needSd > sdGridBuf.length) {
+        let nextLen = sdGridBuf.length * 2;
+        while (nextLen < needSd) nextLen *= 2;
+        sdGridBuf = new Float32Array(nextLen);
+      }
+      const sdGrid = sdGridBuf;
+      sdGrid.fill(sdMaxDist + 10, 0, needSd);
+
+      const maxSd = dilatedPad + maxShoulderM;
+      const maxSdSq = maxSd * maxSd;
+      const jMinX = j.minX;
+      const jMaxX = j.maxX;
+      const jMinZ = j.minZ;
+      const jMaxZ = j.maxZ;
+      const farFill = sdMaxDist + 10;
 
       for (let rz = r0; rz <= r1; rz++) {
         const gz = -halfTile + rz * spacingM;
         const rowOff = rz * srcN;
         const gRow = (rz - r0) * gW;
+        const dzBox = gz < jMinZ ? jMinZ - gz : gz > jMaxZ ? gz - jMaxZ : 0;
+        const dzBoxSq = dzBox * dzBox;
         for (let cx = c0; cx <= c1; cx++) {
           const gx = -halfTile + cx * spacingM;
-          const sd = pointToPolygonSignedDistXZ(gx, gz, j.polyX, j.polyZ);
-          sdGrid[gRow + (cx - c0)] = sd;
+          const dxBox = gx < jMinX ? jMinX - gx : gx > jMaxX ? gx - jMaxX : 0;
+          if (dxBox * dxBox + dzBoxSq > maxSdSq) {
+            sdGrid[gRow + (cx - c0)] = farFill;
+            continue;
+          }
+          const sd = pointToPolygonSignedDistXZ(
+            gx,
+            gz,
+            j.polyX,
+            j.polyZ,
+            maxSdSq,
+            jMinX,
+            jMaxX,
+            jMinZ,
+            jMaxZ
+          );
+          sdGrid[gRow + (cx - c0)] = sd > maxSd ? farFill : sd;
           if (rz === 0 || rz === srcN - 1 || cx === 0 || cx === srcN - 1) {
             if (!lockBorderToExtraMaxY && sd <= tightPad) {
               const bIdx = rowOff + cx;
@@ -2459,11 +2551,80 @@ export function gradeTerrainHeightsUnderRoads(
     return maxChange;
   };
 
-  // First 3 passes smooth 1:1.5 deltas; then hard-jump relaxation converges to 0 new >4m jumps
+  // First 3 passes smooth 1:1.5 deltas; pass 3 seeds an exact active-vertex frontier
+  // so subsequent hard-jump passes only touch vertices adjacent to real >4m jumps.
+  let activeQueue: number[] | null = null;
+  let queuedFlag: Uint8Array | null = null;
   for (let pass = 0; pass < 40; pass++) {
     const hardOnly = pass >= 3;
     let maxChg = 0;
     const rev = (pass & 1) === 1;
+    if (hardOnly && activeQueue !== null) {
+      if (activeQueue.length === 0) break;
+      const nextQueue: number[] = [];
+      const flags = queuedFlag!;
+      for (let qi = 0; qi < activeQueue.length; qi++) {
+        const i = activeQueue[qi];
+        flags[i] = 0;
+      }
+      const enqueueNeighbors = (idx: number, rr: number, cc: number) => {
+        if (!flags[idx]) { flags[idx] = 1; nextQueue.push(idx); }
+        if (cc > 0 && !flags[idx - 1]) { flags[idx - 1] = 1; nextQueue.push(idx - 1); }
+        if (cc + 1 < srcN && !flags[idx + 1]) { flags[idx + 1] = 1; nextQueue.push(idx + 1); }
+        if (rr > 0 && !flags[idx - srcN]) { flags[idx - srcN] = 1; nextQueue.push(idx - srcN); }
+        if (rr + 1 < srcN && !flags[idx + srcN]) { flags[idx + srcN] = 1; nextQueue.push(idx + srcN); }
+      };
+      const start = rev ? activeQueue.length - 1 : 0;
+      const end = rev ? -1 : activeQueue.length;
+      const step = rev ? -1 : 1;
+      for (let qi = start; qi !== end; qi += step) {
+        const i = activeQueue[qi];
+        const r = (i / srcN) | 0;
+        const c = i - r * srcN;
+        if (c + 1 < srcN) {
+          const j = i + 1;
+          const gI = graded[i];
+          const gJ = graded[j];
+          if ((gI > gJ ? gI - gJ : gJ - gI) > 4.0) {
+            const ch = relaxEdge(i, r, c, j, r, c + 1, true);
+            if (ch > 0) {
+              if (ch > maxChg) maxChg = ch;
+              enqueueNeighbors(i, r, c);
+              enqueueNeighbors(j, r, c + 1);
+            }
+          }
+        }
+        if (r + 1 < srcN) {
+          const j = i + srcN;
+          const gI = graded[i];
+          const gJ = graded[j];
+          if ((gI > gJ ? gI - gJ : gJ - gI) > 4.0) {
+            const ch = relaxEdge(i, r, c, j, r + 1, c, true);
+            if (ch > 0) {
+              if (ch > maxChg) maxChg = ch;
+              enqueueNeighbors(i, r, c);
+              enqueueNeighbors(j, r + 1, c);
+            }
+          }
+        }
+      }
+      activeQueue = nextQueue;
+      if (maxChg < 0.005) break;
+      continue;
+    }
+
+    const collectFrontier = pass === 3;
+    const nextQueue: number[] | null = collectFrontier ? [] : null;
+    const flags: Uint8Array | null = collectFrontier ? new Uint8Array(totalVerts) : null;
+    const enqueueFrontier = (idx: number, rr: number, cc: number) => {
+      if (!flags || !nextQueue) return;
+      if (!flags[idx]) { flags[idx] = 1; nextQueue.push(idx); }
+      if (cc > 0 && !flags[idx - 1]) { flags[idx - 1] = 1; nextQueue.push(idx - 1); }
+      if (cc + 1 < srcN && !flags[idx + 1]) { flags[idx + 1] = 1; nextQueue.push(idx + 1); }
+      if (rr > 0 && !flags[idx - srcN]) { flags[idx - srcN] = 1; nextQueue.push(idx - srcN); }
+      if (rr + 1 < srcN && !flags[idx + srcN]) { flags[idx + srcN] = 1; nextQueue.push(idx + srcN); }
+    };
+
     if (!rev) {
       for (let r = 0; r < srcN; r++) {
         const rowOff = r * srcN;
@@ -2477,7 +2638,10 @@ export function gradeTerrainHeightsUnderRoads(
             if (hardOnly) {
               if (grDiff > 4.0) {
                 const ch = relaxEdge(i, r, c, j, r, c + 1, true);
-                if (ch > maxChg) maxChg = ch;
+                if (ch > 0) {
+                  if (ch > maxChg) maxChg = ch;
+                  if (collectFrontier) { enqueueFrontier(i, r, c); enqueueFrontier(j, r, c + 1); }
+                }
               }
             } else {
               const dd = Math.abs((gI - srcHeightsY[i]) - (gJ - srcHeightsY[j]));
@@ -2495,7 +2659,10 @@ export function gradeTerrainHeightsUnderRoads(
             if (hardOnly) {
               if (grDiff > 4.0) {
                 const ch = relaxEdge(i, r, c, j, r + 1, c, true);
-                if (ch > maxChg) maxChg = ch;
+                if (ch > 0) {
+                  if (ch > maxChg) maxChg = ch;
+                  if (collectFrontier) { enqueueFrontier(i, r, c); enqueueFrontier(j, r + 1, c); }
+                }
               }
             } else {
               const dd = Math.abs((gI2 - srcHeightsY[i]) - (gJ - srcHeightsY[j]));
@@ -2520,7 +2687,10 @@ export function gradeTerrainHeightsUnderRoads(
             if (hardOnly) {
               if (grDiff > 4.0) {
                 const ch = relaxEdge(i, r, c, j, r, c - 1, true);
-                if (ch > maxChg) maxChg = ch;
+                if (ch > 0) {
+                  if (ch > maxChg) maxChg = ch;
+                  if (collectFrontier) { enqueueFrontier(i, r, c); enqueueFrontier(j, r, c - 1); }
+                }
               }
             } else {
               const dd = Math.abs((gI - srcHeightsY[i]) - (gJ - srcHeightsY[j]));
@@ -2538,7 +2708,10 @@ export function gradeTerrainHeightsUnderRoads(
             if (hardOnly) {
               if (grDiff > 4.0) {
                 const ch = relaxEdge(i, r, c, j, r - 1, c, true);
-                if (ch > maxChg) maxChg = ch;
+                if (ch > 0) {
+                  if (ch > maxChg) maxChg = ch;
+                  if (collectFrontier) { enqueueFrontier(i, r, c); enqueueFrontier(j, r - 1, c); }
+                }
               }
             } else {
               const dd = Math.abs((gI2 - srcHeightsY[i]) - (gJ - srcHeightsY[j]));
@@ -2550,6 +2723,10 @@ export function gradeTerrainHeightsUnderRoads(
           }
         }
       }
+    }
+    if (collectFrontier) {
+      activeQueue = nextQueue;
+      queuedFlag = flags;
     }
     if (hardOnly && maxChg < 0.005) break;
   }

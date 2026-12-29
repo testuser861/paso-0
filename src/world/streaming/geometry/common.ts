@@ -669,6 +669,22 @@ export function pushFastWaterTriUp(
   }
 }
 
+export function pushFastTopTriUp(
+  buf: FastLayerBuffer,
+  ax: number, ay: number, az: number, anx: number, any: number, anz: number, au: number, av: number,
+  bx: number, by: number, bz: number, bnx: number, bny: number, bnz: number, bu: number, bv: number,
+  cx: number, cy: number, cz: number, cnx: number, cny: number, cnz: number, cu: number, cv: number
+): void {
+  // Geometric normal ny for (B-A)x(C-A) in (x, 0, z) is (bz-az)*(cx-ax) - (bx-ax)*(cz-az)
+  const ny = (bz - az) * (cx - ax) - (bx - ax) * (cz - az);
+  if (Math.abs(ny) < 1e-6) return;
+  if (ny >= 0) {
+    pushFastTriSmooth(buf, ax, ay, az, anx, any, anz, au, av, bx, by, bz, bnx, bny, bnz, bu, bv, cx, cy, cz, cnx, cny, cnz, cu, cv, 0.96, 0.94, 0.90);
+  } else {
+    pushFastTriSmooth(buf, ax, ay, az, anx, any, anz, au, av, cx, cy, cz, cnx, cny, cnz, cu, cv, bx, by, bz, bnx, bny, bnz, bu, bv, 0.96, 0.94, 0.90);
+  }
+}
+
 export function pushTri(
   buf: ArchLayerBuffer,
   ax: number, ay: number, az: number,
@@ -1055,7 +1071,7 @@ export function pushRotatedBox(
   pushTri(buf, p11x, y0, p11z, p10x, y1, p10z, p10x, y0, p10z, tx, 0, tz, 0, 0, 1, 1, 1, 0, r * (sideShade * 0.94), g * (sideShade * 0.94), b * (sideShade * 0.94));
 }
 
-export const MAX_TILE_TRIM_VERTS = 24_000;
+export const MAX_TILE_TRIM_VERTS = 14_000;
 export const MAX_TILE_TRIM_FLOATS = MAX_TILE_TRIM_VERTS * 3;
 
 

@@ -756,7 +756,7 @@ export function buildingToLocalRing(b: TileBuilding): Array<[number, number]> {
 }
 
 
-export const MAX_TILE_WINDOW_VERTS = 42_000;
+export const MAX_TILE_WINDOW_VERTS = 28_000;
 
 function isConvexQuadXZ(poly: ReadonlyArray<readonly [number, number]>): boolean {
   const ax = poly[0][0], az = poly[0][1];
@@ -903,7 +903,7 @@ export function buildBuildingsNearData(
     for (let i = 0; i < clipped.length; i++) {
       const b = clipped[i].source;
       const isOb = b.source === 'google_ob';
-      if (b.floors >= 4 || b.styleCode >= 3) {
+      if ((!isOb && (b.floors >= 4 || b.styleCode >= 3)) || b.floors >= 8) {
         trimCandidates.push(i);
       }
       if (!isOb || b.floors >= 2 || b.styleCode >= 2) {
@@ -950,9 +950,9 @@ export function buildBuildingsNearData(
     const styleName = STYLE_NAMES[styleIdx];
     const [wr, wg, wb] = STYLE_WALL_COLORS[styleIdx];
     const [rr, rg, rb] = STYLE_ROOF_COLORS[styleIdx];
-    const minWinEdgeM = styleIdx === 4 ? 6.0 : isOb ? 4.4 : 3.8;
-    const maxWinsPerEdge = isOb ? 4 : 6;
-    const winStepM = isOb ? 4.4 : 3.8;
+    const minWinEdgeM = styleIdx === 4 ? 6.0 : isOb ? 4.8 : 3.8;
+    const maxWinsPerEdge = isOb ? 3 : 6;
+    const winStepM = isOb ? 5.2 : 3.8;
     const canEmitWinBase = windowAllowed[i] === 1 && height >= 2.8 && winBuf.vCount < MAX_TILE_WINDOW_VERTS;
 
     for (let pi = 0; pi < entry.pieces.length; pi++) {
@@ -1108,13 +1108,89 @@ export function buildBuildingsNearData(
   };
 }
 
+function emitMidObbBox(
+  poly: ReadonlyArray<readonly [number, number]>,
+  buf: ReturnType<typeof makeFastLayerBuf>,
+  pieceBotY: number,
+  topY: number,
+  wr: number, wg: number, wb: number,
+  rr: number, rg: number, rb: number
+): boolean {
+  const n = poly.length;
+  // Choose dominant longest edge direction as OBB axis so rotated buildings keep exact silhouette.
+  let bestLenSq = 0;
+  let ux = 1;
+  let uz = 0;
+  for (let k = 0; k < n; k++) {
+    const p0 = poly[k];
+    const p1 = poly[(k + 1) % n];
+    const dx = p1[0] - p0[0];
+    const dz = p1[1] - p0[1];
+    const l2 = dx * dx + dz * dz;
+    if (l2 > bestLenSq) {
+      bestLenSq = l2;
+      ux = dx;
+      uz = dz;
+    }
+  }
+  if (bestLenSq < 1e-4) return false;
+  const invL = 1 / Math.sqrt(bestLenSq);
+  ux *= invL;
+  uz *= invL;
+  const vx = -uz;
+  const vz = ux;
+
+  let minU = Infinity, maxU = -Infinity, minV = Infinity, maxV = -Infinity;
+  for (let k = 0; k < n; k++) {
+    const x = poly[k][0];
+    const z = poly[k][1];
+    const u = x * ux + z * uz;
+    const v = x * vx + z * vz;
+    if (u < minU) minU = u;
+    if (u > maxU) maxU = u;
+    if (v < minV) minV = v;
+    if (v > maxV) maxV = v;
+  }
+  if (maxU - minU < 0.25 || maxV - minV < 0.25) return false;
+
+  // 4 CCW corners in XZ (cross((c1-c0),(c3-c0)).y <= 0 for upward roof & outward walls)
+  const c0x = ux * minU + vx * minV;
+  const c0z = uz * minU + vz * minV;
+  const c1x = ux * maxU + vx * minV;
+  const c1z = uz * maxU + vz * minV;
+  const c2x = ux * maxU + vx * maxV;
+  const c2z = uz * maxU + vz * maxV;
+  const c3x = ux * minU + vx * maxV;
+  const c3z = uz * minU + vz * maxV;
+
+  // Ensure outward wall normals with consistent winding
+  const s0 = 0.85 + 0.15 * Math.abs(-vx);
+  const s1 = 0.85 + 0.15 * Math.abs(ux);
+  // Wall c0->c1 normal (-vx, -vz)
+  pushFastTri(buf, c1x, pieceBotY, c1z, c0x, pieceBotY, c0z, c0x, topY, c0z, -vx, 0, -vz, 0, 0, 1, 0, 1, 1, wr * s0, wg * s0, wb * s0);
+  pushFastTri(buf, c1x, pieceBotY, c1z, c0x, topY, c0z, c1x, topY, c1z, -vx, 0, -vz, 0, 0, 1, 1, 0, 1, wr * s0, wg * s0, wb * s0);
+  // Wall c1->c2 normal (ux, uz)
+  pushFastTri(buf, c2x, pieceBotY, c2z, c1x, pieceBotY, c1z, c1x, topY, c1z, ux, 0, uz, 0, 0, 1, 0, 1, 1, wr * s1, wg * s1, wb * s1);
+  pushFastTri(buf, c2x, pieceBotY, c2z, c1x, topY, c1z, c2x, topY, c2z, ux, 0, uz, 0, 0, 1, 1, 0, 1, wr * s1, wg * s1, wb * s1);
+  // Wall c2->c3 normal (vx, vz)
+  pushFastTri(buf, c3x, pieceBotY, c3z, c2x, pieceBotY, c2z, c2x, topY, c2z, vx, 0, vz, 0, 0, 1, 0, 1, 1, wr * s0, wg * s0, wb * s0);
+  pushFastTri(buf, c3x, pieceBotY, c3z, c2x, topY, c2z, c3x, topY, c3z, vx, 0, vz, 0, 0, 1, 1, 0, 1, wr * s0, wg * s0, wb * s0);
+  // Wall c3->c0 normal (-ux, -uz)
+  pushFastTri(buf, c0x, pieceBotY, c0z, c3x, pieceBotY, c3z, c3x, topY, c3z, -ux, 0, -uz, 0, 0, 1, 0, 1, 1, wr * s1, wg * s1, wb * s1);
+  pushFastTri(buf, c0x, pieceBotY, c0z, c3x, topY, c3z, c0x, topY, c0z, -ux, 0, -uz, 0, 0, 1, 1, 0, 1, wr * s1, wg * s1, wb * s1);
+  // Roof (2 tris, normal +Y)
+  pushFastTri(buf, c0x, topY, c0z, c2x, topY, c2z, c1x, topY, c1z, 0, 1, 0, 0, 0, 1, 1, 1, 0, rr, rg, rb);
+  pushFastTri(buf, c0x, topY, c0z, c3x, topY, c3z, c2x, topY, c2z, 0, 1, 0, 0, 0, 0, 1, 1, 1, rr, rg, rb);
+  return true;
+}
+
 export function buildBuildingsMidSimpleData(
   buildings: ReadonlyArray<TileBuilding>,
   profiles?: ReadonlyArray<ConformedRoadProfile>,
   junctions?: ReadonlyArray<ComputedJunction>,
   tileSizeM = 500
 ): RawNonIndexedGeometryData | null {
-  const buf = makeFastLayerBuf(Math.max(256, Math.min(90_000, buildings.length * 36)));
+  const buf = makeFastLayerBuf(Math.max(256, Math.min(72_000, buildings.length * 30)));
   const clipped =
     profiles && junctions
       ? clipBuildingsAgainstRoads(buildings, profiles, junctions, tileSizeM, BUILDING_BURY_DEPTH_M)
@@ -1145,29 +1221,38 @@ export function buildBuildingsMidSimpleData(
 
     for (let pi = 0; pi < entry.pieces.length; pi++) {
       const piece = entry.pieces[pi];
-      const poly = ensureOutwardPolygonWinding(piece.ring);
-      if (poly.length < 3) continue;
+      const polyRaw = piece.ring;
+      if (polyRaw.length < 3) continue;
       const pieceBotY = piece.bottomY;
       if (topY <= pieceBotY + 0.25) continue;
 
       let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
-      for (let k = 0; k < poly.length; k++) {
-        const px = poly[k][0];
-        const pz = poly[k][1];
+      for (let k = 0; k < polyRaw.length; k++) {
+        const px = polyRaw[k][0];
+        const pz = polyRaw[k][1];
         if (px < minX) minX = px;
         if (px > maxX) maxX = px;
         if (pz < minZ) minZ = pz;
         if (pz > maxZ) maxZ = pz;
       }
-      // Sub-pixel footprint at 750-2500m mid-ring distance
-      if ((maxX - minX) * (maxZ - minZ) < 12 && height < 4.5) continue;
+      const bboxArea = (maxX - minX) * (maxZ - minZ);
+      // Sub-pixel footprint at 750-3200m mid-ring distance (50% internal res)
+      if (bboxArea < 30 && height < 5.5) continue;
 
+      // Replace multi-edge ordinary mid-ring buildings with a tight oriented box (30 verts, zero earcut).
+      if (polyRaw.length > 4 && (height < 16 || bboxArea < 500)) {
+        if (emitMidObbBox(polyRaw, buf, pieceBotY, topY, wr, wg, wb, rr, rg, rb)) {
+          continue;
+        }
+      }
+
+      const poly = ensureOutwardPolygonWinding(polyRaw);
       for (let k = 0; k < poly.length; k++) {
         const p0 = poly[k];
         const p1 = poly[(k + 1) % poly.length];
         const dx = p1[0] - p0[0];
         const dz = p1[1] - p0[1];
-        const len = Math.hypot(dx, dz);
+        const len = Math.sqrt(dx * dx + dz * dz);
         if (len < 0.25) continue;
         const nx = dz / len;
         const nz = -dx / len;
@@ -1175,8 +1260,9 @@ export function buildBuildingsMidSimpleData(
         const sr = wr * shade;
         const sg = wg * shade;
         const sb = wb * shade;
-        pushFastTri(buf, p0[0], pieceBotY, p0[1], p1[0], pieceBotY, p1[1], p1[0], topY, p1[1], nx, 0, nz, 0, 0, 1, 0, 1, 1, sr, sg, sb);
-        pushFastTri(buf, p0[0], pieceBotY, p0[1], p1[0], topY, p1[1], p0[0], topY, p0[1], nx, 0, nz, 0, 0, 1, 1, 0, 1, sr, sg, sb);
+        // Match pushVerticalQuad outward CCW winding so dot(cross(b-a, c-a), n) > 0
+        pushFastTri(buf, p0[0], pieceBotY, p0[1], p1[0], topY, p1[1], p1[0], pieceBotY, p1[1], nx, 0, nz, 0, 0, 1, 1, 1, 0, sr, sg, sb);
+        pushFastTri(buf, p0[0], pieceBotY, p0[1], p0[0], topY, p0[1], p1[0], topY, p1[1], nx, 0, nz, 0, 0, 0, 1, 1, 1, sr, sg, sb);
       }
 
       emitBuildingRoof(

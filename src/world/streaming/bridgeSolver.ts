@@ -362,7 +362,9 @@ function pointToSegDistXZ(
   else if (t > 1) t = 1;
   const qx = ax + vx * t;
   const qz = az + vz * t;
-  return { dist: Math.hypot(px - qx, pz - qz), t, qx, qz };
+  const dx = px - qx;
+  const dz = pz - qz;
+  return { dist: Math.sqrt(dx * dx + dz * dz), t, qx, qz };
 }
 
 function pointInWaterPolyXZ(px: number, pz: number, ptsDm: ReadonlyArray<number>, ox: number, oz: number): boolean {
@@ -3986,6 +3988,21 @@ export function solveBridgeGroupsInWorld(
   return solveBridgeGroupsAndDepressedInternal(ctx, experimental).solvedGroups;
 }
 
+interface CachedWorldSolveEntry {
+  experimental: boolean;
+  tileSizeM: number;
+  heightSpacingM: number;
+  entries: Array<{ tile: TileData; heightsY: Float32Array; renderRoads: RenderRoad[]; renderRoadsLen: number; waterProfiles: TileWaterProfiles | null | undefined }>;
+  result: {
+    solvedGroups: Map<string, SolvedBridgeGroup>;
+    depressedRes: ReturnType<typeof solveDepressedRoadsFromDecisions> | null;
+    roundaboutElevations: RoundaboutRingElevation[];
+  };
+}
+
+const worldSolveCache: CachedWorldSolveEntry[] = [];
+const MAX_WORLD_SOLVE_CACHE = 16;
+
 function solveBridgeGroupsAndDepressedInternal(
   ctx: BridgeWorldContext,
   experimental = false
@@ -3994,11 +4011,70 @@ function solveBridgeGroupsAndDepressedInternal(
   depressedRes: ReturnType<typeof solveDepressedRoadsFromDecisions> | null;
   roundaboutElevations: RoundaboutRingElevation[];
 } {
+  const tileEntries = Array.from(ctx.tiles.values()).sort((a, b) => a.key.localeCompare(b.key));
+  for (let ci = worldSolveCache.length - 1; ci >= 0; ci--) {
+    const c = worldSolveCache[ci];
+    if (
+      c.experimental !== experimental ||
+      c.tileSizeM !== ctx.tileSizeM ||
+      c.heightSpacingM !== ctx.heightSpacingM ||
+      c.entries.length !== tileEntries.length
+    ) {
+      continue;
+    }
+    let match = true;
+    for (let i = 0; i < tileEntries.length; i++) {
+      const te = tileEntries[i];
+      const ce = c.entries[i];
+      if (
+        te.tile !== ce.tile ||
+        te.grid.heightsY !== ce.heightsY ||
+        te.tile.renderRoads !== ce.renderRoads ||
+        te.tile.renderRoads.length !== ce.renderRoadsLen ||
+        te.waterProfiles !== ce.waterProfiles
+      ) {
+        match = false;
+        break;
+      }
+    }
+    if (match) {
+      // Touch LRU position
+      if (ci !== worldSolveCache.length - 1) {
+        worldSolveCache.splice(ci, 1);
+        worldSolveCache.push(c);
+      }
+      return c.result;
+    }
+  }
+
+  const storeResult = (res: {
+    solvedGroups: Map<string, SolvedBridgeGroup>;
+    depressedRes: ReturnType<typeof solveDepressedRoadsFromDecisions> | null;
+    roundaboutElevations: RoundaboutRingElevation[];
+  }) => {
+    if (worldSolveCache.length >= MAX_WORLD_SOLVE_CACHE) {
+      worldSolveCache.shift();
+    }
+    worldSolveCache.push({
+      experimental,
+      tileSizeM: ctx.tileSizeM,
+      heightSpacingM: ctx.heightSpacingM,
+      entries: tileEntries.map((te) => ({
+        tile: te.tile,
+        heightsY: te.grid.heightsY,
+        renderRoads: te.tile.renderRoads,
+        renderRoadsLen: te.tile.renderRoads.length,
+        waterProfiles: te.waterProfiles,
+      })),
+      result: res,
+    });
+    return res;
+  };
+
   const { sampleTerrainY, sampleFieldY } = makeWorldTerrainSampler(ctx);
   const { allRoads, bridgeRoads, roadGrid, endpointGrid, railGrid, waterGrid } =
     buildWorldSegmentsAndObstacles(ctx, sampleTerrainY);
   const result = new Map<string, SolvedBridgeGroup>();
-  const tileEntries = Array.from(ctx.tiles.values()).sort((a, b) => a.key.localeCompare(b.key));
   const halfTileSizeM = ctx.tileSizeM * 0.5;
   const coverage = buildLoadedTileCoverage(ctx);
 
@@ -4020,12 +4096,12 @@ function solveBridgeGroupsAndDepressedInternal(
   }
 
   if (bridgeRoads.length === 0) {
-    return { solvedGroups: result, depressedRes, roundaboutElevations };
+    return storeResult({ solvedGroups: result, depressedRes, roundaboutElevations });
   }
 
   const rawGroups = buildBridgeGroups(bridgeRoads, endpointGrid, sampleFieldY, sampleTerrainY, coverage, experimental);
   if (rawGroups.length === 0) {
-    return { solvedGroups: result, depressedRes, roundaboutElevations };
+    return storeResult({ solvedGroups: result, depressedRes, roundaboutElevations });
   }
 
   const desnivelOptsByGroup = new Array<{
@@ -4317,7 +4393,7 @@ function solveBridgeGroupsAndDepressedInternal(
       cache.set(ck, g);
       result.set(g.groupKey, g);
     }
-    return { solvedGroups: result, depressedRes, roundaboutElevations };
+    return storeResult({ solvedGroups: result, depressedRes, roundaboutElevations });
   }
 
   // Solve in ascending layer order; if two groups share access/clearance dependencies, iterate <= 3 times
@@ -4416,7 +4492,7 @@ function solveBridgeGroupsAndDepressedInternal(
     }
   }
 
-  return { solvedGroups: result, depressedRes, roundaboutElevations };
+  return storeResult({ solvedGroups: result, depressedRes, roundaboutElevations });
 }
 
 // ============================================================================

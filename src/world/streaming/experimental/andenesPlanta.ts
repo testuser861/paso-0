@@ -114,6 +114,8 @@ export interface BuildAndenesPlantaInput {
   corridorRightInterior?: ReadonlyArray<Uint8Array | null>;
   /** Optional precomputed boolean sidewalk polygons (in tile-local mm) from computeAndenesPlantaPolygonsMm. */
   precomputedNestedMm?: NestedPolyMm[] | null;
+  /** Optional precomputed vertical band plan from computeVerticalBandPlan to avoid redundant spatial bucketing. */
+  precomputedBandPlan?: VerticalBandPlan | null;
   /** Optional world-space depressed road edges so adjacent tiles agree identically on trench border seam heights. */
   worldDepressedEdges?: ReadonlyArray<{
     xs: Float64Array;
@@ -189,7 +191,7 @@ interface JunctionRef {
   maxZ: number;
 }
 
-interface VerticalBandPlan {
+export interface VerticalBandPlan {
   hasConflicts: boolean;
   bandCount: number;
   /** Map `${profIdx}_${segIdx}` -> bandId for ground vehicular road quads. */
@@ -686,6 +688,17 @@ function pushSubPolyPathsMm(sub: JunctionSubPolyMm, out: IntPath[]): void {
   }
   const sol = clipperDifferencePaths([sub.outer], holeClips);
   for (let i = 0; i < sol.length; i++) out.push(sol[i]);
+}
+
+export function computeVerticalBandPlan(
+  profiles: ReadonlyArray<AndenesPlantaProfile>,
+  junctions: ReadonlyArray<ComputedJunction> | undefined,
+  tileSizeM: number,
+  tileCenterX: number,
+  tileCenterZ: number,
+  sidewalkWidthM: number = SW_DEFAULT_WIDTH_M
+): VerticalBandPlan {
+  return assignVerticalBands(profiles, junctions, tileSizeM, tileCenterX, tileCenterZ, sidewalkWidthM);
 }
 
 function assignVerticalBands(
@@ -1588,7 +1601,9 @@ export function computeAndenesPlantaPolygonsMm(input: BuildAndenesPlantaInput): 
   const halfM = tileSizeM * 0.5;
   const maxBoundM = halfM + SW_OFFSET_MARGIN_M;
 
-  const bandPlan = assignVerticalBands(profiles, junctions, tileSizeM, worldCenterX, worldCenterZ, sidewalkWidthM);
+  const bandPlan =
+    input.precomputedBandPlan ??
+    assignVerticalBands(profiles, junctions, tileSizeM, worldCenterX, worldCenterZ, sidewalkWidthM);
   const bc = bandPlan.bandCount;
 
   const eligibleByBand: IntPath[][] = Array.from({ length: bc }, () => []);
@@ -2583,17 +2598,45 @@ function buildElevationSampler(
     return (Number.isFinite(h) ? h : 0) + curbHeightM;
   };
 
-  const gatherCandidates = (
+  const candOwnerIds: number[] = [];
+  const candDs: number[] = [];
+  const candYs: number[] = [];
+  const candEligs: number[] = [];
+  const otherBandYsScratch: number[] = [];
+  const gatherMaxDistSq = 4.5 * 4.5;
+
+  const upsertCand = (ownerId: number, d: number, y: number, elig: boolean, overwrite: boolean): void => {
+    for (let k = 0; k < candOwnerIds.length; k++) {
+      if (candOwnerIds[k] === ownerId) {
+        if (overwrite || d < candDs[k]) {
+          candDs[k] = d;
+          candYs[k] = y;
+          candEligs[k] = elig ? 1 : 0;
+        }
+        return;
+      }
+    }
+    candOwnerIds.push(ownerId);
+    candDs.push(d);
+    candYs.push(y);
+    candEligs.push(elig ? 1 : 0);
+  };
+
+  const gatherCandidatesScratch = (
     x: number,
     z: number,
     bandId: number | undefined
-  ): { cands: Array<{ d: number; y: number; elig: boolean }>; otherBandYs: number[] } => {
+  ): number => {
+    candOwnerIds.length = 0;
+    candDs.length = 0;
+    candYs.length = 0;
+    candEligs.length = 0;
+    otherBandYsScratch.length = 0;
     const c = Math.max(0, Math.min(dim - 1, Math.floor((x + half) * invCell)));
     const r = Math.max(0, Math.min(dim - 1, Math.floor((z + half) * invCell)));
     const filterByBand = bandId !== undefined && bandPlan.hasConflicts;
-    const bestByOwner = new Map<number, { d: number; y: number; elig: boolean }>();
-    const otherBandYs: number[] = [];
-    const eList = edgeBuckets[r * dim + c];
+    const cellIdx = r * dim + c;
+    const eList = edgeBuckets[cellIdx];
     if (eList) {
       for (let i = 0; i < eList.length; i++) {
         const e = eList[i];
@@ -2602,23 +2645,20 @@ function buildElevationSampler(
         else if (t > 1) t = 1;
         const dx = x - (e.ax + e.vx * t);
         const dz = z - (e.az + e.vz * t);
-        const d = Math.hypot(dx, dz);
-        if (d <= 4.5) {
+        const dSq = dx * dx + dz * dz;
+        if (dSq <= gatherMaxDistSq) {
           const y = e.ay + (e.by - e.ay) * t;
           if (filterByBand && e.bandId !== bandId) {
-            if (Number.isFinite(y)) otherBandYs.push(y);
+            if (Number.isFinite(y)) otherBandYsScratch.push(y);
             continue;
           }
           if (Number.isFinite(y)) {
-            const prev = bestByOwner.get(e.ownerId);
-            if (!prev || d < prev.d) {
-              bestByOwner.set(e.ownerId, { d, y, elig: e.isEligibleClass });
-            }
+            upsertCand(e.ownerId, Math.sqrt(dSq), y, e.isEligibleClass, false);
           }
         }
       }
     }
-    const jList = juncBuckets[r * dim + c];
+    const jList = juncBuckets[cellIdx];
     if (jList) {
       for (let i = 0; i < jList.length; i++) {
         const jRef = jList[i];
@@ -2626,16 +2666,16 @@ function buildElevationSampler(
         if (d <= 4.5) {
           const y = evalJunctionSurfaceY(jRef.j, x, z);
           if (filterByBand && jRef.bandId !== bandId) {
-            if (Number.isFinite(y)) otherBandYs.push(y);
+            if (Number.isFinite(y)) otherBandYsScratch.push(y);
             continue;
           }
           if (Number.isFinite(y)) {
-            bestByOwner.set(jRef.ownerId, { d, y, elig: jRef.elig });
+            upsertCand(jRef.ownerId, d, y, jRef.elig, true);
           }
         }
       }
     }
-    return { cands: [...bestByOwner.values()], otherBandYs };
+    return candOwnerIds.length;
   };
 
   const pickSeamY = (
@@ -2674,46 +2714,54 @@ function buildElevationSampler(
     const dNorth = Math.abs(z + tileHalfM);
     const minBorderD = Math.min(dEast, dWest, dSouth, dNorth);
 
-    let gathered = gatherCandidates(x, z, bandId);
-    if (gathered.cands.length === 0 && bandId !== undefined && bandPlan.hasConflicts) {
+    let candCount = gatherCandidatesScratch(x, z, bandId);
+    if (candCount === 0 && bandId !== undefined && bandPlan.hasConflicts) {
       // Fallback only if precomputed polygons lacked a matching band entry.
-      gathered = gatherCandidates(x, z, undefined);
+      candCount = gatherCandidatesScratch(x, z, undefined);
     }
-    const rawCands = gathered.cands;
     let interiorY: number | null = null;
-    if (rawCands.length > 0) {
+    if (candCount > 0) {
       // Find closest eligible (sidewalk-owning) candidate in this band first; if none, closest overall.
       // Then strictly keep ALL candidates (including other eligible roads!) within SW_VERTICAL_BAND_M
       // of that owning level so a road at another elevation (~7 m away) can never pull vertices diagonally.
-      let bestElig: { d: number; y: number; elig: boolean } | null = null;
-      let nearestAny = rawCands[0];
-      for (let i = 0; i < rawCands.length; i++) {
-        const c = rawCands[i];
-        if (c.d < nearestAny.d) nearestAny = c;
-        if (!c.elig) continue;
-        if (!bestElig || c.d < bestElig.d) bestElig = c;
+      let bestEligIdx = -1;
+      let nearestAnyIdx = 0;
+      for (let i = 0; i < candCount; i++) {
+        const d = candDs[i];
+        if (d < candDs[nearestAnyIdx]) nearestAnyIdx = i;
+        if (!candEligs[i]) continue;
+        if (bestEligIdx < 0 || d < candDs[bestEligIdx]) bestEligIdx = i;
       }
-      const refOwnerY = bestElig ? bestElig.y : nearestAny.y;
-      const cands = rawCands.filter((c) => Math.abs(c.y - refOwnerY) <= SW_VERTICAL_BAND_M);
-      let best = cands[0];
-      for (let i = 1; i < cands.length; i++) {
-        const c = cands[i];
-        if (c.d < best.d - 1e-4 || (Math.abs(c.d - best.d) <= 1e-4 && c.elig && !best.elig)) {
-          best = c;
+      const refOwnerY = bestEligIdx >= 0 ? candYs[bestEligIdx] : candYs[nearestAnyIdx];
+      let bestIdx = -1;
+      for (let i = 0; i < candCount; i++) {
+        if (Math.abs(candYs[i] - refOwnerY) > SW_VERTICAL_BAND_M) continue;
+        if (
+          bestIdx < 0 ||
+          candDs[i] < candDs[bestIdx] - 1e-4 ||
+          (Math.abs(candDs[i] - candDs[bestIdx]) <= 1e-4 && candEligs[i] && !candEligs[bestIdx])
+        ) {
+          bestIdx = i;
         }
       }
-      const blendBand = best.d + 0.45;
-      let wSum = 0;
-      let ySum = 0;
-      for (let i = 0; i < cands.length; i++) {
-        const c = cands[i];
-        if (c.d > blendBand) continue;
-        if (Math.abs(c.y - best.y) > 1.2) continue;
-        const w = 1 / ((c.d + 0.15) * (c.d + 0.15));
-        wSum += w;
-        ySum += w * c.y;
+      if (bestIdx >= 0) {
+        const bestD = candDs[bestIdx];
+        const bestY = candYs[bestIdx];
+        const blendBand = bestD + 0.45;
+        let wSum = 0;
+        let ySum = 0;
+        for (let i = 0; i < candCount; i++) {
+          const cy = candYs[i];
+          if (Math.abs(cy - refOwnerY) > SW_VERTICAL_BAND_M) continue;
+          const cd = candDs[i];
+          if (cd > blendBand) continue;
+          if (Math.abs(cy - bestY) > 1.2) continue;
+          const w = 1 / ((cd + 0.15) * (cd + 0.15));
+          wSum += w;
+          ySum += w * cy;
+        }
+        interiorY = wSum > 0 ? ySum / wSum : bestY;
       }
-      interiorY = wSum > 0 ? ySum / wSum : best.y;
     }
 
     const localCurbH =
@@ -2722,18 +2770,15 @@ function buildElevationSampler(
         : curbHeightM;
 
     const hasMultiLevelSeamCrossing = (pts: SeamCrossPt[], along: number): boolean => {
-      const nearby: SeamCrossPt[] = [];
       for (let i = 0; i < pts.length; i++) {
-        const p = pts[i];
-        if (Math.abs(p.along - along) <= SW_MULTI_LEVEL_SEAM_ALONG_M) {
-          nearby.push(p);
-        }
-      }
-      for (let i = 0; i < nearby.length; i++) {
-        for (let j = i + 1; j < nearby.length; j++) {
+        const pi = pts[i];
+        if (Math.abs(pi.along - along) > SW_MULTI_LEVEL_SEAM_ALONG_M) continue;
+        for (let j = i + 1; j < pts.length; j++) {
+          const pj = pts[j];
+          if (Math.abs(pj.along - along) > SW_MULTI_LEVEL_SEAM_ALONG_M) continue;
           if (
-            Math.abs(nearby[i].along - nearby[j].along) <= SW_MULTI_LEVEL_SEAM_ALONG_M &&
-            Math.abs(nearby[i].y - nearby[j].y) > SW_BAND_CONFLICT_DY_M
+            Math.abs(pi.along - pj.along) <= SW_MULTI_LEVEL_SEAM_ALONG_M &&
+            Math.abs(pi.y - pj.y) > SW_BAND_CONFLICT_DY_M
           ) {
             return true;
           }
@@ -2742,9 +2787,15 @@ function buildElevationSampler(
       return false;
     };
 
-    const hasRealOtherBand =
-      interiorY !== null &&
-      gathered.otherBandYs.some((oy) => Math.abs(oy - interiorY) > SW_BAND_CONFLICT_DY_M);
+    let hasRealOtherBand = false;
+    if (interiorY !== null) {
+      for (let i = 0; i < otherBandYsScratch.length; i++) {
+        if (Math.abs(otherBandYsScratch[i] - interiorY) > SW_BAND_CONFLICT_DY_M) {
+          hasRealOtherBand = true;
+          break;
+        }
+      }
+    }
 
     let seamY: number | null = null;
     if (minBorderD < SW_SEAM_BLEND_DIST_M) {
@@ -2839,13 +2890,13 @@ function buildElevationSampler(
   };
 
   const distToAsphaltEdge = (x: number, z: number, bandId?: number): number => {
-    let { cands } = gatherCandidates(x, z, bandId);
-    if (cands.length === 0 && bandId !== undefined && bandPlan.hasConflicts) {
-      cands = gatherCandidates(x, z, undefined).cands;
+    let count = gatherCandidatesScratch(x, z, bandId);
+    if (count === 0 && bandId !== undefined && bandPlan.hasConflicts) {
+      count = gatherCandidatesScratch(x, z, undefined);
     }
     let best = Infinity;
-    for (let i = 0; i < cands.length; i++) {
-      if (cands[i].d < best) best = cands[i].d;
+    for (let i = 0; i < count; i++) {
+      if (candDs[i] < best) best = candDs[i];
     }
     return best;
   };
@@ -2970,12 +3021,11 @@ function emitTopTri(
   const areaXZ = Math.abs(crossY) * 0.5;
   if (areaXZ < SW_MIN_TRI_AREA_XZ) return;
   if (areaXZ < SW_COLLINEAR_SLIVER_AREA_XZ) {
-    const maxEdge = Math.max(
-      Math.hypot(bx - ax, bz - az),
-      Math.hypot(cx - bx, cz - bz),
-      Math.hypot(ax - cx, az - cz)
-    );
-    if (maxEdge > 1e-4 && (2 * areaXZ) / maxEdge < SW_COLLINEAR_SLIVER_MAX_H_M) return;
+    const e0x = bx - ax, e0z = bz - az;
+    const e1x = cx - bx, e1z = cz - bz;
+    const e2x = ax - cx, e2z = az - cz;
+    const maxEdgeSq = Math.max(e0x * e0x + e0z * e0z, e1x * e1x + e1z * e1z, e2x * e2x + e2z * e2z);
+    if (maxEdgeSq > 1e-8 && (2 * areaXZ) / Math.sqrt(maxEdgeSq) < SW_COLLINEAR_SLIVER_MAX_H_M) return;
   }
   const p1x = crossY >= 0 ? bx : cx;
   const p1y = crossY >= 0 ? by : cy;
@@ -2988,7 +3038,7 @@ function emitTopTri(
   let nx = uy * vz - uz * vy;
   let ny = uz * vx - ux * vz;
   let nz = ux * vy - uy * vx;
-  const nl = Math.hypot(nx, ny, nz);
+  const nl = Math.sqrt(nx * nx + ny * ny + nz * nz);
   if (nl > 1e-6) {
     nx /= nl;
     ny /= nl;
@@ -3220,14 +3270,16 @@ export function buildAndenesFromPlanta(input: BuildAndenesPlantaInput): BuildAnd
   const nearWallFn = input.nearWallFn ?? null;
   const mixedCornerTapers = buildMixedCornerTaperList(input.junctions, sidewalkWidthM);
 
-  const bandPlan = assignVerticalBands(
-    input.profiles,
-    input.junctions,
-    input.tileSizeM,
-    worldCenterX,
-    worldCenterZ,
-    sidewalkWidthM
-  );
+  const bandPlan =
+    input.precomputedBandPlan ??
+    assignVerticalBands(
+      input.profiles,
+      input.junctions,
+      input.tileSizeM,
+      worldCenterX,
+      worldCenterZ,
+      sidewalkWidthM
+    );
   const { evalSidewalkY, distToAsphaltEdge } = buildElevationSampler(
     input.profiles,
     input.junctions,
@@ -3242,7 +3294,7 @@ export function buildAndenesFromPlanta(input: BuildAndenesPlantaInput): BuildAnd
     input.worldDepressedEdges
   );
 
-  const buf = makeFastLayerBuf(4096);
+  const buf = makeFastLayerBuf(16384);
   const outPolys: AndenesPlantaPolygon[] = [];
   let totalAreaM2 = 0;
 
@@ -3291,7 +3343,7 @@ export function buildAndenesFromPlanta(input: BuildAndenesPlantaInput): BuildAnd
       const b = ring[(i + 1) % ring.length];
       const dx = b[0] - a[0];
       const dz = b[1] - a[1];
-      const len = Math.hypot(dx, dz);
+      const len = Math.sqrt(dx * dx + dz * dz);
       if (len < 0.02) continue;
       const v0 = vDist * 0.25;
       vDist += len;
@@ -3499,6 +3551,8 @@ export interface AlignAndClipWallsOptions {
   sidewalkWidthM?: number;
   /** Retaining wall bury depth below road edge (used to recover road-edge Y from yBots). */
   footBuryM?: number;
+  /** Optional precomputed vertical band plan from computeVerticalBandPlan. */
+  precomputedBandPlan?: VerticalBandPlan | null;
 }
 
 const WALL_TRENCH_LEVEL_TOL_M = 1.75; // Keep trench walls strictly bound to their own road level (even on 2-3 m ramps)
@@ -3632,14 +3686,16 @@ export function alignAndClipWallsToFootprint<T extends RetainingWallPolylineLike
   const sidewalkWidthM = options?.sidewalkWidthM ?? SW_DEFAULT_WIDTH_M;
   const footBuryM = options?.footBuryM ?? WALL_DEFAULT_FOOT_BURY_M;
 
-  const bandPlan = assignVerticalBands(
-    profiles,
-    junctions,
-    tileSizeM,
-    tileCenterX,
-    tileCenterZ,
-    sidewalkWidthM
-  );
+  const bandPlan =
+    options?.precomputedBandPlan ??
+    assignVerticalBands(
+      profiles,
+      junctions,
+      tileSizeM,
+      tileCenterX,
+      tileCenterZ,
+      sidewalkWidthM
+    );
   const bc = bandPlan.bandCount;
 
   const footInputsByBand: IntPath[][] = Array.from({ length: bc }, () => []);

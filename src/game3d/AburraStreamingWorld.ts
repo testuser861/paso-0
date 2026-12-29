@@ -756,6 +756,8 @@ export class AburraStreamingWorld {
 
     this.rootGroup = new THREE.Group();
     this.rootGroup.name = 'aburra-streaming-world';
+    this.rootGroup.matrixAutoUpdate = false;
+    this.rootGroup.updateMatrix();
     this.scene.add(this.rootGroup);
 
     // Pool of unshadowed downward-aimed SpotLights attached to closest streetlamps at night/rain
@@ -1897,6 +1899,8 @@ export class AburraStreamingWorld {
           }
           poolInst.instanceMatrix.needsUpdate = true;
           poolInst.computeBoundingSphere();
+          poolInst.matrixAutoUpdate = false;
+          poolInst.updateMatrix();
           group.add(poolInst);
           instancedMeshes.push(poolInst);
           furnitureMeshes.push(poolInst);
@@ -2023,6 +2027,10 @@ export class AburraStreamingWorld {
           bulbsInst.instanceMatrix.needsUpdate = true;
           lampsInst.computeBoundingSphere();
           bulbsInst.computeBoundingSphere();
+          lampsInst.matrixAutoUpdate = false;
+          lampsInst.updateMatrix();
+          bulbsInst.matrixAutoUpdate = false;
+          bulbsInst.updateMatrix();
           lampsInst.castShadow = castFurnitureShadows;
           lampsInst.receiveShadow = true;
           group.add(lampsInst, bulbsInst);
@@ -2033,6 +2041,8 @@ export class AburraStreamingWorld {
           if (armInst) {
             armInst.instanceMatrix.needsUpdate = true;
             armInst.computeBoundingSphere();
+            armInst.matrixAutoUpdate = false;
+            armInst.updateMatrix();
             // Thin overhead crossarm skips shadow pass to preserve GPU budget on 360p/720p
             armInst.castShadow = false;
             armInst.receiveShadow = true;
@@ -2050,6 +2060,8 @@ export class AburraStreamingWorld {
             }
             txInst.instanceMatrix.needsUpdate = true;
             txInst.computeBoundingSphere();
+            txInst.matrixAutoUpdate = false;
+            txInst.updateMatrix();
             // Overhead cylindrical transformer never casts shadows (keeps shadow budget tight)
             txInst.castShadow = false;
             txInst.receiveShadow = true;
@@ -2061,6 +2073,8 @@ export class AburraStreamingWorld {
           if (conesInst) {
             conesInst.instanceMatrix.needsUpdate = true;
             conesInst.computeBoundingSphere();
+            conesInst.matrixAutoUpdate = false;
+            conesInst.updateMatrix();
             group.add(conesInst);
             instancedMeshes.push(conesInst);
             lampConeMeshes.push(conesInst);
@@ -2175,6 +2189,12 @@ export class AburraStreamingWorld {
         postsInst.computeBoundingSphere();
         trimsInst.computeBoundingSphere();
         lensesInst.computeBoundingSphere();
+        postsInst.matrixAutoUpdate = false;
+        postsInst.updateMatrix();
+        trimsInst.matrixAutoUpdate = false;
+        trimsInst.updateMatrix();
+        lensesInst.matrixAutoUpdate = false;
+        lensesInst.updateMatrix();
         postsInst.castShadow = this.lastShadowsEnabled && this.lastAllowFurnitureShadows;
         postsInst.receiveShadow = true;
         trimsInst.castShadow = this.lastShadowsEnabled && this.lastAllowFurnitureShadows;
@@ -2333,11 +2353,23 @@ export class AburraStreamingWorld {
       );
       addMesh(bundle.water, midWaterMat, 'water', false, 1, false, false);
       addMesh(bundle.rail, midRailMat, 'rail', false, 2, false, false);
-      addMesh(bundle.buildingsSimple, this.materials.buildingsSimple, 'buildings-simple', true, 0, false, false);
+      const midBuildingsSimpleMat = this.materials.midBuildingsSimple ?? this.materials.buildingsSimple;
+      addMesh(
+        bundle.buildingsSimple,
+        midBuildingsSimpleMat,
+        'buildings-simple',
+        !this.materials.midBuildingsSimple,
+        0,
+        false,
+        false
+      );
       mountTileProps(bundle.props, false);
     }
 
     this.rootGroup.add(group);
+    // Static tile subtree: freeze matrixWorld traversal (instanced lamp updates only edit instanceMatrix).
+    group.updateMatrixWorld(true);
+    group.matrixWorldAutoUpdate = false;
 
     let hasColliders = false;
     let roadChunk: TileRoadGraphChunk | null = null;
@@ -2560,6 +2592,8 @@ export class AburraStreamingWorld {
     group.updateMatrix();
     group.add(mesh);
     this.rootGroup.add(group);
+    group.updateMatrixWorld(true);
+    group.matrixWorldAutoUpdate = false;
 
     this.baseRigs.set(key, {
       key,
@@ -2686,6 +2720,8 @@ export class AburraStreamingWorld {
     }
 
     rig.group.add(dg);
+    dg.updateMatrixWorld(true);
+    dg.matrixWorldAutoUpdate = false;
     rig.debugGroup = dg;
     rig.debugGeometries = geos;
   }
@@ -2748,6 +2784,8 @@ export class AburraStreamingWorld {
 
     if (geos.length === 0) return;
     rig.group.add(pg);
+    pg.updateMatrixWorld(true);
+    pg.matrixWorldAutoUpdate = false;
     rig.plantaGroup = pg;
     rig.plantaGeometries = geos;
   }
@@ -2866,6 +2904,8 @@ export class AburraStreamingWorld {
     og.name = 'invariant-debug-group';
     og.add(mesh);
     rig.group.add(og);
+    og.updateMatrixWorld(true);
+    og.matrixWorldAutoUpdate = false;
     rig.invariantGroup = og;
     rig.invariantGeometry = geo;
   }

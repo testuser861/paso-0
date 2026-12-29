@@ -832,16 +832,31 @@ export function pointToPolygonSignedDistXZ(
   x: number,
   z: number,
   px: ReadonlyArray<number>,
-  pz: ReadonlyArray<number>
+  pz: ReadonlyArray<number>,
+  maxDistSq = Infinity,
+  minX?: number,
+  maxX?: number,
+  minZ?: number,
+  maxZ?: number
 ): number {
   const n = px.length;
   if (n < 3) return Infinity;
+  const outsideBBox =
+    minX !== undefined &&
+    maxX !== undefined &&
+    minZ !== undefined &&
+    maxZ !== undefined &&
+    (x < minX || x > maxX || z < minZ || z > maxZ);
   let bestSq = Infinity;
   for (let i = 0, j = n - 1; i < n; j = i++) {
     const dSq = pointToSegmentDistSq(x, z, px[j], pz[j], px[i], pz[i]);
     if (dSq < bestSq) bestSq = dSq;
   }
+  if (bestSq > maxDistSq && (outsideBBox || !pointInPolygonXZ(x, z, px, pz))) {
+    return Infinity;
+  }
   const d = Math.sqrt(bestSq);
+  if (outsideBBox) return d;
   return pointInPolygonXZ(x, z, px, pz) ? -d : d;
 }
 

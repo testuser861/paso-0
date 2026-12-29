@@ -112,6 +112,7 @@ import {
   alignAndClipWallsToFootprint,
   buildAndenesFromPlanta,
   computeAndenesPlantaPolygonsMm,
+  computeVerticalBandPlan,
   createSymmetricBorderSeamFieldY,
 } from './experimental/andenesPlanta';
 import {
@@ -1606,7 +1607,22 @@ function buildTileNearGeometryBundleInternal(
         worldDepressedEdges: expWorldDep ? expWorldDep.allEdges : null,
       }
     : null;
-  const expAndenesNestedMm = expAndenesInput ? computeAndenesPlantaPolygonsMm(expAndenesInput) : null;
+  const expBandPlan = expAndenesInput
+    ? computeVerticalBandPlan(
+        expAndenesInput.profiles,
+        expAndenesInput.junctions,
+        expAndenesInput.tileSizeM,
+        expAndenesInput.tileCenterX ?? 0,
+        expAndenesInput.tileCenterZ ?? 0,
+        expAndenesInput.sidewalkWidthM
+      )
+    : null;
+  const expAndenesNestedMm = expAndenesInput
+    ? computeAndenesPlantaPolygonsMm({
+        ...expAndenesInput,
+        precomputedBandPlan: expBandPlan,
+      })
+    : null;
   if (useExp && expAndenesNestedMm) {
     if (expDepressedProfiles && expDepressedProfiles.size > 0) {
       const trenchWalls = buildTrenchRetainingWalls({
@@ -1647,6 +1663,7 @@ function buildTileNearGeometryBundleInternal(
         tileCenterZ: tile.centerZ,
         sidewalkWidthM: SIDEWALK_WIDTH_M,
         footBuryM: RETAINING_WALL_FOOT_BURY_M,
+        precomputedBandPlan: expBandPlan,
       }
     );
     wallPolylines = aligned.polylines;
@@ -1905,6 +1922,7 @@ function buildTileNearGeometryBundleInternal(
           plantaUnificada,
           nearWallFn,
           precomputedNestedMm: expAndenesNestedMm,
+          precomputedBandPlan: expBandPlan,
         }).geometry
       : buildSidewalksGeometryData(
           baseRoads,

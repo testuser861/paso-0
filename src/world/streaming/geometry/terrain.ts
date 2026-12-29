@@ -437,26 +437,52 @@ export function buildSmoothedTerrainGrid(
     }
   }
 
-  // Vertical separable pass: cols ox in [0, outSide - 1], rows oz in [0, outSide - 1]
+  // Vertical separable pass (cache-friendly oz -> k -> ox sequential streaming)
   for (let oz = 0; oz < outSide; oz++) {
     const dstRow = oz * outSide;
     const centerPr = oz + radius;
+    const k0Weight = weights[radius];
+    const centerRow = centerPr * outSide;
     for (let ox = 0; ox < outSide; ox++) {
-      let sum = 0;
-      for (let k = -radius; k <= radius; k++) {
-        sum += tmpHoriz[(centerPr + k) * outSide + ox] * weights[k + radius];
+      out[dstRow + ox] = tmpHoriz[centerRow + ox] * k0Weight;
+    }
+    for (let k = -radius; k <= radius; k++) {
+      if (k === 0) continue;
+      const w = weights[k + radius];
+      const srcRow = (centerPr + k) * outSide;
+      for (let ox = 0; ox < outSide; ox++) {
+        out[dstRow + ox] += tmpHoriz[srcRow + ox] * w;
       }
-      out[dstRow + ox] = sum;
     }
   }
 
   return out;
 }
 
+interface CachedRoadFieldsEntry {
+  tileSizeM: number;
+  spacingM: number;
+  samplesPerSide: number;
+  north: Float32Array | null;
+  south: Float32Array | null;
+  west: Float32Array | null;
+  east: Float32Array | null;
+  nw: Float32Array | null;
+  ne: Float32Array | null;
+  sw: Float32Array | null;
+  se: Float32Array | null;
+  fields: RoadHeightFields;
+}
+
+const roadHeightFieldsCache = new WeakMap<Float32Array, CachedRoadFieldsEntry[]>();
+const MAX_ROAD_FIELDS_ENTRIES_PER_GRID = 8;
+
 /**
  * Builds the two tile-consistent Gaussian-smoothed raw-terrain road height fields:
  * - primary (sigma = 18 m) for arterial road classes 0-1
  * - secondary (sigma = 10 m) for road classes 2-4
+ * Cached per immutable height grid + neighbor grid references so near, mid, and
+ * portal-neighbor solves share the exact same smoothed fields at zero extra cost.
  */
 export function buildRoadHeightFields(
   grid: DecodedHeightGrid,
@@ -465,11 +491,42 @@ export function buildRoadHeightFields(
 ): RoadHeightFields {
   const samplesPerSide = grid.samplesPerSide;
   const spacingM = tileSizeM / Math.max(1, samplesPerSide - 1);
+  const north = neighbors?.north?.samplesPerSide === samplesPerSide ? neighbors.north.heightsY : null;
+  const south = neighbors?.south?.samplesPerSide === samplesPerSide ? neighbors.south.heightsY : null;
+  const west = neighbors?.west?.samplesPerSide === samplesPerSide ? neighbors.west.heightsY : null;
+  const east = neighbors?.east?.samplesPerSide === samplesPerSide ? neighbors.east.heightsY : null;
+  const nw = neighbors?.nw?.samplesPerSide === samplesPerSide ? neighbors.nw.heightsY : null;
+  const ne = neighbors?.ne?.samplesPerSide === samplesPerSide ? neighbors.ne.heightsY : null;
+  const sw = neighbors?.sw?.samplesPerSide === samplesPerSide ? neighbors.sw.heightsY : null;
+  const se = neighbors?.se?.samplesPerSide === samplesPerSide ? neighbors.se.heightsY : null;
+
+  let bucket = roadHeightFieldsCache.get(grid.heightsY);
+  if (bucket) {
+    for (let i = 0; i < bucket.length; i++) {
+      const e = bucket[i];
+      if (
+        e.tileSizeM === tileSizeM &&
+        e.spacingM === spacingM &&
+        e.samplesPerSide === samplesPerSide &&
+        e.north === north &&
+        e.south === south &&
+        e.west === west &&
+        e.east === east &&
+        e.nw === nw &&
+        e.ne === ne &&
+        e.sw === sw &&
+        e.se === se
+      ) {
+        return e.fields;
+      }
+    }
+  }
+
   // 64 m halo margin (16 cells at 4 m spacing) covers the entire 40 m cross-border junction
   // zone + leg cuts across all 8 neighbor tiles (including diagonals) identically from either tile.
   const marginCells = Math.max(2, Math.ceil(64.0 / Math.max(0.25, spacingM)));
   const paddedSide = samplesPerSide + marginCells * 2;
-  return {
+  const fields: RoadHeightFields = {
     primary: buildSmoothedTerrainGrid(grid, ROAD_FIELD_SIGMA_PRIMARY_M, spacingM, marginCells, neighbors),
     secondary: buildSmoothedTerrainGrid(grid, ROAD_FIELD_SIGMA_SECONDARY_M, spacingM, marginCells, neighbors),
     samplesPerSide,
@@ -478,6 +535,28 @@ export function buildRoadHeightFields(
     tileSizeM,
     spacingM,
   };
+  if (!bucket) {
+    bucket = [];
+    roadHeightFieldsCache.set(grid.heightsY, bucket);
+  }
+  if (bucket.length >= MAX_ROAD_FIELDS_ENTRIES_PER_GRID) {
+    bucket.shift();
+  }
+  bucket.push({
+    tileSizeM,
+    spacingM,
+    samplesPerSide,
+    north,
+    south,
+    west,
+    east,
+    nw,
+    ne,
+    sw,
+    se,
+    fields,
+  });
+  return fields;
 }
 
 /**
