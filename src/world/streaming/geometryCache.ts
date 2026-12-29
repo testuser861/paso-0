@@ -183,12 +183,14 @@ export function computeGeometryCacheKey(
   neighborMask = 0,
   roadMode: 'clasico' = 'clasico',
   editHash = '',
-  experimental = false
+  experimental = false,
+  heightsTag = ''
 ): string {
   const safeHash = sourcePackHash || 'nohash';
   const editSuffix = editHash ? `:e${editHash}` : '';
   const expSuffix = experimental && roadMode === 'clasico' ? ':exp' : '';
-  return `${ring}:${tileKey}:${safeHash}:g${generatorVersion}:n${neighborMask}${editSuffix}${expSuffix}`;
+  const heightsSuffix = heightsTag ? `:h${heightsTag}` : '';
+  return `${ring}:${tileKey}:${safeHash}:g${generatorVersion}:n${neighborMask}${editSuffix}${expSuffix}${heightsSuffix}`;
 }
 
 export function serializeSurfaceIndex(idx: TileRoadSurfaceIndex): SerializableSurfaceIndex {

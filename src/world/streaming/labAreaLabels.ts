@@ -1,3 +1,7 @@
+import {
+  lookupBuildingHeight25d,
+  type BuildingHeights25dDataset,
+} from './buildingHeights25d';
 import type { TileData } from './types';
 
 export type LabAreaKind =
@@ -30,6 +34,9 @@ export interface LabAreaPolygon {
   cz: number;
   floors?: number;
   heightM?: number;
+  heightSource?: '2.5d' | 'osm';
+  osmHeightM?: number;
+  osmFloors?: number;
   baseY?: number;
 }
 
@@ -83,6 +90,9 @@ export interface LabHoveredAreaInfo {
   accentColor: string;
   floors?: number;
   heightM?: number;
+  heightSource?: '2.5d' | 'osm';
+  osmHeightM?: number;
+  osmFloors?: number;
   centerX: number;
   centerZ: number;
   worldY?: number;
@@ -275,13 +285,18 @@ function distToPolylineXZ(x: number, z: number, ptsXZ: Float32Array): number {
  * POIs, and named water features from the currently mounted near tiles.
  */
 export function buildLabAreaIndex(
-  tiles: ReadonlyArray<{ tileKey: string; tile: TileData }>
+  tiles: ReadonlyArray<{ tileKey: string; tile: TileData }>,
+  options?: {
+    heights25d?: BuildingHeights25dDataset | null;
+    use25D?: boolean;
+  }
 ): LabAreaIndex {
   const polygons: LabAreaPolygon[] = [];
   const pois: LabAreaPoi[] = [];
   const waterLines: LabAreaWaterLine[] = [];
   const seenBuildingIds = new Set<string>();
   const seenPoiIds = new Set<string>();
+  const heights25d = options?.use25D ? options.heights25d ?? null : null;
 
   for (let tIdx = 0; tIdx < tiles.length; tIdx++) {
     const { tileKey, tile } = tiles[tIdx];
@@ -298,6 +313,7 @@ export function buildLabAreaIndex(
       if (b.osmId !== 0) seenBuildingIds.add(uid);
       const name = (b.name ?? '').trim();
       const styleInfo = formatBuildingStyleLabel(b.styleCode);
+      const h25d = lookupBuildingHeight25d(heights25d, tileKey, tile, i);
       polygons.push({
         id: `${uid}:${tileKey}:${i}`,
         osmId: b.osmId,
@@ -308,8 +324,11 @@ export function buildLabAreaIndex(
         typeLabel: styleInfo.label,
         accentColor: styleInfo.color,
         ...metrics,
-        floors: b.floors > 0 ? b.floors : undefined,
-        heightM: b.heightDm > 0 ? b.heightDm * 0.1 : undefined,
+        floors: h25d ? h25d.floors : b.floors > 0 ? b.floors : undefined,
+        heightM: h25d ? h25d.heightM : b.heightDm > 0 ? b.heightDm * 0.1 : undefined,
+        heightSource: h25d ? '2.5d' : 'osm',
+        osmHeightM: b.heightDm > 0 ? b.heightDm * 0.1 : undefined,
+        osmFloors: b.floors > 0 ? b.floors : undefined,
         baseY: Number.isFinite(b.baseYdm) ? b.baseYdm * 0.1 : undefined,
       });
     }
@@ -472,7 +491,9 @@ function buildPolygonSubtitle(poly: LabAreaPolygon): string {
   const parts: string[] = [poly.typeLabel];
   if (poly.kind === 'building') {
     if (poly.floors) parts.push(`${poly.floors} ${poly.floors === 1 ? 'piso' : 'pisos'}`);
-    if (poly.heightM && poly.heightM >= 2) parts.push(`${Math.round(poly.heightM)} m`);
+    if (poly.heightM && poly.heightM >= 2) {
+      parts.push(`${poly.heightSource === '2.5d' ? poly.heightM.toFixed(1) : Math.round(poly.heightM)} m`);
+    }
   }
   parts.push(`Tile ${poly.tileKey}`);
   return parts.join(' · ');
@@ -543,6 +564,9 @@ export function findHoveredLabArea(
       accentColor: bestPoly.accentColor,
       floors: bestPoly.floors,
       heightM: bestPoly.heightM,
+      heightSource: bestPoly.heightSource,
+      osmHeightM: bestPoly.osmHeightM,
+      osmFloors: bestPoly.osmFloors,
       centerX: bestPoly.cx,
       centerZ: bestPoly.cz,
       worldY:
@@ -573,6 +597,9 @@ export function findHoveredLabArea(
       accentColor: closestPoi.accentColor,
       floors: hostingBuilding?.floors,
       heightM: hostingBuilding?.heightM,
+      heightSource: hostingBuilding?.heightSource,
+      osmHeightM: hostingBuilding?.osmHeightM,
+      osmFloors: hostingBuilding?.osmFloors,
       centerX: hostingBuilding?.cx ?? closestPoi.x,
       centerZ: hostingBuilding?.cz ?? closestPoi.z,
       worldY:
@@ -606,13 +633,18 @@ export function findHoveredLabArea(
         : [
             bestPoly.kind === 'building' ? 'Sin nombre en el mapa' : 'Área sin nombre',
             ...(bestPoly.floors ? [`${bestPoly.floors} ${bestPoly.floors === 1 ? 'piso' : 'pisos'}`] : []),
-            ...(bestPoly.heightM && bestPoly.heightM >= 2 ? [`${Math.round(bestPoly.heightM)} m`] : []),
+            ...(bestPoly.heightM && bestPoly.heightM >= 2
+              ? [`${bestPoly.heightSource === '2.5d' ? bestPoly.heightM.toFixed(1) : Math.round(bestPoly.heightM)} m`]
+              : []),
             `Tile ${bestPoly.tileKey}`,
           ].join(' · '),
       isUnnamed: !bestPoly.hasName,
       accentColor: bestPoly.accentColor,
       floors: bestPoly.floors,
       heightM: bestPoly.heightM,
+      heightSource: bestPoly.heightSource,
+      osmHeightM: bestPoly.osmHeightM,
+      osmFloors: bestPoly.osmFloors,
       centerX: bestPoly.cx,
       centerZ: bestPoly.cz,
       worldY:

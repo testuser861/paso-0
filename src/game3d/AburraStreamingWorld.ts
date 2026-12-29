@@ -99,6 +99,10 @@ import { filterDiagnosticJunctionsExperimental } from '../world/streaming/experi
 import type { PlantaUnificadaDebugData } from '../world/streaming/experimental/plantaUnificada';
 import type { TileTunnelDiagnostics } from '../world/streaming/tunnelDiagnostics';
 import { sampleHeightGridBilinear } from '../world/streaming/aburraReaders';
+import {
+  applyBuildingHeights25dToTile,
+  type BuildingHeights25dDataset,
+} from '../world/streaming/buildingHeights25d';
 import type { AburraLatLng, DecodedGraphBin, DecodedHeightGrid, SupertileRing, TileData, TileRing } from '../world/streaming/types';
 import type { AburraMaterialBundle } from './aburraWorldMaterials';
 import type { TileTreeInput, TreeNurseryModelInfo, TreeSystem, TreeSystemStats } from './trees/TreeSystem';
@@ -636,6 +640,8 @@ export class AburraStreamingWorld {
   private cachedPickTargets: THREE.Object3D[] | null = null;
   private labBuildingsVisible = true;
   private labTreesVisible = true;
+  private buildingHeights25d: BuildingHeights25dDataset | null = null;
+  private use25DBuildingHeights = false;
   private invariantOverlayTileKey: string | null = null;
   private invariantOverlayCounts: Partial<Record<InvariantId, number>> = {};
   private readonly raycastScratch = new THREE.Raycaster();
@@ -1311,7 +1317,8 @@ export class AburraStreamingWorld {
     const patched = editMap
       ? applyEditsToTileData(rawTile, rawGrid, manifest.tileSize, editMap)
       : { tile: rawTile, grid: rawGrid, hasEdits: false, sidewalkOverrides: new Map(), editedOsmIds: new Set<number>() };
-    const tile = patched.tile;
+    const with25d = this.applyActiveBuildingHeights25d(patched.tile, key);
+    const tile = with25d.tile;
     const grid = patched.grid;
 
     const { grids: rawNeighbors, mask: neighborMask } = this.computeNeighborGrids(tile.ix, tile.iz);
@@ -1321,6 +1328,7 @@ export class AburraStreamingWorld {
         ? this.streamer.getTileSourceHash(key)
         : '';
     const isExp = this.isTileExperimental(key);
+    const heightsTag = with25d.applied ? '25d' : '';
     const cacheKey = computeGeometryCacheKey(
       ring,
       key,
@@ -1329,9 +1337,15 @@ export class AburraStreamingWorld {
       neighborMask,
       this.roadMode,
       editHash,
-      isExp
+      isExp,
+      heightsTag
     );
-    const useCache = allowCache && !patched.hasEdits && Boolean(sourceHash) && this.isCacheEligible(key, isExp);
+    const useCache =
+      allowCache &&
+      !patched.hasEdits &&
+      !with25d.applied &&
+      Boolean(sourceHash) &&
+      this.isCacheEligible(key, isExp);
 
     const record = {
       ring,
@@ -1704,7 +1718,7 @@ export class AburraStreamingWorld {
     const patched = editMap
       ? applyEditsToTileData(rawTile, rawGrid, manifest.tileSize, editMap)
       : { tile: rawTile, grid: rawGrid, hasEdits: false, sidewalkOverrides: new Map(), editedOsmIds: new Set<number>() };
-    const tile = patched.tile;
+    const tile = this.applyActiveBuildingHeights25d(patched.tile, key).tile;
     const grid = patched.grid;
 
     const { grids: rawNeighbors, mask: neighborMask } = this.computeNeighborGrids(tile.ix, tile.iz);
@@ -3082,7 +3096,7 @@ export class AburraStreamingWorld {
     const patched = editMap
       ? applyEditsToTileData(rawTile, rawGrid, manifest.tileSize, editMap)
       : { tile: rawTile, grid: rawGrid, hasEdits: false, sidewalkOverrides: new Map(), editedOsmIds: new Set<number>() };
-    const tile = patched.tile;
+    const tile = this.applyActiveBuildingHeights25d(patched.tile, tileKey).tile;
     const grid = patched.grid;
     const { grids: rawNeighbors } = this.computeNeighborGrids(tile.ix, tile.iz);
     const neighbors = editMap ? this.applyEditsToNeighborGrids(tile.ix, tile.iz, rawNeighbors, manifest.tileSize) : rawNeighbors;
@@ -3295,6 +3309,43 @@ export class AburraStreamingWorld {
   setBuildingsVisible(visible: boolean): void {
     this.labBuildingsVisible = visible;
     this.tileRigs.forEach((rig) => this.applyLabVisibilityToRig(rig));
+  }
+
+  private applyActiveBuildingHeights25d(tile: TileData, key: string): { tile: TileData; applied: boolean } {
+    if (!this.use25DBuildingHeights || !this.buildingHeights25d) {
+      return { tile, applied: false };
+    }
+    const res = applyBuildingHeights25dToTile(tile, this.buildingHeights25d, key);
+    return { tile: res.tile, applied: res.appliedCount > 0 };
+  }
+
+  setBuildingHeights25dDataset(dataset: BuildingHeights25dDataset | null): void {
+    this.buildingHeights25d = dataset;
+  }
+
+  getBuildingHeights25dDataset(): BuildingHeights25dDataset | null {
+    return this.buildingHeights25d;
+  }
+
+  getUse25DBuildingHeights(): boolean {
+    return this.use25DBuildingHeights;
+  }
+
+  /**
+   * Lab Mode toggle: enables or disables Google Open Buildings 2.5D height overrides
+   * on mounted tiles without mutating baked tile files or the normal geometry cache.
+   */
+  setUse25DBuildingHeights(enabled: boolean, activeTileKey?: string, rebuild = true): void {
+    const changed = this.use25DBuildingHeights !== enabled;
+    this.use25DBuildingHeights = enabled;
+    if (!changed || !rebuild) return;
+    const mountedKeys = Array.from(this.tileRigs.keys());
+    if (mountedKeys.length > 0) {
+      this.rebuildAffectedTiles(mountedKeys, {
+        priorityKey: activeTileKey,
+        useCache: !enabled,
+      });
+    }
   }
 
   getBuildingsVisible(): boolean {

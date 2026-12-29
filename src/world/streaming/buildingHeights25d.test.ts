@@ -1,0 +1,242 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import zlib from 'node:zlib';
+import {
+  applyBuildingHeights25dToTile,
+  computeBuildingsOsmChecksum,
+  decodeBuildingHeights25d,
+  encodeBuildingHeights25d,
+  estimateBuildingHeightFromGrid,
+  heightDmToFloors25d,
+  latLngToUtm18N,
+  lookupBuildingHeight25d,
+  type BuildingHeight25dSampleGrid,
+} from './buildingHeights25d';
+import { worldXZToLatLng } from './labDiagnosticCapture';
+import { computeGeometryCacheKey } from './geometryCache';
+import { buildLabAreaIndex, findHoveredLabArea } from './labAreaLabels';
+import type { TileData } from './types';
+
+const ABURRA_ORIGIN = { lat: 6.2175, lng: -75.59 };
+
+function makeSampleTile(): TileData {
+  return {
+    id: '24_28',
+    ix: 24,
+    iz: 28,
+    centerX: 2000,
+    centerZ: -3500,
+    region: 'medellin-centro',
+    renderRoads: [],
+    graphEdges: [],
+    buildings: [
+      {
+        osmId: 1001,
+        styleCode: 2,
+        floors: 2,
+        heightDm: 64,
+        baseYdm: 1600,
+        name: 'Edificio Demo A',
+        polyDm: [-100, -100, 100, -100, 100, 100, -100, 100],
+      },
+      {
+        osmId: 1002,
+        styleCode: 0,
+        floors: 3,
+        heightDm: 96,
+        baseYdm: 1600,
+        name: 'Casa Sin Lectura',
+        polyDm: [200, -50, 300, -50, 300, 50, 200, 50],
+      },
+    ],
+    water: [],
+    green: [],
+    rail: [],
+    pois: [],
+    boundaryGrid: { cellSizeM: 100, cols: 1, rows: 1, municipalityIds: [1], barrioIds: [1] },
+  };
+}
+
+test('latLngToUtm18N projects Medellin Centro and Caldas accurately', () => {
+  const med = latLngToUtm18N(6.2518, -75.5636);
+  assert.ok(Math.abs(med.E - 437655) < 5, `Unexpected E for Medellin: ${med.E}`);
+  assert.ok(Math.abs(med.N - 691073) < 5, `Unexpected N for Medellin: ${med.N}`);
+
+  const caldas = latLngToUtm18N(6.091, -75.635);
+  assert.ok(Math.abs(caldas.E - 429735) < 5, `Unexpected E for Caldas: ${caldas.E}`);
+  assert.ok(Math.abs(caldas.N - 673305) < 5, `Unexpected N for Caldas: ${caldas.N}`);
+});
+
+test('estimateBuildingHeightFromGrid computes robust p75 inside footprint and ignores low-presence edges', () => {
+  const centerLL = worldXZToLatLng(2000, -3500, ABURRA_ORIGIN);
+  const centerUtm = latLngToUtm18N(centerLL.lat, centerLL.lng);
+  const width = 20;
+  const height = 20;
+  const stepE = 2.5;
+  const stepN = 2.5;
+  const heights = new Float32Array(width * height);
+  const presence = new Float32Array(width * height);
+
+  // Fill with low-confidence halo
+  heights.fill(2.0);
+  presence.fill(0.1);
+
+  // Inside center building footprint (~[-10,10] m) place mixed roof heights + 1 tall outlier
+  for (let gy = 7; gy <= 12; gy++) {
+    for (let gx = 7; gx <= 12; gx++) {
+      const idx = gy * width + gx;
+      presence[idx] = 0.9;
+      heights[idx] = gx === 7 ? 14.0 : 28.0;
+    }
+  }
+  heights[9 * width + 9] = 55.0; // single adjacent-tower spike
+
+  const grid: BuildingHeight25dSampleGrid = {
+    minE: centerUtm.E - (width * stepE) / 2,
+    maxN: centerUtm.N + (height * stepN) / 2,
+    stepE,
+    stepN,
+    width,
+    height,
+    heights,
+    presence,
+  };
+
+  const hDm = estimateBuildingHeightFromGrid(
+    [-100, -100, 100, -100, 100, 100, -100, 100],
+    2000,
+    -3500,
+    ABURRA_ORIGIN,
+    grid
+  );
+  // Robust p75 should land cleanly at 28.0m (280 dm), not dragged down to 14m or up to 55m
+  assert.equal(hDm, 280);
+
+  // Footprint over low-presence area returns 0 so caller keeps OSM height
+  const nodataDm = estimateBuildingHeightFromGrid(
+    [-220, -220, -180, -220, -180, -180, -220, -180],
+    2000,
+    -3500,
+    ABURRA_ORIGIN,
+    grid
+  );
+  assert.equal(nodataDm, 0);
+});
+
+test('BH25 encode/decode roundtrips and guards checksum/magic', () => {
+  const tile = makeSampleTile();
+  const checksum = computeBuildingsOsmChecksum(tile.buildings);
+  const raw = encodeBuildingHeights25d(
+    [
+      {
+        ix: tile.ix,
+        iz: tile.iz,
+        count: 2,
+        checksumOsmId: checksum,
+        heightsDm: Uint16Array.from([285, 0]),
+      },
+    ],
+    2023
+  );
+  const decoded = decodeBuildingHeights25d(raw);
+  assert.equal(decoded.version, 1);
+  assert.equal(decoded.year, 2023);
+  assert.equal(decoded.totalBuildings, 2);
+  assert.equal(decoded.matchedBuildings, 1);
+
+  const entry = decoded.tiles.get('24_28');
+  assert.ok(entry);
+  assert.equal(entry.checksumOsmId, checksum);
+  assert.deepEqual(Array.from(entry.heightsDm), [285, 0]);
+
+  const bad = raw.slice();
+  bad[0] = 0x00;
+  assert.throws(() => decodeBuildingHeights25d(bad), /bad magic/);
+});
+
+test('applyBuildingHeights25dToTile clones immutably and keeps OSM when entry is 0 or mismatched', () => {
+  const tile = makeSampleTile();
+  const ds = decodeBuildingHeights25d(
+    encodeBuildingHeights25d([
+      {
+        ix: tile.ix,
+        iz: tile.iz,
+        count: 2,
+        checksumOsmId: computeBuildingsOsmChecksum(tile.buildings),
+        heightsDm: Uint16Array.from([285, 0]),
+      },
+    ])
+  );
+
+  const { tile: patched, appliedCount } = applyBuildingHeights25dToTile(tile, ds);
+  assert.equal(appliedCount, 1);
+  // Original untouched
+  assert.equal(tile.buildings[0].heightDm, 64);
+  assert.equal(tile.buildings[0].floors, 2);
+  // Patched updated
+  assert.equal(patched.buildings[0].heightDm, 285);
+  assert.equal(patched.buildings[0].floors, heightDmToFloors25d(285));
+  assert.equal(patched.buildings[0].floors, 9);
+  // Building with 0 stays OSM
+  assert.equal(patched.buildings[1].heightDm, 96);
+  assert.equal(patched.buildings[1].floors, 3);
+
+  // Lookup reports both 2.5D and original OSM height
+  const info = lookupBuildingHeight25d(ds, '24_28', tile, 0);
+  assert.ok(info);
+  assert.equal(info.heightM, 28.5);
+  assert.equal(info.osmHeightM, 6.4);
+  assert.equal(info.floors, 9);
+  assert.equal(lookupBuildingHeight25d(ds, '24_28', tile, 1), null);
+
+  // Mismatched checksum safely skips overrides
+  const mismatched = makeSampleTile();
+  mismatched.buildings[0] = { ...mismatched.buildings[0], osmId: 999999 };
+  const skipped = applyBuildingHeights25dToTile(mismatched, ds);
+  assert.equal(skipped.appliedCount, 0);
+  assert.equal(skipped.tile, mismatched);
+});
+
+test('computeGeometryCacheKey isolates Lab 2.5D tag without altering default keys', () => {
+  const baseKey = computeGeometryCacheKey('near', '24_28', 'abc', 96, 255, 'clasico', '', false);
+  const labKey = computeGeometryCacheKey('near', '24_28', 'abc', 96, 255, 'clasico', '', false, '25d');
+  assert.equal(baseKey, 'near:24_28:abc:g96:n255');
+  assert.equal(labKey, 'near:24_28:abc:g96:n255:h25d');
+});
+
+test('buildLabAreaIndex surfaces Google 2.5D height and original OSM height on hover', () => {
+  const tile = makeSampleTile();
+  const ds = decodeBuildingHeights25d(
+    encodeBuildingHeights25d([
+      {
+        ix: tile.ix,
+        iz: tile.iz,
+        count: 2,
+        checksumOsmId: computeBuildingsOsmChecksum(tile.buildings),
+        heightsDm: Uint16Array.from([285, 0]),
+      },
+    ])
+  );
+  const idx = buildLabAreaIndex([{ tileKey: '24_28', tile }], { heights25d: ds, use25D: true });
+  const hovered = findHoveredLabArea(2000, -3500, idx);
+  assert.ok(hovered);
+  assert.equal(hovered.heightSource, '2.5d');
+  assert.equal(hovered.heightM, 28.5);
+  assert.equal(hovered.osmHeightM, 6.4);
+  assert.equal(hovered.floors, 9);
+  assert.ok(hovered.subtitle.includes('28.5 m'));
+  assert.ok(hovered.subtitle.includes('9 pisos'));
+});
+
+test('bundled public/maps/aburra/building_heights_25d.bin.gz decodes cleanly with high coverage', () => {
+  const gz = fs.readFileSync('public/maps/aburra/building_heights_25d.bin.gz');
+  const raw = zlib.gunzipSync(gz);
+  const ds = decodeBuildingHeights25d(new Uint8Array(raw));
+  assert.equal(ds.year, 2023);
+  assert.ok(ds.tiles.size >= 1200, `Expected >=1200 tiles, got ${ds.tiles.size}`);
+  assert.ok(
+    ds.matchedBuildings / ds.totalBuildings > 0.9,
+    `Expected >90% coverage, got ${(ds.matchedBuildings / ds.totalBuildings * 100).toFixed(1)}%`
+  );
+});

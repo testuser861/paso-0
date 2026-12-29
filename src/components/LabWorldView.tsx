@@ -7,6 +7,7 @@ import { LabModeOverlay } from './LabModeOverlay';
 import { TileStreamer } from '../world/streaming/TileStreamer';
 import { ABURRA_REGIONS } from '../world/aburraConfig';
 import type { AburraManifest } from '../world/streaming/types';
+import { loadBuildingHeights25d } from '../world/streaming/buildingHeights25d';
 import { tileKeyToCenterWorld } from '../world/streaming/labTools';
 
 interface LabWorldViewProps {
@@ -223,8 +224,11 @@ export const LabWorldView: React.FC<LabWorldViewProps> = ({
         if (disposed) return;
         setManifest(loadedManifest);
 
-        setLoadingLabel('Cargando grafo vial…');
-        const graph = await streamer.loadGraph();
+        setLoadingLabel('Cargando grafo vial y alturas 2.5D…');
+        const [graph, heights25d] = await Promise.all([
+          streamer.loadGraph(),
+          loadBuildingHeights25d().catch(() => null),
+        ]);
         if (disposed) return;
         world.setGeometryGraph(graph);
 
@@ -232,6 +236,11 @@ export const LabWorldView: React.FC<LabWorldViewProps> = ({
           ? initialTileKey
           : Object.keys(loadedManifest.tiles)[0] ?? DEFAULT_LAB_TILE;
         const center = tileKeyToCenterWorld(targetKey, loadedManifest) ?? { centerX: 0, centerZ: 0 };
+
+        if (heights25d) {
+          world.setBuildingHeights25dDataset(heights25d);
+          world.setUse25DBuildingHeights(true, targetKey, false);
+        }
 
         setLoadingLabel(`Cargando tile ${targetKey} y sus 8 vecinos…`);
         streamer.update(center.centerX, center.centerZ, 0, 0, false);

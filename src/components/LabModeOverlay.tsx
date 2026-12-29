@@ -555,6 +555,17 @@ export const LabModeOverlay: React.FC<LabModeOverlayProps> = ({
               <div className="text-[11px] text-slate-300 leading-snug tabular-nums">
                 {snapshot.hoveredArea.subtitle}
               </div>
+              {snapshot.hoveredArea.heightSource === '2.5d' && snapshot.hoveredArea.heightM !== undefined && (
+                <div className="text-[10px] text-emerald-300/95 leading-snug tabular-nums">
+                  Google 2.5D ({snapshot.heights25dYear})
+                  {snapshot.hoveredArea.osmHeightM !== undefined && (
+                    <span className="text-slate-400">
+                      {' '}
+                      · OSM: {snapshot.hoveredArea.osmHeightM.toFixed(1)} m
+                    </span>
+                  )}
+                </div>
+              )}
               {snapshot.hoveredArea.nearbyPois.length > 0 && (
                 <div className="pt-1 border-t border-white/10 space-y-0.5">
                   <div className="text-[10px] font-semibold text-slate-400">
@@ -719,6 +730,42 @@ export const LabModeOverlay: React.FC<LabModeOverlayProps> = ({
               <span>Pendiente</span>
             </button>
           </div>
+
+          <button
+            type="button"
+            data-testid="lab-toggle-25d-heights-btn"
+            aria-pressed={snapshot.heights25dEnabled && snapshot.heights25dLoaded}
+            disabled={!snapshot.heights25dLoaded}
+            onClick={() => controller.toggleBuildingHeights25d()}
+            className={`w-full flex items-center justify-between gap-2 py-2.5 px-3.5 rounded-xl border text-xs font-semibold transition-all cursor-pointer disabled:opacity-50 ${
+              snapshot.heights25dEnabled && snapshot.heights25dLoaded
+                ? 'bg-emerald-500/20 border-emerald-400/65 text-emerald-100'
+                : 'bg-white/5 hover:bg-white/10 border-white/15 text-slate-200'
+            }`}
+          >
+            <span className="flex flex-col items-start text-left leading-tight">
+              <span className="flex items-center gap-2">
+                <Building2 className="w-4 h-4" />
+                <span>Alturas Google 2.5D</span>
+              </span>
+              <span className="text-[10px] font-normal text-slate-300/80 pl-6 tabular-nums">
+                {snapshot.heights25dLoaded
+                  ? `${snapshot.heights25dYear} · ${Math.round((snapshot.heights25dMatchedCount / Math.max(1, snapshot.heights25dTotalCount)) * 100)}% edificios`
+                  : snapshot.heights25dLoading
+                    ? 'Cargando dataset…'
+                    : 'No disponible'}
+              </span>
+            </span>
+            <span
+              className={`px-1.5 py-0.5 rounded text-[10px] font-bold uppercase ${
+                snapshot.heights25dEnabled && snapshot.heights25dLoaded
+                  ? 'bg-emerald-400/30 text-emerald-100'
+                  : 'bg-white/10 text-slate-400'
+              }`}
+            >
+              {snapshot.heights25dEnabled && snapshot.heights25dLoaded ? 'ON' : 'OFF'}
+            </span>
+          </button>
 
           <button
             type="button"

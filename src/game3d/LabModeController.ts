@@ -1,4 +1,9 @@
 import * as THREE from 'three';
+import {
+  BUILDING_HEIGHTS_25D_YEAR,
+  loadBuildingHeights25d,
+  type BuildingHeights25dDataset,
+} from '../world/streaming/buildingHeights25d';
 import type { TileStreamer } from '../world/streaming/TileStreamer';
 import type { AburraStreamingWorld } from './AburraStreamingWorld';
 
@@ -129,6 +134,12 @@ export interface LabUiSnapshot {
   snapAngles15: boolean;
   snapGuides: boolean;
   buildingsVisible: boolean;
+  heights25dEnabled: boolean;
+  heights25dLoaded: boolean;
+  heights25dLoading: boolean;
+  heights25dMatchedCount: number;
+  heights25dTotalCount: number;
+  heights25dYear: number;
   treesVisible: boolean;
   showTileBorders: boolean;
   showSlopeColors: boolean;
@@ -186,6 +197,10 @@ export class LabModeController {
 
   // View toggles
   private buildingsVisible = true;
+  private heights25dEnabled = true;
+  private heights25dLoaded = false;
+  private heights25dLoading = false;
+  private heights25dDataset: BuildingHeights25dDataset | null = null;
   private treesVisible = true;
   private showTileBorders = true;
   private showSlopeColors = false;
@@ -780,6 +795,39 @@ export class LabModeController {
       }
     }
 
+    // Sync or lazy-load Google Open Buildings 2.5D dataset strictly for Lab Mode
+    const preloaded25d = this.adapter.world.getBuildingHeights25dDataset();
+    if (preloaded25d) {
+      this.heights25dDataset = preloaded25d;
+      this.heights25dLoaded = true;
+      this.heights25dLoading = false;
+      this.heights25dEnabled = this.adapter.world.getUse25DBuildingHeights();
+    } else if (!this.heights25dDataset && !this.heights25dLoading) {
+      this.heights25dLoading = true;
+      void loadBuildingHeights25d()
+        .then((ds) => {
+          if (this.disposed || !this.active) {
+            this.heights25dLoading = false;
+            return;
+          }
+          this.heights25dDataset = ds;
+          this.heights25dLoaded = true;
+          this.heights25dLoading = false;
+          this.adapter.world.setBuildingHeights25dDataset(ds);
+          if (this.heights25dEnabled) {
+            this.adapter.world.setUse25DBuildingHeights(true, this.activeTileKey, true);
+          }
+          this.refreshSceneCache(true);
+          this.emitSnapshot(true);
+        })
+        .catch(() => {
+          if (this.disposed) return;
+          this.heights25dLoading = false;
+          this.heights25dLoaded = false;
+          this.emitSnapshot(true);
+        });
+    }
+
     const manifest = this.adapter.streamer.getManifest();
     this.targetX = initialWorldX;
     this.targetZ = initialWorldZ;
@@ -834,6 +882,8 @@ export class LabModeController {
     this.cameraYOffsetM = 0;
     this.adapter.setBuildingsVisible(true);
     this.adapter.setTreesVisible(true);
+    this.adapter.world.setUse25DBuildingHeights(false, undefined, false);
+    this.adapter.world.setBuildingHeights25dDataset(null);
     this.buildingsVisible = true;
     this.treesVisible = true;
     this.emitSnapshot(true);
@@ -1221,7 +1271,10 @@ export class LabModeController {
       const tile = this.adapter.streamer.getTile(tk);
       if (tile) areaTiles.push({ tileKey: tk, tile });
     }
-    this.cachedAreaIndex = buildLabAreaIndex(areaTiles);
+    this.cachedAreaIndex = buildLabAreaIndex(areaTiles, {
+      heights25d: this.heights25dDataset,
+      use25D: this.heights25dEnabled && this.heights25dLoaded,
+    });
   }
 
   private getSelectedRoad(): LabWorldRoad | null {
@@ -1365,6 +1418,21 @@ export class LabModeController {
   toggleBuildingsVisible(): void {
     this.buildingsVisible = !this.buildingsVisible;
     this.adapter.setBuildingsVisible(this.buildingsVisible);
+    this.emitSnapshot(true);
+  }
+
+  toggleBuildingHeights25d(): void {
+    if (!this.heights25dDataset) return;
+    const next = !this.heights25dEnabled;
+    this.heights25dEnabled = next;
+    this.adapter.world.setBuildingHeights25dDataset(this.heights25dDataset);
+    this.adapter.world.setUse25DBuildingHeights(next, this.activeTileKey, true);
+    this.refreshSceneCache(true);
+    this.setStatus(
+      next
+        ? `Alturas Google 2.5D (${this.heights25dDataset.year}) activadas.`
+        : 'Alturas originales de OpenStreetMap restauradas.'
+    );
     this.emitSnapshot(true);
   }
 
@@ -3201,6 +3269,12 @@ export class LabModeController {
       snapAngles15: this.snapAngles15,
       snapGuides: this.snapGuides,
       buildingsVisible: this.buildingsVisible,
+      heights25dEnabled: this.heights25dEnabled,
+      heights25dLoaded: this.heights25dLoaded,
+      heights25dLoading: this.heights25dLoading,
+      heights25dMatchedCount: this.heights25dDataset?.matchedBuildings ?? 0,
+      heights25dTotalCount: this.heights25dDataset?.totalBuildings ?? 0,
+      heights25dYear: this.heights25dDataset?.year ?? BUILDING_HEIGHTS_25D_YEAR,
       treesVisible: this.treesVisible,
       showTileBorders: this.showTileBorders,
       showSlopeColors: this.showSlopeColors,
@@ -3241,6 +3315,8 @@ export class LabModeController {
       this.adapter.world.setShowPlantaUnificada(false);
       this.adapter.world.setExperimentalRoads(false);
     }
+    this.adapter.world.setUse25DBuildingHeights(false, undefined, false);
+    this.adapter.world.setBuildingHeights25dDataset(null);
     this.pendingPointerMove = null;
     this.unsubscribeStore();
     this.unsubscribeTileMounted();
