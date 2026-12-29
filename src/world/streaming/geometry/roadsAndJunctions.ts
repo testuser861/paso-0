@@ -789,6 +789,505 @@ export function buildPlazaPolygonChecker(
   };
 }
 
+export const FOOTPATH_LIFT_M = 0.03;
+
+const DRAPE_STRIDE = 7; // x, z, u, v, nx, ny, nz
+const DRAPE_MAX_VERTS = 24;
+const _drapeA = new Float64Array(DRAPE_MAX_VERTS * DRAPE_STRIDE);
+const _drapeB = new Float64Array(DRAPE_MAX_VERTS * DRAPE_STRIDE);
+const _drapeC = new Float64Array(DRAPE_MAX_VERTS * DRAPE_STRIDE);
+const _drapeD = new Float64Array(DRAPE_MAX_VERTS * DRAPE_STRIDE);
+
+/**
+ * Clips a convex polygon in `src` (stride 7: x,z,u,v,nx,ny,nz) against half-plane
+ * `a*x + b*z + c >= 0`, writing the result into `dst` and returning vertex count.
+ */
+function clipPolyHalfPlane(
+  src: Float64Array,
+  srcCount: number,
+  dst: Float64Array,
+  a: number,
+  b: number,
+  c: number
+): number {
+  if (srcCount < 3) return 0;
+  let outCount = 0;
+  const eps = 1e-9;
+  let pi = (srcCount - 1) * DRAPE_STRIDE;
+  let px = src[pi];
+  let pz = src[pi + 1];
+  let pd = a * px + b * pz + c;
+  let pIn = pd >= -eps;
+
+  for (let i = 0; i < srcCount; i++) {
+    const ci = i * DRAPE_STRIDE;
+    const cx = src[ci];
+    const cz = src[ci + 1];
+    const cd = a * cx + b * cz + c;
+    const cIn = cd >= -eps;
+
+    if (cIn !== pIn && outCount < DRAPE_MAX_VERTS) {
+      const denom = pd - cd;
+      let t = Math.abs(denom) > 1e-12 ? pd / denom : 0;
+      if (t < 0) t = 0;
+      else if (t > 1) t = 1;
+      const oi = outCount * DRAPE_STRIDE;
+      for (let k = 0; k < DRAPE_STRIDE; k++) {
+        dst[oi + k] = src[pi + k] + t * (src[ci + k] - src[pi + k]);
+      }
+      outCount++;
+    }
+    if (cIn && outCount < DRAPE_MAX_VERTS) {
+      const oi = outCount * DRAPE_STRIDE;
+      for (let k = 0; k < DRAPE_STRIDE; k++) {
+        dst[oi + k] = src[ci + k];
+      }
+      outCount++;
+    }
+    pi = ci;
+    px = cx;
+    pz = cz;
+    pd = cd;
+    pIn = cIn;
+  }
+  return outCount;
+}
+
+function emitDrapedConvexPolyOnPlane(
+  buf: FastLayerBuffer,
+  poly: Float64Array,
+  count: number,
+  evalY: (x: number, z: number) => number,
+  fnx: number,
+  fny: number,
+  fnz: number,
+  worldUv: boolean,
+  useFixedNormal: boolean,
+  r: number,
+  g: number,
+  b: number
+): void {
+  if (count < 3) return;
+  const x0 = poly[0];
+  const z0 = poly[1];
+  const y0 = evalY(x0, z0);
+  const u0 = worldUv ? x0 / 16 : poly[2];
+  const v0 = worldUv ? z0 / 16 : poly[3];
+  const n0x = useFixedNormal ? fnx : poly[4];
+  const n0y = useFixedNormal ? fny : poly[5];
+  const n0z = useFixedNormal ? fnz : poly[6];
+
+  for (let i = 1; i < count - 1; i++) {
+    const i1 = i * DRAPE_STRIDE;
+    const i2 = (i + 1) * DRAPE_STRIDE;
+    const x1 = poly[i1];
+    const z1 = poly[i1 + 1];
+    const x2 = poly[i2];
+    const z2 = poly[i2 + 1];
+    const crossY = (x1 - x0) * (z2 - z0) - (z1 - z0) * (x2 - x0);
+    if (Math.abs(crossY) < 1e-8) continue;
+    const y1 = evalY(x1, z1);
+    const y2 = evalY(x2, z2);
+    const u1 = worldUv ? x1 / 16 : poly[i1 + 2];
+    const v1 = worldUv ? z1 / 16 : poly[i1 + 3];
+    const u2 = worldUv ? x2 / 16 : poly[i2 + 2];
+    const v2 = worldUv ? z2 / 16 : poly[i2 + 3];
+    if (useFixedNormal) {
+      if (crossY <= 0) {
+        pushTri(buf, x0, y0, z0, x1, y1, z1, x2, y2, z2, fnx, fny, fnz, u0, v0, u1, v1, u2, v2, r, g, b);
+      } else {
+        pushTri(buf, x0, y0, z0, x2, y2, z2, x1, y1, z1, fnx, fny, fnz, u0, v0, u2, v2, u1, v1, r, g, b);
+      }
+    } else {
+      const n1x = poly[i1 + 4], n1y = poly[i1 + 5], n1z = poly[i1 + 6];
+      const n2x = poly[i2 + 4], n2y = poly[i2 + 5], n2z = poly[i2 + 6];
+      if (crossY <= 0) {
+        pushTriSmooth(
+          buf,
+          x0, y0, z0, n0x, n0y, n0z, u0, v0,
+          x1, y1, z1, n1x, n1y, n1z, u1, v1,
+          x2, y2, z2, n2x, n2y, n2z, u2, v2,
+          r, g, b
+        );
+      } else {
+        pushTriSmooth(
+          buf,
+          x0, y0, z0, n0x, n0y, n0z, u0, v0,
+          x2, y2, z2, n2x, n2y, n2z, u2, v2,
+          x1, y1, z1, n1x, n1y, n1z, u1, v1,
+          r, g, b
+        );
+      }
+    }
+  }
+}
+
+/**
+ * Drapes a single XZ triangle strictly onto the exact triangulated terrain mesh
+ * matching `terrain.ts` diagonals (`(a,d,b)` for `u+v<=1`, `(b,d,e)` for `u+v>=1`),
+ * offsetting every emitted vertex by `+yOffset`.
+ */
+export function drapeTriangleToTerrainGrid(
+  buf: FastLayerBuffer,
+  grid: DecodedHeightGrid,
+  tileSizeM: number,
+  yOffset: number,
+  ax: number, az: number, au: number, av: number, anx: number, any: number, anz: number,
+  bx: number, bz: number, bu: number, bv: number, bnx: number, bny: number, bnz: number,
+  cx: number, cz: number, cu: number, cv: number, cnx: number, cny: number, cnz: number,
+  r: number, g: number, b: number,
+  worldUv = false,
+  useTerrainNormal = true
+): void {
+  const area2 = (bx - ax) * (cz - az) - (bz - az) * (cx - ax);
+  if (Math.abs(area2) < 1e-8) return;
+
+  const srcN = grid.samplesPerSide;
+  const heights = grid.heightsY;
+  const maxCell = srcN - 2;
+  if (maxCell < 0 || heights.length < srcN * srcN) {
+    const ya = sampleLocalTileHeightY(grid, tileSizeM, ax, az) + yOffset;
+    const yb = sampleLocalTileHeightY(grid, tileSizeM, bx, bz) + yOffset;
+    const yc = sampleLocalTileHeightY(grid, tileSizeM, cx, cz) + yOffset;
+    const fnx = useTerrainNormal ? 0 : anx;
+    const fny = useTerrainNormal ? 1 : any;
+    const fnz = useTerrainNormal ? 0 : anz;
+    if (area2 <= 0) {
+      pushTriSmooth(buf, ax, ya, az, fnx, fny, fnz, worldUv ? ax / 16 : au, worldUv ? az / 16 : av, bx, yb, bz, useTerrainNormal ? 0 : bnx, useTerrainNormal ? 1 : bny, useTerrainNormal ? 0 : bnz, worldUv ? bx / 16 : bu, worldUv ? bz / 16 : bv, cx, yc, cz, useTerrainNormal ? 0 : cnx, useTerrainNormal ? 1 : cny, useTerrainNormal ? 0 : cnz, worldUv ? cx / 16 : cu, worldUv ? cz / 16 : cv, r, g, b);
+    } else {
+      pushTriSmooth(buf, ax, ya, az, fnx, fny, fnz, worldUv ? ax / 16 : au, worldUv ? az / 16 : av, cx, yc, cz, useTerrainNormal ? 0 : cnx, useTerrainNormal ? 1 : cny, useTerrainNormal ? 0 : cnz, worldUv ? cx / 16 : cu, worldUv ? cz / 16 : cv, bx, yb, bz, useTerrainNormal ? 0 : bnx, useTerrainNormal ? 1 : bny, useTerrainNormal ? 0 : bnz, worldUv ? bx / 16 : bu, worldUv ? bz / 16 : bv, r, g, b);
+    }
+    return;
+  }
+
+  const spacingM = tileSizeM / (srcN - 1);
+  const invSpacing = 1 / spacingM;
+  const half = tileSizeM * 0.5;
+
+  const minX = ax < bx ? (ax < cx ? ax : cx) : (bx < cx ? bx : cx);
+  const maxX = ax > bx ? (ax > cx ? ax : cx) : (bx > cx ? bx : cx);
+  const minZ = az < bz ? (az < cz ? az : cz) : (bz < cz ? bz : cz);
+  const maxZ = az > bz ? (az > cz ? az : cz) : (bz > cz ? bz : cz);
+
+  const inBounds = minX >= -half - 1e-6 && maxX <= half + 1e-6 && minZ >= -half - 1e-6 && maxZ <= half + 1e-6;
+
+  // Completely outside the tile terrain mesh: emit with fallback sampling
+  if (maxX <= -half + 1e-6 || minX >= half - 1e-6 || maxZ <= -half + 1e-6 || minZ >= half - 1e-6) {
+    const ya = sampleLocalTileHeightY(grid, tileSizeM, ax, az) + yOffset;
+    const yb = sampleLocalTileHeightY(grid, tileSizeM, bx, bz) + yOffset;
+    const yc = sampleLocalTileHeightY(grid, tileSizeM, cx, cz) + yOffset;
+    const ua = worldUv ? ax / 16 : au, va = worldUv ? az / 16 : av;
+    const ub = worldUv ? bx / 16 : bu, vb = worldUv ? bz / 16 : bv;
+    const uc = worldUv ? cx / 16 : cu, vc = worldUv ? cz / 16 : cv;
+    if (useTerrainNormal) {
+      let nx = (yb - ya) * (cz - az) - (bz - az) * (yc - ya);
+      let ny = (bz - az) * (cx - ax) - (bx - ax) * (cz - az);
+      let nz = (bx - ax) * (yc - ya) - (yb - ya) * (cx - ax);
+      if (ny < 0) { nx = -nx; ny = -ny; nz = -nz; }
+      const nl = Math.hypot(nx, ny, nz) || 1;
+      nx /= nl; ny /= nl; nz /= nl;
+      if (area2 <= 0) {
+        pushTri(buf, ax, ya, az, bx, yb, bz, cx, yc, cz, nx, ny, nz, ua, va, ub, vb, uc, vc, r, g, b);
+      } else {
+        pushTri(buf, ax, ya, az, cx, yc, cz, bx, yb, bz, nx, ny, nz, ua, va, uc, vc, ub, vb, r, g, b);
+      }
+    } else if (area2 <= 0) {
+      pushTriSmooth(buf, ax, ya, az, anx, any, anz, ua, va, bx, yb, bz, bnx, bny, bnz, ub, vb, cx, yc, cz, cnx, cny, cnz, uc, vc, r, g, b);
+    } else {
+      pushTriSmooth(buf, ax, ya, az, anx, any, anz, ua, va, cx, yc, cz, cnx, cny, cnz, uc, vc, bx, yb, bz, bnx, bny, bnz, ub, vb, r, g, b);
+    }
+    return;
+  }
+
+  const rawCMin = Math.floor((minX + half) * invSpacing);
+  let rawCMax = Math.ceil((maxX + half) * invSpacing) - 1;
+  if (rawCMax < rawCMin) rawCMax = rawCMin;
+  const rawRMin = Math.floor((minZ + half) * invSpacing);
+  let rawRMax = Math.ceil((maxZ + half) * invSpacing) - 1;
+  if (rawRMax < rawRMin) rawRMax = rawRMin;
+
+  const cMin = rawCMin < 0 ? 0 : rawCMin > maxCell ? maxCell : rawCMin;
+  const cMax = rawCMax < 0 ? 0 : rawCMax > maxCell ? maxCell : rawCMax;
+  const rMin = rawRMin < 0 ? 0 : rawRMin > maxCell ? maxCell : rawRMin;
+  const rMax = rawRMax < 0 ? 0 : rawRMax > maxCell ? maxCell : rawRMax;
+
+  // Fast path 1: single terrain cell
+  if (inBounds && cMin === cMax && rMin === rMax) {
+    const x0 = -half + cMin * spacingM;
+    const z0 = -half + rMin * spacingM;
+    const iA = rMin * srcN + cMin;
+    const ya = heights[iA];
+    const yb = heights[iA + 1];
+    const yd = heights[iA + srcN];
+    const ye = heights[iA + srcN + 1];
+    const sA = (ax - x0 + az - z0) * invSpacing;
+    const sB = (bx - x0 + bz - z0) * invSpacing;
+    const sC = (cx - x0 + cz - z0) * invSpacing;
+    const allTri0 = sA <= 1 + 1e-6 && sB <= 1 + 1e-6 && sC <= 1 + 1e-6;
+    const allTri1 = !allTri0 && sA >= 1 - 1e-6 && sB >= 1 - 1e-6 && sC >= 1 - 1e-6;
+    if (allTri0 || allTri1 || Math.abs(ya + ye - yb - yd) <= 0.002) {
+      let yva: number, yvb: number, yvc: number;
+      let fnx = 0, fny = 1, fnz = 0;
+      if (allTri1) {
+        yva = ye + (1 - (ax - x0) * invSpacing) * (yd - ye) + (1 - (az - z0) * invSpacing) * (yb - ye) + yOffset;
+        yvb = ye + (1 - (bx - x0) * invSpacing) * (yd - ye) + (1 - (bz - z0) * invSpacing) * (yb - ye) + yOffset;
+        yvc = ye + (1 - (cx - x0) * invSpacing) * (yd - ye) + (1 - (cz - z0) * invSpacing) * (yb - ye) + yOffset;
+        if (useTerrainNormal) {
+          const nx = yd - ye, ny = spacingM, nz = yb - ye;
+          const nl = Math.hypot(nx, ny, nz) || 1;
+          fnx = nx / nl; fny = ny / nl; fnz = nz / nl;
+        }
+      } else {
+        yva = ya + (ax - x0) * invSpacing * (yb - ya) + (az - z0) * invSpacing * (yd - ya) + yOffset;
+        yvb = ya + (bx - x0) * invSpacing * (yb - ya) + (bz - z0) * invSpacing * (yd - ya) + yOffset;
+        yvc = ya + (cx - x0) * invSpacing * (yb - ya) + (cz - z0) * invSpacing * (yd - ya) + yOffset;
+        if (useTerrainNormal) {
+          const nx = ya - yb, ny = spacingM, nz = ya - yd;
+          const nl = Math.hypot(nx, ny, nz) || 1;
+          fnx = nx / nl; fny = ny / nl; fnz = nz / nl;
+        }
+      }
+      const ua = worldUv ? ax / 16 : au, va = worldUv ? az / 16 : av;
+      const ub = worldUv ? bx / 16 : bu, vb = worldUv ? bz / 16 : bv;
+      const uc = worldUv ? cx / 16 : cu, vc = worldUv ? cz / 16 : cv;
+      if (useTerrainNormal) {
+        if (area2 <= 0) {
+          pushTri(buf, ax, yva, az, bx, yvb, bz, cx, yvc, cz, fnx, fny, fnz, ua, va, ub, vb, uc, vc, r, g, b);
+        } else {
+          pushTri(buf, ax, yva, az, cx, yvc, cz, bx, yvb, bz, fnx, fny, fnz, ua, va, uc, vc, ub, vb, r, g, b);
+        }
+      } else if (area2 <= 0) {
+        pushTriSmooth(buf, ax, yva, az, anx, any, anz, ua, va, bx, yvb, bz, bnx, bny, bnz, ub, vb, cx, yvc, cz, cnx, cny, cnz, uc, vc, r, g, b);
+      } else {
+        pushTriSmooth(buf, ax, yva, az, anx, any, anz, ua, va, cx, yvc, cz, cnx, cny, cnz, uc, vc, bx, yvb, bz, bnx, bny, bnz, ub, vb, r, g, b);
+      }
+      return;
+    }
+  }
+
+  // Fast path 2: conservative multi-cell coplanar check (guarantees max|terrY - triPlane| <= 0.002 m everywhere inside)
+  if (inBounds && cMax - cMin <= 32 && rMax - rMin <= 32) {
+    const tya = sampleTerrainTriangleY(heights, heights, srcN, tileSizeM, spacingM, ax, az);
+    const tyb = sampleTerrainTriangleY(heights, heights, srcN, tileSizeM, spacingM, bx, bz);
+    const tyc = sampleTerrainTriangleY(heights, heights, srcN, tileSizeM, spacingM, cx, cz);
+    const invArea2 = 1 / area2;
+    const gx = ((tyb - tya) * (cz - az) - (tyc - tya) * (bz - az)) * invArea2;
+    const gz = ((bx - ax) * (tyc - tya) - (cx - ax) * (tyb - tya)) * invArea2;
+    let coplanar = true;
+    const rEndV = rMax + 1;
+    const cEndV = cMax + 1;
+    for (let rr = rMin; rr <= rEndV && coplanar; rr++) {
+      const vz = -half + rr * spacingM;
+      const rowOff = rr * srcN;
+      const dz = vz - az;
+      for (let cc = cMin; cc <= cEndV; cc++) {
+        const vx = -half + cc * spacingM;
+        const planeY = tya + gx * (vx - ax) + gz * dz;
+        if (Math.abs(heights[rowOff + cc] - planeY) > 0.002) {
+          coplanar = false;
+          break;
+        }
+      }
+    }
+    if (coplanar) {
+      const yva = tya + yOffset;
+      const yvb = tyb + yOffset;
+      const yvc = tyc + yOffset;
+      const ua = worldUv ? ax / 16 : au, va = worldUv ? az / 16 : av;
+      const ub = worldUv ? bx / 16 : bu, vb = worldUv ? bz / 16 : bv;
+      const uc = worldUv ? cx / 16 : cu, vc = worldUv ? cz / 16 : cv;
+      if (useTerrainNormal) {
+        const nx = -gx, ny = 1, nz = -gz;
+        const nl = Math.hypot(nx, ny, nz) || 1;
+        const fnx = nx / nl, fny = ny / nl, fnz = nz / nl;
+        if (area2 <= 0) {
+          pushTri(buf, ax, yva, az, bx, yvb, bz, cx, yvc, cz, fnx, fny, fnz, ua, va, ub, vb, uc, vc, r, g, b);
+        } else {
+          pushTri(buf, ax, yva, az, cx, yvc, cz, bx, yvb, bz, fnx, fny, fnz, ua, va, uc, vc, ub, vb, r, g, b);
+        }
+      } else if (area2 <= 0) {
+        pushTriSmooth(buf, ax, yva, az, anx, any, anz, ua, va, bx, yvb, bz, bnx, bny, bnz, ub, vb, cx, yvc, cz, cnx, cny, cnz, uc, vc, r, g, b);
+      } else {
+        pushTriSmooth(buf, ax, yva, az, anx, any, anz, ua, va, cx, yvc, cz, cnx, cny, cnz, uc, vc, bx, yvb, bz, bnx, bny, bnz, ub, vb, r, g, b);
+      }
+      return;
+    }
+  }
+
+  // Load source triangle into _drapeA
+  _drapeA[0] = ax; _drapeA[1] = az; _drapeA[2] = au; _drapeA[3] = av; _drapeA[4] = anx; _drapeA[5] = any; _drapeA[6] = anz;
+  _drapeA[7] = bx; _drapeA[8] = bz; _drapeA[9] = bu; _drapeA[10] = bv; _drapeA[11] = bnx; _drapeA[12] = bny; _drapeA[13] = bnz;
+  _drapeA[14] = cx; _drapeA[15] = cz; _drapeA[16] = cu; _drapeA[17] = cv; _drapeA[18] = cnx; _drapeA[19] = cny; _drapeA[20] = cnz;
+
+  for (let rr = rMin; rr <= rMax; rr++) {
+    const z0 = -half + rr * spacingM;
+    const z1 = z0 + spacingM;
+    const nZ0 = clipPolyHalfPlane(_drapeA, 3, _drapeB, 0, 1, -z0);
+    if (nZ0 < 3) continue;
+    const nZ1 = clipPolyHalfPlane(_drapeB, nZ0, _drapeC, 0, -1, z1);
+    if (nZ1 < 3) continue;
+
+    // Tighten column range to the z-clipped strip
+    let sMinX = _drapeC[0];
+    let sMaxX = sMinX;
+    for (let vi = 1; vi < nZ1; vi++) {
+      const vx = _drapeC[vi * DRAPE_STRIDE];
+      if (vx < sMinX) sMinX = vx;
+      if (vx > sMaxX) sMaxX = vx;
+    }
+    let cc0 = Math.floor((sMinX + half) * invSpacing);
+    let cc1 = Math.ceil((sMaxX + half) * invSpacing) - 1;
+    if (cc0 < cMin) cc0 = cMin;
+    if (cc1 > cMax) cc1 = cMax;
+
+    const rowOff = rr * srcN;
+    for (let cc = cc0; cc <= cc1; cc++) {
+      const x0 = -half + cc * spacingM;
+      const x1 = x0 + spacingM;
+      const nX0 = clipPolyHalfPlane(_drapeC, nZ1, _drapeB, 1, 0, -x0);
+      if (nX0 < 3) continue;
+      const nX1 = clipPolyHalfPlane(_drapeB, nX0, _drapeD, -1, 0, x1);
+      if (nX1 < 3) continue;
+
+      const iA = rowOff + cc;
+      const ya = heights[iA];
+      const yb = heights[iA + 1];
+      const yd = heights[iA + srcN];
+      const ye = heights[iA + srcN + 1];
+
+      const diagC = x0 + z0 + spacingM;
+      let anyT0 = false;
+      let anyT1 = false;
+      for (let vi = 0; vi < nX1; vi++) {
+        const oi = vi * DRAPE_STRIDE;
+        const s = _drapeD[oi] + _drapeD[oi + 1] - diagC;
+        if (s < -1e-7) anyT0 = true;
+        else if (s > 1e-7) anyT1 = true;
+      }
+      if (!anyT0 && !anyT1) continue;
+
+      const evalTri0 = (px: number, pz: number): number =>
+        ya + (px - x0) * invSpacing * (yb - ya) + (pz - z0) * invSpacing * (yd - ya) + yOffset;
+      const evalTri1 = (px: number, pz: number): number =>
+        ye + (1 - (px - x0) * invSpacing) * (yd - ye) + (1 - (pz - z0) * invSpacing) * (yb - ye) + yOffset;
+
+      if (!anyT1 || Math.abs(ya + ye - yb - yd) <= 0.002) {
+        let fnx = 0, fny = 1, fnz = 0;
+        if (useTerrainNormal) {
+          const nx = ya - yb, ny = spacingM, nz = ya - yd;
+          const nl = Math.hypot(nx, ny, nz) || 1;
+          fnx = nx / nl; fny = ny / nl; fnz = nz / nl;
+        }
+        emitDrapedConvexPolyOnPlane(buf, _drapeD, nX1, evalTri0, fnx, fny, fnz, worldUv, useTerrainNormal, r, g, b);
+      } else if (!anyT0) {
+        let fnx = 0, fny = 1, fnz = 0;
+        if (useTerrainNormal) {
+          const nx = yd - ye, ny = spacingM, nz = yb - ye;
+          const nl = Math.hypot(nx, ny, nz) || 1;
+          fnx = nx / nl; fny = ny / nl; fnz = nz / nl;
+        }
+        emitDrapedConvexPolyOnPlane(buf, _drapeD, nX1, evalTri1, fnx, fny, fnz, worldUv, useTerrainNormal, r, g, b);
+      } else {
+        const n0 = clipPolyHalfPlane(_drapeD, nX1, _drapeB, -1, -1, diagC);
+        if (n0 >= 3) {
+          let fnx = 0, fny = 1, fnz = 0;
+          if (useTerrainNormal) {
+            const nx = ya - yb, ny = spacingM, nz = ya - yd;
+            const nl = Math.hypot(nx, ny, nz) || 1;
+            fnx = nx / nl; fny = ny / nl; fnz = nz / nl;
+          }
+          emitDrapedConvexPolyOnPlane(buf, _drapeB, n0, evalTri0, fnx, fny, fnz, worldUv, useTerrainNormal, r, g, b);
+        }
+        const n1 = clipPolyHalfPlane(_drapeD, nX1, _drapeB, 1, 1, -diagC);
+        if (n1 >= 3) {
+          let fnx = 0, fny = 1, fnz = 0;
+          if (useTerrainNormal) {
+            const nx = yd - ye, ny = spacingM, nz = yb - ye;
+            const nl = Math.hypot(nx, ny, nz) || 1;
+            fnx = nx / nl; fny = ny / nl; fnz = nz / nl;
+          }
+          emitDrapedConvexPolyOnPlane(buf, _drapeB, n1, evalTri1, fnx, fny, fnz, worldUv, useTerrainNormal, r, g, b);
+        }
+      }
+    }
+  }
+
+  // Preserve any overhanging slivers outside [-half, half] using fallback sampling
+  if (!inBounds) {
+    const emitOuter = (poly: Float64Array, cnt: number): void => {
+      if (cnt < 3) return;
+      emitDrapedConvexPolyOnPlane(
+        buf,
+        poly,
+        cnt,
+        (px, pz) => sampleLocalTileHeightY(grid, tileSizeM, px, pz) + yOffset,
+        0, 1, 0,
+        worldUv,
+        useTerrainNormal,
+        r, g, b
+      );
+    };
+    if (minX < -half) {
+      const n = clipPolyHalfPlane(_drapeA, 3, _drapeB, -1, 0, -half);
+      emitOuter(_drapeB, n);
+    }
+    if (maxX > half) {
+      const n = clipPolyHalfPlane(_drapeA, 3, _drapeB, 1, 0, -half);
+      emitOuter(_drapeB, n);
+    }
+    if (minZ < -half || maxZ > half) {
+      const nInX0 = clipPolyHalfPlane(_drapeA, 3, _drapeB, 1, 0, half);
+      const nInX1 = clipPolyHalfPlane(_drapeB, nInX0, _drapeC, -1, 0, half);
+      if (nInX1 >= 3) {
+        if (minZ < -half) {
+          const n = clipPolyHalfPlane(_drapeC, nInX1, _drapeD, 0, -1, -half);
+          emitOuter(_drapeD, n);
+        }
+        if (maxZ > half) {
+          const n = clipPolyHalfPlane(_drapeC, nInX1, _drapeD, 0, 1, -half);
+          emitOuter(_drapeD, n);
+        }
+      }
+    }
+  }
+}
+
+/**
+ * Re-drapes an existing flat non-indexed surface layer (such as footpaths) onto
+ * a finalized terrain height grid so every triangle conforms strictly to terrain faces.
+ */
+export function redrapeNonIndexedLayerToTerrain(
+  geom: RawNonIndexedGeometryData | null,
+  grid: DecodedHeightGrid,
+  tileSizeM: number,
+  yOffset: number
+): RawNonIndexedGeometryData | null {
+  if (!geom || geom.positions.length < 9) return geom;
+  const pos = geom.positions;
+  const norm = geom.normals;
+  const uv = geom.uvs;
+  const col = geom.colors;
+  const triCount = Math.floor(pos.length / 9);
+  const buf = makeFastLayerBuf(Math.max(256, triCount * 2));
+  for (let t = 0; t < triCount; t++) {
+    const p = t * 9;
+    const u = t * 6;
+    drapeTriangleToTerrainGrid(
+      buf,
+      grid,
+      tileSizeM,
+      yOffset,
+      pos[p], pos[p + 2], uv[u], uv[u + 1], norm[p], norm[p + 1], norm[p + 2],
+      pos[p + 3], pos[p + 5], uv[u + 2], uv[u + 3], norm[p + 3], norm[p + 4], norm[p + 5],
+      pos[p + 6], pos[p + 8], uv[u + 4], uv[u + 5], norm[p + 6], norm[p + 7], norm[p + 8],
+      col[p], col[p + 1], col[p + 2],
+      false,
+      false
+    );
+  }
+  return finalizeFastLayerBuf(buf);
+}
+
 /**
  * Emits a pedestrian footpath (roadClass 5) flush with the graded terrain (+3 cm),
  * no lane lines, no white edges, no skirts/curbs, skipping any portion inside plazas or vehicular roadways.
@@ -804,7 +1303,6 @@ export function appendFootpathRibbon(
 ): void {
   const { count, xs, zs, lOffX, lOffZ, rOffX, rOffZ, dists, nxs, nys, nzs } = prof;
   const rCol = 0.84, gCol = 0.81, bCol = 0.76; // light stone/concrete cobble tint
-  const FOOTPATH_LIFT_M = 0.03;
 
   let skipDup: Uint8Array | null = null;
   if (dupSidewalkFn && count >= 2) {
@@ -859,30 +1357,27 @@ export function appendFootpathRibbon(
     }
     if (blocked) continue;
 
-    // Strictly flush with graded terrain (+3 cm)
-    const ly0 = sampleLocalTileHeightY(gradedGrid, tileSizeM, lx0, lz0) + FOOTPATH_LIFT_M;
-    const ry0 = sampleLocalTileHeightY(gradedGrid, tileSizeM, rx0, rz0) + FOOTPATH_LIFT_M;
-    const ly1 = sampleLocalTileHeightY(gradedGrid, tileSizeM, lx1, lz1) + FOOTPATH_LIFT_M;
-    const ry1 = sampleLocalTileHeightY(gradedGrid, tileSizeM, rx1, rz1) + FOOTPATH_LIFT_M;
-
+    // Strictly flush with exact terrain mesh triangles (+3 cm)
     const v0 = dists[i] / 4;
     const v1 = dists[i + 1] / 4;
     const n0x = nxs[i], n0y = nys[i], n0z = nzs[i];
     const n1x = nxs[i + 1], n1y = nys[i + 1], n1z = nzs[i + 1];
 
-    pushTriSmooth(
-      buf,
-      lx0, ly0, lz0, n0x, n0y, n0z, 0, v0,
-      lx1, ly1, lz1, n1x, n1y, n1z, 0, v1,
-      rx1, ry1, rz1, n1x, n1y, n1z, 1, v1,
-      rCol, gCol, bCol
+    drapeTriangleToTerrainGrid(
+      buf, gradedGrid, tileSizeM, FOOTPATH_LIFT_M,
+      lx0, lz0, 0, v0, n0x, n0y, n0z,
+      lx1, lz1, 0, v1, n1x, n1y, n1z,
+      rx1, rz1, 1, v1, n1x, n1y, n1z,
+      rCol, gCol, bCol,
+      false, false
     );
-    pushTriSmooth(
-      buf,
-      lx0, ly0, lz0, n0x, n0y, n0z, 0, v0,
-      rx1, ry1, rz1, n1x, n1y, n1z, 1, v1,
-      rx0, ry0, rz0, n0x, n0y, n0z, 1, v0,
-      rCol, gCol, bCol
+    drapeTriangleToTerrainGrid(
+      buf, gradedGrid, tileSizeM, FOOTPATH_LIFT_M,
+      lx0, lz0, 0, v0, n0x, n0y, n0z,
+      rx1, rz1, 1, v1, n1x, n1y, n1z,
+      rx0, rz0, 1, v0, n0x, n0y, n0z,
+      rCol, gCol, bCol,
+      false, false
     );
   }
 }
@@ -1981,9 +2476,10 @@ export function emitSubdividedConformedTri(
   depth: number,
   greenClipIndex?: GreenClipObstacleIndex | null,
   clipTrenchVoid = false,
-  knownObstacleFree = false
+  knownObstacleFree = false,
+  drapeToTerrainGrid = true
 ): void {
-  let skipClipCheck = knownObstacleFree;
+  let skipClipCheck = knownObstacleFree || !greenClipIndex;
   if (depth > 0) {
     const dabSq = (bx - ax) * (bx - ax) + (bz - az) * (bz - az);
     const dbcSq = (cx - bx) * (cx - bx) + (cz - bz) * (cz - bz);
@@ -2013,9 +2509,12 @@ export function emitSubdividedConformedTri(
       }
 
       if (skipClipCheck) {
-        // Open area far from roads/bridges/trenches: only keep splitting if edges > 16 m
-        // or midpoint terrain curvature deviates > 0.08 m from the flat triangle plane.
-        if (maxSq <= 16.0 * 16.0) {
+        if (drapeToTerrainGrid) {
+          // Exact terrain-triangle draping handles any slope, cell diagonal, or graded cut
+          // directly without further recursive subdivision.
+          shouldSplit = false;
+        } else if (maxSq <= 16.0 * 16.0) {
+          // Mid-ring fast path: only keep splitting if edges > 16 m or curvature > 0.08 m.
           mx = (ax + bx) * 0.5;
           mz = (az + bz) * 0.5;
           my = sampleLocalTileHeightY(grid, tileSizeM, mx, mz) + yOffset;
@@ -2048,16 +2547,16 @@ export function emitSubdividedConformedTri(
           oy = sampleLocalTileHeightY(grid, tileSizeM, ox, oz) + yOffset;
         }
         const nextDepth = depth - 1;
-        emitSubdividedConformedTri(buf, grid, tileSizeM, yOffset, ax, az, ay, mx, mz, my, ox, oz, oy, r, g, b, maxEdgeSq, nextDepth, greenClipIndex, clipTrenchVoid, skipClipCheck);
-        emitSubdividedConformedTri(buf, grid, tileSizeM, yOffset, mx, mz, my, bx, bz, by, nx, nz, ny, r, g, b, maxEdgeSq, nextDepth, greenClipIndex, clipTrenchVoid, skipClipCheck);
-        emitSubdividedConformedTri(buf, grid, tileSizeM, yOffset, ox, oz, oy, nx, nz, ny, cx, cz, cy, r, g, b, maxEdgeSq, nextDepth, greenClipIndex, clipTrenchVoid, skipClipCheck);
-        emitSubdividedConformedTri(buf, grid, tileSizeM, yOffset, mx, mz, my, nx, nz, ny, ox, oz, oy, r, g, b, maxEdgeSq, nextDepth, greenClipIndex, clipTrenchVoid, skipClipCheck);
+        emitSubdividedConformedTri(buf, grid, tileSizeM, yOffset, ax, az, ay, mx, mz, my, ox, oz, oy, r, g, b, maxEdgeSq, nextDepth, greenClipIndex, clipTrenchVoid, skipClipCheck, drapeToTerrainGrid);
+        emitSubdividedConformedTri(buf, grid, tileSizeM, yOffset, mx, mz, my, bx, bz, by, nx, nz, ny, r, g, b, maxEdgeSq, nextDepth, greenClipIndex, clipTrenchVoid, skipClipCheck, drapeToTerrainGrid);
+        emitSubdividedConformedTri(buf, grid, tileSizeM, yOffset, ox, oz, oy, nx, nz, ny, cx, cz, cy, r, g, b, maxEdgeSq, nextDepth, greenClipIndex, clipTrenchVoid, skipClipCheck, drapeToTerrainGrid);
+        emitSubdividedConformedTri(buf, grid, tileSizeM, yOffset, mx, mz, my, nx, nz, ny, ox, oz, oy, r, g, b, maxEdgeSq, nextDepth, greenClipIndex, clipTrenchVoid, skipClipCheck, drapeToTerrainGrid);
         return;
       }
     }
   }
 
-  // Upward surface normal matching local triangle slope
+  // Upward surface normal matching local triangle slope (used when not draping)
   const ux = bx - ax;
   const uy = by - ay;
   const uz = bz - az;
@@ -2105,18 +2604,37 @@ export function emitSubdividedConformedTri(
           const pb = allPts[ib];
           const pc = allPts[ic];
           const crossY = (pb.x - pa.x) * (pc.y - pa.y) - (pb.y - pa.y) * (pc.x - pa.x);
-          const ya = evalY(pa.x, pa.y);
-          const yb = evalY(pb.x, pb.y);
-          const yc = evalY(pc.x, pc.y);
-          if (crossY <= 0) {
-            pushTri(buf, pa.x, ya, pa.y, pb.x, yb, pb.y, pc.x, yc, pc.y, fnx, fny, fnz, pa.x / 16, pa.y / 16, pb.x / 16, pb.y / 16, pc.x / 16, pc.y / 16, r, g, b);
+          if (drapeToTerrainGrid) {
+            if (crossY <= 0) {
+              drapeTriangleToTerrainGrid(buf, grid, tileSizeM, yOffset, pa.x, pa.y, 0, 0, fnx, fny, fnz, pb.x, pb.y, 0, 0, fnx, fny, fnz, pc.x, pc.y, 0, 0, fnx, fny, fnz, r, g, b, true, true);
+            } else {
+              drapeTriangleToTerrainGrid(buf, grid, tileSizeM, yOffset, pa.x, pa.y, 0, 0, fnx, fny, fnz, pc.x, pc.y, 0, 0, fnx, fny, fnz, pb.x, pb.y, 0, 0, fnx, fny, fnz, r, g, b, true, true);
+            }
           } else {
-            pushTri(buf, pa.x, ya, pa.y, pc.x, yc, pc.y, pb.x, yb, pb.y, fnx, fny, fnz, pa.x / 16, pa.y / 16, pc.x / 16, pc.y / 16, pb.x / 16, pb.y / 16, r, g, b);
+            const ya = evalY(pa.x, pa.y);
+            const yb = evalY(pb.x, pb.y);
+            const yc = evalY(pc.x, pc.y);
+            if (crossY <= 0) {
+              pushTri(buf, pa.x, ya, pa.y, pb.x, yb, pb.y, pc.x, yc, pc.y, fnx, fny, fnz, pa.x / 16, pa.y / 16, pb.x / 16, pb.y / 16, pc.x / 16, pc.y / 16, r, g, b);
+            } else {
+              pushTri(buf, pa.x, ya, pa.y, pc.x, yc, pc.y, pb.x, yb, pb.y, fnx, fny, fnz, pa.x / 16, pa.y / 16, pc.x / 16, pc.y / 16, pb.x / 16, pb.y / 16, r, g, b);
+            }
           }
         }
       }
       return;
     }
+  }
+
+  if (drapeToTerrainGrid) {
+    drapeTriangleToTerrainGrid(
+      buf, grid, tileSizeM, yOffset,
+      ax, az, 0, 0, fnx, fny, fnz,
+      bx, bz, 0, 0, fnx, fny, fnz,
+      cx, cz, 0, 0, fnx, fny, fnz,
+      r, g, b, true, true
+    );
+    return;
   }
 
   pushTri(
@@ -2145,7 +2663,8 @@ export function appendPolygonFlat(
   maxEdgeM = 18.0,
   maxDepth = 2,
   greenClipIndex?: GreenClipObstacleIndex | null,
-  clipTrenchVoid = false
+  clipTrenchVoid = false,
+  drapeToTerrainGrid = maxEdgeM < 20.0
 ): void {
   const n = Math.floor(ptsDm.length / 2);
   if (n < 3) return;
@@ -2177,9 +2696,9 @@ export function appendPolygonFlat(
         pushTri(buf, a.x, avgY, a.y, c.x, avgY, c.y, bPt.x, avgY, bPt.y, 0, 1, 0, a.x / 16, a.y / 16, c.x / 16, c.y / 16, bPt.x / 16, bPt.y / 16, r, g, b);
       }
     } else if (crossY <= 0) {
-      emitSubdividedConformedTri(buf, grid, tileSizeM, yOffset, a.x, a.y, vertYs[ia], bPt.x, bPt.y, vertYs[ib], c.x, c.y, vertYs[ic], r, g, b, maxEdgeSq, maxDepth, greenClipIndex, clipTrenchVoid);
+      emitSubdividedConformedTri(buf, grid, tileSizeM, yOffset, a.x, a.y, vertYs[ia], bPt.x, bPt.y, vertYs[ib], c.x, c.y, vertYs[ic], r, g, b, maxEdgeSq, maxDepth, greenClipIndex, clipTrenchVoid, false, drapeToTerrainGrid);
     } else {
-      emitSubdividedConformedTri(buf, grid, tileSizeM, yOffset, a.x, a.y, vertYs[ia], c.x, c.y, vertYs[ic], bPt.x, bPt.y, vertYs[ib], r, g, b, maxEdgeSq, maxDepth, greenClipIndex, clipTrenchVoid);
+      emitSubdividedConformedTri(buf, grid, tileSizeM, yOffset, a.x, a.y, vertYs[ia], c.x, c.y, vertYs[ic], bPt.x, bPt.y, vertYs[ib], r, g, b, maxEdgeSq, maxDepth, greenClipIndex, clipTrenchVoid, false, drapeToTerrainGrid);
     }
   }
 }

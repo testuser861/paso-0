@@ -5,10 +5,18 @@ import test from 'node:test';
 import { buildTileNearGeometryBundle, type RawNonIndexedGeometryData } from './aburraGeometry';
 import { decodeHeightBytes, decodeTileBytes } from './aburraReaders';
 import { lowerTerrainUnderFinalSurfaces, TERRAIN_SURFACE_CLEARANCE_M } from './experimental/terrenoPlanta';
+import { makeFastLayerBuf, finalizeFastLayerBuf } from './geometry/common';
+import {
+  drapeTriangleToTerrainGrid,
+  FOOTPATH_LIFT_M,
+  redrapeNonIndexedLayerToTerrain,
+} from './geometry/roadsAndJunctions';
+import { buildGreenGeometryData, buildPlazasGeometryData } from './geometry/waterAndGreen';
 import { createPackAwareFetchBytes } from './mapPacks';
 import { auditTileBundle } from './redVialAudit';
 import { sampleTerrainTriangleY } from './roadSurfaceIndex';
 import { TileStreamer } from './TileStreamer';
+import type { DecodedHeightGrid } from './types';
 import { ensureClipperWasmNode } from '../../../tools/red-vial/clipperWasmNode';
 
 test.before(async () => {
@@ -287,3 +295,92 @@ test('real tile 10_62 achieves I2 = 0 and I2 puentes = 0 in experimental mode', 
   assert.equal(audit.counts.i2BridgeViolations, 0, `Tile 10_62 expected I2 puentes = 0, got ${audit.counts.i2BridgeViolations}`);
 });
 
+test('drapeTriangleToTerrainGrid, green, plazas, and redraped footpaths never clip below steep terrain diagonals', () => {
+  const srcN = 11;
+  const tileSizeM = 40;
+  const spacingM = tileSizeM / (srcN - 1);
+  const heightsY = new Float32Array(srcN * srcN);
+  for (let r = 0; r < srcN; r++) {
+    for (let c = 0; c < srcN; c++) {
+      // Sharp alternating ridge/saddle with 2 m steps across 4 m cell diagonals
+      const checker = (r + c) % 2 === 0 ? 1.5 : -1.5;
+      const slope = 0.25 * (c - 5) - 0.2 * (r - 5);
+      heightsY[r * srcN + c] = 100 + slope + checker;
+    }
+  }
+  const grid: DecodedHeightGrid = {
+    heightsDm: new Int16Array(heightsY.length),
+    heightsY,
+    samplesPerSide: srcN,
+    heightBase: 0,
+    minGameY: 95,
+    maxGameY: 105,
+  };
+
+  const assertZeroPoke = (label: string, geom: RawNonIndexedGeometryData | null, minClearance: number, g: Float32Array) => {
+    assert.ok(geom && geom.positions.length >= 9, `${label} should emit triangles`);
+    const p = geom!.positions;
+    const tris = Math.floor(p.length / 9);
+    for (let t = 0; t < tris; t++) {
+      const i = t * 9;
+      const ax = p[i], ay = p[i + 1], az = p[i + 2];
+      const bx = p[i + 3], by = p[i + 4], bz = p[i + 5];
+      const cx = p[i + 6], cy = p[i + 7], cz = p[i + 8];
+      assert.ok(Number.isFinite(ay) && Number.isFinite(by) && Number.isFinite(cy), `${label} has non-finite Y`);
+      const samples: Array<[number, number, number]> = [
+        [ax, ay, az],
+        [bx, by, bz],
+        [cx, cy, cz],
+        [(ax + bx + cx) / 3, (ay + by + cy) / 3, (az + bz + cz) / 3],
+        [(ax + bx) / 2, (ay + by) / 2, (az + bz) / 2],
+        [(bx + cx) / 2, (by + cy) / 2, (bz + cz) / 2],
+        [(cx + ax) / 2, (cy + ay) / 2, (cz + az) / 2],
+      ];
+      for (const [qx, qy, qz] of samples) {
+        const ty = sampleTerrainTriangleY(g, g, srcN, tileSizeM, spacingM, qx, qz);
+        assert.ok(
+          qy >= ty + minClearance - 0.002,
+          `${label} tri ${t} at (${qx.toFixed(2)},${qz.toFixed(2)}): surfY=${qy.toFixed(4)} < terrY+${minClearance}=${(ty + minClearance).toFixed(4)}`
+        );
+      }
+    }
+  };
+
+  // Green polygon spanning multiple steep diagonal cells (ptsDm in decimeters)
+  const greenGeom = buildGreenGeometryData(
+    [{ osmId: 1, kind: 0, name: 'Parque Prueba', ptsDm: [-140, -140, 140, -140, 140, 140, -140, 140] }],
+    grid,
+    tileSizeM,
+    4.0
+  );
+  assertZeroPoke('green', greenGeom, 0.02, heightsY);
+
+  // Plaza polygon spanning the same saddle
+  const plazaGeom = buildPlazasGeometryData(
+    [{ osmId: 2, name: 'Plaza Prueba', ptsDm: [-120, -120, 120, -120, 120, 120, -120, 120] }],
+    [],
+    grid,
+    tileSizeM,
+    4.0
+  );
+  assertZeroPoke('plaza', plazaGeom, 0.055, heightsY);
+
+  // Footpath quad triangle draped across cells, then redraped after lowering a vertex
+  const buf = makeFastLayerBuf(64);
+  drapeTriangleToTerrainGrid(
+    buf, grid, tileSizeM, FOOTPATH_LIFT_M,
+    -13, -6, 0, 0, 0, 1, 0,
+    13, -4, 0, 3, 0, 1, 0,
+    11, 5, 1, 3, 0, 1, 0,
+    0.84, 0.81, 0.76,
+    false, false
+  );
+  const fpGeom = finalizeFastLayerBuf(buf);
+  assertZeroPoke('footpath', fpGeom, FOOTPATH_LIFT_M, heightsY);
+
+  const lowered = new Float32Array(heightsY);
+  lowered[5 * srcN + 5] -= 2.0; // deepen center vertex
+  lowered[5 * srcN + 6] += 0.5; // slight ridge beside it
+  const redraped = redrapeNonIndexedLayerToTerrain(fpGeom, { ...grid, heightsY: lowered }, tileSizeM, FOOTPATH_LIFT_M);
+  assertZeroPoke('footpath_redraped', redraped, FOOTPATH_LIFT_M, lowered);
+});

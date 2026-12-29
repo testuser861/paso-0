@@ -591,7 +591,8 @@ export function buildGreenGeometryData(
     // Triangles near roads, bridges, or depressed trenches still run exact Clipper2 subtraction.
     const polyMaxEdgeM = g.kind === 2 ? Math.max(maxEdgeM, 12.0) : maxEdgeM;
     const polyMaxDepth = g.kind === 2 ? Math.min(maxDepth, 4) : maxDepth;
-    appendPolygonFlat(buf, g.ptsDm, grid, tileSizeM, 0.02, r, gr, b, true, polyMaxEdgeM, polyMaxDepth, greenClipIndex, g.kind === 2);
+    const drapeToTerrainGrid = maxEdgeM < 20.0;
+    appendPolygonFlat(buf, g.ptsDm, grid, tileSizeM, 0.02, r, gr, b, true, polyMaxEdgeM, polyMaxDepth, greenClipIndex, g.kind === 2, drapeToTerrainGrid);
   }
   appendCorridorMediansToBuf(buf, corridorInfo, 'grass', greenClipIndex);
   return finalizeFastLayerBuf(buf);
@@ -602,21 +603,22 @@ export function buildPlazasGeometryData(
   green: ReadonlyArray<TileGreenArea>,
   grid: DecodedHeightGrid,
   tileSizeM: number,
-  maxEdgeM = 16.0,
+  maxEdgeM = 4.0,
   corridorInfo?: CorridorAnalysisResult | null
 ): RawNonIndexedGeometryData | null {
   const buf = makeFastLayerBuf(512);
   const seenIds = new Set<number>();
+  const drapeToTerrainGrid = maxEdgeM < 20.0;
   for (let i = 0; i < plazas.length; i++) {
     const pl = plazas[i];
     seenIds.add(pl.osmId);
-    appendPolygonFlat(buf, pl.ptsDm, grid, tileSizeM, 0.055, 0.95, 0.92, 0.88, true, maxEdgeM);
+    appendPolygonFlat(buf, pl.ptsDm, grid, tileSizeM, 0.055, 0.95, 0.92, 0.88, true, maxEdgeM, 2, undefined, false, drapeToTerrainGrid);
   }
   // Defensive fallback for legacy baked tiles where "Parque Principal" or "Plaza" still sits in tile.green
   for (let i = 0; i < green.length; i++) {
     const g = green[i];
     if (g.kind === 0 && isPlazaParkName(g.name) && !seenIds.has(g.osmId)) {
-      appendPolygonFlat(buf, g.ptsDm, grid, tileSizeM, 0.055, 0.95, 0.92, 0.88, true, maxEdgeM);
+      appendPolygonFlat(buf, g.ptsDm, grid, tileSizeM, 0.055, 0.95, 0.92, 0.88, true, maxEdgeM, 2, undefined, false, drapeToTerrainGrid);
     }
   }
   appendCorridorMediansToBuf(buf, corridorInfo, 'concrete');

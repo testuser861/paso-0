@@ -361,6 +361,8 @@ import {
 import {
   buildRoadAndTunnelData,
   buildJunctionGeometryAndMarkings,
+  redrapeNonIndexedLayerToTerrain,
+  FOOTPATH_LIFT_M,
 } from './geometry/roadsAndJunctions';
 import {
   buildWaterGeometryData,
@@ -1868,7 +1870,7 @@ function buildTileNearGeometryBundleInternal(
           lz: p.z - tile.centerZ,
         }))
       : null;
-  const { roads, footpaths, bridges, tunnelPortals, bridgeSidewalks, bridgeMarkings } = buildRoadAndTunnelData(
+  const { roads, footpaths: rawFootpaths, bridges, tunnelPortals, bridgeSidewalks, bridgeMarkings } = buildRoadAndTunnelData(
     baseRoads,
     grid,
     tileSizeM,
@@ -2003,6 +2005,10 @@ function buildTileNearGeometryBundleInternal(
       }
     }
   }
+  const footpaths =
+    useExp && finalGradedGrid !== gradedGrid && rawFootpaths
+      ? redrapeNonIndexedLayerToTerrain(rawFootpaths, finalGradedGrid, tileSizeM, FOOTPATH_LIFT_M)
+      : rawFootpaths;
   const overpassAbutmentGeom =
     useExp && expWorldDep
       ? buildOverpassAbutmentsGeometry(
@@ -2123,7 +2129,7 @@ function buildTileNearGeometryBundleInternal(
     );
   }
   const green = buildGreenGeometryData(tile.green, finalGradedGrid, tileSizeM, 4.0, corridorInfo, 6, expGreenClipIndex);
-  const plazas = buildPlazasGeometryData(tile.plazas ?? [], tile.green, finalGradedGrid, tileSizeM, 16.0, corridorInfo);
+  const plazas = buildPlazasGeometryData(tile.plazas ?? [], tile.green, finalGradedGrid, tileSizeM, 4.0, corridorInfo);
   const rail = buildRailGeometryData(tile.rail, grid, tileSizeM);
   const { metroStationPlatforms, metroStations } = buildMetroStationsData(
     tile.pois,
