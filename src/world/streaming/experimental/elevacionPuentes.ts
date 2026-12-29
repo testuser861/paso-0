@@ -2056,22 +2056,47 @@ export function lowerJunctionsForDepressedRampsExperimental(
       const dR = targetR - origEndR;
       const absDC = Math.abs(dC) || 1;
 
+      const origYs = otherBound ? new Float32Array(sp.ys) : null;
+      const origLeftYs = otherBound ? new Float32Array(sp.leftYs) : null;
+      const origRightYs = otherBound ? new Float32Array(sp.rightYs) : null;
+
       sp.ys[se.endIdx] = targetC;
       sp.leftYs[se.endIdx] = targetL;
       sp.rightYs[se.endIdx] = targetR;
 
+      let truncatedAtHalf = false;
       for (let step = 1; step < sp.count; step++) {
         const k = se.atStart ? step : last - step;
         const dFromEnd = se.atStart ? sp.dists[k] : totalLen - sp.dists[k];
-        if (dFromEnd > availLen) break;
         const maxReach = targetC + sign * maxSideSlope * dFromEnd;
         const shouldAdjust = sign > 0 ? sp.ys[k] > maxReach + 1e-4 : sp.ys[k] < maxReach - 1e-4;
+        if (dFromEnd > availLen) {
+          if (otherBound && shouldAdjust) {
+            truncatedAtHalf = true;
+          }
+          break;
+        }
         if (!shouldAdjust) break;
         const appliedDeltaC = maxReach - sp.ys[k];
         const ratio = Math.max(0, Math.min(1, Math.abs(appliedDeltaC) / absDC));
         sp.ys[k] = maxReach;
         sp.leftYs[k] += dL * ratio;
         sp.rightYs[k] += dR * ratio;
+      }
+
+      // If a both-ends-bound street could not rejoin within half-length at <= 12%,
+      // stopping at `availLen` would create a sheer vertical cliff mid-road.
+      // Distribute the endpoint delta linearly across the full segment instead so
+      // both locked junctions match smoothly with zero vertical discontinuity.
+      if (truncatedAtHalf && origYs && origLeftYs && origRightYs && totalLen > 1e-4) {
+        for (let step = 1; step < last; step++) {
+          const k = se.atStart ? step : last - step;
+          const dFromEnd = se.atStart ? sp.dists[k] : totalLen - sp.dists[k];
+          const w = Math.max(0, Math.min(1, 1 - dFromEnd / totalLen));
+          sp.ys[k] = origYs[k] + dC * w;
+          sp.leftYs[k] = origLeftYs[k] + dL * w;
+          sp.rightYs[k] = origRightYs[k] + dR * w;
+        }
       }
 
       modifiedSideStreetProfiles.add(se.pi);

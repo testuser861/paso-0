@@ -909,6 +909,122 @@ test('gen 50: ramp-zone junction lowers with depressed road, side street blends 
   }
 });
 
+test('both-ends-bound side street at depressed mixed junction avoids mid-road vertical cliff', () => {
+  const jLower = {
+    id: 'j_105',
+    centerX: 0,
+    centerZ: 0,
+    surfaceY: 202.4,
+    planeSlopeX: 0,
+    planeSlopeZ: 0,
+    isBridgeDeck: false,
+    ownedByTile: true,
+    legs: [],
+    polyX: [],
+    polyZ: [],
+  } as unknown as ComputedJunction;
+  const jUpper = {
+    id: 'j_62',
+    centerX: 0,
+    centerZ: -62.2,
+    surfaceY: 208.94,
+    planeSlopeX: 0,
+    planeSlopeZ: 0,
+    isBridgeDeck: false,
+    ownedByTile: true,
+    legs: [],
+    polyX: [],
+    polyZ: [],
+  } as unknown as ComputedJunction;
+
+  const mkProf = (osmId: number, xsArr: number[], zsArr: number[], ysArr: number[]): ConformedRoadProfile => {
+    const count = xsArr.length;
+    const dists = new Float32Array(count);
+    for (let i = 1; i < count; i++) {
+      dists[i] = dists[i - 1] + Math.hypot(xsArr[i] - xsArr[i - 1], zsArr[i] - zsArr[i - 1]);
+    }
+    return {
+      road: { osmId, roadClass: 2, widthM: 7, bridge: false, tunnel: false, layer: 0, name: 'Test' },
+      isBridge: false,
+      count,
+      xs: Float32Array.from(xsArr),
+      zs: Float32Array.from(zsArr),
+      ys: Float32Array.from(ysArr),
+      leftYs: Float32Array.from(ysArr),
+      rightYs: Float32Array.from(ysArr),
+      lOffX: new Float32Array(count),
+      lOffZ: new Float32Array(count),
+      rOffX: new Float32Array(count),
+      rOffZ: new Float32Array(count),
+      dists,
+      yOff: 0.15,
+    } as unknown as ConformedRoadProfile;
+  };
+
+  // Depressed main road already lowered to 195.07 at j_105 (-7.33 m below junction)
+  const depP = mkProf(30667469, [-30, 0], [0, 0], [200.0, 195.07]);
+  // Both-ends-bound 62.2 m side street (mirrors Carrera 49 in tile 22_36)
+  const n = 17;
+  const xs: number[] = [];
+  const zs: number[] = [];
+  const ys: number[] = [];
+  for (let i = 0; i < n; i++) {
+    const t = i / (n - 1);
+    xs.push(0);
+    zs.push(-62.2 * t);
+    ys.push(202.37 + (208.94 - 202.37) * t);
+  }
+  const sideBothBound = mkProf(1020897761, xs, zs, ys);
+
+  const mkLeg = (cutX: number, cutZ: number) => ({
+    cutX,
+    cutZ,
+    leftX: cutX,
+    leftZ: cutZ,
+    rightX: cutX,
+    rightZ: cutZ,
+    isBridge: false,
+    widthM: 7,
+    osmId: 0,
+  });
+
+  const bindings: ProfileEndpointBinding[] = [
+    { startJunction: null, startLeg: null, endJunction: jLower, endLeg: mkLeg(0, 0), endVirtualDistM: 0 } as unknown as ProfileEndpointBinding,
+    {
+      startJunction: jLower,
+      startLeg: mkLeg(0, 0),
+      startVirtualDistM: 0,
+      endJunction: jUpper,
+      endLeg: mkLeg(0, -62.2),
+      endVirtualDistM: 0,
+    } as unknown as ProfileEndpointBinding,
+  ];
+
+  const res = lowerJunctionsForDepressedRampsExperimental(
+    [depP, sideBothBound],
+    bindings,
+    [jLower, jUpper],
+    new Set([0]),
+    0,
+    0,
+    () => {},
+    undefined,
+    0.12
+  );
+
+  assert.ok(res.loweredJunctionIds.has('j_105'));
+  assert.equal(res.insufficientSideStreets.length, 1);
+  assert.equal(res.insufficientSideStreets[0].osmId, 1020897761);
+  assert.ok(Math.abs(sideBothBound.ys[0] - 195.07) <= 0.02, `start should match lowered junction, got ${sideBothBound.ys[0]}`);
+  assert.ok(Math.abs(sideBothBound.ys[n - 1] - 208.94) <= 0.02, `end should remain locked to upper junction, got ${sideBothBound.ys[n - 1]}`);
+  let maxSlope = 0;
+  for (let k = 1; k < n; k++) {
+    const sl = Math.abs(sideBothBound.ys[k] - sideBothBound.ys[k - 1]) / (sideBothBound.dists[k] - sideBothBound.dists[k - 1]);
+    if (sl > maxSlope) maxSlope = sl;
+  }
+  assert.ok(maxSlope <= 0.25, `expected continuous grade with no mid-road cliff, got maxSlope=${(maxSlope * 100).toFixed(1)}%`);
+});
+
 test('gen 50: short depressed road reports insufficientLengthRoads and keeps slope <= 12%', () => {
   const inputs: DesnivelRoadInput[] = [
     makeRoad(101, [-20, 0, -8, 0], { bridge: false, layer: 0 }),
