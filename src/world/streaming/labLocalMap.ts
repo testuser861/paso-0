@@ -78,6 +78,7 @@ export interface KeyValueStorageLike {
 export const GOOGLE_HEIGHT_CACHE_TTL_MS = 30 * 24 * 60 * 60_000;
 export const GOOGLE_HEIGHT_STORAGE_KEY = 'aburra_lab_google_height_cache_v1';
 export const LOCAL_MAP_INDEX_STORAGE_KEY = 'aburra_lab_local_places_cache_v1';
+export const OFFLINE_PLACES_CATALOG_URL = '/maps/aburra/places_catalog.json.gz';
 export const LOCAL_MAP_MIN_ZOOM = 0.02;
 export const LOCAL_MAP_MAX_ZOOM = 6.0;
 
@@ -273,16 +274,56 @@ export function matchLocalFeatureCategory(input: {
     cat === 'convenience' ||
     cat === 'marketplace' ||
     cat === 'bakery' ||
+    cat === 'pastry' ||
+    cat === 'confectionery' ||
+    cat === 'deli' ||
     cat === 'shop' ||
     cat === 'butcher' ||
     cat === 'greengrocer' ||
     cat === 'clothes' ||
+    cat === 'shoes' ||
+    cat === 'beauty' ||
+    cat === 'hairdresser' ||
+    cat === 'cosmetics' ||
+    cat === 'perfumery' ||
     cat === 'hardware' ||
+    cat === 'doityourself' ||
     cat === 'electronics' ||
+    cat === 'mobile_phone' ||
+    cat === 'computer' ||
+    cat === 'furniture' ||
+    cat === 'jewelry' ||
+    cat === 'books' ||
+    cat === 'stationery' ||
+    cat === 'florist' ||
+    cat === 'gift' ||
+    cat === 'pet' ||
+    cat === 'alcohol' ||
+    cat === 'beverages' ||
+    cat === 'variety_store' ||
+    cat === 'kiosk' ||
+    cat === 'houseware' ||
+    cat === 'toys' ||
+    cat === 'sports' ||
+    cat === 'laundry' ||
+    cat === 'dry_cleaning' ||
+    cat === 'copyshop' ||
+    cat === 'bicycle' ||
+    cat === 'car' ||
+    cat === 'car_repair' ||
+    cat === 'car_parts' ||
+    cat === 'motorcycle' ||
+    cat === 'motorcycle_repair' ||
+    cat === 'tyres' ||
     cat === 'restaurant' ||
     cat === 'cafe' ||
     cat === 'fast_food' ||
-    /\b(supermercado|exito|éxito|carulla|jumbo|d1|ara|plaza de mercado|tienda|mercado)\b/.test(
+    cat === 'ice_cream' ||
+    cat === 'juice_bar' ||
+    cat === 'food_court' ||
+    cat === 'bar' ||
+    cat === 'pub' ||
+    /\b(supermercado|exito|éxito|carulla|jumbo|d1|ara|plaza de mercado|tienda|mercado|panader[ií]a|ferreter[ií]a|restaurante)\b/.test(
       nameLower
     )
   ) {
@@ -763,3 +804,109 @@ export function clampTooltipPosition(
   }
   return { left: Math.round(left), top: Math.round(top) };
 }
+
+/** Compact tuple format stored in `public/maps/aburra/places_catalog.json.gz`. */
+export interface CompactPlacesCatalog {
+  version: 1;
+  generatedAt: string;
+  total: number;
+  tiles: string[];
+  types: string[];
+  colors: string[];
+  items: Array<[number, number, string, number, number, number, number, number, number, number, number, number]>;
+}
+
+const CAT_ID_BY_CODE: ReadonlyArray<LabPlaceCategoryId | null> = [
+  null,
+  'sports',
+  'malls',
+  'shops',
+  'parks',
+  'schools',
+  'hospitals',
+  'landmarks',
+];
+
+const KIND_BY_CODE: ReadonlyArray<LocalMapSearchItem['kind']> = [
+  'poi',
+  'building',
+  'plaza',
+  'park',
+  'pitch',
+  'forest',
+  'landuse',
+  'water',
+];
+
+/** Expands a compact valley-wide offline catalog JSON into `LocalMapSearchItem[]`. */
+export function decodeCompactPlacesCatalog(raw: CompactPlacesCatalog): LocalMapSearchItem[] {
+  if (!raw || raw.version !== 1 || !Array.isArray(raw.items)) return [];
+  const out: LocalMapSearchItem[] = new Array(raw.items.length);
+  let count = 0;
+  for (let i = 0; i < raw.items.length; i++) {
+    const row = raw.items[i];
+    if (!Array.isArray(row) || row.length < 9) continue;
+    const osmId = row[0] ?? 0;
+    const tileKey = raw.tiles[row[1]] ?? '';
+    const name = row[2] ?? '';
+    if (!name) continue;
+    const kind = KIND_BY_CODE[row[3]] ?? 'poi';
+    const typeLabel = raw.types[row[4]] ?? 'Lugar';
+    const accentColor = raw.colors[row[5]] ?? '#38bdf8';
+    const categoryId = CAT_ID_BY_CODE[row[6]] ?? null;
+    const wx = row[7] ?? 0;
+    const wz = row[8] ?? 0;
+    const floors = (row[9] ?? 0) > 0 ? row[9] : undefined;
+    const heightM = (row[10] ?? 0) > 0 ? row[10] * 0.1 : undefined;
+    const heightSource: '2.5d' | 'osm' | undefined =
+      heightM !== undefined ? (row[11] === 1 ? '2.5d' : 'osm') : undefined;
+
+    const parts: string[] = [typeLabel];
+    if (floors) parts.push(`${floors}p`);
+    if (heightM !== undefined && heightM >= 2) {
+      parts.push(`${heightSource === '2.5d' ? heightM.toFixed(1) : Math.round(heightM)} m`);
+    }
+    if (tileKey) parts.push(`Tile ${tileKey}`);
+
+    out[count++] = {
+      id: `cat_${kind}_${osmId}_${tileKey}_${i}`,
+      osmId,
+      tileKey,
+      name,
+      kind,
+      typeLabel,
+      accentColor,
+      categoryId,
+      wx,
+      wz,
+      floors,
+      heightM,
+      heightSource,
+      subtitle: parts.join(' · '),
+    };
+  }
+  out.length = count;
+  return out;
+}
+
+/** Loads and decodes the local offline valley-wide places catalog once via fetch + DecompressionStream. */
+export async function loadOfflinePlacesCatalog(
+  url = OFFLINE_PLACES_CATALOG_URL
+): Promise<LocalMapSearchItem[]> {
+  const res = await fetch(url, { cache: 'force-cache' });
+  if (!res.ok) {
+    throw new Error(`No se pudo cargar el catálogo local de lugares (HTTP ${res.status})`);
+  }
+  const buf = new Uint8Array(await res.arrayBuffer());
+  const isGzip = buf.length >= 2 && buf[0] === 0x1f && buf[1] === 0x8b;
+  let text: string;
+  if (isGzip && typeof DecompressionStream !== 'undefined') {
+    const stream = new Blob([buf]).stream().pipeThrough(new DecompressionStream('gzip'));
+    text = await new Response(stream).text();
+  } else {
+    text = new TextDecoder().decode(buf);
+  }
+  const parsed = JSON.parse(text) as CompactPlacesCatalog;
+  return decodeCompactPlacesCatalog(parsed);
+}
+

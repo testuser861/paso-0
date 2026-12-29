@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import test from 'node:test';
+import zlib from 'node:zlib';
 import {
   buildTileLocalIndex,
   clampTooltipPosition,
   computeManifestFitView,
   countLocalTtlCacheEntries,
+  decodeCompactPlacesCatalog,
   findHoveredInTileIndexes,
   getLocalBuildingFillColor,
   getVisibleTileKeys,
@@ -279,4 +282,22 @@ test('getLocalBuildingFillColor and clampTooltipPosition behave predictably', ()
   const posRightEdge = clampTooltipPosition(950, 580, 260, 120, 1000, 640);
   assert.ok(posRightEdge.left + 260 <= 1000 - 12);
   assert.ok(posRightEdge.top + 120 <= 640 - 12);
+});
+
+test('bundled public/maps/aburra/places_catalog.json.gz decodes offline with rich categories', () => {
+  const gz = fs.readFileSync('public/maps/aburra/places_catalog.json.gz');
+  const raw = JSON.parse(zlib.gunzipSync(gz).toString('utf8'));
+  const items = decodeCompactPlacesCatalog(raw);
+  assert.ok(items.length >= 15000, `Expected >=15000 offline places, got ${items.length}`);
+
+  const shops = searchLocalMapItems(items, { categoryId: 'shops', limit: 20 });
+  const hospitals = searchLocalMapItems(items, { categoryId: 'hospitals', limit: 20 });
+  const schools = searchLocalMapItems(items, { categoryId: 'schools', limit: 20 });
+  const parks = searchLocalMapItems(items, { categoryId: 'parks', limit: 20 });
+  const malls = searchLocalMapItems(items, { categoryId: 'malls', limit: 20 });
+  assert.ok(shops.length >= 10, `Expected shops in offline catalog, got ${shops.length}`);
+  assert.ok(hospitals.length >= 10, `Expected hospitals in offline catalog, got ${hospitals.length}`);
+  assert.ok(schools.length >= 10, `Expected schools in offline catalog, got ${schools.length}`);
+  assert.ok(parks.length >= 10, `Expected parks in offline catalog, got ${parks.length}`);
+  assert.ok(malls.length >= 5, `Expected malls in offline catalog, got ${malls.length}`);
 });

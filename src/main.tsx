@@ -19,19 +19,6 @@ window.addEventListener('vite:preloadError', (event) => {
   }
 });
 
-// Detect Google Maps Platform authentication/billing or tile quota errors early
-(window as unknown as { gm_authFailure?: () => void }).gm_authFailure = () => {
-  window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
-};
-const origConsoleError = console.error;
-console.error = (...args: unknown[]) => {
-  origConsoleError.apply(console, args);
-  const msg = args.map((a) => String(a)).join(' ');
-  if (msg.includes('OverQuotaMapError') || msg.includes('QuotaExceededError')) {
-    window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
-  }
-};
-
 // Register persistent local-cache Service Worker to avoid repeated HTTP requests and 429 limits
 registerServiceWorker();
 

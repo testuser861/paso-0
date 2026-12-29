@@ -6,10 +6,7 @@ import {
   Compass,
   Copy,
   Database,
-  ExternalLink,
-  Loader2,
   Navigation,
-  Ruler,
   Search,
   X,
 } from 'lucide-react';
@@ -19,7 +16,7 @@ import type {
   TileData,
 } from '../world/streaming/types';
 import type { BuildingHeights25dDataset } from '../world/streaming/buildingHeights25d';
-import { latLngToWorldXZ, worldXZToLatLng } from '../world/streaming/labDiagnosticCapture';
+import { worldXZToLatLng, latLngToWorldXZ } from '../world/streaming/labDiagnosticCapture';
 import {
   LAB_PLACE_CATEGORIES,
   LAB_PLACE_CATEGORY_BY_ID,
@@ -28,21 +25,12 @@ import {
   type InspectedLabMapPoint,
   type LabPlaceCategoryId,
 } from '../world/streaming/labMapPlaces';
-import {
-  buildBuildingHeightCacheKey,
-  formatHeightComparison,
-  type BuildingHeightResult,
-} from '../world/streaming/buildingHeights';
 import type { LabHoveredAreaInfo } from '../world/streaming/labAreaLabels';
 import {
-  GOOGLE_HEIGHT_CACHE_TTL_MS,
-  GOOGLE_HEIGHT_STORAGE_KEY,
-  countLocalTtlCacheEntries,
+  loadOfflinePlacesCatalog,
   loadPersistedLocalSearchCatalog,
-  readLocalTtlCache,
   savePersistedLocalSearchCatalog,
   searchLocalMapItems,
-  writeLocalTtlCache,
   type LocalMapBoundsXZ,
   type LocalMapSearchItem,
   type LocalMapStyleId,
@@ -132,11 +120,7 @@ export const LabMapModal: React.FC<LabMapModalProps> = ({
   const [selectedLabel, setSelectedLabel] = useState<string | null>(null);
   const [selectedCategoryLabel, setSelectedCategoryLabel] = useState<string | null>(null);
   const [inspectedPoint, setInspectedPoint] = useState<InspectedLabMapPoint | null>(null);
-  const [buildingHeightResult, setBuildingHeightResult] = useState<BuildingHeightResult | null>(null);
-  const [fetchingHeight, setFetchingHeight] = useState(false);
-  const [cachedHeightCount, setCachedHeightCount] = useState<number>(() =>
-    countLocalTtlCacheEntries(getSafeLocalStorage(), GOOGLE_HEIGHT_STORAGE_KEY)
-  );
+  const [offlineCatalogLoaded, setOfflineCatalogLoaded] = useState(false);
   const [copiedCoords, setCopiedCoords] = useState(false);
   const [panTarget, setPanTarget] = useState<{
     wx: number;
@@ -146,8 +130,8 @@ export const LabMapModal: React.FC<LabMapModalProps> = ({
   } | null>(null);
 
   const tunnelTpIndexRef = useRef(0);
-  const heightAbortRef = useRef<AbortController | null>(null);
   const catalogSaveTimerRef = useRef<number | null>(null);
+  const offlineCatalogStartedRef = useRef(false);
 
   const effectiveHeights25d = externalHeights25d;
 
@@ -156,14 +140,36 @@ export const LabMapModal: React.FC<LabMapModalProps> = ({
     return worldXZToLatLng(cameraX, cameraZ, manifest.origin);
   }, [manifest, cameraX, cameraZ]);
 
-  // Reset transient abort handle on close
+  // Load full valley-wide offline places catalog once on first open
   useEffect(() => {
-    if (!open) {
-      heightAbortRef.current?.abort();
-      heightAbortRef.current = null;
-      return;
-    }
-    setCachedHeightCount(countLocalTtlCacheEntries(getSafeLocalStorage(), GOOGLE_HEIGHT_STORAGE_KEY));
+    if (!open || offlineCatalogStartedRef.current) return;
+    offlineCatalogStartedRef.current = true;
+    let cancelled = false;
+    void loadOfflinePlacesCatalog()
+      .then((items) => {
+        if (cancelled || items.length === 0) return;
+        setOfflineCatalogLoaded(true);
+        setCatalogItems((prev) => {
+          const merged = new Map<string, LocalMapSearchItem>();
+          for (let i = 0; i < items.length; i++) {
+            const it = items[i];
+            merged.set(`${it.tileKey}|${it.kind}|${it.name.toLowerCase()}`, it);
+          }
+          for (let i = 0; i < prev.length; i++) {
+            const it = prev[i];
+            const k = `${it.tileKey}|${it.kind}|${it.name.toLowerCase()}`;
+            if (!merged.has(k)) merged.set(k, it);
+          }
+          return Array.from(merged.values());
+        });
+      })
+      .catch(() => {
+        // Fallback silently to per-tile live catalog if file is unavailable
+        offlineCatalogStartedRef.current = false;
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [open]);
 
   // Close with Escape
@@ -187,28 +193,34 @@ export const LabMapModal: React.FC<LabMapModalProps> = ({
     };
   }, []);
 
-  // Merge newly discovered local tile items with persisted local catalog
-  const handleCatalogUpdated = useCallback((freshItems: LocalMapSearchItem[]) => {
-    if (freshItems.length === 0) return;
-    setCatalogItems((prev) => {
-      const merged = new Map<string, LocalMapSearchItem>();
-      for (let i = 0; i < prev.length; i++) {
-        merged.set(prev[i].id, prev[i]);
-      }
-      for (let i = 0; i < freshItems.length; i++) {
-        merged.set(freshItems[i].id, freshItems[i]);
-      }
-      const next = Array.from(merged.values());
-      if (catalogSaveTimerRef.current !== null) {
-        window.clearTimeout(catalogSaveTimerRef.current);
-      }
-      catalogSaveTimerRef.current = window.setTimeout(() => {
-        catalogSaveTimerRef.current = null;
-        savePersistedLocalSearchCatalog(getSafeLocalStorage(), next, 2500);
-      }, 600);
-      return next;
-    });
-  }, []);
+  // Merge newly discovered local tile items with persisted local catalog (skip localStorage bloat once full catalog is loaded)
+  const handleCatalogUpdated = useCallback(
+    (freshItems: LocalMapSearchItem[]) => {
+      if (freshItems.length === 0 || offlineCatalogLoaded) return;
+      setCatalogItems((prev) => {
+        const merged = new Map<string, LocalMapSearchItem>();
+        for (let i = 0; i < prev.length; i++) {
+          merged.set(`${prev[i].tileKey}|${prev[i].kind}|${prev[i].name.toLowerCase()}`, prev[i]);
+        }
+        for (let i = 0; i < freshItems.length; i++) {
+          merged.set(
+            `${freshItems[i].tileKey}|${freshItems[i].kind}|${freshItems[i].name.toLowerCase()}`,
+            freshItems[i]
+          );
+        }
+        const next = Array.from(merged.values());
+        if (catalogSaveTimerRef.current !== null) {
+          window.clearTimeout(catalogSaveTimerRef.current);
+        }
+        catalogSaveTimerRef.current = window.setTimeout(() => {
+          catalogSaveTimerRef.current = null;
+          savePersistedLocalSearchCatalog(getSafeLocalStorage(), next, 2500);
+        }, 600);
+        return next;
+      });
+    },
+    [offlineCatalogLoaded]
+  );
 
   // Combine sector teleports into searchable list so users can jump anywhere instantly
   const allSearchItems = useMemo<LocalMapSearchItem[]>(() => {
@@ -255,16 +267,6 @@ export const LabMapModal: React.FC<LabMapModalProps> = ({
     });
   }, [catalogItems, activeCategoryId, cameraX, cameraZ, restrictCategoryToView, viewBounds]);
 
-  // Load any locally cached (≤30-day TTL) Google height lookup automatically without calling the network
-  const loadCachedHeightForCoords = useCallback((lat: number, lng: number): BuildingHeightResult | null => {
-    const cacheKey = buildBuildingHeightCacheKey(lat, lng);
-    return readLocalTtlCache<BuildingHeightResult>(
-      getSafeLocalStorage(),
-      GOOGLE_HEIGHT_STORAGE_KEY,
-      cacheKey
-    );
-  }, []);
-
   const handleSelectWorldPoint = useCallback(
     (wx: number, wz: number, area: LabHoveredAreaInfo | null, labelOverride?: string) => {
       if (!manifest) return;
@@ -274,11 +276,8 @@ export const LabMapModal: React.FC<LabMapModalProps> = ({
       setSelectedArea(area);
       setSelectedLabel(labelOverride ?? area?.title ?? null);
       setSelectedCategoryLabel(area ? area.subtitle : null);
-
-      const cached = loadCachedHeightForCoords(ll.lat, ll.lng);
-      setBuildingHeightResult(cached ? { ...cached, cached: true } : null);
     },
-    [manifest, activeTileKey, editedTileSet, loadCachedHeightForCoords]
+    [manifest, activeTileKey, editedTileSet]
   );
 
   const handleDoubleClickWorldPoint = useCallback(
@@ -290,76 +289,6 @@ export const LabMapModal: React.FC<LabMapModalProps> = ({
     },
     [manifest, onJumpToLatLng, onClose]
   );
-
-  // Explicit user-triggered optional Google Solar/Elevation lookup (never auto-called on hover/open!)
-  const handleQueryBuildingHeight = useCallback(async (lat: number, lng: number) => {
-    const cacheKey = buildBuildingHeightCacheKey(lat, lng);
-    const storage = getSafeLocalStorage();
-    const localHit = readLocalTtlCache<BuildingHeightResult>(
-      storage,
-      GOOGLE_HEIGHT_STORAGE_KEY,
-      cacheKey
-    );
-    if (localHit) {
-      setBuildingHeightResult({ ...localHit, cached: true });
-      return;
-    }
-
-    heightAbortRef.current?.abort();
-    const ac = new AbortController();
-    heightAbortRef.current = ac;
-    setFetchingHeight(true);
-    try {
-      const resp = await fetch(
-        `/api/gmp/building-height?lat=${encodeURIComponent(lat.toFixed(6))}&lng=${encodeURIComponent(lng.toFixed(6))}`,
-        { signal: ac.signal }
-      );
-      const data = (await resp.json()) as BuildingHeightResult;
-      if (ac.signal.aborted) return;
-      setBuildingHeightResult(data);
-      // Persist valid lookups locally for up to 30 days so repeat inspections avoid API calls
-      if (data.status === 'ok' || data.status === 'no_coverage') {
-        writeLocalTtlCache(storage, GOOGLE_HEIGHT_STORAGE_KEY, cacheKey, data, {
-          ttlMs: GOOGLE_HEIGHT_CACHE_TTL_MS,
-          maxEntries: 250,
-        });
-        setCachedHeightCount(countLocalTtlCacheEntries(storage, GOOGLE_HEIGHT_STORAGE_KEY));
-      }
-    } catch (err) {
-      if (ac.signal.aborted) return;
-      setBuildingHeightResult({
-        status: 'error',
-        lat,
-        lng,
-        message:
-          err instanceof Error
-            ? err.message
-            : 'No se pudo consultar la altura en este momento.',
-        groundElevationM: null,
-        groundResolutionM: null,
-        imageryQuality: null,
-        imageryDate: null,
-        buildingCenter: null,
-        boundingBox: null,
-        roofAreaM2: null,
-        groundAreaM2: null,
-        roofSegmentCount: 0,
-        maxRoofElevationM: null,
-        minRoofElevationM: null,
-        avgRoofElevationM: null,
-        heightAboveGroundM: null,
-        eaveHeightAboveGroundM: null,
-        avgHeightAboveGroundM: null,
-        estimatedFloors: null,
-        primaryPitchDegrees: null,
-        confidence: null,
-        segments: [],
-        cached: false,
-      });
-    } finally {
-      if (!ac.signal.aborted) setFetchingHeight(false);
-    }
-  }, []);
 
   const handleCopyCoords = useCallback(async (lat: number, lng: number) => {
     try {
@@ -600,11 +529,11 @@ export const LabMapModal: React.FC<LabMapModalProps> = ({
               <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-black/30 border border-white/10 text-[10px] text-slate-300 tabular-nums">
                 <span className="flex items-center gap-1.5 min-w-0 truncate">
                   <Database className="w-3 h-3 text-emerald-400 shrink-0" />
-                  <span className="truncate">{catalogItems.length} lugares locales indexados</span>
+                  <span className="truncate">
+                    {catalogItems.length.toLocaleString('es-CO')} lugares locales
+                  </span>
                 </span>
-                {cachedHeightCount > 0 && (
-                  <span className="text-cyan-300 shrink-0">{cachedHeightCount} alturas</span>
-                )}
+                <span className="text-emerald-300 shrink-0">100% offline</span>
               </div>
 
               {/* Place Categories (100% local) */}
@@ -673,7 +602,6 @@ export const LabMapModal: React.FC<LabMapModalProps> = ({
                         setSelectedLabel(null);
                         setSelectedCategoryLabel(null);
                         setInspectedPoint(null);
-                        setBuildingHeightResult(null);
                       }}
                       className="p-1 text-slate-400 hover:text-white cursor-pointer"
                       aria-label="Limpiar punto seleccionado"
@@ -718,16 +646,6 @@ export const LabMapModal: React.FC<LabMapModalProps> = ({
                           {displayArea.osmFloors ? ` · ${displayArea.osmFloors}p` : ''}
                         </div>
                       )}
-                      {(() => {
-                        const deltaLine = formatHeightComparison(
-                          buildingHeightResult?.heightAboveGroundM ?? null,
-                          displayArea.heightM,
-                          displayArea.floors
-                        );
-                        return deltaLine ? (
-                          <div className="text-cyan-200 font-semibold">{deltaLine}</div>
-                        ) : null;
-                      })()}
                     </div>
                   )}
 
@@ -742,62 +660,6 @@ export const LabMapModal: React.FC<LabMapModalProps> = ({
                           {poi.name} <span className="text-slate-400">· {poi.typeLabel}</span>
                         </div>
                       ))}
-                    </div>
-                  )}
-
-                  {/* Optional Google Solar / Elevation Result (only fetched when user clicks button) */}
-                  {buildingHeightResult && (
-                    <div
-                      data-testid="lab-map-building-height-card"
-                      className={`px-2.5 py-2 rounded-lg border text-[11px] space-y-1 ${
-                        buildingHeightResult.status === 'ok'
-                          ? 'bg-cyan-950/55 border-cyan-400/45 text-cyan-50'
-                          : 'bg-amber-950/45 border-amber-400/40 text-amber-100'
-                      }`}
-                    >
-                      {buildingHeightResult.status === 'ok' ? (
-                        <>
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="font-bold text-cyan-200">
-                              {buildingHeightResult.heightAboveGroundM !== null
-                                ? `Altura Solar: ${buildingHeightResult.heightAboveGroundM.toFixed(1)} m`
-                                : `Cota techo: ${buildingHeightResult.maxRoofElevationM?.toFixed(1) ?? '—'} m`}
-                            </span>
-                            {buildingHeightResult.estimatedFloors !== null && (
-                              <span className="text-[10px] font-semibold text-cyan-100 tabular-nums">
-                                ~{buildingHeightResult.estimatedFloors} pisos
-                              </span>
-                            )}
-                          </div>
-                          <div className="text-[10px] text-slate-200 tabular-nums space-y-0.5">
-                            <div>
-                              Techo: {buildingHeightResult.minRoofElevationM?.toFixed(1) ?? '—'}–
-                              {buildingHeightResult.maxRoofElevationM?.toFixed(1) ?? '—'} m s.n.m.
-                              {buildingHeightResult.groundElevationM !== null
-                                ? ` · Suelo: ${buildingHeightResult.groundElevationM.toFixed(1)} m`
-                                : ''}
-                            </div>
-                            <div className="text-slate-300">
-                              Solar API ({buildingHeightResult.imageryQuality ?? 'BASE'}
-                              {buildingHeightResult.imageryDate ? ` · ${buildingHeightResult.imageryDate}` : ''})
-                              {buildingHeightResult.cached ? ' · caché local' : ''}
-                            </div>
-                          </div>
-                        </>
-                      ) : (
-                        <div className="space-y-0.5">
-                          <div className="font-semibold">
-                            {buildingHeightResult.groundElevationM !== null
-                              ? `Terreno base: ${buildingHeightResult.groundElevationM.toFixed(1)} m s.n.m.`
-                              : 'Altura Solar no disponible'}
-                          </div>
-                          {buildingHeightResult.message && (
-                            <p className="text-[10px] text-amber-100/90 leading-snug">
-                              {buildingHeightResult.message}
-                            </p>
-                          )}
-                        </div>
-                      )}
                     </div>
                   )}
 
@@ -830,36 +692,6 @@ export const LabMapModal: React.FC<LabMapModalProps> = ({
                         <Copy className="w-3.5 h-3.5" />
                       )}
                       <span>{copiedCoords ? 'Copiado' : 'GPS'}</span>
-                    </button>
-                    <a
-                      href={`https://www.google.com/maps/@${inspectedPoint.lat.toFixed(6)},${inspectedPoint.lng.toFixed(6)},20z`}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/35 border border-emerald-400/40 text-[11px] font-semibold text-emerald-100"
-                    >
-                      <ExternalLink className="w-3.5 h-3.5" />
-                      <span>Maps</span>
-                    </a>
-                    <button
-                      type="button"
-                      data-testid="lab-map-query-height-btn"
-                      disabled={fetchingHeight}
-                      onClick={() =>
-                        void handleQueryBuildingHeight(inspectedPoint.lat, inspectedPoint.lng)
-                      }
-                      className="w-full flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/5 hover:bg-cyan-500/20 border border-white/10 hover:border-cyan-400/40 text-[11px] font-semibold text-slate-200 transition-colors cursor-pointer disabled:opacity-50"
-                      title="Solo consulta la API si haces clic; el resultado se guarda localmente"
-                    >
-                      {fetchingHeight ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin text-cyan-300" />
-                      ) : (
-                        <Ruler className="w-3.5 h-3.5 text-cyan-300" />
-                      )}
-                      <span>
-                        {fetchingHeight
-                          ? 'Consultando altura…'
-                          : 'Consultar altura Solar (opcional)'}
-                      </span>
                     </button>
                   </div>
                 </div>
