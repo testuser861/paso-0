@@ -3,9 +3,12 @@ import assert from 'node:assert/strict';
 import {
   clampStreamingDt,
   createStreamingSyncGateState,
+  resolveLampConeFadeRange,
+  resolveLampPoolFadeRange,
   resolveMicroDetailCullDistM,
   resolveTreeLodScale,
   shouldRunStreamingSync,
+  shouldShowTileLampCones,
   shouldShowTileMicroDetail,
   shouldShowTileStreetFurniture,
 } from './aburraPerf';
@@ -84,5 +87,32 @@ test('resolveTreeLodScale combines dynamicLodScale and resolutionScale cleanly w
   assert.equal(resolveTreeLodScale(0.5, 0.5), 0.65);
   assert.equal(resolveTreeLodScale(1.5, 1.0), 1.05);
   assert.equal(resolveTreeLodScale(Number.NaN, Number.NaN), 1.0);
+});
+
+test('resolveLampConeFadeRange and resolveLampPoolFadeRange scale for 360p while keeping avenue pools readable', () => {
+  const cone50 = resolveLampConeFadeRange(1.0, 0.5);
+  const cone65 = resolveLampConeFadeRange(1.0, 0.65);
+  const cone100 = resolveLampConeFadeRange(1.0, 1.0);
+  assert.equal(cone100.start, 24);
+  assert.equal(cone100.end, 58);
+  assert.ok(cone50.end < cone65.end && cone65.end < cone100.end);
+  assert.ok(cone50.start < cone50.end);
+  assert.ok(resolveLampConeFadeRange(0.7, 0.5).end <= cone50.end);
+
+  const pool50 = resolveLampPoolFadeRange(1.0, 0.5);
+  const pool65 = resolveLampPoolFadeRange(1.0, 0.65);
+  const pool100 = resolveLampPoolFadeRange(1.0, 1.0);
+  assert.equal(pool100.start, 210);
+  assert.equal(pool100.end, 380);
+  assert.ok(pool50.end < pool65.end && pool65.end < pool100.end);
+  // Pools remain far more distant than cones so avenues stay lit across the valley
+  assert.ok(pool50.end > cone50.end * 6);
+});
+
+test('shouldShowTileLampCones applies hysteresis cleanly without flickering', () => {
+  assert.equal(shouldShowTileLampCones(390 * 390, true, 400, 25), true);
+  assert.equal(shouldShowTileLampCones(405 * 405, true, 400, 25), false);
+  assert.equal(shouldShowTileLampCones(385 * 385, false, 400, 25), false);
+  assert.equal(shouldShowTileLampCones(370 * 370, false, 400, 25), true);
 });
 

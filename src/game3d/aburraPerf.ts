@@ -171,3 +171,63 @@ export function resolveTreeLodScale(
   const resFactor = res <= 0.55 ? 0.88 : res <= 0.7 ? 0.94 : 1.0;
   return Math.max(0.65, Math.min(1.05, dyn * resFactor));
 }
+
+export const DEFAULT_LAMP_CONE_HYSTERESIS_M = 25;
+
+export interface LampFadeRange {
+  start: number;
+  end: number;
+}
+
+/**
+ * Hysteresis check for `near` tile volumetric `street-lamp-cones-*` meshes so outer tiles
+ * whose closest corner is beyond `uFadeEnd` are skipped at the scene-graph level.
+ */
+export function shouldShowTileLampCones(
+  distSq: number,
+  wasVisible: boolean,
+  cullDistM: number,
+  hysteresisM = DEFAULT_LAMP_CONE_HYSTERESIS_M
+): boolean {
+  const safeCull = Math.max(80, cullDistM);
+  const safeHyst = Math.max(0, Math.min(hysteresisM, safeCull * 0.25));
+  const threshold = wasVisible ? safeCull : safeCull - safeHyst;
+  return distSq <= threshold * threshold;
+}
+
+/**
+ * Scales volumetric lamp cone fade distances (`uFadeStart`/`uFadeEnd`) with internal
+ * resolution and dynamic LOD so at 50% (360p) cones remain atmospheric right near the
+ * player while avoiding wasteful distant additive overdraw.
+ */
+export function resolveLampConeFadeRange(
+  dynamicLodScale = 1,
+  resolutionScale = 1
+): LampFadeRange {
+  const dyn = Math.max(0.65, Math.min(1.05, Number.isFinite(dynamicLodScale) ? dynamicLodScale : 1));
+  const res = Number.isFinite(resolutionScale) ? resolutionScale : 1;
+  const resFactor = res <= 0.55 ? 0.72 : res <= 0.7 ? 0.85 : 1.0;
+  const scale = Math.max(0.55, Math.min(1.05, dyn * resFactor));
+  return {
+    start: Math.round(24 * scale),
+    end: Math.round(58 * scale),
+  };
+}
+
+/**
+ * Scales baked ground light pool fade distances gently so avenues and valley silhouettes
+ * stay readable at night even when rendering internally at 50% (360p).
+ */
+export function resolveLampPoolFadeRange(
+  dynamicLodScale = 1,
+  resolutionScale = 1
+): LampFadeRange {
+  const dyn = Math.max(0.65, Math.min(1.05, Number.isFinite(dynamicLodScale) ? dynamicLodScale : 1));
+  const res = Number.isFinite(resolutionScale) ? resolutionScale : 1;
+  const resFactor = res <= 0.55 ? 0.86 : res <= 0.7 ? 0.93 : 1.0;
+  const scale = Math.max(0.65, Math.min(1.05, dyn * resFactor));
+  return {
+    start: Math.round(210 * scale),
+    end: Math.round(380 * scale),
+  };
+}

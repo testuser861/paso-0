@@ -25,6 +25,8 @@ import {
 import {
   clampStreamingDt,
   createStreamingSyncGateState,
+  resolveLampConeFadeRange,
+  resolveLampPoolFadeRange,
   resolveMicroDetailCullDistM,
   resolveTreeLodScale,
   shouldRunStreamingSync,
@@ -871,6 +873,9 @@ export function createValleWorldProps3D(
     syncTrafficSignalPoles() {
       // Traffic signal poles are currently Caldas clásico-specific
     },
+    stepKnockableStreetLamps(vehicles, player, dt, callbacks) {
+      world.stepKnockableStreetLamps(vehicles, player, dt, callbacks);
+    },
     updateWorldStreaming(
       cameraOrPos: THREE.Camera | THREE.Vector3,
       budgets?: EffectiveRenderBudgets,
@@ -964,7 +969,17 @@ export function createValleWorldProps3D(
         (budgets?.lampCullDistM ?? 220) + tileHalfDiag,
         620
       );
-      world.updateDetailCulling(focusX, focusZ, detailCullDistM, furnitureCullDistM);
+      const coneFade = resolveLampConeFadeRange(dynamicLodScale, resScale);
+      const poolFade = resolveLampPoolFadeRange(dynamicLodScale, resScale);
+      materials.setLampFadeRanges?.(coneFade.start, coneFade.end, poolFade.start, poolFade.end);
+      const lampConeCullDistM = coneFade.end + tileHalfDiag;
+      world.updateDetailCulling(
+        focusX,
+        focusZ,
+        detailCullDistM,
+        furnitureCullDistM,
+        lampConeCullDistM
+      );
       world.setTreeLodScale(resolveTreeLodScale(dynamicLodScale, resScale));
 
       const frustumM = budgets?.shadowFrustumM ?? 60;

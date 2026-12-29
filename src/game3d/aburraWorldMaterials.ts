@@ -61,6 +61,7 @@ export interface AburraMaterialBundle {
   props?: AburraPropGeometries;
   /** Optional environment uniform updater (no-op for headless test bundles). */
   updateEnvironment?: (timeSec: number, nightAmount: number, rainAmount: number) => void;
+  setLampFadeRanges?: (coneStart: number, coneEnd: number, poolStart: number, poolEnd: number) => void;
   setAnisotropy?: (anisotropy: number) => void;
   setGlobalLighting?: (
     sunDir: THREE.Vector3,
@@ -440,13 +441,17 @@ export function createAburraWorldMaterials(
   );
   const lampConeOpacityUniform = { value: 0.0 };
   const lampPoolOpacityUniform = { value: 0.0 };
+  const lampConeFadeStartUniform = { value: 24.0 };
+  const lampConeFadeEndUniform = { value: 58.0 };
+  const lampPoolFadeStartUniform = { value: 210.0 };
+  const lampPoolFadeEndUniform = { value: 380.0 };
   const lampCone = track(
     new THREE.ShaderMaterial({
       uniforms: {
         uColor: { value: new THREE.Color(0xffd27a) },
         uOpacity: lampConeOpacityUniform,
-        uFadeStart: { value: 24.0 },
-        uFadeEnd: { value: 58.0 },
+        uFadeStart: lampConeFadeStartUniform,
+        uFadeEnd: lampConeFadeEndUniform,
       },
       vertexShader: /* glsl */ `
         attribute float aConeT;
@@ -507,8 +512,8 @@ export function createAburraWorldMaterials(
         uColor: { value: new THREE.Color(0xffc96b) },
         uCoreColor: { value: new THREE.Color(0xffe4a8) },
         uOpacity: lampPoolOpacityUniform,
-        uFadeStart: { value: 210.0 },
-        uFadeEnd: { value: 380.0 },
+        uFadeStart: lampPoolFadeStartUniform,
+        uFadeEnd: lampPoolFadeEndUniform,
       },
       vertexShader: /* glsl */ `
         varying vec2 vUv;
@@ -954,6 +959,20 @@ export function createAburraWorldMaterials(
         }
       };
     })(),
+    setLampFadeRanges(coneStart: number, coneEnd: number, poolStart: number, poolEnd: number) {
+      if (Math.abs(lampConeFadeStartUniform.value - coneStart) >= 0.5) {
+        lampConeFadeStartUniform.value = coneStart;
+      }
+      if (Math.abs(lampConeFadeEndUniform.value - coneEnd) >= 0.5) {
+        lampConeFadeEndUniform.value = coneEnd;
+      }
+      if (Math.abs(lampPoolFadeStartUniform.value - poolStart) >= 0.5) {
+        lampPoolFadeStartUniform.value = poolStart;
+      }
+      if (Math.abs(lampPoolFadeEndUniform.value - poolEnd) >= 0.5) {
+        lampPoolFadeEndUniform.value = poolEnd;
+      }
+    },
     setAnisotropy(anisotropy: number) {
       textures.setAnisotropy(anisotropy);
     },

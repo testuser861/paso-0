@@ -4561,6 +4561,51 @@ export class GameEngine {
             });
             stepTrafficSignalPoles(trafficPoles, subDt);
 
+            worldPropsRef.current?.stepKnockableStreetLamps?.(vehicles, player, subDt, {
+              onLampKnocked: (lamp, _veh, intoSpeed, involvesPlayer) => {
+                const sev = Math.min(1, Math.max(0.35, intoSpeed / 24));
+                if (involvesPlayer) {
+                  traumaRef.current = Math.min(0.92, traumaRef.current + 0.18 + sev * 0.34);
+                  audioRef.current.playCrash(sev);
+                  if (rumbleAllowed) {
+                    crashRumbleUntilMsRef.current = now + 220;
+                    triggerGamepadRumble(gp.index, 180, 0.45 * sev, 0.85 * sev);
+                  }
+                } else {
+                  const d = Math.hypot(lamp.worldX - lngToX(player.lng), lamp.worldZ - latToZ(player.lat));
+                  if (d < 55) {
+                    audioRef.current.playCrash(sev * Math.max(0.18, 1 - d / 55));
+                  }
+                }
+                for (let k = 0; k < 10; k++) {
+                  const ang = (Math.PI * 2 * k) / 10 + Math.random() * 0.35;
+                  const spd = 2.2 + Math.random() * 4.6;
+                  particles3d.spawnAtXYZ(
+                    lamp.worldX,
+                    lamp.worldY + 0.45,
+                    lamp.worldZ,
+                    Math.cos(ang) * spd,
+                    1.8 + Math.random() * 3.6,
+                    Math.sin(ang) * spd,
+                    0.55,
+                    1.35,
+                    k % 2 === 0 ? '#fde68a' : '#fef3c7',
+                    'spark'
+                  );
+                }
+              },
+              onLampBump: (_lamp, _veh, intoSpeed, involvesPlayer) => {
+                if (!involvesPlayer) return;
+                const sev = Math.min(0.75, Math.max(0.18, intoSpeed / 22));
+                traumaRef.current = Math.min(0.82, traumaRef.current + 0.12 + sev * 0.25);
+                audioRef.current.playCrash(sev);
+                if (rumbleAllowed && sev > 0.24) {
+                  crashRumbleUntilMsRef.current = now + 160;
+                  triggerGamepadRumble(gp.index, 130, 0.3 * sev, 0.65 * sev);
+                }
+              },
+            });
+
             resolveCollisions(
               vehicles,
               player,

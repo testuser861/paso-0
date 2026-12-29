@@ -3,7 +3,11 @@ import { setDynamicSurfaceProvider, setDynamicSurfaceRoadSegments } from '../gam
 import { setDynamicDrivableSegments } from '../game/populationStreaming';
 import { StaticColliderIndex } from '../game/staticColliderIndex';
 import { shouldBuildingChunkCastShadow } from '../game/buildingShadowCull';
-import { shouldShowTileMicroDetail, shouldShowTileStreetFurniture } from './aburraPerf';
+import {
+  shouldShowTileLampCones,
+  shouldShowTileMicroDetail,
+  shouldShowTileStreetFurniture,
+} from './aburraPerf';
 import {
   computeStreetSpotLightFade,
   selectClosestStreetLampsInPlace,
@@ -13,11 +17,19 @@ import {
   ABURRA_LAMP_VARIANT_SPECS,
   hasUtilityTransformer,
 } from '../world/streaming/aburraStreetLamps';
+import {
+  AburraLampSpatialIndex,
+  stepVehicleAburraLampCollisions,
+  type AburraKnockableLamp,
+  type AburraLampCollisionCallbacks,
+  type LampCollisionCoordFns,
+} from '../world/streaming/aburraLampPhysics';
+import { latToZ, lngToX, surfaceHeightAtXZ, xToLng, zToLat } from '../game/geo';
 import type {
   AburraLampVariant,
   TileOrientedPropInstance,
 } from '../world/streaming/geometry/common';
-import type { RoadNode, RoadSegment } from '../game/types';
+import type { PlayerState, RoadNode, RoadSegment, Vehicle } from '../game/types';
 import {
   BASE_CELLS_PER_SIDE,
   TERRAIN_MID_SAMPLE_STEP,
@@ -179,10 +191,27 @@ interface TileRig {
   furnitureShadowCasters: THREE.Object3D[];
   detailMeshes: THREE.Object3D[];
   furnitureMeshes: THREE.Object3D[];
+  lampConeMeshes: THREE.Object3D[];
   detailVisible: boolean;
   furnitureVisible: boolean;
+  lampConesVisible: boolean;
   shadowsActive: boolean;
   streetLamps: StreetLampPlacement[];
+  knockableLamps: AburraKnockableLamp[];
+  lampMeshesByVariant: Partial<
+    Record<
+      AburraLampVariant,
+      {
+        poleInst: THREE.InstancedMesh | null;
+        bulbInst: THREE.InstancedMesh | null;
+        armInst: THREE.InstancedMesh | null;
+        txInst: THREE.InstancedMesh | null;
+        coneInst: THREE.InstancedMesh | null;
+        poolSwInst: THREE.InstancedMesh | null;
+        poolFlatInst: THREE.InstancedMesh | null;
+      }
+    >
+  >;
   junctionDebug?: JunctionDebugData;
   junctionSummaries?: DiagnosticJunctionSummary[];
   bridgeGroupInfoByOsmId?: Record<number, BridgeGroupInfo>;
@@ -388,6 +417,21 @@ const _lampPoolUp = new THREE.Vector3();
 const _lampPoolX = new THREE.Vector3();
 const _lampPoolZ = new THREE.Vector3();
 const _lampPoolMat = new THREE.Matrix4();
+const _lampUpAxis = new THREE.Vector3(0, 1, 0);
+const _lampFallAxis = new THREE.Vector3();
+const _lampFallQuat = new THREE.Quaternion();
+const _lampBaseQuat = new THREE.Quaternion();
+const _lampFallMat = new THREE.Matrix4();
+const _lampUnitScale = new THREE.Vector3(1, 1, 1);
+const _lampHiddenMat = new THREE.Matrix4().makeScale(0, 0, 0);
+const _lampPosVec = new THREE.Vector3();
+const _lampCoordFns: LampCollisionCoordFns = {
+  lngToX,
+  latToZ,
+  xToLng,
+  zToLat,
+  surfaceHeightAtXZ,
+};
 const _sigPostMat = new THREE.Matrix4();
 const _sigLensLocalMat = new THREE.Matrix4();
 const _sigLensWorldMat = new THREE.Matrix4();
@@ -495,9 +539,14 @@ export class AburraStreamingWorld {
   private readonly bestLampDistSq = new Float64Array(6);
   private streetLampCacheDirty = false;
   private lastLampActive = false;
+  private lastLampAllZero = true;
   private lastLampRefX = Number.NaN;
   private lastLampRefZ = Number.NaN;
+  private lastLampIntensityRefX = Number.NaN;
+  private lastLampIntensityRefZ = Number.NaN;
+  private lastLampStrength = Number.NaN;
   private lastLampBudget = -1;
+  private readonly lampSpatialIndex = new AburraLampSpatialIndex();
 
   // Async geometry worker pool & IndexedDB cache (enabled via options.useGeometryWorkers or options.geometryPool)
   private readonly useAsyncTileBuilds: boolean;
@@ -606,6 +655,7 @@ export class AburraStreamingWorld {
   private lastDetailFocusZ = NaN;
   private lastDetailCullDistM = NaN;
   private lastFurnitureCullDistM = NaN;
+  private lastLampConeCullDistM = NaN;
   private readonly debugPolyMat = new THREE.LineBasicMaterial({
     color: 0x22d3ee,
     depthTest: true,
@@ -1732,9 +1782,12 @@ export class AburraStreamingWorld {
     const furnitureShadowCasters: THREE.Object3D[] = [];
     const detailMeshes: THREE.Object3D[] = [];
     const furnitureMeshes: THREE.Object3D[] = [];
+    const lampConeMeshes: THREE.Object3D[] = [];
     let tileTrees: TileTreeInput[] = [];
     let tileIsParkMask: Uint8Array | null = null;
     const tileStreetLamps: StreetLampPlacement[] = [];
+    const knockableLamps: AburraKnockableLamp[] = [];
+    const lampMeshesByVariant: TileRig['lampMeshesByVariant'] = {};
     const spriteMaterials: THREE.SpriteMaterial[] = [];
     const textures: THREE.Texture[] = [];
     const addMesh = (
@@ -1807,8 +1860,8 @@ export class AburraStreamingWorld {
           geo: THREE.BufferGeometry,
           items: ReadonlyArray<TileOrientedPropInstance>,
           meshName: string
-        ): void => {
-          if (!poolMat || items.length === 0) return;
+        ): THREE.InstancedMesh | null => {
+          if (!poolMat || items.length === 0) return null;
           const poolInst = new THREE.InstancedMesh(geo, poolMat, items.length);
           poolInst.name = meshName;
           poolInst.renderOrder = 1;
@@ -1827,6 +1880,7 @@ export class AburraStreamingWorld {
           group.add(poolInst);
           instancedMeshes.push(poolInst);
           furnitureMeshes.push(poolInst);
+          return poolInst;
         };
 
         const mountVariantGroup = (
@@ -1876,12 +1930,21 @@ export class AburraStreamingWorld {
             if (armInst) armInst.setMatrixAt(i, _propDummy.matrix);
             if (conesInst) conesInst.setMatrixAt(i, _propDummy.matrix);
 
+            let txIndex = -1;
             if (variant === 'utility' && hasUtilityTransformer(tile.centerX + lp.x, tile.centerZ + lp.z)) {
+              txIndex = txMatrices.length;
               txMatrices.push(_propDummy.matrix.clone());
             }
 
-            if (poolSwGeo && lp.hasSidewalk) swItems.push(lp);
-            else flatItems.push(lp);
+            const poolIsSidewalk = Boolean(poolSwGeo && lp.hasSidewalk);
+            let poolIndex = -1;
+            if (poolIsSidewalk) {
+              poolIndex = swItems.length;
+              swItems.push(lp);
+            } else {
+              poolIndex = flatItems.length;
+              flatItems.push(lp);
+            }
 
             // Record world-space luminaire head & road target using exact variant spec
             const fx = Math.cos(lp.rotY);
@@ -1889,19 +1952,50 @@ export class AburraStreamingWorld {
             const wx = tile.centerX + lp.x;
             const wz = tile.centerZ + lp.z;
             const targetDrop = lp.hasSidewalk ? 0.06 : 0.02;
+            const headX = wx + fx * spec.armReachM;
+            const headY = lp.y + spec.lensHeightM;
+            const headZ = wz + fz * spec.armReachM;
+            const streetLampIdx = tileStreetLamps.length;
             tileStreetLamps.push({
               x: wx,
               y: lp.y,
               z: wz,
               rotY: lp.rotY,
-              headX: wx + fx * spec.armReachM,
-              headY: lp.y + spec.lensHeightM,
-              headZ: wz + fz * spec.armReachM,
+              headX,
+              headY,
+              headZ,
               targetX: wx + fx * spec.targetReachM,
               targetY: lp.y - targetDrop,
               targetZ: wz + fz * spec.targetReachM,
               roadClass: lightRoadClass,
               side: 1,
+            });
+            knockableLamps.push({
+              tileKey: key,
+              streetLampIdx,
+              variant,
+              variantIndex: i,
+              txIndex,
+              poolIndex,
+              poolIsSidewalk,
+              localX: lp.x,
+              localY: lp.y,
+              localZ: lp.z,
+              worldX: wx,
+              worldY: lp.y,
+              worldZ: wz,
+              rotY: lp.rotY,
+              headX,
+              headY,
+              headZ,
+              state: 'intact',
+              broken: false,
+              fallAngleRad: 0,
+              fallAngularVel: 0,
+              fallDirX: 0,
+              fallDirZ: 1,
+              bumpCooldown: 0,
+              needsMatrixSync: false,
             });
           }
 
@@ -1919,28 +2013,29 @@ export class AburraStreamingWorld {
           if (armInst) {
             armInst.instanceMatrix.needsUpdate = true;
             armInst.computeBoundingSphere();
-            armInst.castShadow = castFurnitureShadows;
+            // Thin overhead crossarm skips shadow pass to preserve GPU budget on 360p/720p
+            armInst.castShadow = false;
             armInst.receiveShadow = true;
             group.add(armInst);
             instancedMeshes.push(armInst);
             furnitureMeshes.push(armInst);
-            furnitureShadowCasters.push(armInst);
           }
 
+          let txInst: THREE.InstancedMesh | null = null;
           if (txMatrices.length > 0) {
-            const txInst = new THREE.InstancedMesh(pGeos.lampUtilityTxGeo, ironMat, txMatrices.length);
+            txInst = new THREE.InstancedMesh(pGeos.lampUtilityTxGeo, ironMat, txMatrices.length);
             txInst.name = 'street-lamps-utility-tx';
             for (let ti = 0; ti < txMatrices.length; ti++) {
               txInst.setMatrixAt(ti, txMatrices[ti]);
             }
             txInst.instanceMatrix.needsUpdate = true;
             txInst.computeBoundingSphere();
-            txInst.castShadow = castFurnitureShadows;
+            // Overhead cylindrical transformer never casts shadows (keeps shadow budget tight)
+            txInst.castShadow = false;
             txInst.receiveShadow = true;
             group.add(txInst);
             instancedMeshes.push(txInst);
             furnitureMeshes.push(txInst);
-            furnitureShadowCasters.push(txInst);
           }
 
           if (conesInst) {
@@ -1948,13 +2043,27 @@ export class AburraStreamingWorld {
             conesInst.computeBoundingSphere();
             group.add(conesInst);
             instancedMeshes.push(conesInst);
-            furnitureMeshes.push(conesInst);
+            lampConeMeshes.push(conesInst);
           }
 
-          if (poolSwGeo) {
-            mountLampPool(poolSwGeo, swItems, `street-lamp-pools-${variant}-sw`);
-          }
-          mountLampPool(poolFlatGeo, flatItems, `street-lamp-pools-${variant}-flat`);
+          const poolSwInst = poolSwGeo
+            ? mountLampPool(poolSwGeo, swItems, `street-lamp-pools-${variant}-sw`)
+            : null;
+          const poolFlatInst = mountLampPool(
+            poolFlatGeo,
+            flatItems,
+            `street-lamp-pools-${variant}-flat`
+          );
+
+          lampMeshesByVariant[variant] = {
+            poleInst: lampsInst,
+            bulbInst: bulbsInst,
+            armInst,
+            txInst,
+            coneInst: conesInst,
+            poolSwInst,
+            poolFlatInst,
+          };
         };
 
         mountVariantGroup(
@@ -2251,10 +2360,14 @@ export class AburraStreamingWorld {
       furnitureShadowCasters,
       detailMeshes,
       furnitureMeshes,
+      lampConeMeshes,
       detailVisible: true,
       furnitureVisible: true,
+      lampConesVisible: true,
       shadowsActive: this.lastShadowsEnabled,
       streetLamps: tileStreetLamps,
+      knockableLamps,
+      lampMeshesByVariant,
       junctionDebug,
       plantaUnificadaDebug,
       junctionSummaries,
@@ -2271,6 +2384,7 @@ export class AburraStreamingWorld {
     this.tileRigs.set(key, rig);
     if (tileStreetLamps.length > 0) {
       this.streetLampCacheDirty = true;
+      this.lampSpatialIndex.registerTile(key, knockableLamps);
     }
     this.shadowStateDirty = true;
     this.detailCullDirty = true;
@@ -2327,6 +2441,13 @@ export class AburraStreamingWorld {
       this.invariantOverlayCounts = {};
     }
     rig.shadowCasters.length = 0;
+    rig.furnitureShadowCasters.length = 0;
+    rig.detailMeshes.length = 0;
+    rig.furnitureMeshes.length = 0;
+    rig.lampConeMeshes.length = 0;
+    this.lampSpatialIndex.removeTile(key);
+    rig.knockableLamps.length = 0;
+    rig.lampMeshesByVariant = {};
     if (rig.streetLamps.length > 0) {
       rig.streetLamps.length = 0;
       this.streetLampCacheDirty = true;
@@ -4001,7 +4122,8 @@ export class AburraStreamingWorld {
     focusX: number,
     focusZ: number,
     detailCullDistM: number,
-    furnitureCullDistM: number
+    furnitureCullDistM: number,
+    lampConeCullDistM = furnitureCullDistM
   ): void {
     const focusDeltaSq =
       (focusX - this.lastDetailFocusX) * (focusX - this.lastDetailFocusX) +
@@ -4010,7 +4132,8 @@ export class AburraStreamingWorld {
       !this.detailCullDirty &&
       focusDeltaSq < 144.0 &&
       Math.abs(detailCullDistM - this.lastDetailCullDistM) < 10 &&
-      Math.abs(furnitureCullDistM - this.lastFurnitureCullDistM) < 10
+      Math.abs(furnitureCullDistM - this.lastFurnitureCullDistM) < 10 &&
+      Math.abs(lampConeCullDistM - this.lastLampConeCullDistM) < 10
     ) {
       return;
     }
@@ -4020,6 +4143,7 @@ export class AburraStreamingWorld {
     this.lastDetailFocusZ = focusZ;
     this.lastDetailCullDistM = detailCullDistM;
     this.lastFurnitureCullDistM = furnitureCullDistM;
+    this.lastLampConeCullDistM = lampConeCullDistM;
 
     this.tileRigs.forEach((rig) => {
       const dx = rig.centerX - focusX;
@@ -4036,8 +4160,9 @@ export class AburraStreamingWorld {
         }
       }
 
+      let showFurniture = rig.furnitureVisible;
       if (rig.furnitureMeshes.length > 0) {
-        const showFurniture = shouldShowTileStreetFurniture(
+        showFurniture = shouldShowTileStreetFurniture(
           distSq,
           rig.furnitureVisible,
           furnitureCullDistM
@@ -4050,13 +4175,25 @@ export class AburraStreamingWorld {
           this.shadowStateDirty = true;
         }
       }
+
+      if (rig.lampConeMeshes.length > 0) {
+        const showCones =
+          showFurniture &&
+          shouldShowTileLampCones(distSq, rig.lampConesVisible, lampConeCullDistM);
+        if (showCones !== rig.lampConesVisible) {
+          rig.lampConesVisible = showCones;
+          for (let i = 0; i < rig.lampConeMeshes.length; i++) {
+            rig.lampConeMeshes[i].visible = showCones;
+          }
+        }
+      }
     });
   }
 
   /**
    * Layers up to 6 unshadowed downward-aimed dynamic SpotLights onto the closest
    * mounted streetlamps around `(refX, refZ)`, matching Caldas clásico verbatim.
-   * Zero allocations per frame; completely idle during dry daytime.
+   * Zero allocations per frame; completely idle during dry daytime and when stationary.
    */
   updateStreetLampLighting(
     refX: number,
@@ -4072,11 +4209,15 @@ export class AburraStreamingWorld {
       this.tileRigs.forEach((rig) => {
         if (rig.ring !== 'near' || rig.streetLamps.length === 0) return;
         for (let i = 0; i < rig.streetLamps.length; i++) {
+          const kl = rig.knockableLamps[i];
+          if (kl && kl.broken) continue;
           this.activeStreetLampsCache.push(rig.streetLamps[i]);
         }
       });
       this.streetLampCacheDirty = false;
       this.lastLampRefX = Number.NaN;
+      this.lastLampIntensityRefX = Number.NaN;
+      this.lastLampStrength = Number.NaN;
     }
 
     const lamps = this.activeStreetLampsCache;
@@ -4085,7 +4226,13 @@ export class AburraStreamingWorld {
       const movedSq =
         (refX - this.lastLampRefX) * (refX - this.lastLampRefX) +
         (refZ - this.lastLampRefZ) * (refZ - this.lastLampRefZ);
-      if (!this.lastLampActive || activeLightBudget !== this.lastLampBudget || movedSq > 4.0 || Number.isNaN(movedSq)) {
+      const selectionChanged =
+        !this.lastLampActive ||
+        activeLightBudget !== this.lastLampBudget ||
+        movedSq > 4.0 ||
+        Number.isNaN(movedSq);
+
+      if (selectionChanged) {
         this.lastLampRefX = refX;
         this.lastLampRefZ = refZ;
         this.lastLampBudget = activeLightBudget;
@@ -4124,32 +4271,123 @@ export class AburraStreamingWorld {
         }
       }
 
-      const baseSpotIntensity = lampStrength * 48.0;
-      for (let k = 0; k < this.lampSpotPool.length; k++) {
-        let nextInt = 0;
-        if (k < activeLightBudget) {
-          const idx = this.bestLampIdx[k];
-          if (idx >= 0) {
-            const lp = lamps[idx];
-            const dx = lp.headX - refX;
-            const dz = lp.headZ - refZ;
-            nextInt = baseSpotIntensity * computeStreetSpotLightFade(dx * dx + dz * dz, 20, 58);
+      const intMovedSq =
+        (refX - this.lastLampIntensityRefX) * (refX - this.lastLampIntensityRefX) +
+        (refZ - this.lastLampIntensityRefZ) * (refZ - this.lastLampIntensityRefZ);
+      const strengthChanged = Math.abs(lampStrength - this.lastLampStrength) > 0.005;
+      if (selectionChanged || strengthChanged || intMovedSq > 0.0225 || Number.isNaN(intMovedSq)) {
+        this.lastLampIntensityRefX = refX;
+        this.lastLampIntensityRefZ = refZ;
+        this.lastLampStrength = lampStrength;
+        const baseSpotIntensity = lampStrength * 48.0;
+        for (let k = 0; k < this.lampSpotPool.length; k++) {
+          let nextInt = 0;
+          if (k < activeLightBudget) {
+            const idx = this.bestLampIdx[k];
+            if (idx >= 0) {
+              const lp = lamps[idx];
+              const dx = lp.headX - refX;
+              const dz = lp.headZ - refZ;
+              nextInt = baseSpotIntensity * computeStreetSpotLightFade(dx * dx + dz * dz, 20, 58);
+            }
           }
-        }
-        if (Math.abs(this.lampSpotPool[k].intensity - nextInt) > 0.05) {
-          this.lampSpotPool[k].intensity = nextInt;
+          if (Math.abs(this.lampSpotPool[k].intensity - nextInt) > 0.05) {
+            this.lampSpotPool[k].intensity = nextInt;
+          }
         }
       }
       this.lastLampActive = true;
-    } else if (this.lastLampActive || activeLightBudget === 0) {
+      this.lastLampAllZero = false;
+    } else if (this.lastLampActive || !this.lastLampAllZero) {
       for (let k = 0; k < this.lampSpotPool.length; k++) {
         if (this.lampSpotPool[k].intensity !== 0) {
           this.lampSpotPool[k].intensity = 0;
         }
       }
       this.lastLampActive = false;
+      this.lastLampAllZero = true;
       this.lastLampBudget = activeLightBudget;
+      this.lastLampStrength = 0;
     }
+  }
+
+  /**
+   * Resolves vehicle collisions against nearby `near`-tile streetlamps using the spatial
+   * index, animates hinged falls directly inside existing `InstancedMesh` buffers with
+   * zero per-frame allocations, and shuts off broken bulbs/cones/pools/SpotLights immediately.
+   */
+  stepKnockableStreetLamps(
+    vehicles: ReadonlyArray<Vehicle>,
+    player: PlayerState,
+    dt: number,
+    callbacks?: AburraLampCollisionCallbacks
+  ): void {
+    const anyKnocked = stepVehicleAburraLampCollisions(
+      vehicles,
+      this.lampSpatialIndex,
+      player,
+      _lampCoordFns,
+      dt,
+      callbacks
+    );
+    if (anyKnocked) {
+      this.streetLampCacheDirty = true;
+    }
+
+    this.lampSpatialIndex.stepFalling(dt);
+
+    const dirty = this.lampSpatialIndex.dirtyLamps;
+    if (dirty.size === 0) return;
+
+    dirty.forEach((lamp) => {
+      const rig = this.tileRigs.get(lamp.tileKey);
+      if (!rig) return;
+      const meshes = rig.lampMeshesByVariant[lamp.variant];
+      if (!meshes) return;
+
+      // Rotate pole around its local base hinge along (fallDirZ, 0, -fallDirX)
+      _lampBaseQuat.setFromAxisAngle(_lampUpAxis, lamp.rotY);
+      _lampFallAxis.set(lamp.fallDirZ, 0, -lamp.fallDirX);
+      _lampFallQuat.setFromAxisAngle(_lampFallAxis, lamp.fallAngleRad);
+      _lampFallQuat.multiply(_lampBaseQuat);
+      _lampPosVec.set(lamp.localX, lamp.localY, lamp.localZ);
+      _lampFallMat.compose(_lampPosVec, _lampFallQuat, _lampUnitScale);
+
+      if (meshes.poleInst) {
+        meshes.poleInst.setMatrixAt(lamp.variantIndex, _lampFallMat);
+        meshes.poleInst.instanceMatrix.needsUpdate = true;
+      }
+      if (meshes.armInst) {
+        meshes.armInst.setMatrixAt(lamp.variantIndex, _lampFallMat);
+        meshes.armInst.instanceMatrix.needsUpdate = true;
+      }
+      if (meshes.txInst && lamp.txIndex >= 0) {
+        meshes.txInst.setMatrixAt(lamp.txIndex, _lampFallMat);
+        meshes.txInst.instanceMatrix.needsUpdate = true;
+      }
+
+      if (lamp.broken) {
+        if (meshes.bulbInst) {
+          meshes.bulbInst.setMatrixAt(lamp.variantIndex, _lampHiddenMat);
+          meshes.bulbInst.instanceMatrix.needsUpdate = true;
+        }
+        if (meshes.coneInst) {
+          meshes.coneInst.setMatrixAt(lamp.variantIndex, _lampHiddenMat);
+          meshes.coneInst.instanceMatrix.needsUpdate = true;
+        }
+        const poolInst = lamp.poolIsSidewalk ? meshes.poolSwInst : meshes.poolFlatInst;
+        if (poolInst && lamp.poolIndex >= 0) {
+          poolInst.setMatrixAt(lamp.poolIndex, _lampHiddenMat);
+          poolInst.instanceMatrix.needsUpdate = true;
+        }
+      }
+    });
+
+    this.lampSpatialIndex.clearDirty();
+  }
+
+  getKnockableLampSpatialIndex(): AburraLampSpatialIndex {
+    return this.lampSpatialIndex;
   }
 
   setTreeLodScale(scale: number): void {

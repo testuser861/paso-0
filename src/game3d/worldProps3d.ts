@@ -46,7 +46,8 @@ import {
   shouldBuildingChunkCastShadow,
   type BuildingShadowContext,
 } from '../game/buildingShadowCull';
-import type { CaldasPlace, LatLng } from '../game/types';
+import type { CaldasPlace, LatLng, PlayerState, Vehicle } from '../game/types';
+import type { AburraLampCollisionCallbacks } from '../world/streaming/aburraLampPhysics';
 import {
   evaluateSingleRampRiseAtXZ,
   getActiveOutskirtsRamps,
@@ -108,6 +109,12 @@ export interface WorldProps3D {
     maxStreetLights?: number
   ) => void;
   syncTrafficSignalPoles: (poles: ReadonlyArray<TrafficSignalPole>) => void;
+  stepKnockableStreetLamps?: (
+    vehicles: ReadonlyArray<Vehicle>,
+    player: PlayerState,
+    dt: number,
+    callbacks?: AburraLampCollisionCallbacks
+  ) => void;
   updateWorldStreaming: (
     cameraOrPos: THREE.Camera | THREE.Vector3,
     budgets: EffectiveRenderBudgets,
