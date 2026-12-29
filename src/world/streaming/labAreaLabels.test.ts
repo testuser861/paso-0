@@ -205,3 +205,53 @@ test('named river water line matches hover within corridor width', () => {
   assert.equal(hit.kind, 'water');
   assert.equal(findHoveredLabArea(0, 40, index), null);
 });
+
+test('baked building address and poisInside surface as containedPois and are excluded from nearbyPois', () => {
+  const tile = makeTile({
+    buildings: [
+      {
+        osmId: 500,
+        styleCode: 1,
+        floors: 4,
+        heightDm: 130,
+        baseYdm: 0,
+        name: 'Edificio La Playa',
+        address: 'Carrera 43A # 1-50',
+        poisInside: [
+          { name: 'Café Velvet', category: 'cafe' },
+          { name: 'Farmacia Pasteur', category: 'pharmacy' },
+        ],
+        polyDm: [-200, -200, 200, -200, 200, 200, -200, 200],
+      },
+    ],
+    pois: [
+      {
+        osmId: 501,
+        name: 'Café Velvet',
+        category: 'cafe',
+        xDm: 20,
+        zDm: 20,
+        yDm: 0,
+      },
+      {
+        osmId: 502,
+        name: 'Librería Nacional',
+        category: 'shop',
+        xDm: 180,
+        zDm: 0,
+        yDm: 0,
+      },
+    ],
+  });
+
+  const index = buildLabAreaIndex([{ tileKey: '6_7', tile }]);
+  const hit = findHoveredLabArea(0, 0, index);
+  assert.ok(hit);
+  assert.equal(hit.title, 'Edificio La Playa');
+  assert.equal(hit.address, 'Carrera 43A # 1-50');
+  assert.equal(hit.containedPois.length, 2);
+  assert.equal(hit.containedPois[0].name, 'Café Velvet');
+  assert.equal(hit.containedPois[1].name, 'Farmacia Pasteur');
+  assert.equal(hit.nearbyPois.length, 1);
+  assert.equal(hit.nearbyPois[0].name, 'Librería Nacional');
+});

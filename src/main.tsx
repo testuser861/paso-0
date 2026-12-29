@@ -22,17 +22,4 @@ window.addEventListener('vite:preloadError', (event) => {
 // Register persistent local-cache Service Worker to avoid repeated HTTP requests and 429 limits
 registerServiceWorker();
 
-// Early global quota/auth listener for Google Maps Platform demo key limits
-(window as unknown as { gm_authFailure?: () => void }).gm_authFailure = () => {
-  window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
-};
-const origConsoleError = console.error;
-console.error = (...args: unknown[]) => {
-  origConsoleError.apply(console, args);
-  const msg = args.map((a) => String(a)).join(' ');
-  if (msg.includes('OverQuotaMapError') || msg.includes('QuotaExceededError')) {
-    window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
-  }
-};
-
 createRoot(document.getElementById('root')!).render(<App />);

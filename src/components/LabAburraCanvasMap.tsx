@@ -1388,8 +1388,35 @@ export const LabAburraCanvasMap: React.FC<LabAburraCanvasMapProps> = ({
               )
             )}
 
+            {hoveredArea.address && (
+              <div className="text-[10px] text-sky-200/90 leading-snug">
+                {hoveredArea.address}
+              </div>
+            )}
+
+            {hoveredArea.containedPois.length > 0 && (
+              <div className="pt-1 border-t border-white/10 space-y-0.5">
+                <div className="text-[10px] font-semibold text-emerald-300/90">
+                  En este edificio ({hoveredArea.containedPois.length}):
+                </div>
+                {hoveredArea.containedPois.slice(0, 4).map((poi, idx) => (
+                  <div key={`${poi.name}-${idx}`} className="text-[10px] text-white truncate">
+                    {poi.name} <span className="text-slate-400">· {poi.typeLabel}</span>
+                  </div>
+                ))}
+                {hoveredArea.containedPois.length > 4 && (
+                  <div className="text-[9px] text-slate-400">
+                    +{hoveredArea.containedPois.length - 4} más
+                  </div>
+                )}
+              </div>
+            )}
+
             {hoveredArea.nearbyPois.length > 0 && (
               <div className="pt-1 border-t border-white/10 space-y-0.5">
+                <div className="text-[10px] font-semibold text-slate-400">
+                  Cerca en este tile:
+                </div>
                 {hoveredArea.nearbyPois.slice(0, 3).map((poi, idx) => (
                   <div key={`${poi.name}-${idx}`} className="text-[10px] text-slate-200 truncate">
                     {poi.name} <span className="text-slate-400">· {poi.typeLabel}</span>

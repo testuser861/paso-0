@@ -62,6 +62,10 @@ export interface TileBuilding {
   source?: 'osm' | 'google_ob';
   /** Detection confidence (0..1) when source === 'google_ob' */
   obConfidence?: number;
+  /** Baked street address (e.g. "Carrera 50 #52-20") from OpenStreetMap ODbL */
+  address?: string;
+  /** Baked businesses/shops/amenities located strictly inside this building footprint */
+  poisInside?: Array<{ name: string; category: string }>;
 }
 
 export interface TileWater {

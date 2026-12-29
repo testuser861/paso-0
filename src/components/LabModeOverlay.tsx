@@ -579,6 +579,28 @@ export const LabModeOverlay: React.FC<LabModeOverlayProps> = ({
                   )}
                 </div>
               )}
+              {snapshot.hoveredArea.address && (
+                <div className="text-[10px] text-sky-200/90 leading-snug">
+                  {snapshot.hoveredArea.address}
+                </div>
+              )}
+              {snapshot.hoveredArea.containedPois.length > 0 && (
+                <div className="pt-1 border-t border-white/10 space-y-0.5">
+                  <div className="text-[10px] font-semibold text-emerald-300/90">
+                    En este edificio ({snapshot.hoveredArea.containedPois.length}):
+                  </div>
+                  {snapshot.hoveredArea.containedPois.slice(0, 5).map((poi, idx) => (
+                    <div key={`${poi.name}-${idx}`} className="text-[10px] text-white truncate">
+                      {poi.name} <span className="text-slate-400">· {poi.typeLabel}</span>
+                    </div>
+                  ))}
+                  {snapshot.hoveredArea.containedPois.length > 5 && (
+                    <div className="text-[9px] text-slate-400">
+                      +{snapshot.hoveredArea.containedPois.length - 5} más
+                    </div>
+                  )}
+                </div>
+              )}
               {snapshot.hoveredArea.nearbyPois.length > 0 && (
                 <div className="pt-1 border-t border-white/10 space-y-0.5">
                   <div className="text-[10px] font-semibold text-slate-400">

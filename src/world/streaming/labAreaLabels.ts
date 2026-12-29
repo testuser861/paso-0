@@ -40,6 +40,8 @@ export interface LabAreaPolygon {
   osmHeightM?: number;
   osmFloors?: number;
   baseY?: number;
+  address?: string;
+  containedPois?: LabHoveredPoiSummary[];
 }
 
 export interface LabAreaPoi {
@@ -104,6 +106,10 @@ export interface LabHoveredAreaInfo {
   outlineXZ?: Float32Array;
   /** Radius in meters when hovering a point POI without a building polygon */
   pointRadiusM?: number;
+  /** Baked street address from OpenStreetMap ODbL */
+  address?: string;
+  /** Baked businesses/shops/amenities located strictly inside this building */
+  containedPois: LabHoveredPoiSummary[];
   nearbyPois: LabHoveredPoiSummary[];
 }
 
@@ -448,6 +454,15 @@ export function buildLabAreaIndex(
         osmHeightM: origOsmHeightM,
         osmFloors: origOsmFloors,
         baseY: Number.isFinite(b.baseYdm) ? b.baseYdm * 0.1 : undefined,
+        address: b.address ? b.address.trim() : undefined,
+        containedPois:
+          Array.isArray(b.poisInside) && b.poisInside.length > 0
+            ? b.poisInside.map((item) => ({
+                name: item.name,
+                typeLabel: formatPoiCategoryLabel(item.category).label,
+                distanceM: 0,
+              }))
+            : undefined,
       });
     }
 
@@ -605,6 +620,15 @@ function findNearbyPois(
   return unique;
 }
 
+function excludeNamesFromNearby(
+  nearby: LabHoveredPoiSummary[],
+  contained: ReadonlyArray<LabHoveredPoiSummary>
+): LabHoveredPoiSummary[] {
+  if (contained.length === 0) return nearby;
+  const blocked = new Set(contained.map((c) => c.name.trim().toLowerCase()));
+  return nearby.filter((n) => !blocked.has(n.name.trim().toLowerCase()));
+}
+
 function buildPolygonSubtitle(poly: LabAreaPolygon): string {
   const parts: string[] = [poly.typeLabel];
   if (poly.kind === 'building') {
@@ -669,8 +693,10 @@ export function findHoveredLabArea(
     }
   }
 
-  // Named building ALWAYS wins over nearby POI (and lists nearby POIs inside it)
+  // Named building ALWAYS wins over nearby POI (and lists contained + nearby POIs)
   if (bestPoly && bestPoly.kind === 'building' && bestPoly.hasName) {
+    const contained = bestPoly.containedPois ?? [];
+    const rawNearby = findNearbyPois(bestPoly.cx, bestPoly.cz, index.pois, 28, 3, bestPoly.name);
     return {
       id: bestPoly.id,
       osmId: bestPoly.osmId,
@@ -694,18 +720,29 @@ export function findHoveredLabArea(
           ? bestPoly.baseY + bestPoly.heightM
           : bestPoly.baseY,
       outlineXZ: bestPoly.polyXZ,
-      nearbyPois: findNearbyPois(bestPoly.cx, bestPoly.cz, index.pois, 28, 3, bestPoly.name),
+      address: bestPoly.address,
+      containedPois: contained,
+      nearbyPois: excludeNamesFromNearby(rawNearby, contained),
     };
   }
 
   // POI inside an unnamed building or directly hovered in open ground
   if (closestPoi && (!bestPoly || bestPoly.kind === 'building' ? closestPoiDist <= 14 : closestPoiDist <= 16)) {
     const hostingBuilding = bestPoly && bestPoly.kind === 'building' ? bestPoly : null;
+    const contained = hostingBuilding?.containedPois ?? [];
     const extraParts: string[] = [closestPoi.typeLabel];
     if (hostingBuilding?.floors) {
       extraParts.push(`${hostingBuilding.floors} ${hostingBuilding.floors === 1 ? 'piso' : 'pisos'}`);
     }
     extraParts.push(`Tile ${closestPoi.tileKey}`);
+    const rawNearby = findNearbyPois(
+      hostingBuilding?.cx ?? closestPoi.x,
+      hostingBuilding?.cz ?? closestPoi.z,
+      index.pois,
+      30,
+      3,
+      closestPoi.name
+    );
     return {
       id: hostingBuilding ? `${hostingBuilding.id}|${closestPoi.id}` : closestPoi.id,
       osmId: hostingBuilding?.osmId ?? closestPoi.osmId,
@@ -730,20 +767,17 @@ export function findHoveredLabArea(
           : closestPoi.y,
       outlineXZ: hostingBuilding?.polyXZ,
       pointRadiusM: hostingBuilding ? undefined : 6,
-      nearbyPois: findNearbyPois(
-        hostingBuilding?.cx ?? closestPoi.x,
-        hostingBuilding?.cz ?? closestPoi.z,
-        index.pois,
-        30,
-        3,
-        closestPoi.name
-      ),
+      address: hostingBuilding?.address,
+      containedPois: contained,
+      nearbyPois: excludeNamesFromNearby(rawNearby, contained),
     };
   }
 
   // Any matched polygon (unnamed building, named/unnamed plaza/park/pitch/water/landuse)
   if (bestPoly) {
+    const contained = bestPoly.containedPois ?? [];
     const nearbyRadius = bestPoly.kind === 'building' ? 24 : 36;
+    const rawNearby = findNearbyPois(bestPoly.cx, bestPoly.cz, index.pois, nearbyRadius, 3, bestPoly.name);
     return {
       id: bestPoly.id,
       osmId: bestPoly.osmId,
@@ -780,7 +814,9 @@ export function findHoveredLabArea(
           ? bestPoly.baseY + bestPoly.heightM
           : bestPoly.baseY,
       outlineXZ: bestPoly.polyXZ,
-      nearbyPois: findNearbyPois(bestPoly.cx, bestPoly.cz, index.pois, nearbyRadius, 3, bestPoly.name),
+      address: bestPoly.address,
+      containedPois: contained,
+      nearbyPois: excludeNamesFromNearby(rawNearby, contained),
     };
   }
 
@@ -809,6 +845,7 @@ export function findHoveredLabArea(
       centerX: wx,
       centerZ: wz,
       pointRadiusM: bestWater.halfWidthM,
+      containedPois: [],
       nearbyPois: [],
     };
   }
