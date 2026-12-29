@@ -47,6 +47,7 @@ interface ClipPolyItem {
   minZ: number;
   maxZ: number;
   roadY: number;
+  stamp: number;
 }
 
 function buildBuildingClipSpatialIndex(
@@ -61,6 +62,7 @@ function buildBuildingClipSpatialIndex(
   const span = half * 2;
   const dim = Math.max(1, Math.ceil(span / cellSize));
   const buckets: Array<ClipPolyItem[] | null> = new Array(dim * dim).fill(null);
+  let queryStamp = 0;
 
   const insert = (item: ClipPolyItem) => {
     const c0 = Math.max(0, Math.min(dim - 1, Math.floor((item.minX + half) * invCell)));
@@ -86,7 +88,7 @@ function buildBuildingClipSpatialIndex(
     for (let k = 0; k < p.count - 1; k++) {
       const strip = segmentToConvexStripCCW(p.xs[k], p.zs[k], p.xs[k + 1], p.zs[k + 1], hw, hw * 0.25);
       const bb = polygonBBoxXZ(strip);
-      insert({ ccw: strip, ...bb, roadY: Math.max(p.ys[k], p.ys[k + 1]) });
+      insert({ ccw: strip, ...bb, roadY: Math.max(p.ys[k], p.ys[k + 1]), stamp: 0 });
     }
   }
 
@@ -96,13 +98,13 @@ function buildBuildingClipSpatialIndex(
     const tris = polygonToConvexTrianglesCCW(j.polyX, j.polyZ, j.triIndices, dilationM);
     for (let t = 0; t < tris.length; t++) {
       const bb = polygonBBoxXZ(tris[t]);
-      insert({ ccw: tris[t], ...bb, roadY: j.surfaceY });
+      insert({ ccw: tris[t], ...bb, roadY: j.surfaceY, stamp: 0 });
     }
   }
 
   return {
     query: (minX, maxX, minZ, maxZ) => {
-      const seen = new Set<ClipPolyItem>();
+      const stamp = ++queryStamp;
       const out: ClipPolyItem[] = [];
       const c0 = Math.max(0, Math.min(dim - 1, Math.floor((minX + half) * invCell)));
       const c1 = Math.max(0, Math.min(dim - 1, Math.floor((maxX + half) * invCell)));
@@ -114,9 +116,9 @@ function buildBuildingClipSpatialIndex(
           if (!list) continue;
           for (let k = 0; k < list.length; k++) {
             const it = list[k];
-            if (seen.has(it)) continue;
+            if (it.stamp === stamp) continue;
             if (it.maxX < minX || it.minX > maxX || it.maxZ < minZ || it.minZ > maxZ) continue;
-            seen.add(it);
+            it.stamp = stamp;
             out.push(it);
           }
         }

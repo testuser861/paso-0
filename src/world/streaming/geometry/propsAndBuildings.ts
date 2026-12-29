@@ -223,6 +223,9 @@ import {
   smoothstep01,
   makeLayerBuf,
   finalizeLayerBuf,
+  makeFastLayerBuf,
+  finalizeFastLayerBuf,
+  pushFastTri,
   pushTri,
   pushTriSmooth,
   pushBox,
@@ -753,6 +756,106 @@ export function buildingToLocalRing(b: TileBuilding): Array<[number, number]> {
 }
 
 
+export const MAX_TILE_WINDOW_VERTS = 42_000;
+
+function isConvexQuadXZ(poly: ReadonlyArray<readonly [number, number]>): boolean {
+  const ax = poly[0][0], az = poly[0][1];
+  const bx = poly[1][0], bz = poly[1][1];
+  const cx = poly[2][0], cz = poly[2][1];
+  const dx = poly[3][0], dz = poly[3][1];
+  const c0 = (bx - ax) * (cz - bz) - (bz - az) * (cx - bx);
+  const c1 = (cx - bx) * (dz - cz) - (cz - bz) * (dx - cx);
+  const c2 = (dx - cx) * (az - dz) - (dz - cz) * (ax - dx);
+  const c3 = (ax - dx) * (bz - az) - (az - dz) * (bx - ax);
+  return (c0 >= 0 && c1 >= 0 && c2 >= 0 && c3 >= 0) || (c0 <= 0 && c1 <= 0 && c2 <= 0 && c3 <= 0);
+}
+
+function pushRoofTriFast(
+  roofBuf: ReturnType<typeof makeFastLayerBuf>,
+  wallsBuf: ReturnType<typeof makeLayerBuf> | null,
+  ax: number, az: number,
+  bx: number, bz: number,
+  cx: number, cz: number,
+  topY: number,
+  pieceBotY: number,
+  rr: number, rg: number, rb: number,
+  wr: number, wg: number, wb: number,
+  isBridgeSpan: boolean,
+  worldUv: boolean
+): void {
+  const crossY = (bx - ax) * (cz - az) - (bz - az) * (cx - ax);
+  if (crossY <= 0) {
+    if (worldUv) {
+      pushFastTri(roofBuf, ax, topY, az, bx, topY, bz, cx, topY, cz, 0, 1, 0, ax / 6, az / 6, bx / 6, bz / 6, cx / 6, cz / 6, rr, rg, rb);
+      if (isBridgeSpan && wallsBuf) {
+        pushTri(wallsBuf, ax, pieceBotY, az, cx, pieceBotY, cz, bx, pieceBotY, bz, 0, -1, 0, ax / 6, az / 6, cx / 6, cz / 6, bx / 6, bz / 6, wr * 0.72, wg * 0.72, wb * 0.72);
+      }
+    } else {
+      pushFastTri(roofBuf, ax, topY, az, bx, topY, bz, cx, topY, cz, 0, 1, 0, 0, 0, 1, 0, 0, 1, rr, rg, rb);
+    }
+  } else {
+    if (worldUv) {
+      pushFastTri(roofBuf, ax, topY, az, cx, topY, cz, bx, topY, bz, 0, 1, 0, ax / 6, az / 6, cx / 6, cz / 6, bx / 6, bz / 6, rr, rg, rb);
+      if (isBridgeSpan && wallsBuf) {
+        pushTri(wallsBuf, ax, pieceBotY, az, bx, pieceBotY, bz, cx, pieceBotY, cz, 0, -1, 0, ax / 6, az / 6, bx / 6, bz / 6, cx / 6, cz / 6, wr * 0.72, wg * 0.72, wb * 0.72);
+      }
+    } else {
+      pushFastTri(roofBuf, ax, topY, az, cx, topY, cz, bx, topY, bz, 0, 1, 0, 0, 0, 0, 1, 1, 0, rr, rg, rb);
+    }
+  }
+}
+
+function emitBuildingRoof(
+  poly: ReadonlyArray<readonly [number, number]>,
+  roofBuf: ReturnType<typeof makeFastLayerBuf>,
+  wallsBuf: ReturnType<typeof makeLayerBuf> | null,
+  topY: number,
+  pieceBotY: number,
+  rr: number, rg: number, rb: number,
+  wr: number, wg: number, wb: number,
+  isBridgeSpan: boolean,
+  worldUv: boolean
+): void {
+  const n = poly.length;
+  if (n === 3) {
+    pushRoofTriFast(
+      roofBuf, wallsBuf,
+      poly[0][0], poly[0][1], poly[1][0], poly[1][1], poly[2][0], poly[2][1],
+      topY, pieceBotY, rr, rg, rb, wr, wg, wb, isBridgeSpan, worldUv
+    );
+    return;
+  }
+  if (n === 4 && isConvexQuadXZ(poly)) {
+    pushRoofTriFast(
+      roofBuf, wallsBuf,
+      poly[0][0], poly[0][1], poly[1][0], poly[1][1], poly[2][0], poly[2][1],
+      topY, pieceBotY, rr, rg, rb, wr, wg, wb, isBridgeSpan, worldUv
+    );
+    pushRoofTriFast(
+      roofBuf, wallsBuf,
+      poly[0][0], poly[0][1], poly[2][0], poly[2][1], poly[3][0], poly[3][1],
+      topY, pieceBotY, rr, rg, rb, wr, wg, wb, isBridgeSpan, worldUv
+    );
+    return;
+  }
+  const contour: THREE.Vector2[] = new Array(n);
+  for (let k = 0; k < n; k++) {
+    contour[k] = new THREE.Vector2(poly[k][0], poly[k][1]);
+  }
+  const tris = THREE.ShapeUtils.triangulateShape(contour, []);
+  for (let t = 0; t < tris.length; t++) {
+    const [ia, ib, ic] = tris[t];
+    const a = contour[ia];
+    const bPt = contour[ib];
+    const c = contour[ic];
+    pushRoofTriFast(
+      roofBuf, wallsBuf,
+      a.x, a.y, bPt.x, bPt.y, c.x, c.y,
+      topY, pieceBotY, rr, rg, rb, wr, wg, wb, isBridgeSpan, worldUv
+    );
+  }
+}
+
 export function buildBuildingsNearData(
   buildings: ReadonlyArray<TileBuilding>,
   profiles?: ReadonlyArray<ConformedRoadProfile>,
@@ -767,8 +870,8 @@ export function buildBuildingsNearData(
 } {
   const wallsBuf = makeLayerBuf();
   const trimBuf = makeLayerBuf();
-  const roofBuf = makeLayerBuf();
-  const winBuf = makeLayerBuf();
+  const roofBuf = makeFastLayerBuf(Math.max(256, Math.min(40_000, buildings.length * 8)));
+  const winBuf = makeFastLayerBuf(Math.max(512, Math.min(MAX_TILE_WINDOW_VERTS, buildings.length * 24)));
 
   const clipped =
     profiles && junctions
@@ -787,28 +890,51 @@ export function buildBuildingsNearData(
           isBridgeBuilding: false,
         }));
 
-  // Prioritize landmark styles (church, industrial, hospital) and taller buildings
-  // when allocating the per-tile architectural trim vertex budget.
+  // Prioritize OSM landmarks (church, industrial, hospital) and taller buildings
+  // ahead of background Open Buildings fills when allocating trim and window budgets.
   const trimAllowed = new Uint8Array(clipped.length);
+  const windowAllowed = new Uint8Array(clipped.length);
   if (clipped.length <= 40) {
     trimAllowed.fill(1);
+    windowAllowed.fill(1);
   } else {
-    const candidates: number[] = [];
+    const trimCandidates: number[] = [];
+    const winCandidates: number[] = [];
     for (let i = 0; i < clipped.length; i++) {
       const b = clipped[i].source;
+      const isOb = b.source === 'google_ob';
       if (b.floors >= 4 || b.styleCode >= 3) {
-        candidates.push(i);
+        trimCandidates.push(i);
+      }
+      if (!isOb || b.floors >= 2 || b.styleCode >= 2) {
+        winCandidates.push(i);
       }
     }
-    candidates.sort((ia, ib) => {
+    trimCandidates.sort((ia, ib) => {
       const a = clipped[ia].source;
       const b = clipped[ib].source;
-      const pa = (a.styleCode >= 3 ? 100 : 0) + a.floors;
-      const pb = (b.styleCode >= 3 ? 100 : 0) + b.floors;
+      const pa = (a.source === 'google_ob' ? 0 : 200) + (a.styleCode >= 3 ? 100 : 0) + a.floors;
+      const pb = (b.source === 'google_ob' ? 0 : 200) + (b.styleCode >= 3 ? 100 : 0) + b.floors;
       return pb - pa || ia - ib;
     });
-    for (let i = 0; i < candidates.length; i++) {
-      trimAllowed[candidates[i]] = 1;
+    for (let i = 0; i < trimCandidates.length; i++) {
+      trimAllowed[trimCandidates[i]] = 1;
+    }
+    if (clipped.length <= 120) {
+      windowAllowed.fill(1);
+    } else {
+      winCandidates.sort((ia, ib) => {
+        const a = clipped[ia].source;
+        const b = clipped[ib].source;
+        const pa = (a.source === 'google_ob' ? 0 : 50) + (a.styleCode >= 3 ? 25 : 0) + Math.min(20, a.floors);
+        const pb = (b.source === 'google_ob' ? 0 : 50) + (b.styleCode >= 3 ? 25 : 0) + Math.min(20, b.floors);
+        return pb - pa || ia - ib;
+      });
+      // Budget generously across the top prioritized buildings while capping per-tile window verts.
+      const maxWinBlds = Math.min(winCandidates.length, 420);
+      for (let i = 0; i < maxWinBlds; i++) {
+        windowAllowed[winCandidates[i]] = 1;
+      }
     }
   }
 
@@ -816,6 +942,7 @@ export function buildBuildingsNearData(
     const entry = clipped[i];
     if (entry.wasOmitted || entry.pieces.length === 0) continue;
     const b = entry.source;
+    const isOb = b.source === 'google_ob';
     const baseGameY = dmToGameY(b.baseYdm);
     const height = Math.max(2.6, b.heightDm * 0.1);
     const topY = baseGameY + height;
@@ -823,6 +950,10 @@ export function buildBuildingsNearData(
     const styleName = STYLE_NAMES[styleIdx];
     const [wr, wg, wb] = STYLE_WALL_COLORS[styleIdx];
     const [rr, rg, rb] = STYLE_ROOF_COLORS[styleIdx];
+    const minWinEdgeM = styleIdx === 4 ? 6.0 : isOb ? 4.4 : 3.8;
+    const maxWinsPerEdge = isOb ? 4 : 6;
+    const winStepM = isOb ? 4.4 : 3.8;
+    const canEmitWinBase = windowAllowed[i] === 1 && height >= 2.8 && winBuf.vCount < MAX_TILE_WINDOW_VERTS;
 
     for (let pi = 0; pi < entry.pieces.length; pi++) {
       const piece = entry.pieces[pi];
@@ -849,11 +980,6 @@ export function buildBuildingsNearData(
         Math.max(1, b.floors)
       );
 
-      const contour: THREE.Vector2[] = [];
-      for (let k = 0; k < poly.length; k++) {
-        contour.push(new THREE.Vector2(poly[k][0], poly[k][1]));
-      }
-
       const canEmitTrim =
         !piece.isBridgeSpan &&
         arch.isHighDetail &&
@@ -861,6 +987,7 @@ export function buildBuildingsNearData(
         trimBuf.pos.length < MAX_TILE_TRIM_FLOATS;
 
       const winBaseY = piece.isBridgeSpan ? pieceBotY + 0.3 : baseGameY;
+      const floorCount = Math.min(16, Math.max(1, b.floors));
 
       // Extruded walls
       for (let e = 0; e < poly.length; e++) {
@@ -916,52 +1043,44 @@ export function buildBuildingsNearData(
           );
         }
 
-        // Simple glazed window strip per floor
-        const floorCount = Math.min(20, Math.max(1, b.floors));
-        if (edgeLen >= 3.2 && height >= 2.8) {
+        // Glazed window quads bounded by per-tile budget for stable FPS on ultra-dense urban tiles
+        if (canEmitWinBase && edgeLen >= minWinEdgeM && winBuf.vCount < MAX_TILE_WINDOW_VERTS) {
           const floorH = height / floorCount;
-          const winCount = Math.max(1, Math.min(8, Math.floor(edgeLen / 3.4)));
+          const winCount = Math.max(1, Math.min(maxWinsPerEdge, Math.floor(edgeLen / winStepM)));
           const winW = Math.min(1.5, (edgeLen / winCount) * 0.52);
           const winH = Math.min(1.45, floorH * 0.52);
+          const tHalf = (winW * 0.5) / edgeLen;
+          const offX = nx * 0.04;
+          const offZ = nz * 0.04;
           for (let f = 0; f < floorCount; f++) {
             const wy0 = baseGameY + f * floorH + floorH * 0.28;
             if (wy0 < winBaseY) continue;
             const wy1 = wy0 + winH;
             if (wy1 > topY - 0.15) continue;
             for (let wIdx = 0; wIdx < winCount; wIdx++) {
+              if (winBuf.vCount >= MAX_TILE_WINDOW_VERTS) break;
               const tCenter = (wIdx + 0.5) / winCount;
-              const tHalf = (winW * 0.5) / edgeLen;
-              const wx0 = p0[0] + dx * (tCenter - tHalf) + nx * 0.04;
-              const wz0 = p0[1] + dz * (tCenter - tHalf) + nz * 0.04;
-              const wx1 = p0[0] + dx * (tCenter + tHalf) + nx * 0.04;
-              const wz1 = p0[1] + dz * (tCenter + tHalf) + nz * 0.04;
-              pushTri(winBuf, wx0, wy0, wz0, wx1, wy0, wz1, wx1, wy1, wz1, nx, 0, nz, 0, 0, 1, 0, 1, 1, 0.78, 0.86, 0.94);
-              pushTri(winBuf, wx0, wy0, wz0, wx1, wy1, wz1, wx0, wy1, wz0, nx, 0, nz, 0, 0, 1, 1, 0, 1, 0.78, 0.86, 0.94);
+              const wx0 = p0[0] + dx * (tCenter - tHalf) + offX;
+              const wz0 = p0[1] + dz * (tCenter - tHalf) + offZ;
+              const wx1 = p0[0] + dx * (tCenter + tHalf) + offX;
+              const wz1 = p0[1] + dz * (tCenter + tHalf) + offZ;
+              pushFastTri(winBuf, wx0, wy0, wz0, wx1, wy0, wz1, wx1, wy1, wz1, nx, 0, nz, 0, 0, 1, 0, 1, 1, 0.78, 0.86, 0.94);
+              pushFastTri(winBuf, wx0, wy0, wz0, wx1, wy1, wz1, wx0, wy1, wz0, nx, 0, nz, 0, 0, 1, 1, 0, 1, 0.78, 0.86, 0.94);
             }
+            if (winBuf.vCount >= MAX_TILE_WINDOW_VERTS) break;
           }
         }
       }
 
-      // Triangulated flat/cap roof (and underside ceiling for bridge-building spans)
-      const tris = THREE.ShapeUtils.triangulateShape(contour, []);
-      for (let t = 0; t < tris.length; t++) {
-        const [ia, ib, ic] = tris[t];
-        const a = contour[ia];
-        const bPt = contour[ib];
-        const c = contour[ic];
-        const crossY = (bPt.x - a.x) * (c.y - a.y) - (bPt.y - a.y) * (c.x - a.x);
-        if (crossY <= 0) {
-          pushTri(roofBuf, a.x, topY, a.y, bPt.x, topY, bPt.y, c.x, topY, c.y, 0, 1, 0, a.x / 6, a.y / 6, bPt.x / 6, bPt.y / 6, c.x / 6, c.y / 6, rr, rg, rb);
-          if (piece.isBridgeSpan) {
-            pushTri(wallsBuf, a.x, pieceBotY, a.y, c.x, pieceBotY, c.y, bPt.x, pieceBotY, bPt.y, 0, -1, 0, a.x / 6, a.y / 6, c.x / 6, c.y / 6, bPt.x / 6, bPt.y / 6, wr * 0.72, wg * 0.72, wb * 0.72);
-          }
-        } else {
-          pushTri(roofBuf, a.x, topY, a.y, c.x, topY, c.y, bPt.x, topY, bPt.y, 0, 1, 0, a.x / 6, a.y / 6, c.x / 6, c.y / 6, bPt.x / 6, bPt.y / 6, rr, rg, rb);
-          if (piece.isBridgeSpan) {
-            pushTri(wallsBuf, a.x, pieceBotY, a.y, bPt.x, pieceBotY, bPt.y, c.x, pieceBotY, c.y, 0, -1, 0, a.x / 6, a.y / 6, bPt.x / 6, bPt.y / 6, c.x / 6, c.y / 6, wr * 0.72, wg * 0.72, wb * 0.72);
-          }
-        }
-      }
+      // Triangulated flat/cap roof (fast path for tris & convex quads; underside ceiling for bridge spans)
+      emitBuildingRoof(
+        poly, roofBuf, wallsBuf,
+        topY, pieceBotY,
+        rr, rg, rb,
+        wr, wg, wb,
+        piece.isBridgeSpan,
+        true
+      );
 
       if (
         !piece.isBridgeSpan &&
@@ -983,8 +1102,8 @@ export function buildBuildingsNearData(
   return {
     walls: finalizeLayerBuf(wallsBuf, true),
     trim: finalizeLayerBuf(trimBuf),
-    roofs: finalizeLayerBuf(roofBuf),
-    windows: finalizeLayerBuf(winBuf),
+    roofs: finalizeFastLayerBuf(roofBuf),
+    windows: finalizeFastLayerBuf(winBuf),
     clipped,
   };
 }
@@ -995,7 +1114,7 @@ export function buildBuildingsMidSimpleData(
   junctions?: ReadonlyArray<ComputedJunction>,
   tileSizeM = 500
 ): RawNonIndexedGeometryData | null {
-  const buf = makeLayerBuf();
+  const buf = makeFastLayerBuf(Math.max(256, Math.min(90_000, buildings.length * 36)));
   const clipped =
     profiles && junctions
       ? clipBuildingsAgainstRoads(buildings, profiles, junctions, tileSizeM, BUILDING_BURY_DEPTH_M)
@@ -1018,7 +1137,8 @@ export function buildBuildingsMidSimpleData(
     if (entry.wasOmitted || entry.pieces.length === 0) continue;
     const b = entry.source;
     const baseGameY = dmToGameY(b.baseYdm);
-    const topY = baseGameY + Math.max(2.6, b.heightDm * 0.1);
+    const height = Math.max(2.6, b.heightDm * 0.1);
+    const topY = baseGameY + height;
     const styleIdx = Math.max(0, Math.min(5, b.styleCode));
     const [wr, wg, wb] = STYLE_WALL_COLORS[styleIdx];
     const [rr, rg, rb] = STYLE_ROOF_COLORS[styleIdx];
@@ -1030,9 +1150,19 @@ export function buildBuildingsMidSimpleData(
       const pieceBotY = piece.bottomY;
       if (topY <= pieceBotY + 0.25) continue;
 
-      const contour: THREE.Vector2[] = [];
+      let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
       for (let k = 0; k < poly.length; k++) {
-        contour.push(new THREE.Vector2(poly[k][0], poly[k][1]));
+        const px = poly[k][0];
+        const pz = poly[k][1];
+        if (px < minX) minX = px;
+        if (px > maxX) maxX = px;
+        if (pz < minZ) minZ = pz;
+        if (pz > maxZ) maxZ = pz;
+      }
+      // Sub-pixel footprint at 750-2500m mid-ring distance
+      if ((maxX - minX) * (maxZ - minZ) < 12 && height < 4.5) continue;
+
+      for (let k = 0; k < poly.length; k++) {
         const p0 = poly[k];
         const p1 = poly[(k + 1) % poly.length];
         const dx = p1[0] - p0[0];
@@ -1042,26 +1172,24 @@ export function buildBuildingsMidSimpleData(
         const nx = dz / len;
         const nz = -dx / len;
         const shade = 0.85 + 0.15 * Math.abs(nx);
-        pushTri(buf, p0[0], pieceBotY, p0[1], p1[0], pieceBotY, p1[1], p1[0], topY, p1[1], nx, 0, nz, 0, 0, 1, 0, 1, 1, wr * shade, wg * shade, wb * shade);
-        pushTri(buf, p0[0], pieceBotY, p0[1], p1[0], topY, p1[1], p0[0], topY, p0[1], nx, 0, nz, 0, 0, 1, 1, 0, 1, wr * shade, wg * shade, wb * shade);
+        const sr = wr * shade;
+        const sg = wg * shade;
+        const sb = wb * shade;
+        pushFastTri(buf, p0[0], pieceBotY, p0[1], p1[0], pieceBotY, p1[1], p1[0], topY, p1[1], nx, 0, nz, 0, 0, 1, 0, 1, 1, sr, sg, sb);
+        pushFastTri(buf, p0[0], pieceBotY, p0[1], p1[0], topY, p1[1], p0[0], topY, p0[1], nx, 0, nz, 0, 0, 1, 1, 0, 1, sr, sg, sb);
       }
 
-      const tris = THREE.ShapeUtils.triangulateShape(contour, []);
-      for (let t = 0; t < tris.length; t++) {
-        const [ia, ib, ic] = tris[t];
-        const a = contour[ia];
-        const bPt = contour[ib];
-        const c = contour[ic];
-        const crossY = (bPt.x - a.x) * (c.y - a.y) - (bPt.y - a.y) * (c.x - a.x);
-        if (crossY <= 0) {
-          pushTri(buf, a.x, topY, a.y, bPt.x, topY, bPt.y, c.x, topY, c.y, 0, 1, 0, 0, 0, 1, 0, 0, 1, rr, rg, rb);
-        } else {
-          pushTri(buf, a.x, topY, a.y, c.x, topY, c.y, bPt.x, topY, bPt.y, 0, 1, 0, 0, 0, 0, 1, 1, 0, rr, rg, rb);
-        }
-      }
+      emitBuildingRoof(
+        poly, buf, null,
+        topY, pieceBotY,
+        rr, rg, rb,
+        wr, wg, wb,
+        false,
+        false
+      );
     }
   }
-  return finalizeLayerBuf(buf);
+  return finalizeFastLayerBuf(buf);
 }
 
 export function buildLodSupertileGeometryData(lod: LodSupertileData): RawNonIndexedGeometryData | null {

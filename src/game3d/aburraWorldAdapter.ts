@@ -25,6 +25,7 @@ import {
 import {
   clampStreamingDt,
   createStreamingSyncGateState,
+  resolveBuildingDetailCullDistM,
   resolveLampConeFadeRange,
   resolveLampPoolFadeRange,
   resolveMicroDetailCullDistM,
@@ -973,12 +974,15 @@ export function createValleWorldProps3D(
       const poolFade = resolveLampPoolFadeRange(dynamicLodScale, resScale);
       materials.setLampFadeRanges?.(coneFade.start, coneFade.end, poolFade.start, poolFade.end);
       const lampConeCullDistM = coneFade.end + tileHalfDiag;
+      const buildingDetailCullDistM =
+        resolveBuildingDetailCullDistM(preset, dynamicLodScale, resScale) + tileHalfDiag;
       world.updateDetailCulling(
         focusX,
         focusZ,
         detailCullDistM,
         furnitureCullDistM,
-        lampConeCullDistM
+        lampConeCullDistM,
+        buildingDetailCullDistM
       );
       world.setTreeLodScale(resolveTreeLodScale(dynamicLodScale, resScale));
 

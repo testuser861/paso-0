@@ -4,6 +4,7 @@ import { setDynamicDrivableSegments } from '../game/populationStreaming';
 import { StaticColliderIndex } from '../game/staticColliderIndex';
 import { shouldBuildingChunkCastShadow } from '../game/buildingShadowCull';
 import {
+  shouldShowTileBuildingDetail,
   shouldShowTileLampCones,
   shouldShowTileMicroDetail,
   shouldShowTileStreetFurniture,
@@ -195,9 +196,11 @@ interface TileRig {
   shadowCasters: THREE.Object3D[];
   furnitureShadowCasters: THREE.Object3D[];
   detailMeshes: THREE.Object3D[];
+  buildingDetailMeshes: THREE.Object3D[];
   furnitureMeshes: THREE.Object3D[];
   lampConeMeshes: THREE.Object3D[];
   detailVisible: boolean;
+  buildingDetailVisible: boolean;
   furnitureVisible: boolean;
   lampConesVisible: boolean;
   shadowsActive: boolean;
@@ -661,6 +664,7 @@ export class AburraStreamingWorld {
   private lastDetailFocusX = NaN;
   private lastDetailFocusZ = NaN;
   private lastDetailCullDistM = NaN;
+  private lastBuildingDetailCullDistM = NaN;
   private lastFurnitureCullDistM = NaN;
   private lastLampConeCullDistM = NaN;
   private readonly debugPolyMat = new THREE.LineBasicMaterial({
@@ -1796,6 +1800,7 @@ export class AburraStreamingWorld {
     const shadowCasters: THREE.Object3D[] = [];
     const furnitureShadowCasters: THREE.Object3D[] = [];
     const detailMeshes: THREE.Object3D[] = [];
+    const buildingDetailMeshes: THREE.Object3D[] = [];
     const furnitureMeshes: THREE.Object3D[] = [];
     const lampConeMeshes: THREE.Object3D[] = [];
     let tileTrees: TileTreeInput[] = [];
@@ -2272,9 +2277,9 @@ export class AburraStreamingWorld {
       addMesh(bundle.metroStationPlatforms, this.materials.rail, 'metro-stations', false, 3, true, true);
       mountMetroStationLabels(bundle.metroStations, group, spriteMaterials, textures);
       addMesh(bundle.walls, this.materials.walls, 'buildings-walls', false, 0, true, true);
-      addMesh(bundle.trim, this.materials.trim, 'buildings-trim', false, 0, false, true);
+      addMesh(bundle.trim, this.materials.trim, 'buildings-trim', false, 0, false, true, buildingDetailMeshes);
       addMesh(bundle.roofs, this.materials.roofs, 'buildings-roofs', false, 0, true, true);
-      addMesh(bundle.windows, this.materials.windows, 'buildings-windows', false, 0, false, false);
+      addMesh(bundle.windows, this.materials.windows, 'buildings-windows', false, 0, false, false, buildingDetailMeshes);
       mountTileProps(bundle.props, true);
     } else if (bundle.ring === 'mid') {
       const midGreenMat = this.materials.midGreen ?? this.materials.green;
@@ -2374,9 +2379,11 @@ export class AburraStreamingWorld {
       shadowCasters,
       furnitureShadowCasters,
       detailMeshes,
+      buildingDetailMeshes,
       furnitureMeshes,
       lampConeMeshes,
       detailVisible: true,
+      buildingDetailVisible: true,
       furnitureVisible: true,
       lampConesVisible: true,
       shadowsActive: this.lastShadowsEnabled,
@@ -4186,7 +4193,8 @@ export class AburraStreamingWorld {
     focusZ: number,
     detailCullDistM: number,
     furnitureCullDistM: number,
-    lampConeCullDistM = furnitureCullDistM
+    lampConeCullDistM = furnitureCullDistM,
+    buildingDetailCullDistM = detailCullDistM
   ): void {
     const focusDeltaSq =
       (focusX - this.lastDetailFocusX) * (focusX - this.lastDetailFocusX) +
@@ -4195,6 +4203,7 @@ export class AburraStreamingWorld {
       !this.detailCullDirty &&
       focusDeltaSq < 144.0 &&
       Math.abs(detailCullDistM - this.lastDetailCullDistM) < 10 &&
+      Math.abs(buildingDetailCullDistM - this.lastBuildingDetailCullDistM) < 10 &&
       Math.abs(furnitureCullDistM - this.lastFurnitureCullDistM) < 10 &&
       Math.abs(lampConeCullDistM - this.lastLampConeCullDistM) < 10
     ) {
@@ -4205,6 +4214,7 @@ export class AburraStreamingWorld {
     this.lastDetailFocusX = focusX;
     this.lastDetailFocusZ = focusZ;
     this.lastDetailCullDistM = detailCullDistM;
+    this.lastBuildingDetailCullDistM = buildingDetailCullDistM;
     this.lastFurnitureCullDistM = furnitureCullDistM;
     this.lastLampConeCullDistM = lampConeCullDistM;
 
@@ -4219,6 +4229,20 @@ export class AburraStreamingWorld {
           rig.detailVisible = showDetail;
           for (let i = 0; i < rig.detailMeshes.length; i++) {
             rig.detailMeshes[i].visible = showDetail;
+          }
+        }
+      }
+
+      if (rig.buildingDetailMeshes.length > 0) {
+        const showBuildingDetail = shouldShowTileBuildingDetail(
+          distSq,
+          rig.buildingDetailVisible,
+          buildingDetailCullDistM
+        );
+        if (showBuildingDetail !== rig.buildingDetailVisible) {
+          rig.buildingDetailVisible = showBuildingDetail;
+          for (let i = 0; i < rig.buildingDetailMeshes.length; i++) {
+            rig.buildingDetailMeshes[i].visible = showBuildingDetail;
           }
         }
       }

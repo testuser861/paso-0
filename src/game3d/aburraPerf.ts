@@ -6,6 +6,8 @@
 
 export const DEFAULT_MICRO_DETAIL_CULL_DIST_M = 1150;
 export const DEFAULT_MICRO_DETAIL_HYSTERESIS_M = 150;
+export const DEFAULT_BUILDING_DETAIL_CULL_DIST_M = 540;
+export const DEFAULT_BUILDING_DETAIL_HYSTERESIS_M = 80;
 export const DEFAULT_FURNITURE_HYSTERESIS_M = 80;
 export const DEFAULT_STREAMING_SYNC_MIN_MOVE_M = 8;
 export const DEFAULT_STREAMING_SYNC_MIN_INTERVAL_MS = 140;
@@ -152,6 +154,55 @@ export function resolveMicroDetailCullDistM(
     case 'custom':
     default:
       base = DEFAULT_MICRO_DETAIL_CULL_DIST_M;
+      break;
+  }
+  return Math.round(base * scale * resFactor);
+}
+
+/**
+ * Hysteresis check for `near` tile building micro-detail layers (`buildings-windows` and
+ * `buildings-trim`). Walls and roofs remain visible across the entire near ring so silhouettes
+ * never pop while distant sub-pixel panes and cornices skip GPU vertex/fragment overhead.
+ */
+export function shouldShowTileBuildingDetail(
+  distSq: number,
+  wasVisible: boolean,
+  cullDistM: number,
+  hysteresisM = DEFAULT_BUILDING_DETAIL_HYSTERESIS_M
+): boolean {
+  const safeCull = Math.max(320, cullDistM);
+  const safeHyst = Math.max(0, Math.min(hysteresisM, safeCull * 0.3));
+  const threshold = wasVisible ? safeCull : safeCull - safeHyst;
+  return distSq <= threshold * threshold;
+}
+
+/**
+ * Resolves the cull distance (from focus to closest building edge) for `buildings-windows`
+ * and `buildings-trim`. Caller adds tile half-diagonal so no tile edge drops detail too close.
+ */
+export function resolveBuildingDetailCullDistM(
+  preset: string,
+  dynamicLodScale = 1,
+  resolutionScale = 1
+): number {
+  const scale = Math.max(0.65, Math.min(1.05, Number.isFinite(dynamicLodScale) ? dynamicLodScale : 1));
+  const res = Number.isFinite(resolutionScale) ? resolutionScale : 1;
+  const resFactor = res <= 0.55 ? 0.78 : res <= 0.7 ? 0.88 : 1.0;
+  let base: number;
+  switch (preset) {
+    case 'low':
+      base = 420;
+      break;
+    case 'high':
+      base = 680;
+      break;
+    case 'ultra':
+      base = 850;
+      break;
+    case 'medium':
+    case 'custom':
+    default:
+      base = DEFAULT_BUILDING_DETAIL_CULL_DIST_M;
       break;
   }
   return Math.round(base * scale * resFactor);

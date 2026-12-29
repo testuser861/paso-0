@@ -3,11 +3,13 @@ import assert from 'node:assert/strict';
 import {
   clampStreamingDt,
   createStreamingSyncGateState,
+  resolveBuildingDetailCullDistM,
   resolveLampConeFadeRange,
   resolveLampPoolFadeRange,
   resolveMicroDetailCullDistM,
   resolveTreeLodScale,
   shouldRunStreamingSync,
+  shouldShowTileBuildingDetail,
   shouldShowTileLampCones,
   shouldShowTileMicroDetail,
   shouldShowTileStreetFurniture,
@@ -114,5 +116,20 @@ test('shouldShowTileLampCones applies hysteresis cleanly without flickering', ()
   assert.equal(shouldShowTileLampCones(405 * 405, true, 400, 25), false);
   assert.equal(shouldShowTileLampCones(385 * 385, false, 400, 25), false);
   assert.equal(shouldShowTileLampCones(370 * 370, false, 400, 25), true);
+});
+
+test('shouldShowTileBuildingDetail and resolveBuildingDetailCullDistM scale and apply hysteresis cleanly', () => {
+  assert.equal(shouldShowTileBuildingDetail(530 * 530, true, 540, 80), true);
+  assert.equal(shouldShowTileBuildingDetail(550 * 550, true, 540, 80), false);
+  assert.equal(shouldShowTileBuildingDetail(500 * 500, false, 540, 80), false);
+  assert.equal(shouldShowTileBuildingDetail(455 * 455, false, 540, 80), true);
+
+  const low = resolveBuildingDetailCullDistM('low', 1, 1);
+  const med = resolveBuildingDetailCullDistM('medium', 1, 1);
+  const high = resolveBuildingDetailCullDistM('high', 1, 1);
+  const ultra = resolveBuildingDetailCullDistM('ultra', 1, 1);
+  assert.ok(low < med && med < high && high < ultra);
+  assert.ok(resolveBuildingDetailCullDistM('medium', 0.7, 1) < med);
+  assert.ok(resolveBuildingDetailCullDistM('medium', 1, 0.5) < med);
 });
 
