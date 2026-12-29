@@ -1152,7 +1152,11 @@ async function main(): Promise<void> {
   let totalBytesBefore = 0;
   let totalBytesAfter = 0;
 
-  for (const [packName, packTargets] of [...byPack.entries()].sort()) {
+  const packEntries = [...byPack.entries()].sort();
+  let packIdx = 0;
+
+  for (const [packName, packTargets] of packEntries) {
+    packIdx++;
     const pPath = path.join(PACKS_DIR, packName);
     if (!fs.existsSync(pPath)) {
       console.warn(`[warn] Falta pack ${packName}; se omite.`);
@@ -1161,6 +1165,18 @@ async function main(): Promise<void> {
     const pBytes = new Uint8Array(await fsp.readFile(pPath));
     totalBytesBefore += pBytes.byteLength;
     const parsed = parseMapPack(pBytes);
+
+    // Prefetch 2.5D COG windows in parallel for this supertile (<= 16 tiles) to keep runtime short and RAM low.
+    const packGrid25d = new Map<string, BuildingHeight25dSampleGrid | null>();
+    if (sources25d.length > 0) {
+      const toFetch = packTargets.filter((t) => (candidatesByTile.get(t.key)?.length ?? 0) > 0);
+      await Promise.all(
+        toFetch.map(async (t) => {
+          const g = await sample25dForTile(t, manifest, sources25d, imageCache);
+          packGrid25d.set(t.key, g);
+        })
+      );
+    }
 
     const targetEntrySet = new Set(packTargets.map((t) => `tiles/t_${t.ix}_${t.iz}.json.gz`));
     const targetByEntry = new Map(packTargets.map((t) => [`tiles/t_${t.ix}_${t.iz}.json.gz`, t]));
@@ -1375,7 +1391,9 @@ async function main(): Promise<void> {
           }
         }
         if (sources25d.length > 0) {
-          grid25d = await sample25dForTile(info, manifest, sources25d, imageCache);
+          grid25d = packGrid25d.has(info.key)
+            ? (packGrid25d.get(info.key) ?? null)
+            : await sample25dForTile(info, manifest, sources25d, imageCache);
         }
       }
 
@@ -1469,6 +1487,10 @@ async function main(): Promise<void> {
       }
     } else {
       totalBytesAfter += pBytes.byteLength;
+    }
+    if (packEntries.length >= 10 && (packIdx % 10 === 0 || packIdx === packEntries.length)) {
+      const elapsed = ((Date.now() - tStart) / 1000).toFixed(1);
+      console.log(`  [progreso] packs ${packIdx}/${packEntries.length} | escritos=${packsWritten} | ${elapsed}s`);
     }
   }
 
