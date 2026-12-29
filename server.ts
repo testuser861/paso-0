@@ -18,6 +18,11 @@ import {
   isDistBundleStale,
   withServerRetry,
 } from './src/utils/serverRetryCache.ts';
+import {
+  parseSolarBuildingHeight,
+  type BuildingHeightResult,
+  type RawSolarBuildingInsights,
+} from './src/world/streaming/buildingHeights.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -64,6 +69,39 @@ const documentAnalysisCache = new DiskTtlCache<DocumentAnalysisPayload>({
 });
 
 const inFlightDocumentAnalyses = new Map<string, Promise<DocumentAnalysisPayload>>();
+
+interface LiveGooglePlaceSummary {
+  id: string;
+  name: string;
+  primaryType: string;
+  types: string[];
+  formattedAddress: string;
+  googleMapsUri: string;
+  lat: number | null;
+  lng: number | null;
+}
+
+interface LiveInspectBuildingResponse {
+  status: 'ok' | 'partial' | 'no_api_key' | 'quota_exceeded' | 'error';
+  message?: string;
+  lat: number;
+  lng: number;
+  places: LiveGooglePlaceSummary[];
+  placesStatus: 'ok' | 'empty' | 'quota_exceeded' | 'disabled' | 'error';
+  buildingHeight: BuildingHeightResult | null;
+  cached?: boolean;
+}
+
+// Ephemeral in-memory cache only (no disk persistence / no baking into offline packs).
+const liveInspectBuildingCache = new TtlLruCache<LiveInspectBuildingResponse>({
+  maxEntries: 120,
+  defaultTtlMs: 10 * 60_000,
+});
+
+function getGoogleMapsApiKey(): string | null {
+  const key = (process.env.VITE_GOOGLE_MAPS_API_KEY || process.env.GOOGLE_MAPS_API_KEY || '').trim();
+  return key.length > 10 ? key : null;
+}
 
 function resolveMimeType(fileName: string, providedMime?: string): string | null {
   if (providedMime && SUPPORTED_MIME_TYPES.has(providedMime)) {
@@ -658,6 +696,255 @@ async function startServer() {
       res.setHeader('Cache-Control', 'no-store');
       res.json({ files });
     });
+    app.post('/api/maps/inspect-building', async (req, res) => {
+      res.setHeader('Cache-Control', 'no-store');
+      const body = (req.body ?? {}) as { lat?: unknown; lng?: unknown };
+      const lat = Number(body.lat);
+      const lng = Number(body.lng);
+      if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) {
+        res.status(400).json({ error: 'Coordenadas inválidas.' });
+        return;
+      }
+
+      const apiKey = getGoogleMapsApiKey();
+      if (!apiKey) {
+        res.status(503).json({
+          status: 'no_api_key',
+          message: 'La clave de Google Maps Platform no está disponible en el servidor.',
+          lat,
+          lng,
+          places: [],
+          placesStatus: 'disabled',
+          buildingHeight: null,
+        } satisfies LiveInspectBuildingResponse);
+        return;
+      }
+
+      const cacheKey = `${lat.toFixed(5)},${lng.toFixed(5)}`;
+      const cached = liveInspectBuildingCache.get(cacheKey);
+      if (cached) {
+        res.json({ ...cached, cached: true });
+        return;
+      }
+
+      const placesPromise = (async (): Promise<{
+        status: LiveInspectBuildingResponse['placesStatus'];
+        places: LiveGooglePlaceSummary[];
+        errorCode?: number;
+      }> => {
+        try {
+          const resp = await fetch('https://places.googleapis.com/v1/places:searchNearby', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'X-Goog-Api-Key': apiKey,
+              'X-Goog-FieldMask':
+                'places.id,places.displayName,places.primaryTypeDisplayName,places.types,places.formattedAddress,places.googleMapsUri,places.location',
+            },
+            body: JSON.stringify({
+              languageCode: 'es',
+              regionCode: 'CO',
+              maxResultCount: 5,
+              rankPreference: 'DISTANCE',
+              locationRestriction: {
+                circle: {
+                  center: { latitude: lat, longitude: lng },
+                  radius: 28.0,
+                },
+              },
+            }),
+            signal: AbortSignal.timeout(10_000),
+          });
+          if (resp.status === 429) return { status: 'quota_exceeded', places: [], errorCode: 429 };
+          if (resp.status === 403 || resp.status === 400) {
+            return { status: 'disabled', places: [], errorCode: resp.status };
+          }
+          if (!resp.ok) return { status: 'error', places: [], errorCode: resp.status };
+          const json = (await resp.json()) as {
+            error?: { status?: string };
+            places?: Array<{
+              id?: string;
+              displayName?: { text?: string };
+              primaryTypeDisplayName?: { text?: string };
+              types?: string[];
+              formattedAddress?: string;
+              googleMapsUri?: string;
+              location?: { latitude?: number; longitude?: number };
+            }>;
+          };
+          if (json.error?.status === 'RESOURCE_EXHAUSTED') {
+            return { status: 'quota_exceeded', places: [], errorCode: 429 };
+          }
+          const rawPlaces = Array.isArray(json.places) ? json.places : [];
+          const places: LiveGooglePlaceSummary[] = rawPlaces
+            .filter((p) => Boolean(p.displayName?.text))
+            .map((p) => ({
+              id: p.id ?? '',
+              name: p.displayName?.text ?? '',
+              primaryType: p.primaryTypeDisplayName?.text ?? '',
+              types: Array.isArray(p.types) ? p.types.slice(0, 6) : [],
+              formattedAddress: p.formattedAddress ?? '',
+              googleMapsUri: p.googleMapsUri ?? '',
+              lat: typeof p.location?.latitude === 'number' ? p.location.latitude : null,
+              lng: typeof p.location?.longitude === 'number' ? p.location.longitude : null,
+            }));
+          return { status: places.length > 0 ? 'ok' : 'empty', places };
+        } catch {
+          return { status: 'error', places: [] };
+        }
+      })();
+
+      const elevationPromise = (async (): Promise<{
+        elevationM: number | null;
+        resolutionM: number | null;
+        quotaExceeded: boolean;
+      }> => {
+        try {
+          const url = `https://maps.googleapis.com/maps/api/elevation/json?locations=${encodeURIComponent(
+            `${lat},${lng}`
+          )}&key=${encodeURIComponent(apiKey)}`;
+          const resp = await fetch(url, { signal: AbortSignal.timeout(8_000) });
+          if (resp.status === 429) return { elevationM: null, resolutionM: null, quotaExceeded: true };
+          if (!resp.ok) return { elevationM: null, resolutionM: null, quotaExceeded: false };
+          const json = (await resp.json()) as {
+            status?: string;
+            results?: Array<{ elevation?: number; resolution?: number }>;
+          };
+          if (json.status === 'OVER_QUERY_LIMIT') {
+            return { elevationM: null, resolutionM: null, quotaExceeded: true };
+          }
+          const first = json.results?.[0];
+          return {
+            elevationM: typeof first?.elevation === 'number' ? first.elevation : null,
+            resolutionM: typeof first?.resolution === 'number' ? first.resolution : null,
+            quotaExceeded: false,
+          };
+        } catch {
+          return { elevationM: null, resolutionM: null, quotaExceeded: false };
+        }
+      })();
+
+      const solarPromise = (async (): Promise<{
+        raw: RawSolarBuildingInsights | null;
+        errorCode?: number;
+        errorStatus?: string;
+      }> => {
+        try {
+          const url = `https://solar.googleapis.com/v1/buildingInsights:findClosest?location.latitude=${encodeURIComponent(
+            String(lat)
+          )}&location.longitude=${encodeURIComponent(String(lng))}&requiredQuality=BASE&key=${encodeURIComponent(
+            apiKey
+          )}`;
+          const resp = await fetch(url, { signal: AbortSignal.timeout(10_000) });
+          if (resp.status === 429) {
+            return { raw: null, errorCode: 429, errorStatus: 'RESOURCE_EXHAUSTED' };
+          }
+          if (!resp.ok) {
+            return { raw: null, errorCode: resp.status, errorStatus: resp.status === 404 ? 'NOT_FOUND' : undefined };
+          }
+          const json = (await resp.json()) as RawSolarBuildingInsights & {
+            error?: { code?: number; status?: string };
+          };
+          if (json.error?.status === 'RESOURCE_EXHAUSTED') {
+            return { raw: null, errorCode: 429, errorStatus: 'RESOURCE_EXHAUSTED' };
+          }
+          return { raw: json };
+        } catch {
+          return { raw: null, errorStatus: 'NETWORK_ERROR' };
+        }
+      })();
+
+      const [placesRes, elevRes, solarRes] = await Promise.all([
+        placesPromise,
+        elevationPromise,
+        solarPromise,
+      ]);
+
+      const anyQuotaExceeded =
+        placesRes.status === 'quota_exceeded' ||
+        elevRes.quotaExceeded ||
+        solarRes.errorCode === 429 ||
+        solarRes.errorStatus === 'RESOURCE_EXHAUSTED';
+
+      let buildingHeight: BuildingHeightResult | null = null;
+      if (solarRes.raw) {
+        buildingHeight = parseSolarBuildingHeight(
+          lat,
+          lng,
+          solarRes.raw,
+          elevRes.elevationM,
+          elevRes.resolutionM
+        );
+      } else if (elevRes.elevationM !== null || solarRes.errorCode !== undefined) {
+        buildingHeight = {
+          status:
+            solarRes.errorCode === 429
+              ? 'quota_exceeded'
+              : solarRes.errorCode === 404
+                ? 'no_coverage'
+                : elevRes.elevationM !== null
+                  ? 'elevation_only'
+                  : 'api_disabled',
+          lat,
+          lng,
+          groundElevationM: elevRes.elevationM !== null ? Math.round(elevRes.elevationM * 10) / 10 : null,
+          groundResolutionM: elevRes.resolutionM !== null ? Math.round(elevRes.resolutionM * 10) / 10 : null,
+          imageryQuality: null,
+          imageryDate: null,
+          buildingCenter: null,
+          boundingBox: null,
+          roofAreaM2: null,
+          groundAreaM2: null,
+          roofSegmentCount: 0,
+          maxRoofElevationM: null,
+          minRoofElevationM: null,
+          avgRoofElevationM: null,
+          heightAboveGroundM: null,
+          eaveHeightAboveGroundM: null,
+          avgHeightAboveGroundM: null,
+          primaryPitchDegrees: null,
+          estimatedFloors: null,
+          confidence: null,
+          segments: [],
+          solarErrorCode: solarRes.errorCode,
+          solarErrorStatus: solarRes.errorStatus,
+        };
+      }
+
+      if (anyQuotaExceeded && placesRes.places.length === 0 && !solarRes.raw) {
+        res.status(429).json({
+          status: 'quota_exceeded',
+          error: { status: 'RESOURCE_EXHAUSTED' },
+          message: 'Se alcanzó la cuota de Google Maps Platform.',
+          lat,
+          lng,
+          places: [],
+          placesStatus: placesRes.status,
+          buildingHeight,
+        });
+        return;
+      }
+
+      const payload: LiveInspectBuildingResponse = {
+        status: anyQuotaExceeded
+          ? 'partial'
+          : placesRes.status === 'ok' || solarRes.raw !== null
+            ? 'ok'
+            : placesRes.status === 'empty'
+              ? 'ok'
+              : 'partial',
+        lat,
+        lng,
+        places: placesRes.places,
+        placesStatus: placesRes.status,
+        buildingHeight,
+      };
+      if (!anyQuotaExceeded) {
+        liveInspectBuildingCache.set(cacheKey, payload);
+      }
+      res.json(payload);
+    });
+
     app.use('/api', (_req, res) => {
       res.status(404).json({ error: 'Ruta de API no encontrada.' });
     });

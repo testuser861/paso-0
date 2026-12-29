@@ -6,6 +6,9 @@ import {
   Compass,
   Copy,
   Database,
+  ExternalLink,
+  Loader2,
+  MapPin,
   Navigation,
   Search,
   X,
@@ -26,6 +29,7 @@ import {
   type LabPlaceCategoryId,
 } from '../world/streaming/labMapPlaces';
 import type { LabHoveredAreaInfo } from '../world/streaming/labAreaLabels';
+import type { BuildingHeightResult } from '../world/streaming/buildingHeights';
 import {
   loadOfflinePlacesCatalog,
   loadPersistedLocalSearchCatalog,
@@ -44,6 +48,28 @@ export interface LabMapTeleportItem {
   lat: number;
   lng: number;
   tileKey: string | null;
+}
+
+interface LiveGooglePlaceSummary {
+  id: string;
+  name: string;
+  primaryType: string;
+  types: string[];
+  formattedAddress: string;
+  googleMapsUri: string;
+  lat: number | null;
+  lng: number | null;
+}
+
+interface LiveInspectBuildingResponse {
+  status: 'ok' | 'partial' | 'no_api_key' | 'quota_exceeded' | 'error';
+  message?: string;
+  lat: number;
+  lng: number;
+  places: LiveGooglePlaceSummary[];
+  placesStatus: 'ok' | 'empty' | 'quota_exceeded' | 'disabled' | 'error';
+  buildingHeight: BuildingHeightResult | null;
+  cached?: boolean;
 }
 
 interface LabMapModalProps {
@@ -122,6 +148,9 @@ export const LabMapModal: React.FC<LabMapModalProps> = ({
   const [inspectedPoint, setInspectedPoint] = useState<InspectedLabMapPoint | null>(null);
   const [offlineCatalogLoaded, setOfflineCatalogLoaded] = useState(false);
   const [copiedCoords, setCopiedCoords] = useState(false);
+  const [liveLookupLoading, setLiveLookupLoading] = useState(false);
+  const [liveLookupResult, setLiveLookupResult] = useState<LiveInspectBuildingResponse | null>(null);
+  const [liveLookupError, setLiveLookupError] = useState<string | null>(null);
   const [panTarget, setPanTarget] = useState<{
     wx: number;
     wz: number;
@@ -132,6 +161,8 @@ export const LabMapModal: React.FC<LabMapModalProps> = ({
   const tunnelTpIndexRef = useRef(0);
   const catalogSaveTimerRef = useRef<number | null>(null);
   const offlineCatalogStartedRef = useRef(false);
+  const liveLookupCacheRef = useRef<Map<string, LiveInspectBuildingResponse>>(new Map());
+  const liveLookupFailedKeysRef = useRef<Set<string>>(new Set());
 
   const effectiveHeights25d = externalHeights25d;
 
@@ -343,6 +374,70 @@ export const LabMapModal: React.FC<LabMapModalProps> = ({
     const chosen = tunnelDepressedTeleports[idx];
     tunnelTpIndexRef.current = (idx + 1) % tunnelDepressedTeleports.length;
     handleJumpAndCloseLatLng(chosen.lat, chosen.lng, chosen.nombre);
+  };
+
+  useEffect(() => {
+    setLiveLookupLoading(false);
+    setLiveLookupError(null);
+    if (!inspectedPoint) {
+      setLiveLookupResult(null);
+      return;
+    }
+    const key = `${inspectedPoint.lat.toFixed(5)},${inspectedPoint.lng.toFixed(5)}`;
+    setLiveLookupResult(liveLookupCacheRef.current.get(key) ?? null);
+  }, [inspectedPoint?.lat, inspectedPoint?.lng]);
+
+  const handleInspectWithGoogleMaps = async (lat: number, lng: number) => {
+    const key = `${lat.toFixed(5)},${lng.toFixed(5)}`;
+    const cached = liveLookupCacheRef.current.get(key);
+    if (cached) {
+      setLiveLookupError(null);
+      setLiveLookupResult(cached);
+      return;
+    }
+    if (liveLookupFailedKeysRef.current.has(key)) {
+      setLiveLookupError('Ya se detuvo una consulta previa en este punto por límite o error de la API.');
+      return;
+    }
+    setLiveLookupLoading(true);
+    setLiveLookupError(null);
+    try {
+      const resp = await fetch('/api/maps/inspect-building', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ lat, lng }),
+      });
+      const json = (await resp.json().catch(() => ({}))) as LiveInspectBuildingResponse & {
+        error?: string | { status?: string };
+      };
+      const isQuota =
+        resp.status === 429 ||
+        json.status === 'quota_exceeded' ||
+        (typeof json.error === 'object' && json.error?.status === 'RESOURCE_EXHAUSTED');
+      if (isQuota) {
+        liveLookupFailedKeysRef.current.add(key);
+        window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
+        setLiveLookupError('Se alcanzó la cuota de Google Maps Platform.');
+        return;
+      }
+      if (!resp.ok) {
+        if (resp.status === 400 || resp.status === 403 || resp.status === 503) {
+          liveLookupFailedKeysRef.current.add(key);
+        }
+        setLiveLookupError(
+          json.message ||
+            (typeof json.error === 'string' ? json.error : '') ||
+            'No se pudo consultar Google Maps en este momento.'
+        );
+        return;
+      }
+      liveLookupCacheRef.current.set(key, json);
+      setLiveLookupResult(json);
+    } catch {
+      setLiveLookupError('Error de red al consultar Google Maps.');
+    } finally {
+      setLiveLookupLoading(false);
+    }
   };
 
   const stopProp = (e: React.SyntheticEvent) => {
@@ -627,12 +722,16 @@ export const LabMapModal: React.FC<LabMapModalProps> = ({
                     </div>
                   </div>
 
-                  {/* Local building data (2.5D / OSM) */}
+                  {/* Local building data (2.5D / Open Buildings / OSM) */}
                   {displayArea?.kind === 'building' && (
                     <div className="px-2.5 py-1.5 rounded-lg bg-black/35 border border-white/10 text-[11px] space-y-0.5 tabular-nums">
                       <div className="text-slate-300">
                         Altura local{' '}
-                        {displayArea.heightSource === '2.5d' ? '(2.5D)' : '(OSM)'}:{' '}
+                        {displayArea.source === 'google_ob'
+                          ? '(Open Buildings)'
+                          : displayArea.heightSource === '2.5d'
+                          ? '(2.5D)'
+                          : '(OSM)'}:{' '}
                         <span className="text-white font-semibold">
                           {displayArea.heightM !== undefined
                             ? `${displayArea.heightSource === '2.5d' ? displayArea.heightM.toFixed(1) : Math.round(displayArea.heightM)} m`
@@ -640,6 +739,11 @@ export const LabMapModal: React.FC<LabMapModalProps> = ({
                           {displayArea.floors ? ` · ${displayArea.floors}p` : ''}
                         </span>
                       </div>
+                      {displayArea.source === 'google_ob' && displayArea.obConfidence !== undefined && (
+                        <div className="text-[10px] text-amber-300/90">
+                          Relleno Open Buildings · conf. {Math.round(displayArea.obConfidence * 100)}%
+                        </div>
+                      )}
                       {displayArea.heightSource === '2.5d' && displayArea.osmHeightM !== undefined && (
                         <div className="text-[10px] text-slate-400">
                           OSM original: {displayArea.osmHeightM.toFixed(1)} m
@@ -648,6 +752,105 @@ export const LabMapModal: React.FC<LabMapModalProps> = ({
                       )}
                     </div>
                   )}
+
+                  {/* On-demand live Google Maps lookup (Places API New + Solar/Elevation) */}
+                  <div className="pt-1.5 border-t border-white/10 space-y-1.5">
+                    <button
+                      type="button"
+                      disabled={liveLookupLoading}
+                      onClick={() =>
+                        void handleInspectWithGoogleMaps(inspectedPoint.lat, inspectedPoint.lng)
+                      }
+                      className="w-full flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-emerald-600/80 hover:bg-emerald-500 border border-emerald-400/40 text-[11px] font-semibold text-white transition-colors cursor-pointer disabled:opacity-50"
+                    >
+                      {liveLookupLoading ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <MapPin className="w-3.5 h-3.5" />
+                      )}
+                      <span>
+                        {liveLookupLoading
+                          ? 'Consultando Google Maps…'
+                          : 'Consultar en Google Maps (en vivo)'}
+                      </span>
+                    </button>
+
+                    {liveLookupError && (
+                      <div className="text-[10px] text-rose-300 leading-snug">
+                        {liveLookupError}
+                      </div>
+                    )}
+
+                    {liveLookupResult && (
+                      <div className="px-2.5 py-2 rounded-lg bg-emerald-950/35 border border-emerald-500/25 space-y-1.5 text-[10px]">
+                        {liveLookupResult.places.length > 0 ? (
+                          <div className="space-y-1">
+                            <div className="font-semibold text-emerald-300">
+                              Lugares cercanos (en vivo)
+                            </div>
+                            {liveLookupResult.places.map((p, idx) => (
+                              <div key={p.id || `${p.name}-${idx}`} className="leading-snug">
+                                <div className="flex items-start justify-between gap-1.5">
+                                  <span className="text-white font-semibold">{p.name}</span>
+                                  {p.googleMapsUri.startsWith('https://') && (
+                                    <a
+                                      href={p.googleMapsUri}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="text-sky-300 hover:text-sky-200 shrink-0"
+                                      aria-label={`Abrir ${p.name} en Google Maps`}
+                                    >
+                                      <ExternalLink className="w-3 h-3" />
+                                    </a>
+                                  )}
+                                </div>
+                                {(p.primaryType || p.formattedAddress) && (
+                                  <div className="text-slate-300/90">
+                                    {[p.primaryType, p.formattedAddress].filter(Boolean).join(' · ')}
+                                  </div>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        ) : (
+                          <div className="text-slate-300">
+                            {liveLookupResult.placesStatus === 'disabled'
+                              ? 'Places API no disponible para esta clave.'
+                              : 'Sin comercios registrados en un radio de 28 m.'}
+                          </div>
+                        )}
+
+                        {liveLookupResult.buildingHeight && (
+                          <div className="pt-1 border-t border-white/10 text-slate-200 tabular-nums">
+                            {liveLookupResult.buildingHeight.heightAboveGroundM !== null ? (
+                              <>
+                                Altura Solar/Techo:{' '}
+                                <span className="font-semibold text-white">
+                                  {liveLookupResult.buildingHeight.heightAboveGroundM.toFixed(1)} m
+                                </span>
+                                {liveLookupResult.buildingHeight.estimatedFloors !== null && (
+                                  <span> · ~{liveLookupResult.buildingHeight.estimatedFloors}p</span>
+                                )}
+                              </>
+                            ) : liveLookupResult.buildingHeight.groundElevationM !== null ? (
+                              <>
+                                Elevación del terreno:{' '}
+                                {liveLookupResult.buildingHeight.groundElevationM.toFixed(1)} m s. n. m.
+                                {liveLookupResult.buildingHeight.status === 'no_coverage' &&
+                                  ' (sin cobertura Solar en este punto)'}
+                              </>
+                            ) : (
+                              <span>Sin cobertura Solar en este punto.</span>
+                            )}
+                          </div>
+                        )}
+
+                        <div className="text-[9px] text-slate-400">
+                          Datos en vivo de Google Maps · no se guardan en los packs offline.
+                        </div>
+                      </div>
+                    )}
+                  </div>
 
                   {/* Nearby POIs from local tile */}
                   {displayArea && displayArea.nearbyPois.length > 0 && (
