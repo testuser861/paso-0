@@ -566,8 +566,7 @@ export const LabModeOverlay: React.FC<LabModeOverlayProps> = ({
                   )}
                 </div>
               )}
-              {snapshot.hoveredArea.source !== 'google_ob' &&
-                snapshot.hoveredArea.heightSource === '2.5d' &&
+              {snapshot.hoveredArea.heightSource === '2.5d' &&
                 snapshot.hoveredArea.heightM !== undefined && (
                 <div className="text-[10px] text-emerald-300/95 leading-snug tabular-nums">
                   Google 2.5D ({snapshot.heights25dYear})

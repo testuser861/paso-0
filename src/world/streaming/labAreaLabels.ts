@@ -400,7 +400,7 @@ export function buildLabAreaIndex(
       const name = (b.name ?? '').trim();
       const styleInfo = formatBuildingStyleLabel(b.styleCode);
       const h25d = isGoogleOb ? null : lookupBuildingHeight25d(heights25d, tileKey, tile, i);
-      const isBaked25d = !isGoogleOb && b.heightSource === '2.5d';
+      const isBaked25d = b.heightSource === '2.5d';
       const use25d = options?.use25D !== false;
       const effectiveHeightM = h25d
         ? h25d.heightM
@@ -448,7 +448,7 @@ export function buildLabAreaIndex(
         ...metrics,
         floors: effectiveFloors,
         heightM: effectiveHeightM,
-        heightSource: isGoogleOb ? undefined : effectiveSource,
+        heightSource: isGoogleOb ? (b.heightSource === '2.5d' ? '2.5d' : undefined) : effectiveSource,
         source: b.source,
         obConfidence: b.obConfidence,
         osmHeightM: origOsmHeightM,

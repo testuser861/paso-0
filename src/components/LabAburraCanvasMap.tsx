@@ -1373,6 +1373,13 @@ export const LabAburraCanvasMap: React.FC<LabAburraCanvasMapProps> = ({
                       · conf. {Math.round(hoveredArea.obConfidence * 100)}%
                     </span>
                   )}
+                  <div className={hoveredArea.heightSource === '2.5d' ? 'text-emerald-300/95' : 'text-slate-400'}>
+                    {hoveredArea.heightSource === '2.5d' && hoveredArea.heightM !== undefined
+                      ? `Altura local 2.5D: ${hoveredArea.heightM.toFixed(1)} m`
+                      : hoveredArea.heightM !== undefined
+                      ? `Altura est. por área: ~${hoveredArea.heightM.toFixed(1)} m`
+                      : 'Altura no especificada'}
+                  </div>
                 </div>
               ) : (
                 <div className="text-[10px] text-emerald-300/95 leading-snug tabular-nums">

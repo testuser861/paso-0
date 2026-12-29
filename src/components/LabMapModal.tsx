@@ -37,6 +37,11 @@ import {
 } from '../world/streaming/labLocalMap';
 import { LabAburraCanvasMap } from './LabAburraCanvasMap';
 import { LabCoverageMap } from './LabCoverageMap';
+import { LabLandmarksDropdown } from './LabLandmarksDropdown';
+import {
+  buildLandmarksIndex,
+  type IndexedLandmarkItem,
+} from '../world/streaming/labLandmarksIndex';
 
 export interface LabMapTeleportItem {
   id: string;
@@ -245,6 +250,37 @@ export const LabMapModal: React.FC<LabMapModalProps> = ({
     }
     return [...extras, ...catalogItems];
   }, [catalogItems, manifest, regionTeleports]);
+
+  const landmarksIndex = useMemo(
+    () => buildLandmarksIndex(catalogItems),
+    [catalogItems]
+  );
+
+  const handleJumpToLandmark = useCallback(
+    (item: IndexedLandmarkItem) => {
+      if (!manifest) return;
+      const ll = worldXZToLatLng(item.wx, item.wz, manifest.origin);
+      setPanTarget({ wx: item.wx, wz: item.wz, zoom: 1.4, nonce: Date.now() });
+      onJumpToLatLng(ll.lat, ll.lng, item.name);
+      onClose();
+    },
+    [manifest, onJumpToLatLng, onClose]
+  );
+
+  const handleFocusLandmarkOnMap = useCallback(
+    (item: IndexedLandmarkItem) => {
+      if (!manifest) return;
+      const ll = worldXZToLatLng(item.wx, item.wz, manifest.origin);
+      const tileArea = getOsmAreaAtWorldXZ ? getOsmAreaAtWorldXZ(item.wx, item.wz) : null;
+      const pt = inspectMapPoint(ll.lat, ll.lng, manifest, activeTileKey, editedTileSet);
+      setInspectedPoint(pt);
+      setSelectedArea(tileArea);
+      setSelectedLabel(item.name);
+      setSelectedCategoryLabel(item.subtitle);
+      setPanTarget({ wx: item.wx, wz: item.wz, zoom: 1.4, nonce: Date.now() });
+    },
+    [manifest, activeTileKey, editedTileSet, getOsmAreaAtWorldXZ]
+  );
 
   const searchResults = useMemo(() => {
     if (searchQuery.trim().length < 2) return [];
@@ -632,10 +668,10 @@ export const LabMapModal: React.FC<LabMapModalProps> = ({
                     <div className="px-2.5 py-1.5 rounded-lg bg-black/35 border border-white/10 text-[11px] space-y-0.5 tabular-nums">
                       <div className="text-slate-300">
                         Altura local{' '}
-                        {displayArea.source === 'google_ob'
-                          ? '(Open Buildings)'
-                          : displayArea.heightSource === '2.5d'
+                        {displayArea.heightSource === '2.5d'
                           ? '(2.5D)'
+                          : displayArea.source === 'google_ob'
+                          ? '(est. área)'
                           : '(OSM)'}:{' '}
                         <span className="text-white font-semibold">
                           {displayArea.heightM !== undefined
@@ -647,6 +683,7 @@ export const LabMapModal: React.FC<LabMapModalProps> = ({
                       {displayArea.source === 'google_ob' && displayArea.obConfidence !== undefined && (
                         <div className="text-[10px] text-amber-300/90">
                           Relleno Open Buildings · conf. {Math.round(displayArea.obConfidence * 100)}%
+                          {displayArea.heightSource === '2.5d' ? ' · altura Google 2.5D' : ' · altura estimada por área'}
                         </div>
                       )}
                       {displayArea.heightSource === '2.5d' && displayArea.osmHeightM !== undefined && (
@@ -783,8 +820,19 @@ export const LabMapModal: React.FC<LabMapModalProps> = ({
                 </div>
               )}
 
-              {/* Direct Tile Jump & Key Sectors */}
+              {/* Indexed Landmarks & Churches + Direct Tile Jump & Key Sectors */}
               <div className="pt-3 border-t border-white/10 space-y-3">
+                <LabLandmarksDropdown
+                  index={landmarksIndex}
+                  manifest={manifest}
+                  cameraLat={cameraLatLng.lat}
+                  cameraLng={cameraLatLng.lng}
+                  loadingTile={loadingTile}
+                  catalogLoaded={offlineCatalogLoaded}
+                  onJumpToLandmark={handleJumpToLandmark}
+                  onFocusOnMap={handleFocusLandmarkOnMap}
+                />
+
                 <form
                   className="space-y-1.5"
                   onSubmit={(e) => {

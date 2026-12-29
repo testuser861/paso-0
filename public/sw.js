@@ -8,7 +8,7 @@
  * - App shell navigation (index.html) — Conditional Network-First (ETag 304) with instant 429/offline fallback
  */
 
-const CACHE_VERSION = 'v11';
+const CACHE_VERSION = 'v13';
 const SHELL_CACHE = `caldas-shell-${CACHE_VERSION}`;
 const ASSET_CACHE = `caldas-assets-${CACHE_VERSION}`;
 const API_CACHE = `caldas-api-${CACHE_VERSION}`;

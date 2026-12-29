@@ -255,3 +255,45 @@ test('baked building address and poisInside surface as containedPois and are exc
   assert.equal(hit.nearbyPois.length, 1);
   assert.equal(hit.nearbyPois[0].name, 'Librería Nacional');
 });
+
+test('google_ob fill buildings surface heightSource 2.5d only when verified and omit osmHeightM', () => {
+  const tile = makeTile({
+    buildings: [
+      {
+        osmId: -1001,
+        styleCode: 2,
+        floors: 6,
+        heightDm: 192,
+        baseYdm: 0,
+        name: '',
+        source: 'google_ob',
+        heightSource: '2.5d',
+        obConfidence: 0.88,
+        polyDm: [-100, -100, 100, -100, 100, 100, -100, 100],
+      },
+      {
+        osmId: -1002,
+        styleCode: 0,
+        floors: 2,
+        heightDm: 64,
+        baseYdm: 0,
+        name: '',
+        source: 'google_ob',
+        obConfidence: 0.76,
+        polyDm: [400, 400, 500, 400, 500, 500, 400, 500],
+      },
+    ],
+  });
+
+  const index = buildLabAreaIndex([{ tileKey: '6_7', tile }]);
+  const hit25d = findHoveredLabArea(0, 0, index);
+  assert.ok(hit25d);
+  assert.equal(hit25d.source, 'google_ob');
+  assert.equal(hit25d.heightSource, '2.5d');
+  assert.equal(hit25d.osmHeightM, undefined);
+
+  const hitFb = findHoveredLabArea(45, 45, index);
+  assert.ok(hitFb);
+  assert.equal(hitFb.source, 'google_ob');
+  assert.equal(hitFb.heightSource, undefined);
+});

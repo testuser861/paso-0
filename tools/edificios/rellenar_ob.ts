@@ -1433,7 +1433,9 @@ async function main(): Promise<void> {
             grid25d
           );
         }
+        let is25dHeight = false;
         if (heightDm > 0) {
+          is25dHeight = true;
           stats.heights25d++;
         } else {
           heightDm = estimateFallbackHeightDm(acc.polyM.areaM2);
@@ -1453,6 +1455,7 @@ async function main(): Promise<void> {
           name: '',
           polyDm: acc.polyDm,
           source: 'google_ob',
+          ...(is25dHeight ? { heightSource: '2.5d' as const } : {}),
           obConfidence: Math.round(acc.cand.confidence * 1000) / 1000,
         });
       }
