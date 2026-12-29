@@ -6,9 +6,16 @@ import {
   dedupeHallazgos,
   detectBacheEscalon,
   detectCurvasGlitcheadas,
+  evaluatePedestrianStep,
+  evaluateSidewalkCollisionPoint,
   gradeLimitsForRoadClass,
   type Hallazgo,
 } from './detectores';
+import {
+  SURFACE_KIND_ASPHALT,
+  SURFACE_KIND_SIDEWALK,
+  SURFACE_KIND_TERRAIN,
+} from '../../src/world/streaming/roadSurfaceIndex';
 
 test('TriangleMeshSpatialIndex samples closest upward triangle across stacked levels', () => {
   const pos = new Float32Array([
@@ -77,4 +84,49 @@ test('dedupeHallazgos clusters duplicates within 6 m keeping highest severity', 
   assert.equal(kept.length, 3);
   assert.equal(kept[0].severidad, 'critica');
   assert.equal(kept[0].contexto, 'b');
+});
+
+test('evaluateSidewalkCollisionPoint detects matching, missing/terrain pass-through, wrong kind, and vertical offset', () => {
+  assert.equal(
+    evaluateSidewalkCollisionPoint(10.14, 0, 1, 0, 10.15, SURFACE_KIND_SIDEWALK, 0, 1, 0),
+    null
+  );
+
+  const fallThrough = evaluateSidewalkCollisionPoint(10.14, 0, 1, 0, 9.7, SURFACE_KIND_TERRAIN, 0, 1, 0);
+  assert.ok(fallThrough !== null);
+  assert.equal(fallThrough.categoria, 'peaton_traspaso');
+  assert.equal(fallThrough.severidad, 'critica');
+
+  const wrongKind = evaluateSidewalkCollisionPoint(10.14, 0, 1, 0, 10.0, SURFACE_KIND_ASPHALT, 0, 1, 0);
+  assert.ok(wrongKind !== null);
+  assert.equal(wrongKind.categoria, 'acera_colision_desfase');
+  assert.equal(wrongKind.severidad, 'alta');
+
+  const offset = evaluateSidewalkCollisionPoint(10.14, 0, 1, 0, 10.50, SURFACE_KIND_SIDEWALK, 0, 1, 0);
+  assert.ok(offset !== null);
+  assert.equal(offset.categoria, 'acera_colision_desfase');
+  assert.equal(offset.severidad, 'critica');
+});
+
+test('evaluatePedestrianStep ignores normal slope and catches abrupt drops and steep stairs/ramps', () => {
+  assert.equal(evaluatePedestrianStep(10.0, 10.12, 1.0, 'acera'), null);
+
+  const curb = evaluatePedestrianStep(10.0, 10.32, 0.8, 'acera');
+  assert.ok(curb !== null);
+  assert.equal(curb.severidad, 'media');
+
+  const drop = evaluatePedestrianStep(10.0, 9.0, 0.9, 'sendero c5');
+  assert.ok(drop !== null);
+  assert.equal(drop.severidad, 'critica');
+  assert.equal(drop.unidad, 'm');
+
+  const steep = evaluatePedestrianStep(10.0, 10.6, 1.0, 'sendero c5');
+  assert.ok(steep !== null);
+  assert.equal(steep.severidad, 'alta');
+  assert.equal(steep.unidad, 'm');
+
+  const longSteep = evaluatePedestrianStep(10.0, 11.2, 2.0, 'sendero c5');
+  assert.ok(longSteep !== null);
+  assert.equal(longSteep.unidad, '%');
+  assert.equal(longSteep.severidad, 'critica');
 });

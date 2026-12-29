@@ -18,7 +18,10 @@ export type CategoriaHallazgo =
   | 'deprimido_roto'
   | 'acera_invasiva'
   | 'curva_glitcheada'
-  | 'suavidad_conduccion';
+  | 'suavidad_conduccion'
+  | 'acera_colision_desfase'
+  | 'peaton_traspaso'
+  | 'peaton_obstaculo';
 
 export const ALL_CATEGORIAS: ReadonlyArray<CategoriaHallazgo> = [
   'desfase_visual_colision',
@@ -31,6 +34,9 @@ export const ALL_CATEGORIAS: ReadonlyArray<CategoriaHallazgo> = [
   'acera_invasiva',
   'curva_glitcheada',
   'suavidad_conduccion',
+  'acera_colision_desfase',
+  'peaton_traspaso',
+  'peaton_obstaculo',
 ];
 
 export type Severidad = 'critica' | 'alta' | 'media';
@@ -48,7 +54,12 @@ export interface Hallazgo {
   x: number;
   z: number;
   y: number;
+  worldX?: number;
+  worldZ?: number;
   osmId: number;
+  nombreVia?: string;
+  claseVia?: number;
+  agente?: 'vehiculo' | 'peaton';
   medida: number;
   unidad: string;
   contexto: string;
@@ -57,11 +68,19 @@ export interface Hallazgo {
 export interface TileScanStats {
   tile: string;
   viasVehiculares: number;
+  senderosPeatonales: number;
+  acerasMuestreadas: number;
   muestras: number;
+  muestrasPeaton: number;
   cruces: number;
   tuneles: number;
   deprimidos: number;
   hallazgosBrutos: number;
+  hallazgosDeduplicados: number;
+  criticas: number;
+  altas: number;
+  medias: number;
+  porCategoria: Record<CategoriaHallazgo, number>;
   duracionMs: number;
 }
 
@@ -287,6 +306,136 @@ export function normalAngleDeg(
 ): number {
   const dot = Math.max(-1, Math.min(1, ax * bx + ay * by + az * bz));
   return (Math.acos(dot) * 180) / Math.PI;
+}
+
+export function createEmptyCategoriaCounts(): Record<CategoriaHallazgo, number> {
+  return {
+    desfase_visual_colision: 0,
+    salto_multinivel: 0,
+    bache_escalon: 0,
+    via_desconectada: 0,
+    pendiente_irreal: 0,
+    tunel_roto: 0,
+    deprimido_roto: 0,
+    acera_invasiva: 0,
+    curva_glitcheada: 0,
+    suavidad_conduccion: 0,
+    acera_colision_desfase: 0,
+    peaton_traspaso: 0,
+    peaton_obstaculo: 0,
+  };
+}
+
+export interface SidewalkCoherenceIssue {
+  categoria: 'acera_colision_desfase' | 'peaton_traspaso';
+  severidad: Severidad;
+  medida: number;
+  unidad: string;
+  contexto: string;
+}
+
+/**
+ * Pure check comparing a visual sidewalk point against its collision surface sample.
+ * Detects missing sidewalk collision / pass-throughs to terrain or asphalt, height offset, and normal mismatch.
+ */
+export function evaluateSidewalkCollisionPoint(
+  visY: number,
+  visNx: number,
+  visNy: number,
+  visNz: number,
+  colY: number,
+  colKind: number,
+  colNx: number,
+  colNy: number,
+  colNz: number
+): SidewalkCoherenceIssue | null {
+  const dy = colY - visY;
+  const absDy = Math.abs(dy);
+  const angDeg = normalAngleDeg(visNx, visNy, visNz, colNx, colNy, colNz);
+
+  if (colKind === SURFACE_KIND_TERRAIN) {
+    return {
+      categoria: 'peaton_traspaso',
+      severidad: absDy > 0.25 ? 'critica' : 'alta',
+      medida: round2(absDy),
+      unidad: 'm',
+      contexto: `acera visual sin colisión de acera (cayó a terreno, visY=${visY.toFixed(2)} colY=${colY.toFixed(2)} Δy=${dy >= 0 ? '+' : ''}${dy.toFixed(2)}m)`,
+    };
+  }
+
+  if (colKind !== SURFACE_KIND_SIDEWALK) {
+    if (absDy > 0.08 || angDeg > 15) {
+      return {
+        categoria: 'acera_colision_desfase',
+        severidad: absDy > 0.25 ? 'critica' : 'alta',
+        medida: round2(absDy),
+        unidad: 'm',
+        contexto: `acera visual sobre colisión kind=${colKind} (visY=${visY.toFixed(2)} colY=${colY.toFixed(2)} Δy=${dy >= 0 ? '+' : ''}${dy.toFixed(2)}m Δn=${angDeg.toFixed(1)}°)`,
+      };
+    }
+    return {
+      categoria: 'acera_colision_desfase',
+      severidad: 'media',
+      medida: round2(absDy),
+      unidad: 'm',
+      contexto: `acera visual registrada como colisión kind=${colKind} (esperado acera=${SURFACE_KIND_SIDEWALK})`,
+    };
+  }
+
+  if (absDy > 0.08 || angDeg > 15) {
+    const sev: Severidad =
+      absDy > 0.30 || angDeg > 28 ? 'critica' : absDy > 0.16 || angDeg > 20 ? 'alta' : 'media';
+    return {
+      categoria: 'acera_colision_desfase',
+      severidad: sev,
+      medida: round2(absDy > 0.08 ? absDy : angDeg),
+      unidad: absDy > 0.08 ? 'm' : 'deg',
+      contexto: `acera desfase visual/colisión (visY=${visY.toFixed(2)} colY=${colY.toFixed(2)} Δy=${dy >= 0 ? '+' : ''}${dy.toFixed(2)}m Δn=${angDeg.toFixed(1)}°)`,
+    };
+  }
+
+  return null;
+}
+
+/**
+ * Pure detector for abrupt steps/drops or steep grades encountered by a virtual pedestrian.
+ */
+export function evaluatePedestrianStep(
+  prevY: number,
+  curY: number,
+  horizDistM: number,
+  sourceLabel: string
+): { severidad: Severidad; medida: number; unidad: string; contexto: string } | null {
+  if (horizDistM < 0.2) return null;
+  const dy = curY - prevY;
+  const absDy = Math.abs(dy);
+  const grade = absDy / horizDistM;
+
+  if (absDy >= 0.45 && horizDistM <= 1.6) {
+    return {
+      severidad: absDy >= 0.85 ? 'critica' : 'alta',
+      medida: round2(absDy),
+      unidad: 'm',
+      contexto: `escalón/caída peatonal en ${sourceLabel}: ${prevY.toFixed(2)}→${curY.toFixed(2)} (Δy=${dy >= 0 ? '+' : ''}${dy.toFixed(2)}m en ${horizDistM.toFixed(2)}m)`,
+    };
+  }
+  if (absDy >= 0.28 && horizDistM <= 1.2) {
+    return {
+      severidad: 'media',
+      medida: round2(absDy),
+      unidad: 'm',
+      contexto: `bordillo alto en ${sourceLabel}: Δy=${dy >= 0 ? '+' : ''}${dy.toFixed(2)}m en ${horizDistM.toFixed(2)}m`,
+    };
+  }
+  if (grade >= 0.35) {
+    return {
+      severidad: grade >= 0.55 ? 'critica' : grade >= 0.42 ? 'alta' : 'media',
+      medida: round2(grade * 100),
+      unidad: '%',
+      contexto: `pendiente peatonal fuerte en ${sourceLabel}: ${(grade * 100).toFixed(1)}% (Δy=${dy >= 0 ? '+' : ''}${dy.toFixed(2)}m / ${horizDistM.toFixed(2)}m)`,
+    };
+  }
+  return null;
 }
 
 function segmentsIntersect2D(
@@ -557,10 +706,11 @@ export interface AnalyzeTileOptions {
   maxHallazgosPerTile?: number;
   wheelbaseM?: number;
   trackM?: number;
+  maxSidewalkProbes?: number;
 }
 
 /**
- * Runs all 10 intelligent driving & visual-collision coherence detectors on one built tile bundle.
+ * Runs all 13 intelligent vehicle + pedestrian & visual-collision coherence detectors on one built tile bundle.
  */
 export function analyzeTileBundle(
   tile: TileData,
@@ -575,11 +725,13 @@ export function analyzeTileBundle(
   const halfWb = wheelbaseM * 0.5;
   const halfTrack = (opts.trackM ?? 1.6) * 0.5;
   const halfTile = tileSizeM * 0.5;
+  const maxSidewalkProbes = opts.maxSidewalkProbes ?? 320;
 
   const visualRoadMesh = new TriangleMeshSpatialIndex(bundle.roads?.positions, 12, 0.45);
   const visualBridgeMesh = new TriangleMeshSpatialIndex(bundle.bridges?.positions, 12, 0.45);
   const visualJunctionMesh = new TriangleMeshSpatialIndex(bundle.intersections?.positions, 12, 0.45);
   const visualSidewalkMesh = new TriangleMeshSpatialIndex(bundle.sidewalks?.positions, 12, 0.45);
+  const visualFootpathMesh = new TriangleMeshSpatialIndex(bundle.footpaths?.positions, 12, 0.45);
   const visualTerrainMesh = new TriangleMeshSpatialIndex(bundle.terrain?.positions, 16, 0.35);
 
   const surfaceIndex = bundle.surfaceIndex;
@@ -598,7 +750,21 @@ export function analyzeTileBundle(
   const depressedSet = new Set<number>(bundle.tunnelDiagnostics?.depressedOsmIds ?? []);
   const hallazgos: Hallazgo[] = [];
   let viasVehiculares = 0;
+  let senderosPeatonales = 0;
+  let acerasMuestreadas = 0;
   let muestras = 0;
+  let muestrasPeaton = 0;
+
+  const pushFinding = (h: Hallazgo, road?: TileData['renderRoads'][number], agente?: 'vehiculo' | 'peaton'): void => {
+    hallazgos.push({
+      ...h,
+      worldX: round2(tile.centerX + h.x),
+      worldZ: round2(tile.centerZ + h.z),
+      nombreVia: h.nombreVia ?? (road?.name ? road.name : undefined),
+      claseVia: h.claseVia ?? road?.roadClass,
+      agente: h.agente ?? agente ?? 'vehiculo',
+    });
+  };
 
   const solvedMap = bundle.solvedRoadProfilesByOsmId ?? {};
   for (const [osmStr, polylines] of Object.entries(solvedMap)) {
@@ -955,6 +1121,221 @@ export function analyzeTileBundle(
         }
       }
       void refY;
+
+      // 11. Orphan sidewalk collision box check along road shoulders (collision reports sidewalk without visual sidewalk mesh)
+      if (!isTunnel && !isBridge && road.roadClass >= 1 && road.roadClass <= 3) {
+        const shoulderOff = halfW + 0.9;
+        for (let k = 0; k < nPts - 1; k++) {
+          const ax = packed[k * 3], ay = packed[k * 3 + 1], az = packed[k * 3 + 2];
+          const bx = packed[(k + 1) * 3], by = packed[(k + 1) * 3 + 1], bz = packed[(k + 1) * 3 + 2];
+          const segLen = Math.hypot(bx - ax, bz - az);
+          if (segLen < 0.8) continue;
+          const rightX = -(bz - az) / segLen;
+          const rightZ = (bx - ax) / segLen;
+          const shoulderSteps = Math.max(1, Math.floor(segLen / 5.0));
+          for (let s = 0; s < shoulderSteps; s++) {
+            const t = (s + 0.5) / shoulderSteps;
+            const cx = ax + (bx - ax) * t;
+            const cz = az + (bz - az) * t;
+            const cy = ay + (by - ay) * t;
+            for (let side = -1; side <= 1; side += 2) {
+              const sx = cx + rightX * shoulderOff * side;
+              const sz = cz + rightZ * shoulderOff * side;
+              if (Math.abs(sx) > halfTile - 1.5 || Math.abs(sz) > halfTile - 1.5) continue;
+              muestrasPeaton++;
+              surfaceIndex.sampleWorldInPlace(tile.centerX + sx, tile.centerZ + sz, cy + 0.14, sampleRef);
+              if (sampleRef.kind !== SURFACE_KIND_SIDEWALK) continue;
+              const hasVisSw = visualSidewalkMesh.sampleClosestInPlace(sx, sz, sampleRef.y, 0.45, 0.45, meshHit);
+              if (!hasVisSw) {
+                pushFinding({
+                  categoria: 'acera_colision_desfase',
+                  severidad: 'alta',
+                  tile: tileKey,
+                  x: round2(sx),
+                  z: round2(sz),
+                  y: round2(sampleRef.y),
+                  osmId,
+                  medida: 0.14,
+                  unidad: 'm',
+                  contexto: `colisión fantasma de acera sin malla visual (hombro ${side < 0 ? 'izq' : 'der'}, c${road.roadClass})`,
+                }, road, 'peaton');
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // 12. Pedestrian simulation on visual sidewalk mesh (bundle.sidewalks)
+  const swPos = bundle.sidewalks?.positions;
+  if (swPos && swPos.length >= 9) {
+    const swTriCount = Math.floor(swPos.length / 9);
+    const swStride = Math.max(1, Math.ceil(swTriCount / maxSidewalkProbes));
+    const swVisitedCells = new Set<string>();
+    for (let ti = 0; ti < swTriCount; ti += swStride) {
+      const o = ti * 9;
+      const ax = swPos[o], ay = swPos[o + 1], az = swPos[o + 2];
+      const bx = swPos[o + 3], by = swPos[o + 4], bz = swPos[o + 5];
+      const cx = swPos[o + 6], cy = swPos[o + 7], cz = swPos[o + 8];
+      const e1x = bx - ax, e1y = by - ay, e1z = bz - az;
+      const e2x = cx - ax, e2y = cy - ay, e2z = cz - az;
+      let nx = e1y * e2z - e1z * e2y;
+      let ny = e1z * e2x - e1x * e2z;
+      let nz = e1x * e2y - e1y * e2x;
+      if (ny < 0) { nx = -nx; ny = -ny; nz = -nz; }
+      const nLen = Math.hypot(nx, ny, nz);
+      if (nLen < 1e-6 || ny / nLen < 0.5) continue;
+      nx /= nLen; ny /= nLen; nz /= nLen;
+
+      const mx = (ax + bx + cx) / 3;
+      const my = (ay + by + cy) / 3;
+      const mz = (az + bz + cz) / 3;
+      if (Math.abs(mx) > halfTile - 1 || Math.abs(mz) > halfTile - 1) continue;
+
+      const cellKey = `${Math.floor(mx / 3)}_${Math.floor(mz / 3)}`;
+      if (swVisitedCells.has(cellKey)) continue;
+      swVisitedCells.add(cellKey);
+
+      acerasMuestreadas++;
+      muestrasPeaton++;
+      const wx = tile.centerX + mx;
+      const wz = tile.centerZ + mz;
+      surfaceIndex.sampleWorldInPlace(wx, wz, my, sampleRef);
+      const swIssue = evaluateSidewalkCollisionPoint(
+        my, nx, ny, nz,
+        sampleRef.y, sampleRef.kind,
+        sampleRef.nx, sampleRef.ny, sampleRef.nz
+      );
+      if (swIssue) {
+        pushFinding({
+          categoria: swIssue.categoria,
+          severidad: swIssue.severidad,
+          tile: tileKey,
+          x: round2(mx),
+          z: round2(mz),
+          y: round2(my),
+          osmId: 0,
+          medida: swIssue.medida,
+          unidad: swIssue.unidad,
+          contexto: swIssue.contexto,
+        }, undefined, 'peaton');
+      }
+
+      // Check pedestrian curb/step continuity slightly forward along the sidewalk triangle
+      const edgeLen = Math.hypot(bx - ax, bz - az);
+      if (edgeLen >= 0.45) {
+        const probeDist = Math.min(1.0, edgeLen * 0.5);
+        const stepX = mx + ((bx - ax) / edgeLen) * probeDist;
+        const stepZ = mz + ((bz - az) / edgeLen) * probeDist;
+        if (Math.abs(stepX) <= halfTile - 1 && Math.abs(stepZ) <= halfTile - 1) {
+          surfaceIndex.sampleWorldInPlace(tile.centerX + stepX, tile.centerZ + stepZ, sampleRef.y, wheelSample);
+          const stepIssue = evaluatePedestrianStep(sampleRef.y, wheelSample.y, probeDist, 'acera');
+          if (stepIssue) {
+            pushFinding({
+              categoria: 'peaton_obstaculo',
+              severidad: stepIssue.severidad,
+              tile: tileKey,
+              x: round2(stepX),
+              z: round2(stepZ),
+              y: round2(wheelSample.y),
+              osmId: 0,
+              medida: stepIssue.medida,
+              unidad: stepIssue.unidad,
+              contexto: stepIssue.contexto,
+            }, undefined, 'peaton');
+          }
+        }
+      }
+    }
+  }
+
+  // 13. Pedestrian walk simulation along footpaths/senderos (roadClass >= 5)
+  const pedStepM = 1.0;
+  for (let ri = 0; ri < tile.renderRoads.length; ri++) {
+    const road = tile.renderRoads[ri];
+    if (road.roadClass < 5) continue;
+    const ptsDm = road.ptsDm;
+    const nPts = Math.floor(ptsDm.length / 2);
+    if (nPts < 2) continue;
+    senderosPeatonales++;
+    const profList = solvedMap[road.osmId];
+    const hasSolved = Boolean(profList && profList.length > 0);
+    const polyList: number[][] = hasSolved
+      ? profList!
+      : [Array.from({ length: nPts }, (_, idx) => [ptsDm[idx * 2] * 0.1, 0, ptsDm[idx * 2 + 1] * 0.1]).flat()];
+
+    for (let pi = 0; pi < polyList.length; pi++) {
+      const pl = polyList[pi];
+      const np = Math.floor(pl.length / 3);
+      let prevPedY: number | null = null;
+      let prevPedX = 0;
+      let prevPedZ = 0;
+      for (let k = 0; k < np - 1; k++) {
+        const ax = pl[k * 3], ay = pl[k * 3 + 1], az = pl[k * 3 + 2];
+        const bx = pl[(k + 1) * 3], by = pl[(k + 1) * 3 + 1], bz = pl[(k + 1) * 3 + 2];
+        const segLen = Math.hypot(bx - ax, bz - az);
+        if (segLen < 0.2) continue;
+        const steps = Math.max(1, Math.ceil(segLen / pedStepM));
+        for (let s = 0; s < steps; s++) {
+          const t = s / steps;
+          const lx = ax + (bx - ax) * t;
+          const lz = az + (bz - az) * t;
+          const profY = hasSolved ? ay + (by - ay) * t : undefined;
+          if (Math.abs(lx) > halfTile - 1 || Math.abs(lz) > halfTile - 1) {
+            prevPedY = null;
+            continue;
+          }
+          muestrasPeaton++;
+          const wx = tile.centerX + lx;
+          const wz = tile.centerZ + lz;
+          surfaceIndex.sampleWorldInPlace(wx, wz, profY, sampleRef);
+          const colY = sampleRef.y;
+
+          // Check footpath visual mesh vs collision height
+          if (visualFootpathMesh.sampleClosestInPlace(lx, lz, colY, 1.8, 1.8, meshHit)) {
+            const dyFp = colY - meshHit.y;
+            const absDy = Math.abs(dyFp);
+            if (absDy > 0.22) {
+              pushFinding({
+                categoria: 'peaton_traspaso',
+                severidad: absDy > 0.55 ? 'critica' : absDy > 0.35 ? 'alta' : 'media',
+                tile: tileKey,
+                x: round2(lx),
+                z: round2(lz),
+                y: round2(colY),
+                osmId: road.osmId,
+                medida: round2(absDy),
+                unidad: 'm',
+                contexto: `sendero visual/colisión desfasado (visY=${meshHit.y.toFixed(2)} colY=${colY.toFixed(2)} Δy=${dyFp >= 0 ? '+' : ''}${dyFp.toFixed(2)}m)`,
+              }, road, 'peaton');
+            }
+          }
+
+          if (prevPedY !== null) {
+            const horiz = Math.hypot(lx - prevPedX, lz - prevPedZ);
+            const pedStep = evaluatePedestrianStep(prevPedY, colY, horiz, `sendero c${road.roadClass}`);
+            if (pedStep) {
+              pushFinding({
+                categoria: 'peaton_obstaculo',
+                severidad: pedStep.severidad,
+                tile: tileKey,
+                x: round2(lx),
+                z: round2(lz),
+                y: round2(colY),
+                osmId: road.osmId,
+                medida: pedStep.medida,
+                unidad: pedStep.unidad,
+                contexto: pedStep.contexto,
+              }, road, 'peaton');
+            }
+          }
+
+          prevPedY = colY;
+          prevPedX = lx;
+          prevPedZ = lz;
+        }
+      }
     }
   }
 
@@ -971,7 +1352,7 @@ export function analyzeTileBundle(
         const px = nPts > 0 ? ch.packedPoints[0] - tile.centerX : 0;
         const pz = nPts > 0 ? ch.packedPoints[2 - 1] - tile.centerZ : 0;
         const py = nPts > 0 ? ch.packedPoints[3] : ch.minY;
-        hallazgos.push({
+        pushFinding({
           categoria: 'tunel_roto',
           severidad: ch.minClearanceM < td.minClearanceM - 1.5 ? 'critica' : 'alta',
           tile: tileKey,
@@ -988,7 +1369,7 @@ export function analyzeTileBundle(
         const px = nPts > 0 ? ch.packedPoints[0] - tile.centerX : 0;
         const pz = nPts > 0 ? ch.packedPoints[1] - tile.centerZ : 0;
         const py = nPts > 0 ? ch.packedPoints[3] : ch.minY;
-        hallazgos.push({
+        pushFinding({
           categoria: 'tunel_roto',
           severidad: ch.maxGrade > td.maxGrade * 1.5 ? 'critica' : 'alta',
           tile: tileKey,
@@ -1013,7 +1394,7 @@ export function analyzeTileBundle(
         if (!isPortal) {
           surfaceIndex.sampleWorldInPlace(wx, wz, wy + 0.1, sampleRef);
           if (sampleRef.kind === SURFACE_KIND_TERRAIN || Math.abs(sampleRef.y - wy) > 0.5) {
-            hallazgos.push({
+            pushFinding({
               categoria: 'tunel_roto',
               severidad: 'critica',
               tile: tileKey,
@@ -1026,7 +1407,7 @@ export function analyzeTileBundle(
               contexto: `túnel ${ch.chainId} sin piso colisionable en interior (Δy=${(sampleRef.y - wy).toFixed(2)}m)`,
             });
           } else if (!hasTunnelBitNear(surfaceIndex, lx, lz, wy)) {
-            hallazgos.push({
+            pushFinding({
               categoria: 'tunel_roto',
               severidad: 'alta',
               tile: tileKey,
@@ -1052,7 +1433,7 @@ export function analyzeTileBundle(
       surfaceIndex.sampleWorldInPlace(pt.x, pt.z, pt.solvedY + 0.15, sampleRef);
       const dy = Math.abs(sampleRef.y - pt.solvedY);
       if (dy > 0.35 || sampleRef.kind === SURFACE_KIND_TERRAIN) {
-        hallazgos.push({
+        pushFinding({
           categoria: 'tunel_roto',
           severidad: dy > 1.0 ? 'critica' : 'alta',
           tile: tileKey,
@@ -1093,7 +1474,7 @@ export function analyzeTileBundle(
                 pl[(si + 1) * 3], pl[(si + 1) * 3 + 2]
               );
               if (d < hw - 0.35) {
-                hallazgos.push({
+                pushFinding({
                   categoria: 'deprimido_roto',
                   severidad: 'critica',
                   tile: tileKey,
@@ -1104,7 +1485,7 @@ export function analyzeTileBundle(
                   medida: round2(hw - d),
                   unidad: 'm',
                   contexto: `muro de trinchera invade calzada (${(hw - d).toFixed(2)}m dentro)`,
-                });
+                }, r);
                 break;
               }
             }
@@ -1126,7 +1507,7 @@ export function analyzeTileBundle(
       sampleRef
     );
     if (sampleRef.kind === SURFACE_KIND_TERRAIN) {
-      hallazgos.push({
+      pushFinding({
         categoria: 'via_desconectada',
         severidad: 'critica',
         tile: tileKey,
@@ -1141,17 +1522,56 @@ export function analyzeTileBundle(
     }
   }
 
-  const deduped = dedupeHallazgos(hallazgos, 6, opts.maxHallazgosPerTile ?? Infinity);
+  // Enrich worldX/worldZ for vehicular findings pushed directly earlier
+  for (let i = 0; i < hallazgos.length; i++) {
+    const h = hallazgos[i];
+    if (h.worldX === undefined) h.worldX = round2(tile.centerX + h.x);
+    if (h.worldZ === undefined) h.worldZ = round2(tile.centerZ + h.z);
+    if (h.agente === undefined) h.agente = 'vehiculo';
+    if (h.osmId && h.claseVia === undefined) {
+      const r = roadByOsmId.get(h.osmId);
+      if (r) {
+        h.claseVia = r.roadClass;
+        if (r.name) h.nombreVia = r.name;
+      }
+    }
+  }
+
+  const dedupedFull = dedupeHallazgos(hallazgos, 6);
+  const porCategoria = createEmptyCategoriaCounts();
+  let criticas = 0;
+  let altas = 0;
+  let medias = 0;
+  for (let i = 0; i < dedupedFull.length; i++) {
+    const h = dedupedFull[i];
+    porCategoria[h.categoria]++;
+    if (h.severidad === 'critica') criticas++;
+    else if (h.severidad === 'alta') altas++;
+    else medias++;
+  }
+  const deduped =
+    opts.maxHallazgosPerTile !== undefined && opts.maxHallazgosPerTile < dedupedFull.length
+      ? dedupedFull.slice(0, opts.maxHallazgosPerTile)
+      : dedupedFull;
+
   return {
     hallazgos: deduped,
     stats: {
       tile: tileKey,
       viasVehiculares,
+      senderosPeatonales,
+      acerasMuestreadas,
       muestras,
+      muestrasPeaton,
       cruces: junctions.length,
       tuneles,
       deprimidos,
       hallazgosBrutos: hallazgos.length,
+      hallazgosDeduplicados: dedupedFull.length,
+      criticas,
+      altas,
+      medias,
+      porCategoria,
       duracionMs: Math.round(performance.now() - t0),
     },
   };

@@ -1,7 +1,20 @@
 # Estado — Tester de Conducción Inteligente
 
 Total: **42 lotes** · **2168 tiles** (rango por lote: 34–61 tiles).
-Mapa de lotes: `docs/aburra/tester-conduccion/lotes.json` · Hallazgos: `docs/aburra/tester-conduccion/hallazgos/<lote>.json`.
+Mapa de lotes: `docs/aburra/tester-conduccion/lotes.json` · Cobertura visual: `docs/aburra/tester-conduccion/cobertura.json` · Hallazgos: `docs/aburra/tester-conduccion/hallazgos/<lote>.json`.
+**Progreso actual:** **5 / 42 lotes** · **234 / 2168 tiles** · Siguiente: **L06**.
+
+## Protocolo automático al recibir "testea conducción"
+
+1. Leer `docs/aburra/tester-conduccion/lotes.json` (o `cobertura.json` / este archivo) para comprobar si queda algún lote con `estado !== "escaneado"`.
+2. **Si todos los lotes (42/42) ya están `escaneado`:** no modificar ningún archivo, no ejecutar el escáner y avisar claramente al usuario que todo el mapa ha sido analizado.
+3. **Si queda al menos un lote pendiente:** ejecutar:
+   ```bash
+   npx --yes tsx tools/tester-conduccion/run.ts --siguiente --experimental
+   ```
+   Esto simula vehículos y peatones a alta velocidad sobre el siguiente lote pendiente (vías, puentes, cruces, túneles, deprimidos, aceras y senderos), guarda el reporte técnico completo en `docs/aburra/tester-conduccion/hallazgos/<lote>.json` (incluyendo `por_tile`, coordenadas locales y globales, `osmId`, nombre/clase de vía, agente `vehiculo`/`peaton`, severidad y detalle técnico), y actualiza automáticamente `lotes.json`, `cobertura.json` (leído por el mapa de cobertura en Modo Laboratorio → Zona → Testeo) y este `ESTADO.md`.
+4. **NO corregir nada en el juego ni en la geometría.** Esta fase es estrictamente de recolección de información.
+5. Responder al usuario con un resumen breve: lote escaneado, total de hallazgos (críticos/altos/medios y principales categorías), progreso acumulado (`X/42 lotes · Y/2168 tiles`), cuál lote sigue y recordarle que diga `"testea conducción"` para continuar.
 
 ## Progreso por lote
 
@@ -10,8 +23,8 @@ Mapa de lotes: `docs/aburra/tester-conduccion/lotes.json` · Hallazgos: `docs/ab
 | L01 | alta | medellin-centro | Medellín: Centro y occidente (1/2) | 52 | escaneado (gen 96) | 1467/502/592 (2561) |
 | L02 | alta | medellin-centro | Medellín: Centro y occidente (2/2) | 52 | escaneado (gen 96) | 1530/489/531 (2550) |
 | L03 | alta | medellin-belen-guayabal | Medellín: Belén y Guayabal (1/2) | 36 | escaneado (gen 96) | 892/292/376 (1560) |
-| L04 | alta | medellin-belen-guayabal | Medellín: Belén y Guayabal (2/2) | 36 | pendiente | - |
-| L05 | alta | medellin-poblado | Medellín: El Poblado | 58 | pendiente | - |
+| L04 | alta | medellin-belen-guayabal | Medellín: Belén y Guayabal (2/2) | 36 | escaneado (gen 96 + peatón) | 2739/1422/1950 (6111) |
+| L05 | alta | medellin-poblado | Medellín: El Poblado | 58 | escaneado (gen 96 + peatón) | 5990/3027/4184 (13201) |
 | L06 | alta | medellin-oriente | Medellín: Villa Hermosa y Buenos Aires | 58 | pendiente | - |
 | L07 | alta | itagui | Itagüí (1/2) | 38 | pendiente | - |
 | L08 | alta | itagui | Itagüí (2/2) | 37 | pendiente | - |
@@ -54,16 +67,19 @@ Mapa de lotes: `docs/aburra/tester-conduccion/lotes.json` · Hallazgos: `docs/ab
 
 | Categoría | Total | Críticas (en top guardado) | Peor ejemplo (tile, x, z, osmId, medida) |
 |---|---:|---:|---|
-| desfase_visual_colision | 210 | 0 | - |
-| salto_multinivel | 106 | 0 | - |
-| bache_escalon | 228 | 0 | - |
-| via_desconectada | 196 | 0 | - |
-| pendiente_irreal | 2915 | 10 | 17_34 (173.65,221.31) osm=576947001 356.36% |
-| tunel_roto | 8 | 0 | - |
+| desfase_visual_colision | 503 | 0 | - |
+| salto_multinivel | 470 | 0 | - |
+| bache_escalon | 705 | 0 | - |
+| via_desconectada | 402 | 0 | - |
+| pendiente_irreal | 8265 | 44 | 17_34 (173.65,221.31) osm=576947001 356.36% |
+| tunel_roto | 12 | 0 | - |
 | deprimido_roto | 0 | 0 | - |
-| acera_invasiva | 439 | 0 | - |
+| acera_invasiva | 988 | 0 | - |
 | curva_glitcheada | 1 | 0 | - |
-| suavidad_conduccion | 2568 | 170 | 9_29 (-144.42,-50.94) osm=286198287 13147.87m/s2 |
+| suavidad_conduccion | 5373 | 376 | 9_29 (-144.42,-50.94) osm=286198287 13147.87m/s2 |
+| acera_colision_desfase | 1156 | 0 | - |
+| peaton_traspaso | 5500 | 0 | - |
+| peaton_obstaculo | 2608 | 0 | - |
 
 ### Fix gen 95 → 96 (slivers de inglete en `TileRoadSurfaceIndex`)
 - **Causa raíz:** triángulos comprimidos en esquinas interiores de vías (`r0..r1 ≈ 0.09 m`, `ny < 0.5`) eran descartados por `MIN_DRIVABLE_NORMAL_Y`, perforando la calzada hacia terreno (ej. `15_24` osm `513379713` `397.41%` → eliminado=true).

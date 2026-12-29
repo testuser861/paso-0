@@ -57,6 +57,7 @@ import { latLngToWorldXZ } from '../world/streaming/labDiagnosticCapture';
 import { parseTileEditFileJson, type RoadClassId } from '../world/streaming/roadEdits';
 import type { AburraManifest } from '../world/streaming/types';
 import { INVARIANT_COLORS, type InvariantId } from '../world/streaming/redVialAudit';
+import { LabCoverageMap } from './LabCoverageMap';
 
 interface LabModeOverlayProps {
   controller: LabModeController;
@@ -120,6 +121,7 @@ export const LabModeOverlay: React.FC<LabModeOverlayProps> = ({
 }) => {
   const [tileInput, setTileInput] = useState(snapshot.activeTileKey);
   const [openMenu, setOpenMenu] = useState<'none' | 'map' | 'view' | 'changes' | 'capture'>('none');
+  const [mapSubTab, setMapSubTab] = useState<'zona' | 'testeo'>('zona');
   const [showSnapOptions, setShowSnapOptions] = useState(false);
   const [showBuildCustom, setShowBuildCustom] = useState(false);
   const [showHeightsPanel, setShowHeightsPanel] = useState(false);
@@ -285,9 +287,9 @@ export const LabModeOverlay: React.FC<LabModeOverlayProps> = ({
     return total;
   }, [snapshot.editFiles]);
 
-  // Draw interactive tile minimap when the Map popover is open
+  // Draw interactive tile minimap when the Map popover is open on the Zona tab
   useEffect(() => {
-    if (openMenu !== 'map' || !manifest || !minimapCanvasRef.current) return;
+    if (openMenu !== 'map' || mapSubTab !== 'zona' || !manifest || !minimapCanvasRef.current) return;
     const canvas = minimapCanvasRef.current;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
@@ -328,7 +330,7 @@ export const LabModeOverlay: React.FC<LabModeOverlayProps> = ({
       ctx.lineTo(canvas.width, r * cellH);
       ctx.stroke();
     }
-  }, [openMenu, manifest, snapshot.activeTileKey, editedTileSet]);
+  }, [openMenu, mapSubTab, manifest, snapshot.activeTileKey, editedTileSet]);
 
   const handleMinimapClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
     if (!manifest || !minimapCanvasRef.current) return;
@@ -578,12 +580,15 @@ export const LabModeOverlay: React.FC<LabModeOverlayProps> = ({
       {/* Map / Jump Popover */}
       {openMenu === 'map' && (
         <div
-          className={`fixed top-18 left-4 w-72 p-4 space-y-3 ${panelClass}`}
+          data-testid="lab-map-popover"
+          className={`fixed top-18 left-4 w-72 max-h-[82vh] overflow-y-auto p-4 space-y-3 ${panelClass}`}
           onPointerDown={stopProp}
           onWheel={stopProp}
         >
           <div className="flex items-center justify-between">
-            <h3 className="text-sm font-bold text-white">Ir a una zona</h3>
+            <h3 className="text-sm font-bold text-white">
+              {mapSubTab === 'zona' ? 'Ir a una zona' : 'Cobertura de testeo'}
+            </h3>
             <button
               type="button"
               onClick={() => setOpenMenu('none')}
@@ -594,6 +599,44 @@ export const LabModeOverlay: React.FC<LabModeOverlayProps> = ({
             </button>
           </div>
 
+          <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-black/40 border border-white/10">
+            <button
+              type="button"
+              data-testid="lab-map-tab-zona"
+              onClick={() => setMapSubTab('zona')}
+              className={`py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                mapSubTab === 'zona'
+                  ? 'bg-sky-500/30 text-sky-100 border border-sky-400/50'
+                  : 'text-slate-400 hover:text-slate-200 border border-transparent'
+              }`}
+            >
+              Ir a zona
+            </button>
+            <button
+              type="button"
+              data-testid="lab-map-tab-testeo"
+              onClick={() => setMapSubTab('testeo')}
+              className={`py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                mapSubTab === 'testeo'
+                  ? 'bg-emerald-500/30 text-emerald-100 border border-emerald-400/50'
+                  : 'text-slate-400 hover:text-slate-200 border border-transparent'
+              }`}
+            >
+              Testeo
+            </button>
+          </div>
+
+          {mapSubTab === 'testeo' ? (
+            <LabCoverageMap
+              manifest={manifest}
+              activeTileKey={snapshot.activeTileKey}
+              onJumpToTile={(key) => {
+                void controller.jumpToTile(key);
+                setOpenMenu('none');
+              }}
+            />
+          ) : (
+          <>
           <div className="space-y-1.5">
             <label htmlFor="lab-region-tp-select" className="text-[11px] font-semibold text-slate-300 block">
               Áreas clave del mapa
@@ -710,6 +753,8 @@ export const LabModeOverlay: React.FC<LabModeOverlayProps> = ({
               <span className="w-2.5 h-2.5 rounded-sm bg-[#243b5a] inline-block" /> Mapa
             </span>
           </div>
+          </>
+          )}
         </div>
       )}
 

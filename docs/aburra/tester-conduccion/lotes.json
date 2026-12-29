@@ -176,7 +176,7 @@
       "region": "medellin-belen-guayabal",
       "nombre": "Medellín: Belén y Guayabal (2/2)",
       "prioridad": "alta",
-      "estado": "pendiente",
+      "estado": "escaneado",
       "tiles": [
         "15_35",
         "16_35",
@@ -214,14 +214,21 @@
         "18_40",
         "19_40",
         "21_40"
-      ]
+      ],
+      "fecha": "2026-12-29T05:33:14.895Z",
+      "version_generador": 96,
+      "hallazgos_total": 6111,
+      "criticas": 2739,
+      "altas": 1422,
+      "medias": 1950,
+      "peaton_chequeado": true
     },
     {
       "id": "L05",
       "region": "medellin-poblado",
       "nombre": "Medellín: El Poblado",
       "prioridad": "alta",
-      "estado": "pendiente",
+      "estado": "escaneado",
       "tiles": [
         "23_33",
         "23_34",
@@ -281,7 +288,14 @@
         "25_44",
         "26_44",
         "27_44"
-      ]
+      ],
+      "fecha": "2026-12-29T05:35:18.022Z",
+      "version_generador": 96,
+      "hallazgos_total": 13201,
+      "criticas": 5990,
+      "altas": 3027,
+      "medias": 4184,
+      "peaton_chequeado": true
     },
     {
       "id": "L06",

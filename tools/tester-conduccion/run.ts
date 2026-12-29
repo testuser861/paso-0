@@ -21,32 +21,62 @@ import { ensureClipperWasmNode } from '../red-vial/clipperWasmNode';
 import {
   ALL_CATEGORIAS,
   analyzeTileBundle,
+  createEmptyCategoriaCounts,
   dedupeHallazgos,
-  type CategoriaHallazgo,
   type Hallazgo,
   type TileScanStats,
 } from './detectores';
-
-interface LoteEntry {
-  id: string;
-  region: string;
-  nombre: string;
-  prioridad: string;
-  estado: string;
-  tiles: string[];
-}
-
-interface LotesFile {
-  version: number;
-  total_tiles: number;
-  total_lotes: number;
-  lotes: LoteEntry[];
-}
+import {
+  applyLoteResultToLotesFile,
+  buildCoberturaFromLotesAndReports,
+  findNextPendingLote,
+  updateEstadoMarkdown,
+  type LoteEntry,
+  type LoteReportPayload,
+  type LotesFile,
+  type TileReportSummary,
+} from './estado';
 
 const ROOT = process.cwd();
 const MAPS_ROOT = path.join(ROOT, 'public/maps/aburra');
-const LOTES_PATH = path.join(ROOT, 'docs/aburra/tester-conduccion/lotes.json');
-const HALLAZGOS_DIR = path.join(ROOT, 'docs/aburra/tester-conduccion/hallazgos');
+const DOCS_DIR = path.join(ROOT, 'docs/aburra/tester-conduccion');
+const LOTES_PATH = path.join(DOCS_DIR, 'lotes.json');
+const COBERTURA_PATH = path.join(DOCS_DIR, 'cobertura.json');
+const ESTADO_PATH = path.join(DOCS_DIR, 'ESTADO.md');
+const HALLAZGOS_DIR = path.join(DOCS_DIR, 'hallazgos');
+
+function readLotesFile(): LotesFile {
+  return JSON.parse(fs.readFileSync(LOTES_PATH, 'utf8')) as LotesFile;
+}
+
+function loadExistingReports(lotesFile: LotesFile): Record<string, LoteReportPayload | undefined> {
+  const reports: Record<string, LoteReportPayload | undefined> = {};
+  for (const l of lotesFile.lotes) {
+    const p = path.join(HALLAZGOS_DIR, `${l.id}.json`);
+    if (!fs.existsSync(p)) continue;
+    try {
+      reports[l.id] = JSON.parse(fs.readFileSync(p, 'utf8')) as LoteReportPayload;
+    } catch {
+      // Ignore unreadable report files
+    }
+  }
+  return reports;
+}
+
+function writeCoberturaAndEstado(
+  lotesFile: LotesFile,
+  reports: Record<string, LoteReportPayload | undefined>
+): ReturnType<typeof buildCoberturaFromLotesAndReports> {
+  const cobertura = buildCoberturaFromLotesAndReports(lotesFile, reports);
+  fs.mkdirSync(path.dirname(COBERTURA_PATH), { recursive: true });
+  fs.writeFileSync(COBERTURA_PATH, JSON.stringify(cobertura, null, 2) + '\n', 'utf8');
+  if (fs.existsSync(ESTADO_PATH)) {
+    const currentMd = fs.readFileSync(ESTADO_PATH, 'utf8');
+    const nextMd = updateEstadoMarkdown(currentMd, cobertura, reports);
+    fs.writeFileSync(ESTADO_PATH, nextMd, 'utf8');
+  }
+  return cobertura;
+}
 
 function getArgValue(args: string[], prefix: string): string | null {
   for (const a of args) {
@@ -198,22 +228,54 @@ async function buildBridgeCtx(
 
 async function main(): Promise<void> {
   const args = process.argv.slice(2);
+  const syncCoberturaOnly = args.includes('--sync-cobertura');
+  const runNext = args.includes('--siguiente');
+  const noUpdateState = args.includes('--no-update-state');
   const loteId = getArgValue(args, '--lote=');
   const tilesArg = getArgValue(args, '--tiles=');
   const experimental = parseBoolArg(args, 'experimental', true);
-  const maxHallazgos = Math.max(1, Number(getArgValue(args, '--max-hallazgos=') ?? '60'));
+  const maxHallazgos = Math.max(1, Number(getArgValue(args, '--max-hallazgos=') ?? '120'));
   const outOverride = getArgValue(args, '--out=');
+
+  if (syncCoberturaOnly) {
+    const lotesFile = readLotesFile();
+    const reports = loadExistingReports(lotesFile);
+    const cob = writeCoberturaAndEstado(lotesFile, reports);
+    console.log(
+      `[tester-conduccion] Cobertura sincronizada: ${cob.lotes_escaneados}/${cob.total_lotes} lotes · ` +
+        `${cob.tiles_escaneados}/${cob.total_tiles} tiles · siguiente=${cob.siguiente_lote ?? 'NINGUNO (completado)'}`
+    );
+    return;
+  }
 
   let targetTiles: string[] = [];
   let label = 'custom';
+  let activeLote: LoteEntry | null = null;
+  let lotesFile: LotesFile | null = null;
 
-  if (loteId) {
-    const lotesFile = JSON.parse(fs.readFileSync(LOTES_PATH, 'utf8')) as LotesFile;
+  if (runNext) {
+    lotesFile = readLotesFile();
+    activeLote = findNextPendingLote(lotesFile);
+    if (!activeLote) {
+      console.log('TODAS_LAS_ZONAS_COMPLETADAS');
+      console.log(
+        `[tester-conduccion] Los ${lotesFile.total_lotes} lotes (${lotesFile.total_tiles} tiles) ya fueron analizados. No se modificó ningún archivo.`
+      );
+      return;
+    }
+    targetTiles = activeLote.tiles;
+    label = activeLote.id;
+    console.log(
+      `[tester-conduccion] Siguiente lote pendiente: ${activeLote.id} · ${activeLote.nombre} (${activeLote.tiles.length} tiles)`
+    );
+  } else if (loteId) {
+    lotesFile = readLotesFile();
     const found = lotesFile.lotes.find((l) => l.id === loteId);
     if (!found) {
       console.error(`Lote no encontrado: ${loteId}`);
       process.exit(1);
     }
+    activeLote = found;
     targetTiles = found.tiles;
     label = found.id;
   } else if (tilesArg) {
@@ -223,7 +285,9 @@ async function main(): Promise<void> {
       .filter(Boolean);
     label = `tiles_${targetTiles.join('-')}`;
   } else {
-    console.error('Uso: npx --yes tsx tools/tester-conduccion/run.ts (--lote=<id> | --tiles=a,b) [--experimental] [--max-hallazgos=60] [--out=<ruta>]');
+    console.error(
+      'Uso: npx --yes tsx tools/tester-conduccion/run.ts (--siguiente | --sync-cobertura | --lote=<id> | --tiles=a,b) [--experimental] [--max-hallazgos=120] [--out=<ruta>] [--no-update-state]'
+    );
     process.exit(1);
   }
 
@@ -308,7 +372,6 @@ async function main(): Promise<void> {
     );
     const res = analyzeTileBundle(tile, bundle, ts, {
       stepM: 0.5,
-      maxHallazgosPerTile: Math.max(40, maxHallazgos),
     });
     allRaw.push(...res.hallazgos);
     perTileStats.push(res.stats);
@@ -317,18 +380,7 @@ async function main(): Promise<void> {
   const dedupedAll = dedupeHallazgos(allRaw, 6);
   const top = dedupedAll.slice(0, maxHallazgos);
 
-  const porCategoria: Record<CategoriaHallazgo, number> = {
-    desfase_visual_colision: 0,
-    salto_multinivel: 0,
-    bache_escalon: 0,
-    via_desconectada: 0,
-    pendiente_irreal: 0,
-    tunel_roto: 0,
-    deprimido_roto: 0,
-    acera_invasiva: 0,
-    curva_glitcheada: 0,
-    suavidad_conduccion: 0,
-  };
+  const porCategoria = createEmptyCategoriaCounts();
   let criticas = 0;
   let altas = 0;
   let medias = 0;
@@ -339,14 +391,26 @@ async function main(): Promise<void> {
     else medias++;
   }
 
+  const porTile: TileReportSummary[] = perTileStats.map((st) => ({
+    tile: st.tile,
+    criticas: st.criticas,
+    altas: st.altas,
+    medias: st.medias,
+    total: st.hallazgosDeduplicados,
+    muestras: st.muestras,
+    muestras_peaton: st.muestrasPeaton,
+    por_categoria: st.porCategoria,
+  }));
+
   const duracionS = Math.round((performance.now() - startedAt) / 100) / 10;
-  const payload = {
+  const payload: LoteReportPayload = {
     lote: label,
     experimental,
     version_generador: GEOMETRY_GENERATOR_VERSION,
     fecha: new Date().toISOString(),
     tiles_escaneados: perTileStats.length,
     duracion_s: duracionS,
+    peaton_chequeado: true,
     totales: {
       deduplicados: dedupedAll.length,
       guardados: top.length,
@@ -355,9 +419,13 @@ async function main(): Promise<void> {
       medias,
       por_categoria: porCategoria,
     },
+    por_tile: porTile,
     hallazgos: top,
     muestras_total: perTileStats.reduce((a, b) => a + b.muestras, 0),
+    muestras_peaton_total: perTileStats.reduce((a, b) => a + b.muestrasPeaton, 0),
     vias_total: perTileStats.reduce((a, b) => a + b.viasVehiculares, 0),
+    senderos_total: perTileStats.reduce((a, b) => a + b.senderosPeatonales, 0),
+    aceras_muestreadas_total: perTileStats.reduce((a, b) => a + b.acerasMuestreadas, 0),
     tuneles_total: perTileStats.reduce((a, b) => a + b.tuneles, 0),
     deprimidos_total: perTileStats.reduce((a, b) => a + b.deprimidos, 0),
   };
@@ -367,7 +435,8 @@ async function main(): Promise<void> {
 
   console.log(
     `[tester-conduccion] ${label} exp=${experimental ? 1 : 0} gen=${GEOMETRY_GENERATOR_VERSION} ` +
-      `tiles=${perTileStats.length} vias=${payload.vias_total} muestras=${payload.muestras_total} ` +
+      `tiles=${perTileStats.length} vias=${payload.vias_total} senderos=${payload.senderos_total} ` +
+      `aceras=${payload.aceras_muestreadas_total} mVeh=${payload.muestras_total} mPeat=${payload.muestras_peaton_total} ` +
       `dur=${duracionS}s | total=${dedupedAll.length} (crit=${criticas} alta=${altas} med=${medias})`
   );
   const catSummary = ALL_CATEGORIAS.filter((c) => porCategoria[c] > 0)
@@ -375,6 +444,19 @@ async function main(): Promise<void> {
     .join(' ');
   console.log(`[categorias] ${catSummary || 'sin hallazgos'}`);
   console.log(`[salida] ${path.relative(ROOT, outPath)}`);
+
+  const shouldUpdateState = Boolean(activeLote && lotesFile && !outOverride && !noUpdateState);
+  if (shouldUpdateState && activeLote && lotesFile) {
+    const updatedLotes = applyLoteResultToLotesFile(lotesFile, activeLote.id, payload);
+    fs.writeFileSync(LOTES_PATH, JSON.stringify(updatedLotes, null, 2) + '\n', 'utf8');
+    const reports = loadExistingReports(updatedLotes);
+    reports[activeLote.id] = payload;
+    const cob = writeCoberturaAndEstado(updatedLotes, reports);
+    console.log(
+      `[estado] ${cob.lotes_escaneados}/${cob.total_lotes} lotes · ${cob.tiles_escaneados}/${cob.total_tiles} tiles · ` +
+        `siguiente=${cob.siguiente_lote ?? 'NINGUNO (completado)'}`
+    );
+  }
 }
 
 main().catch((err) => {
