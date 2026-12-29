@@ -1,7 +1,6 @@
 import * as THREE from 'three';
 import {
   BUILDING_HEIGHTS_25D_YEAR,
-  loadBuildingHeights25d,
   type BuildingHeights25dDataset,
 } from '../world/streaming/buildingHeights25d';
 import type { TileStreamer } from '../world/streaming/TileStreamer';
@@ -198,7 +197,7 @@ export class LabModeController {
   // View toggles
   private buildingsVisible = true;
   private heights25dEnabled = true;
-  private heights25dLoaded = false;
+  private heights25dLoaded = true;
   private heights25dLoading = false;
   private heights25dDataset: BuildingHeights25dDataset | null = null;
   private treesVisible = true;
@@ -795,38 +794,11 @@ export class LabModeController {
       }
     }
 
-    // Sync or lazy-load Google Open Buildings 2.5D dataset strictly for Lab Mode
-    const preloaded25d = this.adapter.world.getBuildingHeights25dDataset();
-    if (preloaded25d) {
-      this.heights25dDataset = preloaded25d;
-      this.heights25dLoaded = true;
-      this.heights25dLoading = false;
-      this.heights25dEnabled = this.adapter.world.getUse25DBuildingHeights();
-    } else if (!this.heights25dDataset && !this.heights25dLoading) {
-      this.heights25dLoading = true;
-      void loadBuildingHeights25d()
-        .then((ds) => {
-          if (this.disposed || !this.active) {
-            this.heights25dLoading = false;
-            return;
-          }
-          this.heights25dDataset = ds;
-          this.heights25dLoaded = true;
-          this.heights25dLoading = false;
-          this.adapter.world.setBuildingHeights25dDataset(ds);
-          if (this.heights25dEnabled) {
-            this.adapter.world.setUse25DBuildingHeights(true, this.activeTileKey, true);
-          }
-          this.refreshSceneCache(true);
-          this.emitSnapshot(true);
-        })
-        .catch(() => {
-          if (this.disposed) return;
-          this.heights25dLoading = false;
-          this.heights25dLoaded = false;
-          this.emitSnapshot(true);
-        });
-    }
+    // Baked offline Google Open Buildings 2.5D heights are active by default directly from map packs
+    this.heights25dDataset = this.adapter.world.getBuildingHeights25dDataset();
+    this.heights25dLoaded = true;
+    this.heights25dLoading = false;
+    this.heights25dEnabled = this.adapter.world.getUse25DBuildingHeights();
 
     const manifest = this.adapter.streamer.getManifest();
     this.targetX = initialWorldX;
@@ -882,7 +854,7 @@ export class LabModeController {
     this.cameraYOffsetM = 0;
     this.adapter.setBuildingsVisible(true);
     this.adapter.setTreesVisible(true);
-    this.adapter.world.setUse25DBuildingHeights(false, undefined, false);
+    this.adapter.world.setUse25DBuildingHeights(true, undefined, false);
     this.adapter.world.setBuildingHeights25dDataset(null);
     this.buildingsVisible = true;
     this.treesVisible = true;
@@ -1422,16 +1394,14 @@ export class LabModeController {
   }
 
   toggleBuildingHeights25d(): void {
-    if (!this.heights25dDataset) return;
     const next = !this.heights25dEnabled;
     this.heights25dEnabled = next;
-    this.adapter.world.setBuildingHeights25dDataset(this.heights25dDataset);
     this.adapter.world.setUse25DBuildingHeights(next, this.activeTileKey, true);
     this.refreshSceneCache(true);
     this.setStatus(
       next
-        ? `Alturas Google 2.5D (${this.heights25dDataset.year}) activadas.`
-        : 'Alturas originales de OpenStreetMap restauradas.'
+        ? `Alturas 2.5D bakeadas (${BUILDING_HEIGHTS_25D_YEAR}) activadas.`
+        : 'Alturas originales de OpenStreetMap (guardadas en el tile) restauradas.'
     );
     this.emitSnapshot(true);
   }
@@ -3331,7 +3301,7 @@ export class LabModeController {
       this.adapter.world.setShowPlantaUnificada(false);
       this.adapter.world.setExperimentalRoads(false);
     }
-    this.adapter.world.setUse25DBuildingHeights(false, undefined, false);
+    this.adapter.world.setUse25DBuildingHeights(true, undefined, false);
     this.adapter.world.setBuildingHeights25dDataset(null);
     this.pendingPointerMove = null;
     this.unsubscribeStore();

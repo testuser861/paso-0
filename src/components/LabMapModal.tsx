@@ -18,10 +18,7 @@ import type {
   DecodedHeightGrid,
   TileData,
 } from '../world/streaming/types';
-import {
-  loadBuildingHeights25d,
-  type BuildingHeights25dDataset,
-} from '../world/streaming/buildingHeights25d';
+import type { BuildingHeights25dDataset } from '../world/streaming/buildingHeights25d';
 import { latLngToWorldXZ, worldXZToLatLng } from '../world/streaming/labDiagnosticCapture';
 import {
   LAB_PLACE_CATEGORIES,
@@ -148,26 +145,11 @@ export const LabMapModal: React.FC<LabMapModalProps> = ({
     nonce: number;
   } | null>(null);
 
-  const [lazyHeights25d, setLazyHeights25d] = useState<BuildingHeights25dDataset | null>(null);
   const tunnelTpIndexRef = useRef(0);
   const heightAbortRef = useRef<AbortController | null>(null);
   const catalogSaveTimerRef = useRef<number | null>(null);
 
-  const effectiveHeights25d = externalHeights25d ?? lazyHeights25d;
-
-  // Lazily load local 2.5D building heights if parent didn't pass them yet
-  useEffect(() => {
-    if (!open || externalHeights25d || lazyHeights25d) return;
-    const ac = new AbortController();
-    loadBuildingHeights25d(undefined, ac.signal)
-      .then((ds) => {
-        if (!ac.signal.aborted) setLazyHeights25d(ds);
-      })
-      .catch(() => {
-        // Optional enhancement; map still uses OSM heights seamlessly
-      });
-    return () => ac.abort();
-  }, [open, externalHeights25d, lazyHeights25d]);
+  const effectiveHeights25d = externalHeights25d;
 
   const cameraLatLng = useMemo(() => {
     if (!manifest) return { lat: 6.175, lng: -75.606 };

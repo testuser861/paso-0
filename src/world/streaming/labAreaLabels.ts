@@ -314,6 +314,40 @@ export function buildLabAreaIndex(
       const name = (b.name ?? '').trim();
       const styleInfo = formatBuildingStyleLabel(b.styleCode);
       const h25d = lookupBuildingHeight25d(heights25d, tileKey, tile, i);
+      const isBaked25d = b.heightSource === '2.5d';
+      const use25d = options?.use25D !== false;
+      const effectiveHeightM = h25d
+        ? h25d.heightM
+        : isBaked25d && !use25d && b.osmHeightDm !== undefined
+        ? b.osmHeightDm * 0.1
+        : b.heightDm > 0
+        ? b.heightDm * 0.1
+        : undefined;
+      const effectiveFloors = h25d
+        ? h25d.floors
+        : isBaked25d && !use25d && b.osmFloors !== undefined
+        ? b.osmFloors
+        : b.floors > 0
+        ? b.floors
+        : undefined;
+      const effectiveSource: '2.5d' | 'osm' = h25d
+        ? '2.5d'
+        : isBaked25d && use25d
+        ? '2.5d'
+        : 'osm';
+      const origOsmHeightM =
+        b.osmHeightDm !== undefined && b.osmHeightDm > 0
+          ? b.osmHeightDm * 0.1
+          : b.heightDm > 0
+          ? b.heightDm * 0.1
+          : undefined;
+      const origOsmFloors =
+        b.osmFloors !== undefined && b.osmFloors > 0
+          ? b.osmFloors
+          : b.floors > 0
+          ? b.floors
+          : undefined;
+
       polygons.push({
         id: `${uid}:${tileKey}:${i}`,
         osmId: b.osmId,
@@ -324,11 +358,11 @@ export function buildLabAreaIndex(
         typeLabel: styleInfo.label,
         accentColor: styleInfo.color,
         ...metrics,
-        floors: h25d ? h25d.floors : b.floors > 0 ? b.floors : undefined,
-        heightM: h25d ? h25d.heightM : b.heightDm > 0 ? b.heightDm * 0.1 : undefined,
-        heightSource: h25d ? '2.5d' : 'osm',
-        osmHeightM: b.heightDm > 0 ? b.heightDm * 0.1 : undefined,
-        osmFloors: b.floors > 0 ? b.floors : undefined,
+        floors: effectiveFloors,
+        heightM: effectiveHeightM,
+        heightSource: effectiveSource,
+        osmHeightM: origOsmHeightM,
+        osmFloors: origOsmFloors,
         baseY: Number.isFinite(b.baseYdm) ? b.baseYdm * 0.1 : undefined,
       });
     }

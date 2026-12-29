@@ -52,6 +52,12 @@ export interface TileBuilding {
   name: string;
   /** Local tile polygon [x0, z0, x1, z1, ...] in integer decimeters relative to tile center */
   polyDm: number[];
+  /** Original OSM height (dm) preserved when Google Open Buildings 2.5D is baked into heightDm */
+  osmHeightDm?: number;
+  /** Original OSM floors preserved when Google Open Buildings 2.5D is baked into floors */
+  osmFloors?: number;
+  /** Height source marker ('2.5d' when heightDm/floors are baked from Google Open Buildings 2.5D) */
+  heightSource?: '2.5d' | 'osm';
 }
 
 export interface TileWater {

@@ -240,3 +240,29 @@ test('bundled public/maps/aburra/building_heights_25d.bin.gz decodes cleanly wit
     `Expected >90% coverage, got ${(ds.matchedBuildings / ds.totalBuildings * 100).toFixed(1)}%`
   );
 });
+
+test('baked public/maps/aburra packs contain offline 2.5D heights and preserve OSM fallback', async () => {
+  const { parseMapPack, readMapPackEntryCopy } = await import('./mapPacks');
+  const { restoreOsmBuildingHeightsForTile } = await import('./buildingHeights25d');
+  const packBytes = fs.readFileSync('public/maps/aburra/packs/p_6_7.bin');
+  const parsed = parseMapPack(new Uint8Array(packBytes));
+  const entryName = Array.from(parsed.entries.keys()).find((k) => k.startsWith('tiles/t_'));
+  assert.ok(entryName, 'Expected at least one tile JSON in p_6_7.bin');
+  const tileBytes = readMapPackEntryCopy(parsed, entryName);
+  assert.ok(tileBytes, `Expected readable entry ${entryName} in p_6_7.bin`);
+  const tile = JSON.parse(zlib.gunzipSync(Buffer.from(tileBytes)).toString('utf8'));
+  const bakedCount = tile.buildings.filter(
+    (b: { heightSource?: string; osmHeightDm?: number }) =>
+      b.heightSource === '2.5d' && typeof b.osmHeightDm === 'number'
+  ).length;
+  assert.ok(bakedCount > 0, `Expected baked 2.5D buildings in ${entryName}`);
+
+  // Hover index reads baked 2.5D directly without needing runtime BH25 dataset
+  const idx = buildLabAreaIndex([{ tileKey: tile.id, tile }], { use25D: true });
+  const bPoly = idx.polygons.find((p) => p.kind === 'building' && p.heightSource === '2.5d');
+  assert.ok(bPoly, 'Expected labAreaLabels to detect baked 2.5D building');
+
+  // Restoring raw OSM heights works 100% offline from preserved fields
+  const restored = restoreOsmBuildingHeightsForTile(tile);
+  assert.equal(restored.restoredCount, bakedCount);
+});

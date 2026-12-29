@@ -101,6 +101,7 @@ import type { TileTunnelDiagnostics } from '../world/streaming/tunnelDiagnostics
 import { sampleHeightGridBilinear } from '../world/streaming/aburraReaders';
 import {
   applyBuildingHeights25dToTile,
+  restoreOsmBuildingHeightsForTile,
   type BuildingHeights25dDataset,
 } from '../world/streaming/buildingHeights25d';
 import type { AburraLatLng, DecodedGraphBin, DecodedHeightGrid, SupertileRing, TileData, TileRing } from '../world/streaming/types';
@@ -641,7 +642,7 @@ export class AburraStreamingWorld {
   private labBuildingsVisible = true;
   private labTreesVisible = true;
   private buildingHeights25d: BuildingHeights25dDataset | null = null;
-  private use25DBuildingHeights = false;
+  private use25DBuildingHeights = true;
   private invariantOverlayTileKey: string | null = null;
   private invariantOverlayCounts: Partial<Record<InvariantId, number>> = {};
   private readonly raycastScratch = new THREE.Raycaster();
@@ -1328,7 +1329,7 @@ export class AburraStreamingWorld {
         ? this.streamer.getTileSourceHash(key)
         : '';
     const isExp = this.isTileExperimental(key);
-    const heightsTag = with25d.applied ? '25d' : '';
+    const heightsTag = with25d.cacheTag;
     const cacheKey = computeGeometryCacheKey(
       ring,
       key,
@@ -3311,12 +3312,23 @@ export class AburraStreamingWorld {
     this.tileRigs.forEach((rig) => this.applyLabVisibilityToRig(rig));
   }
 
-  private applyActiveBuildingHeights25d(tile: TileData, key: string): { tile: TileData; applied: boolean } {
-    if (!this.use25DBuildingHeights || !this.buildingHeights25d) {
-      return { tile, applied: false };
+  private applyActiveBuildingHeights25d(
+    tile: TileData,
+    key: string
+  ): { tile: TileData; applied: boolean; cacheTag: string } {
+    if (!this.use25DBuildingHeights) {
+      const restored = restoreOsmBuildingHeightsForTile(tile);
+      return {
+        tile: restored.tile,
+        applied: false,
+        cacheTag: restored.restoredCount > 0 ? 'osm' : '',
+      };
     }
-    const res = applyBuildingHeights25dToTile(tile, this.buildingHeights25d, key);
-    return { tile: res.tile, applied: res.appliedCount > 0 };
+    if (this.buildingHeights25d) {
+      const res = applyBuildingHeights25dToTile(tile, this.buildingHeights25d, key);
+      return { tile: res.tile, applied: res.appliedCount > 0, cacheTag: '' };
+    }
+    return { tile, applied: false, cacheTag: '' };
   }
 
   setBuildingHeights25dDataset(dataset: BuildingHeights25dDataset | null): void {
@@ -3332,8 +3344,8 @@ export class AburraStreamingWorld {
   }
 
   /**
-   * Lab Mode toggle: enables or disables Google Open Buildings 2.5D height overrides
-   * on mounted tiles without mutating baked tile files or the normal geometry cache.
+   * Default is ON (Google Open Buildings 2.5D heights are baked offline directly into map packs).
+   * Lab Mode can toggle OFF to compare against preserved raw OSM heights stored inside each tile.
    */
   setUse25DBuildingHeights(enabled: boolean, activeTileKey?: string, rebuild = true): void {
     const changed = this.use25DBuildingHeights !== enabled;
@@ -3343,7 +3355,7 @@ export class AburraStreamingWorld {
     if (mountedKeys.length > 0) {
       this.rebuildAffectedTiles(mountedKeys, {
         priorityKey: activeTileKey,
-        useCache: !enabled,
+        useCache: enabled,
       });
     }
   }

@@ -750,14 +750,12 @@ export const LabModeOverlay: React.FC<LabModeOverlayProps> = ({
             <span className="flex flex-col items-start text-left leading-tight">
               <span className="flex items-center gap-2">
                 <Building2 className="w-4 h-4" />
-                <span>Alturas Google 2.5D</span>
+                <span>Alturas 2.5D bakeadas</span>
               </span>
               <span className="text-[10px] font-normal text-slate-300/80 pl-6 tabular-nums">
-                {snapshot.heights25dLoaded
+                {snapshot.heights25dTotalCount > 0
                   ? `${snapshot.heights25dYear} · ${Math.round((snapshot.heights25dMatchedCount / Math.max(1, snapshot.heights25dTotalCount)) * 100)}% edificios`
-                  : snapshot.heights25dLoading
-                    ? 'Cargando dataset…'
-                    : 'No disponible'}
+                  : `${snapshot.heights25dYear} · Local offline`}
               </span>
             </span>
             <span

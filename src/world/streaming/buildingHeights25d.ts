@@ -428,10 +428,15 @@ export function applyBuildingHeights25dToTile(
     const hDm = entry.heightsDm[i];
     if (hDm > 0) {
       appliedCount++;
+      const origHeightDm = b.osmHeightDm ?? b.heightDm;
+      const origFloors = b.osmFloors ?? b.floors;
       nextBuildings[i] = {
         ...b,
         heightDm: hDm,
         floors: heightDmToFloors25d(hDm),
+        osmHeightDm: origHeightDm,
+        osmFloors: origFloors,
+        heightSource: '2.5d',
       };
     } else {
       nextBuildings[i] = b;
@@ -448,6 +453,44 @@ export function applyBuildingHeights25dToTile(
       buildings: nextBuildings,
     },
     appliedCount,
+  };
+}
+
+/**
+ * Restores original OSM building heights preserved in baked tiles (osmHeightDm/osmFloors).
+ * Used only when a Lab Mode user toggles baked 2.5D heights OFF to compare against raw OSM.
+ */
+export function restoreOsmBuildingHeightsForTile(
+  tile: TileData
+): { tile: TileData; restoredCount: number } {
+  if (tile.buildings.length === 0) {
+    return { tile, restoredCount: 0 };
+  }
+  let restoredCount = 0;
+  const nextBuildings: TileBuilding[] = new Array(tile.buildings.length);
+  for (let i = 0; i < tile.buildings.length; i++) {
+    const b = tile.buildings[i];
+    if (b.heightSource === '2.5d' && b.osmHeightDm !== undefined) {
+      restoredCount++;
+      nextBuildings[i] = {
+        ...b,
+        heightDm: b.osmHeightDm,
+        floors: b.osmFloors ?? b.floors,
+        heightSource: 'osm',
+      };
+    } else {
+      nextBuildings[i] = b;
+    }
+  }
+  if (restoredCount === 0) {
+    return { tile, restoredCount: 0 };
+  }
+  return {
+    tile: {
+      ...tile,
+      buildings: nextBuildings,
+    },
+    restoredCount,
   };
 }
 
