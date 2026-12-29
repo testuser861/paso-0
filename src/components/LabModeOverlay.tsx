@@ -33,6 +33,7 @@ import {
   SlidersHorizontal,
   Sparkles,
   Spline,
+  Tag,
   Trash2,
   Trees,
   Undo2,
@@ -57,7 +58,7 @@ import { latLngToWorldXZ } from '../world/streaming/labDiagnosticCapture';
 import { parseTileEditFileJson, type RoadClassId } from '../world/streaming/roadEdits';
 import type { AburraManifest } from '../world/streaming/types';
 import { INVARIANT_COLORS, type InvariantId } from '../world/streaming/redVialAudit';
-import { LabCoverageMap } from './LabCoverageMap';
+import { LabMapModal } from './LabMapModal';
 
 interface LabModeOverlayProps {
   controller: LabModeController;
@@ -119,9 +120,7 @@ export const LabModeOverlay: React.FC<LabModeOverlayProps> = ({
   manifest,
   onExit,
 }) => {
-  const [tileInput, setTileInput] = useState(snapshot.activeTileKey);
   const [openMenu, setOpenMenu] = useState<'none' | 'map' | 'view' | 'changes' | 'capture'>('none');
-  const [mapSubTab, setMapSubTab] = useState<'zona' | 'testeo'>('zona');
   const [showSnapOptions, setShowSnapOptions] = useState(false);
   const [showBuildCustom, setShowBuildCustom] = useState(false);
   const [showHeightsPanel, setShowHeightsPanel] = useState(false);
@@ -130,9 +129,30 @@ export const LabModeOverlay: React.FC<LabModeOverlayProps> = ({
   const [diagnosticCapture, setDiagnosticCapture] = useState<LabDiagnosticCaptureResult | null>(null);
   const [captureFeedback, setCaptureFeedback] = useState<string | null>(null);
   const [capturing, setCapturing] = useState(false);
-  const minimapCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const tunnelTpIndexRef = useRef(0);
+  const areaTooltipRef = useRef<HTMLDivElement | null>(null);
+
+  // Move hovered area tooltip smoothly without triggering React re-renders per mousemove
+  useEffect(() => {
+    const applyPos = (pos: { x: number; y: number } | null) => {
+      const el = areaTooltipRef.current;
+      if (!el || !pos) return;
+      const w = el.offsetWidth || 260;
+      const h = el.offsetHeight || 96;
+      const pad = 12;
+      const offset = 16;
+      let tx = pos.x + offset;
+      let ty = pos.y + offset;
+      if (tx + w + pad > window.innerWidth) {
+        tx = Math.max(pad, pos.x - w - offset);
+      }
+      if (ty + h + pad > window.innerHeight - 80) {
+        ty = Math.max(pad, pos.y - h - offset);
+      }
+      el.style.transform = `translate3d(${Math.round(tx)}px, ${Math.round(ty)}px, 0)`;
+    };
+    return controller.subscribeAreaCursor(applyPos);
+  }, [controller, snapshot.hoveredArea?.id]);
 
   const handleTakeDiagnosticCapture = (mode: LabCaptureMode = 'all') => {
     setCapturing(true);
@@ -216,7 +236,8 @@ export const LabModeOverlay: React.FC<LabModeOverlayProps> = ({
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement) return;
+      if (openMenu === 'map') return;
       if (e.code === 'KeyP' && !e.ctrlKey && !e.metaKey && !e.altKey) {
         e.preventDefault();
         handleTakeDiagnosticCapture();
@@ -232,10 +253,6 @@ export const LabModeOverlay: React.FC<LabModeOverlayProps> = ({
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
   });
-
-  useEffect(() => {
-    setTileInput(snapshot.activeTileKey);
-  }, [snapshot.activeTileKey]);
 
   const editedTileSet = useMemo(() => new Set(snapshot.editFiles.map((f) => f.tileId)), [snapshot.editFiles]);
   const undownloadedSet = useMemo(() => new Set(snapshot.undownloadedTiles), [snapshot.undownloadedTiles]);
@@ -270,15 +287,6 @@ export const LabModeOverlay: React.FC<LabModeOverlayProps> = ({
       .filter((tp) => tp.tileKey !== null);
   }, [manifest]);
 
-  const handleCycleTunnelTeleport = () => {
-    if (tunnelDepressedTeleports.length === 0) return;
-    const idx = tunnelTpIndexRef.current % tunnelDepressedTeleports.length;
-    const chosen = tunnelDepressedTeleports[idx];
-    tunnelTpIndexRef.current = (idx + 1) % tunnelDepressedTeleports.length;
-    void controller.jumpToLatLng(chosen.lat, chosen.lng, chosen.nombre);
-    setOpenMenu('none');
-  };
-
   const totalChangesCount = useMemo(() => {
     let total = 0;
     for (const f of snapshot.editFiles) {
@@ -286,65 +294,6 @@ export const LabModeOverlay: React.FC<LabModeOverlayProps> = ({
     }
     return total;
   }, [snapshot.editFiles]);
-
-  // Draw interactive tile minimap when the Map popover is open on the Zona tab
-  useEffect(() => {
-    if (openMenu !== 'map' || mapSubTab !== 'zona' || !manifest || !minimapCanvasRef.current) return;
-    const canvas = minimapCanvasRef.current;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-    const cols = manifest.cols;
-    const rows = manifest.rows;
-    const cellW = canvas.width / cols;
-    const cellH = canvas.height / rows;
-    ctx.fillStyle = '#0f172a';
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-
-    for (const [key] of Object.entries(manifest.tiles)) {
-      const m = /^(-?\d+)_(-?\d+)$/.exec(key);
-      if (!m) continue;
-      const ix = Number(m[1]);
-      const iz = Number(m[2]);
-      if (ix < 0 || ix >= cols || iz < 0 || iz >= rows) continue;
-      if (key === snapshot.activeTileKey) {
-        ctx.fillStyle = '#38bdf8';
-      } else if (editedTileSet.has(key)) {
-        ctx.fillStyle = '#fbbf24';
-      } else {
-        ctx.fillStyle = '#243b5a';
-      }
-      ctx.fillRect(ix * cellW + 0.5, iz * cellH + 0.5, Math.max(1, cellW - 1), Math.max(1, cellH - 1));
-    }
-
-    ctx.strokeStyle = 'rgba(255,255,255,0.08)';
-    ctx.lineWidth = 0.5;
-    for (let c = 0; c <= cols; c += 5) {
-      ctx.beginPath();
-      ctx.moveTo(c * cellW, 0);
-      ctx.lineTo(c * cellW, canvas.height);
-      ctx.stroke();
-    }
-    for (let r = 0; r <= rows; r += 5) {
-      ctx.beginPath();
-      ctx.moveTo(0, r * cellH);
-      ctx.lineTo(canvas.width, r * cellH);
-      ctx.stroke();
-    }
-  }, [openMenu, mapSubTab, manifest, snapshot.activeTileKey, editedTileSet]);
-
-  const handleMinimapClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
-    if (!manifest || !minimapCanvasRef.current) return;
-    const rect = minimapCanvasRef.current.getBoundingClientRect();
-    const u = (e.clientX - rect.left) / rect.width;
-    const v = (e.clientY - rect.top) / rect.height;
-    const ix = Math.floor(u * manifest.cols);
-    const iz = Math.floor(v * manifest.rows);
-    const key = `${ix}_${iz}`;
-    if (manifest.tiles[key]) {
-      void controller.jumpToTile(key);
-      setOpenMenu('none');
-    }
-  };
 
   const triggerJsonDownload = (fileName: string, json: string) => {
     const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
@@ -577,186 +526,72 @@ export const LabModeOverlay: React.FC<LabModeOverlayProps> = ({
         </div>
       )}
 
-      {/* Map / Jump Popover */}
-      {openMenu === 'map' && (
+      {/* Floating 3D Area Hover Tooltip (buildings, plazas, parks, courts, POIs, water) */}
+      {openMenu !== 'map' && snapshot.showAreaLabels && snapshot.hoveredArea && (
         <div
-          data-testid="lab-map-popover"
-          className={`fixed top-18 left-4 w-72 max-h-[82vh] overflow-y-auto p-4 space-y-3 ${panelClass}`}
-          onPointerDown={stopProp}
-          onWheel={stopProp}
+          ref={areaTooltipRef}
+          data-testid="lab-area-hover-tooltip"
+          role="tooltip"
+          style={{
+            transform: snapshot.hoveredAreaCursor
+              ? `translate3d(${Math.round(snapshot.hoveredAreaCursor.x + 16)}px, ${Math.round(snapshot.hoveredAreaCursor.y + 16)}px, 0)`
+              : 'translate3d(-9999px, -9999px, 0)',
+          }}
+          className="fixed top-0 left-0 z-[75] pointer-events-none max-w-[280px] rounded-xl bg-[#0a111d]/92 backdrop-blur-md border border-white/15 shadow-2xl overflow-hidden text-slate-100"
         >
-          <div className="flex items-center justify-between">
-            <h3 className="text-sm font-bold text-white">
-              {mapSubTab === 'zona' ? 'Ir a una zona' : 'Cobertura de testeo'}
-            </h3>
-            <button
-              type="button"
-              onClick={() => setOpenMenu('none')}
-              className="p-1 rounded-lg hover:bg-white/10 text-slate-300 cursor-pointer"
-              aria-label="Cerrar mapa"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-
-          <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-black/40 border border-white/10">
-            <button
-              type="button"
-              data-testid="lab-map-tab-zona"
-              onClick={() => setMapSubTab('zona')}
-              className={`py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
-                mapSubTab === 'zona'
-                  ? 'bg-sky-500/30 text-sky-100 border border-sky-400/50'
-                  : 'text-slate-400 hover:text-slate-200 border border-transparent'
-              }`}
-            >
-              Ir a zona
-            </button>
-            <button
-              type="button"
-              data-testid="lab-map-tab-testeo"
-              onClick={() => setMapSubTab('testeo')}
-              className={`py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
-                mapSubTab === 'testeo'
-                  ? 'bg-emerald-500/30 text-emerald-100 border border-emerald-400/50'
-                  : 'text-slate-400 hover:text-slate-200 border border-transparent'
-              }`}
-            >
-              Testeo
-            </button>
-          </div>
-
-          {mapSubTab === 'testeo' ? (
-            <LabCoverageMap
-              manifest={manifest}
-              activeTileKey={snapshot.activeTileKey}
-              onJumpToTile={(key) => {
-                void controller.jumpToTile(key);
-                setOpenMenu('none');
-              }}
+          <div className="flex items-stretch">
+            <div
+              className="w-1 shrink-0"
+              style={{ backgroundColor: snapshot.hoveredArea.accentColor }}
             />
-          ) : (
-          <>
-          <div className="space-y-1.5">
-            <label htmlFor="lab-region-tp-select" className="text-[11px] font-semibold text-slate-300 block">
-              Áreas clave del mapa
-            </label>
-            <select
-              id="lab-region-tp-select"
-              data-testid="lab-region-tp-select"
-              value=""
-              disabled={snapshot.loadingTile || regionTeleports.length === 0}
-              onChange={(e) => {
-                const chosen = regionTeleports.find((tp) => tp.id === e.target.value);
-                if (chosen) {
-                  void controller.jumpToLatLng(chosen.lat, chosen.lng, chosen.nombre);
-                  setOpenMenu('none');
-                }
-              }}
-              className="w-full px-3 py-2 rounded-xl bg-black/40 border border-white/15 text-xs text-white focus:border-sky-400 outline-none cursor-pointer disabled:opacity-50"
-            >
-              <option value="" disabled>
-                Elegir sector para hacer TP…
-              </option>
-              {regionTeleports.map((tp) => (
-                <option key={tp.id} value={tp.id}>
-                  {tp.nombre}
-                  {tp.tileKey ? ` (${tp.tileKey})` : ''}
-                </option>
-              ))}
-            </select>
+            <div className="px-3 py-2 space-y-1 min-w-0">
+              <div
+                className={`text-xs font-bold leading-snug break-words ${
+                  snapshot.hoveredArea.isUnnamed ? 'text-slate-200' : 'text-white'
+                }`}
+              >
+                {snapshot.hoveredArea.title}
+              </div>
+              <div className="text-[11px] text-slate-300 leading-snug tabular-nums">
+                {snapshot.hoveredArea.subtitle}
+              </div>
+              {snapshot.hoveredArea.nearbyPois.length > 0 && (
+                <div className="pt-1 border-t border-white/10 space-y-0.5">
+                  <div className="text-[10px] font-semibold text-slate-400">
+                    Cerca / en esta área:
+                  </div>
+                  {snapshot.hoveredArea.nearbyPois.map((poi, idx) => (
+                    <div key={`${poi.name}-${idx}`} className="text-[10px] text-slate-200 truncate">
+                      {poi.name} <span className="text-slate-400">· {poi.typeLabel}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
           </div>
-
-          <div className="space-y-1.5">
-            <label htmlFor="lab-tunnel-tp-select" className="text-[11px] font-semibold text-slate-300 block">
-              Túneles y deprimidos
-            </label>
-            <button
-              type="button"
-              data-testid="lab-tp-tunnels-btn"
-              disabled={snapshot.loadingTile || tunnelDepressedTeleports.length === 0}
-              onClick={handleCycleTunnelTeleport}
-              title="Teletransportarse al siguiente lugar con túneles o deprimidos"
-              className="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-xl bg-indigo-500/25 hover:bg-indigo-500/40 border border-indigo-400/45 text-xs font-semibold text-indigo-100 transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50"
-            >
-              <Compass className="w-3.5 h-3.5 shrink-0" />
-              <span>Ir a túnel / deprimido</span>
-            </button>
-            <select
-              id="lab-tunnel-tp-select"
-              data-testid="lab-tunnel-tp-select"
-              value=""
-              disabled={snapshot.loadingTile || tunnelDepressedTeleports.length === 0}
-              onChange={(e) => {
-                const idx = tunnelDepressedTeleports.findIndex((tp) => tp.id === e.target.value);
-                if (idx >= 0) {
-                  const chosen = tunnelDepressedTeleports[idx];
-                  tunnelTpIndexRef.current = (idx + 1) % tunnelDepressedTeleports.length;
-                  void controller.jumpToLatLng(chosen.lat, chosen.lng, chosen.nombre);
-                  setOpenMenu('none');
-                }
-              }}
-              className="w-full px-3 py-2 rounded-xl bg-black/40 border border-white/15 text-xs text-white focus:border-indigo-400 outline-none cursor-pointer disabled:opacity-50"
-            >
-              <option value="" disabled>
-                Elegir túnel o deprimido…
-              </option>
-              {tunnelDepressedTeleports.map((tp) => (
-                <option key={tp.id} value={tp.id}>
-                  {tp.nombre}
-                  {tp.tileKey ? ` (${tp.tileKey})` : ''}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <form
-            className="flex items-center gap-2"
-            onSubmit={(e) => {
-              e.preventDefault();
-              void controller.jumpToTile(tileInput);
-              setOpenMenu('none');
-            }}
-          >
-            <input
-              type="text"
-              value={tileInput}
-              onChange={(e) => setTileInput(e.target.value)}
-              placeholder="Ej. 22_40"
-              className="flex-1 min-w-0 px-3 py-2 rounded-xl bg-black/40 border border-white/15 text-sm text-white placeholder:text-slate-400 tabular-nums focus:border-sky-400 outline-none"
-              aria-label="Número de zona"
-            />
-            <button
-              type="submit"
-              disabled={snapshot.loadingTile}
-              className="px-4 py-2 rounded-xl bg-sky-500 hover:bg-sky-400 text-sm font-semibold text-white transition-colors cursor-pointer whitespace-nowrap shrink-0"
-            >
-              {snapshot.loadingTile ? '…' : 'Ir'}
-            </button>
-          </form>
-
-          <canvas
-            ref={minimapCanvasRef}
-            width={240}
-            height={300}
-            onClick={handleMinimapClick}
-            className="w-full h-auto rounded-xl border border-white/15 cursor-crosshair block"
-          />
-          <div className="flex items-center justify-center gap-4 text-[11px] text-slate-300">
-            <span className="flex items-center gap-1.5">
-              <span className="w-2.5 h-2.5 rounded-sm bg-sky-400 inline-block" /> Actual
-            </span>
-            <span className="flex items-center gap-1.5">
-              <span className="w-2.5 h-2.5 rounded-sm bg-amber-400 inline-block" /> Editada
-            </span>
-            <span className="flex items-center gap-1.5">
-              <span className="w-2.5 h-2.5 rounded-sm bg-[#243b5a] inline-block" /> Mapa
-            </span>
-          </div>
-          </>
-          )}
         </div>
       )}
+
+      {/* Full-Screen Google Maps Lab Modal */}
+      <LabMapModal
+        open={openMenu === 'map'}
+        manifest={manifest}
+        activeTileKey={snapshot.activeTileKey}
+        cameraX={snapshot.cameraX}
+        cameraZ={snapshot.cameraZ}
+        editedTileSet={editedTileSet}
+        loadingTile={snapshot.loadingTile}
+        regionTeleports={regionTeleports}
+        tunnelDepressedTeleports={tunnelDepressedTeleports}
+        onClose={() => setOpenMenu('none')}
+        onJumpToTile={(key) => {
+          void controller.jumpToTile(key);
+        }}
+        onJumpToLatLng={(lat, lng, label) => {
+          void controller.jumpToLatLng(lat, lng, label);
+        }}
+        getOsmAreaAtWorldXZ={(wx, wz) => controller.getAreaAtWorldXZ(wx, wz)}
+      />
 
       {/* Capture Mode Popover */}
       {openMenu === 'capture' && (
@@ -884,6 +719,21 @@ export const LabModeOverlay: React.FC<LabModeOverlayProps> = ({
               <span>Pendiente</span>
             </button>
           </div>
+
+          <button
+            type="button"
+            data-testid="lab-toggle-area-labels-btn"
+            aria-pressed={snapshot.showAreaLabels}
+            onClick={() => controller.toggleAreaLabels()}
+            className={`w-full flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl border text-xs font-semibold transition-all cursor-pointer ${
+              snapshot.showAreaLabels
+                ? 'bg-sky-500/25 border-sky-400/70 text-white'
+                : 'bg-white/5 border-white/15 text-slate-300 hover:bg-white/10'
+            }`}
+          >
+            <Tag className="w-4 h-4" />
+            <span>{snapshot.showAreaLabels ? 'Etiquetas al pasar el cursor: Sí' : 'Etiquetas al pasar el cursor: No'}</span>
+          </button>
 
           <button
             type="button"

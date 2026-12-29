@@ -97,7 +97,13 @@ import {
   type ModularRoadSegment,
   type WorldBuildingFootprint,
 } from '../world/streaming/labTools';
-import type { TileRail, TileWater } from '../world/streaming/types';
+import {
+  buildLabAreaIndex,
+  findHoveredLabArea,
+  type LabAreaIndex,
+  type LabHoveredAreaInfo,
+} from '../world/streaming/labAreaLabels';
+import type { TileData, TileRail, TileWater } from '../world/streaming/types';
 import type { InvariantId } from '../world/streaming/redVialAudit';
 
 export interface LabUiSnapshot {
@@ -126,6 +132,9 @@ export interface LabUiSnapshot {
   treesVisible: boolean;
   showTileBorders: boolean;
   showSlopeColors: boolean;
+  showAreaLabels: boolean;
+  hoveredArea: LabHoveredAreaInfo | null;
+  hoveredAreaCursor: { x: number; y: number } | null;
   hoveredRoad: LabWorldRoad | null;
   selectedRoad: LabWorldRoad | null;
   selectedNodeIndex: number | null;
@@ -212,10 +221,15 @@ export class LabModeController {
   // Cached scene snapshot for responsive snapping/picking
   private cachedRoads: LabWorldRoad[] = [];
   private cachedBuildings: WorldBuildingFootprint[] = [];
+  private cachedAreaIndex: LabAreaIndex = { polygons: [], pois: [], waterLines: [] };
   private lastCacheRefreshMs = 0;
   private activeTileKey = '0_0';
 
   // Selection & drawing state
+  private showAreaLabels = true;
+  private hoveredArea: LabHoveredAreaInfo | null = null;
+  private hoveredAreaCursor: { x: number; y: number } | null = null;
+  private readonly areaCursorListeners = new Set<(pos: { x: number; y: number } | null) => void>();
   private hoveredRoad: LabWorldRoad | null = null;
   private hoveredSegment: ModularRoadSegment | null = null;
   private hoveredHandle: { kind: 'node' | 'mid'; index: number } | null = null;
@@ -259,6 +273,7 @@ export class LabModeController {
   private readonly bordersGroup = new THREE.Group();
   private readonly slopeGroup = new THREE.Group();
   private readonly roadHighlightGroup = new THREE.Group();
+  private readonly areaHighlightGroup = new THREE.Group();
   private readonly optimisticOverlayGroup = new THREE.Group();
   private readonly ghostGroup = new THREE.Group();
   private readonly handlesGroup = new THREE.Group();
@@ -316,6 +331,20 @@ export class LabModeController {
     color: 0xfbbf24,
     transparent: true,
     opacity: 0.55,
+  });
+  private readonly matAreaOutline = new THREE.LineBasicMaterial({
+    color: 0x38bdf8,
+    transparent: true,
+    opacity: 0.95,
+    depthTest: false,
+  });
+  private readonly matAreaPoint = new THREE.MeshBasicMaterial({
+    color: 0x38bdf8,
+    transparent: true,
+    opacity: 0.72,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+    depthTest: false,
   });
 
   private readonly matOptimisticRoad = new THREE.MeshBasicMaterial({
@@ -389,6 +418,7 @@ export class LabModeController {
       this.bordersGroup,
       this.slopeGroup,
       this.roadHighlightGroup,
+      this.areaHighlightGroup,
       this.optimisticOverlayGroup,
       this.ghostGroup,
       this.handlesGroup,
@@ -473,6 +503,7 @@ export class LabModeController {
             child.material === this.matNodeHandle ||
             child.material === this.matNodeSelected ||
             child.material === this.matMidHandle ||
+            child.material === this.matAreaPoint ||
             this.slopeMats.includes(child.material);
           if (!isShared) child.material.dispose();
         }
@@ -1184,6 +1215,13 @@ export class LabModeController {
     const snap = this.adapter.world.getLabSceneSnapshot();
     this.cachedRoads = snap.roads;
     this.cachedBuildings = snap.buildings;
+    const areaTiles: Array<{ tileKey: string; tile: TileData }> = [];
+    for (let i = 0; i < snap.nearTileKeys.length; i++) {
+      const tk = snap.nearTileKeys[i];
+      const tile = this.adapter.streamer.getTile(tk);
+      if (tile) areaTiles.push({ tileKey: tk, tile });
+    }
+    this.cachedAreaIndex = buildLabAreaIndex(areaTiles);
   }
 
   private getSelectedRoad(): LabWorldRoad | null {
@@ -1348,6 +1386,76 @@ export class LabModeController {
     this.slopeGroup.visible = this.showSlopeColors;
     if (this.showSlopeColors) this.rebuildSlopeOverlay();
     this.emitSnapshot(true);
+  }
+
+  toggleAreaLabels(): void {
+    this.showAreaLabels = !this.showAreaLabels;
+    if (!this.showAreaLabels) {
+      this.clearAreaHover();
+    }
+    this.emitSnapshot(true);
+  }
+
+  subscribeAreaCursor(listener: (pos: { x: number; y: number } | null) => void): () => void {
+    this.areaCursorListeners.add(listener);
+    listener(this.hoveredAreaCursor);
+    return () => {
+      this.areaCursorListeners.delete(listener);
+    };
+  }
+
+  private emitAreaCursor(pos: { x: number; y: number } | null): void {
+    this.hoveredAreaCursor = pos;
+    this.areaCursorListeners.forEach((fn) => fn(pos));
+  }
+
+  clearAreaHover(): void {
+    const hadArea = this.hoveredArea !== null;
+    this.hoveredArea = null;
+    this.emitAreaCursor(null);
+    this.clearGroup(this.areaHighlightGroup);
+    if (hadArea) {
+      this.emitSnapshot(false);
+    }
+  }
+
+  getAreaAtWorldXZ(wx: number, wz: number): LabHoveredAreaInfo | null {
+    return findHoveredLabArea(wx, wz, this.cachedAreaIndex);
+  }
+
+  private rebuildAreaHighlight(): void {
+    this.clearGroup(this.areaHighlightGroup);
+    const area = this.hoveredArea;
+    if (!area || !this.showAreaLabels) return;
+
+    this.matAreaOutline.color.set(area.accentColor);
+    this.matAreaPoint.color.set(area.accentColor);
+
+    if (area.outlineXZ && area.outlineXZ.length >= 6) {
+      const n = area.outlineXZ.length >> 1;
+      const verts = new Float32Array(n * 3);
+      for (let i = 0; i < n; i++) {
+        const x = area.outlineXZ[i * 2];
+        const z = area.outlineXZ[i * 2 + 1];
+        const y = this.sampleTerrainY(x, z) + 0.75;
+        verts[i * 3] = x;
+        verts[i * 3 + 1] = y;
+        verts[i * 3 + 2] = z;
+      }
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.BufferAttribute(verts, 3));
+      const loop = new THREE.LineLoop(geo, this.matAreaOutline);
+      loop.renderOrder = 36;
+      this.areaHighlightGroup.add(loop);
+    } else if (area.pointRadiusM && area.pointRadiusM > 0) {
+      const r = Math.max(3, area.pointRadiusM);
+      const geo = new THREE.RingGeometry(Math.max(1, r - 0.9), r, 28);
+      geo.rotateX(-Math.PI / 2);
+      const ring = new THREE.Mesh(geo, this.matAreaPoint);
+      ring.position.set(area.centerX, this.sampleTerrainY(area.centerX, area.centerZ) + 0.85, area.centerZ);
+      ring.renderOrder = 36;
+      this.areaHighlightGroup.add(ring);
+    }
   }
 
   setTerrainBrushMode(mode: LabTerrainBrushMode): void {
@@ -1982,6 +2090,7 @@ export class LabModeController {
     if (Math.hypot(dx, dy) > 1.5) this.dragMoved = true;
 
     if (this.pointerMode === 'orbit') {
+      if (this.hoveredArea) this.clearAreaHover();
       this.yaw -= dx * 0.0065;
       this.pitch = clampLabPitch(this.pitch + dy * 0.0065);
       this.topDown = this.pitch > 1.42;
@@ -1989,6 +2098,7 @@ export class LabModeController {
     }
 
     if (this.pointerMode === 'pan') {
+      if (this.hoveredArea) this.clearAreaHover();
       const scale = this.distance * 0.0014;
       const rightX = Math.cos(this.yaw);
       const rightZ = -Math.sin(this.yaw);
@@ -2006,7 +2116,23 @@ export class LabModeController {
 
   private processPointerMoveWork(clientX: number, clientY: number, shiftKey: boolean): void {
     const worldHit = this.raycastPoint(clientX, clientY);
-    if (!worldHit) return;
+    if (!worldHit) {
+      if (this.hoveredArea) this.clearAreaHover();
+      return;
+    }
+
+    if (this.showAreaLabels && !this.terrainDragging && !this.freehandDragging && this.pointerMode === 'none') {
+      const nextArea = findHoveredLabArea(worldHit.x, worldHit.z, this.cachedAreaIndex);
+      const areaChanged = (nextArea?.id ?? null) !== (this.hoveredArea?.id ?? null);
+      this.hoveredArea = nextArea;
+      this.emitAreaCursor(nextArea ? { x: clientX, y: clientY } : null);
+      if (areaChanged) {
+        this.rebuildAreaHighlight();
+        this.emitSnapshot(false);
+      }
+    } else if (this.hoveredArea) {
+      this.clearAreaHover();
+    }
 
     if (this.tool === 'terrain') {
       this.brushRingMesh.visible = true;
@@ -3078,6 +3204,9 @@ export class LabModeController {
       treesVisible: this.treesVisible,
       showTileBorders: this.showTileBorders,
       showSlopeColors: this.showSlopeColors,
+      showAreaLabels: this.showAreaLabels,
+      hoveredArea: this.hoveredArea,
+      hoveredAreaCursor: this.hoveredAreaCursor,
       hoveredRoad: this.hoveredRoad,
       selectedRoad: this.getSelectedRoad(),
       selectedNodeIndex: this.selectedNodeIndex,
@@ -3120,9 +3249,11 @@ export class LabModeController {
     this.clearGroup(this.bordersGroup);
     this.clearGroup(this.slopeGroup);
     this.clearGroup(this.roadHighlightGroup);
+    this.clearGroup(this.areaHighlightGroup);
     this.clearGroup(this.ghostGroup);
     this.clearGroup(this.handlesGroup);
     this.clearGroup(this.guideGroup);
+    this.areaCursorListeners.clear();
     this.sharedNodeHandleGeo.dispose();
     this.sharedMidHandleGeo.dispose();
     for (const m of this.slopeMats) m.dispose();
@@ -3141,6 +3272,8 @@ export class LabModeController {
     this.matGuideLine.dispose();
     this.matTileBorderMain.dispose();
     this.matTileBorderNbr.dispose();
+    this.matAreaOutline.dispose();
+    this.matAreaPoint.dispose();
     this.matOptimisticRoad.dispose();
     this.matOptimisticErase.dispose();
     this.matPreviewPillarClear.dispose();

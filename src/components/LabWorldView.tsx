@@ -168,7 +168,10 @@ export const LabWorldView: React.FC<LabWorldViewProps> = ({
       controller.handlePointerDown(e);
     };
     const onPointerMove = (e: PointerEvent) => {
-      if (!pointerDownOnCanvas && !isCanvasTarget(e.target)) return;
+      if (!pointerDownOnCanvas && !isCanvasTarget(e.target)) {
+        controller.clearAreaHover();
+        return;
+      }
       controller.handlePointerMove(e);
     };
     const onPointerUp = (e: PointerEvent) => {
@@ -178,6 +181,7 @@ export const LabWorldView: React.FC<LabWorldViewProps> = ({
     };
     const onPointerCancel = () => {
       pointerDownOnCanvas = false;
+      controller.clearAreaHover();
     };
     const onMouseDown = (e: MouseEvent) => {
       if (e.button === 1 && isCanvasTarget(e.target)) e.preventDefault();
