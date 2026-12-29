@@ -177,7 +177,7 @@ export function stepMotoPhysics(
 
   const curX = lngToX(v.lng);
   const curZ = latToZ(v.lat);
-  getWaterStateAtXZInPlace(curX, curZ, _motoWaterScratch);
+  getWaterStateAtXZInPlace(curX, curZ, _motoWaterScratch, v.bodyY);
   const submergeRefY = v.bodyY ?? surfaceHeightAtXZ(curX, curZ);
   const waterDepth = _motoWaterScratch.inWater
     ? Math.max(0, _motoWaterScratch.waterSurfaceY - submergeRefY)
@@ -216,7 +216,7 @@ export function stepMotoPhysics(
       : 1;
 
   const onRampDeck = getRampRiseAtXZ(curX, curZ) > 0.05;
-  const surface = getSurfaceAtXZ(curX, curZ);
+  const surface = getSurfaceAtXZ(curX, curZ, v.bodyY);
   const surfaceGrip = onRampDeck
     ? 1.04
     : surface === 'asphalt_smooth'

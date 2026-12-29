@@ -2504,7 +2504,7 @@ export function stepPassiveVehiclePhysics(
   const curX = lngToX(v.lng);
   const curZ = latToZ(v.lat);
   const passiveWater = _passiveWaterScratch;
-  getWaterStateAtXZInPlace(curX, curZ, passiveWater);
+  getWaterStateAtXZInPlace(curX, curZ, passiveWater, v.bodyY);
   const subRefY = v.bodyY ?? surfaceHeightAtXZ(curX, curZ);
   const waterDepth = passiveWater.inWater ? Math.max(0, passiveWater.waterSurfaceY - subRefY) : 0;
   const inWaterNow = passiveWater.inWater && waterDepth > 0.25;

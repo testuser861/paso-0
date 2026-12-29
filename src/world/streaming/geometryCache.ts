@@ -17,7 +17,7 @@ import { TileRoadSurfaceIndex } from './roadSurfaceIndex';
  * Increment whenever `aburraGeometry.ts`, `roadJunctions.ts`, or prop placement
  * changes in a way that alters generated tile geometry or props.
  */
-export const GEOMETRY_GENERATOR_VERSION = 95;
+export const GEOMETRY_GENERATOR_VERSION = 96;
 
 export const GEOMETRY_CACHE_DB_NAME = 'aburra-geometry-cache';
 export const GEOMETRY_CACHE_STORE_NAME = 'bundles';
@@ -49,6 +49,7 @@ export interface SerializableSurfaceIndex {
   extraTriCount: number;
   triCellStarts: Int32Array;
   triCellIndices: Int32Array;
+  allowPinchedRoadSlivers?: boolean;
 }
 
 export interface SerializedJunctionCornerSummary {
@@ -214,6 +215,7 @@ export function serializeSurfaceIndex(idx: TileRoadSurfaceIndex): SerializableSu
     extraTriCount: idx.extraTriCount,
     triCellStarts: idx.triCellStarts,
     triCellIndices: idx.triCellIndices,
+    allowPinchedRoadSlivers: idx.allowPinchedRoadSlivers,
   };
 }
 
@@ -241,6 +243,7 @@ export function deserializeSurfaceIndex(raw: SerializableSurfaceIndex): TileRoad
     extraTriCount: raw.extraTriCount,
     triCellStarts: raw.triCellStarts,
     triCellIndices: raw.triCellIndices,
+    allowPinchedRoadSlivers: raw.allowPinchedRoadSlivers,
   });
 }
 

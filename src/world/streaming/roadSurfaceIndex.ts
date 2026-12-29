@@ -207,6 +207,8 @@ export class TileRoadSurfaceIndex {
   readonly extraTriCount: number;
   readonly triCellStarts: Int32Array;
   readonly triCellIndices: Int32Array;
+  /** Experimental: prevent pinched inner-corner road/bridge/sidewalk slivers from falling through to terrain. */
+  readonly allowPinchedRoadSlivers: boolean;
 
   constructor(params: {
     key: string;
@@ -231,6 +233,7 @@ export class TileRoadSurfaceIndex {
     extraTriCount: number;
     triCellStarts: Int32Array;
     triCellIndices: Int32Array;
+    allowPinchedRoadSlivers?: boolean;
   }) {
     this.key = params.key;
     this.ix = params.ix;
@@ -255,6 +258,7 @@ export class TileRoadSurfaceIndex {
     this.extraTriCount = params.extraTriCount;
     this.triCellStarts = params.triCellStarts;
     this.triCellIndices = params.triCellIndices;
+    this.allowPinchedRoadSlivers = Boolean(params.allowPinchedRoadSlivers);
   }
 
   /**
@@ -415,7 +419,36 @@ export class TileRoadSurfaceIndex {
         nx /= nLen;
         ny /= nLen;
         nz /= nLen;
-        if (ny < MIN_DRIVABLE_NORMAL_Y) continue;
+        if (ny < MIN_DRIVABLE_NORMAL_Y) {
+          if (!this.allowPinchedRoadSlivers || ny < 0.05) continue;
+          // Pinched inner-miter sliver on a road/bridge/sidewalk quad: borrow sibling triangle's normal
+          // (or lift ny to MIN_DRIVABLE_NORMAL_Y) so vehicles never fall through to terrain below.
+          const isTri1 = bx === q[off + 6] && bz === q[off + 8];
+          const sAx = q[off], sAy = q[off + 1], sAz = q[off + 2];
+          const sBx = isTri1 ? q[off + 9] : q[off + 6];
+          const sBy = isTri1 ? q[off + 10] : q[off + 7];
+          const sBz = isTri1 ? q[off + 11] : q[off + 8];
+          const sCx = isTri1 ? q[off + 3] : q[off + 9];
+          const sCy = isTri1 ? q[off + 4] : q[off + 10];
+          const sCz = isTri1 ? q[off + 5] : q[off + 11];
+          const se1x = sBx - sAx, se1y = sBy - sAy, se1z = sBz - sAz;
+          const se2x = sCx - sAx, se2y = sCy - sAy, se2z = sCz - sAz;
+          let snx = se1y * se2z - se1z * se2y;
+          let sny = se1z * se2x - se1x * se2z;
+          let snz = se1x * se2y - se1y * se2x;
+          if (sny < 0) {
+            snx = -snx; sny = -sny; snz = -snz;
+          }
+          const snLen = Math.hypot(snx, sny, snz) || 1;
+          snx /= snLen; sny /= snLen; snz /= snLen;
+          if (sny >= MIN_DRIVABLE_NORMAL_Y) {
+            nx = snx; ny = sny; nz = snz;
+          } else {
+            ny = MIN_DRIVABLE_NORMAL_Y;
+            const invN = 1 / (Math.hypot(nx, ny, nz) || 1);
+            nx *= invN; ny *= invN; nz *= invN;
+          }
+        }
 
         if (hasRefY) {
           // Only accept surfaces reachable from refY (rejects overhead viaducts when driving below),
@@ -561,7 +594,12 @@ export class TileRoadSurfaceIndex {
         nx /= nLen;
         ny /= nLen;
         nz /= nLen;
-        if (ny < MIN_DRIVABLE_NORMAL_Y) continue;
+        if (ny < MIN_DRIVABLE_NORMAL_Y) {
+          if (!this.allowPinchedRoadSlivers || ny < 0.05) continue;
+          ny = MIN_DRIVABLE_NORMAL_Y;
+          const invN = 1 / (Math.hypot(nx, ny, nz) || 1);
+          nx *= invN; ny *= invN; nz *= invN;
+        }
 
         const mb = tMeta[ti];
         const kind = mb & 3;
@@ -707,7 +745,8 @@ export function buildTileRoadSurfaceIndex(
   extraTris?: Float32Array,
   extraTriMeta?: Uint8Array,
   extraTriCount = 0,
-  extraTunnelQuads?: Float32Array
+  extraTunnelQuads?: Float32Array,
+  allowPinchedRoadSlivers = false
 ): TileRoadSurfaceIndex {
   const half = tileSizeM * 0.5;
   const gridDim = Math.max(1, Math.ceil(tileSizeM / cellSizeM));
@@ -982,6 +1021,7 @@ export function buildTileRoadSurfaceIndex(
     extraTriCount: finalExtraTriCount,
     triCellStarts,
     triCellIndices,
+    allowPinchedRoadSlivers,
   });
 }
 

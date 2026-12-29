@@ -2085,7 +2085,8 @@ function buildTileNearGeometryBundleInternal(
     junctionBuilt.collisionTris,
     junctionBuilt.collisionMeta,
     junctionBuilt.triCount,
-    tunnelFloorQuads
+    tunnelFloorQuads,
+    useExp
   );
   const retainingWallBuilt = buildRetainingWallsMeshFromPolylines(
     wallPolylines,

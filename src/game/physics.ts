@@ -1313,7 +1313,7 @@ export function stepVehiclePhysics(
 
   const curX = lngToX(v.lng);
   const curZ = latToZ(v.lat);
-  getWaterStateAtXZInPlace(curX, curZ, _vehWaterScratch);
+  getWaterStateAtXZInPlace(curX, curZ, _vehWaterScratch, v.bodyY);
   const subRefY = v.bodyY ?? surfaceHeightAtXZ(curX, curZ);
   const waterDepth = _vehWaterScratch.inWater
     ? Math.max(0, _vehWaterScratch.waterSurfaceY - subRefY)
@@ -1355,7 +1355,7 @@ export function stepVehiclePhysics(
     ? 0
     : 1;
   const onRampDeck = getRampRiseAtXZ(curX, curZ) > 0.05;
-  const surface = getSurfaceAtXZ(curX, curZ);
+  const surface = getSurfaceAtXZ(curX, curZ, v.bodyY);
   const surfaceGrip = onRampDeck
     ? 1.04
     : surface === 'asphalt_smooth'

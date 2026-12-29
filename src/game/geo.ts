@@ -242,10 +242,11 @@ export function getTerrainSlopeXZInPlace(
 export function getTerrainSlopeXZ(
   x: number,
   z: number,
-  heading: number
+  heading: number,
+  refY?: number
 ): { pitch: number; roll: number } {
   const out = { pitch: 0, roll: 0 };
-  getTerrainSlopeXZInPlace(x, z, heading, out);
+  getTerrainSlopeXZInPlace(x, z, heading, out, refY);
   return out;
 }
 
@@ -1444,7 +1445,12 @@ function probeRoadOrSidewalkInPlace(x: number, z: number): void {
  * and South->North river current vector at world (x, z). Bridges crossing the river
  * keep `inWater = false` so vehicles and pedestrians cross normally above the water.
  */
-export function getWaterStateAtXZInPlace(x: number, z: number, out: WaterSample): WaterSample {
+export function getWaterStateAtXZInPlace(
+  x: number,
+  z: number,
+  out: WaterSample,
+  refY?: number
+): WaterSample {
   probeRiverChannelInPlace(x, z);
   const baseY = groundHeightAtXZ(x, z);
   const waterSurfaceY = baseY + MEDELLIN_RIVER_SURFACE_OFFSET;
@@ -1467,7 +1473,7 @@ export function getWaterStateAtXZInPlace(x: number, z: number, out: WaterSample)
   probeRoadOrSidewalkInPlace(x, z);
   let onBridge = _roadProbe.bestRoadClass <= 4 || _roadProbe.onSidewalk;
   if (!onBridge && dynamicSurfaceProvider) {
-    if (dynamicSurfaceProvider.sampleSurfaceInPlace(x, z, undefined, _dynSurfScratch)) {
+    if (dynamicSurfaceProvider.sampleSurfaceInPlace(x, z, refY, _dynSurfScratch)) {
       if (_dynSurfScratch.isBridge || _dynSurfScratch.kind === 0 || _dynSurfScratch.kind === 2) {
         onBridge = true;
       }
@@ -1484,8 +1490,8 @@ export function getWaterStateAtXZInPlace(x: number, z: number, out: WaterSample)
   return out;
 }
 
-export function getWaterStateAtXZ(x: number, z: number): WaterSample {
-  return getWaterStateAtXZInPlace(x, z, createWaterSample());
+export function getWaterStateAtXZ(x: number, z: number, refY?: number): WaterSample {
+  return getWaterStateAtXZInPlace(x, z, createWaterSample(), refY);
 }
 
 /**

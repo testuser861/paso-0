@@ -5228,7 +5228,7 @@ export class GameEngine {
             driveDistTraveledRef.current += Math.abs(playerVeh.speed) * simDt;
             const curX = lngToX(playerVeh.lng);
             const curZ = latToZ(playerVeh.lat);
-            const curSurface = getSurfaceAtXZ(curX, curZ);
+            const curSurface = getSurfaceAtXZ(curX, curZ, playerVeh.bodyY);
             const surfRumble = computeVehicleSurfaceRumble({
               surface: curSurface,
               prevSurface: prevDriveSurfaceRef.current,
@@ -6213,7 +6213,7 @@ export class GameEngine {
           lateralSpeed: activeVeh ? activeVeh.lateralSpeed : 0,
           longAccel: activeVeh ? (activeVeh.longAccel ?? 0) : 0,
           handbraking: Boolean(activeVeh?.handbraking),
-          surface: activeVeh ? getSurfaceAtXZ(pxz.x, pxz.z) : undefined,
+          surface: activeVeh ? getSurfaceAtXZ(pxz.x, pxz.z, activeVeh.bodyY) : undefined,
           inVehicle: Boolean(activeVeh),
           isMoto: (activeVeh?.kind === 'moto' || activeVeh?.kind === 'police_moto'),
           preset: cameraPresetRef.current,
