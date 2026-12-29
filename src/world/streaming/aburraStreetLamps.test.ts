@@ -9,10 +9,15 @@ import {
   ABURRA_LAMP_SIGNAL_CLEARANCE_M,
   ABURRA_LAMP_TILE_BORDER_INSET_M,
   ABURRA_LAMP_TREE_CLEARANCE_M,
+  ABURRA_LAMP_UTILITY_SLOPE_THRESHOLD,
+  ABURRA_LAMP_VARIANT_SPECS,
+  classifyAburraLampVariant,
   computeCurvatureSpacingFactor,
   generateAburraTileStreetLamps,
   getAburraLampSpacingForRoadClass,
+  hasUtilityTransformer,
 } from './aburraStreetLamps';
+import { createAburraPropGeometries } from '../../game3d/aburraPropModels';
 import { SIDEWALK_CURB_HEIGHT_M, type ConformedRoadProfile } from './geometry/common';
 import type { ComputedJunction } from './roadJunctions';
 import type { DecodedHeightGrid, RenderRoad, TileData } from './types';
@@ -499,4 +504,92 @@ test('balances limited tile lamp budget fairly across quadrants before backfilli
   const westCount = lamps.filter((l) => l.x < 0).length;
   assert.ok(eastCount >= 4, `expected soft quadrant cap to preserve east road lamps, got east=${eastCount}, west=${westCount}`);
   assert.ok(westCount >= 4, `expected west road lamps too, got east=${eastCount}, west=${westCount}`);
+});
+
+test('assigns Medellín lamp variants deterministically across avenue, cobra, utility, and ornamental plaza lamps', () => {
+  assert.equal(classifyAburraLampVariant({ roadClass: 0 }), 'avenue');
+  assert.equal(classifyAburraLampVariant({ roadClass: 1 }), 'avenue');
+  assert.equal(classifyAburraLampVariant({ roadClass: 2, isBridge: true }), 'avenue');
+  assert.equal(classifyAburraLampVariant({ roadClass: 2, slopeMag: 0.02 }), 'cobra');
+  assert.equal(classifyAburraLampVariant({ roadClass: 2, slopeMag: ABURRA_LAMP_UTILITY_SLOPE_THRESHOLD }), 'utility');
+  assert.equal(classifyAburraLampVariant({ roadClass: 3 }), 'utility');
+  assert.equal(classifyAburraLampVariant({ roadClass: 4 }), 'utility');
+  assert.equal(classifyAburraLampVariant({ roadClass: 3, inPlazaOrPark: true }), 'ornamental');
+
+  // Transformer hash is deterministic and produces a realistic ~22% subset
+  let txCount = 0;
+  for (let i = 0; i < 400; i++) {
+    const a = hasUtilityTransformer(i * 17.5, -i * 11.25);
+    const b = hasUtilityTransformer(i * 17.5, -i * 11.25);
+    assert.equal(a, b);
+    if (a) txCount++;
+  }
+  assert.ok(txCount > 45 && txCount < 140, `expected ~22% utility transformers out of 400, got ${txCount}`);
+
+  // Generate a tile containing an avenue, standard road, local hillside road, and plaza
+  const ave = makeProfile(801, 0, 10.0, [[-150, 10, -100], [150, 10, -100]]);
+  const collector = makeProfile(802, 2, 7.0, [[-150, 10, -30], [150, 10, -30]]);
+  const local = makeProfile(803, 3, 6.0, [[-150, 10, 40], [150, 10, 40]]);
+  const tile = makeBaseTile({
+    plazas: [
+      {
+        osmId: 999,
+        name: 'Parque Central',
+        ptsDm: [-300, 900, 300, 900, 300, 1500, -300, 1500], // 60m x 60m plaza
+      },
+    ],
+  });
+  const grid = makeFlatGrid(500, 10);
+
+  const lamps = generateAburraTileStreetLamps({
+    tile,
+    roadProfiles: [ave, collector, local],
+    gradedGrid: grid,
+    tileSizeM: 500,
+  });
+
+  const variants = new Set(lamps.map((l) => l.lampVariant));
+  assert.ok(variants.has('avenue'), 'expected avenue lamps');
+  assert.ok(variants.has('cobra'), 'expected cobra lamps');
+  assert.ok(variants.has('utility'), 'expected utility lamps');
+  assert.ok(variants.has('ornamental'), 'expected ornamental plaza lamps');
+});
+
+test('variant geometries and shared specs stay aligned, non-empty, low-poly, and disposable', () => {
+  assert.ok(ABURRA_LAMP_VARIANT_SPECS.avenue.lensHeightM > ABURRA_LAMP_VARIANT_SPECS.utility.lensHeightM);
+  assert.ok(ABURRA_LAMP_VARIANT_SPECS.utility.lensHeightM > ABURRA_LAMP_VARIANT_SPECS.cobra.lensHeightM);
+  assert.ok(ABURRA_LAMP_VARIANT_SPECS.cobra.lensHeightM > ABURRA_LAMP_VARIANT_SPECS.ornamental.lensHeightM);
+  assert.equal(ABURRA_LAMP_VARIANT_SPECS.ornamental.armReachM, 0);
+
+  const geos = createAburraPropGeometries();
+  try {
+    const poles = [
+      geos.lampPoleGeo,
+      geos.lampAvenuePoleGeo,
+      geos.lampUtilityPoleGeo,
+      geos.lampUtilityArmGeo,
+      geos.lampUtilityTxGeo,
+      geos.lampOrnamentalPoleGeo,
+    ];
+    for (const g of poles) {
+      const pos = g.getAttribute('position');
+      assert.ok(pos && pos.count > 0 && pos.count < 1600, `pole geo vertex count out of low-poly range: ${pos?.count}`);
+    }
+    for (const c of [geos.lampConeGeo, geos.lampAvenueConeGeo, geos.lampUtilityConeGeo, geos.lampOrnamentalConeGeo]) {
+      assert.ok(c.getAttribute('aConeT'), 'cone geometry missing aConeT attribute for shared ShaderMaterial');
+    }
+    for (const p of [
+      geos.lampPoolSidewalkGeo,
+      geos.lampPoolFlatGeo,
+      geos.lampAvenuePoolSidewalkGeo,
+      geos.lampAvenuePoolFlatGeo,
+      geos.lampUtilityPoolSidewalkGeo,
+      geos.lampUtilityPoolFlatGeo,
+      geos.lampOrnamentalPoolGeo,
+    ]) {
+      assert.ok(p.getAttribute('uv'), 'pool geometry missing uv attribute for shared ShaderMaterial');
+    }
+  } finally {
+    geos.dispose();
+  }
 });

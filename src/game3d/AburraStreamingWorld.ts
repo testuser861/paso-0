@@ -5,13 +5,18 @@ import { StaticColliderIndex } from '../game/staticColliderIndex';
 import { shouldBuildingChunkCastShadow } from '../game/buildingShadowCull';
 import { shouldShowTileMicroDetail, shouldShowTileStreetFurniture } from './aburraPerf';
 import {
-  STREET_LAMP_ARM_REACH_M,
-  STREET_LAMP_LENS_HEIGHT_M,
-  STREET_LAMP_TARGET_REACH_M,
   computeStreetSpotLightFade,
   selectClosestStreetLampsInPlace,
   type StreetLampPlacement,
 } from '../game/streetLamps';
+import {
+  ABURRA_LAMP_VARIANT_SPECS,
+  hasUtilityTransformer,
+} from '../world/streaming/aburraStreetLamps';
+import type {
+  AburraLampVariant,
+  TileOrientedPropInstance,
+} from '../world/streaming/geometry/common';
 import type { RoadNode, RoadSegment } from '../game/types';
 import {
   BASE_CELLS_PER_SIDE,
@@ -1778,105 +1783,221 @@ export class AburraStreamingWorld {
       if (!includeStreetFurniture) return;
 
       if (props.streetLamps.length > 0 && this.materials.iron && this.materials.lampBulb) {
-        const count = props.streetLamps.length;
-        const lampsInst = new THREE.InstancedMesh(pGeos.lampPoleGeo, this.materials.iron, count);
-        const bulbsInst = new THREE.InstancedMesh(pGeos.lampBulbGeo, this.materials.lampBulb, count);
-        lampsInst.name = 'street-lamps';
-        bulbsInst.name = 'street-lamp-bulbs';
+        const ironMat = this.materials.iron;
+        const concreteMat = this.materials.concretePole ?? ironMat;
+        const warmBulbMat = this.materials.lampBulb;
+        const coolBulbMat = this.materials.lampBulbCool ?? warmBulbMat;
+        const coneMat = this.materials.lampCone ?? null;
+        const poolMat = this.materials.lampPool ?? null;
+        const castFurnitureShadows = this.lastShadowsEnabled && this.lastAllowFurnitureShadows;
 
-        const conesInst =
-          this.materials.lampCone
-            ? new THREE.InstancedMesh(pGeos.lampConeGeo, this.materials.lampCone, count)
-            : null;
-        if (conesInst) {
-          conesInst.name = 'street-lamp-cones';
-          conesInst.renderOrder = 2;
-        }
-
-        const swIndices: number[] = [];
-        const flatIndices: number[] = [];
-        for (let i = 0; i < count; i++) {
+        const buckets: Record<AburraLampVariant, TileOrientedPropInstance[]> = {
+          avenue: [],
+          cobra: [],
+          utility: [],
+          ornamental: [],
+        };
+        for (let i = 0; i < props.streetLamps.length; i++) {
           const lp = props.streetLamps[i];
-          _propDummy.position.set(lp.x, lp.y, lp.z);
-          _propDummy.rotation.set(0, lp.rotY, 0);
-          _propDummy.scale.set(1, 1, 1);
-          _propDummy.updateMatrix();
-          lampsInst.setMatrixAt(i, _propDummy.matrix);
-          bulbsInst.setMatrixAt(i, _propDummy.matrix);
-          if (conesInst) conesInst.setMatrixAt(i, _propDummy.matrix);
-
-          if (lp.hasSidewalk) swIndices.push(i);
-          else flatIndices.push(i);
-
-          // Record world-space luminaire head & road target for the dynamic SpotLight pool
-          const fx = Math.cos(lp.rotY);
-          const fz = -Math.sin(lp.rotY);
-          const wx = tile.centerX + lp.x;
-          const wz = tile.centerZ + lp.z;
-          const targetDrop = lp.hasSidewalk ? 0.06 : 0.02;
-          tileStreetLamps.push({
-            x: wx,
-            y: lp.y,
-            z: wz,
-            rotY: lp.rotY,
-            headX: wx + fx * STREET_LAMP_ARM_REACH_M,
-            headY: lp.y + STREET_LAMP_LENS_HEIGHT_M,
-            headZ: wz + fz * STREET_LAMP_ARM_REACH_M,
-            targetX: wx + fx * STREET_LAMP_TARGET_REACH_M,
-            targetY: lp.y - targetDrop,
-            targetZ: wz + fz * STREET_LAMP_TARGET_REACH_M,
-            roadClass: 2,
-            side: 1,
-          });
-        }
-        lampsInst.instanceMatrix.needsUpdate = true;
-        bulbsInst.instanceMatrix.needsUpdate = true;
-        lampsInst.computeBoundingSphere();
-        bulbsInst.computeBoundingSphere();
-        lampsInst.castShadow = this.lastShadowsEnabled && this.lastAllowFurnitureShadows;
-        lampsInst.receiveShadow = true;
-        group.add(lampsInst, bulbsInst);
-        instancedMeshes.push(lampsInst, bulbsInst);
-        furnitureMeshes.push(lampsInst, bulbsInst);
-        furnitureShadowCasters.push(lampsInst);
-
-        if (conesInst) {
-          conesInst.instanceMatrix.needsUpdate = true;
-          conesInst.computeBoundingSphere();
-          group.add(conesInst);
-          instancedMeshes.push(conesInst);
-          furnitureMeshes.push(conesInst);
+          const v: AburraLampVariant = lp.lampVariant ?? 'cobra';
+          buckets[v].push(lp);
         }
 
-        if (this.materials.lampPool) {
-          const fillPoolInst = (
-            geo: THREE.BufferGeometry,
-            indices: number[],
-            meshName: string
-          ): void => {
-            if (indices.length === 0) return;
-            const poolInst = new THREE.InstancedMesh(geo, this.materials.lampPool!, indices.length);
-            poolInst.name = meshName;
-            poolInst.renderOrder = 1;
-            for (let pi = 0; pi < indices.length; pi++) {
-              const lp = props.streetLamps[indices[pi]];
-              _lampPoolUp.set(-(lp.slopeX ?? 0), 1, -(lp.slopeZ ?? 0)).normalize();
-              _lampPoolX.set(Math.cos(lp.rotY), 0, -Math.sin(lp.rotY));
-              _lampPoolZ.crossVectors(_lampPoolX, _lampPoolUp).normalize();
-              _lampPoolX.crossVectors(_lampPoolUp, _lampPoolZ).normalize();
-              _lampPoolMat.makeBasis(_lampPoolX, _lampPoolUp, _lampPoolZ);
-              _lampPoolMat.setPosition(lp.x, lp.y, lp.z);
-              poolInst.setMatrixAt(pi, _lampPoolMat);
+        const mountLampPool = (
+          geo: THREE.BufferGeometry,
+          items: ReadonlyArray<TileOrientedPropInstance>,
+          meshName: string
+        ): void => {
+          if (!poolMat || items.length === 0) return;
+          const poolInst = new THREE.InstancedMesh(geo, poolMat, items.length);
+          poolInst.name = meshName;
+          poolInst.renderOrder = 1;
+          for (let pi = 0; pi < items.length; pi++) {
+            const lp = items[pi];
+            _lampPoolUp.set(-(lp.slopeX ?? 0), 1, -(lp.slopeZ ?? 0)).normalize();
+            _lampPoolX.set(Math.cos(lp.rotY), 0, -Math.sin(lp.rotY));
+            _lampPoolZ.crossVectors(_lampPoolX, _lampPoolUp).normalize();
+            _lampPoolX.crossVectors(_lampPoolUp, _lampPoolZ).normalize();
+            _lampPoolMat.makeBasis(_lampPoolX, _lampPoolUp, _lampPoolZ);
+            _lampPoolMat.setPosition(lp.x, lp.y, lp.z);
+            poolInst.setMatrixAt(pi, _lampPoolMat);
+          }
+          poolInst.instanceMatrix.needsUpdate = true;
+          poolInst.computeBoundingSphere();
+          group.add(poolInst);
+          instancedMeshes.push(poolInst);
+          furnitureMeshes.push(poolInst);
+        };
+
+        const mountVariantGroup = (
+          variant: AburraLampVariant,
+          poleGeo: THREE.BufferGeometry,
+          poleMat: THREE.Material,
+          bulbGeo: THREE.BufferGeometry,
+          bulbMat: THREE.Material,
+          coneGeo: THREE.BufferGeometry,
+          poolSwGeo: THREE.BufferGeometry | null,
+          poolFlatGeo: THREE.BufferGeometry,
+          extraArmGeo?: THREE.BufferGeometry
+        ): void => {
+          const items = buckets[variant];
+          const count = items.length;
+          if (count === 0) return;
+
+          const spec = ABURRA_LAMP_VARIANT_SPECS[variant];
+          const lampsInst = new THREE.InstancedMesh(poleGeo, poleMat, count);
+          const bulbsInst = new THREE.InstancedMesh(bulbGeo, bulbMat, count);
+          lampsInst.name = `street-lamps-${variant}`;
+          bulbsInst.name = `street-lamp-bulbs-${variant}`;
+
+          const armInst = extraArmGeo ? new THREE.InstancedMesh(extraArmGeo, ironMat, count) : null;
+          if (armInst) armInst.name = `street-lamps-${variant}-arm`;
+
+          const conesInst = coneMat ? new THREE.InstancedMesh(coneGeo, coneMat, count) : null;
+          if (conesInst) {
+            conesInst.name = `street-lamp-cones-${variant}`;
+            conesInst.renderOrder = 2;
+          }
+
+          const swItems: TileOrientedPropInstance[] = [];
+          const flatItems: TileOrientedPropInstance[] = [];
+          const txMatrices: THREE.Matrix4[] = [];
+          const lightRoadClass =
+            variant === 'avenue' ? 1 : variant === 'cobra' ? 2 : variant === 'utility' ? 3 : 5;
+
+          for (let i = 0; i < count; i++) {
+            const lp = items[i];
+            _propDummy.position.set(lp.x, lp.y, lp.z);
+            _propDummy.rotation.set(0, lp.rotY, 0);
+            _propDummy.scale.set(1, 1, 1);
+            _propDummy.updateMatrix();
+            lampsInst.setMatrixAt(i, _propDummy.matrix);
+            bulbsInst.setMatrixAt(i, _propDummy.matrix);
+            if (armInst) armInst.setMatrixAt(i, _propDummy.matrix);
+            if (conesInst) conesInst.setMatrixAt(i, _propDummy.matrix);
+
+            if (variant === 'utility' && hasUtilityTransformer(tile.centerX + lp.x, tile.centerZ + lp.z)) {
+              txMatrices.push(_propDummy.matrix.clone());
             }
-            poolInst.instanceMatrix.needsUpdate = true;
-            poolInst.computeBoundingSphere();
-            group.add(poolInst);
-            instancedMeshes.push(poolInst);
-            furnitureMeshes.push(poolInst);
-          };
-          fillPoolInst(pGeos.lampPoolSidewalkGeo, swIndices, 'street-lamp-pools-sw');
-          fillPoolInst(pGeos.lampPoolFlatGeo, flatIndices, 'street-lamp-pools-flat');
-        }
+
+            if (poolSwGeo && lp.hasSidewalk) swItems.push(lp);
+            else flatItems.push(lp);
+
+            // Record world-space luminaire head & road target using exact variant spec
+            const fx = Math.cos(lp.rotY);
+            const fz = -Math.sin(lp.rotY);
+            const wx = tile.centerX + lp.x;
+            const wz = tile.centerZ + lp.z;
+            const targetDrop = lp.hasSidewalk ? 0.06 : 0.02;
+            tileStreetLamps.push({
+              x: wx,
+              y: lp.y,
+              z: wz,
+              rotY: lp.rotY,
+              headX: wx + fx * spec.armReachM,
+              headY: lp.y + spec.lensHeightM,
+              headZ: wz + fz * spec.armReachM,
+              targetX: wx + fx * spec.targetReachM,
+              targetY: lp.y - targetDrop,
+              targetZ: wz + fz * spec.targetReachM,
+              roadClass: lightRoadClass,
+              side: 1,
+            });
+          }
+
+          lampsInst.instanceMatrix.needsUpdate = true;
+          bulbsInst.instanceMatrix.needsUpdate = true;
+          lampsInst.computeBoundingSphere();
+          bulbsInst.computeBoundingSphere();
+          lampsInst.castShadow = castFurnitureShadows;
+          lampsInst.receiveShadow = true;
+          group.add(lampsInst, bulbsInst);
+          instancedMeshes.push(lampsInst, bulbsInst);
+          furnitureMeshes.push(lampsInst, bulbsInst);
+          furnitureShadowCasters.push(lampsInst);
+
+          if (armInst) {
+            armInst.instanceMatrix.needsUpdate = true;
+            armInst.computeBoundingSphere();
+            armInst.castShadow = castFurnitureShadows;
+            armInst.receiveShadow = true;
+            group.add(armInst);
+            instancedMeshes.push(armInst);
+            furnitureMeshes.push(armInst);
+            furnitureShadowCasters.push(armInst);
+          }
+
+          if (txMatrices.length > 0) {
+            const txInst = new THREE.InstancedMesh(pGeos.lampUtilityTxGeo, ironMat, txMatrices.length);
+            txInst.name = 'street-lamps-utility-tx';
+            for (let ti = 0; ti < txMatrices.length; ti++) {
+              txInst.setMatrixAt(ti, txMatrices[ti]);
+            }
+            txInst.instanceMatrix.needsUpdate = true;
+            txInst.computeBoundingSphere();
+            txInst.castShadow = castFurnitureShadows;
+            txInst.receiveShadow = true;
+            group.add(txInst);
+            instancedMeshes.push(txInst);
+            furnitureMeshes.push(txInst);
+            furnitureShadowCasters.push(txInst);
+          }
+
+          if (conesInst) {
+            conesInst.instanceMatrix.needsUpdate = true;
+            conesInst.computeBoundingSphere();
+            group.add(conesInst);
+            instancedMeshes.push(conesInst);
+            furnitureMeshes.push(conesInst);
+          }
+
+          if (poolSwGeo) {
+            mountLampPool(poolSwGeo, swItems, `street-lamp-pools-${variant}-sw`);
+          }
+          mountLampPool(poolFlatGeo, flatItems, `street-lamp-pools-${variant}-flat`);
+        };
+
+        mountVariantGroup(
+          'avenue',
+          pGeos.lampAvenuePoleGeo,
+          ironMat,
+          pGeos.lampAvenueBulbGeo,
+          coolBulbMat,
+          pGeos.lampAvenueConeGeo,
+          pGeos.lampAvenuePoolSidewalkGeo,
+          pGeos.lampAvenuePoolFlatGeo
+        );
+        mountVariantGroup(
+          'cobra',
+          pGeos.lampPoleGeo,
+          ironMat,
+          pGeos.lampBulbGeo,
+          warmBulbMat,
+          pGeos.lampConeGeo,
+          pGeos.lampPoolSidewalkGeo,
+          pGeos.lampPoolFlatGeo
+        );
+        mountVariantGroup(
+          'utility',
+          pGeos.lampUtilityPoleGeo,
+          concreteMat,
+          pGeos.lampUtilityBulbGeo,
+          warmBulbMat,
+          pGeos.lampUtilityConeGeo,
+          pGeos.lampUtilityPoolSidewalkGeo,
+          pGeos.lampUtilityPoolFlatGeo,
+          pGeos.lampUtilityArmGeo
+        );
+        mountVariantGroup(
+          'ornamental',
+          pGeos.lampOrnamentalPoleGeo,
+          ironMat,
+          pGeos.lampOrnamentalBulbGeo,
+          warmBulbMat,
+          pGeos.lampOrnamentalConeGeo,
+          null,
+          pGeos.lampOrnamentalPoolGeo
+        );
       }
 
       if (

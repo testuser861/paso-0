@@ -1,10 +1,10 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { STREET_LAMP_CURB_OFFSET_M } from '../game/streetLamps';
 import {
-  STREET_LAMP_ARM_REACH_M,
-  STREET_LAMP_CURB_OFFSET_M,
-  STREET_LAMP_LENS_HEIGHT_M,
-} from '../game/streetLamps';
+  ABURRA_LAMP_VARIANT_SPECS,
+  type AburraLampVariantSpec,
+} from '../world/streaming/aburraStreetLamps';
 import { SIDEWALK_CURB_HEIGHT_M } from '../world/streaming/geometry/common';
 
 function normalizeForMerge(g: THREE.BufferGeometry): THREE.BufferGeometry {
@@ -35,6 +35,55 @@ function bakeCrownVertexAo(geo: THREE.BufferGeometry): void {
   geo.setAttribute('color', new THREE.BufferAttribute(cols, 3));
 }
 
+function buildConeGeoForSpec(spec: AburraLampVariantSpec, tiltZ: number, topRadius = 0.24): THREE.BufferGeometry {
+  const coneHeight = spec.lensHeightM - (spec.armReachM < 0.05 ? 0.16 : 0.1);
+  const geo = new THREE.CylinderGeometry(topRadius, spec.coneBottomRadiusM, coneHeight, 10, 1, true);
+  const pos = geo.attributes.position as THREE.BufferAttribute;
+  const fade = new Float32Array(pos.count);
+  for (let vi = 0; vi < pos.count; vi++) {
+    const vy = pos.getY(vi);
+    fade[vi] = Math.max(0, Math.min(1, (vy + coneHeight * 0.5) / coneHeight));
+  }
+  geo.setAttribute('aConeT', new THREE.BufferAttribute(fade, 1));
+  geo.translate(0, -coneHeight * 0.5, 0);
+  if (tiltZ !== 0) geo.rotateZ(tiltZ);
+  geo.translate(
+    spec.armReachM + (spec.armReachM > 0.05 ? 0.04 : 0),
+    spec.lensHeightM - (spec.armReachM < 0.05 ? 0.08 : 0.02),
+    0
+  );
+  return geo;
+}
+
+function buildPoolGeosForSpec(
+  spec: AburraLampVariantSpec,
+  curbOffsetM: number
+): { sidewalk: THREE.BufferGeometry; flat: THREE.BufferGeometry } {
+  const makePoolQuad = (xMin: number, xMax: number, yVal: number): THREE.BufferGeometry => {
+    const g = new THREE.PlaneGeometry(xMax - xMin, spec.poolRZ * 2);
+    g.rotateX(-Math.PI / 2);
+    g.translate((xMin + xMax) * 0.5, yVal, 0);
+    const pos = g.attributes.position as THREE.BufferAttribute;
+    const uv = g.attributes.uv as THREE.BufferAttribute;
+    for (let vi = 0; vi < pos.count; vi++) {
+      uv.setXY(
+        vi,
+        0.5 + (pos.getX(vi) - spec.poolCX) / (spec.poolRX * 2),
+        0.5 + pos.getZ(vi) / (spec.poolRZ * 2)
+      );
+    }
+    uv.needsUpdate = true;
+    return normalizeForMerge(g);
+  };
+  const swQuad = makePoolQuad(spec.poolXMin, curbOffsetM - 0.08, 0.022);
+  const rdQuad = makePoolQuad(curbOffsetM + 0.04, spec.poolXMax, -SIDEWALK_CURB_HEIGHT_M + 0.032);
+  const sidewalk = mergeGeometries([swQuad, rdQuad], false);
+  swQuad.dispose();
+  rdQuad.dispose();
+  const flat = makePoolQuad(spec.poolXMin + 0.2, spec.poolXMax, 0.025);
+  return { sidewalk, flat };
+}
+
 export const ABURRA_LEAF_COLORS: ReadonlyArray<THREE.Color> = [
   new THREE.Color('#2e6b46'),
   new THREE.Color('#3c7d49'),
@@ -47,11 +96,31 @@ export interface AburraPropGeometries {
   trunkGeo: THREE.BufferGeometry;
   crownHiGeo: THREE.BufferGeometry;
   crownLoGeo: THREE.BufferGeometry;
+  // Standard cobra-head (class 2, exact Caldas clásico match)
   lampPoleGeo: THREE.BufferGeometry;
   lampBulbGeo: THREE.BufferGeometry;
   lampConeGeo: THREE.BufferGeometry;
   lampPoolSidewalkGeo: THREE.BufferGeometry;
   lampPoolFlatGeo: THREE.BufferGeometry;
+  // Tall avenue/bridge LED luminaire (class 0–1 / main bridges)
+  lampAvenuePoleGeo: THREE.BufferGeometry;
+  lampAvenueBulbGeo: THREE.BufferGeometry;
+  lampAvenueConeGeo: THREE.BufferGeometry;
+  lampAvenuePoolSidewalkGeo: THREE.BufferGeometry;
+  lampAvenuePoolFlatGeo: THREE.BufferGeometry;
+  // Concrete utility pole with crossarm (class 3–4 / steep hillside barrios)
+  lampUtilityPoleGeo: THREE.BufferGeometry;
+  lampUtilityArmGeo: THREE.BufferGeometry;
+  lampUtilityTxGeo: THREE.BufferGeometry;
+  lampUtilityBulbGeo: THREE.BufferGeometry;
+  lampUtilityConeGeo: THREE.BufferGeometry;
+  lampUtilityPoolSidewalkGeo: THREE.BufferGeometry;
+  lampUtilityPoolFlatGeo: THREE.BufferGeometry;
+  // Short ornamental pedestrian lamp (plazas / parks)
+  lampOrnamentalPoleGeo: THREE.BufferGeometry;
+  lampOrnamentalBulbGeo: THREE.BufferGeometry;
+  lampOrnamentalConeGeo: THREE.BufferGeometry;
+  lampOrnamentalPoolGeo: THREE.BufferGeometry;
   sigPostIronGeo: THREE.BufferGeometry;
   sigTrimGeo: THREE.BufferGeometry;
   sigLensGeo: THREE.BufferGeometry;
@@ -59,10 +128,15 @@ export interface AburraPropGeometries {
 }
 
 /**
- * Shared prop geometries matching Caldas clásico (`src/game3d/worldProps3d.ts`) verbatim.
+ * Shared low-poly prop geometries for Valle de Aburrá 1:1.
  * Created once per streaming world and disposed once on world teardown — never per tile.
  */
 export function createAburraPropGeometries(): AburraPropGeometries {
+  const cobraSpec = ABURRA_LAMP_VARIANT_SPECS.cobra;
+  const avenueSpec = ABURRA_LAMP_VARIANT_SPECS.avenue;
+  const utilitySpec = ABURRA_LAMP_VARIANT_SPECS.utility;
+  const ornamentalSpec = ABURRA_LAMP_VARIANT_SPECS.ornamental;
+
   // Tree trunk
   const trunkGeo = new THREE.CylinderGeometry(0.18, 0.32, 3.8, 7);
   {
@@ -103,7 +177,7 @@ export function createAburraPropGeometries(): AburraPropGeometries {
   bakeCrownVertexAo(crownHiGeo);
   bakeCrownVertexAo(crownLoGeo);
 
-  // Street lamp pole + downward hooded luminaire housing
+  // 1) Cobra-head street lamp (exact Caldas clásico match)
   const lampIronParts: THREE.BufferGeometry[] = [];
   const lFlange = new THREE.CylinderGeometry(0.24, 0.25, 0.08, 6);
   lFlange.translate(0, 0.04, 0);
@@ -128,57 +202,148 @@ export function createAburraPropGeometries(): AburraPropGeometries {
   lampIronParts.push(normalizeForMerge(lBrace));
   const lHeadBody = new THREE.BoxGeometry(0.76, 0.15, 0.34);
   lHeadBody.rotateZ(-0.09);
-  lHeadBody.translate(STREET_LAMP_ARM_REACH_M + 0.04, STREET_LAMP_LENS_HEIGHT_M + 0.09, 0);
+  lHeadBody.translate(cobraSpec.armReachM + 0.04, cobraSpec.lensHeightM + 0.09, 0);
   lampIronParts.push(normalizeForMerge(lHeadBody));
   const lHeadHood = new THREE.BoxGeometry(0.86, 0.08, 0.42);
   lHeadHood.rotateZ(-0.09);
-  lHeadHood.translate(STREET_LAMP_ARM_REACH_M + 0.04, STREET_LAMP_LENS_HEIGHT_M + 0.17, 0);
+  lHeadHood.translate(cobraSpec.armReachM + 0.04, cobraSpec.lensHeightM + 0.17, 0);
   lampIronParts.push(normalizeForMerge(lHeadHood));
   const lampPoleGeo = mergeGeometries(lampIronParts, false);
   lampIronParts.forEach((g) => g.dispose());
 
   const lampBulbGeo = new THREE.BoxGeometry(0.58, 0.055, 0.24);
   lampBulbGeo.rotateZ(-0.09);
-  lampBulbGeo.translate(STREET_LAMP_ARM_REACH_M + 0.04, STREET_LAMP_LENS_HEIGHT_M + 0.005, 0);
+  lampBulbGeo.translate(cobraSpec.armReachM + 0.04, cobraSpec.lensHeightM + 0.005, 0);
 
-  // Subtle downward volumetric glow cone matching Caldas clásico (worldProps3d.ts)
-  const coneHeight = STREET_LAMP_LENS_HEIGHT_M - 0.1;
-  const lampConeGeo = new THREE.CylinderGeometry(0.24, 2.75, coneHeight, 12, 1, true);
-  const conePos = lampConeGeo.attributes.position as THREE.BufferAttribute;
-  const coneFade = new Float32Array(conePos.count);
-  for (let vi = 0; vi < conePos.count; vi++) {
-    const vy = conePos.getY(vi);
-    coneFade[vi] = Math.max(0, Math.min(1, (vy + coneHeight * 0.5) / coneHeight));
+  const lampConeGeo = buildConeGeoForSpec(cobraSpec, 0.11, 0.24);
+  const cobraPools = buildPoolGeosForSpec(cobraSpec, STREET_LAMP_CURB_OFFSET_M);
+  const lampPoolSidewalkGeo = cobraPools.sidewalk;
+  const lampPoolFlatGeo = cobraPools.flat;
+
+  // 2) Tall Avenue / Bridge LED mast (class 0–1 / main bridges)
+  const aveParts: THREE.BufferGeometry[] = [];
+  const aBase = new THREE.CylinderGeometry(0.28, 0.31, 0.1, 6);
+  aBase.translate(0, 0.05, 0);
+  aveParts.push(normalizeForMerge(aBase));
+  const aPlinth = new THREE.CylinderGeometry(0.18, 0.26, 0.65, 6);
+  aPlinth.translate(0, 0.42, 0);
+  aveParts.push(normalizeForMerge(aPlinth));
+  const aMast = new THREE.CylinderGeometry(0.095, 0.155, 7.25, 6);
+  aMast.translate(0, 4.35, 0);
+  aveParts.push(normalizeForMerge(aMast));
+  const aArm = new THREE.CylinderGeometry(0.06, 0.08, 2.55, 6);
+  aArm.rotateZ(-1.26);
+  aArm.translate(1.16, 8.32, 0);
+  aveParts.push(normalizeForMerge(aArm));
+  const aBrace = new THREE.CylinderGeometry(0.036, 0.042, 1.48, 5);
+  aBrace.rotateZ(-0.68);
+  aBrace.translate(0.56, 7.62, 0);
+  aveParts.push(normalizeForMerge(aBrace));
+  const aHead = new THREE.BoxGeometry(0.96, 0.13, 0.44);
+  aHead.rotateZ(-0.06);
+  aHead.translate(avenueSpec.armReachM + 0.04, avenueSpec.lensHeightM + 0.08, 0);
+  aveParts.push(normalizeForMerge(aHead));
+  const aCap = new THREE.BoxGeometry(1.06, 0.06, 0.5);
+  aCap.rotateZ(-0.06);
+  aCap.translate(avenueSpec.armReachM + 0.04, avenueSpec.lensHeightM + 0.16, 0);
+  aveParts.push(normalizeForMerge(aCap));
+  const lampAvenuePoleGeo = mergeGeometries(aveParts, false);
+  aveParts.forEach((g) => g.dispose());
+
+  const lampAvenueBulbGeo = new THREE.BoxGeometry(0.76, 0.055, 0.3);
+  lampAvenueBulbGeo.rotateZ(-0.06);
+  lampAvenueBulbGeo.translate(avenueSpec.armReachM + 0.04, avenueSpec.lensHeightM + 0.005, 0);
+
+  const lampAvenueConeGeo = buildConeGeoForSpec(avenueSpec, 0.1, 0.28);
+  const avePools = buildPoolGeosForSpec(avenueSpec, STREET_LAMP_CURB_OFFSET_M);
+  const lampAvenuePoolSidewalkGeo = avePools.sidewalk;
+  const lampAvenuePoolFlatGeo = avePools.flat;
+
+  // 3) Concrete utility pole + top crossarm + chunky insulators (NO thin wires for crisp 360p!)
+  const utilConcreteParts: THREE.BufferGeometry[] = [];
+  const uCollar = new THREE.CylinderGeometry(0.18, 0.22, 0.38, 6);
+  uCollar.translate(0, 0.19, 0);
+  utilConcreteParts.push(normalizeForMerge(uCollar));
+  const uShaft = new THREE.CylinderGeometry(0.095, 0.17, 7.25, 6);
+  uShaft.translate(0, 3.82, 0);
+  utilConcreteParts.push(normalizeForMerge(uShaft));
+  const lampUtilityPoleGeo = mergeGeometries(utilConcreteParts, false);
+  utilConcreteParts.forEach((g) => g.dispose());
+
+  const utilArmParts: THREE.BufferGeometry[] = [];
+  const uCrossarm = new THREE.BoxGeometry(0.12, 0.12, 1.68);
+  uCrossarm.translate(0, 7.18, 0);
+  utilArmParts.push(normalizeForMerge(uCrossarm));
+  // 3 chunky ceramic insulator pins readable at 360p without flickering wires
+  for (const iz of [-0.66, 0, 0.66]) {
+    const uPin = new THREE.CylinderGeometry(0.055, 0.04, 0.18, 5);
+    uPin.translate(0, 7.32, iz);
+    utilArmParts.push(normalizeForMerge(uPin));
   }
-  lampConeGeo.setAttribute('aConeT', new THREE.BufferAttribute(coneFade, 1));
-  lampConeGeo.translate(0, -coneHeight * 0.5, 0);
-  lampConeGeo.rotateZ(0.11);
-  lampConeGeo.translate(STREET_LAMP_ARM_REACH_M + 0.04, STREET_LAMP_LENS_HEIGHT_M - 0.02, 0);
+  const uBracket = new THREE.BoxGeometry(0.14, 0.12, 0.16);
+  uBracket.translate(0.12, 6.45, 0);
+  utilArmParts.push(normalizeForMerge(uBracket));
+  const uArm = new THREE.CylinderGeometry(0.042, 0.052, 1.38, 5);
+  uArm.rotateZ(-1.28);
+  uArm.translate(0.68, 6.66, 0);
+  utilArmParts.push(normalizeForMerge(uArm));
+  const uHead = new THREE.BoxGeometry(0.64, 0.14, 0.3);
+  uHead.rotateZ(-0.1);
+  uHead.translate(utilitySpec.armReachM + 0.04, utilitySpec.lensHeightM + 0.08, 0);
+  utilArmParts.push(normalizeForMerge(uHead));
+  const lampUtilityArmGeo = mergeGeometries(utilArmParts, false);
+  utilArmParts.forEach((g) => g.dispose());
 
-  // Ground light pool geometries sharing one continuous elliptical UV space centered over the lane
-  const poolCX = 2.15;
-  const poolRX = 5.65;
-  const poolRZ = 8.8;
-  const makePoolQuad = (xMin: number, xMax: number, yVal: number): THREE.BufferGeometry => {
-    const g = new THREE.PlaneGeometry(xMax - xMin, poolRZ * 2);
-    g.rotateX(-Math.PI / 2);
-    g.translate((xMin + xMax) * 0.5, yVal, 0);
-    const pos = g.attributes.position as THREE.BufferAttribute;
-    const uv = g.attributes.uv as THREE.BufferAttribute;
-    for (let vi = 0; vi < pos.count; vi++) {
-      uv.setXY(vi, 0.5 + (pos.getX(vi) - poolCX) / (poolRX * 2), 0.5 + pos.getZ(vi) / (poolRZ * 2));
-    }
-    uv.needsUpdate = true;
-    return normalizeForMerge(g);
-  };
-  // Relative to sidewalk pole base (y = roadY + SIDEWALK_CURB_HEIGHT_M)
-  const swQuad = makePoolQuad(-2.0, STREET_LAMP_CURB_OFFSET_M - 0.08, 0.022);
-  const rdQuad = makePoolQuad(STREET_LAMP_CURB_OFFSET_M + 0.04, 7.8, -SIDEWALK_CURB_HEIGHT_M + 0.032);
-  const lampPoolSidewalkGeo = mergeGeometries([swQuad, rdQuad], false);
-  swQuad.dispose();
-  rdQuad.dispose();
-  // Relative to highway/bridge/service pole base (y = roadY + 0.02..0.04)
-  const lampPoolFlatGeo = makePoolQuad(-1.8, 7.8, 0.025);
+  // Optional cylindrical distribution transformer (~22% deterministic subset of utility poles)
+  const txParts: THREE.BufferGeometry[] = [];
+  const txDrum = new THREE.CylinderGeometry(0.24, 0.24, 0.72, 7);
+  txDrum.translate(-0.36, 5.15, 0);
+  txParts.push(normalizeForMerge(txDrum));
+  const txStrap = new THREE.BoxGeometry(0.28, 0.14, 0.22);
+  txStrap.translate(-0.16, 5.15, 0);
+  txParts.push(normalizeForMerge(txStrap));
+  const lampUtilityTxGeo = mergeGeometries(txParts, false);
+  txParts.forEach((g) => g.dispose());
+
+  const lampUtilityBulbGeo = new THREE.BoxGeometry(0.46, 0.05, 0.22);
+  lampUtilityBulbGeo.rotateZ(-0.1);
+  lampUtilityBulbGeo.translate(utilitySpec.armReachM + 0.04, utilitySpec.lensHeightM + 0.005, 0);
+
+  const lampUtilityConeGeo = buildConeGeoForSpec(utilitySpec, 0.12, 0.22);
+  const utilPools = buildPoolGeosForSpec(utilitySpec, STREET_LAMP_CURB_OFFSET_M);
+  const lampUtilityPoolSidewalkGeo = utilPools.sidewalk;
+  const lampUtilityPoolFlatGeo = utilPools.flat;
+
+  // 4) Ornamental pedestrian lamp (plazas / parks, symmetric globe lantern)
+  const ornParts: THREE.BufferGeometry[] = [];
+  const oBase = new THREE.CylinderGeometry(0.18, 0.24, 0.22, 6);
+  oBase.translate(0, 0.11, 0);
+  ornParts.push(normalizeForMerge(oBase));
+  const oPlinth = new THREE.CylinderGeometry(0.11, 0.17, 0.64, 6);
+  oPlinth.translate(0, 0.54, 0);
+  ornParts.push(normalizeForMerge(oPlinth));
+  const oShaft = new THREE.CylinderGeometry(0.068, 0.095, 2.26, 6);
+  oShaft.translate(0, 1.98, 0);
+  ornParts.push(normalizeForMerge(oShaft));
+  const oCollar = new THREE.CylinderGeometry(0.19, 0.1, 0.14, 6);
+  oCollar.translate(0, 3.16, 0);
+  ornParts.push(normalizeForMerge(oCollar));
+  const oRoof = new THREE.ConeGeometry(0.32, 0.26, 6);
+  oRoof.translate(0, ornamentalSpec.lensHeightM + 0.3, 0);
+  ornParts.push(normalizeForMerge(oRoof));
+  const oFinial = new THREE.CylinderGeometry(0.025, 0.055, 0.14, 5);
+  oFinial.translate(0, ornamentalSpec.lensHeightM + 0.48, 0);
+  ornParts.push(normalizeForMerge(oFinial));
+  const lampOrnamentalPoleGeo = mergeGeometries(ornParts, false);
+  ornParts.forEach((g) => g.dispose());
+
+  const lampOrnamentalBulbGeo = new THREE.CylinderGeometry(0.16, 0.13, 0.36, 6);
+  lampOrnamentalBulbGeo.translate(0, ornamentalSpec.lensHeightM - 0.02, 0);
+
+  const lampOrnamentalConeGeo = buildConeGeoForSpec(ornamentalSpec, 0, 0.2);
+  const ornPools = buildPoolGeosForSpec(ornamentalSpec, 0);
+  ornPools.sidewalk.dispose();
+  const lampOrnamentalPoolGeo = ornPools.flat;
 
   // Traffic signal pole + cantilever arm + housing + yellow trim + lenses
   const sigIronParts: THREE.BufferGeometry[] = [];
@@ -207,6 +372,22 @@ export function createAburraPropGeometries(): AburraPropGeometries {
     lampConeGeo,
     lampPoolSidewalkGeo,
     lampPoolFlatGeo,
+    lampAvenuePoleGeo,
+    lampAvenueBulbGeo,
+    lampAvenueConeGeo,
+    lampAvenuePoolSidewalkGeo,
+    lampAvenuePoolFlatGeo,
+    lampUtilityPoleGeo,
+    lampUtilityArmGeo,
+    lampUtilityTxGeo,
+    lampUtilityBulbGeo,
+    lampUtilityConeGeo,
+    lampUtilityPoolSidewalkGeo,
+    lampUtilityPoolFlatGeo,
+    lampOrnamentalPoleGeo,
+    lampOrnamentalBulbGeo,
+    lampOrnamentalConeGeo,
+    lampOrnamentalPoolGeo,
     sigPostIronGeo,
     sigTrimGeo,
     sigLensGeo,
@@ -219,6 +400,22 @@ export function createAburraPropGeometries(): AburraPropGeometries {
       lampConeGeo.dispose();
       lampPoolSidewalkGeo.dispose();
       lampPoolFlatGeo.dispose();
+      lampAvenuePoleGeo.dispose();
+      lampAvenueBulbGeo.dispose();
+      lampAvenueConeGeo.dispose();
+      lampAvenuePoolSidewalkGeo.dispose();
+      lampAvenuePoolFlatGeo.dispose();
+      lampUtilityPoleGeo.dispose();
+      lampUtilityArmGeo.dispose();
+      lampUtilityTxGeo.dispose();
+      lampUtilityBulbGeo.dispose();
+      lampUtilityConeGeo.dispose();
+      lampUtilityPoolSidewalkGeo.dispose();
+      lampUtilityPoolFlatGeo.dispose();
+      lampOrnamentalPoleGeo.dispose();
+      lampOrnamentalBulbGeo.dispose();
+      lampOrnamentalConeGeo.dispose();
+      lampOrnamentalPoolGeo.dispose();
       sigPostIronGeo.dispose();
       sigTrimGeo.dispose();
       sigLensGeo.dispose();

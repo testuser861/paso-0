@@ -3,12 +3,14 @@ import type {
   TileBuilding,
   TileCrossing,
   TileData,
+  TilePlaza,
   TilePropPoint,
   TileRail,
   TileTree,
   TileWater,
 } from './types';
 import type {
+  AburraLampVariant,
   ConformedRoadProfile,
   TileOrientedPropInstance,
 } from './geometry/common';
@@ -53,6 +55,102 @@ export const ABURRA_LAMP_RAIL_VERTICAL_CLEARANCE_M = 8.5;
 
 /** Longitudinal nudge candidates tried before rejecting or flipping a lamp. */
 const NUDGE_OFFSETS_M: ReadonlyArray<number> = [0, 1.5, -1.5, 3.0, -3.0];
+
+/**
+ * Shared physical dimensions per lamp variant so pole geometry, luminaire lens,
+ * volumetric light cone, ground light pool, and dynamic SpotLight stay aligned.
+ */
+export interface AburraLampVariantSpec {
+  armReachM: number;
+  lensHeightM: number;
+  targetReachM: number;
+  coneBottomRadiusM: number;
+  poolCX: number;
+  poolRX: number;
+  poolRZ: number;
+  poolXMin: number;
+  poolXMax: number;
+}
+
+export const ABURRA_LAMP_VARIANT_SPECS: Record<AburraLampVariant, AburraLampVariantSpec> = {
+  avenue: {
+    armReachM: 2.35,
+    lensHeightM: 8.6,
+    targetReachM: 3.6,
+    coneBottomRadiusM: 3.85,
+    poolCX: 3.1,
+    poolRX: 7.4,
+    poolRZ: 11.2,
+    poolXMin: -2.2,
+    poolXMax: 10.6,
+  },
+  cobra: {
+    armReachM: ABURRA_LAMP_ARM_REACH_M,
+    lensHeightM: ABURRA_LAMP_LENS_HEIGHT_M,
+    targetReachM: ABURRA_LAMP_TARGET_REACH_M,
+    coneBottomRadiusM: 2.75,
+    poolCX: 2.15,
+    poolRX: 5.65,
+    poolRZ: 8.8,
+    poolXMin: -2.0,
+    poolXMax: 7.8,
+  },
+  utility: {
+    armReachM: 1.35,
+    lensHeightM: 6.85,
+    targetReachM: 2.15,
+    coneBottomRadiusM: 2.9,
+    poolCX: 1.85,
+    poolRX: 5.4,
+    poolRZ: 8.2,
+    poolXMin: -2.0,
+    poolXMax: 7.2,
+  },
+  ornamental: {
+    armReachM: 0.0,
+    lensHeightM: 3.45,
+    targetReachM: 0.0,
+    coneBottomRadiusM: 2.1,
+    poolCX: 0.0,
+    poolRX: 4.1,
+    poolRZ: 4.1,
+    poolXMin: -4.1,
+    poolXMax: 4.1,
+  },
+};
+
+/** Slope magnitude threshold (dy/dx) above which hillside streets switch to concrete utility poles. */
+export const ABURRA_LAMP_UTILITY_SLOPE_THRESHOLD = 0.09;
+
+/**
+ * Deterministic Medellín-style streetlamp variant assignment from OSM road metadata.
+ */
+export function classifyAburraLampVariant(opts: {
+  roadClass: number;
+  isBridge?: boolean;
+  slopeMag?: number;
+  inPlazaOrPark?: boolean;
+}): AburraLampVariant {
+  const { roadClass, isBridge = false, slopeMag = 0, inPlazaOrPark = false } = opts;
+  if (inPlazaOrPark && !isBridge && roadClass >= 3) return 'ornamental';
+  if (roadClass <= 1 || (isBridge && roadClass <= 2)) return 'avenue';
+  if (!isBridge && !inPlazaOrPark && (roadClass >= 3 || slopeMag >= ABURRA_LAMP_UTILITY_SLOPE_THRESHOLD)) {
+    return 'utility';
+  }
+  return 'cobra';
+}
+
+/**
+ * Deterministic hash deciding whether a concrete `utility` pole mounts a cylindrical
+ * distribution transformer (~22%), avoiding any extra serialized field in the tile cache.
+ */
+export function hasUtilityTransformer(x: number, z: number): boolean {
+  const ix = Math.round(x * 2) | 0;
+  const iz = Math.round(z * 2) | 0;
+  let h = (Math.imul(ix, 374761393) + Math.imul(iz, 668265263)) | 0;
+  h = Math.imul(h ^ (h >>> 13), 1274126177) | 0;
+  return ((h ^ (h >>> 16)) >>> 0) % 100 < 22;
+}
 
 export interface AburraLampSpacingRule {
   spacingM: number;
@@ -162,6 +260,17 @@ interface BboxWater {
   maxZ: number;
 }
 
+interface BboxAreaPoly {
+  xs: number[];
+  zs: number[];
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+  isPlaza: boolean;
+  areaM2: number;
+}
+
 interface BboxRailSeg {
   ax: number;
   az: number;
@@ -254,6 +363,63 @@ function buildWaterIndex(water: ReadonlyArray<TileWater>): BboxWater[] {
     });
   }
   return out;
+}
+
+function buildAreaPolyIndex(
+  plazas: ReadonlyArray<TilePlaza> | undefined,
+  green: ReadonlyArray<TileData['green'][number]> | undefined
+): BboxAreaPoly[] {
+  const out: BboxAreaPoly[] = [];
+  const pushPoly = (raw: ReadonlyArray<number> | undefined, isPlaza: boolean): void => {
+    if (!raw || raw.length < 6) return;
+    const n = Math.floor(raw.length / 2);
+    const xs: number[] = new Array(n);
+    const zs: number[] = new Array(n);
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minZ = Infinity;
+    let maxZ = -Infinity;
+    let twiceArea = 0;
+    for (let k = 0; k < n; k++) {
+      const px = raw[k * 2] * 0.1;
+      const pz = raw[k * 2 + 1] * 0.1;
+      xs[k] = px;
+      zs[k] = pz;
+      if (px < minX) minX = px;
+      if (px > maxX) maxX = px;
+      if (pz < minZ) minZ = pz;
+      if (pz > maxZ) maxZ = pz;
+    }
+    for (let k = 0; k < n; k++) {
+      const nk = (k + 1) % n;
+      twiceArea += xs[k] * zs[nk] - xs[nk] * zs[k];
+    }
+    const areaM2 = Math.abs(twiceArea) * 0.5;
+    if (areaM2 < (isPlaza ? 80 : 350)) return;
+    out.push({ xs, zs, minX, maxX, minZ, maxZ, isPlaza, areaM2 });
+  };
+  if (plazas) {
+    for (let i = 0; i < plazas.length; i++) pushPoly(plazas[i].ptsDm, true);
+  }
+  if (green) {
+    for (let i = 0; i < green.length; i++) pushPoly(green[i].ptsDm, false);
+  }
+  return out;
+}
+
+function isPointInAreaPoly(
+  x: number,
+  z: number,
+  areas: ReadonlyArray<BboxAreaPoly>,
+  plazaOnly = false
+): boolean {
+  for (let i = 0; i < areas.length; i++) {
+    const a = areas[i];
+    if (plazaOnly && !a.isPlaza) continue;
+    if (x < a.minX || x > a.maxX || z < a.minZ || z > a.maxZ) continue;
+    if (pointInPolyXZ(x, z, a.xs, a.zs)) return true;
+  }
+  return false;
 }
 
 function buildRoadSegIndex(roadProfiles: ReadonlyArray<ConformedRoadProfile>): BboxRoadSeg[] {
@@ -542,7 +708,17 @@ function snapOsmLampToRoad(
   gradedY: number,
   roadProfiles: ReadonlyArray<ConformedRoadProfile>,
   sidewalkWidthM: number
-): { y: number; rotY: number; hasSidewalk: boolean; slopeX: number; slopeZ: number } {
+): {
+  y: number;
+  rotY: number;
+  hasSidewalk: boolean;
+  slopeX: number;
+  slopeZ: number;
+  roadClass: number;
+  isBridge: boolean;
+  slopeMag: number;
+  snappedToRoad: boolean;
+} {
   const x = lamp.xDm * 0.1;
   const z = lamp.zDm * 0.1;
   let bestDistSq = 18 * 18;
@@ -551,6 +727,10 @@ function snapOsmLampToRoad(
   let bestHasSidewalk = false;
   let bestSlopeX = 0;
   let bestSlopeZ = 0;
+  let bestRoadClass = 2;
+  let bestIsBridge = false;
+  let bestSlopeMag = 0;
+  let snappedToRoad = false;
 
   for (let i = 0; i < roadProfiles.length; i++) {
     const prof = roadProfiles[i];
@@ -574,12 +754,16 @@ function snapOsmLampToRoad(
       const dSq = dx * dx + dz * dz;
       if (dSq < bestDistSq) {
         bestDistSq = dSq;
+        snappedToRoad = true;
         const dist = Math.sqrt(dSq);
         const segLen = Math.sqrt(lenSq);
         const longSlope = clamp((by - ay) / segLen, -0.25, 0.25);
         const tx = vx / segLen;
         const tz = vz / segLen;
         bestRotY = dSq > 1e-4 ? Math.atan2(-dz, dx) : Math.atan2(-vz, vx);
+        bestRoadClass = prof.road.roadClass;
+        bestIsBridge = Boolean(prof.road.bridge);
+        bestSlopeMag = Math.abs(longSlope);
         const roadHasSw = prof.road.roadClass >= 1 && prof.road.roadClass <= 3;
         const isCloseSidewalk = dist <= prof.halfW + sidewalkWidthM + 1.8;
         const roadY = ay + (by - ay) * t;
@@ -605,6 +789,10 @@ function snapOsmLampToRoad(
     hasSidewalk: bestHasSidewalk,
     slopeX: bestSlopeX,
     slopeZ: bestSlopeZ,
+    roadClass: bestRoadClass,
+    isBridge: bestIsBridge,
+    slopeMag: bestSlopeMag,
+    snappedToRoad,
   };
 }
 
@@ -677,6 +865,8 @@ export function generateAburraTileStreetLamps(
     return true;
   };
 
+  const areaPolys = buildAreaPolyIndex(tile.plazas, tile.green);
+
   // 1) Preserve all real OSM street lamps first
   const rawOsmLamps = tile.streetLamps ?? [];
   for (let i = 0; i < rawOsmLamps.length; i++) {
@@ -685,6 +875,16 @@ export function generateAburraTileStreetLamps(
     const z = lp.zDm * 0.1;
     const gradedY = sampleLocalTileHeightY(gradedGrid, tileSizeM, x, z);
     const snapped = snapOsmLampToRoad(lp, gradedY, roadProfiles, sidewalkWidthM);
+    const inPlaza = areaPolys.length > 0 && isPointInAreaPoly(x, z, areaPolys, false);
+    const lampVariant: AburraLampVariant =
+      !snapped.snappedToRoad && inPlaza
+        ? 'ornamental'
+        : classifyAburraLampVariant({
+            roadClass: snapped.roadClass,
+            isBridge: snapped.isBridge,
+            slopeMag: snapped.slopeMag,
+            inPlazaOrPark: areaPolys.length > 0 && isPointInAreaPoly(x, z, areaPolys, true),
+          });
     out.push({
       x,
       y: snapped.y,
@@ -693,11 +893,12 @@ export function generateAburraTileStreetLamps(
       hasSidewalk: snapped.hasSidewalk,
       slopeX: snapped.slopeX,
       slopeZ: snapped.slopeZ,
+      lampVariant,
     });
     registerGrid(x, z, Math.cos(snapped.rotY), -Math.sin(snapped.rotY));
   }
 
-  if (out.length >= maxLamps || (roadProfiles.length === 0 && junctions.length === 0)) {
+  if (out.length >= maxLamps || (roadProfiles.length === 0 && junctions.length === 0 && areaPolys.length === 0)) {
     return out;
   }
 
@@ -723,7 +924,8 @@ export function generateAburraTileStreetLamps(
     hasSidewalk: boolean,
     slopeX: number,
     slopeZ: number,
-    enforceSoftQuadCap: boolean
+    enforceSoftQuadCap: boolean,
+    lampVariant: AburraLampVariant
   ): boolean => {
     if (out.length >= maxLamps) return false;
     if (lx < minX || lx > maxX || lz < minZ || lz > maxZ) return false;
@@ -734,19 +936,20 @@ export function generateAburraTileStreetLamps(
       return false;
     }
 
-    const headX = lx + fx * ABURRA_LAMP_ARM_REACH_M;
-    const headZ = lz + fz * ABURRA_LAMP_ARM_REACH_M;
+    const reachM = ABURRA_LAMP_VARIANT_SPECS[lampVariant].armReachM;
+    const headX = lx + fx * reachM;
+    const headZ = lz + fz * reachM;
 
     if (railSegs.length > 0) {
       if (isBlockedByRail(lx, baseY, lz, 0.2, railSegs)) return false;
-      if (isBlockedByRail(headX, baseY, headZ, 0.15, railSegs)) return false;
+      if (reachM > 0.05 && isBlockedByRail(headX, baseY, headZ, 0.15, railSegs)) return false;
     }
 
     if (!isBridge) {
       if (isBlockedByPointObstacle(lx, lz, pointObstacles)) return false;
       if (isInWater(lx, lz, waterList)) return false;
       if (isBlockedByBuilding(lx, lz, poleClearanceM, buildings)) return false;
-      if (isBlockedByBuilding(headX, headZ, headClearanceM, buildings)) return false;
+      if (reachM > 0.05 && isBlockedByBuilding(headX, headZ, headClearanceM, buildings)) return false;
       const groundY = sampleLocalTileHeightY(gradedGrid, tileSizeM, lx, lz);
       if (Math.abs(baseY - groundY) > 1.8) return false;
     }
@@ -762,6 +965,7 @@ export function generateAburraTileStreetLamps(
       hasSidewalk,
       slopeX,
       slopeZ,
+      lampVariant,
     });
     registerGrid(lx, lz, fx, fz);
     return true;
@@ -816,6 +1020,12 @@ export function generateAburraTileStreetLamps(
           const nRoadY =
             j.surfaceY + (nxPos - j.centerX) * j.planeSlopeX + (nzPos - j.centerZ) * j.planeSlopeZ;
           const nBaseY = hasSw ? nRoadY + SIDEWALK_CURB_HEIGHT_M : nRoadY + 0.02;
+          const cornerVariant = classifyAburraLampVariant({
+            roadClass: j.minRoadClass,
+            isBridge: false,
+            slopeMag: Math.hypot(j.planeSlopeX, j.planeSlopeZ),
+            inPlazaOrPark: areaPolys.length > 0 && isPointInAreaPoly(nxPos, nzPos, areaPolys, true),
+          });
           if (
             tryPlaceCandidate(
               nxPos,
@@ -829,7 +1039,8 @@ export function generateAburraTileStreetLamps(
               hasSw,
               j.planeSlopeX,
               j.planeSlopeZ,
-              true
+              true,
+              cornerVariant
             )
           ) {
             break;
@@ -837,6 +1048,95 @@ export function generateAburraTileStreetLamps(
         }
       }
     }
+  }
+
+  // Reserve a small ornamental plaza/park pass early when plazas exist so bustling streets don't starve them
+  const placeOrnamentalPlazaAndParkLamps = (maxOrnamental: number): void => {
+    if (areaPolys.length === 0 || out.length >= maxLamps || maxOrnamental <= 0) return;
+    let placedOrn = 0;
+    // Prioritize plazas first, then larger parks
+    const orderedAreas = areaPolys.slice().sort((a, b) => {
+      if (a.isPlaza !== b.isPlaza) return a.isPlaza ? -1 : 1;
+      return b.areaM2 - a.areaM2;
+    });
+    const ornSpacingM = 22.0;
+    for (let ai = 0; ai < orderedAreas.length && placedOrn < maxOrnamental && out.length < maxLamps; ai++) {
+      const poly = orderedAreas[ai];
+      const n = poly.xs.length;
+      if (n < 3) continue;
+      // Compute rough polygon centroid to nudge edge poles slightly inward onto walkways
+      let cx = 0;
+      let cz = 0;
+      for (let k = 0; k < n; k++) {
+        cx += poly.xs[k];
+        cz += poly.zs[k];
+      }
+      cx /= n;
+      cz /= n;
+
+      let accum = 0;
+      let nextDist = 6.0;
+      for (let k = 0; k < n && placedOrn < maxOrnamental && out.length < maxLamps; k++) {
+        const nk = (k + 1) % n;
+        const ax = poly.xs[k];
+        const az = poly.zs[k];
+        const bx = poly.xs[nk];
+        const bz = poly.zs[nk];
+        const segLen = Math.hypot(bx - ax, bz - az);
+        if (segLen < 4.0) continue;
+        const segEnd = accum + segLen;
+        while (nextDist <= segEnd && placedOrn < maxOrnamental && out.length < maxLamps) {
+          const frac = clamp((nextDist - accum) / segLen, 0, 1);
+          const ex = ax + (bx - ax) * frac;
+          const ez = az + (bz - az) * frac;
+          const toCx = cx - ex;
+          const toCz = cz - ez;
+          const dC = Math.hypot(toCx, toCz);
+          if (dC > 1.5) {
+            const inset = poly.isPlaza ? 1.4 : 1.1;
+            const px = ex + (toCx / dC) * inset;
+            const pz = ez + (toCz / dC) * inset;
+            const py = sampleLocalTileHeightY(gradedGrid, tileSizeM, px, pz) + 0.02;
+            const fx = toCx / dC;
+            const fz = toCz / dC;
+            // Compute gentle ground gradient so circular pool follows terrain slope
+            const gx =
+              (sampleLocalTileHeightY(gradedGrid, tileSizeM, px + 1.0, pz) -
+                sampleLocalTileHeightY(gradedGrid, tileSizeM, px - 1.0, pz)) *
+              0.5;
+            const gz =
+              (sampleLocalTileHeightY(gradedGrid, tileSizeM, px, pz + 1.0) -
+                sampleLocalTileHeightY(gradedGrid, tileSizeM, px, pz - 1.0)) *
+              0.5;
+            if (
+              tryPlaceCandidate(
+                px,
+                py,
+                py,
+                pz,
+                fx,
+                fz,
+                -1,
+                false,
+                false,
+                clamp(gx, -0.25, 0.25),
+                clamp(gz, -0.25, 0.25),
+                true,
+                'ornamental'
+              )
+            ) {
+              placedOrn++;
+            }
+          }
+          nextDist += ornSpacingM;
+        }
+        accum = segEnd;
+      }
+    }
+  };
+
+  if (areaPolys.length > 0 && out.length < maxLamps) {
+    placeOrnamentalPlazaAndParkLamps(Math.min(10, Math.floor(maxLamps * 0.14)));
   }
 
   if (out.length >= maxLamps || roadProfiles.length === 0) {
@@ -960,6 +1260,13 @@ export function generateAburraTileStreetLamps(
                 : isBridge
                   ? cy + 0.04
                   : cy + 0.02;
+              const variant = classifyAburraLampVariant({
+                roadClass,
+                isBridge,
+                slopeMag: Math.abs(longSlope),
+                inPlazaOrPark:
+                  areaPolys.length > 0 && isPointInAreaPoly(lx, lz, areaPolys, true),
+              });
 
               if (
                 tryPlaceCandidate(
@@ -974,7 +1281,8 @@ export function generateAburraTileStreetLamps(
                   hasSidewalk,
                   slopeX,
                   slopeZ,
-                  enforceSoftQuadCap
+                  enforceSoftQuadCap,
+                  variant
                 )
               ) {
                 placed = true;

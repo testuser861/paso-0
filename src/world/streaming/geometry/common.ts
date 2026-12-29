@@ -279,6 +279,8 @@ export interface TileTreeInstance {
   colorIdx: number;
 }
 
+export type AburraLampVariant = 'avenue' | 'cobra' | 'utility' | 'ornamental';
+
 export interface TileOrientedPropInstance {
   x: number;
   y: number;
@@ -290,6 +292,8 @@ export interface TileOrientedPropInstance {
   slopeX?: number;
   /** Longitudinal terrain/road slope gradient dy/dz for tilting ground pools on hills. */
   slopeZ?: number;
+  /** Optional Medellín-style pole/luminaire variant for Valle de Aburrá streetlamps. */
+  lampVariant?: AburraLampVariant;
 }
 
 export interface TilePropPlacements {

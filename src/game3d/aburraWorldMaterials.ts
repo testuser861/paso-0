@@ -39,7 +39,9 @@ export interface AburraMaterialBundle {
   treeTrunk?: THREE.Material;
   treeCrown?: THREE.Material;
   iron?: THREE.Material;
+  concretePole?: THREE.Material;
   lampBulb?: THREE.Material;
+  lampBulbCool?: THREE.Material;
   lampCone?: THREE.Material;
   lampPool?: THREE.Material;
   signalTrim?: THREE.Material;
@@ -417,10 +419,21 @@ export function createAburraWorldMaterials(
   const iron = track(
     new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.42, metalness: 0.68 })
   );
+  const concretePole = track(
+    new THREE.MeshStandardMaterial({ color: 0xa3a097, roughness: 0.9, metalness: 0.02 })
+  );
   const lampBulb = track(
     new THREE.MeshStandardMaterial({
       color: 0xfff5d6,
       emissive: 0xffcf70,
+      emissiveIntensity: 0.4,
+      roughness: 0.2,
+    })
+  );
+  const lampBulbCool = track(
+    new THREE.MeshStandardMaterial({
+      color: 0xf4f8ff,
+      emissive: 0xdbeafe,
       emissiveIntensity: 0.4,
       roughness: 0.2,
     })
@@ -877,7 +890,9 @@ export function createAburraWorldMaterials(
     treeTrunk,
     treeCrown,
     iron,
+    concretePole,
     lampBulb,
+    lampBulbCool,
     lampCone,
     lampPool,
     signalTrim,
@@ -906,7 +921,9 @@ export function createAburraWorldMaterials(
         if (nightChanged || rainChanged) {
           lastNightBucket = nightBucket;
           nightBlendUniform.value = nightAmount;
-          lampBulb.emissiveIntensity = 0.35 + nightAmount * 3.65 + rainAmount * 0.7;
+          const bulbEmissive = 0.35 + nightAmount * 3.65 + rainAmount * 0.7;
+          lampBulb.emissiveIntensity = bulbEmissive;
+          lampBulbCool.emissiveIntensity = bulbEmissive * 1.05;
           const coneOpacity = Math.min(0.24, nightAmount * 0.19 + rainAmount * 0.065);
           lampConeOpacityUniform.value = coneOpacity;
           lampCone.visible = coneOpacity > 0.005;
