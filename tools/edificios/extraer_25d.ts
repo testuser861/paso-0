@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
 import { fromUrl, type GeoTIFF, type GeoTIFFImage } from 'geotiff';
 import { decodeTileBytes } from '../../src/world/streaming/aburraReaders';
@@ -15,9 +16,9 @@ import { worldXZToLatLng } from '../../src/world/streaming/labDiagnosticCapture'
 import { createPackAwareFetchBytes } from '../../src/world/streaming/mapPacks';
 import type { AburraManifest } from '../../src/world/streaming/types';
 
-const GCS_BASE_URL = 'https://storage.googleapis.com/open-buildings-temporal-data/v1/';
-const MANIFEST_URL = `${GCS_BASE_URL}manifests/8f_EPSG_32618_2023_06_30.json`;
-const MANIFEST_CACHE_PATH = '/tmp/m8f.json';
+export const GCS_BASE_URL = 'https://storage.googleapis.com/open-buildings-temporal-data/v1/';
+export const MANIFEST_URL = `${GCS_BASE_URL}manifests/8f_EPSG_32618_2023_06_30.json`;
+export const MANIFEST_CACHE_PATH = '/tmp/m8f.json';
 const OUTPUT_PATH = path.resolve('public/maps/aburra/building_heights_25d.bin.gz');
 const CONCURRENCY = 28;
 const SAMPLE_STEP_M = 2.5;
@@ -25,7 +26,7 @@ const TILE_MARGIN_M = 12;
 const MAX_RETRIES = 3;
 const CHECKPOINT_PATH = '/tmp/bh25_checkpoint.ndjson';
 
-interface ManifestSource {
+export interface ManifestSource {
   uris: string[];
   affineTransform: {
     scaleX: number;
@@ -59,7 +60,7 @@ interface TileWorkItem {
   fallbacks: ManifestSource[];
 }
 
-function loadManifestSources(): ManifestSource[] {
+export function loadManifestSources(): ManifestSource[] {
   let rawJson: string;
   if (fs.existsSync(MANIFEST_CACHE_PATH) && fs.statSync(MANIFEST_CACHE_PATH).size > 100_000) {
     rawJson = fs.readFileSync(MANIFEST_CACHE_PATH, 'utf8');
@@ -107,7 +108,7 @@ function loadManifestSources(): ManifestSource[] {
   return out;
 }
 
-function findCoveringSources(
+export function findCoveringSources(
   minE: number,
   maxE: number,
   minN: number,
@@ -133,7 +134,7 @@ function findCoveringSources(
   return [...full.map((x) => x.s), ...partial.map((x) => x.s)];
 }
 
-async function sampleWindow(
+export async function sampleWindow(
   img: GeoTIFFImage,
   source: ManifestSource,
   reqMinE: number,
@@ -176,7 +177,7 @@ async function sampleWindow(
   };
 }
 
-async function withRetry<T>(label: string, fn: () => Promise<T>): Promise<T> {
+export async function withRetry<T>(label: string, fn: () => Promise<T>): Promise<T> {
   let lastErr: unknown;
   for (let attempt = 1; attempt <= MAX_RETRIES; attempt++) {
     try {
@@ -490,7 +491,13 @@ async function main() {
   }
 }
 
-main().catch((err) => {
-  console.error(err);
-  process.exit(1);
-});
+const isDirectRun =
+  typeof process.argv[1] === 'string' &&
+  path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+
+if (isDirectRun) {
+  main().catch((err) => {
+    console.error(err);
+    process.exit(1);
+  });
+}

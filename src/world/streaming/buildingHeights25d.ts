@@ -121,11 +121,15 @@ export function latLngToUtm18N(lat: number, lng: number): UtmCoords {
   return { E, N: North };
 }
 
-/** Deterministic uint32 checksum of a tile's building osmId sequence to guard against re-bakes. */
-export function computeBuildingsOsmChecksum(buildings: ReadonlyArray<Pick<TileBuilding, 'osmId'>>): number {
+/** Deterministic uint32 checksum of a tile's OSM building osmId sequence (ignores google_ob fills). */
+export function computeBuildingsOsmChecksum(
+  buildings: ReadonlyArray<Pick<TileBuilding, 'osmId' | 'source'>>
+): number {
   let h = 0x811c9dc5;
   for (let i = 0; i < buildings.length; i++) {
-    const id = buildings[i].osmId | 0;
+    const b = buildings[i];
+    if (b.source === 'google_ob') continue;
+    const id = b.osmId | 0;
     h ^= id & 0xff;
     h = Math.imul(h, 0x01000193);
     h ^= (id >>> 8) & 0xff;
@@ -136,6 +140,14 @@ export function computeBuildingsOsmChecksum(buildings: ReadonlyArray<Pick<TileBu
     h = Math.imul(h, 0x01000193);
   }
   return h >>> 0;
+}
+
+function countOsmBuildings(buildings: ReadonlyArray<Pick<TileBuilding, 'source'>>): number {
+  let count = 0;
+  for (let i = 0; i < buildings.length; i++) {
+    if (buildings[i].source !== 'google_ob') count++;
+  }
+  return count;
 }
 
 function pointInPolygon2D(px: number, py: number, poly: ReadonlyArray<number>): boolean {
@@ -399,7 +411,7 @@ export function isTileEntryCompatible(
   entry: BuildingHeights25dTileEntry | undefined
 ): entry is BuildingHeights25dTileEntry {
   if (!entry) return false;
-  if (entry.count !== tile.buildings.length) return false;
+  if (entry.count !== countOsmBuildings(tile.buildings)) return false;
   return computeBuildingsOsmChecksum(tile.buildings) === entry.checksumOsmId;
 }
 
@@ -422,10 +434,15 @@ export function applyBuildingHeights25dToTile(
   }
 
   let appliedCount = 0;
+  let osmIdx = 0;
   const nextBuildings: TileBuilding[] = new Array(tile.buildings.length);
   for (let i = 0; i < tile.buildings.length; i++) {
     const b = tile.buildings[i];
-    const hDm = entry.heightsDm[i];
+    if (b.source === 'google_ob') {
+      nextBuildings[i] = b;
+      continue;
+    }
+    const hDm = entry.heightsDm[osmIdx++];
     if (hDm > 0) {
       appliedCount++;
       const origHeightDm = b.osmHeightDm ?? b.heightDm;
@@ -470,7 +487,7 @@ export function restoreOsmBuildingHeightsForTile(
   const nextBuildings: TileBuilding[] = new Array(tile.buildings.length);
   for (let i = 0; i < tile.buildings.length; i++) {
     const b = tile.buildings[i];
-    if (b.heightSource === '2.5d' && b.osmHeightDm !== undefined) {
+    if (b.source !== 'google_ob' && b.heightSource === '2.5d' && b.osmHeightDm !== undefined) {
       restoredCount++;
       nextBuildings[i] = {
         ...b,
@@ -507,10 +524,16 @@ export function lookupBuildingHeight25d(
   if (!dataset) return null;
   const entry = dataset.tiles.get(tileKey);
   if (!isTileEntryCompatible(tile, entry)) return null;
-  if (buildingIndex < 0 || buildingIndex >= entry.heightsDm.length) return null;
-  const hDm = entry.heightsDm[buildingIndex];
-  if (hDm <= 0) return null;
+  if (buildingIndex < 0 || buildingIndex >= tile.buildings.length) return null;
   const b = tile.buildings[buildingIndex];
+  if (b.source === 'google_ob') return null;
+  let osmIdx = 0;
+  for (let i = 0; i < buildingIndex; i++) {
+    if (tile.buildings[i].source !== 'google_ob') osmIdx++;
+  }
+  if (osmIdx >= entry.heightsDm.length) return null;
+  const hDm = entry.heightsDm[osmIdx];
+  if (hDm <= 0) return null;
   return {
     heightDm: hDm,
     heightM: hDm * 0.1,

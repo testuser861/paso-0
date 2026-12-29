@@ -1364,16 +1364,28 @@ export const LabAburraCanvasMap: React.FC<LabAburraCanvasMapProps> = ({
             </div>
 
             {hoveredArea.kind === 'building' && (
-              <div className="text-[10px] text-emerald-300/95 leading-snug tabular-nums">
-                {hoveredArea.heightSource === '2.5d' && hoveredArea.heightM !== undefined
-                  ? `Altura local 2.5D: ${hoveredArea.heightM.toFixed(1)} m`
-                  : hoveredArea.heightM !== undefined
-                  ? `Altura local OSM: ${Math.round(hoveredArea.heightM)} m`
-                  : 'Altura no especificada'}
-                {hoveredArea.heightSource === '2.5d' && hoveredArea.osmHeightM !== undefined && (
-                  <span className="text-slate-400"> · OSM: {hoveredArea.osmHeightM.toFixed(1)} m</span>
-                )}
-              </div>
+              hoveredArea.source === 'google_ob' ? (
+                <div className="text-[10px] text-amber-300/95 leading-snug tabular-nums">
+                  Relleno Open Buildings
+                  {hoveredArea.obConfidence !== undefined && (
+                    <span className="text-slate-400">
+                      {' '}
+                      · conf. {Math.round(hoveredArea.obConfidence * 100)}%
+                    </span>
+                  )}
+                </div>
+              ) : (
+                <div className="text-[10px] text-emerald-300/95 leading-snug tabular-nums">
+                  {hoveredArea.heightSource === '2.5d' && hoveredArea.heightM !== undefined
+                    ? `Altura local 2.5D: ${hoveredArea.heightM.toFixed(1)} m`
+                    : hoveredArea.heightM !== undefined
+                    ? `Altura local OSM: ${Math.round(hoveredArea.heightM)} m`
+                    : 'Altura no especificada'}
+                  {hoveredArea.heightSource === '2.5d' && hoveredArea.osmHeightM !== undefined && (
+                    <span className="text-slate-400"> · OSM: {hoveredArea.osmHeightM.toFixed(1)} m</span>
+                  )}
+                </div>
+              )
             )}
 
             {hoveredArea.nearbyPois.length > 0 && (

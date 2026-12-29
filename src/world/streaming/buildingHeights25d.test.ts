@@ -266,3 +266,100 @@ test('baked public/maps/aburra packs contain offline 2.5D heights and preserve O
   const restored = restoreOsmBuildingHeightsForTile(tile);
   assert.equal(restored.restoredCount, bakedCount);
 });
+
+test('google_ob fill buildings preserve OSM checksum, BH25 idempotency, and Lab hover label', async () => {
+  const { restoreOsmBuildingHeightsForTile } = await import('./buildingHeights25d');
+  const baseTile = makeSampleTile();
+  const osmChecksum = computeBuildingsOsmChecksum(baseTile.buildings);
+  const ds = decodeBuildingHeights25d(
+    encodeBuildingHeights25d([
+      {
+        ix: baseTile.ix,
+        iz: baseTile.iz,
+        count: baseTile.buildings.length,
+        checksumOsmId: osmChecksum,
+        heightsDm: Uint16Array.from([285, 0]),
+      },
+    ])
+  );
+
+  // Interleave and append google_ob fill footprints (including a colliding numeric id)
+  const mixedTile: TileData = {
+    ...baseTile,
+    buildings: [
+      baseTile.buildings[0],
+      {
+        osmId: 1001,
+        styleCode: 0,
+        floors: 2,
+        heightDm: 64,
+        baseYdm: 1600,
+        name: '',
+        polyDm: [-300, -100, -200, -100, -200, 100, -300, 100],
+        source: 'google_ob',
+        obConfidence: 0.84,
+      },
+      baseTile.buildings[1],
+      {
+        osmId: 9001,
+        styleCode: 0,
+        floors: 1,
+        heightDm: 32,
+        baseYdm: 1600,
+        name: '',
+        polyDm: [-450, -50, -380, -50, -380, 50, -450, 50],
+        source: 'google_ob',
+        obConfidence: 0.76,
+      },
+    ],
+  };
+
+  // Checksum ignores google_ob buildings completely
+  assert.equal(computeBuildingsOsmChecksum(mixedTile.buildings), osmChecksum);
+
+  // Applying BH25 is compatible, touches only OSM entries, and is idempotent
+  const pass1 = applyBuildingHeights25dToTile(mixedTile, ds);
+  assert.equal(pass1.appliedCount, 1);
+  assert.equal(pass1.tile.buildings[0].heightDm, 285);
+  assert.equal(pass1.tile.buildings[0].heightSource, '2.5d');
+  assert.equal(pass1.tile.buildings[1].heightDm, 64);
+  assert.equal(pass1.tile.buildings[1].source, 'google_ob');
+  assert.equal(pass1.tile.buildings[1].heightSource, undefined);
+  assert.equal(pass1.tile.buildings[2].heightDm, 96);
+  assert.equal(pass1.tile.buildings[3].heightDm, 32);
+
+  const pass2 = applyBuildingHeights25dToTile(pass1.tile, ds);
+  assert.equal(pass2.appliedCount, 1);
+  assert.equal(pass2.tile.buildings[0].heightDm, 285);
+  assert.equal(pass2.tile.buildings[0].osmHeightDm, 64);
+  assert.equal(pass2.tile.buildings[1], mixedTile.buildings[1]);
+  assert.equal(pass2.tile.buildings[3], mixedTile.buildings[3]);
+
+  // Lookup skips google_ob and resolves shifted OSM indices accurately
+  assert.equal(lookupBuildingHeight25d(ds, '24_28', mixedTile, 1), null);
+  assert.equal(lookupBuildingHeight25d(ds, '24_28', mixedTile, 2), null);
+  const osm0Lookup = lookupBuildingHeight25d(ds, '24_28', mixedTile, 0);
+  assert.equal(osm0Lookup?.heightM, 28.5);
+
+  // Restoring raw OSM heights leaves google_ob buildings untouched
+  const restored = restoreOsmBuildingHeightsForTile(pass1.tile);
+  assert.equal(restored.restoredCount, 1);
+  assert.equal(restored.tile.buildings[1].source, 'google_ob');
+  assert.equal(restored.tile.buildings[1].heightDm, 64);
+
+  // Lab hover surfaces 'Relleno Open Buildings' without colliding with OSM osmId 1001
+  const idx = buildLabAreaIndex([{ tileKey: '24_28', tile: pass1.tile }], { heights25d: ds, use25D: true });
+  const hoveredOb = findHoveredLabArea(2000 - 25, -3500, idx);
+  assert.ok(hoveredOb);
+  assert.equal(hoveredOb.source, 'google_ob');
+  assert.equal(hoveredOb.obConfidence, 0.84);
+  assert.equal(hoveredOb.title, 'Relleno Open Buildings');
+  assert.ok(hoveredOb.subtitle.includes('Relleno Open Buildings'));
+  assert.equal(hoveredOb.osmHeightM, undefined);
+
+  const hoveredOsm = findHoveredLabArea(2000, -3500, idx);
+  assert.ok(hoveredOsm);
+  assert.equal(hoveredOsm.title, 'Edificio Demo A');
+  assert.equal(hoveredOsm.heightSource, '2.5d');
+});
+

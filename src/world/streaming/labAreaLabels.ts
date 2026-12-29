@@ -35,6 +35,8 @@ export interface LabAreaPolygon {
   floors?: number;
   heightM?: number;
   heightSource?: '2.5d' | 'osm';
+  source?: 'osm' | 'google_ob';
+  obConfidence?: number;
   osmHeightM?: number;
   osmFloors?: number;
   baseY?: number;
@@ -91,6 +93,8 @@ export interface LabHoveredAreaInfo {
   floors?: number;
   heightM?: number;
   heightSource?: '2.5d' | 'osm';
+  source?: 'osm' | 'google_ob';
+  obConfidence?: number;
   osmHeightM?: number;
   osmFloors?: number;
   centerX: number;
@@ -381,15 +385,16 @@ export function buildLabAreaIndex(
     // Buildings
     for (let i = 0; i < tile.buildings.length; i++) {
       const b = tile.buildings[i];
-      const uid = `b:${b.osmId}`;
+      const isGoogleOb = b.source === 'google_ob';
+      const uid = isGoogleOb ? `gob:${b.osmId}` : `b:${b.osmId}`;
       if (b.osmId !== 0 && seenBuildingIds.has(uid)) continue;
       const metrics = computePolygonMetrics(b.polyDm, cx0, cz0);
       if (!metrics) continue;
       if (b.osmId !== 0) seenBuildingIds.add(uid);
       const name = (b.name ?? '').trim();
       const styleInfo = formatBuildingStyleLabel(b.styleCode);
-      const h25d = lookupBuildingHeight25d(heights25d, tileKey, tile, i);
-      const isBaked25d = b.heightSource === '2.5d';
+      const h25d = isGoogleOb ? null : lookupBuildingHeight25d(heights25d, tileKey, tile, i);
+      const isBaked25d = !isGoogleOb && b.heightSource === '2.5d';
       const use25d = options?.use25D !== false;
       const effectiveHeightM = h25d
         ? h25d.heightM
@@ -410,18 +415,20 @@ export function buildLabAreaIndex(
         : isBaked25d && use25d
         ? '2.5d'
         : 'osm';
-      const origOsmHeightM =
-        b.osmHeightDm !== undefined && b.osmHeightDm > 0
-          ? b.osmHeightDm * 0.1
-          : b.heightDm > 0
-          ? b.heightDm * 0.1
-          : undefined;
-      const origOsmFloors =
-        b.osmFloors !== undefined && b.osmFloors > 0
-          ? b.osmFloors
-          : b.floors > 0
-          ? b.floors
-          : undefined;
+      const origOsmHeightM = isGoogleOb
+        ? undefined
+        : b.osmHeightDm !== undefined && b.osmHeightDm > 0
+        ? b.osmHeightDm * 0.1
+        : b.heightDm > 0
+        ? b.heightDm * 0.1
+        : undefined;
+      const origOsmFloors = isGoogleOb
+        ? undefined
+        : b.osmFloors !== undefined && b.osmFloors > 0
+        ? b.osmFloors
+        : b.floors > 0
+        ? b.floors
+        : undefined;
 
       polygons.push({
         id: `${uid}:${tileKey}:${i}`,
@@ -430,12 +437,14 @@ export function buildLabAreaIndex(
         kind: 'building',
         name,
         hasName: name.length > 0,
-        typeLabel: styleInfo.label,
-        accentColor: styleInfo.color,
+        typeLabel: isGoogleOb ? 'Relleno Open Buildings' : styleInfo.label,
+        accentColor: isGoogleOb ? '#fbbf24' : styleInfo.color,
         ...metrics,
         floors: effectiveFloors,
         heightM: effectiveHeightM,
-        heightSource: effectiveSource,
+        heightSource: isGoogleOb ? undefined : effectiveSource,
+        source: b.source,
+        obConfidence: b.obConfidence,
         osmHeightM: origOsmHeightM,
         osmFloors: origOsmFloors,
         baseY: Number.isFinite(b.baseYdm) ? b.baseYdm * 0.1 : undefined,
@@ -674,6 +683,8 @@ export function findHoveredLabArea(
       floors: bestPoly.floors,
       heightM: bestPoly.heightM,
       heightSource: bestPoly.heightSource,
+      source: bestPoly.source,
+      obConfidence: bestPoly.obConfidence,
       osmHeightM: bestPoly.osmHeightM,
       osmFloors: bestPoly.osmFloors,
       centerX: bestPoly.cx,
@@ -707,6 +718,8 @@ export function findHoveredLabArea(
       floors: hostingBuilding?.floors,
       heightM: hostingBuilding?.heightM,
       heightSource: hostingBuilding?.heightSource,
+      source: hostingBuilding?.source,
+      obConfidence: hostingBuilding?.obConfidence,
       osmHeightM: hostingBuilding?.osmHeightM,
       osmFloors: hostingBuilding?.osmFloors,
       centerX: hostingBuilding?.cx ?? closestPoi.x,
@@ -740,7 +753,11 @@ export function findHoveredLabArea(
       subtitle: bestPoly.hasName
         ? buildPolygonSubtitle(bestPoly)
         : [
-            bestPoly.kind === 'building' ? 'Sin nombre en el mapa' : 'Área sin nombre',
+            bestPoly.source === 'google_ob'
+              ? 'Relleno Open Buildings'
+              : bestPoly.kind === 'building'
+              ? 'Sin nombre en el mapa'
+              : 'Área sin nombre',
             ...(bestPoly.floors ? [`${bestPoly.floors} ${bestPoly.floors === 1 ? 'piso' : 'pisos'}`] : []),
             ...(bestPoly.heightM && bestPoly.heightM >= 2
               ? [`${bestPoly.heightSource === '2.5d' ? bestPoly.heightM.toFixed(1) : Math.round(bestPoly.heightM)} m`]
@@ -752,6 +769,8 @@ export function findHoveredLabArea(
       floors: bestPoly.floors,
       heightM: bestPoly.heightM,
       heightSource: bestPoly.heightSource,
+      source: bestPoly.source,
+      obConfidence: bestPoly.obConfidence,
       osmHeightM: bestPoly.osmHeightM,
       osmFloors: bestPoly.osmFloors,
       centerX: bestPoly.cx,

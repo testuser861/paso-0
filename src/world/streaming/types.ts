@@ -58,6 +58,10 @@ export interface TileBuilding {
   osmFloors?: number;
   /** Height source marker ('2.5d' when heightDm/floors are baked from Google Open Buildings 2.5D) */
   heightSource?: '2.5d' | 'osm';
+  /** Footprint geometry source ('osm' when omitted; 'google_ob' for Google Open Buildings v3 fill) */
+  source?: 'osm' | 'google_ob';
+  /** Detection confidence (0..1) when source === 'google_ob' */
+  obConfidence?: number;
 }
 
 export interface TileWater {

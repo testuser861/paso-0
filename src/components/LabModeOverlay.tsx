@@ -555,7 +555,20 @@ export const LabModeOverlay: React.FC<LabModeOverlayProps> = ({
               <div className="text-[11px] text-slate-300 leading-snug tabular-nums">
                 {snapshot.hoveredArea.subtitle}
               </div>
-              {snapshot.hoveredArea.heightSource === '2.5d' && snapshot.hoveredArea.heightM !== undefined && (
+              {snapshot.hoveredArea.source === 'google_ob' && (
+                <div className="text-[10px] text-amber-300/95 leading-snug tabular-nums">
+                  Relleno Open Buildings
+                  {snapshot.hoveredArea.obConfidence !== undefined && (
+                    <span className="text-slate-400">
+                      {' '}
+                      · conf. {Math.round(snapshot.hoveredArea.obConfidence * 100)}%
+                    </span>
+                  )}
+                </div>
+              )}
+              {snapshot.hoveredArea.source !== 'google_ob' &&
+                snapshot.hoveredArea.heightSource === '2.5d' &&
+                snapshot.hoveredArea.heightM !== undefined && (
                 <div className="text-[10px] text-emerald-300/95 leading-snug tabular-nums">
                   Google 2.5D ({snapshot.heights25dYear})
                   {snapshot.hoveredArea.osmHeightM !== undefined && (
