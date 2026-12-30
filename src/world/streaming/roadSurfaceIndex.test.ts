@@ -1100,6 +1100,55 @@ test('extractWalkableTopTrianglesFromLayer skipMatchingTerrain keeps raised medi
   assert.equal(sample.kind, SURFACE_KIND_SIDEWALK);
 });
 
+test('non-elevated sidewalk above underlying terrain/plaza overlay wins even when refY is at the lower terrain', () => {
+  const N = 126;
+  const tileSize = 500;
+  const spacing = tileSize / (N - 1);
+  const grid = makeHeightGrid(N, tileSize, () => 100);
+  const tile = makeTile([], 0, 0, tileSize);
+
+  const plaza = extractWalkableTopTrianglesFromLayer(
+    {
+      positions: new Float32Array([
+        -10, 100.0, -10, -10, 100.0, 10, 10, 100.0, 10,
+      ]),
+      normals: new Float32Array([0, 1, 0, 0, 1, 0, 0, 1, 0]),
+    },
+    { kind: SURFACE_KIND_TERRAIN, roadClass: 6 }
+  );
+  const sidewalk = extractWalkableTopTrianglesFromLayer(
+    {
+      positions: new Float32Array([
+        -10, 100.32, -10, -10, 100.32, 10, 10, 100.32, 10,
+      ]),
+      normals: new Float32Array([0, 1, 0, 0, 1, 0, 0, 1, 0]),
+    },
+    { kind: SURFACE_KIND_SIDEWALK, roadClass: 2 }
+  );
+  const merged = mergeExtraCollisionTriangles(sidewalk, plaza);
+  const idx = buildTileRoadSurfaceIndex(
+    tile,
+    grid,
+    grid.heightsY,
+    tileSize,
+    spacing,
+    [],
+    undefined,
+    8,
+    merged.tris,
+    merged.meta,
+    merged.count,
+    undefined,
+    true,
+    true
+  );
+
+  const sample = createRoadSurfaceSample();
+  idx.sampleWorldInPlace(tile.centerX - 4, tile.centerZ + 4, 100.0, sample);
+  assert.equal(sample.kind, SURFACE_KIND_SIDEWALK, 'sidewalk must beat hidden terrain 32cm below');
+  assert.ok(Math.abs(sample.y - 100.32) < 0.01);
+});
+
 test('geometryCache encode/decode round-trips terrainOmitMask', async () => {
   const N = 126;
   const tileSize = 500;

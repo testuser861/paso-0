@@ -296,6 +296,8 @@ export interface ClimbState {
   targetColliderId?: string | null;
   vehLocalStartF?: number;
   vehLocalStartR?: number;
+  vehLocalApproachF?: number;
+  vehLocalApproachR?: number;
   vehLocalLedgeF?: number;
   vehLocalLedgeR?: number;
   vehLocalEndF?: number;
@@ -306,12 +308,29 @@ export interface ClimbState {
   startX: number;
   startY: number;
   startZ: number;
+  /** Optional grounded approach/plant point right outside the ledge face */
+  approachX?: number;
+  approachY?: number;
+  approachZ?: number;
+  /** Fraction (0..1) of total duration spent on grounded approach & heading alignment */
+  approachEndT?: number;
+  /** Outward horizontal normal pointing away from the obstacle face */
+  ledgeNormalX?: number;
+  ledgeNormalZ?: number;
   ledgeX: number;
   ledgeY: number;
   ledgeZ: number;
   endX: number;
   endY: number;
   endZ: number;
+  /** Initial facing direction (rad) for smooth turn-in during approach */
+  startHeading?: number;
+  /** Initial ground speed (m/s) when climb started */
+  entrySpeed?: number;
+  /** Initial walkCycle phase (rad) so approach strides seamlessly continue walking/running */
+  entryWalkPhase?: number;
+  /** True when the climb began mid-air (skip grounded walk-up) */
+  startedAirborne?: boolean;
   heading: number;
   /** Height delta in character-relative meters (scaled by 1 / ENTITY_SCALE) */
   heightDeltaM: number;

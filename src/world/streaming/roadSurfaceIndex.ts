@@ -331,6 +331,7 @@ export class TileRoadSurfaceIndex {
     let bestKind = -1;
     let bestClass = 99;
     let bestIsTunnel = false;
+    let bestIsElevated = false;
 
     // Fallback candidate if ALL road surfaces at (lx, lz) lie strictly above refY + stepUp
     // (e.g., driving on ground directly underneath a viaduct where there is no underpass ribbon)
@@ -516,6 +517,26 @@ export class TileRoadSurfaceIndex {
                   curPrio < bestPrio ||
                   (curPrio === bestPrio &&
                     (roadClass < bestClass || (roadClass === bestClass && dy > 0.006)));
+              } else if (
+                dy > 0 &&
+                absDy <= MULTI_LEVEL_STEP_UP_M &&
+                bestKind === SURFACE_KIND_TERRAIN &&
+                !bestIsTunnel &&
+                (kind === SURFACE_KIND_ASPHALT || kind === SURFACE_KIND_SIDEWALK) &&
+                !isTunnelQuad
+              ) {
+                // Non-elevated road/sidewalk above underlying terrain/plaza overlay always wins over hidden ground
+                take = true;
+              } else if (
+                dy < 0 &&
+                absDy <= MULTI_LEVEL_STEP_UP_M &&
+                kind === SURFACE_KIND_TERRAIN &&
+                !isTunnelQuad &&
+                (bestKind === SURFACE_KIND_ASPHALT || bestKind === SURFACE_KIND_SIDEWALK) &&
+                !bestIsElevated &&
+                !bestIsTunnel
+              ) {
+                take = false;
               } else {
                 const curDist = hitY >= refY ? hitY - refY : refY - hitY;
                 const bestDist = bestY >= refY ? bestY - refY : refY - bestY;
@@ -533,6 +554,7 @@ export class TileRoadSurfaceIndex {
               bestKind = kind;
               bestClass = roadClass;
               bestIsTunnel = isTunnelQuad;
+              bestIsElevated = false;
             }
           }
         } else {
@@ -670,6 +692,25 @@ export class TileRoadSurfaceIndex {
                   curPrio < bestPrio ||
                   (curPrio === bestPrio &&
                     (roadClass < bestClass || (roadClass === bestClass && dy > 0.002)));
+              } else if (
+                dy > 0 &&
+                absDy <= MULTI_LEVEL_STEP_UP_M &&
+                bestKind === SURFACE_KIND_TERRAIN &&
+                !bestIsTunnel &&
+                (kind === SURFACE_KIND_ASPHALT || kind === SURFACE_KIND_SIDEWALK) &&
+                !isElevatedTri
+              ) {
+                // Non-elevated road/sidewalk above underlying terrain/plaza overlay always wins over hidden ground
+                take = true;
+              } else if (
+                dy < 0 &&
+                absDy <= MULTI_LEVEL_STEP_UP_M &&
+                kind === SURFACE_KIND_TERRAIN &&
+                (bestKind === SURFACE_KIND_ASPHALT || bestKind === SURFACE_KIND_SIDEWALK) &&
+                !bestIsElevated &&
+                !bestIsTunnel
+              ) {
+                take = false;
               } else {
                 const curDist = hitY >= refY ? hitY - refY : refY - hitY;
                 const bestDist = bestY >= refY ? bestY - refY : refY - bestY;
@@ -686,6 +727,7 @@ export class TileRoadSurfaceIndex {
               bestKind = kind;
               bestClass = roadClass;
               bestIsTunnel = false;
+              bestIsElevated = isElevatedTri;
             }
           }
         } else {

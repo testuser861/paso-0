@@ -11,7 +11,7 @@ import {
 import { createCharacterRunPoseScratch } from './characterRunPose';
 import { createInitialPlayer } from './worldInit.ts';
 import { stepPlayerOnFoot } from './physics.ts';
-import { CALDAS_URBAN_BOUNDS, latLngToMetersXZ } from './geo.ts';
+import { CALDAS_URBAN_BOUNDS, latLngToMetersXZ, surfaceHeightAtXZ, xToLng, zToLat } from './geo.ts';
 import type { InputSnapshot } from './types.ts';
 
 function makeInput(overrides: Partial<InputSnapshot> = {}): InputSnapshot {
@@ -443,3 +443,45 @@ test('high-fall descent engages defensive knee tuck in both standing and moving 
     assert.ok(deep.elbowLRotZ > gentle.elbowLRotZ, `${mode}: deep fall should draw forearms closer`);
   }
 });
+
+test('sloped terrain rounding noise never cancels jumps or triggers false landings while sprinting', () => {
+  const player = createInitialPlayer();
+  player.lng = xToLng(135);
+  player.lat = zToLat(113.4);
+  player.bodyY = surfaceHeightAtXZ(135, 113.4);
+  player.verticalY = 0;
+  player.verticalVel = 0;
+  player.heading = Math.PI / 2;
+
+  let jumped = 0;
+  let falseLandings = 0;
+  let maxSpeed = 0;
+  const dt = 1 / 60;
+  for (let i = 0; i < 180; i++) {
+    const prevLand = player.jumpLandTimer ?? 0;
+    const prevVertY = player.verticalY ?? 0;
+    stepPlayerOnFoot(
+      player,
+      makeInput({
+        up: true,
+        sprint: true,
+        sprintOrBrake: true,
+        sprintRamp01: 1,
+        jumpJustPressed: i === 40 || i === 110,
+      }),
+      dt,
+      CALDAS_URBAN_BOUNDS,
+      Math.PI / 2,
+      { onJump: () => jumped++ }
+    );
+    if ((player.jumpLandTimer ?? 0) > prevLand && prevVertY <= 0 && (player.verticalVel ?? 0) === 0) {
+      falseLandings++;
+    }
+    maxSpeed = Math.max(maxSpeed, player.speed);
+  }
+
+  assert.equal(falseLandings, 0, 'microscopic slope rounding noise must not trigger landing reset');
+  assert.equal(jumped, 2, 'player must still be able to jump cleanly on sloped streets');
+  assert.ok(maxSpeed > 6.5, `player must still reach sprint speed on slopes, got ${maxSpeed}`);
+});
+

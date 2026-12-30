@@ -763,6 +763,11 @@ function applyLegIKToRig(rig: CharacterRig, ik: ProceduralFootIKState): void {
   rig.kneeR.rotation.set(0, 0, ik.legR.kneeRotZ);
 }
 
+let _footIKRefY = 0;
+function sampleFootIKGroundY(fx: number, fz: number): number {
+  return surfaceHeightAtXZ(fx, fz, _footIKRefY);
+}
+
 function updateCharacterFootIK(
   rig: CharacterRig,
   ik: ProceduralFootIKState,
@@ -774,13 +779,14 @@ function updateCharacterFootIK(
   speedHint?: number,
   walkPhase?: number
 ): void {
+  _footIKRefY = charY;
   stepProceduralFootIK(ik, {
     dt,
     charX,
     charY,
     charZ,
     heading,
-    groundHeightFn: surfaceHeightAtXZ,
+    groundHeightFn: sampleFootIKGroundY,
     baseBodyPosY: rig.bodyPivot.position.y,
     bodyRotX: rig.bodyPivot.rotation.x,
     bodyRotY: rig.bodyPivot.rotation.y,

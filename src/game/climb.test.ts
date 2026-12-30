@@ -6,12 +6,15 @@ import {
   CLIMB_MIN_HEIGHT_M,
   _climbSupportScratch,
   _climbTrajScratch,
+  applyClimbDynamicsToPose,
   classifyClimbHeight,
   computeCharacterClimbPoseInPlace,
+  createClimbDynamicsState,
   detectClimbTarget,
   getVehicleTopYAtWorldXZ,
   queryElevatedSupportInPlace,
   sampleClimbTrajectoryInPlace,
+  stepClimbDynamics,
 } from './climb';
 import { ENTITY_SCALE } from './entityScale';
 import { latToZ, lngToX, surfaceHeightAtXZ, xToLng, zToLat } from './geo';
@@ -344,9 +347,10 @@ test('stepPlayerOnFoot climbs onto a parked car, stays supported on top, and wal
   stepPlayerOnFoot(player, makeInput({ jumpJustPressed: true }), 1 / 60, TEST_BOUNDS, Math.PI, undefined, [sedan]);
   assert.ok(player.climb, 'player should initiate climb onto car hood');
   assert.equal(player.climb.targetVehicleId, sedan.id);
+  assert.ok(player.climb.duration > 1.0, `expected unhurried climb duration > 1.0s, got ${player.climb.duration}`);
 
   // Advance until climb completes
-  for (let i = 0; i < 60 && player.climb; i++) {
+  for (let i = 0; i < 240 && player.climb; i++) {
     stepPlayerOnFoot(player, makeInput(), 1 / 60, TEST_BOUNDS, Math.PI, undefined, [sedan]);
   }
   assert.equal(player.climb, undefined, 'climb should finish cleanly');
@@ -382,3 +386,203 @@ test('stepPlayerOnFoot climbs onto a parked car, stays supported on top, and wal
   const roadY = surfaceHeightAtXZ(lngToX(player.lng), latToZ(player.lat));
   assert.ok(Math.abs((player.bodyY ?? 0) - roadY) < 0.08, 'player should land back on road');
 });
+
+test('angled climb generates grounded approach pathfinding waypoint and turns heading smoothly without snapping', () => {
+  const vx = 0;
+  const vz = 0;
+  const baseY = surfaceHeightAtXZ(vx, vz);
+  const sedan = makeVehicle({
+    id: 'angled-sedan',
+    kind: 'taxi',
+    lat: zToLat(vz),
+    lng: xToLng(vx),
+    heading: 0,
+    bodyY: baseY,
+  });
+
+  // Start slightly farther out and angled away from the hood normal
+  const startX = sedan.lengthM * 0.5 * ENTITY_SCALE + 1.05;
+  const startZ = 0.25;
+  const initialHeading = Math.PI - 0.85;
+  const target = detectClimbTarget({
+    x: startX,
+    z: startZ,
+    feetY: baseY,
+    dirX: -0.92,
+    dirZ: -0.35,
+    airborne: false,
+    leadSide: 1,
+    currentHeading: initialHeading,
+    entrySpeed: 2.4,
+    entryWalkPhase: 0.7,
+    vehicles: [sedan],
+    surfaceHeightFn: surfaceHeightAtXZ,
+  });
+
+  assert.ok(target, 'expected angled climb target onto car hood');
+  assert.ok(target.approachX !== undefined && target.approachZ !== undefined, 'expected approach waypoint');
+  assert.ok((target.approachEndT ?? 0) > 0.1, `expected visible approach phase, got ${target.approachEndT}`);
+  assert.ok(target.startHeading !== undefined, 'expected startHeading to be recorded');
+
+  const t0 = sampleClimbTrajectoryInPlace({ ...target, elapsed: 0 }, _climbTrajScratch);
+  const h0 = t0.heading;
+  const tMidApp = sampleClimbTrajectoryInPlace(
+    { ...target, elapsed: target.duration * (target.approachEndT! * 0.5) },
+    _climbTrajScratch
+  );
+  const hMidApp = tMidApp.heading;
+  const tEndApp = sampleClimbTrajectoryInPlace(
+    { ...target, elapsed: target.duration * target.approachEndT! },
+    _climbTrajScratch
+  );
+  const hEndApp = tEndApp.heading;
+
+  const angleDist = (a: number, b: number) => Math.abs(Math.atan2(Math.sin(a - b), Math.cos(a - b)));
+  assert.ok(angleDist(h0, initialHeading) < 1e-4, 'heading should start at player entry heading without snapping');
+  assert.ok(
+    angleDist(hMidApp, target.heading) < angleDist(h0, target.heading),
+    'heading should smoothly turn toward obstacle normal during approach'
+  );
+  assert.ok(
+    angleDist(hEndApp, target.heading) < 0.05,
+    `heading should square up to obstacle by end of approach (diff=${angleDist(hEndApp, target.heading)})`
+  );
+
+  // Grounded approach pose should stay smooth across the transition into the climb
+  const pA = createCharacterRunPoseScratch();
+  const pB = createCharacterRunPoseScratch();
+  const appEndSec = target.duration * target.approachEndT!;
+  computeCharacterClimbPoseInPlace({ ...target, elapsed: Math.max(0, appEndSec - 1 / 60) }, pA);
+  computeCharacterClimbPoseInPlace({ ...target, elapsed: appEndSec + 1 / 60 }, pB);
+  assert.ok(Math.abs(pB.bodyPosY - pA.bodyPosY) < 0.08, 'bodyPosY should transition smoothly out of approach');
+  assert.ok(Math.abs(pB.bodyRotZ - pA.bodyRotZ) < 0.14, 'torso pitch should transition smoothly out of approach');
+  assert.ok(Math.abs(pB.armRRotZ - pA.armRRotZ) < 0.28, 'right arm should blend smoothly out of approach');
+  assert.ok(Math.abs(pB.armLRotZ - pA.armLRotZ) < 0.28, 'left arm should blend smoothly out of approach');
+});
+
+test('climb spring-damper dynamics add smooth secondary motion and settle cleanly to neutral at completion', () => {
+  const climb: ClimbState = {
+    kind: 'climb_mid',
+    targetType: 'collider',
+    startX: 0,
+    startY: 0,
+    startZ: 0,
+    approachX: 0.45,
+    approachY: 0,
+    approachZ: 0,
+    approachEndT: 0.22,
+    ledgeX: 1.0,
+    ledgeY: 1.25,
+    ledgeZ: 0,
+    endX: 1.65,
+    endY: 1.25,
+    endZ: 0,
+    heading: 0,
+    heightDeltaM: 1.25,
+    worldHeightDeltaM: 1.25,
+    startHeading: 0.35,
+    entrySpeed: 1.8,
+    entryWalkPhase: 0.2,
+    elapsed: 0,
+    duration: 2.0,
+    leadSide: 1,
+  };
+
+  const dyn = createClimbDynamicsState();
+  const basePose = createCharacterRunPoseScratch();
+  const dynPose = createCharacterRunPoseScratch();
+  let sawSecondaryMotion = false;
+  let maxBodyStep = 0;
+  let prevBodyY = 0;
+
+  const steps = 120;
+  const dt = climb.duration / steps;
+  for (let i = 0; i <= steps; i++) {
+    climb.elapsed = i * dt;
+    stepClimbDynamics(dyn, climb, dt);
+    computeCharacterClimbPoseInPlace(climb, basePose);
+    computeCharacterClimbPoseInPlace(climb, dynPose);
+    applyClimbDynamicsToPose(dynPose, climb, dyn);
+    if (i > 0) {
+      maxBodyStep = Math.max(maxBodyStep, Math.abs(dynPose.bodyPosY - prevBodyY));
+    }
+    prevBodyY = dynPose.bodyPosY;
+    if (
+      Math.abs(dynPose.bodyPosY - basePose.bodyPosY) > 0.002 ||
+      Math.abs(dynPose.headRotZ - basePose.headRotZ) > 0.002
+    ) {
+      sawSecondaryMotion = true;
+    }
+  }
+
+  assert.ok(sawSecondaryMotion, 'expected spring-damper secondary motion during climb');
+  assert.ok(maxBodyStep < 0.08, `expected smooth frame-to-frame bodyPosY motion, got step=${maxBodyStep}`);
+  assert.ok(Math.abs(dynPose.bodyPosY) < 0.02, 'climb with dynamics should settle upright at p = 1');
+  assert.ok(Math.abs(dynPose.bodyRotZ) < 0.02, 'torso pitch should settle upright at p = 1');
+  assert.ok(Math.abs(dynPose.headRotZ) < 0.02, 'head pitch should settle level at p = 1');
+});
+
+test('wall climbs stay strictly outside the obstacle face until vertical height clears the rim', () => {
+  const outPose = createCharacterRunPoseScratch();
+  for (const kind of ['vault_low', 'climb_mid', 'climb_high'] as const) {
+    const wallX = 1.0;
+    const wallH = kind === 'vault_low' ? 0.95 : kind === 'climb_mid' ? 1.35 : 1.85;
+    const climb: ClimbState = {
+      kind,
+      targetType: 'collider',
+      startX: 0.2,
+      startY: 0,
+      startZ: 0,
+      approachX: wallX - 0.62,
+      approachY: 0,
+      approachZ: 0,
+      approachEndT: 0.22,
+      ledgeNormalX: -1,
+      ledgeNormalZ: 0,
+      ledgeX: wallX,
+      ledgeY: wallH,
+      ledgeZ: 0,
+      endX: wallX + 0.44,
+      endY: wallH,
+      endZ: 0,
+      heading: 0,
+      heightDeltaM: wallH / ENTITY_SCALE,
+      worldHeightDeltaM: wallH,
+      startHeading: 0,
+      entrySpeed: 1.5,
+      entryWalkPhase: 0,
+      elapsed: 0,
+      duration: 2.2,
+      leadSide: 1,
+    };
+
+    const samples = 120;
+    for (let i = 0; i <= samples; i++) {
+      climb.elapsed = (i / samples) * climb.duration;
+      const tr = sampleClimbTrajectoryInPlace(climb, _climbTrajScratch);
+      computeCharacterClimbPoseInPlace(climb, outPose);
+
+      // While feet are meaningfully below the rim, both origin AND pitched head projection must stay outside wallX
+      if (tr.y < wallH - 0.14) {
+        const originClearance = wallX - tr.x;
+        const headForwardShift = Math.sin(Math.max(0, -outPose.bodyRotZ)) * (1.48 * ENTITY_SCALE);
+        const headClearance = originClearance - headForwardShift;
+        assert.ok(
+          originClearance > 0.45,
+          `${kind} origin clipped close to wall at t=${(i / samples).toFixed(2)}: clearance=${originClearance.toFixed(3)}`
+        );
+        assert.ok(
+          headClearance > 0.22,
+          `${kind} pitched head clipped toward wall at t=${(i / samples).toFixed(2)}: headClearance=${headClearance.toFixed(3)}`
+        );
+      }
+      // During top-out mantle, pose bodyPosY must stay gentle so feet don't sink into the rim
+      assert.ok(
+        outPose.bodyPosY >= -0.12,
+        `${kind} bodyPosY dipped too low (${outPose.bodyPosY.toFixed(3)}) and would sink into top surface`
+      );
+    }
+  }
+});
+
+

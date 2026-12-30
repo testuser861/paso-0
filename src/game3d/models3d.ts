@@ -12,7 +12,11 @@ import {
   getVehicleMirrorGloss,
 } from './carBodyMirror3d';
 import { isMotoKind, isPoliceKind, type ClimbState, type EuphoriaBodyState, type RagdollState, type Vehicle, type VehicleKind } from '../game/types';
-import { computeCharacterClimbPoseInPlace } from '../game/climb';
+import {
+  applyClimbDynamicsToPose,
+  computeCharacterClimbPoseInPlace,
+  type ClimbDynamicsState,
+} from '../game/climb';
 import { ENTITY_SCALE } from '../game/entityScale';
 import type { PoliceArrestMode, PoliceArrestPhase } from '../game/policeArrest';
 import { solveMotoPickupPose, type MotoPickupKind, type MotoPickupSide } from '../game/motoPickupIK';
@@ -6878,10 +6882,17 @@ const _climbPoseScratch = createCharacterRunPoseScratch();
 /**
  * Applies the height-aware procedural climb/mantle/vault pose onto a character rig.
  */
-export function applyCharacterClimbPose(rig: CharacterRig, climb: ClimbState): void {
+export function applyCharacterClimbPose(
+  rig: CharacterRig,
+  climb: ClimbState,
+  dynamics?: ClimbDynamicsState
+): void {
   if (rig.pistolGroup) rig.pistolGroup.visible = false;
   if (rig.muzzleFlashMesh) rig.muzzleFlashMesh.visible = false;
   const p = computeCharacterClimbPoseInPlace(climb, _climbPoseScratch);
+  if (dynamics) {
+    applyClimbDynamicsToPose(p, climb, dynamics);
+  }
   rig.bodyPivot.position.set(0, p.bodyPosY, 0);
   rig.bodyPivot.rotation.set(p.bodyRotX, p.bodyRotY, p.bodyRotZ);
   rig.headPivot.rotation.set(p.headRotX, p.headRotY, p.headRotZ);

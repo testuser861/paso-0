@@ -716,6 +716,9 @@ export function stepPlayerOnFoot(
         climb.startX += dxV;
         climb.startZ += dzV;
         climb.startY += dyV;
+        if (climb.approachX !== undefined) climb.approachX += dxV;
+        if (climb.approachZ !== undefined) climb.approachZ += dzV;
+        if (climb.approachY !== undefined) climb.approachY += dyV;
         climb.ledgeX += dxV;
         climb.ledgeZ += dzV;
         climb.ledgeY += dyV;
@@ -762,9 +765,9 @@ export function stepPlayerOnFoot(
         }
         player.climb = undefined;
         player.jumpMode = 'standing';
-        player.jumpLandDuration = 0.14;
-        player.jumpLandTimer = 0.14;
-        player.jumpLandImpact = 0.24;
+        player.jumpLandDuration = 0;
+        player.jumpLandTimer = 0;
+        player.jumpLandImpact = 0;
         callbacks?.onLand?.();
       }
       return;
@@ -985,12 +988,15 @@ export function stepPlayerOnFoot(
         dirZ: cDirZ,
         airborne: !grounded,
         leadSide: cLeadSide,
+        currentHeading: player.heading,
+        entrySpeed: player.speed,
+        entryWalkPhase: player.walkPhase,
         vehicles,
         surfaceHeightFn: surfaceHeightAtXZ,
       });
       if (climbTarget) {
         player.climb = climbTarget;
-        player.heading = climbTarget.heading;
+        player.heading = climbTarget.startHeading ?? player.heading;
         player.speed = 0;
         player.turnVel = 0;
         player.turnAngleDiff = 0;
@@ -1088,7 +1094,7 @@ export function stepPlayerOnFoot(
       }
     }
 
-    if (vertY > 0 || vertVel > 0) {
+    if (vertY > 0.02 || vertVel > 0 || (vertY > 0 && vertVel < -0.5)) {
       vertVel -= 21.5 * dt;
       vertY += vertVel * dt;
       if (vertY <= 0) {
@@ -1150,6 +1156,8 @@ export function stepPlayerOnFoot(
         player.fallTime = 0;
       }
     } else {
+      vertY = 0;
+      vertVel = 0;
       player.fallTime = 0;
       player.airVx = undefined;
       player.airVz = undefined;

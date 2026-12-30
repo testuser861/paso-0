@@ -224,7 +224,26 @@ export function pushPointOutOfWorldAtHeightInPlace(
             id.includes('-gazebo-col-') ||
             id.includes('-pool-fence-');
           if (!isThinProp) {
-            const topY = surfaceHeightFn(col.x, col.z, feetY) + col.height;
+            let topY = surfaceHeightFn(col.x, col.z, feetY) + col.height;
+            if (id.includes('-parque-planter-')) {
+              let maxBaseY = -Infinity;
+              if (col.kind === 'poly') {
+                for (let k = 0; k < col.pts.length; k++) {
+                  const cy = surfaceHeightFn(col.pts[k][0], col.pts[k][1], feetY);
+                  if (cy > maxBaseY) maxBaseY = cy;
+                }
+              } else if (col.kind === 'box') {
+                maxBaseY = Math.max(
+                  surfaceHeightFn(col.x - col.halfW, col.z - col.halfD, feetY),
+                  surfaceHeightFn(col.x + col.halfW, col.z - col.halfD, feetY),
+                  surfaceHeightFn(col.x - col.halfW, col.z + col.halfD, feetY),
+                  surfaceHeightFn(col.x + col.halfW, col.z + col.halfD, feetY)
+                );
+              }
+              if (Number.isFinite(maxBaseY)) {
+                topY = maxBaseY + Math.max(0.2, col.height - 0.04);
+              }
+            }
             if (feetY >= topY - 0.28) {
               continue;
             }

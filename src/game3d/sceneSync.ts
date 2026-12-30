@@ -70,6 +70,11 @@ import {
   stepJumpDynamics,
   type JumpDynamicsState,
 } from '../game/characterJumpPose';
+import {
+  createClimbDynamicsState,
+  resetClimbDynamicsState,
+  stepClimbDynamics,
+} from '../game/climb';
 import { computeVehiclePulloutSeatOffsetZ } from '../game/characterArrestPose';
 import {
   applyCharacterAimPose,
@@ -261,6 +266,7 @@ export interface SceneSyncContext {
 
 const _playerZHeadLookState = createPlayerZTargetHeadLookState();
 const _playerJumpDyn = createJumpDynamicsState();
+const _playerClimbDyn = createClimbDynamicsState();
 
 export function syncEntitiesToScene(
   ctx: SceneSyncContext,
@@ -1929,18 +1935,21 @@ export function syncEntitiesToScene(
     } else if (player.ragdoll && player.ragdoll.phase !== 'none') {
       resetLocomotionDynamicsState(_playerLocoDyn);
       resetJumpDynamicsState(_playerJumpDyn);
+      resetClimbDynamicsState(_playerClimbDyn);
       resetProceduralFootIKState(_playerFootIK);
       resetPlayerZTargetHeadLookState(_playerZHeadLookState);
       applyCharacterRagdollPose(playerRig, player.ragdoll);
     } else if (player.euphoria && player.euphoria.phase !== 'none') {
       resetLocomotionDynamicsState(_playerLocoDyn);
       resetJumpDynamicsState(_playerJumpDyn);
+      resetClimbDynamicsState(_playerClimbDyn);
       resetProceduralFootIKState(_playerFootIK);
       resetPlayerZTargetHeadLookState(_playerZHeadLookState);
       applyCharacterEuphoriaPose(playerRig, player.euphoria);
     } else if ((player.knockTimer ?? 0) > 0) {
       resetLocomotionDynamicsState(_playerLocoDyn);
       resetJumpDynamicsState(_playerJumpDyn);
+      resetClimbDynamicsState(_playerClimbDyn);
       resetProceduralFootIKState(_playerFootIK);
       resetPlayerZTargetHeadLookState(_playerZHeadLookState);
       applyCharacterKnockdownPose(
@@ -1956,15 +1965,18 @@ export function syncEntitiesToScene(
       resetJumpDynamicsState(_playerJumpDyn);
       resetProceduralFootIKState(_playerFootIK);
       resetPlayerZTargetHeadLookState(_playerZHeadLookState);
-      applyCharacterClimbPose(playerRig, player.climb);
+      stepClimbDynamics(_playerClimbDyn, player.climb, dt);
+      applyCharacterClimbPose(playerRig, player.climb, _playerClimbDyn);
     } else if (player.swimming) {
       resetLocomotionDynamicsState(_playerLocoDyn);
       resetJumpDynamicsState(_playerJumpDyn);
+      resetClimbDynamicsState(_playerClimbDyn);
       resetProceduralFootIKState(_playerFootIK);
       resetPlayerZTargetHeadLookState(_playerZHeadLookState);
       const movingRatio = Math.min(1, player.speed / 3.4);
       applyCharacterSwimPose(playerRig, player.swimPhase ?? 0, movingRatio, timeSec);
     } else {
+      resetClimbDynamicsState(_playerClimbDyn);
       const gait = computeLocomotionGaitInPlace(player.speed, _playerGaitScratch);
       _playerLocomotionHint.anticipation01 = _playerPaceTransition.anticipation01;
       _playerLocomotionHint.drive01 = _playerPaceTransition.drive01;
