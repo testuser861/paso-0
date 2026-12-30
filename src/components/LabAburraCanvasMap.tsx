@@ -8,6 +8,7 @@ import {
   Minus,
   Plus,
 } from 'lucide-react';
+import { applyCentroTerrainSmoothingToGrid } from '../world/streaming/centroTerrain';
 import {
   decodeHeightBytes,
   decodeTileBytes,
@@ -557,6 +558,12 @@ export const LabAburraCanvasMap: React.FC<LabAburraCanvasMapProps> = ({
       packFetch(url)
         .then((raw) => decodeHeightBytes(raw, samplesPerSide, manifest.heightBase))
         .then((grid) => {
+          applyCentroTerrainSmoothingToGrid(
+            grid,
+            manifest.gridOriginXZ.minX + parsed.ix * manifest.tileSize,
+            manifest.gridOriginXZ.minZ + parsed.iz * manifest.tileSize,
+            manifest.heightSpacing
+          );
           if (!mountedRef.current) return;
           hCache.set(key, grid);
           setRenderTick((t) => t + 1);

@@ -131,6 +131,31 @@ export function isExcludedLegacyMetroStationName(name: string): boolean {
   return normalized.includes('antigua') || normalized.includes('ferrocarril');
 }
 
+/**
+ * Corrected tile-local building footprints (decimeters) for remodeled landmarks whose raw OSM
+ * polygon is fragmented or L-shaped compared to the real block. Applied centrally in
+ * `parseTileData` so 3D geometry, physics, lab selection outlines, minimap, and 2D maps stay in sync.
+ */
+const LANDMARK_FOOTPRINT_OVERRIDES_DM: Readonly<Record<number, readonly number[]>> = {
+  // Edificio Coltejer (tile 25_28): full 36.37 m x 41.80 m rectangular block (no western L-cutout / podium annex).
+  31973359: [-1351, 1319, -1667, 1139, -1460, 776, -1144, 956],
+};
+
+function applyLandmarkFootprintOverrides(
+  buildings: TileData['buildings']
+): TileData['buildings'] {
+  if (buildings.length === 0) return buildings;
+  let patched: TileData['buildings'] | null = null;
+  for (let i = 0; i < buildings.length; i++) {
+    const b = buildings[i];
+    const override = b ? LANDMARK_FOOTPRINT_OVERRIDES_DM[b.osmId] : undefined;
+    if (!override) continue;
+    if (!patched) patched = buildings.slice();
+    patched[i] = { ...b, polyDm: override.slice() };
+  }
+  return patched ?? buildings;
+}
+
 export function parseTileData(input: string | unknown): TileData {
   const obj = asJsonObject(input, 'tile json');
   if (typeof obj.id !== 'string' || typeof obj.region !== 'string') {
@@ -150,6 +175,9 @@ export function parseTileData(input: string | unknown): TileData {
     return !isExcludedLegacyMetroStationName(String(p.name ?? ''));
   });
 
+  const rawBuildings = Array.isArray(obj.buildings) ? (obj.buildings as TileData['buildings']) : [];
+  const buildings = applyLandmarkFootprintOverrides(rawBuildings);
+
   return {
     id: obj.id,
     ix: assertFiniteNumber(obj.ix, 'tile.ix'),
@@ -159,7 +187,7 @@ export function parseTileData(input: string | unknown): TileData {
     region: obj.region,
     renderRoads: Array.isArray(obj.renderRoads) ? (obj.renderRoads as TileData['renderRoads']) : [],
     graphEdges: Array.isArray(obj.graphEdges) ? (obj.graphEdges as TileData['graphEdges']) : [],
-    buildings: Array.isArray(obj.buildings) ? (obj.buildings as TileData['buildings']) : [],
+    buildings,
     water: Array.isArray(obj.water) ? (obj.water as TileData['water']) : [],
     green: Array.isArray(obj.green) ? (obj.green as TileData['green']) : [],
     rail: Array.isArray(obj.rail) ? (obj.rail as TileData['rail']) : [],

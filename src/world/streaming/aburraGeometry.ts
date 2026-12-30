@@ -2159,7 +2159,10 @@ function buildTileNearGeometryBundleInternal(
     tile.buildings,
     roadProfiles,
     junctionNetwork.junctions,
-    tileSizeM
+    tileSizeM,
+    finalGradedGrid,
+    tile.centerX,
+    tile.centerZ
   );
   let omittedBuildingCount = 0;
   let clippedBuildingCount = 0;
@@ -2953,7 +2956,10 @@ export function buildTileMidGeometryBundle(
     tile.buildings,
     roadProfiles,
     junctionNetwork.junctions,
-    tileSizeM
+    tileSizeM,
+    gradedGrid,
+    tile.centerX,
+    tile.centerZ
   );
   const props = buildTilePropPlacements(tile, gradedGrid, tileSizeM);
 

@@ -8,6 +8,16 @@ import {
   parseBaseTerrainIndex,
   parseNetIndex,
 } from './aburraReaders';
+import {
+  ABURRA_BASE_SPACING_M,
+  ABURRA_BASE_TILE_SIZE_M,
+  ABURRA_GRID_ORIGIN_X,
+  ABURRA_GRID_ORIGIN_Z,
+  ABURRA_HEIGHT_SPACING_M,
+  ABURRA_TILE_SIZE_M,
+  applyCentroTerrainSmoothingToGrid,
+  parseGridKeyXZ,
+} from './centroTerrain';
 import { createPackAwareFetchBytes } from './mapPacks';
 import { fastBytesHashHex } from './geometryCache';
 import type { WorkerRequestMessage, WorkerResponseMessage } from './types';
@@ -90,6 +100,15 @@ export async function handleWorkerLoadRequest(
       case 'height': {
         const sourceHash = fastBytesHashHex(raw);
         const grid = await decodeHeightBytes(raw, req.samplesPerSide, req.heightBase);
+        const idx = parseGridKeyXZ(req.key);
+        if (idx) {
+          applyCentroTerrainSmoothingToGrid(
+            grid,
+            ABURRA_GRID_ORIGIN_X + idx.ix * ABURRA_TILE_SIZE_M,
+            ABURRA_GRID_ORIGIN_Z + idx.iz * ABURRA_TILE_SIZE_M,
+            ABURRA_HEIGHT_SPACING_M
+          );
+        }
         const transferables = collectUniqueBuffers([grid.heightsDm.buffer, grid.heightsY.buffer]);
         return {
           response: { type: 'ok', requestId: req.requestId, kind: 'height', key: req.key, grid, byteLength, sourceHash },
@@ -107,6 +126,15 @@ export async function handleWorkerLoadRequest(
       }
       case 'base': {
         const grid = await decodeHeightBytes(raw, req.samplesPerSide, req.heightBase);
+        const idx = parseGridKeyXZ(req.key);
+        if (idx) {
+          applyCentroTerrainSmoothingToGrid(
+            grid,
+            ABURRA_GRID_ORIGIN_X + idx.ix * ABURRA_BASE_TILE_SIZE_M,
+            ABURRA_GRID_ORIGIN_Z + idx.iz * ABURRA_BASE_TILE_SIZE_M,
+            ABURRA_BASE_SPACING_M
+          );
+        }
         const transferables = collectUniqueBuffers([grid.heightsDm.buffer, grid.heightsY.buffer]);
         return {
           response: { type: 'ok', requestId: req.requestId, kind: 'base', key: req.key, grid, byteLength },

@@ -92,6 +92,11 @@ import {
   type WorldBuildingFootprint,
 } from '../world/streaming/labTools';
 import type { DiagnosticJunctionSummary, SidewalkSeamSummary } from './labDiagnosticRenderer';
+import { createAnimatedColtejerFlagsMesh } from './coltejerFlags';
+import {
+  EDIFICIO_COLTEJER_OSM_ID,
+  resolveColtejerFlagAnchors,
+} from '../world/streaming/geometry/landmarks/edificioColtejer';
 import {
   detectVisibleJunctionsAndOverlaps,
   type DiagnosticRoadInput,
@@ -651,6 +656,7 @@ export class AburraStreamingWorld {
   private readonly raycastScratch = new THREE.Raycaster();
   private treeSystem: TreeSystem | null = null;
   private ownsTreeSystem = false;
+  private coltejerFlagMaterial: THREE.MeshStandardMaterial | null = null;
   private lastShadowsEnabled = true;
   private lastAllowFurnitureShadows = true;
   private shadowStateDirty = true;
@@ -2364,6 +2370,42 @@ export class AburraStreamingWorld {
         false
       );
       mountTileProps(bundle.props, false);
+    }
+
+    // Mount continuously waving rooftop flags on Edificio Coltejer (active in both near & mid rings)
+    for (let i = 0; i < tile.buildings.length; i++) {
+      const b = tile.buildings[i];
+      if (b.osmId !== EDIFICIO_COLTEJER_OSM_ID) continue;
+      const samplesPerSide = Math.round(Math.sqrt(gradedHeightsY.length));
+      const flagGrid =
+        samplesPerSide * samplesPerSide === gradedHeightsY.length && samplesPerSide >= 2
+          ? {
+              heightsDm: new Int16Array(0),
+              heightsY: gradedHeightsY,
+              samplesPerSide,
+              heightBase: manifest.heightBase,
+              minGameY: 0,
+              maxGameY: 0,
+            }
+          : undefined;
+      const flagAnchors = resolveColtejerFlagAnchors(b, flagGrid, manifest.tileSize);
+      if (flagAnchors.length > 0) {
+        if (!this.coltejerFlagMaterial) {
+          this.coltejerFlagMaterial = new THREE.MeshStandardMaterial({
+            vertexColors: true,
+            roughness: 0.72,
+            metalness: 0.04,
+            flatShading: true,
+          });
+        }
+        const { mesh: flagMesh, geometry: flagGeom } = createAnimatedColtejerFlagsMesh(
+          flagAnchors,
+          this.coltejerFlagMaterial
+        );
+        geometries.push(flagGeom);
+        group.add(flagMesh);
+      }
+      break;
     }
 
     this.rootGroup.add(group);
@@ -4735,6 +4777,10 @@ export class AburraStreamingWorld {
     this.plantaBridge2Mat.dispose();
     this.plantaTunnelMat.dispose();
     this.invariantOverlayMat.dispose();
+    if (this.coltejerFlagMaterial) {
+      this.coltejerFlagMaterial.dispose();
+      this.coltejerFlagMaterial = null;
+    }
     if (this.treeSystem) {
       this.rootGroup.remove(this.treeSystem.root);
       if (this.ownsTreeSystem) {

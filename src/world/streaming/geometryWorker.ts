@@ -27,6 +27,7 @@ import {
 } from './bridgeSolver';
 import { createPackAwareFetchBytes } from './mapPacks';
 import { decodeGraphBytes, decodeHeightBytes, decodeTileBytes } from './aburraReaders';
+import { applyCentroTerrainSmoothingToGrid, parseGridKeyXZ } from './centroTerrain';
 import { initClipperWasm, isClipperWasmReady } from './experimental/clipperWasm';
 import type { AburraManifest, DecodedGraphBin, DecodedHeightGrid, TileData } from './types';
 
@@ -277,6 +278,15 @@ if (isDedicatedWorkerContext()) {
         decodeTileBytes(tileRaw),
         decodeHeightBytes(heightRaw, samplesPerSide, cachedManifest.heightBase),
       ]);
+      const idx = parseGridKeyXZ(key);
+      if (idx) {
+        applyCentroTerrainSmoothingToGrid(
+          grid,
+          cachedManifest.gridOriginXZ.minX + idx.ix * cachedManifest.tileSize,
+          cachedManifest.gridOriginXZ.minZ + idx.iz * cachedManifest.tileSize,
+          cachedManifest.heightSpacing
+        );
+      }
       const entry = { tile, grid };
       offRingTileLru.set(key, entry);
       while (offRingTileLru.size > WORKER_TILE_LRU_MAX) {

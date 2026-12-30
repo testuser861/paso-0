@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { ChevronDown, Crosshair, Landmark, Search } from 'lucide-react';
+import { CheckCircle2, ChevronDown, Crosshair, Landmark, Search } from 'lucide-react';
 import {
   LANDMARK_GROUPS,
   filterLandmarks,
@@ -7,6 +7,7 @@ import {
   type LandmarkGroupId,
   type LandmarksIndex,
 } from '../world/streaming/labLandmarksIndex';
+import { isRemodeledLandmarkOsmId } from '../world/streaming/geometry/landmarks/registry';
 import { approxDistanceMeters } from '../world/streaming/labMapPlaces';
 import { worldXZToLatLng } from '../world/streaming/labDiagnosticCapture';
 import type { AburraManifest } from '../world/streaming/types';
@@ -50,6 +51,11 @@ export const LabLandmarksDropdown: React.FC<LabLandmarksDropdownProps> = ({
     [index, groupId, query]
   );
 
+  const remodeledCount = useMemo(
+    () => index.items.reduce((acc, item) => acc + (isRemodeledLandmarkOsmId(item.osmId) ? 1 : 0), 0),
+    [index.items]
+  );
+
   const totalMatchingGroup = groupId === 'all' ? index.total : index.counts[groupId];
 
   return (
@@ -70,6 +76,15 @@ export const LabLandmarksDropdown: React.FC<LabLandmarksDropdownProps> = ({
           <span className="truncate">Lugares importantes e iglesias</span>
         </span>
         <span className="flex items-center gap-1.5 shrink-0">
+          {remodeledCount > 0 && (
+            <span
+              className="flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-emerald-500/20 border border-emerald-400/40 text-[10px] text-emerald-200 tabular-nums"
+              title={`${remodeledCount} remodelado(s)`}
+            >
+              <CheckCircle2 className="w-2.5 h-2.5 shrink-0" />
+              {remodeledCount}
+            </span>
+          )}
           <span className="px-1.5 py-0.5 rounded-md bg-white/10 text-[10px] text-amber-200 tabular-nums">
             {index.total}
           </span>
@@ -128,6 +143,7 @@ export const LabLandmarksDropdown: React.FC<LabLandmarksDropdownProps> = ({
                 className="space-y-1 max-h-64 overflow-y-auto pr-0.5"
               >
                 {visibleItems.map((item) => {
+                  const isRemodeled = isRemodeledLandmarkOsmId(item.osmId);
                   const dist = manifest
                     ? approxDistanceMeters(
                         cameraLat,
@@ -139,39 +155,70 @@ export const LabLandmarksDropdown: React.FC<LabLandmarksDropdownProps> = ({
                   return (
                     <div
                       key={item.id}
-                      className="flex items-stretch gap-1 rounded-lg bg-white/[0.04] hover:bg-white/10 border border-white/5 transition-colors"
+                      data-remodeled={isRemodeled ? 'true' : undefined}
+                      className={`flex items-stretch gap-1 rounded-lg border transition-colors ${
+                        isRemodeled
+                          ? 'bg-emerald-500/15 hover:bg-emerald-500/25 border-emerald-400/45'
+                          : 'bg-white/[0.04] hover:bg-white/10 border-white/5'
+                      }`}
                     >
                       <button
                         type="button"
                         disabled={loadingTile}
                         onClick={() => onJumpToLandmark(item)}
                         className="flex-1 min-w-0 text-left px-2 py-1.5 cursor-pointer disabled:opacity-50"
-                        title={`Ir en 3D a ${item.name}`}
+                        title={
+                          isRemodeled
+                            ? `Ir en 3D a ${item.name} (remodelado)`
+                            : `Ir en 3D a ${item.name}`
+                        }
                       >
                         <div className="flex items-center justify-between gap-1.5">
                           <span className="flex items-center gap-1.5 min-w-0">
                             <span
                               className="w-2 h-2 rounded-full shrink-0"
-                              style={{ backgroundColor: item.accentColor }}
+                              style={{ backgroundColor: isRemodeled ? '#34d399' : item.accentColor }}
                             />
-                            <span className="text-[11px] font-semibold text-white truncate">
+                            <span
+                              className={`text-[11px] font-semibold truncate ${
+                                isRemodeled ? 'text-emerald-200' : 'text-white'
+                              }`}
+                            >
                               {item.name}
                             </span>
+                            {isRemodeled && (
+                              <span className="inline-flex items-center gap-0.5 px-1 py-px rounded bg-emerald-500/25 border border-emerald-400/40 text-[9px] font-semibold text-emerald-200 shrink-0">
+                                <CheckCircle2 className="w-2.5 h-2.5 shrink-0" />
+                                Hecho
+                              </span>
+                            )}
                           </span>
                           {manifest && (
-                            <span className="text-[10px] text-slate-400 tabular-nums shrink-0">
+                            <span
+                              className={`text-[10px] tabular-nums shrink-0 ${
+                                isRemodeled ? 'text-emerald-300/80' : 'text-slate-400'
+                              }`}
+                            >
                               {formatDistanceCompact(dist)}
                             </span>
                           )}
                         </div>
-                        <div className="text-[10px] text-slate-400 truncate pl-3.5 mt-0.5 tabular-nums">
+                        <div
+                          className={`text-[10px] truncate pl-3.5 mt-0.5 tabular-nums ${
+                            isRemodeled ? 'text-emerald-200/75' : 'text-slate-400'
+                          }`}
+                        >
                           {item.subtitle}
                         </div>
                       </button>
                       <button
                         type="button"
                         onClick={() => onFocusOnMap(item)}
-                        className="px-2 flex items-center justify-center text-slate-400 hover:text-amber-300 border-l border-white/5 cursor-pointer"
+                        className={`px-2 flex items-center justify-center border-l cursor-pointer ${
+                          isRemodeled
+                            ? 'text-emerald-300/80 hover:text-emerald-100 border-emerald-400/25'
+                            : 'text-slate-400 hover:text-amber-300 border-white/5'
+                        }`}
                         title="Enfocar en el mapa 2D"
                         aria-label={`Enfocar ${item.name} en el mapa`}
                       >

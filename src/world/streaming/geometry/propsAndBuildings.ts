@@ -262,6 +262,45 @@ import { sampleLocalTileHeightY } from './terrain';
 import { pointInPolyXZ } from './terrainGrading';
 import { buildPlazaPolygonChecker } from './roadsAndJunctions';
 import { generateAburraTileStreetLamps } from '../aburraStreetLamps';
+import {
+  BASILICA_METROPOLITANA_OSM_ID,
+  emitBasilicaMetropolitanaMid,
+  emitBasilicaMetropolitanaNear,
+} from './landmarks/basilicaMetropolitana';
+import {
+  EDIFICIO_COLTEJER_OSM_ID,
+  emitEdificioColtejerMid,
+  emitEdificioColtejerNear,
+} from './landmarks/edificioColtejer';
+import { centroFlattenWeight } from '../centroTerrain';
+
+function resolveCentroAlignedBaseY(
+  b: TileBuilding,
+  rawBaseGameY: number,
+  gradedGrid: DecodedHeightGrid | undefined,
+  tileSizeM: number,
+  tileCenterX: number | undefined,
+  tileCenterZ: number | undefined
+): number {
+  if (!gradedGrid || tileCenterX === undefined || tileCenterZ === undefined) {
+    return rawBaseGameY;
+  }
+  const poly = b.polyDm;
+  const n = Math.floor(poly.length / 2);
+  if (n < 3) return rawBaseGameY;
+  let cx = 0;
+  let cz = 0;
+  for (let k = 0; k < n; k++) {
+    cx += poly[k * 2] * 0.1;
+    cz += poly[k * 2 + 1] * 0.1;
+  }
+  cx /= n;
+  cz /= n;
+  const w = centroFlattenWeight(tileCenterX + cx, tileCenterZ + cz);
+  if (w <= 0.001) return rawBaseGameY;
+  const terrainY = sampleLocalTileHeightY(gradedGrid, tileSizeM, cx, cz);
+  return rawBaseGameY + (terrainY - 0.15 - rawBaseGameY) * w;
+}
 
 export function hashPropSeed(osmId: number, idx: number): number {
   let h = (Math.imul(osmId | 0, 374761393) + Math.imul(idx + 1, 668265263)) | 0;
@@ -860,7 +899,10 @@ export function buildBuildingsNearData(
   buildings: ReadonlyArray<TileBuilding>,
   profiles?: ReadonlyArray<ConformedRoadProfile>,
   junctions?: ReadonlyArray<ComputedJunction>,
-  tileSizeM = 500
+  tileSizeM = 500,
+  gradedGrid?: DecodedHeightGrid,
+  tileCenterX?: number,
+  tileCenterZ?: number
 ): {
   walls: RawNonIndexedGeometryData | null;
   trim: RawNonIndexedGeometryData | null;
@@ -938,12 +980,30 @@ export function buildBuildingsNearData(
     }
   }
 
+  const deferredBasilicas: TileBuilding[] = [];
+  const deferredColtejers: TileBuilding[] = [];
   for (let i = 0; i < clipped.length; i++) {
     const entry = clipped[i];
     if (entry.wasOmitted || entry.pieces.length === 0) continue;
     const b = entry.source;
+    if (b.osmId === BASILICA_METROPOLITANA_OSM_ID) {
+      deferredBasilicas.push(b);
+      continue;
+    }
+    if (b.osmId === EDIFICIO_COLTEJER_OSM_ID) {
+      deferredColtejers.push(b);
+      continue;
+    }
     const isOb = b.source === 'google_ob';
-    const baseGameY = dmToGameY(b.baseYdm);
+    const rawBaseGameY = dmToGameY(b.baseYdm);
+    const baseGameY = resolveCentroAlignedBaseY(
+      b,
+      rawBaseGameY,
+      gradedGrid,
+      tileSizeM,
+      tileCenterX,
+      tileCenterZ
+    );
     const height = Math.max(2.6, b.heightDm * 0.1);
     const topY = baseGameY + height;
     const styleIdx = Math.max(0, Math.min(5, b.styleCode));
@@ -969,7 +1029,11 @@ export function buildBuildingsNearData(
         if (pz > maxZ) maxZ = pz;
       }
 
-      const pieceBotY = piece.bottomY;
+      const pieceBotY = piece.isBridgeSpan
+        ? piece.bottomY
+        : baseGameY !== rawBaseGameY
+          ? baseGameY - BUILDING_BURY_DEPTH_M
+          : piece.bottomY;
       if (topY <= pieceBotY + 0.25) continue;
       const arch = computeBuildingArchSpec(
         String(b.osmId),
@@ -1099,6 +1163,13 @@ export function buildBuildingsNearData(
     }
   }
 
+  for (let i = 0; i < deferredBasilicas.length; i++) {
+    emitBasilicaMetropolitanaNear(deferredBasilicas[i], wallsBuf, trimBuf, roofBuf, gradedGrid, tileSizeM);
+  }
+  for (let i = 0; i < deferredColtejers.length; i++) {
+    emitEdificioColtejerNear(deferredColtejers[i], wallsBuf, trimBuf, roofBuf, gradedGrid, tileSizeM);
+  }
+
   return {
     walls: finalizeLayerBuf(wallsBuf, true),
     trim: finalizeLayerBuf(trimBuf),
@@ -1188,7 +1259,10 @@ export function buildBuildingsMidSimpleData(
   buildings: ReadonlyArray<TileBuilding>,
   profiles?: ReadonlyArray<ConformedRoadProfile>,
   junctions?: ReadonlyArray<ComputedJunction>,
-  tileSizeM = 500
+  tileSizeM = 500,
+  gradedGrid?: DecodedHeightGrid,
+  tileCenterX?: number,
+  tileCenterZ?: number
 ): RawNonIndexedGeometryData | null {
   const buf = makeFastLayerBuf(Math.max(256, Math.min(72_000, buildings.length * 30)));
   const clipped =
@@ -1212,7 +1286,27 @@ export function buildBuildingsMidSimpleData(
     const entry = clipped[i];
     if (entry.wasOmitted || entry.pieces.length === 0) continue;
     const b = entry.source;
-    const baseGameY = dmToGameY(b.baseYdm);
+    if (
+      b.osmId === BASILICA_METROPOLITANA_OSM_ID &&
+      emitBasilicaMetropolitanaMid(b, buf, gradedGrid, tileSizeM)
+    ) {
+      continue;
+    }
+    if (
+      b.osmId === EDIFICIO_COLTEJER_OSM_ID &&
+      emitEdificioColtejerMid(b, buf, gradedGrid, tileSizeM)
+    ) {
+      continue;
+    }
+    const rawBaseGameY = dmToGameY(b.baseYdm);
+    const baseGameY = resolveCentroAlignedBaseY(
+      b,
+      rawBaseGameY,
+      gradedGrid,
+      tileSizeM,
+      tileCenterX,
+      tileCenterZ
+    );
     const height = Math.max(2.6, b.heightDm * 0.1);
     const topY = baseGameY + height;
     const styleIdx = Math.max(0, Math.min(5, b.styleCode));
@@ -1223,7 +1317,11 @@ export function buildBuildingsMidSimpleData(
       const piece = entry.pieces[pi];
       const polyRaw = piece.ring;
       if (polyRaw.length < 3) continue;
-      const pieceBotY = piece.bottomY;
+      const pieceBotY = piece.isBridgeSpan
+        ? piece.bottomY
+        : baseGameY !== rawBaseGameY
+          ? baseGameY - BUILDING_BURY_DEPTH_M
+          : piece.bottomY;
       if (topY <= pieceBotY + 0.25) continue;
 
       let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
