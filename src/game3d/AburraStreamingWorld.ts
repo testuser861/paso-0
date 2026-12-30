@@ -23,6 +23,11 @@ import {
   hasUtilityTransformer,
 } from '../world/streaming/aburraStreetLamps';
 import {
+  buildConformedLampPoolGeometryData,
+  type LampPoolSurfaceSources,
+  type LampPoolVertexRange,
+} from './lampPoolDraper';
+import {
   AburraLampSpatialIndex,
   stepVehicleAburraLampCollisions,
   type AburraKnockableLamp,
@@ -215,6 +220,8 @@ interface TileRig {
   shadowsActive: boolean;
   streetLamps: StreetLampPlacement[];
   knockableLamps: AburraKnockableLamp[];
+  lampPoolMesh: THREE.Mesh | null;
+  lampPoolRanges: LampPoolVertexRange[];
   lampMeshesByVariant: Partial<
     Record<
       AburraLampVariant,
@@ -1820,6 +1827,8 @@ export class AburraStreamingWorld {
     const tileStreetLamps: StreetLampPlacement[] = [];
     const knockableLamps: AburraKnockableLamp[] = [];
     const lampMeshesByVariant: TileRig['lampMeshesByVariant'] = {};
+    let lampPoolMesh: THREE.Mesh | null = null;
+    let lampPoolRanges: LampPoolVertexRange[] = [];
     const spriteMaterials: THREE.SpriteMaterial[] = [];
     const textures: THREE.Texture[] = [];
     const addMesh = (
@@ -1852,7 +1861,11 @@ export class AburraStreamingWorld {
       }
     };
 
-    const mountTileProps = (props: TilePropPlacements, includeStreetFurniture: boolean): void => {
+    const mountTileProps = (
+      props: TilePropPlacements,
+      includeStreetFurniture: boolean,
+      lampPoolSurfaces?: LampPoolSurfaceSources
+    ): void => {
       const pGeos = this.materials.props;
       if (!pGeos) return;
 
@@ -1882,18 +1895,65 @@ export class AburraStreamingWorld {
           utility: [],
           ornamental: [],
         };
+        const bucketOrigIdx: Record<AburraLampVariant, number[]> = {
+          avenue: [],
+          cobra: [],
+          utility: [],
+          ornamental: [],
+        };
         for (let i = 0; i < props.streetLamps.length; i++) {
           const lp = props.streetLamps[i];
           const v: AburraLampVariant = lp.lampVariant ?? 'cobra';
           buckets[v].push(lp);
+          bucketOrigIdx[v].push(i);
         }
+
+        // Prefer road-mesh-conformed pools (1 merged draw call per tile) draped onto the actual
+        // rendered roads, intersections, bridges, sidewalks, plazas, footpaths, green & terrain.
+        if (poolMat && lampPoolSurfaces) {
+          const conformed = buildConformedLampPoolGeometryData(
+            props.streetLamps,
+            lampPoolSurfaces,
+            manifest.tileSize
+          );
+          if (conformed && conformed.vertexCount > 0) {
+            const poolGeom = this.trackGeometry(new THREE.BufferGeometry());
+            poolGeom.setAttribute('position', new THREE.BufferAttribute(conformed.positions, 3));
+            poolGeom.setAttribute('uv', new THREE.BufferAttribute(conformed.uvs, 2));
+            poolGeom.setAttribute('aPoolOn', new THREE.BufferAttribute(conformed.poolOn, 1));
+            poolGeom.setAttribute('aPoolLit', new THREE.BufferAttribute(conformed.poolLit, 1));
+            poolGeom.computeBoundingSphere();
+            geometries.push(poolGeom);
+
+            const poolMesh = new THREE.Mesh(poolGeom, poolMat);
+            poolMesh.name = 'street-lamp-pools';
+            poolMesh.renderOrder = 1;
+            poolMesh.castShadow = false;
+            poolMesh.receiveShadow = false;
+            poolMesh.matrixAutoUpdate = false;
+            poolMesh.updateMatrix();
+            group.add(poolMesh);
+            furnitureMeshes.push(poolMesh);
+            lampPoolMesh = poolMesh;
+            lampPoolRanges = conformed.ranges;
+          }
+        }
+        const usingConformedPools = lampPoolMesh !== null;
 
         const mountLampPool = (
           geo: THREE.BufferGeometry,
           items: ReadonlyArray<TileOrientedPropInstance>,
           meshName: string
         ): THREE.InstancedMesh | null => {
-          if (!poolMat || items.length === 0) return null;
+          if (usingConformedPools || !poolMat || items.length === 0) return null;
+          if (!geo.getAttribute('aPoolOn')) {
+            const vCount = geo.attributes.position.count;
+            geo.setAttribute('aPoolOn', new THREE.BufferAttribute(new Float32Array(vCount).fill(1), 1));
+          }
+          if (!geo.getAttribute('aPoolLit')) {
+            const vCount = geo.attributes.position.count;
+            geo.setAttribute('aPoolLit', new THREE.BufferAttribute(new Float32Array(vCount).fill(1), 1));
+          }
           const poolInst = new THREE.InstancedMesh(geo, poolMat, items.length);
           poolInst.name = meshName;
           poolInst.renderOrder = 1;
@@ -1970,9 +2030,11 @@ export class AburraStreamingWorld {
               txMatrices.push(_propDummy.matrix.clone());
             }
 
-            const poolIsSidewalk = Boolean(poolSwGeo && lp.hasSidewalk);
+            const poolIsSidewalk = Boolean(!usingConformedPools && poolSwGeo && lp.hasSidewalk);
             let poolIndex = -1;
-            if (poolIsSidewalk) {
+            if (usingConformedPools) {
+              poolIndex = bucketOrigIdx[variant][i];
+            } else if (poolIsSidewalk) {
               poolIndex = swItems.length;
               swItems.push(lp);
             } else {
@@ -2310,7 +2372,16 @@ export class AburraStreamingWorld {
       addMesh(bundle.trim, this.materials.trim, 'buildings-trim', false, 0, false, true, buildingDetailMeshes);
       addMesh(bundle.roofs, this.materials.roofs, 'buildings-roofs', false, 0, true, true);
       addMesh(bundle.windows, this.materials.windows, 'buildings-windows', false, 0, false, false, buildingDetailMeshes);
-      mountTileProps(bundle.props, true);
+      mountTileProps(bundle.props, true, {
+        roads: bundle.roads,
+        intersections: bundle.intersections,
+        bridges: bundle.bridges,
+        sidewalks: bundle.sidewalks,
+        plazas: bundle.plazas,
+        footpaths: bundle.footpaths,
+        green: bundle.green,
+        terrain: bundle.terrain,
+      });
     } else if (bundle.ring === 'mid') {
       const midGreenMat = this.materials.midGreen ?? this.materials.green;
       const midPlazaMat = this.materials.midPlazas ?? plazaMat;
@@ -2480,6 +2551,8 @@ export class AburraStreamingWorld {
       shadowsActive: this.lastShadowsEnabled,
       streetLamps: tileStreetLamps,
       knockableLamps,
+      lampPoolMesh,
+      lampPoolRanges,
       lampMeshesByVariant,
       junctionDebug,
       plantaUnificadaDebug,
@@ -2560,6 +2633,8 @@ export class AburraStreamingWorld {
     rig.lampConeMeshes.length = 0;
     this.lampSpatialIndex.removeTile(key);
     rig.knockableLamps.length = 0;
+    rig.lampPoolMesh = null;
+    rig.lampPoolRanges.length = 0;
     rig.lampMeshesByVariant = {};
     if (rig.streetLamps.length > 0) {
       rig.streetLamps.length = 0;
@@ -4562,10 +4637,24 @@ export class AburraStreamingWorld {
           meshes.coneInst.setMatrixAt(lamp.variantIndex, _lampHiddenMat);
           meshes.coneInst.instanceMatrix.needsUpdate = true;
         }
-        const poolInst = lamp.poolIsSidewalk ? meshes.poolSwInst : meshes.poolFlatInst;
-        if (poolInst && lamp.poolIndex >= 0) {
-          poolInst.setMatrixAt(lamp.poolIndex, _lampHiddenMat);
-          poolInst.instanceMatrix.needsUpdate = true;
+        if (rig.lampPoolMesh && lamp.poolIndex >= 0 && lamp.poolIndex < rig.lampPoolRanges.length) {
+          const range = rig.lampPoolRanges[lamp.poolIndex];
+          if (range && range.vertCount > 0) {
+            const onAttr = rig.lampPoolMesh.geometry.getAttribute('aPoolOn') as THREE.BufferAttribute;
+            const onArr = onAttr.array as Float32Array;
+            const end = range.startVert + range.vertCount;
+            for (let vi = range.startVert; vi < end; vi++) {
+              onArr[vi] = 0;
+            }
+            onAttr.addUpdateRange(range.startVert, range.vertCount);
+            onAttr.needsUpdate = true;
+          }
+        } else {
+          const poolInst = lamp.poolIsSidewalk ? meshes.poolSwInst : meshes.poolFlatInst;
+          if (poolInst && lamp.poolIndex >= 0) {
+            poolInst.setMatrixAt(lamp.poolIndex, _lampHiddenMat);
+            poolInst.instanceMatrix.needsUpdate = true;
+          }
         }
       }
     });

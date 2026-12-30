@@ -517,10 +517,14 @@ export function createAburraWorldMaterials(
         uFadeEnd: lampPoolFadeEndUniform,
       },
       vertexShader: /* glsl */ `
+        attribute float aPoolOn;
+        attribute float aPoolLit;
         varying vec2 vUv;
         varying float vCamDist;
+        varying float vPoolGain;
         void main() {
           vUv = uv;
+          vPoolGain = aPoolOn * aPoolLit;
           vec4 worldPos = vec4(position, 1.0);
           #ifdef USE_INSTANCING
             worldPos = instanceMatrix * worldPos;
@@ -538,7 +542,9 @@ export function createAburraWorldMaterials(
         uniform float uFadeEnd;
         varying vec2 vUv;
         varying float vCamDist;
+        varying float vPoolGain;
         void main() {
+          if (vPoolGain < 0.004) discard;
           float camFade = 1.0 - smoothstep(uFadeStart, uFadeEnd, vCamDist);
           if (camFade < 0.005) discard;
           vec2 p = (vUv - 0.5) * 2.0;
@@ -548,7 +554,7 @@ export function createAburraWorldMaterials(
           float core = exp(-r2 * 4.2);
           float spread = (1.0 - r);
           float glow = (core * 0.58 + spread * spread * 0.44) * smoothstep(1.0, 0.72, r);
-          float alpha = glow * uOpacity * camFade;
+          float alpha = glow * uOpacity * camFade * vPoolGain;
           if (alpha < 0.002) discard;
           vec3 col = mix(uColor, uCoreColor, core * 0.5);
           gl_FragColor = vec4(col * alpha, 1.0);
@@ -558,8 +564,8 @@ export function createAburraWorldMaterials(
       blending: THREE.AdditiveBlending,
       depthWrite: false,
       polygonOffset: true,
-      polygonOffsetFactor: -6,
-      polygonOffsetUnits: -6,
+      polygonOffsetFactor: -10,
+      polygonOffsetUnits: -10,
       side: THREE.FrontSide,
     })
   );

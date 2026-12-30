@@ -198,6 +198,8 @@ function createDummyPrecompileGroup(materials: AburraMaterialBundle): {
   geo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(vCount * 3).fill(1), 3));
   geo.setAttribute('aMatParams', new THREE.BufferAttribute(new Float32Array(vCount * 2).fill(1), 2));
   geo.setAttribute('aLodWin', new THREE.BufferAttribute(new Float32Array(vCount * 3), 3));
+  geo.setAttribute('aPoolOn', new THREE.BufferAttribute(new Float32Array(vCount).fill(1), 1));
+  geo.setAttribute('aPoolLit', new THREE.BufferAttribute(new Float32Array(vCount).fill(1), 1));
 
   const matList: Array<THREE.Material | undefined> = [
     materials.terrain,
