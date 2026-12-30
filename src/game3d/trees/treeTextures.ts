@@ -35,6 +35,39 @@ export function getFoliageAtlasUvRect(slot: FoliageAtlasSlot): [number, number, 
   return [u0, vBot, u1, vTop];
 }
 
+export type WoodBarkVariant = 'broadleaf' | 'palm' | 'smooth';
+
+/**
+ * Returns mip-safe UV bounds [u0, v0, u1, v1] inside slot 7 (256x512) of the foliage atlas:
+ * - 'broadleaf': longitudinal furrowed bark (top 60% of slot 7)
+ * - 'palm': horizontal annular leaf-scar rings (middle-lower band)
+ * - 'smooth': clean fibrous near-white strip for green guadua culms
+ */
+export function getWoodBarkUvRect(variant: WoodBarkVariant): [number, number, number, number] {
+  const col = 3; // slot 7
+  const row = 1;
+  const padU = 6 / FOLIAGE_ATLAS_SIZE;
+  const u0 = col / FOLIAGE_ATLAS_COLS + padU;
+  const u1 = (col + 1) / FOLIAGE_ATLAS_COLS - padU;
+  const oy = row * FOLIAGE_CELL_H; // 512 in canvas space
+  // Canvas y in [oy, oy + 512) maps to UV v = 1 - y / FOLIAGE_ATLAS_SIZE after flipRgbaRowsVertical
+  let cyTop: number;
+  let cyBot: number;
+  if (variant === 'broadleaf') {
+    cyTop = oy + 8;
+    cyBot = oy + 312;
+  } else if (variant === 'palm') {
+    cyTop = oy + 338;
+    cyBot = oy + 444;
+  } else {
+    cyTop = oy + 468;
+    cyBot = oy + 504;
+  }
+  const vTop = 1 - cyTop / FOLIAGE_ATLAS_SIZE;
+  const vBot = 1 - cyBot / FOLIAGE_ATLAS_SIZE;
+  return [u0, vBot, u1, vTop];
+}
+
 function drawLeafShape(
   ctx: CanvasRenderingContext2D,
   cx: number,
@@ -299,8 +332,92 @@ function paintSlot6FineTuft(ctx: CanvasRenderingContext2D, ox: number, oy: numbe
 }
 
 function paintSlot7SolidWhite(ctx: CanvasRenderingContext2D, ox: number, oy: number, w: number, h: number): void {
-  ctx.fillStyle = '#ffffff';
+  // Fill entire slot with a neutral warm-grey base matching mean bark tone so mipmaps never bleed harsh edges
+  ctx.fillStyle = '#dcdad5';
   ctx.fillRect(ox, oy, w, h);
+
+  // 1) Broadleaf furrowed bark band (canvas y: oy..oy+322, mip-safe UV inside oy+8..oy+312)
+  // Horizontally seamless using periodic waves around 0..w so trunk UV wrapping shows zero seam.
+  const imgW = w;
+  const imgH = h;
+  const img = ctx.createImageData(imgW, imgH);
+  const d = img.data;
+  const rng = createSeededRng(7701);
+
+  const barkBase = 216;
+  const ridgeCols = new Float32Array(imgW);
+  for (let x = 0; x < imgW; x++) {
+    const phi = (x / imgW) * Math.PI * 2;
+    const coarse = Math.sin(phi * 7 + 0.4) * 0.45 + Math.cos(phi * 11 - 0.9) * 0.35;
+    const fine = Math.sin(phi * 21 + 1.8) * 0.25 + Math.cos(phi * 33 + 0.3) * 0.15;
+    ridgeCols[x] = coarse + fine;
+  }
+
+  for (let y = 0; y < imgH; y++) {
+    for (let x = 0; x < imgW; x++) {
+      const idx = (y * imgW + x) * 4;
+      if (y < 322) {
+        const phi = (x / imgW) * Math.PI * 2;
+        const vNorm = y / 322;
+        // Organic horizontal warp along vertical fissures so cracks weave like real tree bark
+        const warp =
+          Math.sin(vNorm * Math.PI * 10 + Math.cos(phi * 4) * 1.4) * 0.22 +
+          Math.sin(vNorm * Math.PI * 22 - phi * 2) * 0.08;
+        const warpedPhi = phi + warp;
+        const plateA = Math.sin(warpedPhi * 9 + 0.5);
+        const plateB = Math.cos(warpedPhi * 15 - 1.1 + vNorm * 6.0);
+        const ridge = plateA * 0.45 + plateB * 0.35 + ridgeCols[x] * 0.28;
+        // Deep crisp fissures where wave troughs pinch downward
+        const fissure = Math.max(0, -plateA - 0.18) * 62 + Math.max(0, -plateB - 0.28) * 34;
+        // Subtle horizontal bark plate breaks
+        const plateBreak = Math.pow(Math.max(0, Math.sin(vNorm * Math.PI * 14 + Math.cos(phi * 6) * 2.1)), 12) * 28;
+        // Fine woody micro-fiber grain
+        const grain = (rng() - 0.5) * 14;
+        const shade = Math.max(118, Math.min(254, Math.round(barkBase + ridge * 26 - fissure - plateBreak + grain)));
+        // Slight warm-ridge vs cool-crevice tint while staying near-neutral for clean species tinting
+        const warmth = Math.round(ridge * 5);
+        d[idx] = Math.max(108, Math.min(255, shade + warmth));
+        d[idx + 1] = Math.max(106, Math.min(255, shade + Math.round(warmth * 0.4)));
+        d[idx + 2] = Math.max(102, Math.min(255, shade - Math.round(warmth * 0.6)));
+        d[idx + 3] = 255;
+      } else if (y < 332) {
+        // Soft transition padding row between broadleaf bark and palm stipe
+        d[idx] = 216;
+        d[idx + 1] = 214;
+        d[idx + 2] = 208;
+        d[idx + 3] = 255;
+      } else if (y < 452) {
+        // 2) Palm ringed stipe band: annular horizontal leaf-scar rings + vertical fibers
+        const phi = (x / imgW) * Math.PI * 2;
+        const py = (y - 332) / 120;
+        const ringWave = Math.sin(py * Math.PI * 16 + Math.sin(phi * 3) * 0.35);
+        const scarCrevice = Math.pow(Math.max(0, -ringWave), 4) * 58;
+        const ridgeLift = Math.max(0, ringWave) * 18;
+        const fibers = Math.sin(phi * 38 + py * 4) * 9 + (rng() - 0.5) * 10;
+        const shade = Math.max(128, Math.min(252, Math.round(220 + ridgeLift - scarCrevice + fibers)));
+        d[idx] = Math.min(255, shade + 4);
+        d[idx + 1] = shade;
+        d[idx + 2] = Math.max(116, shade - 5);
+        d[idx + 3] = 255;
+      } else if (y < 462) {
+        // Soft transition padding row between palm band and smooth bamboo strip
+        d[idx] = 232;
+        d[idx + 1] = 232;
+        d[idx + 2] = 228;
+        d[idx + 3] = 255;
+      } else {
+        // 3) Smooth near-white bamboo/culm strip with ultra-subtle vertical striations
+        const phi = (x / imgW) * Math.PI * 2;
+        const stripe = Math.sin(phi * 28) * 4 + (rng() - 0.5) * 4;
+        const shade = Math.max(232, Math.min(255, Math.round(247 + stripe)));
+        d[idx] = shade;
+        d[idx + 1] = Math.min(255, shade + 2);
+        d[idx + 2] = Math.max(226, shade - 3);
+        d[idx + 3] = 255;
+      }
+    }
+  }
+  ctx.putImageData(img, ox, oy);
 }
 
 export interface MipLevelData {

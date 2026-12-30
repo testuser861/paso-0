@@ -538,6 +538,7 @@ export function buildTilePropPlacements(
         isPalm: pt.isPalm,
         rotY: pt.rotY,
         colorIdx: pt.colorIdx,
+        speciesId: pt.speciesId,
       });
     }
   }

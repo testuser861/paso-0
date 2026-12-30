@@ -7,7 +7,7 @@ import {
   type TreeSpeciesId,
   type TreeSpeciesParams,
 } from './treeSpecies';
-import { getFoliageAtlasUvRect } from './treeTextures';
+import { getFoliageAtlasUvRect, getWoodBarkUvRect, type WoodBarkVariant } from './treeTextures';
 
 export interface RawTreeGeometryData {
   positions: Float32Array;
@@ -47,6 +47,25 @@ interface BranchTip {
   radius: number;
 }
 
+type BarkStyleId = 'saman' | 'mango' | 'urapan' | 'guayacan' | 'shrub' | 'palm' | 'guadua';
+
+interface TubeBarkOptions {
+  uvMode?: WoodBarkVariant;
+  uvSeam?: boolean;
+  fluteLobes?: number;
+  fluteAmp?: number;
+  fluteFade?: number;
+  fluteTwist?: number;
+  flutePhase?: number;
+  barkRidgeAmp?: number;
+  barkRidgeFreq?: number;
+  barkSeed?: number;
+  barkStyle?: BarkStyleId;
+  uvVRepeats?: number;
+  collarDarken?: boolean;
+  rootContactAo?: boolean;
+}
+
 interface RecordedTube {
   points: Vec3[];
   radii: number[];
@@ -58,6 +77,7 @@ interface RecordedTube {
   windEnd: number;
   capEnd: boolean;
   level: number;
+  barkOpts?: TubeBarkOptions;
 }
 
 interface RecordedLeafCard {
@@ -126,12 +146,18 @@ class TreeMeshBuilder {
   private readonly woodUv: [number, number, number, number];
   private readonly woodCenterU: number;
   private readonly woodCenterV: number;
+  private readonly barkUvs: Record<WoodBarkVariant, [number, number, number, number]>;
 
   constructor(recordEnabled = false) {
     this.recordEnabled = recordEnabled;
     this.woodUv = getFoliageAtlasUvRect(SOLID_WOOD_ATLAS_SLOT);
     this.woodCenterU = (this.woodUv[0] + this.woodUv[2]) * 0.5;
     this.woodCenterV = (this.woodUv[1] + this.woodUv[3]) * 0.5;
+    this.barkUvs = {
+      broadleaf: getWoodBarkUvRect('broadleaf'),
+      palm: getWoodBarkUvRect('palm'),
+      smooth: getWoodBarkUvRect('smooth'),
+    };
   }
 
   get vertexCount(): number {
@@ -173,7 +199,9 @@ class TreeMeshBuilder {
 
   /**
    * Appends a curved, tapered tube along `points` with `radii` and `sides`.
-   * Uses parallel-transport-style frames so tubes never twist or pinch.
+   * Uses parallel-transport-style frames so tubes never twist or pinch,
+   * and supports fluted root flares, bark ridge relief, finite-difference normals,
+   * seamless bark UV wrapping, and species-aware bark mottling.
    */
   addTube(
     points: Vec3[],
@@ -186,7 +214,8 @@ class TreeMeshBuilder {
     windEnd: number,
     capEnd: boolean,
     ringMod?: (segIdx: number) => number,
-    recordLevel = -1
+    recordLevel = -1,
+    barkOpts?: TubeBarkOptions
   ): void {
     if (points.length < 2 || sides < 3) return;
     if (this.recordEnabled && recordLevel >= 0) {
@@ -201,13 +230,55 @@ class TreeMeshBuilder {
         windEnd,
         capEnd,
         level: recordLevel,
+        barkOpts: barkOpts ? { ...barkOpts } : undefined,
       });
     }
 
+    const uvMode: WoodBarkVariant = barkOpts?.uvMode ?? 'smooth';
+    const uvRect = this.barkUvs[uvMode];
+    const [u0, vBot, u1, vTop] = uvRect;
+    const useSeam = Boolean(barkOpts?.uvSeam);
+    const uvCols = useSeam ? sides + 1 : sides;
+    const fluteLobes = barkOpts?.fluteLobes ?? 0;
+    const fluteAmp = barkOpts?.fluteAmp ?? 0;
+    const fluteFade = Math.max(0.08, barkOpts?.fluteFade ?? 0.58);
+    const fluteTwist = barkOpts?.fluteTwist ?? 0;
+    const flutePhase = barkOpts?.flutePhase ?? 0;
+    const ridgeAmp = barkOpts?.barkRidgeAmp ?? 0;
+    const ridgeFreq = barkOpts?.barkRidgeFreq ?? 7;
+    const barkSeed = barkOpts?.barkSeed ?? 0;
+    const barkStyle = barkOpts?.barkStyle;
+    const collarDarken = Boolean(barkOpts?.collarDarken);
+    const rootContactAo = Boolean(barkOpts?.rootContactAo);
+    const hasRelief = (fluteLobes > 0 && fluteAmp > 0) || ridgeAmp > 0;
+
+    // Surface radius modulation at (t, ang)
+    const evalRadialFactor = (t: number, ang: number): { scale: number; fluteVal: number; ridgeVal: number } => {
+      let scale = 1.0;
+      let fluteVal = 0.0;
+      let ridgeVal = 0.0;
+      if (fluteLobes > 0 && fluteAmp > 0 && t < fluteFade) {
+        const ft = 1 - t / fluteFade;
+        const env = ft * ft;
+        // Sharpen outward buttress crests slightly while rounding valleys organically
+        const rawWave = Math.cos(fluteLobes * ang + flutePhase + t * fluteTwist);
+        const lobed = rawWave >= 0 ? Math.pow(rawWave, 0.82) : -Math.pow(-rawWave, 1.25) * 0.72;
+        fluteVal = rawWave * env;
+        scale += fluteAmp * env * lobed;
+      }
+      if (ridgeAmp > 0) {
+        ridgeVal =
+          Math.sin(ridgeFreq * ang + t * 5.2 + barkSeed * 1.7) * 0.62 +
+          Math.cos((ridgeFreq + 4) * ang - t * 3.8 + barkSeed * 2.9) * 0.38;
+        scale += ridgeAmp * ridgeVal;
+      }
+      return { scale: Math.max(0.55, scale), fluteVal, ridgeVal };
+    };
+
     const rings: number[][] = [];
-    let refX = 1;
-    let refY = 0;
-    let refZ = 0;
+    let prevAx = 1;
+    let prevAy = 0;
+    let prevAz = 0;
 
     for (let i = 0; i < points.length; i++) {
       const p = points[i];
@@ -221,75 +292,142 @@ class TreeMeshBuilder {
       ty /= tLen;
       tz /= tLen;
 
-      // Choose orthogonal reference vector stable across segments
+      let ax: number;
+      let ay: number;
+      let az: number;
       if (i === 0) {
-        if (Math.abs(ty) > 0.92) {
-          refX = 1;
-          refY = 0;
-          refZ = 0;
-        } else {
-          refX = 0;
-          refY = 1;
-          refZ = 0;
-        }
+        // Choose initial orthogonal reference perpendicular to first tangent
+        const rx = 0;
+        const ry = Math.abs(ty) > 0.92 ? 0 : 1;
+        const rz = Math.abs(ty) > 0.92 ? 1 : 0;
+        ax = ty * rz - tz * ry;
+        ay = tz * rx - tx * rz;
+        az = tx * ry - ty * rx;
+      } else {
+        // True parallel transport: Gram-Schmidt project previous sideA perpendicular to new tangent.
+        // Keeping sideA (instead of cross-swapping to sideB) prevents the 180-degree bowtie/screw flip!
+        const dot = prevAx * tx + prevAy * ty + prevAz * tz;
+        ax = prevAx - tx * dot;
+        ay = prevAy - ty * dot;
+        az = prevAz - tz * dot;
       }
-      // Project ref perpendicular to tangent: sideA = normalize(cross(tangent, ref))
-      let ax = ty * refZ - tz * refY;
-      let ay = tz * refX - tx * refZ;
-      let az = tx * refY - ty * refX;
       let aLen = Math.hypot(ax, ay, az);
       if (aLen < 1e-4) {
-        ax = Math.abs(tx) < 0.9 ? 1 : 0;
-        ay = Math.abs(tx) < 0.9 ? 0 : 1;
-        az = 0;
-        const cx = ty * az - tz * ay;
-        const cy = tz * ax - tx * az;
-        const cz = tx * ay - ty * ax;
-        aLen = Math.hypot(cx, cy, cz) || 1;
-        ax = cx / aLen;
-        ay = cy / aLen;
-        az = cz / aLen;
-      } else {
-        ax /= aLen;
-        ay /= aLen;
-        az /= aLen;
+        const fx = Math.abs(tx) < 0.9 ? 1 : 0;
+        const fy = Math.abs(tx) < 0.9 ? 0 : 1;
+        ax = -tz * fy;
+        ay = tz * fx;
+        az = tx * fy - ty * fx;
+        aLen = Math.hypot(ax, ay, az) || 1;
       }
-      // sideB = cross(tangent, sideA)
+      ax /= aLen;
+      ay /= aLen;
+      az /= aLen;
+
+      // Right-handed sideB = cross(tangent, sideA) guarantees outward triangle winding
       const bx = ty * az - tz * ay;
       const by = tz * ax - tx * az;
       const bz = tx * ay - ty * ax;
-      // Keep transport smooth
-      refX = bx;
-      refY = by;
-      refZ = bz;
+
+      prevAx = ax;
+      prevAy = ay;
+      prevAz = az;
 
       const t = i / (points.length - 1);
       const rMod = ringMod ? ringMod(i) : 1.0;
-      const rad = Math.max(0.012, radii[i] * rMod);
-      const ao = aoStart + (aoEnd - aoStart) * t;
+      const baseRad = Math.max(0.012, radii[i] * rMod);
+      let ao = aoStart + (aoEnd - aoStart) * t;
+      if (rootContactAo) {
+        // Organic soil-contact darkening concentrated near the root collar without flattening mid-bole
+        const rootShadow = 0.82 + 0.18 * Math.min(1, t / 0.22);
+        ao *= rootShadow;
+      }
+      if (collarDarken && i === 0) {
+        ao *= 0.90;
+      }
       const ww = p.y <= 0.16 && i === 0 ? 0.0 : windStart + (windEnd - windStart) * t;
-      const cr = Math.min(1, baseColor[0] * ao);
-      const cg = Math.min(1, baseColor[1] * ao);
-      const cb = Math.min(1, baseColor[2] * ao);
+      const uvV = vBot + (vTop - vBot) * t;
 
       const ring: number[] = [];
-      for (let s = 0; s < sides; s++) {
-        const ang = (s / sides) * Math.PI * 2;
+      for (let s = 0; s < uvCols; s++) {
+        const sWrap = s % sides;
+        const ang = (sWrap / sides) * Math.PI * 2;
         const c = Math.cos(ang);
         const sn = Math.sin(ang);
-        const nx = ax * c + bx * sn;
-        const ny = ay * c + by * sn;
-        const nz = az * c + bz * sn;
+        const radInfo = hasRelief ? evalRadialFactor(t, ang) : { scale: 1.0, fluteVal: 0.0, ridgeVal: 0.0 };
+        const rad = Math.max(0.012, baseRad * radInfo.scale);
+
+        // Radial direction in cross-section plane
+        const rx = ax * c + bx * sn;
+        const ry = ay * c + by * sn;
+        const rz = az * c + bz * sn;
+
+        // Compute organic normal tilted gently by flute slope only near root flare
+        let nx = rx;
+        let ny = ry;
+        let nz = rz;
+        if (hasRelief) {
+          const eps = 0.08;
+          const rPlus = evalRadialFactor(t, ang + eps).scale;
+          const rMinus = evalRadialFactor(t, ang - eps).scale;
+          const dRdAng = (rPlus - rMinus) / (2 * eps);
+          const txPhi = -ax * sn + bx * c;
+          const tyPhi = -ay * sn + by * c;
+          const tzPhi = -az * sn + bz * c;
+          const tilt = Math.max(-0.42, Math.min(0.42, -dRdAng * 0.36));
+          nx = rx + txPhi * tilt;
+          ny = ry + tyPhi * tilt;
+          nz = rz + tzPhi * tilt;
+          const nLen = Math.hypot(nx, ny, nz) || 1;
+          nx /= nLen;
+          ny /= nLen;
+          nz /= nLen;
+        }
+
+        // Subtle deterministic vertex-color bark variation & root-crevice shading
+        let cMul = ao;
+        let warmShift = 0.0;
+        if (barkStyle && barkStyle !== 'guadua' && barkStyle !== 'palm') {
+          const furrowShade = 1.0 + radInfo.fluteVal * 0.10;
+          const mottle =
+            Math.sin(ang * 2 + t * 5.5 + barkSeed) * 0.03 +
+            Math.cos(ang * 3 - t * 8.0 + barkSeed * 2.1) * 0.02;
+          cMul *= furrowShade + mottle;
+          if (barkStyle === 'urapan') {
+            // Soft lighter ash-grey peeling-bark patches typical of urapán / eucalipto
+            const patch = Math.sin(ang * 2.0 + t * 6.5 + barkSeed * 1.3) * Math.cos(ang * 2.0 - t * 4.5);
+            if (t > 0.20 && patch > 0.20) {
+              cMul *= 1.0 + (patch - 0.20) * 0.18;
+              warmShift += 0.015;
+            }
+          } else if (barkStyle === 'saman') {
+            if (t < 0.25 && radInfo.fluteVal < -0.1) {
+              warmShift -= 0.012;
+            }
+          } else if (barkStyle === 'mango') {
+            warmShift += t * 0.018 - 0.010;
+          }
+        }
+        const cr = Math.max(0.05, Math.min(1, baseColor[0] * cMul + warmShift * 0.6));
+        const cg = Math.max(0.05, Math.min(1, baseColor[1] * cMul + warmShift * 0.25));
+        const cb = Math.max(0.05, Math.min(1, baseColor[2] * cMul - warmShift * 0.4));
+
+        // Use seamless linear u when seam vertex is enabled; otherwise gently fold u inside cell
+        const uFrac = useSeam
+          ? s / sides
+          : Math.abs((s / sides) * 2 - 1);
+        const uvU = uvMode === 'smooth' && !useSeam ? this.woodCenterU : u0 + (u1 - u0) * uFrac;
+
         ring.push(
           this.addVertex(
-            p.x + nx * rad,
-            p.y + ny * rad,
-            p.z + nz * rad,
+            p.x + rx * rad,
+            p.y + ry * rad,
+            p.z + rz * rad,
             nx,
             ny,
             nz,
-            this.woodCenterU,
-            this.woodCenterV,
+            uvU,
+            uvV,
             cr,
             cg,
             cb,
@@ -305,7 +443,7 @@ class TreeMeshBuilder {
       const r0 = rings[i];
       const r1 = rings[i + 1];
       for (let s = 0; s < sides; s++) {
-        const sNext = (s + 1) % sides;
+        const sNext = useSeam ? s + 1 : (s + 1) % sides;
         this.addTri(r0[s], r0[sNext], r1[s]);
         this.addTri(r0[sNext], r1[sNext], r1[s]);
       }
@@ -328,17 +466,18 @@ class TreeMeshBuilder {
         nx,
         ny,
         nz,
-        this.woodCenterU,
-        this.woodCenterV,
-        baseColor[0] * aoEnd,
-        baseColor[1] * aoEnd,
-        baseColor[2] * aoEnd,
+        (u0 + u1) * 0.5,
+        vTop,
+        Math.min(1, baseColor[0] * aoEnd),
+        Math.min(1, baseColor[1] * aoEnd),
+        Math.min(1, baseColor[2] * aoEnd),
         windEnd,
         0.0
       );
       const lastRing = rings[rings.length - 1];
       for (let s = 0; s < sides; s++) {
-        this.addTri(lastRing[s], lastRing[(s + 1) % sides], topCenter);
+        const sNext = useSeam ? s + 1 : (s + 1) % sides;
+        this.addTri(lastRing[s], lastRing[sNext], topCenter);
       }
     }
   }
@@ -681,8 +820,8 @@ function shapeBranchDirection(
   let spread = angleRad;
   let upLift = 0.0;
   if (crownShape === 'umbrella') {
-    spread = Math.min(1.22, angleRad * (level === 1 ? 1.05 : 1.15));
-    upLift = level === 1 ? 0.18 : 0.06;
+    spread = Math.min(1.22, angleRad * (level === 1 ? 1.02 : 1.15));
+    upLift = level === 1 ? 0.30 : 0.08;
   } else if (crownShape === 'columnar') {
     spread = angleRad * 0.72;
     upLift = 0.42;
@@ -727,7 +866,7 @@ function addRandomLeafCardsAroundTip(
     const halfH = halfW * (species.leafSlot === 2 ? 1.32 : 1.12);
     const minCenterY = Math.max(0.25, halfH * 0.95);
     const cx = tip.pos.x + ox;
-    const cy = Math.max(minCenterY, tip.pos.y + oy);
+    let cy = Math.max(minCenterY, tip.pos.y + oy);
     const cz = tip.pos.z + oz;
 
     // Random card orientation biased slightly outward around branch tip
@@ -746,6 +885,11 @@ function addRandomLeafCardsAroundTip(
     const vx = -basis.right.x * sr + basis.forward.x * cr;
     const vy = -basis.right.y * sr + basis.forward.y * cr;
     const vz = -basis.right.z * sr + basis.forward.z * cr;
+
+    // Keep rotated leaf quad corners above ground level (y >= 0.08) so broad canopies never clip soil
+    const vertReach = Math.abs(uy) * halfW + Math.abs(vy) * halfH;
+    const minSafeY = species.kind === 'shrub' ? vertReach + 0.05 : vertReach + 0.14;
+    if (cy < minSafeY) cy = minSafeY;
 
     const isFlower = flowerUv !== null && rng() < flowerRatio;
     const uv = isFlower ? flowerUv! : leafUv;
@@ -1115,7 +1259,17 @@ function emitDerivedSkeleton(
     const sub =
       t.level > 0 && t.points.length - 1 > adaptiveBranchSegs
         ? subsamplePolyline(t.points, t.radii, adaptiveBranchSegs)
-        : { points: t.points, radii: t.radii };
+        : t.level === 0 && t.points.length - 1 > 5
+          ? subsamplePolyline(t.points, t.radii, 5)
+          : { points: t.points, radii: t.radii };
+    // Preserve bark texture & root fluting on LOD1 trunk while keeping triangle count low
+    const lod1BarkOpts: TubeBarkOptions | undefined = t.barkOpts
+      ? {
+          ...t.barkOpts,
+          uvSeam: t.level === 0 && t.barkOpts.uvMode !== 'smooth',
+          barkRidgeAmp: 0,
+        }
+      : undefined;
     lod1Builder.addTube(
       sub.points,
       sub.radii,
@@ -1125,8 +1279,151 @@ function emitDerivedSkeleton(
       t.aoEnd,
       t.windStart,
       t.windEnd,
-      t.capEnd
+      t.capEnd,
+      undefined,
+      -1,
+      lod1BarkOpts
     );
+  }
+}
+
+function getBroadleafBarkStyle(id: TreeSpeciesId): BarkStyleId {
+  if (id === 'saman') return 'saman';
+  if (id === 'mango') return 'mango';
+  if (id === 'urapan') return 'urapan';
+  if (id === 'arbusto') return 'shrub';
+  return 'guayacan';
+}
+
+interface TrunkProfile {
+  sides: number;
+  segs: number;
+  flareGain: number;
+  flareSharpness: number;
+  boleShrink: number;
+  fluteLobes: number;
+  fluteAmp: number;
+  fluteFade: number;
+  fluteTwist: number;
+  ridgeAmp: number;
+  ridgeFreq: number;
+  leanRange: number;
+  curveScale: number;
+  buttressCount: number;
+  buttressReachMin: number;
+  buttressReachMax: number;
+  buttressHeightFrac: number;
+  hasStaggeredFork: boolean;
+}
+
+function getBroadleafTrunkProfile(species: TreeSpeciesParams): TrunkProfile {
+  switch (species.id) {
+    case 'saman':
+      return {
+        sides: 9,
+        segs: 6,
+        flareGain: 0.56,
+        flareSharpness: 4.6,
+        boleShrink: 0.22,
+        fluteLobes: 5,
+        fluteAmp: 0.20,
+        fluteFade: 0.48,
+        fluteTwist: 0,
+        ridgeAmp: 0,
+        ridgeFreq: 7,
+        leanRange: 0.14,
+        curveScale: 0.55,
+        buttressCount: 4,
+        buttressReachMin: 1.75,
+        buttressReachMax: 2.10,
+        buttressHeightFrac: 0.28,
+        hasStaggeredFork: true,
+      };
+    case 'mango':
+      return {
+        sides: 8,
+        segs: 6,
+        flareGain: 0.42,
+        flareSharpness: 5.0,
+        boleShrink: 0.20,
+        fluteLobes: 4,
+        fluteAmp: 0.15,
+        fluteFade: 0.44,
+        fluteTwist: 0,
+        ridgeAmp: 0,
+        ridgeFreq: 8,
+        leanRange: 0.16,
+        curveScale: 0.58,
+        buttressCount: 3,
+        buttressReachMin: 1.48,
+        buttressReachMax: 1.72,
+        buttressHeightFrac: 0.20,
+        hasStaggeredFork: true,
+      };
+    case 'urapan':
+      return {
+        sides: 8,
+        segs: 6,
+        flareGain: 0.30,
+        flareSharpness: 5.4,
+        boleShrink: 0.27,
+        fluteLobes: 3,
+        fluteAmp: 0.10,
+        fluteFade: 0.38,
+        fluteTwist: 0,
+        ridgeAmp: 0,
+        ridgeFreq: 6,
+        leanRange: 0.10,
+        curveScale: 0.44,
+        buttressCount: 3,
+        buttressReachMin: 1.32,
+        buttressReachMax: 1.48,
+        buttressHeightFrac: 0.16,
+        hasStaggeredFork: true,
+      };
+    case 'arbusto':
+      return {
+        sides: 5,
+        segs: 3,
+        flareGain: 0.24,
+        flareSharpness: 5.0,
+        boleShrink: 0.28,
+        fluteLobes: 0,
+        fluteAmp: 0,
+        fluteFade: 0.35,
+        fluteTwist: 0,
+        ridgeAmp: 0,
+        ridgeFreq: 5,
+        leanRange: 0.22,
+        curveScale: 0.62,
+        buttressCount: 0,
+        buttressReachMin: 1.0,
+        buttressReachMax: 1.0,
+        buttressHeightFrac: 0.0,
+        hasStaggeredFork: false,
+      };
+    default:
+      // guayacan_amarillo & guayacan_rosado
+      return {
+        sides: 8,
+        segs: 5,
+        flareGain: 0.36,
+        flareSharpness: 5.1,
+        boleShrink: 0.22,
+        fluteLobes: 4,
+        fluteAmp: 0.13,
+        fluteFade: 0.42,
+        fluteTwist: 0,
+        ridgeAmp: 0,
+        ridgeFreq: 7,
+        leanRange: 0.14,
+        curveScale: 0.56,
+        buttressCount: 3,
+        buttressReachMin: 1.38,
+        buttressReachMax: 1.58,
+        buttressHeightFrac: 0.18,
+        hasStaggeredFork: true,
+      };
   }
 }
 
@@ -1137,46 +1434,39 @@ function generateRecursiveTreePair(
   const rng = createSeededRng(seed);
   const builder = new TreeMeshBuilder(true);
   const isShrub = species.kind === 'shrub';
+  const barkStyle = getBroadleafBarkStyle(species.id);
+  const profile = getBroadleafTrunkProfile(species);
 
   const variantHeightScale = 0.90 + rng() * 0.22;
   const trunkH = species.trunkHeightM * variantHeightScale;
-  const trunkR = species.trunkRadiusM * (0.90 + rng() * 0.20);
+  const trunkR = species.trunkRadiusM * (0.92 + rng() * 0.18);
   const maxLevels = species.levels;
-  const trunkSides = 7;
-  const trunkSegs = isShrub ? 2 : 4;
+  const barkSeed = rng() * Math.PI * 2;
+  const flutePhase = rng() * Math.PI * 2;
 
-  // Trunk with slight natural curve & grounded root flare
-  const leanX = (rng() - 0.5) * (isShrub ? 0.22 : 0.12);
-  const leanZ = (rng() - 0.5) * (isShrub ? 0.22 : 0.12);
-  const startDir = normalizeVec3({ x: leanX, y: 1.0, z: leanZ });
-  const trunkPath = makeCurvedBranchPoints(
-    { x: 0, y: 0, z: 0 },
-    startDir,
-    trunkH,
-    trunkSegs,
-    species.curvature * 0.45,
-    0.02,
-    rng
-  );
-  const trunkRadii: number[] = [];
-  for (let i = 0; i <= trunkSegs; i++) {
-    const t = i / trunkSegs;
-    const flare = i === 0 ? 1.24 : 1.0;
-    trunkRadii.push(trunkR * flare * (1 - 0.26 * t));
-  }
-  builder.addTube(
-    trunkPath.points,
-    trunkRadii,
-    trunkSides,
-    species.barkColor,
-    0.56,
-    0.86,
-    0.0,
-    0.14,
-    true,
-    undefined,
-    0 // Record trunk for derived LOD1
-  );
+  const trunkBarkOpts: TubeBarkOptions = {
+    uvMode: 'broadleaf',
+    uvSeam: true,
+    fluteLobes: profile.fluteLobes,
+    fluteAmp: profile.fluteAmp,
+    fluteFade: profile.fluteFade,
+    fluteTwist: profile.fluteTwist * (rng() < 0.5 ? 1 : -1),
+    flutePhase,
+    barkRidgeAmp: profile.ridgeAmp,
+    barkRidgeFreq: profile.ridgeFreq,
+    barkSeed,
+    barkStyle,
+    rootContactAo: true,
+  };
+
+  const branchBarkOpts: TubeBarkOptions = {
+    uvMode: 'broadleaf',
+    uvSeam: false,
+    barkRidgeAmp: 0,
+    barkSeed: barkSeed + 1.1,
+    barkStyle,
+    collarDarken: true,
+  };
 
   const tips: BranchTip[] = [];
 
@@ -1186,19 +1476,25 @@ function generateRecursiveTreePair(
     parentLen: number,
     parentRad: number,
     level: number,
-    windParent: number
+    windParent: number,
+    customCount?: number,
+    customAzOffset?: number
   ): void => {
-    const count =
-      level === 1 && !isShrub
-        ? species.branchesPerLevel + (rng() < 0.45 ? 1 : 0)
-        : Math.max(2, species.branchesPerLevel - (level >= 3 ? 1 : 0));
+    const baseCount =
+      customCount !== undefined
+        ? customCount
+        : level === 1 && !isShrub
+          ? species.branchesPerLevel + (rng() < 0.45 ? 1 : 0)
+          : Math.max(2, species.branchesPerLevel - (level >= 3 ? 1 : 0));
 
-    // For columnar/urapán add a slight central leader
-    const totalCount = level === 1 && species.crownShape === 'columnar' ? count + 1 : count;
+    // For columnar/urapán add a slight central leader on the upper main fork
+    const addLeader = customCount === undefined && level === 1 && species.crownShape === 'columnar';
+    const totalCount = addLeader ? baseCount + 1 : baseCount;
+    const azBase = customAzOffset ?? rng() * Math.PI * 2;
 
     for (let i = 0; i < totalCount; i++) {
-      const isLeader = level === 1 && species.crownShape === 'columnar' && i === totalCount - 1;
-      const az = (i / Math.max(1, count)) * Math.PI * 2 + (rng() - 0.5) * 0.72;
+      const isLeader = addLeader && i === totalCount - 1;
+      const az = azBase + (i / Math.max(1, baseCount)) * Math.PI * 2 + (rng() - 0.5) * 0.68;
       const branchDir = isLeader
         ? normalizeVec3({
             x: parentDir.x * 0.65 + (rng() - 0.5) * 0.22,
@@ -1208,22 +1504,22 @@ function generateRecursiveTreePair(
         : shapeBranchDirection(
             parentDir,
             az,
-            species.branchAngleRad * (0.85 + rng() * 0.34),
+            species.branchAngleRad * (0.84 + rng() * 0.34),
             species.crownShape,
             level
           );
 
-      // Embed branch origin slightly inside parent so joins never show gaps
-      const embed = parentRad * 0.28;
+      // Embed primary branch origins deeper inside the trunk so Y-forks blend seamlessly
+      const embed = parentRad * (level === 1 ? 0.46 : 0.30);
       const startPt: Vec3 = {
         x: origin.x - branchDir.x * embed,
         y: origin.y - branchDir.y * embed,
         z: origin.z - branchDir.z * embed,
       };
-      const len = parentLen * species.lengthDecay * (0.84 + rng() * 0.32) * (isLeader ? 1.25 : 1.0);
-      const radStart = Math.max(0.018, parentRad * species.radiusDecay * (0.9 + rng() * 0.16));
+      const len = parentLen * species.lengthDecay * (0.84 + rng() * 0.32) * (isLeader ? 1.24 : 1.0);
+      const radStart = Math.max(0.018, parentRad * species.radiusDecay * (0.90 + rng() * 0.16));
       const radEnd = Math.max(0.012, radStart * 0.58);
-      const sides = level <= 2 ? 5 : 3;
+      const sides = level === 1 && !isShrub ? 6 : level <= 2 ? 5 : 3;
       const segs = level === 1 ? 3 : level === 2 ? 2 : 1;
 
       const path = makeCurvedBranchPoints(
@@ -1231,13 +1527,24 @@ function generateRecursiveTreePair(
         branchDir,
         len,
         segs,
-        species.curvature * (0.75 + 0.22 * level),
-        species.gravity * (0.5 + 0.25 * level),
+        species.curvature * (0.78 + 0.22 * level),
+        species.gravity * (0.50 + 0.25 * level),
         rng
       );
+      // Flared branch collar at s=0 so primary limbs emerge organically instead of stuck-on pipes
       const radii: number[] = [];
+      const collarGain = level === 1 && !isShrub ? 1.32 : level === 2 ? 1.14 : 1.0;
       for (let s = 0; s <= segs; s++) {
-        radii.push(radStart + (radEnd - radStart) * (s / segs));
+        const st = s / segs;
+        const baseR = radStart + (radEnd - radStart) * st;
+        const collar = s === 0 ? collarGain : s === 1 ? 1 + (collarGain - 1) * 0.22 : 1.0;
+        const rHere = baseR * collar;
+        radii.push(rHere);
+        // Never allow drooping twigs to dip below the trunk base and lift the tree off y = 0
+        const minBranchY = 0.16 + rHere;
+        if (path.points[s].y < minBranchY) {
+          path.points[s] = { x: path.points[s].x, y: minBranchY, z: path.points[s].z };
+        }
       }
       const windEnd = Math.min(0.62, windParent + 0.13);
       const aoStart = Math.min(0.95, 0.72 + level * 0.06);
@@ -1253,18 +1560,17 @@ function generateRecursiveTreePair(
         windEnd,
         true,
         undefined,
-        level === 1 ? 1 : -1 // Record level-1 branches for derived LOD1
+        level === 1 ? 1 : -1,
+        level <= 2 ? { ...branchBarkOpts, uvSeam: level === 1 && !isShrub } : undefined
       );
 
       const endPt = path.points[path.points.length - 1];
       if (level >= maxLevels) {
         tips.push({ pos: endPt, dir: path.endDir, level, radius: radEnd });
-        // Also populate mid-branch cluster on wide/dense canopies
         if ((species.crownShape === 'umbrella' || species.id === 'mango') && path.points.length >= 2) {
           tips.push({ pos: path.points[Math.floor(path.points.length * 0.5)], dir: path.endDir, level, radius: radStart });
         }
       } else {
-        // Optional lateral spur for richer silhouette at level 1
         if (level === 1 && species.crownShape === 'columnar' && path.points.length >= 3) {
           tips.push({ pos: path.points[1], dir: path.endDir, level: 2, radius: radStart });
         }
@@ -1273,20 +1579,180 @@ function generateRecursiveTreePair(
     }
   };
 
-  const trunkTop = trunkPath.points[trunkPath.points.length - 1];
-  const baseBranchLen = isShrub
-    ? 0.95 * variantHeightScale
-    : trunkH * (species.crownShape === 'umbrella' ? 0.96 : species.crownShape === 'columnar' ? 0.78 : 0.85);
-  growBranch(trunkTop, trunkPath.endDir, baseBranchLen, trunkRadii[trunkRadii.length - 1], 1, 0.14);
-
-  // Add secondary lower trunk side branches on tall columnar urapán / shrub fullness
-  if (species.crownShape === 'columnar' && trunkPath.points.length >= 3) {
-    const midPt = trunkPath.points[Math.floor(trunkPath.points.length * 0.68)];
-    const midR = trunkRadii[Math.floor(trunkRadii.length * 0.68)];
-    growBranch(midPt, trunkPath.endDir, baseBranchLen * 0.78, midR * 0.76, 1, 0.10);
-  }
   if (isShrub) {
+    // Multi-stemmed woody shrub clump radiating symmetrically around (0, 0) (no mini-palm pole!)
+    const stemCount = 4;
+    const baseBranchLen = 0.94 * variantHeightScale;
+    const azStart = rng() * Math.PI * 2;
+    const baseOff = 0.045;
+    const stemRBase = trunkR * 0.72;
+    for (let st = 0; st < stemCount; st++) {
+      const az = azStart + (st / stemCount) * Math.PI * 2;
+      const stemOrigin: Vec3 = { x: Math.cos(az) * baseOff, y: 0, z: Math.sin(az) * baseOff };
+      const stemDir = normalizeVec3({
+        x: Math.cos(az) * (0.34 + rng() * 0.14),
+        y: 1.0,
+        z: Math.sin(az) * (0.34 + rng() * 0.14),
+      });
+      const stemH = trunkH * (1.05 + rng() * 0.40);
+      const stemR = stemRBase * (st % 2 === 0 ? 1.04 : 0.96);
+      const stemPath = makeCurvedBranchPoints(stemOrigin, stemDir, stemH, profile.segs, species.curvature * 0.72, 0.04, rng);
+      const stemRadii: number[] = [];
+      for (let i = 0; i <= profile.segs; i++) {
+        const t = i / profile.segs;
+        const flare = 1 + profile.flareGain * Math.exp(-t * profile.flareSharpness);
+        stemRadii.push(stemR * flare * (1 - profile.boleShrink * t));
+      }
+      builder.addTube(
+        stemPath.points,
+        stemRadii,
+        profile.sides,
+        species.barkColor,
+        0.54,
+        0.84,
+        0.0,
+        0.12,
+        true,
+        undefined,
+        0,
+        { ...trunkBarkOpts, uvSeam: false, barkSeed: barkSeed + st * 1.7 }
+      );
+      const stemTop = stemPath.points[stemPath.points.length - 1];
+      growBranch(stemTop, stemPath.endDir, baseBranchLen * 0.92, stemRadii[stemRadii.length - 1], 1, 0.12, 2, az - 0.7);
+    }
     tips.push({ pos: { x: 0, y: trunkH * 1.4, z: 0 }, dir: { x: 0, y: 1, z: 0 }, level: 2, radius: 0.05 });
+  } else {
+    // Broadleaf trunk with smooth exponential root flare, subtle natural crook, and fluted buttresses
+    const leanX = (rng() - 0.5) * profile.leanRange;
+    const leanZ = (rng() - 0.5) * profile.leanRange;
+    const startDir = normalizeVec3({ x: leanX, y: 1.0, z: leanZ });
+    const trunkPath = makeCurvedBranchPoints(
+      { x: 0, y: 0, z: 0 },
+      startDir,
+      trunkH,
+      profile.segs,
+      species.curvature * profile.curveScale,
+      0.02,
+      rng
+    );
+    const trunkRadii: number[] = [];
+    for (let i = 0; i <= profile.segs; i++) {
+      const t = i / profile.segs;
+      const flare = 1 + profile.flareGain * Math.exp(-t * profile.flareSharpness);
+      // Slight organic mid-bole swell (entasis) + graceful taper toward upper fork
+      const entasis = 1 + 0.05 * Math.sin(t * Math.PI);
+      const taper = 1 - profile.boleShrink * Math.pow(t, 1.15);
+      trunkRadii.push(trunkR * flare * entasis * taper);
+    }
+    builder.addTube(
+      trunkPath.points,
+      trunkRadii,
+      profile.sides,
+      species.barkColor,
+      0.58,
+      0.88,
+      0.0,
+      0.14,
+      true,
+      undefined,
+      0,
+      trunkBarkOpts
+    );
+
+    // Grounded arching surface buttress root spurs (LOD0 close-up detail, balanced around origin!)
+    if (profile.buttressCount > 0) {
+      const rootAzBase = flutePhase + 0.15;
+      for (let r = 0; r < profile.buttressCount; r++) {
+        const raz = rootAzBase + (r / profile.buttressCount) * Math.PI * 2 + (rng() - 0.5) * 0.24;
+        const dx = Math.cos(raz);
+        const dz = Math.sin(raz);
+        const reach =
+          trunkR *
+          (profile.buttressReachMin + rng() * (profile.buttressReachMax - profile.buttressReachMin));
+        const rootTopH = trunkH * profile.buttressHeightFrac * (0.85 + rng() * 0.30);
+        // Ground-level anchor -> mid-arch -> embedded cleanly inside lower trunk
+        const p0: Vec3 = { x: dx * reach, y: 0.0, z: dz * reach };
+        const p1: Vec3 = { x: dx * (reach * 0.56), y: rootTopH * 0.32, z: dz * (reach * 0.56) };
+        const p2: Vec3 = { x: dx * (trunkR * 0.38), y: rootTopH, z: dz * (trunkR * 0.38) };
+        const rBase = trunkR * (species.id === 'saman' ? 0.34 : 0.26);
+        const rootColor: [number, number, number] = [
+          species.barkColor[0] * 0.94,
+          species.barkColor[1] * 0.93,
+          species.barkColor[2] * 0.91,
+        ];
+        builder.addTube(
+          [p0, p1, p2],
+          [rBase * 0.56, rBase * 0.92, rBase * 0.72],
+          5,
+          rootColor,
+          0.48,
+          0.74,
+          0.0,
+          0.0,
+          true,
+          undefined,
+          -1,
+          { uvMode: 'broadleaf', uvSeam: false, barkSeed: barkSeed + r * 2.3, barkStyle, rootContactAo: true }
+        );
+      }
+    }
+
+    const baseBranchLen =
+      trunkH * (species.crownShape === 'umbrella' ? 0.96 : species.crownShape === 'columnar' ? 0.78 : 0.85);
+    const trunkTop = trunkPath.points[trunkPath.points.length - 1];
+    const trunkTopRad = trunkRadii[trunkRadii.length - 1];
+
+    if (profile.hasStaggeredFork && trunkPath.points.length >= 5) {
+      // Stagger lower primary scaffold limbs off the upper ~30% of the trunk so crowns form true Y-forks
+      // instead of a palm-top radial starburst emerging from a single point!
+      const forkAz0 = rng() * Math.PI * 2;
+      const lowerIdx = Math.max(3, Math.floor(trunkPath.points.length * (species.id === 'saman' ? 0.78 : 0.74)));
+      const lowerPt = trunkPath.points[lowerIdx];
+      const lowerRad = trunkRadii[lowerIdx];
+      growBranch(
+        lowerPt,
+        trunkPath.endDir,
+        baseBranchLen * (species.crownShape === 'columnar' ? 0.78 : 0.92),
+        lowerRad * (species.crownShape === 'columnar' ? 0.78 : 0.86),
+        1,
+        0.10,
+        species.id === 'saman' ? 2 : 1,
+        forkAz0
+      );
+
+      // Upper main crown fork carries the remaining scaffold boughs rotated away from lower limb
+      const upperCount =
+        species.id === 'saman'
+          ? Math.max(2, species.branchesPerLevel - 1)
+          : Math.max(2, species.branchesPerLevel);
+      growBranch(
+        trunkTop,
+        trunkPath.endDir,
+        baseBranchLen,
+        trunkTopRad,
+        1,
+        0.14,
+        upperCount,
+        forkAz0 + Math.PI / Math.max(2, upperCount)
+      );
+
+      // Optional mid-upper lateral limb on columnar urapán / broad trees for layered branching
+      if (species.crownShape === 'columnar') {
+        const midIdx = Math.max(2, Math.floor(trunkPath.points.length * 0.84));
+        growBranch(
+          trunkPath.points[midIdx],
+          trunkPath.endDir,
+          baseBranchLen * 0.74,
+          trunkRadii[midIdx] * 0.76,
+          1,
+          0.12,
+          2,
+          forkAz0 + 1.9
+        );
+      }
+    } else {
+      growBranch(trunkTop, trunkPath.endDir, baseBranchLen, trunkTopRad, 1, 0.14);
+    }
   }
 
   // Distribute leaf cards across branch tips while strictly honoring triangle budgets
@@ -1357,9 +1823,22 @@ function generatePalmTreePair(
     radii.push(baseRadius * flare * taper);
   }
 
-  // Ringed palm bark modulation on LOD0
+  // Ringed palm bark modulation on LOD0 + horizontal annular leaf-scar texture
   const ringMod = (segIdx: number) => (segIdx > 0 && segIdx < segs ? (segIdx % 2 === 0 ? 1.09 : 0.96) : 1.0);
-  builder.addTube(points, radii, sides, species.barkColor, 0.58, 0.86, 0.0, 0.38, true, ringMod, 0);
+  builder.addTube(
+    points,
+    radii,
+    sides,
+    species.barkColor,
+    0.58,
+    0.86,
+    0.0,
+    0.38,
+    true,
+    ringMod,
+    0,
+    { uvMode: 'palm', uvSeam: true, barkStyle: 'palm', rootContactAo: true }
+  );
 
   const crownBase = points[points.length - 1];
   const crownShaftTop: Vec3 = { x: crownBase.x, y: crownBase.y + 0.55, z: crownBase.z };
@@ -1478,7 +1957,10 @@ function generatePalmTreePair(
     trunkTube.aoEnd,
     trunkTube.windStart,
     trunkTube.windEnd,
-    trunkTube.capEnd
+    trunkTube.capEnd,
+    undefined,
+    -1,
+    { uvMode: 'palm', uvSeam: true, barkStyle: 'palm' }
   );
   const shaftTube = builder.recordedTubes[1];
   lod1Builder.addTube(
@@ -1535,14 +2017,27 @@ function generateGuaduaClumpPair(
       radii.push(rad * (1 - 0.46 * t));
     }
 
-    const nodeRingMod = (segIdx: number) => (segIdx > 0 && segIdx < culmSegs ? 1.12 : 1.0);
+    const nodeRingMod = (segIdx: number) => (segIdx > 0 && segIdx < culmSegs ? 1.04 : 1.0);
     const tint = 0.88 + rng() * 0.22;
     const culmColor: [number, number, number] = [
       species.barkColor[0] * tint,
       species.barkColor[1] * tint,
       species.barkColor[2] * tint,
     ];
-    builder.addTube(points, radii, culmSides, culmColor, 0.58, 0.94, 0.0, 0.54, true, nodeRingMod, 1);
+    builder.addTube(
+      points,
+      radii,
+      culmSides,
+      culmColor,
+      0.58,
+      0.94,
+      0.0,
+      0.54,
+      true,
+      nodeRingMod,
+      1,
+      { uvMode: 'smooth', barkStyle: 'guadua' }
+    );
 
     // Fine arching leaf plumes on upper 45% of each culm
     const startSeg = Math.max(1, Math.floor(culmSegs * 0.52));
@@ -1583,14 +2078,363 @@ function generateGuaduaClumpPair(
   return { lod0, lod1 };
 }
 
+function generateFanPalmTreePair(
+  species: TreeSpeciesParams,
+  seed: number
+): { lod0: RawTreeGeometryData; lod1: RawTreeGeometryData } {
+  const rng = createSeededRng(seed);
+  const builder = new TreeMeshBuilder(true);
+
+  const height = species.trunkHeightM * (0.92 + rng() * 0.22);
+  const baseRadius = species.trunkRadiusM * (0.92 + rng() * 0.16);
+  const segs = 14;
+  const sides = 7;
+
+  // Very tall slender slightly curved palm trunk (authentic Washingtonia from photos 2 & 3)
+  const bendDirAng = rng() * Math.PI * 2;
+  const bendMag = 0.55 + rng() * 0.95;
+  const points: Vec3[] = [];
+  const radii: number[] = [];
+  for (let i = 0; i <= segs; i++) {
+    const t = i / segs;
+    const curve = Math.sin(t * Math.PI * 0.85) * bendMag * t;
+    points.push({
+      x: Math.cos(bendDirAng) * curve,
+      y: height * t,
+      z: Math.sin(bendDirAng) * curve,
+    });
+    const taper = 1.0 - 0.30 * t;
+    const flare = i === 0 ? 1.32 : 1.0;
+    radii.push(baseRadius * flare * taper);
+  }
+
+  const ringMod = (segIdx: number) => (segIdx > 0 && segIdx < segs ? (segIdx % 2 === 0 ? 1.07 : 0.97) : 1.0);
+  builder.addTube(
+    points,
+    radii,
+    sides,
+    species.barkColor,
+    0.58,
+    0.86,
+    0.0,
+    0.38,
+    true,
+    ringMod,
+    0,
+    { uvMode: 'palm', uvSeam: true, barkStyle: 'palm', rootContactAo: true }
+  );
+
+  const crownBase = points[points.length - 1];
+  const crownTop: Vec3 = { x: crownBase.x, y: crownBase.y + 0.65, z: crownBase.z };
+  builder.addTube(
+    [crownBase, crownTop],
+    [baseRadius * 0.78, baseRadius * 0.50],
+    6,
+    [0.36, 0.29, 0.19],
+    0.66,
+    0.88,
+    0.38,
+    0.46,
+    true,
+    undefined,
+    1
+  );
+
+  const frondUv = getFoliageAtlasUvRect(species.leafSlot);
+  const [u0, v0, u1, v1] = frondUv;
+
+  const emitFanFrond = (target: TreeMeshBuilder, frond: RecordedFrondArc, segCount: number): void => {
+    const [fu0, fv0, fu1, fv1] = frond.uvRect;
+    let prevL = -1;
+    let prevR = -1;
+    for (let s = 0; s <= segCount; s++) {
+      const t = s / segCount;
+      const dist = t * frond.fLen;
+      const archY = frond.originY + frond.lift * t - frond.droop * t * t;
+      const widthEnv = (0.28 + 0.72 * Math.sin(Math.pow(t, 0.62) * Math.PI * 0.92)) * frond.frondWidth * 0.5;
+      const vDrop = widthEnv * 0.18;
+      const cx = frond.originX + frond.dirX * dist;
+      const cz = frond.originZ + frond.dirZ * dist;
+      const ww = 0.44 + t * 0.48;
+      const vUv = fv0 + (fv1 - fv0) * t;
+      const nx = frond.dirX * 0.25;
+      const ny = frond.droop > 2.2 ? -0.25 : 0.92;
+      const nz = frond.dirZ * 0.25;
+      const nLen = Math.hypot(nx, ny, nz) || 1;
+
+      const li = target.addVertex(
+        cx - frond.sideX * widthEnv,
+        archY - vDrop,
+        cz - frond.sideZ * widthEnv,
+        nx / nLen, ny / nLen, nz / nLen,
+        fu0, vUv,
+        frond.cr, frond.cg, frond.cb,
+        ww, 1.0
+      );
+      const ri = target.addVertex(
+        cx + frond.sideX * widthEnv,
+        archY - vDrop,
+        cz + frond.sideZ * widthEnv,
+        nx / nLen, ny / nLen, nz / nLen,
+        fu1, vUv,
+        frond.cr, frond.cg, frond.cb,
+        ww, 1.0
+      );
+      if (s > 0) {
+        target.addTri(prevL, prevR, li);
+        target.addTri(prevR, ri, li);
+      }
+      prevL = li;
+      prevR = ri;
+    }
+  };
+
+  // Signature shaggy dry golden-brown frond skirt ("barba seca") hanging beneath the green crown
+  const skirtCount = 12;
+  for (let i = 0; i < skirtCount; i++) {
+    const az = (i / skirtCount) * Math.PI * 2 + (rng() - 0.5) * 0.18;
+    const dirX = Math.cos(az);
+    const dirZ = Math.sin(az);
+    const tierDrop = i % 2 === 0 ? 0.0 : -0.52;
+    const shade = 0.84 + rng() * 0.22;
+    const arc: RecordedFrondArc = {
+      dirX,
+      dirZ,
+      sideX: -dirZ,
+      sideZ: dirX,
+      originX: crownBase.x + dirX * (baseRadius * 0.64),
+      originY: crownBase.y + 0.16 + tierDrop,
+      originZ: crownBase.z + dirZ * (baseRadius * 0.64),
+      lift: 0.18,
+      droop: 2.08 + rng() * 0.48,
+      fLen: 1.02 + rng() * 0.22,
+      frondWidth: 1.04,
+      cr: 0.55 * shade,
+      cg: 0.44 * shade,
+      cb: 0.30 * shade,
+      uvRect: [u0, v0, u1, v1],
+    };
+    builder.recordedFronds.push(arc);
+    emitFanFrond(builder, arc, 3);
+  }
+
+  // Compact circular fan crown radiating upward & outward above the dry skirt
+  const fanCount = 14;
+  for (let f = 0; f < fanCount; f++) {
+    const tier = f < 5 ? 0 : f < 10 ? 1 : 2;
+    const az = (f / fanCount) * Math.PI * 2 + (rng() - 0.5) * 0.30;
+    const dirX = Math.cos(az);
+    const dirZ = Math.sin(az);
+    const lift = tier === 0 ? 2.10 : tier === 1 ? 1.15 : 0.35;
+    const droop = tier === 0 ? 0.72 : tier === 1 ? 1.18 : 1.55;
+    const fLen = species.leafCardSizeM * (tier === 0 ? 0.86 : tier === 1 ? 1.0 : 0.92);
+    const shade = (tier === 0 ? 1.06 : tier === 1 ? 0.96 : 0.84) * (0.93 + rng() * 0.14);
+    const arc: RecordedFrondArc = {
+      dirX,
+      dirZ,
+      sideX: -dirZ,
+      sideZ: dirX,
+      originX: crownTop.x,
+      originY: crownTop.y,
+      originZ: crownTop.z,
+      lift,
+      droop,
+      fLen,
+      frondWidth: 1.52,
+      cr: species.leafColor[0] * shade,
+      cg: species.leafColor[1] * shade,
+      cb: species.leafColor[2] * shade,
+      uvRect: [u0, v0, u1, v1],
+    };
+    builder.recordedFronds.push(arc);
+    emitFanFrond(builder, arc, 3);
+  }
+
+  const lod0 = builder.finalize();
+  const lod0Meta = builder.lastFinalizeMeta!;
+
+  const lod1Builder = new TreeMeshBuilder(false);
+  const trunkTube = builder.recordedTubes[0];
+  const trunkSub = subsamplePolyline(trunkTube.points, trunkTube.radii, 6);
+  lod1Builder.addTube(
+    trunkSub.points,
+    trunkSub.radii,
+    5,
+    trunkTube.baseColor,
+    trunkTube.aoStart,
+    trunkTube.aoEnd,
+    trunkTube.windStart,
+    trunkTube.windEnd,
+    trunkTube.capEnd,
+    undefined,
+    -1,
+    { uvMode: 'palm', uvSeam: true, barkStyle: 'palm' }
+  );
+  const shaftTube = builder.recordedTubes[1];
+  lod1Builder.addTube(
+    shaftTube.points,
+    shaftTube.radii,
+    4,
+    shaftTube.baseColor,
+    shaftTube.aoStart,
+    shaftTube.aoEnd,
+    shaftTube.windStart,
+    shaftTube.windEnd,
+    shaftTube.capEnd
+  );
+  for (let f = 0; f < builder.recordedFronds.length; f++) {
+    emitFanFrond(lod1Builder, builder.recordedFronds[f], 2);
+  }
+  const lod1 = lod1Builder.finalize(lod0Meta);
+
+  return { lod0, lod1 };
+}
+
+function generateAraucariaTreePair(
+  species: TreeSpeciesParams,
+  seed: number
+): { lod0: RawTreeGeometryData; lod1: RawTreeGeometryData } {
+  const rng = createSeededRng(seed);
+  const builder = new TreeMeshBuilder(true);
+
+  const height = species.trunkHeightM * (0.94 + rng() * 0.22);
+  const baseRadius = species.trunkRadiusM * (0.92 + rng() * 0.16);
+  const segs = 10;
+  const sides = 7;
+
+  // Smooth straight tapered conifer trunk (zero screw/ring artifacts!)
+  const leanX = (rng() - 0.5) * 0.035;
+  const leanZ = (rng() - 0.5) * 0.035;
+  const points: Vec3[] = [];
+  const radii: number[] = [];
+  for (let i = 0; i <= segs; i++) {
+    const t = i / segs;
+    points.push({
+      x: leanX * height * t + Math.sin(t * Math.PI) * 0.08,
+      y: height * t,
+      z: leanZ * height * t,
+    });
+    const flare = 1 + 0.34 * Math.exp(-t * 9.0);
+    const taper = 1 - 0.80 * t;
+    radii.push(Math.max(0.04, baseRadius * flare * taper));
+  }
+
+  builder.addTube(
+    points,
+    radii,
+    sides,
+    species.barkColor,
+    0.58,
+    0.90,
+    0.0,
+    0.22,
+    true,
+    undefined,
+    0,
+    { uvMode: 'broadleaf', uvSeam: true, barkStyle: 'urapan', rootContactAo: true }
+  );
+
+  // Horizontal tiered whorls of slightly upturned branches forming a conical Norfolk pine silhouette
+  const whorlCount = 8;
+  const tips: BranchTip[] = [];
+  const startFrac = 0.34;
+  const endFrac = 0.96;
+
+  for (let w = 0; w < whorlCount; w++) {
+    const wt = w / (whorlCount - 1);
+    const hFrac = startFrac + (endFrac - startFrac) * wt;
+    const fIdx = hFrac * segs;
+    const i0 = Math.min(segs - 1, Math.floor(fIdx));
+    const localT = fIdx - i0;
+    const pA = points[i0];
+    const pB = points[i0 + 1];
+    const origin: Vec3 = {
+      x: pA.x + (pB.x - pA.x) * localT,
+      y: pA.y + (pB.y - pA.y) * localT,
+      z: pA.z + (pB.z - pA.z) * localT,
+    };
+    const trunkRHere = radii[i0] + (radii[i0 + 1] - radii[i0]) * localT;
+
+    // Wide lower whorls tapering cleanly toward conical tip
+    const tierReach = (3.45 * (1 - wt * 0.74) + 0.45) * (0.94 + rng() * 0.14);
+    const armCount = w >= whorlCount - 2 ? 4 : 5;
+    const azOffset = w * 0.68 + rng() * 0.35;
+
+    for (let a = 0; a < armCount; a++) {
+      const az = azOffset + (a / armCount) * Math.PI * 2 + (rng() - 0.5) * 0.22;
+      const dx = Math.cos(az);
+      const dz = Math.sin(az);
+      const b0: Vec3 = { x: origin.x, y: origin.y, z: origin.z };
+      const b1: Vec3 = {
+        x: origin.x + dx * (tierReach * 0.55),
+        y: origin.y - 0.14 + wt * 0.18,
+        z: origin.z + dz * (tierReach * 0.55),
+      };
+      const b2: Vec3 = {
+        x: origin.x + dx * tierReach,
+        y: origin.y + 0.28 + wt * 0.22,
+        z: origin.z + dz * tierReach,
+      };
+      const bRad = Math.max(0.025, trunkRHere * 0.36);
+      builder.addTube(
+        [b0, b1, b2],
+        [bRad, bRad * 0.62, bRad * 0.28],
+        4,
+        species.barkColor,
+        0.70,
+        0.88,
+        0.08 + wt * 0.12,
+        0.38,
+        true,
+        undefined,
+        w % 2 === 0 ? 1 : -1
+      );
+
+      // Needle pads placed along mid and outer upturned tips for lush tiered rings
+      tips.push({ pos: b1, dir: { x: dx, y: 0.35, z: dz }, level: 2, radius: bRad * 0.6 });
+      tips.push({ pos: b2, dir: { x: dx, y: 0.52, z: dz }, level: 2, radius: bRad * 0.3 });
+    }
+  }
+  // Conical leader apex tip
+  tips.push({ pos: { x: points[segs].x, y: points[segs].y + 0.25, z: points[segs].z }, dir: { x: 0, y: 1, z: 0 }, level: 2, radius: 0.05 });
+
+  const woodTris = builder.triCount;
+  const maxLeafCards = Math.max(0, Math.floor((species.lod0MaxTris - woodTris) / 2));
+  const targetCards = Math.min(maxLeafCards, species.leafDensity);
+  const perTip = Math.floor(targetCards / Math.max(1, tips.length));
+  let rem = targetCards - perTip * tips.length;
+
+  for (let i = 0; i < tips.length; i++) {
+    const nCards = perTip + (rem > 0 ? 1 : 0);
+    if (rem > 0) rem--;
+    if (nCards <= 0) continue;
+    addRandomLeafCardsAroundTip(builder, tips[i], nCards, species.leafCardSizeM, 0.72, species, rng);
+  }
+
+  const lod0 = builder.finalize();
+  const lod0Meta = builder.lastFinalizeMeta!;
+
+  const lod1Builder = new TreeMeshBuilder(false);
+  emitDerivedSkeleton(lod1Builder, builder.recordedTubes, species.lod1MaxTris, 220, 5, 3, 2);
+  const remainingLeafCards = Math.max(1, Math.floor((species.lod1MaxTris - lod1Builder.triCount) / 2));
+  emitClusteredLeafCards(lod1Builder, builder.recordedCards, lod0Meta, remainingLeafCards, 1.05);
+  const lod1 = lod1Builder.finalize(lod0Meta);
+
+  return { lod0, lod1 };
+}
+
 export function generateTreeModel(modelIndex: number): GeneratedTreeModel {
   const { species, variantIndex, seed } = getTreeModelMeta(modelIndex);
   const pair =
     species.kind === 'palm'
       ? generatePalmTreePair(species, seed)
-      : species.kind === 'guadua'
-        ? generateGuaduaClumpPair(species, seed)
-        : generateRecursiveTreePair(species, seed);
+      : species.kind === 'fan_palm'
+        ? generateFanPalmTreePair(species, seed)
+        : species.kind === 'araucaria'
+          ? generateAraucariaTreePair(species, seed)
+          : species.kind === 'guadua'
+            ? generateGuaduaClumpPair(species, seed)
+            : generateRecursiveTreePair(species, seed);
 
   return {
     modelIndex,

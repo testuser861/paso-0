@@ -118,10 +118,10 @@ test('determinism: identical seed produces byte-for-byte identical LOD0 and LOD1
   }
 });
 
-test('all 8 species x 3 variants stay within triangle budgets, height bounds, and zero NaN', () => {
-  assert.equal(TREE_SPECIES_LIST.length, 8);
+test('all 10 species x 3 variants stay within triangle budgets, height bounds, and zero NaN', () => {
+  assert.equal(TREE_SPECIES_LIST.length, 10);
   assert.equal(TREE_VARIANTS_PER_SPECIES, 3);
-  assert.equal(TREE_MODEL_COUNT, 24);
+  assert.equal(TREE_MODEL_COUNT, 30);
 
   const t0 = performance.now();
   const models = generateAllTreeModels();
@@ -164,7 +164,7 @@ test('all 8 species x 3 variants stay within triangle budgets, height bounds, an
       summary.push(`${model.speciesId}: LOD0=${model.lod0.triCount}t LOD1=${model.lod1.triCount}t h=${h0.toFixed(1)}m`);
     }
   }
-  console.log(`[trees] Catalog 24 models built in ${catalogBuildMs.toFixed(1)} ms | ${summary.join(' | ')}`);
+  console.log(`[trees] Catalog ${TREE_MODEL_COUNT} models built in ${catalogBuildMs.toFixed(1)} ms | ${summary.join(' | ')}`);
 });
 
 test('species mapping and instance variation stay within spec', () => {
@@ -197,7 +197,24 @@ test('species mapping and instance variation stay within spec', () => {
       `Unexpected street species: ${s}`
     );
   }
-  assert.equal(parkSet.size, 8, 'Parks should draw from all 8 species');
+  assert.equal(parkSet.size, 10, 'Parks should draw from all 10 species');
+
+  // Verify yellow and pink guayacanes stay occasional accents (< 16% combined) on streets and parks
+  let streetFlowering = 0;
+  let parkFlowering = 0;
+  const sampleCount = 2000;
+  for (let i = 0; i < sampleCount; i++) {
+    const x = i * 13.7 - 5000;
+    const z = i * 19.3 - 4000;
+    const stSp = getTreeModelMeta(selectTreeModelForInstance(false, x, z, false)).species.id;
+    if (stSp === 'guayacan_amarillo' || stSp === 'guayacan_rosado') streetFlowering++;
+    const pkSp = getTreeModelMeta(selectTreeModelForInstance(false, x, z, true)).species.id;
+    if (pkSp === 'guayacan_amarillo' || pkSp === 'guayacan_rosado') parkFlowering++;
+  }
+  const streetPct = streetFlowering / sampleCount;
+  const parkPct = parkFlowering / sampleCount;
+  assert.ok(streetPct > 0.05 && streetPct < 0.17, `Unexpected street flowering ratio: ${streetPct}`);
+  assert.ok(parkPct > 0.04 && parkPct < 0.15, `Unexpected park flowering ratio: ${parkPct}`);
 });
 
 test('TreeSystem tile register/unregister leaks 0 instances and honors <= 70 draw calls', () => {
@@ -1282,3 +1299,62 @@ test('GLSL static audit: no sin() world-coord hashes, flat varyings and uCameraP
 
   ts.dispose();
 });
+
+test('wood tubes stay twist-free with outward-facing triangles across all 30 models (LOD0 and LOD1)', () => {
+  const models = generateAllTreeModels();
+  let totalWoodTris = 0;
+  let minDot = 1;
+  let badTris = 0;
+
+  for (const model of models) {
+    for (const [lodName, raw] of [
+      ['lod0', model.lod0],
+      ['lod1', model.lod1],
+    ] as const) {
+      const pos = raw.positions;
+      const nrm = raw.normals;
+      const isLeaf = raw.isLeaf;
+      const idx = raw.indices;
+
+      for (let t = 0; t < idx.length; t += 3) {
+        const i0 = idx[t];
+        const i1 = idx[t + 1];
+        const i2 = idx[t + 2];
+        if (isLeaf[i0] > 0.5 || isLeaf[i1] > 0.5 || isLeaf[i2] > 0.5) continue;
+
+        const x0 = pos[i0 * 3], y0 = pos[i0 * 3 + 1], z0 = pos[i0 * 3 + 2];
+        const x1 = pos[i1 * 3], y1 = pos[i1 * 3 + 1], z1 = pos[i1 * 3 + 2];
+        const x2 = pos[i2 * 3], y2 = pos[i2 * 3 + 1], z2 = pos[i2 * 3 + 2];
+
+        const e1x = x1 - x0, e1y = y1 - y0, e1z = z1 - z0;
+        const e2x = x2 - x0, e2y = y2 - y0, e2z = z2 - z0;
+        const fx = e1y * e2z - e1z * e2y;
+        const fy = e1z * e2x - e1x * e2z;
+        const fz = e1x * e2y - e1y * e2x;
+        const fLen = Math.hypot(fx, fy, fz);
+        if (fLen < 1e-6) continue;
+
+        const anx = nrm[i0 * 3] + nrm[i1 * 3] + nrm[i2 * 3];
+        const any = nrm[i0 * 3 + 1] + nrm[i1 * 3 + 1] + nrm[i2 * 3 + 1];
+        const anz = nrm[i0 * 3 + 2] + nrm[i1 * 3 + 2] + nrm[i2 * 3 + 2];
+        const aLen = Math.hypot(anx, any, anz);
+        if (aLen < 1e-6) continue;
+
+        const dot = (fx * anx + fy * any + fz * anz) / (fLen * aLen);
+        totalWoodTris++;
+        if (dot < minDot) minDot = dot;
+        if (dot < 0.0) {
+          badTris++;
+        }
+      }
+      assert.equal(
+        badTris,
+        0,
+        `${model.speciesId}#${model.variantIndex}.${lodName} has inverted/twisted wood triangles (minDot=${minDot.toFixed(3)})`
+      );
+    }
+  }
+  console.log(`[trees] Wood tube winding check: ${totalWoodTris} tris across ${models.length * 2} meshes, badTris=${badTris}, minDot=${minDot.toFixed(3)}`);
+  assert.ok(minDot > 0.35, `Expected clean outward wood normals (minDot > 0.35), got ${minDot.toFixed(3)}`);
+});
+

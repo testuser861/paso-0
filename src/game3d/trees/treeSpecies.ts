@@ -6,7 +6,9 @@ export type TreeSpeciesId =
   | 'urapan'
   | 'palma'
   | 'guadua'
-  | 'arbusto';
+  | 'arbusto'
+  | 'araucaria'
+  | 'palma_abanico';
 
 export type CrownShape = 'round' | 'umbrella' | 'conical' | 'columnar';
 
@@ -28,7 +30,7 @@ export interface TreeSpeciesParams {
   /** Deterministic base seed for variant 0 (variants add prime offsets). */
   baseSeed: number;
   /** Generator mode. */
-  kind: 'recursive' | 'palm' | 'guadua' | 'shrub';
+  kind: 'recursive' | 'palm' | 'fan_palm' | 'guadua' | 'shrub' | 'araucaria';
   /** Base trunk height in meters (before variant jitter). */
   trunkHeightM: number;
   /** Base trunk radius at ground level (meters). */
@@ -97,7 +99,7 @@ export const TREE_SPECIES_LIST: ReadonlyArray<TreeSpeciesParams> = [
     baseSeed: 1013,
     kind: 'recursive',
     trunkHeightM: 3.9,
-    trunkRadiusM: 0.28,
+    trunkRadiusM: 0.31,
     levels: 4,
     branchesPerLevel: 3,
     branchAngleRad: 0.62,
@@ -125,7 +127,7 @@ export const TREE_SPECIES_LIST: ReadonlyArray<TreeSpeciesParams> = [
     baseSeed: 2027,
     kind: 'recursive',
     trunkHeightM: 3.7,
-    trunkRadiusM: 0.27,
+    trunkRadiusM: 0.30,
     levels: 4,
     branchesPerLevel: 3,
     branchAngleRad: 0.65,
@@ -153,7 +155,7 @@ export const TREE_SPECIES_LIST: ReadonlyArray<TreeSpeciesParams> = [
     baseSeed: 3037,
     kind: 'recursive',
     trunkHeightM: 4.5,
-    trunkRadiusM: 0.52,
+    trunkRadiusM: 0.58,
     levels: 4,
     branchesPerLevel: 3,
     branchAngleRad: 0.88,
@@ -178,7 +180,7 @@ export const TREE_SPECIES_LIST: ReadonlyArray<TreeSpeciesParams> = [
     baseSeed: 4049,
     kind: 'recursive',
     trunkHeightM: 3.1,
-    trunkRadiusM: 0.36,
+    trunkRadiusM: 0.40,
     levels: 4,
     branchesPerLevel: 3,
     branchAngleRad: 0.72,
@@ -203,7 +205,7 @@ export const TREE_SPECIES_LIST: ReadonlyArray<TreeSpeciesParams> = [
     baseSeed: 5059,
     kind: 'recursive',
     trunkHeightM: 6.2,
-    trunkRadiusM: 0.32,
+    trunkRadiusM: 0.34,
     levels: 3,
     branchesPerLevel: 3,
     branchAngleRad: 0.42,
@@ -297,13 +299,124 @@ export const TREE_SPECIES_LIST: ReadonlyArray<TreeSpeciesParams> = [
     lod0MaxTris: 3000,
     lod1MaxTris: 500,
   },
+  {
+    id: 'araucaria',
+    displayName: 'Araucaria',
+    baseSeed: 9091,
+    kind: 'araucaria',
+    trunkHeightM: 12.8,
+    trunkRadiusM: 0.28,
+    levels: 2,
+    branchesPerLevel: 5,
+    branchAngleRad: 1.48,
+    curvature: 0.14,
+    gravity: 0.10,
+    radiusDecay: 0.45,
+    lengthDecay: 0.62,
+    crownShape: 'conical',
+    leafDensity: 135,
+    leafCardSizeM: 1.55,
+    minHeightM: 10.5,
+    maxHeightM: 19.5,
+    barkColor: [0.30, 0.23, 0.18],
+    leafColor: [0.18, 0.38, 0.18],
+    leafSlot: 6,
+    lod0MaxTris: 2600,
+    lod1MaxTris: 500,
+  },
+  {
+    id: 'palma_abanico',
+    displayName: 'Palma de Abanico',
+    baseSeed: 10111,
+    kind: 'fan_palm',
+    trunkHeightM: 12.4,
+    trunkRadiusM: 0.22,
+    levels: 1,
+    branchesPerLevel: 14,
+    branchAngleRad: 0.95,
+    curvature: 0.22,
+    gravity: 0.48,
+    radiusDecay: 0.78,
+    lengthDecay: 1.0,
+    crownShape: 'round',
+    leafDensity: 26,
+    leafCardSizeM: 2.35,
+    minHeightM: 10.5,
+    maxHeightM: 17.5,
+    barkColor: [0.40, 0.34, 0.27],
+    leafColor: [0.27, 0.46, 0.24],
+    leafSlot: 3,
+    lod0MaxTris: 2200,
+    lod1MaxTris: 500,
+  },
 ];
 
 export const TREE_MODEL_COUNT = TREE_SPECIES_LIST.length * TREE_VARIANTS_PER_SPECIES;
 
-const STREET_SPECIES_INDICES: ReadonlyArray<number> = [0, 1, 3, 4]; // guayacán amarillo, rosado, mango, urapán
-const PARK_SPECIES_INDICES: ReadonlyArray<number> = [0, 1, 2, 3, 4, 5, 6, 7];
+interface WeightedSpeciesEntry {
+  speciesIndex: number;
+  weight: number;
+}
+
+// Keep flowering guayacanes (amarillo = 0, rosado = 1) as occasional accents rather than
+// dominating regular green trees: ~12% combined on streets (was 50%) and ~9% in parks (was 25%).
+const STREET_SPECIES_WEIGHTS: ReadonlyArray<WeightedSpeciesEntry> = [
+  { speciesIndex: 0, weight: 6 }, // guayacán amarillo (6%)
+  { speciesIndex: 1, weight: 6 }, // guayacán rosado (6%)
+  { speciesIndex: 3, weight: 44 }, // mango (44%)
+  { speciesIndex: 4, weight: 44 }, // urapán (44%)
+];
+
+const PARK_SPECIES_WEIGHTS: ReadonlyArray<WeightedSpeciesEntry> = [
+  { speciesIndex: 0, weight: 4.5 }, // guayacán amarillo (4.5%)
+  { speciesIndex: 1, weight: 4.5 }, // guayacán rosado (4.5%)
+  { speciesIndex: 2, weight: 16 }, // samán / ceiba (16%)
+  { speciesIndex: 3, weight: 16 }, // mango (16%)
+  { speciesIndex: 4, weight: 14 }, // urapán (14%)
+  { speciesIndex: 5, weight: 11 }, // palma (11%)
+  { speciesIndex: 6, weight: 9 }, // guadua (9%)
+  { speciesIndex: 7, weight: 10 }, // arbusto (10%)
+  { speciesIndex: 8, weight: 8 }, // araucaria (8%)
+  { speciesIndex: 9, weight: 7 }, // palma de abanico (7%)
+];
+
 const PALM_SPECIES_INDEX = 5;
+
+const SPECIES_INDEX_BY_ID: Readonly<Record<TreeSpeciesId, number>> = {
+  guayacan_amarillo: 0,
+  guayacan_rosado: 1,
+  saman: 2,
+  mango: 3,
+  urapan: 4,
+  palma: 5,
+  guadua: 6,
+  arbusto: 7,
+  araucaria: 8,
+  palma_abanico: 9,
+};
+
+function sumWeights(pool: ReadonlyArray<WeightedSpeciesEntry>): number {
+  let total = 0;
+  for (let i = 0; i < pool.length; i++) total += pool[i].weight;
+  return total;
+}
+
+const STREET_TOTAL_WEIGHT = sumWeights(STREET_SPECIES_WEIGHTS);
+const PARK_TOTAL_WEIGHT = sumWeights(PARK_SPECIES_WEIGHTS);
+
+function pickWeightedSpeciesIndex(
+  pool: ReadonlyArray<WeightedSpeciesEntry>,
+  totalWeight: number,
+  sample01: number
+): number {
+  const target = Math.max(0, Math.min(0.9999999, sample01)) * totalWeight;
+  let acc = 0;
+  for (let i = 0; i < pool.length; i++) {
+    acc += pool[i].weight;
+    if (target < acc) return pool[i].speciesIndex;
+  }
+  return pool[pool.length - 1].speciesIndex;
+}
 
 export function getTreeModelIndex(speciesIndex: number, variantIndex: number): number {
   return speciesIndex * TREE_VARIANTS_PER_SPECIES + (variantIndex % TREE_VARIANTS_PER_SPECIES);
@@ -329,7 +442,20 @@ export function hashTreeCoord(x: number, z: number, salt: number): number {
   return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
 }
 
-/** Deterministic mapping from existing TileTreeInstance attributes to one of 24 catalog models. */
+/** Deterministic mapping from an explicit species ID (if valid) to one of its 3 catalog variants. */
+export function selectTreeModelBySpeciesId(
+  speciesId: string,
+  x: number,
+  z: number
+): number | null {
+  const idx = SPECIES_INDEX_BY_ID[speciesId as TreeSpeciesId];
+  if (idx === undefined) return null;
+  const hVar = hashTreeCoord(x, z, 11);
+  const variant = Math.floor(hVar * TREE_VARIANTS_PER_SPECIES) % TREE_VARIANTS_PER_SPECIES;
+  return getTreeModelIndex(idx, variant);
+}
+
+/** Deterministic mapping from existing TileTreeInstance attributes to one of 30 catalog models. */
 export function selectTreeModelForInstance(
   isPalm: boolean,
   x: number,
@@ -342,8 +468,9 @@ export function selectTreeModelForInstance(
     return getTreeModelIndex(PALM_SPECIES_INDEX, variant);
   }
   const hSp = hashTreeCoord(x, z, 23);
-  const pool = isPark ? PARK_SPECIES_INDICES : STREET_SPECIES_INDICES;
-  const speciesIdx = pool[Math.floor(hSp * pool.length) % pool.length];
+  const speciesIdx = isPark
+    ? pickWeightedSpeciesIndex(PARK_SPECIES_WEIGHTS, PARK_TOTAL_WEIGHT, hSp)
+    : pickWeightedSpeciesIndex(STREET_SPECIES_WEIGHTS, STREET_TOTAL_WEIGHT, hSp);
   return getTreeModelIndex(speciesIdx, variant);
 }
 

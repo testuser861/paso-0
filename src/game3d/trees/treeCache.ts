@@ -3,8 +3,8 @@ import type { ImpostorModelMetric } from './treeImpostorBaker';
 import { TREE_SPECIES_LIST } from './treeSpecies';
 import { FOLIAGE_ATLAS_SIZE, type MipLevelData } from './treeTextures';
 
-export const TREE_CATALOG_VERSION = 1;
-export const TREE_GENERATOR_VERSION = 2;
+export const TREE_CATALOG_VERSION = 2;
+export const TREE_GENERATOR_VERSION = 5;
 
 const CACHE_DB_NAME = 'aburra-tree-cache';
 const CACHE_DB_VERSION = 1;

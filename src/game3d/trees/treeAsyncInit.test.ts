@@ -17,6 +17,7 @@ import {
   type CachedTreeAssets,
   type TreeCacheStore,
 } from './treeCache';
+import { TREE_MODEL_COUNT } from './treeSpecies';
 
 function makeFlatHeightGrid(samplesPerSide = 11, tileSize = 500, h = 0): DecodedHeightGrid {
   return {
@@ -595,7 +596,7 @@ test('treeCache restores byte-for-byte identical geometry & mipmaps on hit, inva
     useWorker: false,
     yieldFn: async () => {},
   });
-  assert.ok(ts4.models.length === 24);
+  assert.ok(ts4.models.length === TREE_MODEL_COUNT);
 
   ts1.dispose();
   ts2.dispose();

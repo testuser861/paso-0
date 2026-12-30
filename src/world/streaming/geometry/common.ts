@@ -277,6 +277,7 @@ export interface TileTreeInstance {
   isPalm: boolean;
   rotY: number;
   colorIdx: number;
+  speciesId?: string;
 }
 
 export type AburraLampVariant = 'avenue' | 'cobra' | 'utility' | 'ornamental';

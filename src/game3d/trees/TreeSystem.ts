@@ -46,6 +46,7 @@ import {
   TREE_SPECIES_LIST,
   TREE_VARIANTS_PER_SPECIES,
   computeTreeInstanceParams,
+  selectTreeModelBySpeciesId,
   selectTreeModelForInstance,
 } from './treeSpecies';
 import {
@@ -65,6 +66,7 @@ export interface TileTreeInput {
   isPalm: boolean;
   rotY: number;
   colorIdx: number;
+  speciesId?: string;
 }
 
 export interface TreeNurseryModelInfo {
@@ -1006,7 +1008,8 @@ export class TreeSystem {
       const wx = centerX + t.x;
       const wz = centerZ + t.z;
       const isPark = isParkMask ? isParkMask[i] === 1 : false;
-      const modelIdx = selectTreeModelForInstance(t.isPalm, wx, wz, isPark);
+      const explicitModel = t.speciesId ? selectTreeModelBySpeciesId(t.speciesId, wx, wz) : null;
+      const modelIdx = explicitModel !== null ? explicitModel : selectTreeModelForInstance(t.isPalm, wx, wz, isPark);
       const p = computeTreeInstanceParams(wx, wz, t.scale, t.rotY, t.colorIdx);
       const treeSeed = computeTreeLodSeed(keyHash, i);
 
