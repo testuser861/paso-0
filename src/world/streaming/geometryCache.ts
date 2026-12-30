@@ -17,7 +17,7 @@ import { TileRoadSurfaceIndex } from './roadSurfaceIndex';
  * Increment whenever `aburraGeometry.ts`, `roadJunctions.ts`, or prop placement
  * changes in a way that alters generated tile geometry or props.
  */
-export const GEOMETRY_GENERATOR_VERSION = 116;
+export const GEOMETRY_GENERATOR_VERSION = 118;
 
 export const GEOMETRY_CACHE_DB_NAME = 'aburra-geometry-cache';
 export const GEOMETRY_CACHE_STORE_NAME = 'bundles';
@@ -50,6 +50,7 @@ export interface SerializableSurfaceIndex {
   triCellStarts: Int32Array;
   triCellIndices: Int32Array;
   allowPinchedRoadSlivers?: boolean;
+  terrainOmitMask?: Uint8Array | null;
 }
 
 export interface SerializedJunctionCornerSummary {
@@ -218,6 +219,7 @@ export function serializeSurfaceIndex(idx: TileRoadSurfaceIndex): SerializableSu
     triCellStarts: idx.triCellStarts,
     triCellIndices: idx.triCellIndices,
     allowPinchedRoadSlivers: idx.allowPinchedRoadSlivers,
+    terrainOmitMask: idx.terrainOmitMask ?? null,
   };
 }
 
@@ -246,6 +248,7 @@ export function deserializeSurfaceIndex(raw: SerializableSurfaceIndex): TileRoad
     triCellStarts: raw.triCellStarts,
     triCellIndices: raw.triCellIndices,
     allowPinchedRoadSlivers: raw.allowPinchedRoadSlivers,
+    terrainOmitMask: raw.terrainOmitMask ?? null,
   });
 }
 
@@ -421,6 +424,7 @@ export function estimateSerializedBundleBytes(bundle: SerializableTileBundle): n
       si.extraTriMeta,
       si.triCellStarts,
       si.triCellIndices,
+      si.terrainOmitMask,
     ];
     for (let i = 0; i < siViews.length; i++) {
       const v = siViews[i];
@@ -536,6 +540,7 @@ export function collectBundleTransferables(bundle: SerializableTileBundle): Arra
     pushBufferUnique(si.extraTriMeta.buffer, seen, out);
     pushBufferUnique(si.triCellStarts.buffer, seen, out);
     pushBufferUnique(si.triCellIndices.buffer, seen, out);
+    if (si.terrainOmitMask) pushBufferUnique(si.terrainOmitMask.buffer, seen, out);
     if (bundle.junctionDebug) {
       pushBufferUnique(bundle.junctionDebug.polygonLines.buffer, seen, out);
       pushBufferUnique(bundle.junctionDebug.cutPointMarkers.buffer, seen, out);
@@ -631,6 +636,7 @@ export function cloneSerializableBundle(bundle: SerializableTileBundle): Seriali
         extraTriMeta: new Uint8Array(si.extraTriMeta),
         triCellStarts: new Int32Array(si.triCellStarts),
         triCellIndices: new Int32Array(si.triCellIndices),
+        terrainOmitMask: si.terrainOmitMask ? new Uint8Array(si.terrainOmitMask) : null,
       },
       junctionDebug: bundle.junctionDebug
         ? {
@@ -723,6 +729,7 @@ interface EnvelopeHeader {
     extraTriCount: number;
     sameGraded: boolean;
     allowPinchedRoadSlivers?: boolean;
+    hasTerrainOmitMask?: boolean;
   };
   hasJunctionDebug?: boolean;
   plantaUnificadaMeta?: {
@@ -1000,6 +1007,7 @@ export async function encodeGeometryBundleForCache(
       extraTriCount: si.extraTriCount,
       sameGraded,
       allowPinchedRoadSlivers: Boolean(si.allowPinchedRoadSlivers),
+      hasTerrainOmitMask: Boolean(si.terrainOmitMask && si.terrainOmitMask.length > 0),
     };
     arrays.siRawHeightsY = pushView(si.rawHeightsY, 'f32');
     if (!sameGraded) {
@@ -1013,6 +1021,9 @@ export async function encodeGeometryBundleForCache(
     arrays.siExtraTriMeta = pushView(si.extraTriMeta, 'u8');
     arrays.siTriCellStarts = pushView(si.triCellStarts, 'i32');
     arrays.siTriCellIndices = pushView(si.triCellIndices, 'i32');
+    if (si.terrainOmitMask && si.terrainOmitMask.length > 0) {
+      arrays.siTerrainOmitMask = pushView(si.terrainOmitMask, 'u8');
+    }
 
     if (bundle.junctionDebug) {
       header.hasJunctionDebug = true;
@@ -1196,6 +1207,10 @@ export async function decodeGeometryBundleFromCache(
         triCellStarts: readChunk(header.arrays.siTriCellStarts) as Int32Array,
         triCellIndices: readChunk(header.arrays.siTriCellIndices) as Int32Array,
         allowPinchedRoadSlivers: Boolean(sm.allowPinchedRoadSlivers),
+        terrainOmitMask:
+          sm.hasTerrainOmitMask && header.arrays.siTerrainOmitMask
+            ? (readChunk(header.arrays.siTerrainOmitMask) as Uint8Array)
+            : null,
       },
       junctionDebug: header.hasJunctionDebug
         ? {

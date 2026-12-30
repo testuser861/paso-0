@@ -13,7 +13,12 @@ import {
   SMART_FILL_LARGE_GAP_M,
   SMART_FILL_SMALL_GAP_M,
   SMART_FILL_STEEP_SLOPE_FULL,
+  SMART_FILL_TROUGH_MAX_GAP_M,
+  SMART_FILL_TROUGH_SLOPE_FULL,
+  buildTaludObstacleIndex,
+  classifyDirectionalFillContext,
   computeSmartRoadFillWeight,
+  extractRetainingWallPolylines,
 } from './geometry/terrainGrading';
 import {
   AburraRoadSurfaceManager,
@@ -24,6 +29,7 @@ import {
   SURFACE_META_ELEVATED_BIT,
   buildTileRoadSurfaceIndex,
   createRoadSurfaceSample,
+  extractTerrainOmitMaskFromMesh,
   extractWalkableTopTrianglesFromLayer,
   mergeExtraCollisionTriangles,
   sampleTerrainTriangleY,
@@ -828,6 +834,301 @@ test('smart terrain molding fills small urban gaps while leaving large drops, st
     `Expected water-protected ground to stay untouched (got ${sampleGrid(grdWater, 0, 4.0).toFixed(2)})`
   );
 });
+
+test('context-aware terrain fill eliminates narrow urban troughs and co-level walls while preserving hillsides, rivers, deep drops, and lower roads', () => {
+  const N = 126;
+  const tileSize = 500;
+  const spacing = tileSize / (N - 1);
+  const half = tileSize * 0.5;
+  const sampleGrid = (arr: Float32Array, lx: number, lz: number) => {
+    const cx = Math.round((lx + half) / spacing);
+    const rz = Math.round((lz + half) / spacing);
+    return arr[rz * N + cx];
+  };
+
+  // 1) Pure context-aware weighting checks
+  const troughFw = computeSmartRoadFillWeight(3.0, 0.85, false, {
+    macroSlope: 0.12,
+    isLocalTrough: true,
+    troughRecoveryM: 2.8,
+    outerResidualDropM: 0.2,
+  });
+  assert.equal(troughFw, 1, 'narrow DEM trough with flat macro terrain must fill fully even with steep 4m local cell slope');
+  assert.equal(
+    computeSmartRoadFillWeight(SMART_FILL_TROUGH_MAX_GAP_M, 0.1, false, { macroSlope: 0.1, isLocalTrough: true }),
+    0,
+    'trough gap >= SMART_FILL_TROUGH_MAX_GAP_M must return 0'
+  );
+  assert.equal(
+    computeSmartRoadFillWeight(2.6, 0.6, false, { macroSlope: SMART_FILL_TROUGH_SLOPE_FULL, isLocalTrough: true }),
+    0,
+    'steep Andean macro hillside must never be filled even if locally dipped'
+  );
+  assert.equal(
+    computeSmartRoadFillWeight(2.6, 0.1, true, { macroSlope: 0.05, isLocalTrough: true }),
+    0,
+    'water-protected river/bank must never be filled even inside a trough'
+  );
+
+  // 2) Synthetic narrow 2.8 m urban DEM trough running beside a road (road y=100, trough drops to 97.2 right along sidewalk edge, rises back to 100 at ~11.5 m)
+  const troughGrid = makeHeightGrid(N, tileSize, (_x, z) => {
+    const az = Math.abs(z);
+    if (az <= 11.5) {
+      const u = Math.max(0, 1 - Math.abs(az - 5.5) / 6.0);
+      return 100 - 2.8 * u * u;
+    }
+    return 100;
+  });
+  const ctxTrough = classifyDirectionalFillContext(troughGrid.heightsY, N, tileSize, spacing, 0, 5.0, 0, 1, 100, sampleGrid(troughGrid.heightsY, 0, 5.0));
+  assert.equal(ctxTrough.isLocalTrough, true, `expected local trough classification, got ${JSON.stringify(ctxTrough)}`);
+  assert.ok((ctxTrough.macroSlope ?? 1) < 0.25, `expected gentle macro slope, got ${ctxTrough.macroSlope}`);
+
+  const road = makeRoad([[-40, 0], [40, 0]], { osmId: 960, roadClass: 2, widthM: 7 });
+  const prof = buildAllConformedRoadProfiles([road], troughGrid, tileSize, false);
+  for (let k = 0; k < prof[0].count; k++) {
+    prof[0].ys[k] = 100;
+    prof[0].leftYs[k] = 100;
+    prof[0].rightYs[k] = 100;
+  }
+
+  // Adjacent building at z=7.5..15 (would normally trigger a 2.6 m fill wall), PLUS co-level parallel carriageway at z=-10 (y=99.8)
+  const bldg = {
+    osmId: 1,
+    styleCode: 0,
+    heightDm: 80,
+    baseYdm: 1000,
+    floors: 3,
+    name: '',
+    polyDm: [-300, 75, 300, 75, 300, 150, -300, 150],
+  };
+  const coLevelRoad = makeRoad([[-40, -10.5], [40, -10.5]], { osmId: 961, roadClass: 2, widthM: 7 });
+  const coProfs = buildAllConformedRoadProfiles([road, coLevelRoad], troughGrid, tileSize, false);
+  for (const p of coProfs) {
+    for (let k = 0; k < p.count; k++) {
+      p.ys[k] = p.road.osmId === 960 ? 100 : 99.8;
+      p.leftYs[k] = p.ys[k];
+      p.rightYs[k] = p.ys[k];
+    }
+  }
+  const obsCoLevel = buildTaludObstacleIndex([bldg], coProfs, tileSize);
+  const wallsCoLevel = extractRetainingWallPolylines(coProfs, [], undefined, troughGrid, tileSize, null, obsCoLevel, null, true, null);
+  assert.equal(wallsCoLevel.filter((w) => w.kind === 'fill').length, 0, 'fillable urban trough near building & co-level carriageway must emit zero fill walls');
+
+  const gradedTrough = gradeTerrainHeightsUnderRoads(troughGrid.heightsY, N, tileSize, spacing, coProfs, false, [], wallsCoLevel);
+  const filledY = sampleGrid(gradedTrough, 0, 4.0);
+  assert.ok(filledY > 99.1, `expected urban trough next to sidewalk to mold up close to road y=100 (got ${filledY.toFixed(2)})`);
+
+  // 3) Lower adjacent vehicular road (y=97.0, 3.0 m below y=100) MUST preserve the fill retaining wall
+  const lowerRoad = makeRoad([[-40, -9.5], [40, -9.5]], { osmId: 962, roadClass: 3, widthM: 6 });
+  const lowerProfs = buildAllConformedRoadProfiles([road, lowerRoad], troughGrid, tileSize, false);
+  for (const p of lowerProfs) {
+    for (let k = 0; k < p.count; k++) {
+      p.ys[k] = p.road.osmId === 960 ? 100 : 97.0;
+      p.leftYs[k] = p.ys[k];
+      p.rightYs[k] = p.ys[k];
+    }
+  }
+  const obsLower = buildTaludObstacleIndex([bldg], lowerProfs, tileSize);
+  const wallsLower = extractRetainingWallPolylines(lowerProfs, [], undefined, troughGrid, tileSize, null, obsLower, null, true, null);
+  assert.ok(wallsLower.some((w) => w.kind === 'fill'), 'lower adjacent vehicular road MUST keep its fill retaining wall');
+
+  // 4) Plunging valley drop (drops far below road and keeps dropping outward) MUST NOT classify as trough or fill
+  const dropGrid = makeHeightGrid(N, tileSize, (_x, z) => (z <= 0 ? 100 : 100 - Math.min(20, z * 0.55)));
+  const ctxDrop = classifyDirectionalFillContext(dropGrid.heightsY, N, tileSize, spacing, 0, 6.0, 0, 1, 100, sampleGrid(dropGrid.heightsY, 0, 6.0));
+  assert.equal(ctxDrop.isLocalTrough, false, 'plunging valley drop must NOT classify as local trough');
+  assert.equal(computeSmartRoadFillWeight(3.8, 0.55, false, ctxDrop), 0, 'large plunging drop must return fill weight 0');
+
+  // 5) Water-protected creek/linearWaterMask MUST keep fill wall and refuse upward fill
+  const fullLinearWater = new Uint8Array(N * N);
+  fullLinearWater.fill(1);
+  const wallsWater = extractRetainingWallPolylines(coProfs, [], undefined, troughGrid, tileSize, null, obsCoLevel, null, true, fullLinearWater);
+  assert.ok(wallsWater.some((w) => w.kind === 'fill'), 'linearWaterMask must preserve fill walls along rivers/creeks');
+});
+
+test('extractTerrainOmitMaskFromMesh detects omitted portal triangles and prevents phantom terrain snap over tunnel floor', () => {
+  const N = 11;
+  const tileSize = 40;
+  const spacing = tileSize / (N - 1);
+  const grid = makeHeightGrid(N, tileSize, () => 110);
+  const tile = makeTile([], 1, 1, tileSize);
+
+  const segs = N - 1;
+  const skirtIndices = 4 * segs * 6;
+  // Build full terrain indices then omit cell (5, 5) triangle (a,d,b) -> triIdx = (5*10+5)*2 = 110
+  const omittedR = 5;
+  const omittedC = 5;
+  const fullList: number[] = [];
+  for (let r = 0; r < segs; r++) {
+    for (let c = 0; c < segs; c++) {
+      const a = r * N + c;
+      const b = a + 1;
+      const d = (r + 1) * N + c;
+      const e = d + 1;
+      if (!(r === omittedR && c === omittedC)) {
+        fullList.push(a, d, b);
+      }
+      fullList.push(b, d, e);
+    }
+  }
+  const fullIndices = new Uint16Array(fullList.length + skirtIndices);
+  fullIndices.set(fullList);
+
+  const fullOnlyIndices = new Uint16Array(segs * segs * 6 + skirtIndices);
+  assert.equal(extractTerrainOmitMaskFromMesh({ indices: fullOnlyIndices }, N), null);
+
+  const omitMask = extractTerrainOmitMaskFromMesh({ indices: fullIndices }, N);
+  assert.ok(omitMask && omitMask.length > 0, 'expected non-null omitMask when a triangle is omitted');
+
+  // Tunnel floor quad sitting 10m below terrain inside cell (5, 5)
+  const x0 = -tileSize * 0.5 + omittedC * spacing;
+  const z0 = -tileSize * 0.5 + omittedR * spacing;
+  const tunnelQuads = new Float32Array([
+    x0 - 1, 100, z0 - 1,
+    x0 + spacing + 1, 100, z0 - 1,
+    x0 - 1, 100, z0 + spacing + 1,
+    x0 + spacing + 1, 100, z0 + spacing + 1,
+  ]);
+  const idx = buildTileRoadSurfaceIndex(
+    tile,
+    grid,
+    grid.heightsY,
+    tileSize,
+    spacing,
+    [],
+    undefined,
+    8,
+    undefined,
+    undefined,
+    0,
+    tunnelQuads,
+    true,
+    true,
+    omitMask
+  );
+
+  const sample = createRoadSurfaceSample();
+  // Point inside triangle (a,d,b) of omitted cell (5,5): u=0.25, v=0.25 -> u+v=0.5 <= 1
+  const lxOmit = x0 + 0.25 * spacing;
+  const lzOmit = z0 + 0.25 * spacing;
+  assert.equal(idx.isTerrainTriangleOmittedAtLocal(lxOmit, lzOmit), true);
+  // Even with refY near the deleted 110m hill, omitted terrain must NOT hijack the tunnel floor!
+  idx.sampleWorldInPlace(tile.centerX + lxOmit, tile.centerZ + lzOmit, 109.5, sample);
+  assert.equal(sample.kind, SURFACE_KIND_ASPHALT);
+  assert.ok(Math.abs(sample.y - 100) < 0.05);
+
+  // Adjacent triangle (b,d,e) in the same cell is NOT omitted -> refY=109.5 hits terrain at 110m
+  const lxSolid = x0 + 0.75 * spacing;
+  const lzSolid = z0 + 0.75 * spacing;
+  assert.equal(idx.isTerrainTriangleOmittedAtLocal(lxSolid, lzSolid), false);
+  idx.sampleWorldInPlace(tile.centerX + lxSolid, tile.centerZ + lzSolid, 109.5, sample);
+  assert.equal(sample.kind, SURFACE_KIND_TERRAIN);
+  assert.ok(Math.abs(sample.y - 110) < 0.05);
+});
+
+test('extractWalkableTopTrianglesFromLayer skipMatchingTerrain keeps raised medians, skips flat 2cm turf, and preserves road/sidewalk priority', () => {
+  const N = 11;
+  const tileSize = 40;
+  const spacing = tileSize / (N - 1);
+  const grid = makeHeightGrid(N, tileSize, () => 100);
+  const tile = makeTile([], 2, 2, tileSize);
+
+  const positions = new Float32Array([
+    // Tri 0: flat turf sitting +0.02 m above terrain -> should be skipped by toleranceM=0.028
+    -10, 100.02, -10, -10, 100.02, -6, -6, 100.02, -6,
+    // Tri 1: raised grass median sitting +0.65 m above terrain -> MUST be kept
+    2, 100.65, -4, 2, 100.65, 4, 8, 100.65, 4,
+    // Tri 2: plaza slab sitting +0.055 m (above toleranceM) -> MUST be kept
+    -8, 100.055, 2, -8, 100.055, 8, -2, 100.055, 8,
+  ]);
+  const normals = new Float32Array(positions.length);
+  for (let i = 1; i < normals.length; i += 3) normals[i] = 1;
+
+  const greenChunk = extractWalkableTopTrianglesFromLayer(
+    { positions, normals },
+    {
+      kind: SURFACE_KIND_TERRAIN,
+      roadClass: 7,
+      skipMatchingTerrain: {
+        rawHeightsY: grid.heightsY,
+        gradedHeightsY: grid.heightsY,
+        srcN: N,
+        tileSizeM: tileSize,
+        spacingM: spacing,
+        toleranceM: 0.028,
+      },
+    }
+  );
+  assert.equal(greenChunk.count, 2, 'flat +2cm turf skipped while raised median and +5.5cm plaza kept');
+
+  // Coplanar priority test: sidewalk (kind=1) must beat plaza/green overlay (kind=3) within 4 cm
+  const swOverlay = extractWalkableTopTrianglesFromLayer(
+    {
+      positions: new Float32Array([
+        -8, 100.06, 2, -8, 100.06, 8, -2, 100.06, 8,
+      ]),
+      normals: new Float32Array([0, 1, 0, 0, 1, 0, 0, 1, 0]),
+    },
+    { kind: SURFACE_KIND_SIDEWALK, roadClass: 2 }
+  );
+  // Road quad overlapping same spot at 100.065 -> road must beat BOTH sidewalk and terrain overlay
+  const merged = mergeExtraCollisionTriangles(greenChunk, swOverlay);
+  const idx = buildTileRoadSurfaceIndex(
+    tile,
+    grid,
+    grid.heightsY,
+    tileSize,
+    spacing,
+    [],
+    undefined,
+    8,
+    merged.tris,
+    merged.meta,
+    merged.count,
+    undefined,
+    true,
+    true
+  );
+
+  const sample = createRoadSurfaceSample();
+  // On raised grass median -> exact visual height 100.65
+  idx.sampleWorldInPlace(tile.centerX + 4, tile.centerZ + 2, 100.6, sample);
+  assert.equal(sample.kind, SURFACE_KIND_TERRAIN);
+  assert.ok(Math.abs(sample.y - 100.65) < 0.01);
+
+  // On overlapping plaza (100.055) + sidewalk (100.06) -> sidewalk wins coplanar priority
+  idx.sampleWorldInPlace(tile.centerX - 6, tile.centerZ + 6, 100.06, sample);
+  assert.equal(sample.kind, SURFACE_KIND_SIDEWALK);
+});
+
+test('geometryCache encode/decode round-trips terrainOmitMask', async () => {
+  const N = 126;
+  const tileSize = 500;
+  const spacing = tileSize / (N - 1);
+  const grid = makeHeightGrid(N, tileSize, () => 100);
+  const road = makeRoad([[-40, 0], [40, 0]], { osmId: 778, roadClass: 2, widthM: 8 });
+  const tile = makeTile([road], 3, 4, tileSize);
+  const bundle = buildTileNearGeometryBundle(tile, grid, tileSize, spacing);
+
+  const mask = new Uint8Array(Math.ceil(((N - 1) * (N - 1) * 2) / 8));
+  mask[0] = 0b00000101;
+  mask[17] = 0b10100010;
+  const encoded = await encodeGeometryBundleForCache({
+    ...bundle,
+    ring: 'near',
+    surfaceIndex: {
+      ...bundle.surfaceIndex,
+      terrainOmitMask: mask,
+    },
+  } as Parameters<typeof encodeGeometryBundleForCache>[0]);
+  const decoded = await decodeGeometryBundleFromCache(encoded);
+  assert.equal(decoded.ring, 'near');
+  if (decoded.ring === 'near') {
+    assert.ok(decoded.surfaceIndex.terrainOmitMask instanceof Uint8Array);
+    assert.equal(decoded.surfaceIndex.terrainOmitMask[0], 0b00000101);
+    assert.equal(decoded.surfaceIndex.terrainOmitMask[17], 0b10100010);
+  }
+});
+
 
 
 

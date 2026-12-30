@@ -10,7 +10,9 @@ import {
 import { sampleHeightGridBilinear } from './aburraReaders';
 import {
   SURFACE_KIND_SIDEWALK,
+  SURFACE_KIND_TERRAIN,
   buildTileRoadSurfaceIndex,
+  extractTerrainOmitMaskFromMesh,
   extractWalkableTopTrianglesFromLayer,
   mergeExtraCollisionTriangles,
   sampleTerrainTriangleY,
@@ -1328,6 +1330,16 @@ function buildTileNearGeometryBundleInternal(
     return out;
   };
   let wallProtectedProfiles = buildWallProtectedProfiles();
+  const expLinearWaterMask =
+    useExp && effectiveWater && effectiveWater.length > 0 && waterProfiles
+      ? (buildLinearWaterChannelMask(
+          effectiveWater,
+          waterProfiles,
+          grid.samplesPerSide,
+          tileSizeM,
+          heightSpacingM
+        )?.insideMask ?? null)
+      : null;
   let wallPolylines = clampProfilesForMaxWallHeight(
     roadProfiles,
     bindings,
@@ -1338,7 +1350,8 @@ function buildTileNearGeometryBundleInternal(
     junctionNetwork.junctions,
     corridorInfo,
     wallProtectedProfiles,
-    useExp
+    useExp,
+    expLinearWaterMask
   );
   let wallSurfaceClip = clipWallPolylinesAgainstSurfaces(
     wallPolylines,
@@ -1416,7 +1429,8 @@ function buildTileNearGeometryBundleInternal(
       junctionNetwork.junctions,
       corridorInfo,
       wallProtectedProfiles,
-      useExp
+      useExp,
+      expLinearWaterMask
     );
     wallSurfaceClip = clipWallPolylinesAgainstSurfaces(
       wallPolylines,
@@ -2120,60 +2134,6 @@ function buildTileNearGeometryBundleInternal(
     useExp && expTunnelGeom && expTunnelGeom.floorQuads.length > 0
       ? expTunnelGeom.floorQuads
       : undefined;
-  const groundSidewalkTris = extractWalkableTopTrianglesFromLayer(groundSidewalks, {
-    kind: SURFACE_KIND_SIDEWALK,
-    roadClass: 2,
-    elevated: false,
-  });
-  const bridgeSidewalkTris = extractWalkableTopTrianglesFromLayer(bridgeSidewalks, {
-    kind: SURFACE_KIND_SIDEWALK,
-    roadClass: 2,
-    elevated: true,
-  });
-  const footpathTris = extractWalkableTopTrianglesFromLayer(footpaths, {
-    kind: SURFACE_KIND_SIDEWALK,
-    roadClass: 5,
-    elevated: false,
-  });
-  const mergedExtraTris = mergeExtraCollisionTriangles(
-    {
-      tris: junctionBuilt.collisionTris,
-      meta: junctionBuilt.collisionMeta,
-      count: junctionBuilt.triCount,
-    },
-    {
-      tris: shoulderCollisionTris,
-      meta: shoulderCollisionMeta,
-      count: shoulderTriCount,
-    },
-    groundSidewalkTris,
-    bridgeSidewalkTris,
-    footpathTris
-  );
-  const surfaceIndex = buildTileRoadSurfaceIndex(
-    tile,
-    grid,
-    finalGradedHeightsY,
-    tileSizeM,
-    heightSpacingM,
-    roadProfiles,
-    sidewalkSkipMasks,
-    undefined,
-    mergedExtraTris.tris,
-    mergedExtraTris.meta,
-    mergedExtraTris.count,
-    tunnelFloorQuads,
-    true,
-    true
-  );
-  const retainingWallBuilt = buildRetainingWallsMeshFromPolylines(
-    wallPolylines,
-    finalGradedGrid,
-    tileSizeM,
-    wallSurfaceClip.hitsSurface,
-    useExp
-  );
-  const water = buildWaterGeometryData(effectiveWater, grid, tileSizeM, finalGradedGrid, waterProfiles, useExp);
   let expGreenClipIndex: GreenClipObstacleIndex | null = null;
   if (useExp) {
     const depSegs: Array<{ ax: number; az: number; ay: number; bx: number; bz: number; by: number; halfW: number }> = [];
@@ -2202,6 +2162,82 @@ function buildTileNearGeometryBundleInternal(
   }
   const green = buildGreenGeometryData(tile.green, finalGradedGrid, tileSizeM, 4.0, corridorInfo, 6, expGreenClipIndex);
   const plazas = buildPlazasGeometryData(tile.plazas ?? [], tile.green, finalGradedGrid, tileSizeM, 4.0, corridorInfo);
+  const terrainOmitMask = extractTerrainOmitMaskFromMesh(terrain, grid.samplesPerSide);
+  const groundSidewalkTris = extractWalkableTopTrianglesFromLayer(groundSidewalks, {
+    kind: SURFACE_KIND_SIDEWALK,
+    roadClass: 2,
+    elevated: false,
+  });
+  const bridgeSidewalkTris = extractWalkableTopTrianglesFromLayer(bridgeSidewalks, {
+    kind: SURFACE_KIND_SIDEWALK,
+    roadClass: 2,
+    elevated: true,
+  });
+  const footpathTris = extractWalkableTopTrianglesFromLayer(footpaths, {
+    kind: SURFACE_KIND_SIDEWALK,
+    roadClass: 5,
+    elevated: false,
+  });
+  const plazaTris = extractWalkableTopTrianglesFromLayer(plazas, {
+    kind: SURFACE_KIND_TERRAIN,
+    roadClass: 6,
+    elevated: false,
+  });
+  const greenTris = extractWalkableTopTrianglesFromLayer(green, {
+    kind: SURFACE_KIND_TERRAIN,
+    roadClass: 7,
+    elevated: false,
+    skipMatchingTerrain: {
+      rawHeightsY: grid.heightsY,
+      gradedHeightsY: finalGradedHeightsY,
+      srcN: grid.samplesPerSide,
+      tileSizeM,
+      spacingM: heightSpacingM,
+      toleranceM: 0.028,
+    },
+  });
+  const mergedExtraTris = mergeExtraCollisionTriangles(
+    {
+      tris: junctionBuilt.collisionTris,
+      meta: junctionBuilt.collisionMeta,
+      count: junctionBuilt.triCount,
+    },
+    {
+      tris: shoulderCollisionTris,
+      meta: shoulderCollisionMeta,
+      count: shoulderTriCount,
+    },
+    groundSidewalkTris,
+    bridgeSidewalkTris,
+    footpathTris,
+    plazaTris,
+    greenTris
+  );
+  const surfaceIndex = buildTileRoadSurfaceIndex(
+    tile,
+    grid,
+    finalGradedHeightsY,
+    tileSizeM,
+    heightSpacingM,
+    roadProfiles,
+    sidewalkSkipMasks,
+    undefined,
+    mergedExtraTris.tris,
+    mergedExtraTris.meta,
+    mergedExtraTris.count,
+    tunnelFloorQuads,
+    true,
+    true,
+    terrainOmitMask
+  );
+  const retainingWallBuilt = buildRetainingWallsMeshFromPolylines(
+    wallPolylines,
+    finalGradedGrid,
+    tileSizeM,
+    wallSurfaceClip.hitsSurface,
+    useExp
+  );
+  const water = buildWaterGeometryData(effectiveWater, grid, tileSizeM, finalGradedGrid, waterProfiles, useExp);
   const rail = buildRailGeometryData(tile.rail, grid, tileSizeM);
   const { metroStationPlatforms, metroStations } = buildMetroStationsData(
     tile.pois,

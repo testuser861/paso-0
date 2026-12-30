@@ -24,6 +24,16 @@ const MIN_DRIVABLE_NORMAL_Y = 0.5;
 /** Tiny barycentric tolerance so points exactly on shared quad edges never fall through cracks. */
 const BARY_EPS = -1e-4;
 
+/**
+ * Coplanar tie-breaking priority (lower wins):
+ * 0 = asphalt / bridge deck, 1 = sidewalk / footpath, 2 = draped terrain overlay (plaza / green).
+ */
+function surfaceKindPriority(kind: number): number {
+  if (kind === SURFACE_KIND_SIDEWALK) return 1;
+  if (kind === SURFACE_KIND_TERRAIN) return 2;
+  return 0;
+}
+
 export interface RoadSurfaceSample {
   y: number;
   nx: number;
@@ -213,6 +223,8 @@ export class TileRoadSurfaceIndex {
   readonly triCellIndices: Int32Array;
   /** Experimental: prevent pinched inner-corner road/bridge/sidewalk slivers from falling through to terrain. */
   readonly allowPinchedRoadSlivers: boolean;
+  /** Optional bit-packed mask (1 bit per terrain surface tri) marking triangles omitted from the rendered terrain mesh (e.g. tunnel portals). */
+  readonly terrainOmitMask: Uint8Array | null;
 
   constructor(params: {
     key: string;
@@ -238,6 +250,7 @@ export class TileRoadSurfaceIndex {
     triCellStarts: Int32Array;
     triCellIndices: Int32Array;
     allowPinchedRoadSlivers?: boolean;
+    terrainOmitMask?: Uint8Array | null;
   }) {
     this.key = params.key;
     this.ix = params.ix;
@@ -263,6 +276,36 @@ export class TileRoadSurfaceIndex {
     this.triCellStarts = params.triCellStarts;
     this.triCellIndices = params.triCellIndices;
     this.allowPinchedRoadSlivers = Boolean(params.allowPinchedRoadSlivers);
+    this.terrainOmitMask = params.terrainOmitMask && params.terrainOmitMask.length > 0 ? params.terrainOmitMask : null;
+  }
+
+  /**
+   * Returns true if the rendered terrain triangle at local tile coordinates (lx, lz)
+   * was omitted (e.g. cut out for a tunnel portal mouth).
+   */
+  isTerrainTriangleOmittedAtLocal(lx: number, lz: number): boolean {
+    const mask = this.terrainOmitMask;
+    if (!mask) return false;
+    const segs = this.srcN - 1;
+    if (segs <= 0) return false;
+    const fx = (lx + this.halfTileM) / this.spacingM;
+    const fz = (lz + this.halfTileM) / this.spacingM;
+    let c = Math.floor(fx);
+    let r = Math.floor(fz);
+    if (c < 0) c = 0;
+    else if (c >= segs) c = segs - 1;
+    if (r < 0) r = 0;
+    else if (r >= segs) r = segs - 1;
+    let u = fx - c;
+    let v = fz - r;
+    if (u < 0) u = 0;
+    else if (u > 1) u = 1;
+    if (v < 0) v = 0;
+    else if (v > 1) v = 1;
+    const triIdx = (r * segs + c) * 2 + (u + v <= 1 ? 0 : 1);
+    const byteIdx = triIdx >> 3;
+    if (byteIdx >= mask.length) return false;
+    return (mask[byteIdx] & (1 << (triIdx & 7))) !== 0;
   }
 
   /**
@@ -465,13 +508,13 @@ export class TileRoadSurfaceIndex {
               const dy = hitY - bestY;
               const absDy = dy >= 0 ? dy : -dy;
               if (absDy <= 0.04) {
-                // Flush welded intersection or coplanar overlap: prefer road/bridge over sidewalk,
+                // Flush welded intersection or coplanar overlap: prefer road/bridge over sidewalk over draped terrain overlay,
                 // then higher-priority roadClass, then slightly higher surface to avoid flicker.
-                const curIsSidewalk = kind === SURFACE_KIND_SIDEWALK;
-                const bestIsSidewalk = bestKind === SURFACE_KIND_SIDEWALK;
+                const curPrio = surfaceKindPriority(kind);
+                const bestPrio = surfaceKindPriority(bestKind);
                 take =
-                  (!curIsSidewalk && bestIsSidewalk) ||
-                  (curIsSidewalk === bestIsSidewalk &&
+                  curPrio < bestPrio ||
+                  (curPrio === bestPrio &&
                     (roadClass < bestClass || (roadClass === bestClass && dy > 0.006)));
               } else {
                 const curDist = hitY >= refY ? hitY - refY : refY - hitY;
@@ -512,8 +555,9 @@ export class TileRoadSurfaceIndex {
               bestGroundKind === -1 ||
               dy > 0.006 ||
               (dy >= -0.006 &&
-                ((kind !== SURFACE_KIND_SIDEWALK && bestGroundKind === SURFACE_KIND_SIDEWALK) ||
-                  (kind === bestGroundKind && roadClass < bestGroundClass)));
+                (surfaceKindPriority(kind) < surfaceKindPriority(bestGroundKind) ||
+                  (surfaceKindPriority(kind) === surfaceKindPriority(bestGroundKind) &&
+                    roadClass < bestGroundClass)));
             if (take) {
               bestGroundY = hitY;
               bestGroundNx = nx;
@@ -620,11 +664,11 @@ export class TileRoadSurfaceIndex {
               const dy = hitY - bestY;
               const absDy = dy >= 0 ? dy : -dy;
               if (absDy <= 0.04) {
-                const curIsSidewalk = kind === SURFACE_KIND_SIDEWALK;
-                const bestIsSidewalk = bestKind === SURFACE_KIND_SIDEWALK;
+                const curPrio = surfaceKindPriority(kind);
+                const bestPrio = surfaceKindPriority(bestKind);
                 take =
-                  (!curIsSidewalk && bestIsSidewalk) ||
-                  (curIsSidewalk === bestIsSidewalk &&
+                  curPrio < bestPrio ||
+                  (curPrio === bestPrio &&
                     (roadClass < bestClass || (roadClass === bestClass && dy > 0.002)));
               } else {
                 const curDist = hitY >= refY ? hitY - refY : refY - hitY;
@@ -650,8 +694,9 @@ export class TileRoadSurfaceIndex {
             bestGroundKind === -1 ||
             dy > 0.002 ||
             (dy >= -0.002 &&
-              ((kind !== SURFACE_KIND_SIDEWALK && bestGroundKind === SURFACE_KIND_SIDEWALK) ||
-                (kind === bestGroundKind && roadClass < bestGroundClass)));
+              (surfaceKindPriority(kind) < surfaceKindPriority(bestGroundKind) ||
+                (surfaceKindPriority(kind) === surfaceKindPriority(bestGroundKind) &&
+                  roadClass < bestGroundClass)));
           if (take) {
             bestGroundY = hitY;
             bestGroundNx = nx;
@@ -687,12 +732,14 @@ export class TileRoadSurfaceIndex {
         lz,
         _triScratch
       );
+      const terrainOmitted = this.isTerrainTriangleOmittedAtLocal(lx, lz);
       if (
-        (bestKind === SURFACE_KIND_BRIDGE && _triScratch.y > bestY + 0.05) ||
-        (bestIsTunnel &&
-          hasRefY &&
-          _triScratch.y > bestY + 0.5 &&
-          Math.abs(_triScratch.y - refY) + 0.15 < Math.abs(bestY - refY))
+        !terrainOmitted &&
+        ((bestKind === SURFACE_KIND_BRIDGE && _triScratch.y > bestY + 0.05) ||
+          (bestIsTunnel &&
+            hasRefY &&
+            _triScratch.y > bestY + 0.5 &&
+            Math.abs(_triScratch.y - refY) + 0.15 < Math.abs(bestY - refY)))
       ) {
         out.y = _triScratch.y;
         out.nx = _triScratch.nx;
@@ -741,10 +788,77 @@ export interface ExtraCollisionTriChunk {
   count: number;
 }
 
+export interface TerrainMatchFilter {
+  rawHeightsY: Float32Array;
+  gradedHeightsY: Float32Array;
+  srcN: number;
+  tileSizeM: number;
+  spacingM: number;
+  /** Maximum |y - terrainY| (m) treated as already represented by the underlying terrain mesh. */
+  toleranceM: number;
+}
+
+/**
+ * Extracts a compact bit-packed mask (1 bit per surface triangle) identifying which
+ * `(a,d,b)` / `(b,d,e)` terrain grid triangles were omitted from the rendered terrain mesh
+ * (for example, cutouts opened at tunnel portals). Returns `null` when all triangles are present.
+ */
+export function extractTerrainOmitMaskFromMesh(
+  terrain: { indices?: Uint16Array | Uint32Array } | null | undefined,
+  srcN: number
+): Uint8Array | null {
+  const segs = srcN - 1;
+  if (!terrain || !terrain.indices || segs <= 0) return null;
+  const idx = terrain.indices;
+  const surfaceTriCount = segs * segs * 2;
+  const skirtTriIndices = 4 * segs * 6;
+  const expectedFullIndices = surfaceTriCount * 3 + skirtTriIndices;
+  // Fast path: untouched full grid has zero omitted triangles (0 bytes allocated).
+  if (idx.length >= expectedFullIndices) return null;
+
+  const mask = new Uint8Array((surfaceTriCount + 7) >> 3);
+  mask.fill(0xff);
+  const lastTri = surfaceTriCount - 1;
+  const extraBits = (mask.length << 3) - surfaceTriCount;
+  if (extraBits > 0) {
+    mask[mask.length - 1] &= 0xff >> extraBits;
+  }
+
+  const surfEnd = Math.max(0, idx.length - skirtTriIndices);
+  for (let i = 0; i + 2 < surfEnd; i += 3) {
+    const i0 = idx[i];
+    const i1 = idx[i + 1];
+    const i2 = idx[i + 2];
+    const r = Math.floor(i1 / srcN) - 1;
+    if (r < 0 || r >= segs) continue;
+    let c = -1;
+    let sub = -1;
+    if (i2 === i0 + 1 && i1 === i0 + srcN) {
+      // Triangle (a, d, b)
+      c = i0 - r * srcN;
+      sub = 0;
+    } else if (i1 === i0 + srcN - 1 && i2 === i1 + 1) {
+      // Triangle (b, d, e)
+      c = i0 - 1 - r * srcN;
+      sub = 1;
+    }
+    if (c < 0 || c >= segs || sub < 0) continue;
+    const triIdx = (r * segs + c) * 2 + sub;
+    if (triIdx >= 0 && triIdx <= lastTri) {
+      mask[triIdx >> 3] &= ~(1 << (triIdx & 7));
+    }
+  }
+
+  for (let b = 0; b < mask.length; b++) {
+    if (mask[b] !== 0) return mask;
+  }
+  return null;
+}
+
 /**
  * Extracts every walkable/drivable top-facing triangle directly from a rendered non-indexed mesh
  * (e.g. merged sidewalks, Clipper2-clipped corners, corner fans, unified `andenesPlanta` polygons,
- * custom landmark sidewalks like Calle 130 Sur, bridge sidewalks, and footpaths).
+ * custom landmark sidewalks like Calle 130 Sur, bridge sidewalks, footpaths, plazas, and green medians).
  * Filters out vertical curb faces, retaining skirts, bridge soffits, and degenerate slivers so
  * collision matches the rendered surface 1:1 with zero ghost overlap.
  */
@@ -756,6 +870,7 @@ export function extractWalkableTopTrianglesFromLayer(
     elevated?: boolean;
     minNormalY?: number;
     minArea2?: number;
+    skipMatchingTerrain?: TerrainMatchFilter | null;
   }
 ): ExtraCollisionTriChunk {
   if (!geom || !geom.positions || geom.positions.length < 9) {
@@ -767,6 +882,7 @@ export function extractWalkableTopTrianglesFromLayer(
   const srcTriCount = Math.floor(pos.length / 9);
   const minNormalY = opts.minNormalY ?? 0.5;
   const minArea2 = opts.minArea2 ?? 1e-4;
+  const tFilter = opts.skipMatchingTerrain ?? null;
   const metaByte =
     (opts.kind & 3) |
     ((Math.max(0, Math.min(7, opts.roadClass)) & 7) << 2) |
@@ -814,6 +930,28 @@ export function extractWalkableTopTrianglesFromLayer(
     if (len < minArea2) continue;
     const absNy = Math.abs(ny) / len;
     if (absNy < minNormalY) continue;
+
+    // Optional deduplication for draped ground layers (e.g. broad forest triangles sitting flat at terrainY + 2 cm):
+    // keep any triangle whose vertices, edge midpoints, or centroid diverge from the terrain mesh beyond toleranceM.
+    if (tFilter) {
+      const { rawHeightsY, gradedHeightsY, srcN, tileSizeM, spacingM, toleranceM } = tFilter;
+      const dA = Math.abs(ay - sampleTerrainTriangleY(rawHeightsY, gradedHeightsY, srcN, tileSizeM, spacingM, ax, az, false));
+      if (dA <= toleranceM) {
+        const dB = Math.abs(by - sampleTerrainTriangleY(rawHeightsY, gradedHeightsY, srcN, tileSizeM, spacingM, bx, bz, false));
+        if (dB <= toleranceM) {
+          const dC = Math.abs(cy - sampleTerrainTriangleY(rawHeightsY, gradedHeightsY, srcN, tileSizeM, spacingM, cx, cz, false));
+          if (dC <= toleranceM) {
+            const dAB = Math.abs((ay + by) * 0.5 - sampleTerrainTriangleY(rawHeightsY, gradedHeightsY, srcN, tileSizeM, spacingM, (ax + bx) * 0.5, (az + bz) * 0.5, false));
+            const dBC = Math.abs((by + cy) * 0.5 - sampleTerrainTriangleY(rawHeightsY, gradedHeightsY, srcN, tileSizeM, spacingM, (bx + cx) * 0.5, (bz + cz) * 0.5, false));
+            const dCA = Math.abs((cy + ay) * 0.5 - sampleTerrainTriangleY(rawHeightsY, gradedHeightsY, srcN, tileSizeM, spacingM, (cx + ax) * 0.5, (cz + az) * 0.5, false));
+            const dM = Math.abs((ay + by + cy) / 3 - sampleTerrainTriangleY(rawHeightsY, gradedHeightsY, srcN, tileSizeM, spacingM, (ax + bx + cx) / 3, (az + bz + cz) / 3, false));
+            if (dAB <= toleranceM && dBC <= toleranceM && dCA <= toleranceM && dM <= toleranceM) {
+              continue;
+            }
+          }
+        }
+      }
+    }
 
     // Ensure geometric upward winding (ny > 0) for consistent normal orientation.
     const dst = outCount * 9;
@@ -884,7 +1022,8 @@ export function buildTileRoadSurfaceIndex(
   extraTriCount = 0,
   extraTunnelQuads?: Float32Array,
   allowPinchedRoadSlivers = false,
-  skipSyntheticSidewalks = false
+  skipSyntheticSidewalks = false,
+  terrainOmitMask: Uint8Array | null = null
 ): TileRoadSurfaceIndex {
   const half = tileSizeM * 0.5;
   const gridDim = Math.max(1, Math.ceil(tileSizeM / cellSizeM));
@@ -1161,6 +1300,7 @@ export function buildTileRoadSurfaceIndex(
     triCellStarts,
     triCellIndices,
     allowPinchedRoadSlivers,
+    terrainOmitMask,
   });
 }
 

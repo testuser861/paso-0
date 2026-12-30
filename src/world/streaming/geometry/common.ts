@@ -830,6 +830,9 @@ export interface ObstacleRoadSegEntry {
   vz: number;
   invLenSq: number;
   padSq: number;
+  /** Segment endpoint elevations in game meters (optional for elevation-aware lower-road checks). */
+  ya?: number;
+  yb?: number;
 }
 
 export interface TaludObstacleIndex {
@@ -847,6 +850,18 @@ export interface TaludObstacleIndex {
     diff: number,
     ownOsmId: number,
     excludeOsmIds?: ReadonlyArray<number> | null
+  ): boolean;
+  /** Checks whether a fill/cut talud collides specifically with another vehicular road footprint (ignoring buildings). */
+  hitsRoadObstacle?(
+    x: number,
+    z: number,
+    nx: number,
+    nz: number,
+    diff: number,
+    ownOsmId: number,
+    excludeOsmIds?: ReadonlyArray<number> | null,
+    surfaceY?: number,
+    minDropM?: number
   ): boolean;
   /** Checks whether a single point lies inside any building footprint or other road footprint. */
   pointHitsObstacle(

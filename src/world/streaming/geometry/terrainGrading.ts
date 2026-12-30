@@ -531,6 +531,8 @@ export function buildTaludObstacleIndex(
         vz,
         invLenSq: 1 / lenSq,
         padSq,
+        ya: p.ys[k],
+        yb: p.ys[k + 1],
       };
       const c0 = Math.max(0, Math.min(gridDim - 1, Math.floor(((ax < bx ? ax : bx) - pad + half) * invCell)));
       const c1 = Math.max(0, Math.min(gridDim - 1, Math.floor(((ax > bx ? ax : bx) + pad + half) * invCell)));
@@ -612,7 +614,72 @@ export function buildTaludObstacleIndex(
     return false;
   };
 
-  return { hitsObstacle, pointHitsObstacle };
+  const pointHitsRoadObstacle = (
+    px: number,
+    pz: number,
+    ownOsmId: number,
+    excludeOsmIds?: ReadonlyArray<number> | null,
+    surfaceY?: number,
+    minDropM = 0.85
+  ): boolean => {
+    const c = Math.max(0, Math.min(gridDim - 1, Math.floor((px + half) * invCell)));
+    const r = Math.max(0, Math.min(gridDim - 1, Math.floor((pz + half) * invCell)));
+    const rs = rBuckets[r * gridDim + c];
+    if (!rs) return false;
+    for (let i = 0; i < rs.length; i++) {
+      const s = rs[i];
+      if (s.osmId === ownOsmId) continue;
+      if (excludeOsmIds && excludeOsmIds.length > 0) {
+        let excluded = false;
+        for (let ei = 0; ei < excludeOsmIds.length; ei++) {
+          if (excludeOsmIds[ei] === s.osmId) { excluded = true; break; }
+        }
+        if (excluded) continue;
+      }
+      let t = ((px - s.ax) * s.vx + (pz - s.az) * s.vz) * s.invLenSq;
+      if (t < 0) t = 0;
+      else if (t > 1) t = 1;
+      const dx = px - (s.ax + s.vx * t);
+      const dz = pz - (s.az + s.vz * t);
+      if (dx * dx + dz * dz < s.padSq) {
+        if (surfaceY !== undefined && s.ya !== undefined && s.yb !== undefined) {
+          const otherY = s.ya + (s.yb - s.ya) * t;
+          // Only treat another road as a fill-blocking obstacle when it sits genuinely lower.
+          if (otherY >= surfaceY - minDropM) continue;
+        }
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const hitsRoadObstacle = (
+    x: number,
+    z: number,
+    nx: number,
+    nz: number,
+    diff: number,
+    ownOsmId: number,
+    excludeOsmIds?: ReadonlyArray<number> | null,
+    surfaceY?: number,
+    minDropM = 0.85
+  ): boolean => {
+    const absDiff = Math.abs(diff);
+    if (absDiff < 0.2) return false;
+    const run = diff > 0 ? absDiff * RETAINING_WALL_FILL_RUN_PER_M : absDiff * RETAINING_WALL_CUT_RUN_PER_M;
+    const startD = 0.6;
+    if (run <= startD) {
+      return pointHitsRoadObstacle(x + nx * run, z + nz * run, ownOsmId, excludeOsmIds, surfaceY, minDropM);
+    }
+    const steps = Math.max(1, Math.ceil((run - startD) / 1.0));
+    for (let s = 0; s <= steps; s++) {
+      const d = startD + ((run - startD) * s) / steps;
+      if (pointHitsRoadObstacle(x + nx * d, z + nz * d, ownOsmId, excludeOsmIds, surfaceY, minDropM)) return true;
+    }
+    return false;
+  };
+
+  return { hitsObstacle, hitsRoadObstacle, pointHitsObstacle };
 }
 
 /**
@@ -915,10 +982,60 @@ export function extractRetainingWallPolylines(
   waterProtection: WaterProtectionData | null = null,
   obstacleIndex: TaludObstacleIndex | null = null,
   corridorInfo: CorridorAnalysisResult | null = null,
-  smoothSidewalkTransitions = false
+  smoothSidewalkTransitions = false,
+  linearWaterMask: Uint8Array | null = null
 ): RetainingWallPolyline[] {
   const pieces: BoundaryChainPiece[] = [];
   const halfTile = tileSizeM * 0.5;
+  const sps = rawGrid.samplesPerSide;
+  const spacingM = tileSizeM / Math.max(1, sps - 1);
+  const invSpacing = 1 / spacingM;
+  const isWaterBlockedAt = (x: number, z: number): boolean => {
+    if (waterProtection && isNearWaterProtection(waterProtection, sps, tileSizeM, x, z)) {
+      return true;
+    }
+    if (linearWaterMask) {
+      const c = Math.max(0, Math.min(sps - 1, Math.round((x + halfTile) * invSpacing)));
+      const r = Math.max(0, Math.min(sps - 1, Math.round((z + halfTile) * invSpacing)));
+      if (linearWaterMask[r * sps + c] === 1) return true;
+    }
+    return false;
+  };
+  const canSmoothFillPoint = (pt: RawWallChainPt): boolean => {
+    if (pt.diff <= 0 || pt.diff >= SMART_FILL_TROUGH_MAX_GAP_M) return false;
+    if (isWaterBlockedAt(pt.x, pt.z)) return false;
+    if (
+      obstacleIndex?.hitsRoadObstacle &&
+      obstacleIndex.hitsRoadObstacle(
+        pt.x,
+        pt.z,
+        pt.nx,
+        pt.nz,
+        pt.diff,
+        pt.roadOsmId,
+        pt.excludeOsmIds,
+        pt.surfaceY,
+        0.85
+      )
+    ) {
+      return false;
+    }
+    const ctx = classifyDirectionalFillContext(
+      rawGrid.heightsY,
+      sps,
+      tileSizeM,
+      spacingM,
+      pt.x,
+      pt.z,
+      pt.nx,
+      pt.nz,
+      pt.surfaceY,
+      pt.rawY
+    );
+    const localSlope = sampleLocalGridSlope(rawGrid.heightsY, sps, tileSizeM, spacingM, pt.x, pt.z);
+    const fw = computeSmartRoadFillWeight(pt.diff, localSlope, false, ctx);
+    return fw >= SMART_FILL_SUPPRESS_WALL_THRESHOLD;
+  };
 
   // 1) Vehicular road outer edges (classes 0..4 ONLY; never pedestrian class 5)
   //    Skip interior edges of parallel carriageway corridors (no walls between corridor decks).
@@ -1205,6 +1322,11 @@ export function extractRetainingWallPolylines(
         hitObs = obstacleIndex.hitsObstacle(pt.x, pt.z, pt.nx, pt.nz, pt.diff, pt.roadOsmId, pt.excludeOsmIds);
         hitObsArr![i] = hitObs ? 1 : 2;
       }
+      const smoothFillable =
+        !onOuterMargin &&
+        !exceedsTalud &&
+        pt.diff >= RETAINING_WALL_END_M &&
+        canSmoothFillPoint(pt);
       const wantCutStart =
         !onOuterMargin &&
         (pt.diff < -RETAINING_WALL_TALUD_MAX_M ||
@@ -1212,6 +1334,7 @@ export function extractRetainingWallPolylines(
           (pt.diff <= -RETAINING_WALL_START_M && hitObs));
       const wantFillStart =
         !onOuterMargin &&
+        !smoothFillable &&
         (pt.diff > RETAINING_WALL_TALUD_MAX_M ||
           (pt.diff >= RETAINING_WALL_START_M && hitObs));
       const stayCut =
@@ -1221,6 +1344,7 @@ export function extractRetainingWallPolylines(
           (pt.diff <= -RETAINING_WALL_END_M && (obstacleIndex ? hitObs : true)));
       const stayFill =
         !onOuterMargin &&
+        !smoothFillable &&
         (pt.diff > RETAINING_WALL_TALUD_MAX_M ||
           (pt.diff >= RETAINING_WALL_END_M && (obstacleIndex ? hitObs : true)));
 
@@ -1466,7 +1590,8 @@ export function clampProfilesForMaxWallHeight(
   junctions: ReadonlyArray<ComputedJunction>,
   corridorInfo: CorridorAnalysisResult | null = null,
   protectedProfiles: ReadonlySet<number> | null = null,
-  smoothTransitions = false
+  smoothTransitions = false,
+  linearWaterMask: Uint8Array | null = null
 ): RetainingWallPolyline[] {
   const halfTile = tileSizeM * 0.5;
   const maxIter = 8;
@@ -1479,7 +1604,8 @@ export function clampProfilesForMaxWallHeight(
     waterProtection,
     obstacleIndex,
     corridorInfo,
-    smoothTransitions
+    smoothTransitions,
+    linearWaterMask
   );
 
   const roadClassByOsm = new Map<number, number>();
@@ -1757,44 +1883,186 @@ export function clampProfilesForMaxWallHeight(
       waterProtection,
       obstacleIndex,
       corridorInfo,
-      smoothTransitions
+      smoothTransitions,
+      linearWaterMask
     );
   }
 
   return walls;
 }
 
-/** Maximum vertical gap (m) between road/sidewalk and raw ground that receives 100% upward terrain molding. */
+/** Maximum vertical gap (m) between road/sidewalk and raw ground that receives 100% upward terrain molding on open gentle ground. */
 export const SMART_FILL_SMALL_GAP_M = 1.8;
-/** Vertical gap (m) above which upward terrain molding tapers completely to 0 (leaves large drops, ravines, and embankments untouched). */
+/** Vertical gap (m) above which upward terrain molding tapers completely to 0 on open ground (leaves large drops, ravines, and embankments untouched). */
 export const SMART_FILL_LARGE_GAP_M = 3.2;
+/** Maximum vertical gap (m) receiving 100% fill when the ground forms a narrow local DEM depression/trough below both road and nearby outer terrain. */
+export const SMART_FILL_TROUGH_SMALL_GAP_M = 3.4;
+/** Vertical gap (m) above which even local trough molding tapers completely to 0. */
+export const SMART_FILL_TROUGH_MAX_GAP_M = 4.8;
 /** Local raw terrain slope (m/m, ~23°) where upward molding begins tapering off to preserve natural hillsides. */
 export const SMART_FILL_STEEP_SLOPE_START = 0.42;
 /** Local raw terrain slope (m/m, ~36°) above which upward molding is disabled completely. */
 export const SMART_FILL_STEEP_SLOPE_FULL = 0.72;
+/** Macro (~16 m radius) slope (m/m, ~17°) where local trough molding begins tapering off on hillsides. */
+export const SMART_FILL_TROUGH_SLOPE_START = 0.30;
+/** Macro (~16 m radius) slope (m/m, ~27°) above which even local troughs are left alone to protect steep Andean hillsides. */
+export const SMART_FILL_TROUGH_SLOPE_FULL = 0.50;
+/** Minimum outer terrain rise (m) relative to raw curb ground required to classify a dip as a local trough. */
+export const SMART_FILL_TROUGH_MIN_RECOVERY_M = 0.65;
+/** Maximum remaining drop (m) from road surface to recovered outer terrain for a dip to count as a local trough. */
+export const SMART_FILL_TROUGH_MAX_RESIDUAL_M = 1.8;
+/** Minimum smart-fill weight [0..1] required to suppress a non-road, non-water fill retaining wall so terrain molds flush instead. */
+export const SMART_FILL_SUPPRESS_WALL_THRESHOLD = 0.70;
+
+export interface SmartRoadFillContext {
+  /** Wider-baseline slope (m/m, ~16 m radius) distinguishing real Andean hillsides from steep walls of narrow DEM dips. */
+  macroSlope?: number;
+  /** True when surrounding outer terrain (8–16 m away) rises back up toward/above the road without plunging far below. */
+  isLocalTrough?: boolean;
+  /** Height (m) of outer terrain recovery relative to local raw ground (>= 0). */
+  troughRecoveryM?: number;
+  /** Remaining vertical drop (m) from the road to the recovered outer ground. */
+  outerResidualDropM?: number;
+}
+
+function sampleRawGridBilinearClamped(
+  heightsY: Float32Array,
+  srcN: number,
+  tileSizeM: number,
+  spacingM: number,
+  x: number,
+  z: number
+): number {
+  const half = tileSizeM * 0.5;
+  const maxIdx = srcN - 1;
+  const invSpacing = 1 / spacingM;
+  let fx = (x + half) * invSpacing;
+  let fz = (z + half) * invSpacing;
+  if (fx < 0) fx = 0;
+  else if (fx > maxIdx) fx = maxIdx;
+  if (fz < 0) fz = 0;
+  else if (fz > maxIdx) fz = maxIdx;
+  const x0 = fx | 0;
+  const z0 = fz | 0;
+  const x1 = x0 < maxIdx ? x0 + 1 : x0;
+  const z1 = z0 < maxIdx ? z0 + 1 : z0;
+  const tx = fx - x0;
+  const tz = fz - z0;
+  const r0 = z0 * srcN;
+  const r1 = z1 * srcN;
+  const h00 = heightsY[r0 + x0];
+  const h10 = heightsY[r0 + x1];
+  const h01 = heightsY[r1 + x0];
+  const h11 = heightsY[r1 + x1];
+  return (h00 + (h10 - h00) * tx) * (1 - tz) + (h01 + (h11 - h01) * tx) * tz;
+}
+
+function sampleLocalGridSlope(
+  heightsY: Float32Array,
+  srcN: number,
+  tileSizeM: number,
+  spacingM: number,
+  x: number,
+  z: number
+): number {
+  const d = spacingM;
+  const hx0 = sampleRawGridBilinearClamped(heightsY, srcN, tileSizeM, spacingM, x - d, z);
+  const hx1 = sampleRawGridBilinearClamped(heightsY, srcN, tileSizeM, spacingM, x + d, z);
+  const hz0 = sampleRawGridBilinearClamped(heightsY, srcN, tileSizeM, spacingM, x, z - d);
+  const hz1 = sampleRawGridBilinearClamped(heightsY, srcN, tileSizeM, spacingM, x, z + d);
+  const sx = (hx1 - hx0) / (2 * d);
+  const sz = (hz1 - hz0) / (2 * d);
+  return Math.sqrt(sx * sx + sz * sz);
+}
+
+/**
+ * Samples raw terrain in a wider neighborhood and along the outward direction `(dirX, dirZ)`
+ * to distinguish narrow urban DEM troughs/curb dips from natural hillsides and open valley drops.
+ */
+export function classifyDirectionalFillContext(
+  heightsY: Float32Array,
+  srcN: number,
+  tileSizeM: number,
+  spacingM: number,
+  x: number,
+  z: number,
+  dirX: number,
+  dirZ: number,
+  surfaceY: number,
+  rawY: number
+): SmartRoadFillContext {
+  const gap = surfaceY - rawY;
+  const dirLen = Math.hypot(dirX, dirZ);
+  const ux = dirLen > 1e-4 ? dirX / dirLen : 0;
+  const uz = dirLen > 1e-4 ? dirZ / dirLen : 0;
+  const macroR = Math.max(12.0, spacingM * 4);
+  const mx0 = sampleRawGridBilinearClamped(heightsY, srcN, tileSizeM, spacingM, x - macroR, z);
+  const mx1 = sampleRawGridBilinearClamped(heightsY, srcN, tileSizeM, spacingM, x + macroR, z);
+  const mz0 = sampleRawGridBilinearClamped(heightsY, srcN, tileSizeM, spacingM, x, z - macroR);
+  const mz1 = sampleRawGridBilinearClamped(heightsY, srcN, tileSizeM, spacingM, x, z + macroR);
+  const macroSlope = Math.hypot((mx1 - mx0) / (2 * macroR), (mz1 - mz0) / (2 * macroR));
+  if (!(gap > 0) || dirLen <= 1e-4) {
+    return { macroSlope, isLocalTrough: false, troughRecoveryM: 0, outerResidualDropM: Math.max(0, gap) };
+  }
+  const out8 = sampleRawGridBilinearClamped(heightsY, srcN, tileSizeM, spacingM, x + ux * 8, z + uz * 8);
+  const out12 = sampleRawGridBilinearClamped(heightsY, srcN, tileSizeM, spacingM, x + ux * 12, z + uz * 12);
+  const out16 = sampleRawGridBilinearClamped(heightsY, srcN, tileSizeM, spacingM, x + ux * 16, z + uz * 16);
+  const out24 = sampleRawGridBilinearClamped(heightsY, srcN, tileSizeM, spacingM, x + ux * 24, z + uz * 24);
+  const bestOuterY = Math.max(out8, out12, out16);
+  const troughRecoveryM = Math.max(0, bestOuterY - rawY);
+  const outerResidualDropM = surfaceY - bestOuterY;
+  const farPlunging = out24 < rawY - 2.0;
+  const minRec = Math.max(SMART_FILL_TROUGH_MIN_RECOVERY_M, gap * 0.45);
+  const isLocalTrough =
+    !farPlunging &&
+    troughRecoveryM >= minRec &&
+    outerResidualDropM <= SMART_FILL_TROUGH_MAX_RESIDUAL_M;
+  return { macroSlope, isLocalTrough, troughRecoveryM, outerResidualDropM };
+}
 
 /**
  * Computes how strongly [0..1] terrain should be molded UP to meet a raised road or sidewalk edge.
  * - Small gaps (<= 1.8 m) on gentle/moderate urban ground return 1.0 (flush fit with curb).
- * - Medium gaps (1.8..3.2 m) taper smoothly down to 0 so no oversized artificial mounds appear.
- * - Large gaps (>= 3.2 m), steep hillsides (>= 0.72 m/m), and water-protected river/bank cells return 0.
+ * - Narrow local DEM troughs/dips (where nearby outer terrain rises back up to match the road)
+ *   allow smooth molding up to 4.8 m using the wider macro slope so noisy 4 m cell dips get fixed.
+ * - Large open drops (>= 3.2 m), steep hillsides, plunging valley edges, and water-protected
+ *   river/bank cells always return 0.
  */
 export function computeSmartRoadFillWeight(
   gapM: number,
   localRawSlope: number,
-  isWaterProtected: boolean
+  isWaterProtected: boolean,
+  context?: SmartRoadFillContext
 ): number {
   if (isWaterProtected) return 0;
-  if (!(gapM > 0) || gapM >= SMART_FILL_LARGE_GAP_M) return 0;
-  if (localRawSlope >= SMART_FILL_STEEP_SLOPE_FULL) return 0;
+  if (!(gapM > 0)) return 0;
+  const hasContext = context !== undefined;
+  const macroSlope = context?.macroSlope ?? localRawSlope;
+  if (context?.isLocalTrough) {
+    if (gapM >= SMART_FILL_TROUGH_MAX_GAP_M) return 0;
+    if (macroSlope >= SMART_FILL_TROUGH_SLOPE_FULL) return 0;
+    const gapWeight =
+      gapM <= SMART_FILL_TROUGH_SMALL_GAP_M
+        ? 1
+        : 1 - smoothstep01((gapM - SMART_FILL_TROUGH_SMALL_GAP_M) / (SMART_FILL_TROUGH_MAX_GAP_M - SMART_FILL_TROUGH_SMALL_GAP_M));
+    const slopeWeight =
+      macroSlope <= SMART_FILL_TROUGH_SLOPE_START
+        ? 1
+        : 1 - smoothstep01((macroSlope - SMART_FILL_TROUGH_SLOPE_START) / (SMART_FILL_TROUGH_SLOPE_FULL - SMART_FILL_TROUGH_SLOPE_START));
+    return gapWeight * slopeWeight;
+  }
+  if (gapM >= SMART_FILL_LARGE_GAP_M) return 0;
+  // With neighborhood context, suppress noisy 1-cell spikes on flat streets while keeping steep macro hillsides untouched.
+  const effSlope = hasContext ? Math.max(macroSlope, localRawSlope * 0.4) : localRawSlope;
+  if (effSlope >= SMART_FILL_STEEP_SLOPE_FULL) return 0;
   const gapWeight =
     gapM <= SMART_FILL_SMALL_GAP_M
       ? 1
       : 1 - smoothstep01((gapM - SMART_FILL_SMALL_GAP_M) / (SMART_FILL_LARGE_GAP_M - SMART_FILL_SMALL_GAP_M));
   const slopeWeight =
-    localRawSlope <= SMART_FILL_STEEP_SLOPE_START
+    effSlope <= SMART_FILL_STEEP_SLOPE_START
       ? 1
-      : 1 - smoothstep01((localRawSlope - SMART_FILL_STEEP_SLOPE_START) / (SMART_FILL_STEEP_SLOPE_FULL - SMART_FILL_STEEP_SLOPE_START));
+      : 1 - smoothstep01((effSlope - SMART_FILL_STEEP_SLOPE_START) / (SMART_FILL_STEEP_SLOPE_FULL - SMART_FILL_STEEP_SLOPE_START));
   return gapWeight * slopeWeight;
 }
 
@@ -2000,6 +2268,8 @@ export function gradeTerrainHeightsUnderRoads(
   const maxFalloff = new Float32Array(totalVerts);
   const fillW = new Float32Array(totalVerts);
   const fillWY = new Float32Array(totalVerts);
+  const fillDirX = new Float32Array(totalVerts);
+  const fillDirZ = new Float32Array(totalVerts);
   const maxFillFalloff = new Float32Array(totalVerts);
   const pedDeltaAcc = new Float32Array(totalVerts);
   const pedDeltaW = new Float32Array(totalVerts);
@@ -2009,14 +2279,23 @@ export function gradeTerrainHeightsUnderRoads(
   const dilationM = spacingM * Math.SQRT2;
   const maxGradeDelta = MAX_TERRAIN_GRADE_DELTA_M;
   const baseBlendW = isMidRing ? ROAD_SHOULDER_BLEND_M + 6.0 : ROAD_SHOULDER_BLEND_M + 2.0;
-  const maxShoulderM = 12.0;
+  const maxCutShoulderM = 12.0;
+  const maxFillShoulderM = 16.0;
+  const maxShoulderM = Math.max(maxCutShoulderM, maxFillShoulderM);
 
-  const accumulateShoulder = (idx: number, excess: number, targetY: number, dhAbs: number) => {
+  const accumulateShoulder = (
+    idx: number,
+    excess: number,
+    targetY: number,
+    dhAbs: number,
+    outDirX = 0,
+    outDirZ = 0
+  ) => {
     const isCut = targetY < srcHeightsY[idx];
     if (isCut) {
       if (dhAbs > maxGradeDelta) return;
       const slopeRun = dhAbs * RETAINING_WALL_CUT_RUN_PER_M;
-      const effBlend = Math.min(maxShoulderM, Math.max(baseBlendW, slopeRun));
+      const effBlend = Math.min(maxCutShoulderM, Math.max(baseBlendW, slopeRun));
       if (excess >= effBlend) return;
       const f = smoothstep01(1 - excess / effBlend);
       const w = 1 / (excess * excess + 1.0);
@@ -2024,14 +2303,20 @@ export function gradeTerrainHeightsUnderRoads(
       blendWY[idx] += w * targetY;
       if (f > maxFalloff[idx]) maxFalloff[idx] = f;
     } else {
-      // Smart upward molding only considers gaps smaller than SMART_FILL_LARGE_GAP_M
-      if (dhAbs <= 0 || dhAbs >= SMART_FILL_LARGE_GAP_M) return;
-      const effBlend = Math.min(maxShoulderM, Math.max(4.5, dhAbs * 2.2));
+      // Allow candidate gaps up to SMART_FILL_TROUGH_MAX_GAP_M; per-vertex classification strictly
+      // restricts gaps >= SMART_FILL_LARGE_GAP_M to confirmed local urban troughs/depressions.
+      if (dhAbs <= 0 || dhAbs >= SMART_FILL_TROUGH_MAX_GAP_M) return;
+      const effBlend = Math.min(maxFillShoulderM, Math.max(6.5, dhAbs * 3.0));
       if (excess >= effBlend) return;
       const f = smoothstep01(1 - excess / effBlend);
       const w = 1 / (excess * excess + 1.0);
       fillW[idx] += w;
       fillWY[idx] += w * targetY;
+      const dLen = Math.hypot(outDirX, outDirZ);
+      if (dLen > 1e-4) {
+        fillDirX[idx] += (outDirX / dLen) * w;
+        fillDirZ[idx] += (outDirZ / dLen) * w;
+      }
       if (f > maxFillFalloff[idx]) maxFillFalloff[idx] = f;
     }
   };
@@ -2178,12 +2463,15 @@ export function gradeTerrainHeightsUnderRoads(
               inDilated[idx] = 1;
               if (targetY < minDilatedY[idx]) minDilatedY[idx] = targetY;
             } else {
-              accumulateShoulder(idx, 0, targetY, targetY - srcHeightsY[idx]);
+              const sideSign = lat >= 0 ? 1 : -1;
+              const opx = samePerp ? p0x * sideSign : (p0x + dpx * t) * sideSign;
+              const opz = samePerp ? p0z * sideSign : (p0z + dpz * t) * sideSign;
+              accumulateShoulder(idx, 0, targetY, targetY - srcHeightsY[idx], opx, opz);
             }
           } else if (targetY >= srcHeightsY[idx]) {
             // Measure upward fill from the real curb/sidewalk edge (fpHalfW) so the ground
             // rises right up to meet the sidewalk instead of leaving a dark gap.
-            accumulateShoulder(idx, dist - fpHalfW, targetY, targetY - srcHeightsY[idx]);
+            accumulateShoulder(idx, dist - fpHalfW, targetY, targetY - srcHeightsY[idx], dx, dz);
           } else if (dist > dilatedHalfW) {
             const excess = dist - dilatedHalfW;
             accumulateShoulder(idx, excess, targetY, srcHeightsY[idx] - targetY);
@@ -2347,10 +2635,10 @@ export function gradeTerrainHeightsUnderRoads(
               inDilated[idx] = 1;
               if (targetY < minDilatedY[idx]) minDilatedY[idx] = targetY;
             } else {
-              accumulateShoulder(idx, 0, targetY, targetY - srcHeightsY[idx]);
+              accumulateShoulder(idx, 0, targetY, targetY - srcHeightsY[idx], gx - j.centerX, gz - j.centerZ);
             }
           } else if (targetY >= srcHeightsY[idx]) {
-            accumulateShoulder(idx, sd - fpPad, targetY, targetY - srcHeightsY[idx]);
+            accumulateShoulder(idx, sd - fpPad, targetY, targetY - srcHeightsY[idx], gx - j.centerX, gz - j.centerZ);
           } else if (sd > dilatedPad) {
             const excess = sd - dilatedPad;
             accumulateShoulder(idx, excess, targetY, srcHeightsY[idx] - targetY);
@@ -2417,9 +2705,24 @@ export function gradeTerrainHeightsUnderRoads(
         continue;
       }
 
+      let isLinearWaterBank = false;
+      if (linearWaterMask != null) {
+        for (let dr = -1; dr <= 1 && !isLinearWaterBank; dr++) {
+          const rr = rz + dr;
+          if (rr < 0 || rr >= srcN) continue;
+          const rOff = rr * srcN;
+          for (let dc = -1; dc <= 1; dc++) {
+            const cc = cx + dc;
+            if (cc < 0 || cc >= srcN) continue;
+            if (linearWaterMask[rOff + cc] === 1) {
+              isLinearWaterBank = true;
+              break;
+            }
+          }
+        }
+      }
       const isWaterProtected =
-        (waterFloor != null && waterFloor[idx] > -Infinity) ||
-        (linearWaterMask != null && linearWaterMask[idx] === 1);
+        (waterFloor != null && waterFloor[idx] > -Infinity) || isLinearWaterBank;
       const sx = (srcHeightsY[idx + 1] - srcHeightsY[idx - 1]) / (2 * spacingM);
       const sz = (srcHeightsY[idx + srcN] - srcHeightsY[idx - srcN]) / (2 * spacingM);
       const localRawSlope = Math.sqrt(sx * sx + sz * sz);
@@ -2454,7 +2757,21 @@ export function gradeTerrainHeightsUnderRoads(
           const avgFillY = fillWY[idx] / fillW[idx];
           const gap = avgFillY - rawY;
           if (gap > 0) {
-            const fw = computeSmartRoadFillWeight(gap, localRawSlope, isWaterProtected);
+            const gx = -halfTile + cx * spacingM;
+            const gz = -halfTile + rz * spacingM;
+            const fillCtx = classifyDirectionalFillContext(
+              srcHeightsY,
+              srcN,
+              tileSizeM,
+              spacingM,
+              gx,
+              gz,
+              fillDirX[idx],
+              fillDirZ[idx],
+              avgFillY,
+              rawY
+            );
+            const fw = computeSmartRoadFillWeight(gap, localRawSlope, isWaterProtected, fillCtx);
             const fillDelta = gap * maxFillFalloff[idx] * fw;
             if (rawY + fillDelta > nextY) nextY = rawY + fillDelta;
           }
@@ -2639,14 +2956,22 @@ export function gradeTerrainHeightsUnderRoads(
     if (prof.isBridge || prof.road.roadClass > MAX_VEHICULAR_ROAD_CLASS) continue;
     const swPad = prof.road.roadClass >= 1 && prof.road.roadClass <= 3 ? SIDEWALK_WIDTH_M : 0;
     for (let k = 0; k < prof.count - 1; k++) {
-      const l0x = prof.xs[k] + prof.lOffX[k] + prof.perpX[k] * swPad;
-      const l0z = prof.zs[k] + prof.lOffZ[k] + prof.perpZ[k] * swPad;
-      const r0x = prof.xs[k] + prof.rOffX[k] - prof.perpX[k] * swPad;
-      const r0z = prof.zs[k] + prof.rOffZ[k] - prof.perpZ[k] * swPad;
-      const l1x = prof.xs[k + 1] + prof.lOffX[k + 1] + prof.perpX[k + 1] * swPad;
-      const l1z = prof.zs[k + 1] + prof.lOffZ[k + 1] + prof.perpZ[k + 1] * swPad;
-      const r1x = prof.xs[k + 1] + prof.rOffX[k + 1] - prof.perpX[k + 1] * swPad;
-      const r1z = prof.zs[k + 1] + prof.rOffZ[k + 1] - prof.perpZ[k + 1] * swPad;
+      const lOffX0 = prof.lOffX ? prof.lOffX[k] : prof.perpX[k] * prof.halfW;
+      const lOffZ0 = prof.lOffZ ? prof.lOffZ[k] : prof.perpZ[k] * prof.halfW;
+      const rOffX0 = prof.rOffX ? prof.rOffX[k] : -prof.perpX[k] * prof.halfW;
+      const rOffZ0 = prof.rOffZ ? prof.rOffZ[k] : -prof.perpZ[k] * prof.halfW;
+      const lOffX1 = prof.lOffX ? prof.lOffX[k + 1] : prof.perpX[k + 1] * prof.halfW;
+      const lOffZ1 = prof.lOffZ ? prof.lOffZ[k + 1] : prof.perpZ[k + 1] * prof.halfW;
+      const rOffX1 = prof.rOffX ? prof.rOffX[k + 1] : -prof.perpX[k + 1] * prof.halfW;
+      const rOffZ1 = prof.rOffZ ? prof.rOffZ[k + 1] : -prof.perpZ[k + 1] * prof.halfW;
+      const l0x = prof.xs[k] + lOffX0 + prof.perpX[k] * swPad;
+      const l0z = prof.zs[k] + lOffZ0 + prof.perpZ[k] * swPad;
+      const r0x = prof.xs[k] + rOffX0 - prof.perpX[k] * swPad;
+      const r0z = prof.zs[k] + rOffZ0 - prof.perpZ[k] * swPad;
+      const l1x = prof.xs[k + 1] + lOffX1 + prof.perpX[k + 1] * swPad;
+      const l1z = prof.zs[k + 1] + lOffZ1 + prof.perpZ[k + 1] * swPad;
+      const r1x = prof.xs[k + 1] + rOffX1 - prof.perpX[k + 1] * swPad;
+      const r1z = prof.zs[k + 1] + rOffZ1 - prof.perpZ[k + 1] * swPad;
       const ly0 = prof.leftYs[k];
       const ry0 = prof.rightYs[k];
       const ly1 = prof.leftYs[k + 1];
