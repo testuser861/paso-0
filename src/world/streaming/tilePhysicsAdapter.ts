@@ -2,6 +2,13 @@ import type { RoadNode, RoadSegment, StaticCollider } from '../../game/types';
 import { STREET_LAMP_LENS_HEIGHT_M } from '../../game/streetLamps';
 import { POLE_COLLISION_RADIUS, POLE_HEIGHT_M } from '../../game/trafficSignalPoles';
 import { dmToGameY, type RetainingWallSegment } from './aburraGeometry';
+import {
+  CATEDRAL_ATRIUM_RISE_M,
+  CATEDRAL_LAS_MERCEDES_OSM_ID,
+  CATEDRAL_SIDEWALK_ELEV_M,
+  buildCatedralExtraColliders,
+  resolveCatedralAxesFromPts,
+} from '../../game/catedralLayout';
 import type { AburraLatLng, TileData } from './types';
 
 const METERS_PER_DEG_LAT = 110574;
@@ -63,6 +70,22 @@ export function buildTileStaticColliders(
       pts,
       height: Math.max(2.6, b.heightDm * 0.1),
     });
+
+    if (b.osmId === CATEDRAL_LAS_MERCEDES_OSM_ID) {
+      const axes = resolveCatedralAxesFromPts(pts);
+      const streetY = dmToGameY(b.baseYdm) + CATEDRAL_SIDEWALK_ELEV_M;
+      out.push(
+        ...buildCatedralExtraColliders(
+          {
+            ...axes,
+            streetY,
+            floorY: streetY + CATEDRAL_ATRIUM_RISE_M,
+            buryY: streetY - 8.0,
+          },
+          `aburra-${tile.id}`
+        )
+      );
+    }
   }
 
   if (tile.streetLamps) {

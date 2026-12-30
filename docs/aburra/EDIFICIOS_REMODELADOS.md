@@ -6,13 +6,41 @@ Guía paso a paso para remodelar monumentos, torres icónicas, iglesias y edific
 
 ## 1. Edificios ya remodelados
 
-| Edificio / Iglesia | Tile | OSM ID | Módulo |
-| --- | --- | --- | --- |
-| Basílica Metropolitana de Medellín | `25_27` | `366050226` | `src/world/streaming/geometry/landmarks/basilicaMetropolitana.ts` |
-| Edificio Coltejer | `25_28` | `31973359` | `src/world/streaming/geometry/landmarks/edificioColtejer.ts` |
+| Edificio / Iglesia | Tile | OSM ID | Módulo | Piezas compartidas (`kit/`) |
+| --- | --- | --- | --- | --- |
+| Basílica Metropolitana de Medellín | `25_27` | `366050226` | `src/world/streaming/geometry/landmarks/basilicaMetropolitana.ts` | `core`, `openings`, `roofs`, `facade`, `props` |
+| Edificio Coltejer | `25_28` | `31973359` | `src/world/streaming/geometry/landmarks/edificioColtejer.ts` | `core`, `facade`, `props` |
+| Catedral Nuestra Señora de las Mercedes (Caldas) | `9_63` (+ Caldas clásico) | `431969846` | `src/world/streaming/geometry/landmarks/catedralLasMercedes.ts` | `core`, `openings`, `roofs`, `facade`, `props`, `surroundings`, `colliders` |
 
-> La fuente de verdad que marca un lugar como **Hecho** en el menú **Zona** es:
-> `src/world/streaming/geometry/landmarks/registry.ts` (`REMODELED_LANDMARK_OSM_IDS`).
+> La fuente de verdad que marca un lugar como **Hecho** en el menú **Zona** y enumera las categorías de piezas que usa cada edificio es:
+> `src/world/streaming/geometry/landmarks/registry.ts` (`REMODELED_LANDMARK_CATALOG` → deriva `REMODELED_LANDMARK_OSM_IDS`).
+
+---
+
+## 1.5. Sistema modular de piezas compartidas (`kit/`)
+
+Todos los edificios remodelados comparten un kit de piezas reutilizables bajo `src/world/streaming/geometry/landmarks/kit/` (importado desde `./kit`):
+
+| Módulo | Responsabilidad |
+| --- | --- |
+| `kit/core.ts` | Sistema local `LandmarkLocalFrame`, transformaciones (`toWorld`, `toWorldDir`), emisión con winding seguro (`pushArchTri`, `pushArchQuad`, `pushOrientedFastTri`, `pushOrientedFastQuad`), cajas, paneles, arcos frontales, discos y tambores octogonales. |
+| `kit/openings.ts` | Puertas y portales de madera (`emitWoodPortalDoor`), ventanas enmarcadas (`emitFramedWindow`), persianas (`emitLouverPanel`) y ventanales continuos (`emitRibbonWindowBand`). |
+| `kit/roofs.ts` | Cubiertas a dos aguas orientadas en `U`/`W` (`emitPitchedRoofU`, `emitPitchedRoofW`) y faldones laterales (`emitLeanToRoofU`). |
+| `kit/facade.ts` | Balaustradas (`emitBalustradeRun`), dentículos (`emitDentilCourse`) y fajas comerciales (`emitStorefrontBand`). |
+| `kit/props.ts` | Cruces (`emitCrossFinial`), urnas/remates (`emitUrnFinial`), relojes (`emitClockDial`), bancas de piedra (`emitStoneBench`), pendones (`emitHangingBanner`) y mástiles (`emitFlagpoleMast`). |
+| `kit/materials.ts` | Presets reales del shader `aMatParams` (`WALL_MATERIAL_PRESETS`) y detalles adosados a pared (`emitWallDownspout`, `emitWallMeterBox`, `emitWallShutterBox`, `emitWallSoclePlinth`). |
+| `kit/trafficSigns.ts` | Señales colombianas `SR-*`, `SP-*`, `SI-*` y placas de nomenclatura (`emitTrafficSign`). |
+| `kit/sidewalkDetails.ts` | Bolardos, materas, canecas, sumideros, tapas de alcantarilla, franja podotáctil y rebajes peatonales. |
+| `kit/roadDetails.ts` | Resaltos parabólicos, pasos cebra, cajas amarillas y estoperoles. |
+| `kit/buildingRules.ts` | Reglas de ubicación de elementos de edificios/casas según tipología, OSM y Google 2.5D. |
+| `kit/catalog.ts` | Catálogo unificado de ubicación típica (`ASSET_PLACEMENT_CATALOG`) para futuros algoritmos. |
+| `kit/index.ts` | Exportación unificada del kit. |
+
+> **Guía ampliada de almacenamiento, reglas de ubicación y vegetación desde imagen:**
+> Ver `docs/aburra/SISTEMA_ASSETS_Y_CATALOGO.md` y `src/game3d/trees/vegetationCatalog.ts`.
+>
+> **Regla de mejora acumulativa (entre cuentas y prompts):**
+> Cuando un prompt pida mejorar un elemento reutilizable (puertas, ventanas, techos, balaustradas, cruces, relojes, bancas, señales, detalles de acera, resaltos o especies vegetales), **actualiza primero la función correspondiente en `kit/`** (o `vegetationCatalog.ts` para árboles/plantas desde imagen) en lugar de duplicarla dentro de un solo monumento. Así la mejora queda almacenada de forma reutilizable sin aplicar cambios no solicitados al resto del mapa.
 
 ---
 
@@ -79,15 +107,20 @@ En `src/world/streaming/geometry/propsAndBuildings.ts`:
 2. En `buildBuildingsNearData`, **difiere** la emisión de los monumentos (igual que `deferredBasilicas` y `deferredColtejers`) hasta **después** del bucle normal de edificios. Así su `trim` nunca agota `MAX_TILE_TRIM_FLOATS` ni deja sin molduras a los edificios vecinos del mismo tile.
 3. En `buildBuildingsMidSimpleData`, despacha `<NOMBRE>_OSM_ID` hacia `emit<Nombre>Mid(b, buf, gradedGrid, tileSizeM)`.
 
-### Paso 4: Marcarlo como **Hecho** en el dropdown del menú **Zona**
-Abre `src/world/streaming/geometry/landmarks/registry.ts` y agrega `<NOMBRE>_OSM_ID` al `Set`:
+### Paso 4: Registrar en `REMODELED_LANDMARK_CATALOG` (menú **Zona**)
+Abre `src/world/streaming/geometry/landmarks/registry.ts` y agrega la entrada en `REMODELED_LANDMARK_CATALOG` indicando su `osmId`, `name`, `tile`, `module` y las categorías `parts` que utiliza (`core`, `openings`, `roofs`, `facade`, `props`, `surroundings`, `colliders`). `REMODELED_LANDMARK_OSM_IDS` se deriva automáticamente del catálogo:
 
 ```ts
-export const REMODELED_LANDMARK_OSM_IDS: ReadonlySet<number> = new Set<number>([
-  BASILICA_METROPOLITANA_OSM_ID,
-  EDIFICIO_COLTEJER_OSM_ID,
-  // <NOMBRE>_OSM_ID,
-]);
+export const REMODELED_LANDMARK_CATALOG: readonly RemodeledLandmarkEntry[] = [
+  // ...
+  {
+    osmId: <NOMBRE>_OSM_ID,
+    name: '<Nombre visible>',
+    tile: '<ix>_<iz>',
+    module: 'src/world/streaming/geometry/landmarks/<nombreEdificio>.ts',
+    parts: ['core', 'openings', 'roofs', 'facade', 'props'],
+  },
+];
 ```
 
 Con esto, `src/components/LabLandmarksDropdown.tsx` automáticamente:

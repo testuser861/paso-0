@@ -268,6 +268,12 @@ import {
   emitBasilicaMetropolitanaNear,
 } from './landmarks/basilicaMetropolitana';
 import {
+  CATEDRAL_LAS_MERCEDES_OSM_ID,
+  CATEDRAL_LAS_MERCEDES_SURROUNDING_OSM_IDS,
+  emitCatedralLasMercedesMid,
+  emitCatedralLasMercedesNear,
+} from './landmarks/catedralLasMercedes';
+import {
   EDIFICIO_COLTEJER_OSM_ID,
   emitEdificioColtejerMid,
   emitEdificioColtejerNear,
@@ -982,6 +988,7 @@ export function buildBuildingsNearData(
 
   const deferredBasilicas: TileBuilding[] = [];
   const deferredColtejers: TileBuilding[] = [];
+  const deferredCatedrales: TileBuilding[] = [];
   for (let i = 0; i < clipped.length; i++) {
     const entry = clipped[i];
     if (entry.wasOmitted || entry.pieces.length === 0) continue;
@@ -992,6 +999,13 @@ export function buildBuildingsNearData(
     }
     if (b.osmId === EDIFICIO_COLTEJER_OSM_ID) {
       deferredColtejers.push(b);
+      continue;
+    }
+    if (b.osmId === CATEDRAL_LAS_MERCEDES_OSM_ID) {
+      deferredCatedrales.push(b);
+      continue;
+    }
+    if (CATEDRAL_LAS_MERCEDES_SURROUNDING_OSM_IDS.has(b.osmId)) {
       continue;
     }
     const isOb = b.source === 'google_ob';
@@ -1169,6 +1183,9 @@ export function buildBuildingsNearData(
   for (let i = 0; i < deferredColtejers.length; i++) {
     emitEdificioColtejerNear(deferredColtejers[i], wallsBuf, trimBuf, roofBuf, gradedGrid, tileSizeM);
   }
+  for (let i = 0; i < deferredCatedrales.length; i++) {
+    emitCatedralLasMercedesNear(deferredCatedrales[i], wallsBuf, trimBuf, roofBuf, gradedGrid, tileSizeM);
+  }
 
   return {
     walls: finalizeLayerBuf(wallsBuf, true),
@@ -1296,6 +1313,15 @@ export function buildBuildingsMidSimpleData(
       b.osmId === EDIFICIO_COLTEJER_OSM_ID &&
       emitEdificioColtejerMid(b, buf, gradedGrid, tileSizeM)
     ) {
+      continue;
+    }
+    if (
+      b.osmId === CATEDRAL_LAS_MERCEDES_OSM_ID &&
+      emitCatedralLasMercedesMid(b, buf, gradedGrid, tileSizeM)
+    ) {
+      continue;
+    }
+    if (CATEDRAL_LAS_MERCEDES_SURROUNDING_OSM_IDS.has(b.osmId)) {
       continue;
     }
     const rawBaseGameY = dmToGameY(b.baseYdm);

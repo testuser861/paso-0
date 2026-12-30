@@ -3,10 +3,20 @@ import type { DecodedHeightGrid, TileBuilding } from '../../types';
 import {
   BUILDING_BURY_DEPTH_M,
   dmToGameY,
-  pushFastTri,
   type FastLayerBuffer,
 } from '../common';
 import { sampleLocalTileHeightY } from '../terrain';
+import {
+  pushArchQuad as kitPushArchQuad,
+  pushArchTri as kitPushArchTri,
+  pushOrientedFastQuad as kitPushOrientedFastQuad,
+  pushOrientedFastTri as kitPushOrientedFastTri,
+  toWorld,
+  toWorldDir,
+  type LandmarkLocalFrame,
+  type RGB,
+  type Vec3,
+} from './kit';
 
 /** OSM way ID for the Basílica Metropolitana de Medellín (tile 25_27, Parque Bolívar). */
 export const BASILICA_METROPOLITANA_OSM_ID = 366050226;
@@ -44,48 +54,13 @@ const C_DOOR: readonly [number, number, number] = [0.18, 0.12, 0.08];
 const C_CLOCK_DIAL: readonly [number, number, number] = [0.15, 0.18, 0.21];
 const C_GOLD: readonly [number, number, number] = [0.86, 0.72, 0.40];
 
-type RGB = readonly [number, number, number];
-
-interface LocalFrame {
-  ox: number;
-  oz: number;
-  /** Unit width axis (West -> East along front facade edge 13 -> 0). */
-  ux: number;
-  uz: number;
-  /** Unit depth axis (South/front Parque Bolívar -> North/back Calle 57). */
-  wx: number;
-  wz: number;
-  floorY: number;
-  buryY: number;
-}
-
-interface Vec3 {
-  x: number;
-  y: number;
-  z: number;
-}
-
-function toWorld(frame: LocalFrame, u: number, yRel: number, w: number): Vec3 {
-  return {
-    x: frame.ox + frame.ux * u + frame.wx * w,
-    y: frame.floorY + yRel,
-    z: frame.oz + frame.uz * u + frame.wz * w,
-  };
-}
-
-function toWorldDir(frame: LocalFrame, du: number, dy: number, dw: number): Vec3 {
-  const x = frame.ux * du + frame.wx * dw;
-  const y = dy;
-  const z = frame.uz * du + frame.wz * dw;
-  const len = Math.hypot(x, y, z) || 1;
-  return { x: x / len, y: y / len, z: z / len };
-}
+type LocalFrame = LandmarkLocalFrame;
 
 function shadeFactorForNormal(n: Vec3): number {
   return 0.88 + 0.12 * Math.abs(n.x) + (n.y > 0.3 ? 0.06 : n.y < -0.3 ? -0.14 : 0);
 }
 
-/** Pushes an outward-oriented triangle into an `ArchLayerBuffer` with automatic CCW winding enforcement. */
+/** Thin wrapper around `kit.pushArchTri` preserving Basílica brick defaults and face shading. */
 function pushArchTri(
   buf: ArchLayerBuffer,
   a: Vec3,
@@ -105,40 +80,7 @@ function pushArchTri(
   styleNorm = BRICK_STYLE_NORM,
   seed = BRICK_SEED
 ): void {
-  const e1x = b.x - a.x;
-  const e1y = b.y - a.y;
-  const e1z = b.z - a.z;
-  const e2x = c.x - a.x;
-  const e2y = c.y - a.y;
-  const e2z = c.z - a.z;
-  const cx = e1y * e2z - e1z * e2y;
-  const cy = e1z * e2x - e1x * e2z;
-  const cz = e1x * e2y - e1y * e2x;
-  const flip = cx * n.x + cy * n.y + cz * n.z < 0;
-
-  const p1 = flip ? c : b;
-  const p2 = flip ? b : c;
-  const u1 = flip ? cu : bu;
-  const v1 = flip ? cv : bv;
-  const u2 = flip ? bu : cu;
-  const v2 = flip ? bv : cv;
-  const ao1 = flip ? aoC : aoB;
-  const ao2 = flip ? aoB : aoC;
-
-  const sh = shadeFactorForNormal(n);
-  const r = col[0] * sh;
-  const g = col[1] * sh;
-  const bl = col[2] * sh;
-
-  buf.pos.push(a.x, a.y, a.z, p1.x, p1.y, p1.z, p2.x, p2.y, p2.z);
-  buf.norm.push(n.x, n.y, n.z, n.x, n.y, n.z, n.x, n.y, n.z);
-  buf.uv.push(au, av, u1, v1, u2, v2);
-  buf.col.push(
-    r * aoA, g * aoA, bl * aoA,
-    r * ao1, g * ao1, bl * ao1,
-    r * ao2, g * ao2, bl * ao2
-  );
-  buf.matParams.push(styleNorm, seed, styleNorm, seed, styleNorm, seed);
+  kitPushArchTri(buf, a, b, c, n, au, av, bu, bv, cu, cv, col, aoA, aoB, aoC, styleNorm, seed, shadeFactorForNormal(n));
 }
 
 function pushArchQuad(
@@ -158,12 +100,10 @@ function pushArchQuad(
   styleNorm = BRICK_STYLE_NORM,
   seed = BRICK_SEED
 ): void {
-  // a = bottom-left, b = bottom-right, c = top-right, d = top-left
-  pushArchTri(buf, a, b, c, n, u0, v0, u1, v0, u1, v1, col, ao0, ao0, ao1, styleNorm, seed);
-  pushArchTri(buf, a, c, d, n, u0, v0, u1, v1, u0, v1, col, ao0, ao1, ao1, styleNorm, seed);
+  kitPushArchQuad(buf, a, b, c, d, n, u0, v0, u1, v1, col, ao0, ao1, styleNorm, seed, shadeFactorForNormal(n));
 }
 
-/** Pushes an outward-oriented triangle into a `FastLayerBuffer` (used for terracotta roofs & mid LOD). */
+/** Thin wrapper around `kit.pushOrientedFastTri` preserving Basílica face shading. */
 function pushFastOrientedTri(
   buf: FastLayerBuffer,
   a: Vec3,
@@ -178,25 +118,7 @@ function pushFastOrientedTri(
   cv: number,
   col: RGB
 ): void {
-  const e1x = b.x - a.x;
-  const e1y = b.y - a.y;
-  const e1z = b.z - a.z;
-  const e2x = c.x - a.x;
-  const e2y = c.y - a.y;
-  const e2z = c.z - a.z;
-  const cx = e1y * e2z - e1z * e2y;
-  const cy = e1z * e2x - e1x * e2z;
-  const cz = e1x * e2y - e1y * e2x;
-  const flip = cx * n.x + cy * n.y + cz * n.z < 0;
-  const sh = shadeFactorForNormal(n);
-  const r = col[0] * sh;
-  const g = col[1] * sh;
-  const bl = col[2] * sh;
-  if (flip) {
-    pushFastTri(buf, a.x, a.y, a.z, c.x, c.y, c.z, b.x, b.y, b.z, n.x, n.y, n.z, au, av, cu, cv, bu, bv, r, g, bl);
-  } else {
-    pushFastTri(buf, a.x, a.y, a.z, b.x, b.y, b.z, c.x, c.y, c.z, n.x, n.y, n.z, au, av, bu, bv, cu, cv, r, g, bl);
-  }
+  kitPushOrientedFastTri(buf, a, b, c, n, au, av, bu, bv, cu, cv, col, shadeFactorForNormal(n));
 }
 
 function pushFastQuad(
@@ -212,8 +134,7 @@ function pushFastQuad(
   v1: number,
   col: RGB
 ): void {
-  pushFastOrientedTri(buf, a, b, c, n, u0, v0, u1, v0, u1, v1, col);
-  pushFastOrientedTri(buf, a, c, d, n, u0, v0, u1, v1, u0, v1, col);
+  kitPushOrientedFastQuad(buf, a, b, c, d, n, u0, v0, u1, v1, col, shadeFactorForNormal(n));
 }
 
 /** Adds an axis-aligned box in local church coordinates `(u, yRel, w)` into an `ArchLayerBuffer`. */

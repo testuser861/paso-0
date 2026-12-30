@@ -15,6 +15,14 @@ import {
 import type { MapDefinition, MapPoi, MapSignalizedNode } from './mapDefinition';
 import { queryRampRiseAtXZ as getRampRiseAtXZ } from './rampHeight';
 import { StaticColliderIndex } from './staticColliderIndex';
+import {
+  CATEDRAL_ATRIUM_RISE_M,
+  CATEDRAL_SIDEWALK_ELEV_M,
+  buildCatedralExtraColliders,
+  resolveCatedralAxesFromPts,
+  sampleCatedralWalkableSurfaceY,
+  type CatedralLayoutFrame,
+} from './catedralLayout';
 import type {
   BuildingFootprint,
   BuildingStyle,
@@ -1504,11 +1512,16 @@ export function surfaceHeightAtXZ(x: number, z: number, refY?: number): number {
   const rampRise = getRampRiseAtXZ(x, z);
   if (dynamicSurfaceProvider) {
     if (dynamicSurfaceProvider.sampleSurfaceInPlace(x, z, refY, _dynSurfScratch)) {
+      let dynY = _dynSurfScratch.y;
+      if (aburraCatedralFrame) {
+        const catY = sampleCatedralWalkableSurfaceY(aburraCatedralFrame, x, z, false);
+        if (catY !== null && catY > dynY) dynY = catY;
+      }
       if (rampRise > 0) {
         const rampY = groundHeightAtXZ(x, z) + rampRise;
-        return rampY > _dynSurfScratch.y ? rampY : _dynSurfScratch.y;
+        return rampY > dynY ? rampY : dynY;
       }
-      return _dynSurfScratch.y;
+      return dynY;
     }
   }
   const baseY = groundHeightAtXZ(x, z);
@@ -1545,6 +1558,11 @@ export function surfaceHeightAtXZ(x: number, z: number, refY?: number): number {
       }
       if (inPark && surfY === baseY) surfY = baseY + SURFACE_PARK_HEIGHT;
     }
+  }
+
+  if (!dynamicSurfaceProvider && CALDAS_CATEDRAL_LAYOUT_FRAME) {
+    const catY = sampleCatedralWalkableSurfaceY(CALDAS_CATEDRAL_LAYOUT_FRAME, x, z, true);
+    if (catY !== null && catY > surfY) surfY = catY;
   }
 
   return rampY > surfY ? rampY : surfY;
@@ -2097,6 +2115,30 @@ function buildRealCaldasBuildings(): BuildingFootprint[] {
 export const CALDAS_BUILDINGS: BuildingFootprint[] = buildRealCaldasBuildings();
 
 /**
+ * Cached cathedral layout frame for Caldas clásico (shared between walkable stairs/ramp/atrium
+ * surfaceHeightAtXZ queries, static extra colliders, and seamless sidewalk promenade geometry).
+ */
+export const CALDAS_CATEDRAL_LAYOUT_FRAME: CatedralLayoutFrame | null = (() => {
+  const cat = CALDAS_BUILDINGS.find((b) => b.id === 'bldg-catedral');
+  if (!cat || !cat.polygon || cat.polygon.length < 4) return null;
+  const axes = resolveCatedralAxesFromPts(cat.polygon);
+  const streetBaseY = caldasGroundHeightAtXZ(axes.ox, axes.oz);
+  const streetY = streetBaseY + CATEDRAL_SIDEWALK_ELEV_M;
+  const floorY = streetY + CATEDRAL_ATRIUM_RISE_M;
+  return {
+    ...axes,
+    floorY,
+    streetY,
+    buryY: streetBaseY - 6.8,
+  };
+})();
+
+let aburraCatedralFrame: CatedralLayoutFrame | null = null;
+export function setAburraCatedralLayoutFrame(frame: CatedralLayoutFrame | null): void {
+  aburraCatedralFrame = frame;
+}
+
+/**
  * Real offline 1:1 Caldas POIs & landmarks built directly from REAL_CALDAS_POIS.
  */
 export const CALDAS_OFFLINE_PLACES: CaldasPlace[] = REAL_CALDAS_POIS.map(
@@ -2177,6 +2219,11 @@ function buildStaticColliders(): StaticCollider[] {
     { kind: 'circle', id: 'prop-fountain', x: 9.5, z: 12.5, radius: 2.7, height: 1.4 },
     { kind: 'box', id: 'prop-caldas-sign', x: 10.5, z: -21.5, halfW: 3.1, halfD: 0.9, height: 2.2 }
   );
+
+  // Remodeled Catedral block colliders (Centro Comercial Caldas infill, ramp balustrade wall, atrium benches)
+  if (CALDAS_CATEDRAL_LAYOUT_FRAME) {
+    colliders.push(...buildCatedralExtraColliders(CALDAS_CATEDRAL_LAYOUT_FRAME, 'caldas'));
+  }
 
   return colliders;
 }

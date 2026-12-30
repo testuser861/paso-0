@@ -8,6 +8,14 @@ import {
 } from '../game/caldasRealMapData';
 import { getActiveMap } from '../game/activeMap';
 import {
+  CATEDRAL_LAS_MERCEDES_OSM_ID,
+  CATEDRAL_LAS_MERCEDES_SURROUNDING_OSM_IDS,
+  emitCatedralLasMercedesNear,
+} from '../world/streaming/geometry/landmarks/catedralLasMercedes';
+import { makeFastLayerBuf } from '../world/streaming/geometry/common';
+import { getCaldasCatedralPromenadePoly } from '../game/catedralLayout';
+import {
+  CALDAS_CATEDRAL_LAYOUT_FRAME,
   MEDELLIN_RIVER_SURFACE_OFFSET,
   PARQUE_PRINCIPAL_POLY,
   SURFACE_PARK_HEIGHT,
@@ -928,6 +936,18 @@ export function createCaldasWorldProps3D(
     );
   }
 
+  // Seamless joined cobblestone promenade connecting Catedral Nuestra Señora de las Mercedes
+  // and its flanking block directly to Carrera 50's raised brick sidewalk (eliminates grass gap).
+  if (CALDAS_CATEDRAL_LAYOUT_FRAME) {
+    pushPolygonIntoEnvChunks(
+      getCaldasCatedralPromenadePoly(CALDAS_CATEDRAL_LAYOUT_FRAME),
+      SURFACE_SIDEWALK_HEIGHT - 0.002,
+      4.5,
+      'sidewalk',
+      true
+    );
+  }
+
   // Shared environment materials
   const riverBankMat = track(new THREE.MeshStandardMaterial({ color: 0x78716c, roughness: 0.92 }));
   const riverWaterMat = track(
@@ -1307,8 +1327,14 @@ export function createCaldasWorldProps3D(
   const cZoc = new THREE.Color();
   const cRoof = new THREE.Color();
 
+  const remodeledCaldasIds = new Set<string>(['bldg-catedral']);
+  for (const osmId of CATEDRAL_LAS_MERCEDES_SURROUNDING_OSM_IDS) {
+    remodeledCaldasIds.add(`bldg-${osmId}`);
+  }
+
   for (let i = 0; i < mapBuildings.length; i++) {
     const b = mapBuildings[i];
+    if (remodeledCaldasIds.has(b.id)) continue;
     const rawPts = b.polygon;
     if (!rawPts || rawPts.length < 3) continue;
 
@@ -2050,116 +2076,82 @@ export function createCaldasWorldProps3D(
   benchesInst.instanceMatrix.needsUpdate = true;
   parkGroup.add(benchesInst);
 
-  // 4B. Catedral Nuestra Señora de las Mercedes (batched twin towers by shared material)
+  // 4B. Catedral Nuestra Señora de las Mercedes + photo-referenced Parque Principal block
+  //     (shared exact geometry builder with Aburrá streaming tile 9_63)
   const catedralBldg = mapBuildings.find((b) => b.id === 'bldg-catedral');
-  if (catedralBldg) {
-    const cx = catedralBldg.x;
-    const cz = catedralBldg.z;
-    const cy = groundHeightAtXZ(cx, cz);
-    const catGroup = new THREE.Group();
-    catGroup.position.set(cx, cy, cz);
-
-    const catTrimMat = track(
-      enhanceBuildingMaterial(
-        new THREE.MeshStandardMaterial({
-          color: 0xd6c3a5,
-          map: textures.trimMap,
-          bumpMap: textures.trimBump,
-          bumpScale: 0.045,
-          roughnessMap: textures.trimRoughness,
-          roughness: 0.62,
-        }),
-        {
-          cavityAo: 0.36,
-          vertexAoIndirectBoost: 0.42,
-          groundBounceStrength: 0.44,
-          microBumpStrength: 0,
-          useStyleAttribute: false,
-          weathering: false,
-          lighting: buildingLighting,
-        }
-      )
-    );
-    const darkArchMat = track(new THREE.MeshStandardMaterial({ color: 0x1f2937, roughness: 0.85 }));
-
-    const catTowers: THREE.BufferGeometry[] = [];
-    const catBelfries: THREE.BufferGeometry[] = [];
-    const catArches: THREE.BufferGeometry[] = [];
-    const catSpires: THREE.BufferGeometry[] = [];
-    const catCrosses: THREE.BufferGeometry[] = [];
-
-    for (const tz of [-9.5, 9.5]) {
-      const tGeo = new THREE.BoxGeometry(6.2, 26, 6.2);
-      tGeo.translate(11.5, 13.0, tz);
-      catTowers.push(normalizeForMerge(tGeo));
-
-      // Stepped classical cornices, mid-shaft belt courses & stone plinth bases on Catedral twin towers
-      for (const [cyBand, bw, bh] of [
-        [1.1, 6.9, 1.4],
-        [8.5, 6.65, 0.55],
-        [16.8, 6.75, 0.62],
-        [25.6, 7.15, 0.75],
-        [26.25, 6.6, 0.35],
-        [31.1, 5.75, 0.55],
-      ] as const) {
-        const band = new THREE.BoxGeometry(bw, bh, bw);
-        band.translate(11.5, cyBand, tz);
-        catBelfries.push(normalizeForMerge(band));
-      }
-
-      // Corner pilasters on each bell tower
-      for (const pxOff of [-3.05, 3.05]) {
-        for (const pzOff of [-3.05, 3.05]) {
-          const pil = new THREE.BoxGeometry(0.45, 24.4, 0.45);
-          pil.translate(11.5 + pxOff, 13.4, tz + pzOff);
-          catBelfries.push(normalizeForMerge(pil));
-        }
-      }
-
-      const bGeo = new THREE.BoxGeometry(5.0, 5.8, 5.0);
-      bGeo.translate(11.5, 28.2, tz);
-      catBelfries.push(normalizeForMerge(bGeo));
-
-      const aGeo = new THREE.BoxGeometry(5.2, 2.8, 2.0);
-      aGeo.translate(11.5, 28.0, tz);
-      catArches.push(normalizeForMerge(aGeo));
-
-      const sGeo = new THREE.ConeGeometry(2.7, 5.5, 8);
-      sGeo.translate(11.5, 33.8, tz);
-      catSpires.push(normalizeForMerge(sGeo));
-
-      const cvGeo = new THREE.BoxGeometry(0.3, 2.4, 0.3);
-      cvGeo.translate(11.5, 37.4, tz);
-      catCrosses.push(normalizeForMerge(cvGeo));
-
-      const chGeo = new THREE.BoxGeometry(0.3, 0.3, 1.4);
-      chGeo.translate(11.5, 37.9, tz);
-      catCrosses.push(normalizeForMerge(chGeo));
+  if (catedralBldg && catedralBldg.polygon && catedralBldg.polygon.length >= 4) {
+    const polyDm: number[] = [];
+    for (const [px, pz] of catedralBldg.polygon) {
+      polyDm.push(Math.round(px * 10), Math.round(pz * 10));
     }
+    const stubTileBldg = {
+      osmId: CATEDRAL_LAS_MERCEDES_OSM_ID,
+      styleCode: 3,
+      floors: 3,
+      heightDm: Math.round(catedralBldg.height * 10),
+      baseYdm: Math.round(groundHeightAtXZ(catedralBldg.x, catedralBldg.z) * 10),
+      name: 'Catedral Nuestra Señora de las Mercedes',
+      polyDm,
+    };
+    const makeArchBuf = (): ArchLayerBuffer => ({
+      pos: [],
+      norm: [],
+      uv: [],
+      col: [],
+      matParams: [],
+    });
+    const catWallsBuf = makeArchBuf();
+    const catTrimBuf = makeArchBuf();
+    const catRoofBuf = makeFastLayerBuf(1024);
 
-    const catTowerMesh = new THREE.Mesh(track(mergeGeometries(catTowers, false)), whiteStuccoMat);
-    catTowerMesh.castShadow = true;
-    catTowerMesh.receiveShadow = true;
-    for (const g of catTowers) g.dispose();
-    const catBelfryMesh = new THREE.Mesh(track(mergeGeometries(catBelfries, false)), catTrimMat);
-    catBelfryMesh.castShadow = true;
-    catBelfryMesh.receiveShadow = true;
-    for (const g of catBelfries) g.dispose();
-    const catArchMesh = new THREE.Mesh(track(mergeGeometries(catArches, false)), darkArchMat);
-    for (const g of catArches) g.dispose();
-    const catSpireMesh = new THREE.Mesh(track(mergeGeometries(catSpires, false)), clayRoofMat);
-    catSpireMesh.castShadow = true;
-    for (const g of catSpires) g.dispose();
-    const catCrossMesh = new THREE.Mesh(track(mergeGeometries(catCrosses, false)), goldMat);
-    for (const g of catCrosses) g.dispose();
-
-    const roseWin = new THREE.Mesh(
-      track(new THREE.CylinderGeometry(2.2, 2.2, 0.5, 16)),
-      track(new THREE.MeshStandardMaterial({ color: 0x1e3a8a, emissive: 0x2563eb, emissiveIntensity: 0.45 }))
+    emitCatedralLasMercedesNear(
+      stubTileBldg,
+      catWallsBuf,
+      catTrimBuf,
+      catRoofBuf,
+      undefined,
+      500,
+      (lx, lz) => groundHeightAtXZ(lx, lz)
     );
-    roseWin.rotation.z = Math.PI / 2;
-    roseWin.position.set(14.6, 13.5, 0);
-    catGroup.add(catTowerMesh, catBelfryMesh, catArchMesh, catSpireMesh, catCrossMesh, roseWin);
+
+    const makeArchGeo = (buf: ArchLayerBuffer, includeMatParams: boolean): THREE.BufferGeometry => {
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(buf.pos, 3));
+      geo.setAttribute('normal', new THREE.Float32BufferAttribute(buf.norm, 3));
+      geo.setAttribute('uv', new THREE.Float32BufferAttribute(buf.uv, 2));
+      geo.setAttribute('color', new THREE.Float32BufferAttribute(buf.col, 3));
+      if (includeMatParams) {
+        geo.setAttribute('aMatParams', new THREE.Float32BufferAttribute(buf.matParams, 2));
+      }
+      geo.computeBoundingSphere();
+      return track(geo);
+    };
+
+    const catGroup = new THREE.Group();
+    if (catWallsBuf.pos.length > 0) {
+      const wallsMesh = new THREE.Mesh(makeArchGeo(catWallsBuf, true), wallMat);
+      wallsMesh.castShadow = true;
+      wallsMesh.receiveShadow = true;
+      catGroup.add(wallsMesh);
+    }
+    if (catTrimBuf.pos.length > 0) {
+      const trimMesh = new THREE.Mesh(makeArchGeo(catTrimBuf, false), trimMat);
+      trimMesh.castShadow = true;
+      trimMesh.receiveShadow = true;
+      catGroup.add(trimMesh);
+    }
+    if (catRoofBuf.vCount > 0) {
+      const rGeo = new THREE.BufferGeometry();
+      rGeo.setAttribute('position', new THREE.BufferAttribute(catRoofBuf.pos.subarray(0, catRoofBuf.vCount * 3), 3));
+      rGeo.setAttribute('normal', new THREE.BufferAttribute(catRoofBuf.norm.subarray(0, catRoofBuf.vCount * 3), 3));
+      rGeo.setAttribute('uv', new THREE.BufferAttribute(catRoofBuf.uv.subarray(0, catRoofBuf.vCount * 2), 2));
+      rGeo.setAttribute('color', new THREE.BufferAttribute(catRoofBuf.col.subarray(0, catRoofBuf.vCount * 3), 3));
+      rGeo.computeBoundingSphere();
+      const roofsMesh = new THREE.Mesh(track(rGeo), roofMat);
+      roofsMesh.castShadow = true;
+      roofsMesh.receiveShadow = true;
+      catGroup.add(roofsMesh);
+    }
     worldGroup.add(catGroup);
   }
 

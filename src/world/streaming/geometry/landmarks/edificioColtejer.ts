@@ -7,6 +7,12 @@ import {
   type FastLayerBuffer,
 } from '../common';
 import { sampleLocalTileHeightY } from '../terrain';
+import {
+  emitBox,
+  emitFlagpoleMast,
+  toWorld as kitToWorld,
+  type LandmarkLocalFrame,
+} from './kit';
 
 /** OSM way ID for Edificio Coltejer (tile 25_28, Calle 52 #47-42 / Junín). */
 export const EDIFICIO_COLTEJER_OSM_ID = 31973359;
@@ -69,21 +75,8 @@ export interface ColtejerFlagAnchor {
 
 const SMOOTH_STYLE = 0; // clean modernist concrete / metal (no brick relief)
 
-interface ColtejerFrame {
-  /** Origin at midpoint of the tower's South end wall (t = 0, s = 0). */
-  ox: number;
-  oz: number;
-  /** Unit vector across the white end wall (West -> East, toward Oriental). */
-  ux: number;
-  uz: number;
-  /** Unit vector along the broad dark-ribbed curtain wall (South -> North, toward Basílica). */
-  wx: number;
-  wz: number;
-  /** Grounded floor datum Y (game-space meters). */
-  floorY: number;
-  /** Foundation bury depth Y (game-space meters). */
-  buryY: number;
-}
+/** Coltejer frame uses the shared `LandmarkLocalFrame` with `u = t` (end wall) and `w = s` (curtain wall). */
+type ColtejerFrame = LandmarkLocalFrame;
 
 /**
  * Computes the tapered slab cross-section at height `y` above `floorY` (0..TOWER_BODY_H).
@@ -98,11 +91,8 @@ function slabBoundsAt(y: number): { tHalf: number; s0: number; s1: number } {
 }
 
 function toWorld(frame: ColtejerFrame, t: number, y: number, s: number): [number, number, number] {
-  return [
-    frame.ox + frame.ux * t + frame.wx * s,
-    frame.floorY + y,
-    frame.oz + frame.uz * t + frame.wz * s,
-  ];
+  const p = kitToWorld(frame, t, y, s);
+  return [p.x, p.y, p.z];
 }
 
 function pushTri(
@@ -489,16 +479,17 @@ function emitCrownWingHalf(
   }
 }
 
-/** Emits a crisp metallic flagpole mast + finial mounted on the crown spine. */
+/** Emits a crisp metallic flagpole mast + finial mounted on the crown spine via shared `kit`. */
 function emitFlagpole(
   trimBuf: ArchLayerBuffer,
   frame: ColtejerFrame,
   sCenter: number
 ): void {
-  // Slender metallic mast anchored into the mechanical penthouse slab
-  addLocalBox(trimBuf, frame, -0.16, 0.16, SPINE_TOP_H - 1.2, FLAGPOLE_TOP_H, sCenter - 0.16, sCenter + 0.16, C_METAL);
-  // Small ball finial
-  addLocalBox(trimBuf, frame, -0.32, 0.32, FLAGPOLE_TOP_H, FLAGPOLE_TOP_H + 0.65, sCenter - 0.32, sCenter + 0.32, C_METAL);
+  emitFlagpoleMast(trimBuf, frame, 0, sCenter, SPINE_TOP_H - 1.2, FLAGPOLE_TOP_H, C_METAL, 0.16);
+  emitBox(trimBuf, frame, -0.32, 0.32, FLAGPOLE_TOP_H, FLAGPOLE_TOP_H + 0.65, sCenter - 0.32, sCenter + 0.32, C_METAL, {
+    bottom: true,
+    seed: 0.21,
+  });
 }
 
 /**

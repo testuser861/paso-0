@@ -1,5 +1,9 @@
 import * as THREE from 'three';
-import { setDynamicSurfaceProvider, setDynamicSurfaceRoadSegments } from '../game/geo';
+import { setAburraCatedralLayoutFrame, setDynamicSurfaceProvider, setDynamicSurfaceRoadSegments } from '../game/geo';
+import {
+  CATEDRAL_LAS_MERCEDES_OSM_ID,
+  resolveCatedralLasMercedesFrame,
+} from '../world/streaming/geometry/landmarks/catedralLasMercedes';
 import { setDynamicDrivableSegments } from '../game/populationStreaming';
 import { StaticColliderIndex } from '../game/staticColliderIndex';
 import { shouldBuildingChunkCastShadow } from '../game/buildingShadowCull';
@@ -2420,6 +2424,19 @@ export class AburraStreamingWorld {
         bundle.ring === 'near' ? bundle.retainingWallSegments : undefined;
       this.colliderIndex.insertTile(key, buildTileStaticColliders(tile, retainingWallSegments));
       hasColliders = true;
+      const catBldg = tile.buildings.find((b) => b.osmId === CATEDRAL_LAS_MERCEDES_OSM_ID);
+      if (catBldg) {
+        const localFrame = resolveCatedralLasMercedesFrame(
+          catBldg,
+          this.streamer.getHeightGrid(key) ?? undefined,
+          manifest.tileSize
+        );
+        setAburraCatedralLayoutFrame({
+          ...localFrame,
+          ox: tile.centerX + localFrame.ox,
+          oz: tile.centerZ + localFrame.oz,
+        });
+      }
       roadChunk = buildTileRoadSegments(tile, manifest.origin);
       this.populationDirty = true;
     }
@@ -2556,6 +2573,7 @@ export class AburraStreamingWorld {
 
     if (rig.hasColliders) {
       this.colliderIndex.removeTile(key);
+      if (key === '9_63') setAburraCatedralLayoutFrame(null);
       rig.hasColliders = false;
       this.populationDirty = true;
     }
@@ -4768,6 +4786,7 @@ export class AburraStreamingWorld {
       setDynamicDrivableSegments(null);
       setDynamicSurfaceRoadSegments(null);
       setDynamicSurfaceProvider(null);
+      setAburraCatedralLayoutFrame(null);
     }
 
     this.debugPolyMat.dispose();
