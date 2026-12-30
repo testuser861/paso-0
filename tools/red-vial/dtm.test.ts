@@ -90,9 +90,12 @@ describe('Phase 1 DTM — Laplace harmonic fill (tools/red-vial/dtm.ts)', () => 
       // Load real tile 0_21 and its generated drop grid b_0_21
       const manifest = parseAburraManifest(fs.readFileSync(path.join(MAPS_ROOT, 'manifest.json'), 'utf8'));
       const n = Math.round(manifest.tileSize / manifest.heightSpacing) + 1;
-      const srcPack = parseMapPack(fs.readFileSync(path.join(MAPS_ROOT, 'packs/p_0_5.bin')));
+      const span = manifest.packLayout?.nearBundleSpan;
+      const srcPackName =
+        span && span > 1 ? `r_${Math.floor(0 / span)}_${Math.floor(5 / span)}.bin` : 'p_0_5.bin';
+      const srcPack = parseMapPack(fs.readFileSync(path.join(MAPS_ROOT, 'packs', srcPackName)));
       const tileRaw = readMapPackEntryCopy(srcPack, 'tiles/t_0_21.json.gz');
-      assert.ok(tileRaw, 'Se esperaba tiles/t_0_21.json.gz en p_0_5.bin');
+      assert.ok(tileRaw, `Se esperaba tiles/t_0_21.json.gz en ${srcPackName}`);
       const tile021 = parseTileData(zlib.gunzipSync(tileRaw).toString('utf8'));
       assert.equal(tile021.buildings.length, 0);
       assert.equal(tile021.rail.length, 0);

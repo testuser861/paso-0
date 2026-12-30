@@ -154,6 +154,7 @@ export function loadValleOverviewData(): Promise<ValleOverviewData | null> {
       const manifestBytes = await rawFetchBytes(`${BASE_URL}/manifest.json`);
       const manifestText = new TextDecoder('utf-8').decode(manifestBytes);
       const manifest = parseAburraManifest(manifestText);
+      packFetchBytes.setPackLayout(BASE_URL, manifest.packLayout);
       const origin = manifest.origin ?? ABURRA_VALLEY_ORIGIN;
       const metersPerDegLng = 111320 * Math.cos((origin.lat * Math.PI) / 180);
 

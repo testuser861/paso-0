@@ -154,6 +154,7 @@ test('real worst-case Aburra tiles achieve I2 = 0 in experimental mode (includin
   const packFetch = createPackAwareFetchBytes(fetchRaw);
   const streamer = new TileStreamer({ baseUrl: '/maps/aburra', preset: 'high', disableWorker: true, fetchBytes: fetchRaw });
   const manifest = await streamer.loadManifest();
+  packFetch.setPackLayout('/maps/aburra', manifest.packLayout);
   const graph = await streamer.loadGraph();
   const samples = Math.round(manifest.tileSize / manifest.heightSpacing) + 1;
   const cache = new Map<string, { tile: Awaited<ReturnType<typeof decodeTileBytes>>; grid: Awaited<ReturnType<typeof decodeHeightBytes>> } | null>();
@@ -255,6 +256,7 @@ test('real tile 10_62 achieves I2 = 0 and I2 puentes = 0 in experimental mode', 
   const packFetch = createPackAwareFetchBytes(fetchRaw);
   const streamer = new TileStreamer({ baseUrl: '/maps/aburra', preset: 'high', disableWorker: true, fetchBytes: fetchRaw });
   const manifest = await streamer.loadManifest();
+  packFetch.setPackLayout('/maps/aburra', manifest.packLayout);
   const graph = await streamer.loadGraph();
   const samples = Math.round(manifest.tileSize / manifest.heightSpacing) + 1;
   const load = async (k: string) => {

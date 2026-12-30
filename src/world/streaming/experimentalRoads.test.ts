@@ -102,6 +102,7 @@ async function fetchTileEntry(
 
 async function loadTileWithNeighbors(streamer: TileStreamer, key: string) {
   const manifest = await streamer.loadManifest();
+  packAwareDiskFetch.setPackLayout('/maps/aburra', manifest.packLayout);
   await streamer.loadGraph();
   const [ix, iz] = key.split('_').map(Number);
 

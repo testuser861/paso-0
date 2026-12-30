@@ -294,31 +294,62 @@ function getMunicipioAtLocal(
 
 class PackReader {
   private readonly mapsRoot: string;
+  private readonly nearBundleSpan: number | undefined;
   private readonly cache = new Map<string, ReturnType<typeof parseMapPack>>();
   private readonly readFiles = new Set<string>();
   public packsReadCount = 0;
 
   constructor(mapsRoot: string) {
     this.mapsRoot = mapsRoot;
+    try {
+      const mPath = path.join(mapsRoot, 'manifest.json');
+      if (fs.existsSync(mPath)) {
+        const m = JSON.parse(fs.readFileSync(mPath, 'utf8')) as {
+          packLayout?: { nearBundleSpan?: number };
+        };
+        const s = m.packLayout?.nearBundleSpan;
+        if (typeof s === 'number' && Number.isInteger(s) && s > 1) {
+          this.nearBundleSpan = s;
+        }
+      }
+    } catch {
+      // Fallback to per-supertile p_*.bin
+    }
+  }
+
+  private resolvePackFileName(sx: number, sz: number): string {
+    if (this.nearBundleSpan) {
+      return `r_${Math.floor(sx / this.nearBundleSpan)}_${Math.floor(sz / this.nearBundleSpan)}.bin`;
+    }
+    return `p_${sx}_${sz}.bin`;
   }
 
   private loadPack(sx: number, sz: number): ReturnType<typeof parseMapPack> | null {
-    const fileName = `p_${sx}_${sz}.bin`;
+    const fileName = this.resolvePackFileName(sx, sz);
     const cached = this.cache.get(fileName);
     if (cached) return cached;
-    const fp = path.join(this.mapsRoot, 'packs', fileName);
+    let fp = path.join(this.mapsRoot, 'packs', fileName);
+    let actualName = fileName;
+    if (!fs.existsSync(fp) && this.nearBundleSpan) {
+      actualName = `p_${sx}_${sz}.bin`;
+      fp = path.join(this.mapsRoot, 'packs', actualName);
+    }
     if (!fs.existsSync(fp)) return null;
     const buf = fs.readFileSync(fp);
     const parsed = parseMapPack(new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength));
-    this.cache.set(fileName, parsed);
-    this.readFiles.add(`public/maps/aburra/packs/${fileName}`);
+    this.cache.set(actualName, parsed);
+    if (actualName !== fileName) this.cache.set(fileName, parsed);
+    this.readFiles.add(`public/maps/aburra/packs/${actualName}`);
     this.packsReadCount++;
     return parsed;
   }
 
   readRawPackBytes(sx: number, sz: number): Uint8Array | null {
-    const fileName = `p_${sx}_${sz}.bin`;
-    const fp = path.join(this.mapsRoot, 'packs', fileName);
+    const fileName = this.resolvePackFileName(sx, sz);
+    let fp = path.join(this.mapsRoot, 'packs', fileName);
+    if (!fs.existsSync(fp) && this.nearBundleSpan) {
+      fp = path.join(this.mapsRoot, 'packs', `p_${sx}_${sz}.bin`);
+    }
     if (!fs.existsSync(fp)) return null;
     const buf = fs.readFileSync(fp);
     return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);

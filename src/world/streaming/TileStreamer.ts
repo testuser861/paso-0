@@ -282,7 +282,9 @@ export class TileStreamer {
     const baseBudgets = getStreamingBudgets(options.preset ?? 'medium');
     this.budgets = options.budgets ? { ...baseBudgets, ...options.budgets } : baseBudgets;
     this.callbacks = options.callbacks ?? {};
-    this.inlineFetchBytes = createPackAwareFetchBytes(options.fetchBytes ?? defaultFetchBytes);
+    this.inlineFetchBytes = createPackAwareFetchBytes(options.fetchBytes ?? defaultFetchBytes, {
+      maxCacheBytes: 48 * 1024 * 1024,
+    });
     this.useDtm = options.useDtm ?? true;
     this.nowMs = options.nowMs ?? (() => (typeof performance !== 'undefined' ? performance.now() : Date.now()));
 

@@ -427,6 +427,7 @@ if (isDedicatedWorkerContext()) {
       if (msg.type === 'initManifest') {
         cachedBaseUrl = msg.baseUrl.replace(/\/+$/, '');
         cachedManifest = msg.manifest;
+        packFetchBytes.setPackLayout(cachedBaseUrl, msg.manifest?.packLayout);
         offRingTileLru.clear();
         workerBridgeGroupCache.clear();
         workerExperimentalBridgeGroupCache.clear();

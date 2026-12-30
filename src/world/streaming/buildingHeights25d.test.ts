@@ -244,12 +244,16 @@ test('bundled public/maps/aburra/building_heights_25d.bin.gz decodes cleanly wit
 test('baked public/maps/aburra packs contain offline 2.5D heights and preserve OSM fallback', async () => {
   const { parseMapPack, readMapPackEntryCopy } = await import('./mapPacks');
   const { restoreOsmBuildingHeightsForTile } = await import('./buildingHeights25d');
-  const packBytes = fs.readFileSync('public/maps/aburra/packs/p_6_7.bin');
+  const manifest = JSON.parse(fs.readFileSync('public/maps/aburra/manifest.json', 'utf8'));
+  const span = manifest.packLayout?.nearBundleSpan;
+  const packName =
+    span && span > 1 ? `r_${Math.floor(6 / span)}_${Math.floor(7 / span)}.bin` : 'p_6_7.bin';
+  const packBytes = fs.readFileSync(`public/maps/aburra/packs/${packName}`);
   const parsed = parseMapPack(new Uint8Array(packBytes));
-  const entryName = Array.from(parsed.entries.keys()).find((k) => k.startsWith('tiles/t_'));
-  assert.ok(entryName, 'Expected at least one tile JSON in p_6_7.bin');
+  const entryName = Array.from(parsed.entries.keys()).find((k) => k.startsWith('tiles/t_24_28') || k.startsWith('tiles/t_25_'));
+  assert.ok(entryName, `Expected at least one tile JSON in ${packName}`);
   const tileBytes = readMapPackEntryCopy(parsed, entryName);
-  assert.ok(tileBytes, `Expected readable entry ${entryName} in p_6_7.bin`);
+  assert.ok(tileBytes, `Expected readable entry ${entryName} in ${packName}`);
   const tile = JSON.parse(zlib.gunzipSync(Buffer.from(tileBytes)).toString('utf8'));
   const bakedCount = tile.buildings.filter(
     (b: { heightSource?: string; osmHeightDm?: number }) =>

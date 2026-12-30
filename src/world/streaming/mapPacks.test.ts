@@ -359,3 +359,108 @@ test('TileStreamer loads packed fixture with far ring requesting only f_ packs a
     await fs.rm(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('MapPackLayout: resolvePackTarget, manifest auto-learning, bundle->legacy fallback, and bundle/unbundle round-trip', async () => {
+  const layout = { nearBundleSpan: 3, farBundle: 'f_all.bin' };
+  assert.deepEqual(resolvePackTarget('/maps/aburra/tiles/t_24_28.json.gz', layout), {
+    packUrl: '/maps/aburra/packs/r_2_2.bin',
+    entryName: 'tiles/t_24_28.json.gz',
+    packKind: 'p',
+    sx: 6,
+    sz: 7,
+  });
+  assert.deepEqual(resolvePackTarget('/maps/aburra/lod/l_6_7.json.gz', layout), {
+    packUrl: '/maps/aburra/packs/f_all.bin',
+    entryName: 'lod/l_6_7.json.gz',
+    packKind: 'f',
+    sx: 6,
+    sz: 7,
+  });
+  assert.deepEqual(resolvePackTarget('/maps/aburra/base/b_6_7.bin.gz', layout), {
+    packUrl: '/maps/aburra/packs/f_all.bin',
+    entryName: 'base/b_6_7.bin.gz',
+    packKind: 'f',
+    sx: 6,
+    sz: 7,
+  });
+
+  // Auto-learn manifest.packLayout and fall back bundle -> legacy -> loose gracefully
+  const tileBytes = new Uint8Array([1, 2, 3]);
+  const legacyPack = encodeMapPack([{ name: 'tiles/t_0_0.json.gz', data: tileBytes }]);
+  const manifestBytes = new TextEncoder().encode(JSON.stringify({ packLayout: layout }));
+  const seen: string[] = [];
+  const fetcher = createPackAwareFetchBytes(async (url) => {
+    seen.push(url);
+    if (url.endsWith('/manifest.json')) return manifestBytes;
+    if (url.endsWith('/packs/r_0_0.bin')) throw new Error('404');
+    if (url.endsWith('/packs/p_0_0.bin')) return legacyPack;
+    throw new Error(`Unexpected ${url}`);
+  });
+  await fetcher('/maps/aburra/manifest.json');
+  const got = await fetcher('/maps/aburra/tiles/t_0_0.json.gz');
+  assert.deepEqual(got, tileBytes);
+  assert.deepEqual(seen, [
+    '/maps/aburra/manifest.json',
+    '/maps/aburra/packs/r_0_0.bin',
+    '/maps/aburra/packs/p_0_0.bin',
+  ]);
+
+  // Verify real public/maps/aburra/packs/ serves via r_*.bin and f_all.bin with zero legacy pack or loose reads
+  const aburraDir = path.resolve('public/maps/aburra');
+  const requests: string[] = [];
+  const streamer = new TileStreamer({
+    baseUrl: '/maps/aburra',
+    disableWorker: true,
+    fetchBytes: makeDiskFetchBytes(aburraDir, requests),
+  });
+  await streamer.init();
+  const manifest = streamer.getManifest()!;
+  assert.deepEqual(manifest.packLayout, { nearBundleSpan: 3, farBundle: 'f_all.bin' });
+  const tx = 20;
+  const tz = 45;
+  streamer.update(
+    manifest.gridOriginXZ.minX + (tx + 0.5) * manifest.tileSize,
+    manifest.gridOriginXZ.minZ + (tz + 0.5) * manifest.tileSize,
+    0,
+    0,
+    false
+  );
+  await streamer.waitForIdle();
+  assert.ok(streamer.getTile(`${tx}_${tz}`) !== null);
+  assert.ok(streamer.getHeightGrid(`${tx}_${tz}`) !== null);
+  assert.ok(requests.some((u) => u.includes('/packs/f_all.bin')));
+  assert.ok(requests.some((u) => /\/packs\/r_\d+_\d+\.bin$/.test(u)));
+  assert.equal(requests.some((u) => /\/packs\/[pf]_\d+_\d+\.bin$/.test(u)), false);
+  streamer.dispose();
+
+  // Temp-dir bundle -> unbundle round-trip check
+  const { bundleMapPacks, unbundleMapPacks } = await import('../../../tools/bake-aburra/packBundles');
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'aburra-bundle-rt-'));
+  try {
+    const packsDir = path.join(tmpDir, 'packs');
+    await fs.mkdir(packsDir, { recursive: true });
+    const pA = encodeMapPack([{ name: 'tiles/t_0_0.json.gz', data: new Uint8Array([10, 20]) }]);
+    const pB = encodeMapPack([{ name: 'tiles/t_4_0.json.gz', data: new Uint8Array([30, 40]) }]);
+    const fA = encodeMapPack([{ name: 'lod/l_0_0.json.gz', data: new Uint8Array([50, 60]) }]);
+    const fB = encodeMapPack([{ name: 'base/b_1_0.bin.gz', data: new Uint8Array([70, 80]) }]);
+    await fs.writeFile(path.join(packsDir, 'p_0_0.bin'), pA);
+    await fs.writeFile(path.join(packsDir, 'p_1_0.bin'), pB);
+    await fs.writeFile(path.join(packsDir, 'f_0_0.bin'), fA);
+    await fs.writeFile(path.join(packsDir, 'f_1_0.bin'), fB);
+    await fs.writeFile(path.join(tmpDir, 'manifest.json'), JSON.stringify({ version: 1 }));
+
+    const br = await bundleMapPacks(tmpDir, { nearBundleSpan: 3 });
+    assert.equal(br.beforeFiles, 4);
+    assert.equal(br.afterFiles, 2);
+    assert.deepEqual(br.layout, { nearBundleSpan: 3, farBundle: 'f_all.bin' });
+
+    const ur = await unbundleMapPacks(tmpDir);
+    assert.equal(ur.afterFiles, 4);
+    assert.deepEqual(new Uint8Array(await fs.readFile(path.join(packsDir, 'p_0_0.bin'))), pA);
+    assert.deepEqual(new Uint8Array(await fs.readFile(path.join(packsDir, 'p_1_0.bin'))), pB);
+    assert.deepEqual(new Uint8Array(await fs.readFile(path.join(packsDir, 'f_0_0.bin'))), fA);
+    assert.deepEqual(new Uint8Array(await fs.readFile(path.join(packsDir, 'f_1_0.bin'))), fB);
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});

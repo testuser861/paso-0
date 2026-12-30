@@ -198,6 +198,9 @@ export const LabAburraCanvasMap: React.FC<LabAburraCanvasMapProps> = ({
       maxCacheEntries: 24,
     });
   }
+  if (manifest?.packLayout) {
+    packFetchRef.current.setPackLayout('/maps/aburra', manifest.packLayout);
+  }
 
   const tileCacheRef = useRef<Map<string, CachedTileEntry>>(new Map());
   const areaIndexMapRef = useRef<Map<string, LabAreaIndex>>(new Map());

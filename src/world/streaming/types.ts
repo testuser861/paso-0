@@ -191,6 +191,7 @@ export interface AburraManifest {
   barrios: string[];
   tiles: Record<string, ManifestTileEntry>;
   attribution: string[];
+  packLayout?: { nearBundleSpan?: number; farBundle?: string };
 }
 
 export interface LodVolume {

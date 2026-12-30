@@ -199,7 +199,9 @@ const isDedicatedWorkerContext =
 if (isDedicatedWorkerContext) {
   const workerSelf = self as unknown as WorkerGlobalLike;
   const controllers = new Map<number, AbortController>();
-  const packAwareFetchBytes = createPackAwareFetchBytes(defaultFetchBytes);
+  const packAwareFetchBytes = createPackAwareFetchBytes(defaultFetchBytes, {
+    maxCacheBytes: 48 * 1024 * 1024,
+  });
 
   workerSelf.addEventListener('message', (event: MessageEvent<WorkerRequestMessage>) => {
     const msg = event.data;

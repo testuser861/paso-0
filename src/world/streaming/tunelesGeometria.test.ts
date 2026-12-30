@@ -339,6 +339,7 @@ test('Túnel de Occidente (5_18) despeja ambos portales en raycast 3D y conserva
     },
   });
   const manifest = await streamer.loadManifest();
+  fetchPack.setPackLayout('/maps/aburra', manifest.packLayout);
   const graph = await streamer.loadGraph();
   const sps = Math.round(manifest.tileSize / manifest.heightSpacing) + 1;
   const load = async (k: string) => {

@@ -1,4 +1,5 @@
 import { decompressIfGzip } from './gzip';
+import { normalizePackLayout } from './mapPacks';
 import type {
   AburraManifest,
   BaseTerrainIndex,
@@ -71,6 +72,7 @@ export function parseAburraManifest(input: string | unknown): AburraManifest {
     barrios: obj.barrios as string[],
     tiles: obj.tiles as AburraManifest['tiles'],
     attribution: Array.isArray(obj.attribution) ? (obj.attribution as string[]) : [],
+    ...(normalizePackLayout(obj.packLayout) ? { packLayout: normalizePackLayout(obj.packLayout) } : {}),
   };
 }
 

@@ -273,7 +273,7 @@ test('real 10_63: Río Medellín (254362057) and Quebrada La Corralita (15008906
     const buf = fs.readFileSync(path.join(ROOT, url.replace(/^\/maps\/aburra\//, '')));
     return new Uint8Array(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength));
   };
-  const packFetch = createPackAwareFetchBytes(fetchRaw);
+  const packFetch = createPackAwareFetchBytes(fetchRaw, { layout: manifest.packLayout });
   const load = async (k: string) => {
     if (!manifest.tiles?.[k]) return null;
     const tb = await packFetch(`/maps/aburra/tiles/t_${k}.json.gz`);
@@ -518,7 +518,7 @@ test('real 22_29/22_30/22_31: Río Medellín border dams are removed in experime
     const buf = fs.readFileSync(path.join(ROOT, url.replace(/^\/maps\/aburra\//, '')));
     return new Uint8Array(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength));
   };
-  const packFetch = createPackAwareFetchBytes(fetchRaw);
+  const packFetch = createPackAwareFetchBytes(fetchRaw, { layout: manifest.packLayout });
   const cache = new Map<string, { tile: Awaited<ReturnType<typeof decodeTileBytes>>; grid: DecodedHeightGrid } | null>();
   const load = async (k: string) => {
     if (cache.has(k)) return cache.get(k)!;
@@ -734,7 +734,7 @@ test('real 9_61 + 8_61: culverted Quebrada Bellavista does not carve park footpa
     const buf = fs.readFileSync(path.join(ROOT, url.replace(/^\/maps\/aburra\//, '')));
     return new Uint8Array(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength));
   };
-  const packFetch = createPackAwareFetchBytes(fetchRaw);
+  const packFetch = createPackAwareFetchBytes(fetchRaw, { layout: manifest.packLayout });
   const cache = new Map<string, { tile: Awaited<ReturnType<typeof decodeTileBytes>>; grid: DecodedHeightGrid } | null>();
   const load = async (k: string) => {
     if (cache.has(k)) return cache.get(k)!;
@@ -852,7 +852,7 @@ test('real 10_58/10_57/10_56: Río Medellín renders as a continuous border-stit
     const buf = fs.readFileSync(path.join(ROOT, url.replace(/^\/maps\/aburra\//, '')));
     return new Uint8Array(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength));
   };
-  const packFetch = createPackAwareFetchBytes(fetchRaw);
+  const packFetch = createPackAwareFetchBytes(fetchRaw, { layout: manifest.packLayout });
   const cache = new Map<string, { tile: Awaited<ReturnType<typeof decodeTileBytes>>; grid: DecodedHeightGrid } | null>();
   const load = async (k: string) => {
     if (cache.has(k)) return cache.get(k)!;

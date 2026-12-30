@@ -516,6 +516,7 @@ test('Túnel de Occidente (5_18, 5_17, 4_17) genera 2 tubos vehiculares con cota
     },
   });
   const manifest = await streamer.loadManifest();
+  fetchPack.setPackLayout('/maps/aburra', manifest.packLayout);
   const graph = await streamer.loadGraph();
   const sps = Math.round(manifest.tileSize / manifest.heightSpacing) + 1;
   const cache = new Map<string, { tile: TileData; grid: any }>();
