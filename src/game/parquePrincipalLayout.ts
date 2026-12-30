@@ -24,6 +24,8 @@ export interface ParkTreeSpec extends ParkPointUW {
   rotY: number;
   colorIdx: number;
   speciesId?: string;
+  /** Optional vertical seating offset in meters above local ground (defaults to 0.36 for raised planters). */
+  yOffset?: number;
 }
 
 /** Two iconic octagonal dark-green-roofed coffee/tinto kiosks along the west side (Cra. 50). */
@@ -75,7 +77,7 @@ export const PARQUE_PRINCIPAL_LAMPS: ReadonlyArray<ParkPointUW> = [
 export const PARQUE_PRINCIPAL_TREES: ReadonlyArray<ParkTreeSpec> = [
   // NW Quadrant (Cra. 50 / Cll. 129 Sur) — signature Araucaria left of kiosk (Photo 1)
   { u: -12.6, w: -13.6, scale: 1.24, isPalm: false, rotY: 0.4, colorIdx: 0, speciesId: 'araucaria' },
-  { u: -16.8, w: -19.2, scale: 1.16, isPalm: true, rotY: 1.1, colorIdx: 2, speciesId: 'palma_abanico' },
+  { u: -16.8, w: -19.2, scale: 1.16, isPalm: false, rotY: 1.1, colorIdx: 2, speciesId: 'guayacan_amarillo' },
   { u: -8.2, w: -20.5, scale: 1.25, isPalm: false, rotY: 2.3, colorIdx: 1, speciesId: 'saman' },
   { u: -15.4, w: -11.0, scale: 1.14, isPalm: false, rotY: 1.2, colorIdx: 2, speciesId: 'mango' },
   { u: -11.4, w: -19.0, scale: 1.05, isPalm: false, rotY: 3.1, colorIdx: 0, speciesId: 'urapan' },
@@ -105,7 +107,7 @@ export const PARQUE_PRINCIPAL_TREES: ReadonlyArray<ParkTreeSpec> = [
   { u: 15.4, w: 19.5, scale: 1.24, isPalm: true, rotY: 0.6, colorIdx: 1, speciesId: 'palma' },
   { u: 7.4, w: 19.4, scale: 1.18, isPalm: false, rotY: 3.2, colorIdx: 4, speciesId: 'mango' },
   { u: 15.2, w: 10.6, scale: 1.16, isPalm: false, rotY: 1.3, colorIdx: 0, speciesId: 'urapan' },
-  { u: 11.2, w: 18.4, scale: 1.16, isPalm: false, rotY: 4.5, colorIdx: 2, speciesId: 'guayacan_amarillo' },
+  { u: 11.2, w: 18.4, scale: 1.16, isPalm: true, rotY: 4.5, colorIdx: 2, speciesId: 'palma_abanico' },
   { u: 20.2, w: 9.2, scale: 1.18, isPalm: false, rotY: 4.8, colorIdx: 2, speciesId: 'mango' },
   { u: 6.4, w: 17.4, scale: 0.95, isPalm: false, rotY: 0.7, colorIdx: 3, speciesId: 'arbusto' },
 
@@ -120,6 +122,49 @@ export const PARQUE_PRINCIPAL_TREES: ReadonlyArray<ParkTreeSpec> = [
   { u: 19.8, w: -13.2, scale: 1.14, isPalm: false, rotY: 0.9, colorIdx: 0, speciesId: 'mango' },
   { u: -19.8, w: 20.2, scale: 1.15, isPalm: false, rotY: 3.7, colorIdx: 2, speciesId: 'urapan' },
   { u: 19.8, w: 13.0, scale: 1.08, isPalm: false, rotY: 1.1, colorIdx: 4, speciesId: 'guayacan_rosado' },
+
+  // Signature pool-ring palms seated inside the 4 concrete alcorques (replaces static masonry palm drums)
+  { u: -8.1, w: -7.8, scale: 0.94, isPalm: true, rotY: 0.3, colorIdx: 0, speciesId: 'palma', yOffset: 0.40 },
+  { u: 8.1, w: -7.8, scale: 0.98, isPalm: true, rotY: 1.4, colorIdx: 1, speciesId: 'palma', yOffset: 0.40 },
+  { u: -8.1, w: 7.8, scale: 0.92, isPalm: true, rotY: 2.1, colorIdx: 2, speciesId: 'palma', yOffset: 0.40 },
+  { u: 8.1, w: 7.8, scale: 0.90, isPalm: true, rotY: 0.8, colorIdx: 3, speciesId: 'palma', yOffset: 0.40 },
+
+  // Compact real foliage accents beside the lanterns (replaces static bare dracaena sticks)
+  { u: -9.4, w: -5.8, scale: 0.96, isPalm: false, rotY: 0.5, colorIdx: 0, speciesId: 'arbusto', yOffset: 0.0 },
+  { u: 9.4, w: -5.8, scale: 0.92, isPalm: false, rotY: 2.2, colorIdx: 1, speciesId: 'arbusto', yOffset: 0.0 },
+  { u: 9.6, w: 5.6, scale: 0.90, isPalm: false, rotY: 1.1, colorIdx: 2, speciesId: 'arbusto', yOffset: 0.0 },
+  { u: -9.6, w: 5.6, scale: 0.94, isPalm: false, rotY: 3.0, colorIdx: 3, speciesId: 'arbusto', yOffset: 0.0 },
+
+  // Pool-perimeter real shrubs (replaces static flat-shaded octagonal domes)
+  { u: 5.8, w: -8.2, scale: 0.92, isPalm: false, rotY: 0.7, colorIdx: 0, speciesId: 'arbusto', yOffset: 0.0 },
+  { u: -5.8, w: -8.2, scale: 0.88, isPalm: false, rotY: 2.4, colorIdx: 2, speciesId: 'arbusto', yOffset: 0.0 },
+  { u: 5.8, w: 8.2, scale: 0.90, isPalm: false, rotY: 1.6, colorIdx: 1, speciesId: 'arbusto', yOffset: 0.0 },
+  { u: -5.8, w: 8.2, scale: 0.88, isPalm: false, rotY: 3.5, colorIdx: 3, speciesId: 'arbusto', yOffset: 0.0 },
+  { u: -8.9, w: -2.8, scale: 0.86, isPalm: false, rotY: 4.1, colorIdx: 1, speciesId: 'arbusto', yOffset: 0.0 },
+  { u: 8.9, w: 2.8, scale: 0.88, isPalm: false, rotY: 0.9, colorIdx: 0, speciesId: 'arbusto', yOffset: 0.0 },
+
+  // Cobalt reflecting-pool island shrubs
+  { u: -4.15, w: 3.95, scale: 0.82, isPalm: false, rotY: 1.2, colorIdx: 0, speciesId: 'arbusto', yOffset: 0.56 },
+  { u: 4.35, w: 3.65, scale: 0.80, isPalm: false, rotY: 2.9, colorIdx: 2, speciesId: 'arbusto', yOffset: 0.56 },
+  { u: -4.05, w: -3.95, scale: 0.82, isPalm: false, rotY: 0.4, colorIdx: 1, speciesId: 'arbusto', yOffset: 0.56 },
+
+  // Understory real shrubs inside the 8 raised planter beds (`materas`)
+  { u: -14.8, w: -19.5, scale: 0.90, isPalm: false, rotY: 0.6, colorIdx: 0, speciesId: 'arbusto', yOffset: 0.48 },
+  { u: -7.8, w: -19.0, scale: 0.86, isPalm: false, rotY: 2.1, colorIdx: 2, speciesId: 'arbusto', yOffset: 0.48 },
+  { u: -14.4, w: -12.6, scale: 0.88, isPalm: false, rotY: 3.8, colorIdx: 1, speciesId: 'arbusto', yOffset: 0.48 },
+  { u: -10.8, w: -13.4, scale: 0.84, isPalm: false, rotY: 1.4, colorIdx: 3, speciesId: 'arbusto', yOffset: 0.48 },
+  { u: 7.8, w: -19.0, scale: 0.86, isPalm: false, rotY: 4.5, colorIdx: 1, speciesId: 'arbusto', yOffset: 0.48 },
+  { u: 14.4, w: -19.4, scale: 0.92, isPalm: false, rotY: 0.2, colorIdx: 0, speciesId: 'arbusto', yOffset: 0.48 },
+  { u: 11.2, w: -12.6, scale: 0.86, isPalm: false, rotY: 2.7, colorIdx: 3, speciesId: 'arbusto', yOffset: 0.48 },
+  { u: 14.8, w: -13.2, scale: 0.88, isPalm: false, rotY: 1.0, colorIdx: 2, speciesId: 'arbusto', yOffset: 0.48 },
+  { u: -14.6, w: 19.2, scale: 0.90, isPalm: false, rotY: 3.1, colorIdx: 2, speciesId: 'arbusto', yOffset: 0.48 },
+  { u: -8.0, w: 18.8, scale: 0.86, isPalm: false, rotY: 5.0, colorIdx: 0, speciesId: 'arbusto', yOffset: 0.48 },
+  { u: -14.2, w: 12.2, scale: 0.88, isPalm: false, rotY: 1.8, colorIdx: 3, speciesId: 'arbusto', yOffset: 0.48 },
+  { u: -10.8, w: 13.0, scale: 0.84, isPalm: false, rotY: 0.5, colorIdx: 1, speciesId: 'arbusto', yOffset: 0.48 },
+  { u: 8.2, w: 19.0, scale: 0.88, isPalm: false, rotY: 2.5, colorIdx: 0, speciesId: 'arbusto', yOffset: 0.48 },
+  { u: 14.4, w: 19.2, scale: 0.90, isPalm: false, rotY: 4.2, colorIdx: 2, speciesId: 'arbusto', yOffset: 0.48 },
+  { u: 11.0, w: 12.6, scale: 0.86, isPalm: false, rotY: 1.3, colorIdx: 1, speciesId: 'arbusto', yOffset: 0.48 },
+  { u: 14.6, w: 12.8, scale: 0.86, isPalm: false, rotY: 3.4, colorIdx: 3, speciesId: 'arbusto', yOffset: 0.48 },
 ];
 
 /** Derives the center point `(cx, cz)` of gazebo anchor `1305538499` from its polygon vertices. */

@@ -12,6 +12,8 @@ import {
   enhanceBuildingMaterial,
   enhanceWorldStandardMaterial,
 } from './worldShaderEnhancer';
+import { createTreeMaterialSet } from './trees/treeMaterials';
+import type { ImpostorAtlasLayout } from './trees/treeImpostorBaker';
 import type { TileOrientedPropInstance } from '../world/streaming/geometry/common';
 
 test('encodes and decodes 16-bit lamp elevations accurately over wide range', () => {
@@ -170,6 +172,111 @@ test('attaches shared lamp lightmap in distinct ground and 3D volume shader mode
     volMat.dispose();
     bldgMat.dispose();
   } finally {
+    map.dispose();
+  }
+});
+
+test('attaches distinct foliage lamp lightmap mode to fallback tree crowns and live TreeSystem materials', () => {
+  const map = createLampPoolLightmap();
+  const dummyTex = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1, THREE.RGBAFormat);
+  const foliageMat = enhanceWorldStandardMaterial(new THREE.MeshStandardMaterial(), {
+    lampLightmap: map.uniforms,
+    lampLightmapMode: 'foliage',
+  });
+  const volMat = enhanceWorldStandardMaterial(new THREE.MeshStandardMaterial(), {
+    lampLightmap: map.uniforms,
+    lampLightmapMode: 'volume',
+  });
+  const treeSet = createTreeMaterialSet(dummyTex, false);
+  try {
+    assert.notEqual(foliageMat.customProgramCacheKey(), volMat.customProgramCacheKey());
+
+    const makeFakeShader = () => ({
+      uniforms: {} as Record<string, THREE.IUniform>,
+      vertexShader: '#include <common>\n#include <begin_vertex>\n#include <project_vertex>',
+      fragmentShader: '#include <common>\n#include <alphatest_fragment>\n#include <lights_fragment_end>',
+    });
+
+    const fs = makeFakeShader();
+    foliageMat.onBeforeCompile(fs as unknown as THREE.WebGLProgramParametersWithUniforms, null as unknown as THREE.WebGLRenderer);
+    assert.equal(fs.uniforms.tLampPool, map.uniforms.tLampPool);
+    assert.ok(fs.fragmentShader.includes('if (uLampMapOpacity > 0.005)'));
+    assert.ok(fs.fragmentShader.includes('smoothstep(4.8, 11.5, dy0)'));
+    assert.ok(fs.fragmentShader.includes('lmSubsurf'));
+
+    // Default detached TreeMaterialSet keeps daytime opacity = 0
+    assert.equal(treeSet.uniforms.uLampMapOpacity.value, 0);
+
+    // Attach and verify live uniform syncing
+    map.setOpacity(0.36);
+    map.updateCenter(48, -96);
+    treeSet.setLampLightmap(map.uniforms);
+    assert.equal(treeSet.uniforms.tLampPool.value, map.uniforms.tLampPool.value);
+    assert.equal(treeSet.uniforms.tLampHeight.value, map.uniforms.tLampHeight.value);
+    assert.equal(treeSet.uniforms.uLampMapOpacity.value, 0.36);
+    assert.equal(treeSet.uniforms.uLampMapOrigin.value.x, map.uniforms.uLampMapOrigin.value.x);
+    assert.equal(treeSet.uniforms.uLampMapOrigin.value.y, map.uniforms.uLampMapOrigin.value.y);
+
+    // Verify LOD0, LOD1, and impostor shaders share the lightmap & foliage/bark separation
+    const l0 = makeFakeShader();
+    const l1 = makeFakeShader();
+    treeSet.lod0Material.onBeforeCompile(l0 as unknown as THREE.WebGLProgramParametersWithUniforms, null as unknown as THREE.WebGLRenderer);
+    treeSet.lod1Material.onBeforeCompile(l1 as unknown as THREE.WebGLProgramParametersWithUniforms, null as unknown as THREE.WebGLRenderer);
+    for (const s of [l0, l1]) {
+      assert.equal(s.uniforms.tLampPool, treeSet.uniforms.tLampPool);
+      assert.ok(s.vertexShader.includes('varying vec3 vTreeWorldNorm;'));
+      assert.ok(s.fragmentShader.includes('if (uLampMapOpacity > 0.005)'));
+      assert.ok(s.fragmentShader.includes('step(0.5, vIsLeaf)'));
+      assert.ok(s.fragmentShader.includes('mix(8.2, 11.5, treeIsLeaf)'));
+      assert.ok(s.fragmentShader.includes('tlmLeafSubsurf'));
+    }
+
+    // Verify shadow depth materials never reference objectNormal or vTreeWorldNorm
+    for (const dm of [treeSet.lod0DepthMaterial, treeSet.lod1ShadowDepthMaterial]) {
+      const ds = makeFakeShader();
+      dm.onBeforeCompile(ds as unknown as THREE.WebGLProgramParametersWithUniforms, null as unknown as THREE.WebGLRenderer);
+      assert.ok(!ds.vertexShader.includes('objectNormal'));
+      assert.ok(!ds.vertexShader.includes('vTreeWorldNorm'));
+    }
+
+    const layout: ImpostorAtlasLayout = {
+      atlasW: 64,
+      atlasH: 64,
+      tileSizePx: 8,
+      normalTileSizePx: 8,
+      colorCols: 4,
+      colorRows: 4,
+      normalCols: 4,
+      normalRows: 4,
+      colorH: 32,
+      normalH: 32,
+      horizViews: 8,
+      viewsPerModel: 9,
+      colorVScale: 0.5,
+      normalVOffset: 0.5,
+      normalVScale: 0.5,
+      combinedAtlas: true,
+      vramBytes: 64 * 64 * 4,
+    };
+    const impMat = treeSet.createImpostorMaterial(dummyTex, dummyTex, layout);
+    assert.equal(impMat.uniforms.tLampPool, treeSet.uniforms.tLampPool);
+    assert.ok(impMat.fragmentShader.includes('if (uLampMapOpacity > 0.005)'));
+    assert.ok(impMat.fragmentShader.includes('smoothstep(4.8, 11.5, dy0)'));
+    assert.ok(impMat.fragmentShader.includes('tlmLeafSubsurf'));
+
+    // Updating the live lightmap propagates on syncLampLightmap()
+    map.setOpacity(0.44);
+    treeSet.syncLampLightmap();
+    assert.equal(treeSet.uniforms.uLampMapOpacity.value, 0.44);
+
+    // Detaching resets opacity to 0
+    treeSet.setLampLightmap(null);
+    assert.equal(treeSet.uniforms.uLampMapOpacity.value, 0);
+  } finally {
+    foliageMat.dispose();
+    volMat.dispose();
+    treeSet.dispose();
+    dummyTex.dispose();
     map.dispose();
   }
 });

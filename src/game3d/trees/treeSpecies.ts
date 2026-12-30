@@ -113,7 +113,7 @@ export const TREE_SPECIES_LIST: ReadonlyArray<TreeSpeciesParams> = [
     minHeightM: 6.5,
     maxHeightM: 14.5,
     barkColor: [0.34, 0.26, 0.19],
-    leafColor: [0.34, 0.56, 0.26],
+    leafColor: [0.27, 0.46, 0.21],
     flowerColor: [0.98, 0.80, 0.12],
     leafSlot: 0,
     flowerSlot: 4,
@@ -140,8 +140,8 @@ export const TREE_SPECIES_LIST: ReadonlyArray<TreeSpeciesParams> = [
     leafCardSizeM: 1.55,
     minHeightM: 6.0,
     maxHeightM: 14.0,
-    barkColor: [0.36, 0.28, 0.22],
-    leafColor: [0.30, 0.52, 0.25],
+    barkColor: [0.35, 0.27, 0.21],
+    leafColor: [0.25, 0.44, 0.20],
     flowerColor: [0.93, 0.45, 0.66],
     leafSlot: 0,
     flowerSlot: 5,
@@ -218,8 +218,8 @@ export const TREE_SPECIES_LIST: ReadonlyArray<TreeSpeciesParams> = [
     leafCardSizeM: 1.75,
     minHeightM: 10.5,
     maxHeightM: 22.0,
-    barkColor: [0.46, 0.40, 0.34],
-    leafColor: [0.28, 0.48, 0.30],
+    barkColor: [0.36, 0.31, 0.26],
+    leafColor: [0.24, 0.43, 0.24],
     leafSlot: 2,
     lod0MaxTris: 3000,
     lod1MaxTris: 500,
@@ -243,8 +243,8 @@ export const TREE_SPECIES_LIST: ReadonlyArray<TreeSpeciesParams> = [
     leafCardSizeM: 4.1,
     minHeightM: 8.5,
     maxHeightM: 15.5,
-    barkColor: [0.42, 0.36, 0.29],
-    leafColor: [0.24, 0.50, 0.20],
+    barkColor: [0.34, 0.28, 0.22],
+    leafColor: [0.22, 0.44, 0.19],
     leafSlot: 3,
     lod0MaxTris: 2000,
     lod1MaxTris: 500,
@@ -268,8 +268,8 @@ export const TREE_SPECIES_LIST: ReadonlyArray<TreeSpeciesParams> = [
     leafCardSizeM: 1.55,
     minHeightM: 6.5,
     maxHeightM: 14.5,
-    barkColor: [0.44, 0.55, 0.28],
-    leafColor: [0.34, 0.58, 0.24],
+    barkColor: [0.30, 0.41, 0.21],
+    leafColor: [0.25, 0.46, 0.20],
     leafSlot: 6,
     lod0MaxTris: 2000,
     lod1MaxTris: 500,
@@ -289,8 +289,8 @@ export const TREE_SPECIES_LIST: ReadonlyArray<TreeSpeciesParams> = [
     radiusDecay: 0.64,
     lengthDecay: 0.74,
     crownShape: 'round',
-    leafDensity: 75,
-    leafCardSizeM: 0.82,
+    leafDensity: 112,
+    leafCardSizeM: 1.05,
     minHeightM: 1.0,
     maxHeightM: 3.4,
     barkColor: [0.32, 0.24, 0.17],
@@ -343,8 +343,8 @@ export const TREE_SPECIES_LIST: ReadonlyArray<TreeSpeciesParams> = [
     leafCardSizeM: 2.35,
     minHeightM: 10.5,
     maxHeightM: 17.5,
-    barkColor: [0.40, 0.34, 0.27],
-    leafColor: [0.27, 0.46, 0.24],
+    barkColor: [0.33, 0.27, 0.22],
+    leafColor: [0.23, 0.42, 0.20],
     leafSlot: 3,
     lod0MaxTris: 2200,
     lod1MaxTris: 500,
@@ -358,25 +358,27 @@ interface WeightedSpeciesEntry {
   weight: number;
 }
 
-// Keep flowering guayacanes (amarillo = 0, rosado = 1) as occasional accents rather than
-// dominating regular green trees: ~12% combined on streets (was 50%) and ~9% in parks (was 25%).
+// Keep flowering guayacanes (amarillo = 0, rosado = 1) as rare, well-separated accents
+// rather than clustering together: ~9% on streets and ~7% in parks before spatial spacing.
+export const GUAYACAN_MIN_SPACING_M = 48;
+
 const STREET_SPECIES_WEIGHTS: ReadonlyArray<WeightedSpeciesEntry> = [
-  { speciesIndex: 0, weight: 6 }, // guayacán amarillo (6%)
-  { speciesIndex: 1, weight: 6 }, // guayacán rosado (6%)
-  { speciesIndex: 3, weight: 44 }, // mango (44%)
-  { speciesIndex: 4, weight: 44 }, // urapán (44%)
+  { speciesIndex: 0, weight: 4.5 }, // guayacán amarillo (4.5%)
+  { speciesIndex: 1, weight: 4.5 }, // guayacán rosado (4.5%)
+  { speciesIndex: 3, weight: 45.5 }, // mango (45.5%)
+  { speciesIndex: 4, weight: 45.5 }, // urapán (45.5%)
 ];
 
 const PARK_SPECIES_WEIGHTS: ReadonlyArray<WeightedSpeciesEntry> = [
-  { speciesIndex: 0, weight: 4.5 }, // guayacán amarillo (4.5%)
-  { speciesIndex: 1, weight: 4.5 }, // guayacán rosado (4.5%)
-  { speciesIndex: 2, weight: 16 }, // samán / ceiba (16%)
-  { speciesIndex: 3, weight: 16 }, // mango (16%)
-  { speciesIndex: 4, weight: 14 }, // urapán (14%)
+  { speciesIndex: 0, weight: 3.5 }, // guayacán amarillo (3.5%)
+  { speciesIndex: 1, weight: 3.5 }, // guayacán rosado (3.5%)
+  { speciesIndex: 2, weight: 16.5 }, // samán / ceiba (16.5%)
+  { speciesIndex: 3, weight: 16.5 }, // mango (16.5%)
+  { speciesIndex: 4, weight: 14.5 }, // urapán (14.5%)
   { speciesIndex: 5, weight: 11 }, // palma (11%)
   { speciesIndex: 6, weight: 9 }, // guadua (9%)
   { speciesIndex: 7, weight: 10 }, // arbusto (10%)
-  { speciesIndex: 8, weight: 8 }, // araucaria (8%)
+  { speciesIndex: 8, weight: 8.5 }, // araucaria (8.5%)
   { speciesIndex: 9, weight: 7 }, // palma de abanico (7%)
 ];
 
@@ -474,6 +476,26 @@ export function selectTreeModelForInstance(
   return getTreeModelIndex(speciesIdx, variant);
 }
 
+/** True when `modelIndex` belongs to `guayacan_amarillo` or `guayacan_rosado`. */
+export function isGuayacanModelIndex(modelIndex: number): boolean {
+  return modelIndex >= 0 && modelIndex < 2 * TREE_VARIANTS_PER_SPECIES;
+}
+
+/** Deterministic non-flowering canopy replacement used when a guayacán would spawn too close to another. */
+export function selectNonGuayacanFallbackModel(
+  x: number,
+  z: number,
+  isPark: boolean
+): number {
+  const variant = Math.floor(hashTreeCoord(x, z, 11) * TREE_VARIANTS_PER_SPECIES) % TREE_VARIANTS_PER_SPECIES;
+  const h = hashTreeCoord(x, z, 97);
+  if (!isPark) {
+    return getTreeModelIndex(h < 0.5 ? 3 : 4, variant); // mango or urapán
+  }
+  const parkChoices = [2, 3, 4, 8]; // samán, mango, urapán, araucaria
+  return getTreeModelIndex(parkChoices[Math.floor(h * parkChoices.length) % parkChoices.length], variant);
+}
+
 /** Computes clamped scale (0.8..1.25), tilt (<= 4 deg), and leaf tint color from existing instance hash. */
 export function computeTreeInstanceParams(
   x: number,
@@ -495,17 +517,17 @@ export function computeTreeInstanceParams(
   const hTiltZ = hashTreeCoord(x, z, 53) * 2 - 1;
   const hTint = hashTreeCoord(x, z, 71 + (colorIdx | 0));
   const scale = Math.max(0.8, Math.min(1.25, rawScale));
-  // Subtle natural leaf color variation around neutral white so species/flower colors stay authentic
-  const warm = (hTint - 0.5) * 0.16;
-  const bright = 0.90 + hTint * 0.22;
+  // Cohesive natural leaf color variation around neutral white so vegetation shares one aesthetic
+  const warm = (hTint - 0.5) * 0.12;
+  const bright = 0.90 + hTint * 0.18;
   return {
     scale,
     rotY: rawRotY,
     tiltX: hTiltX * maxTiltRad,
     tiltZ: hTiltZ * maxTiltRad,
-    tintR: Math.max(0.76, Math.min(1.16, bright + warm * 0.55)),
-    tintG: Math.max(0.76, Math.min(1.16, bright + warm * 0.15)),
-    tintB: Math.max(0.76, Math.min(1.16, bright - warm * 0.45)),
+    tintR: Math.max(0.80, Math.min(1.12, bright + warm * 0.50)),
+    tintG: Math.max(0.80, Math.min(1.12, bright + warm * 0.12)),
+    tintB: Math.max(0.80, Math.min(1.12, bright - warm * 0.40)),
   };
 }
 

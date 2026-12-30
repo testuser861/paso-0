@@ -288,6 +288,8 @@ import {
   PARQUE_PRINCIPAL_ANCHOR_OSM_ID,
   emitParquePrincipalMid,
   emitParquePrincipalNear,
+  resolveCentralGazeboBaseY,
+  resolveParquePrincipalFrame,
 } from './landmarks/parquePrincipalCaldas';
 import {
   PARQUE_PRINCIPAL_LAMPS,
@@ -529,12 +531,18 @@ export function buildTilePropPlacements(
       pts.push([parqueAnchor.polyDm[i] * 0.1, parqueAnchor.polyDm[i + 1] * 0.1]);
     }
     parqueCenter = resolveParquePrincipalCenterFromPts(pts);
+    const gazeboBaseY = resolveCentralGazeboBaseY(
+      resolveParquePrincipalFrame(parqueAnchor, grid, tileSizeM)
+    );
     for (const pt of PARQUE_PRINCIPAL_TREES) {
       const tx = parqueCenter.cx + pt.u;
       const tz = parqueCenter.cz + pt.w;
+      const isPoolIsland = Math.hypot(pt.u, pt.w) < 7.0;
       trees.push({
         x: tx,
-        y: sampleLocalTileHeightY(grid, tileSizeM, tx, tz) + 0.36,
+        y: isPoolIsland
+          ? gazeboBaseY + (pt.yOffset ?? 0.56)
+          : sampleLocalTileHeightY(grid, tileSizeM, tx, tz) + (pt.yOffset ?? 0.36),
         z: tz,
         scale: pt.scale,
         isPalm: pt.isPalm,

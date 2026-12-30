@@ -4288,6 +4288,7 @@ export class AburraStreamingWorld {
       }
     });
     treeSystem.setShadowsEnabled(this.lastShadowsEnabled);
+    treeSystem.setLampLightmap(this.materials.lampPoolLightmap?.uniforms ?? null);
   }
 
   /**

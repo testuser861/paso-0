@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as THREE from 'three';
 import {
+  GUAYACAN_MIN_SPACING_M,
   TREE_CLASSIFY_IDLE_MOVE_M,
   TREE_CLASSIFY_MARGIN_M,
   TREE_CLASSIFY_MOVE_M,
@@ -18,8 +19,10 @@ import {
   TREE_VARIANTS_PER_SPECIES,
   computeTreeInstanceParams,
   getTreeModelMeta,
+  isGuayacanModelIndex,
   selectTreeModelForInstance,
 } from './treeSpecies';
+import { PARQUE_PRINCIPAL_TREES } from '../../game/parquePrincipalLayout';
 import { generateAllTreeModels, generateTreeModel, type RawTreeGeometryData } from './treeGenerator';
 import {
   IMPOSTOR_HORIZ_VIEWS,
@@ -1358,3 +1361,88 @@ test('wood tubes stay twist-free with outward-facing triangles across all 30 mod
   assert.ok(minDot > 0.35, `Expected clean outward wood normals (minDot > 0.35), got ${minDot.toFixed(3)}`);
 });
 
+test('guayacanes stay separated by at least GUAYACAN_MIN_SPACING_M within tiles, across tiles, and in Parque Principal', () => {
+  const ts = new TreeSystem();
+  const minD = GUAYACAN_MIN_SPACING_M - 1e-3;
+
+  // Dense single tile with explicit adjacent guayacanes + procedural street trees
+  const denseTile: TileTreeInput[] = [
+    { x: 0, y: 0, z: 0, scale: 1, isPalm: false, rotY: 0, colorIdx: 0, speciesId: 'guayacan_amarillo' },
+    { x: 12, y: 0, z: 8, scale: 1, isPalm: false, rotY: 0.5, colorIdx: 1, speciesId: 'guayacan_rosado' },
+    { x: 25, y: 0, z: 0, scale: 1, isPalm: false, rotY: 1.0, colorIdx: 2, speciesId: 'guayacan_amarillo' },
+    { x: 47, y: 0, z: 0, scale: 1, isPalm: false, rotY: 1.5, colorIdx: 3, speciesId: 'guayacan_rosado' },
+    { x: 60, y: 0, z: 0, scale: 1, isPalm: false, rotY: 2.0, colorIdx: 0, speciesId: 'guayacan_rosado' },
+  ];
+  for (let i = 0; i < 60; i++) {
+    denseTile.push({
+      x: (i % 10) * 14 - 63,
+      y: 0,
+      z: Math.floor(i / 10) * 14 - 35,
+      scale: 1,
+      isPalm: false,
+      rotY: i * 0.4,
+      colorIdx: i % 4,
+    });
+  }
+  // Place a guayacán near the eastern border of tileA (world x = 230)
+  denseTile.push({ x: 230, y: 0, z: 0, scale: 1, isPalm: false, rotY: 0, colorIdx: 0, speciesId: 'guayacan_amarillo' });
+  ts.registerTile('tileA', 0, 0, denseTile);
+
+  // Place a second tile touching the border (centerX = 500 -> local -245 is world x = 255, only 25 m away!)
+  ts.registerTile('tileB', 500, 0, [
+    { x: -245, y: 0, z: 0, scale: 1, isPalm: false, rotY: 0, colorIdx: 0, speciesId: 'guayacan_rosado' },
+    { x: -180, y: 0, z: 0, scale: 1, isPalm: false, rotY: 0, colorIdx: 1, speciesId: 'guayacan_amarillo' },
+  ]);
+
+  // Read all accepted guayacán positions directly from LOD2 impostor pool
+  const dbg = ts.getPoolBuffersDebug(0);
+  const guayacanes: Array<{ x: number; z: number }> = [];
+  for (let i = 0; i < dbg.lod2.count; i++) {
+    const modelId = Math.round(dbg.lod2.modelIds[i]);
+    if (!isGuayacanModelIndex(modelId)) continue;
+    const o = i * 16;
+    guayacanes.push({ x: dbg.lod2.matrices[o + 12], z: dbg.lod2.matrices[o + 14] });
+  }
+
+  assert.ok(guayacanes.length >= 2, `Expected at least 2 accepted guayacanes, got ${guayacanes.length}`);
+  assert.equal(dbg.lod2.count, denseTile.length + 2, 'Rejected guayacanes must be replaced, not dropped');
+
+  for (let i = 0; i < guayacanes.length; i++) {
+    for (let j = i + 1; j < guayacanes.length; j++) {
+      const dist = Math.hypot(guayacanes[i].x - guayacanes[j].x, guayacanes[i].z - guayacanes[j].z);
+      assert.ok(
+        dist >= minD,
+        `Guayacanes too close: (${guayacanes[i].x.toFixed(1)}, ${guayacanes[i].z.toFixed(1)}) and (${guayacanes[j].x.toFixed(1)}, ${guayacanes[j].z.toFixed(1)}) dist=${dist.toFixed(2)}m < ${GUAYACAN_MIN_SPACING_M}m`
+      );
+    }
+  }
+
+  // Verify the border guayacán in tileB (255, 0) was replaced
+  assert.ok(
+    !guayacanes.some((g) => Math.abs(g.x - 255) < 0.5 && Math.abs(g.z) < 0.5),
+    'Cross-tile guayacán within 48m of tileA border should have been replaced'
+  );
+  // Verify the distant guayacán in tileB (320, 0) was kept
+  assert.ok(
+    guayacanes.some((g) => Math.abs(g.x - 320) < 0.5 && Math.abs(g.z) < 0.5),
+    'Far guayacán in tileB (>= 48m from border) should have been kept'
+  );
+
+  ts.dispose();
+
+  // Also verify Parque Principal curated guayacanes are >= GUAYACAN_MIN_SPACING_M apart
+  const parkGuayacanes = PARQUE_PRINCIPAL_TREES.filter(
+    (t) => t.speciesId === 'guayacan_amarillo' || t.speciesId === 'guayacan_rosado'
+  );
+  for (let i = 0; i < parkGuayacanes.length; i++) {
+    for (let j = i + 1; j < parkGuayacanes.length; j++) {
+      const a = parkGuayacanes[i];
+      const b = parkGuayacanes[j];
+      const dist = Math.hypot(a.u - b.u, a.w - b.w);
+      assert.ok(
+        dist >= minD,
+        `Parque Principal guayacanes too close: ${dist.toFixed(2)}m < ${GUAYACAN_MIN_SPACING_M}m`
+      );
+    }
+  }
+});

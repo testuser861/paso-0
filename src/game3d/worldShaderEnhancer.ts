@@ -15,8 +15,8 @@ export interface WorldMaterialEnhancerOptions {
   nightBlendUniform?: { value: number };
   /** Optional shared ground-projected streetlamp lightmap (eliminates floating pool overlays & clipping) */
   lampLightmap?: LampPoolLightmapUniforms;
-  /** Sampling mode: 'ground' restricts to upward decks (roads/plazas); 'volume' bathes vertical/low 3D surfaces (walls/benches/trunks) */
-  lampLightmapMode?: 'ground' | 'volume';
+  /** Sampling mode: 'ground' restricts to upward decks; 'volume' bathes opaque 3D surfaces; 'foliage' adds translucent canopy scatter */
+  lampLightmapMode?: 'ground' | 'volume' | 'foliage';
 }
 
 /**
@@ -111,28 +111,42 @@ function buildLampLightmapDeclarations(): string {
 function buildLampLightmapSampleBlock(
   worldPosExpr: string,
   worldNormExpr: string,
-  mode: 'ground' | 'volume'
+  mode: 'ground' | 'volume' | 'foliage'
 ): string {
+  const isFoliage = mode === 'foliage';
   const isVolume = mode === 'volume';
-  const gateCode = isVolume
-    ? 'float lmDirGate = mix(0.58, 1.0, clamp(lmWorldN.y * 0.5 + 0.5, 0.0, 1.0));'
-    : 'float lmDirGate = smoothstep(0.32, 0.72, lmWorldN.y);';
-  const bandCode = isVolume
-    ? `float b0 = y0 < -9000.0 ? 0.0 : (dy0 >= 0.0 ? (1.0 - smoothstep(3.8, 8.2, dy0)) : (1.0 - smoothstep(0.60, 1.0, -dy0 / 1.85)));
-       float b1 = y1 < -9000.0 ? 0.0 : (dy1 >= 0.0 ? (1.0 - smoothstep(3.8, 8.2, dy1)) : (1.0 - smoothstep(0.60, 1.0, -dy1 / 1.85)));`
-    : `float b0 = y0 < -9000.0 ? 0.0 : (1.0 - smoothstep(0.60, 1.0, dy0 >= 0.0 ? dy0 / 1.55 : -dy0 / 1.85));
-       float b1 = y1 < -9000.0 ? 0.0 : (1.0 - smoothstep(0.60, 1.0, dy1 >= 0.0 ? dy1 / 1.55 : -dy1 / 1.85));`;
-  const surfCode = isVolume
-    ? `vec3 lmSurf = diffuseColor.rgb * 1.65 + vec3(0.10);
-       reflectedLight.directDiffuse += lmCol * lmSurf * lmAmt * 1.24;
-       if (uWetness > 0.01) {
-         reflectedLight.indirectSpecular += lmCol * lmAmt * uWetness * 0.10;
-       }`
-    : `vec3 lmSurf = mix(vec3(0.45), diffuseColor.rgb * 2.25 + vec3(0.18), 0.56);
-       reflectedLight.directDiffuse += lmCol * lmSurf * lmAmt * 1.45;
-       if (uWetness > 0.01) {
-         reflectedLight.indirectSpecular += lmCol * lmAmt * uWetness * 0.18;
-       }`;
+  const gateCode = isFoliage
+    ? 'float lmDirGate = mix(0.62, 1.18, clamp(-lmWorldN.y * 0.5 + 0.5, 0.0, 1.0));'
+    : isVolume
+      ? 'float lmDirGate = mix(0.58, 1.0, clamp(lmWorldN.y * 0.5 + 0.5, 0.0, 1.0));'
+      : 'float lmDirGate = smoothstep(0.32, 0.72, lmWorldN.y);';
+  const bandCode = isFoliage
+    ? `float b0 = y0 < -9000.0 ? 0.0 : (dy0 >= 0.0 ? (1.0 - smoothstep(4.8, 11.5, dy0)) : (1.0 - smoothstep(0.60, 1.0, -dy0 / 1.85)));
+       float b1 = y1 < -9000.0 ? 0.0 : (dy1 >= 0.0 ? (1.0 - smoothstep(4.8, 11.5, dy1)) : (1.0 - smoothstep(0.60, 1.0, -dy1 / 1.85)));`
+    : isVolume
+      ? `float b0 = y0 < -9000.0 ? 0.0 : (dy0 >= 0.0 ? (1.0 - smoothstep(3.8, 8.2, dy0)) : (1.0 - smoothstep(0.60, 1.0, -dy0 / 1.85)));
+         float b1 = y1 < -9000.0 ? 0.0 : (dy1 >= 0.0 ? (1.0 - smoothstep(3.8, 8.2, dy1)) : (1.0 - smoothstep(0.60, 1.0, -dy1 / 1.85)));`
+      : `float b0 = y0 < -9000.0 ? 0.0 : (1.0 - smoothstep(0.60, 1.0, dy0 >= 0.0 ? dy0 / 1.55 : -dy0 / 1.85));
+         float b1 = y1 < -9000.0 ? 0.0 : (1.0 - smoothstep(0.60, 1.0, dy1 >= 0.0 ? dy1 / 1.55 : -dy1 / 1.85));`;
+  const surfCode = isFoliage
+    ? `float lmAvgDy = lmDyW > 0.001 ? (lmDySum / lmDyW) : 0.0;
+       float lmCrownGrad = mix(1.0, 0.72, smoothstep(2.2, 9.2, lmAvgDy));
+       float lmCoreH = 1.0 - smoothstep(1.8, 7.2, lmAvgDy);
+       float lmSoftAmt = min(pow(clamp(lmGlow, 0.0, 1.0), 0.80), 1.0) * uLampMapOpacity * lmCamFade * lmDirGate * lmCrownGrad;
+       vec3 lmSubsurf = (diffuseColor.rgb * vec3(1.12, 1.38, 0.42) + vec3(0.04, 0.06, 0.01)) * (lmCore * lmCoreH * 0.88);
+       vec3 lmSurf = diffuseColor.rgb * 2.15 + vec3(0.05, 0.075, 0.015) + lmSubsurf;
+       reflectedLight.directDiffuse += lmCol * lmSurf * lmSoftAmt * 1.32;`
+    : isVolume
+      ? `vec3 lmSurf = diffuseColor.rgb * 1.65 + vec3(0.10);
+         reflectedLight.directDiffuse += lmCol * lmSurf * lmAmt * 1.24;
+         if (uWetness > 0.01) {
+           reflectedLight.indirectSpecular += lmCol * lmAmt * uWetness * 0.10;
+         }`
+      : `vec3 lmSurf = mix(vec3(0.45), diffuseColor.rgb * 2.25 + vec3(0.18), 0.56);
+         reflectedLight.directDiffuse += lmCol * lmSurf * lmAmt * 1.45;
+         if (uWetness > 0.01) {
+           reflectedLight.indirectSpecular += lmCol * lmAmt * uWetness * 0.18;
+         }`;
 
   return `
     if (uLampMapOpacity > 0.005) {
@@ -151,6 +165,7 @@ function buildLampLightmapSampleBlock(
             float lmInvRes = 1.0 / uLampMapRes;
             float lmGlow = 0.0;
             float lmCore = 0.0;
+            ${isFoliage ? 'float lmDySum = 0.0; float lmDyW = 0.0;' : ''}
             for (int j = 0; j < 2; j++) {
               float wj = j == 0 ? (1.0 - lmF.y) : lmF.y;
               for (int i = 0; i < 2; i++) {
@@ -163,14 +178,25 @@ function buildLampLightmapSampleBlock(
                 float dy0 = ${worldPosExpr}.y - y0;
                 float dy1 = ${worldPosExpr}.y - y1;
                 ${bandCode}
-                lmGlow += (tp.r * b0 + tp.b * b1) * bw;
+                ${
+                  isFoliage
+                    ? `float g0 = tp.r * b0;
+                       float g1 = tp.b * b1;
+                       float gSum = g0 + g1;
+                       lmGlow += gSum * bw;
+                       if (gSum > 0.001) {
+                         lmDySum += (max(dy0, 0.0) * g0 + max(dy1, 0.0) * g1) * bw;
+                         lmDyW += gSum * bw;
+                       }`
+                    : `lmGlow += (tp.r * b0 + tp.b * b1) * bw;`
+                }
                 lmCore += max(tp.g * b0, tp.a * b1) * bw;
               }
             }
             if (lmGlow > 0.004) {
               float lmCamFade = 1.0 - smoothstep(uLampMapFadeStart, uLampMapFadeEnd, sqrt(lmDistSq));
               float lmAmt = min(lmGlow, 1.0) * uLampMapOpacity * lmCamFade * lmDirGate;
-              vec3 lmCol = mix(uLampMapColor, uLampMapCoreColor, clamp(lmCore * 0.60, 0.0, 1.0));
+              vec3 lmCol = mix(uLampMapColor, uLampMapCoreColor, clamp(lmCore * ${isFoliage ? '0.68' : '0.60'}, 0.0, 1.0));
               ${surfCode}
             }
           }
@@ -204,8 +230,10 @@ export function enhanceWorldStandardMaterial(
   const needsWorldVarying = asphaltWet || hasLampMap;
 
   const sharedMirror = asphaltWet ? getSharedCarBodyMirrorUniforms() : null;
-  const lampCacheTag = hasLampMap ? (lampLightmapMode === 'volume' ? 2 : 1) : 0;
-  const cacheKey = `caldas-world-ao-v7:${cavityAo.toFixed(2)}:${vertexAoBoost.toFixed(2)}:${asphaltWet ? 1 : 0}:${lampCacheTag}`;
+  const lampCacheTag = hasLampMap
+    ? (lampLightmapMode === 'foliage' ? 3 : lampLightmapMode === 'volume' ? 2 : 1)
+    : 0;
+  const cacheKey = `caldas-world-ao-v8:${cavityAo.toFixed(2)}:${vertexAoBoost.toFixed(2)}:${asphaltWet ? 1 : 0}:${lampCacheTag}`;
   mat.customProgramCacheKey = () => cacheKey;
 
   mat.onBeforeCompile = (shader) => {

@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { ImpostorAtlasLayout } from './treeImpostorBaker';
+import type { LampPoolLightmapUniforms } from '../lampPoolLightmap';
 import {
   TREE_CLASSIFY_MARGIN_M,
   TREE_LOD0_DIST_M,
@@ -68,6 +69,17 @@ export interface TreeShaderUniforms {
   uNightBlend: { value: number };
   uCameraPos: { value: THREE.Vector3 };
   uDebugLodColors: { value: number };
+  tLampPool: { value: THREE.DataTexture };
+  tLampHeight: { value: THREE.DataTexture };
+  uLampMapOrigin: { value: THREE.Vector2 };
+  uLampMapInvSize: { value: number };
+  uLampMapRes: { value: number };
+  uLampMapBaseY: { value: number };
+  uLampMapOpacity: { value: number };
+  uLampMapFadeStart: { value: number };
+  uLampMapFadeEnd: { value: number };
+  uLampMapColor: { value: THREE.Color };
+  uLampMapCoreColor: { value: THREE.Color };
 }
 
 export interface TreeMaterialSet {
@@ -85,6 +97,8 @@ export interface TreeMaterialSet {
   ) => THREE.ShaderMaterial;
   setDebugLodColors: (enabled: boolean) => void;
   getDebugLodColors: () => boolean;
+  setLampLightmap: (source: LampPoolLightmapUniforms | null) => void;
+  syncLampLightmap: () => void;
   updateEnvironment: (params: TreeEnvironmentParams) => void;
   dispose: () => void;
 }
@@ -307,6 +321,21 @@ const WORLD_POS_GLSL_PROJECT = /* glsl */ `
 #endif
 `;
 
+const WORLD_POS_AND_NORM_GLSL_PROJECT = /* glsl */ `
+#include <project_vertex>
+vec3 treeObjN = objectNormal;
+#ifdef USE_INSTANCING
+  vTreeWorldPos = (modelMatrix * instanceMatrix * vec4(transformed, 1.0)).xyz;
+  treeObjN = mat3(instanceMatrix) * treeObjN;
+#else
+  vTreeWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;
+#endif
+float treeNormLenSq = dot(treeObjN, treeObjN);
+vec3 treeWorldN = treeNormLenSq > 1e-6 ? mat3(modelMatrix) * treeObjN : vec3(0.0, 1.0, 0.0);
+float treeWorldNLenSq = dot(treeWorldN, treeWorldN);
+vTreeWorldNorm = treeWorldNLenSq > 1e-6 ? treeWorldN * inversesqrt(treeWorldNLenSq) : vec3(0.0, 1.0, 0.0);
+`;
+
 const COMPLEMENTARY_DITHER_GLSL = /* glsl */ `
 float treeInterleavedGradientNoise(vec2 fragCoord) {
   return fract(52.9829189 * fract(dot(fragCoord, vec2(0.06711056, 0.00583715))));
@@ -317,10 +346,121 @@ float treeLodThreshold(vec2 fragCoord, float lodSeed) {
 }
 `;
 
+const TREE_LAMP_MAP_DECL_GLSL = /* glsl */ `
+uniform sampler2D tLampPool;
+uniform sampler2D tLampHeight;
+uniform vec2 uLampMapOrigin;
+uniform float uLampMapInvSize;
+uniform float uLampMapRes;
+uniform float uLampMapBaseY;
+uniform float uLampMapOpacity;
+uniform float uLampMapFadeStart;
+uniform float uLampMapFadeEnd;
+uniform vec3 uLampMapColor;
+uniform vec3 uLampMapCoreColor;
+
+float treeDecodeLampY(vec2 rg) {
+  float hi = floor(rg.r * 255.0 + 0.5);
+  float lo = floor(rg.g * 255.0 + 0.5);
+  float raw = hi * 256.0 + lo;
+  return raw < 0.5 ? -99999.0 : (uLampMapBaseY + (raw - 1.0) * 0.03125);
+}
+`;
+
+function buildTreeLampLightmapSampleGlsl(params: {
+  worldPosExpr: string;
+  worldNormExpr: string;
+  albedoExpr: string;
+  targetAccumExpr: string;
+  isImpostor: boolean;
+}): string {
+  const leafFactorExpr = params.isImpostor ? '0.88' : 'step(0.5, vIsLeaf)';
+  const bandCode = params.isImpostor
+    ? `float b0 = y0 < -9000.0 ? 0.0 : (dy0 >= 0.0 ? (1.0 - smoothstep(4.8, 11.5, dy0)) : (1.0 - smoothstep(0.60, 1.0, -dy0 / 1.85)));
+       float b1 = y1 < -9000.0 ? 0.0 : (dy1 >= 0.0 ? (1.0 - smoothstep(4.8, 11.5, dy1)) : (1.0 - smoothstep(0.60, 1.0, -dy1 / 1.85)));`
+    : `float topFade0 = mix(8.2, 11.5, treeIsLeaf);
+       float knee0 = mix(3.8, 4.8, treeIsLeaf);
+       float b0 = y0 < -9000.0 ? 0.0 : (dy0 >= 0.0 ? (1.0 - smoothstep(knee0, topFade0, dy0)) : (1.0 - smoothstep(0.60, 1.0, -dy0 / 1.85)));
+       float b1 = y1 < -9000.0 ? 0.0 : (dy1 >= 0.0 ? (1.0 - smoothstep(knee0, topFade0, dy1)) : (1.0 - smoothstep(0.60, 1.0, -dy1 / 1.85)));`;
+  return /* glsl */ `
+    if (uLampMapOpacity > 0.005) {
+      vec3 tlmToCam = uCameraPos - ${params.worldPosExpr};
+      float tlmDistSq = dot(tlmToCam, tlmToCam);
+      float tlmFadeEndSq = uLampMapFadeEnd * uLampMapFadeEnd;
+      if (tlmDistSq < tlmFadeEndSq) {
+        vec2 tlmUv = (${params.worldPosExpr}.xz - uLampMapOrigin) * uLampMapInvSize;
+        if (tlmUv.x > 0.0 && tlmUv.x < 1.0 && tlmUv.y > 0.0 && tlmUv.y < 1.0) {
+          float treeIsLeaf = ${leafFactorExpr};
+          vec2 tlmFc = tlmUv * uLampMapRes - 0.5;
+          vec2 tlmBase = floor(tlmFc);
+          vec2 tlmF = tlmFc - tlmBase;
+          float tlmInvRes = 1.0 / uLampMapRes;
+          float tlmGlow = 0.0;
+          float tlmCore = 0.0;
+          float tlmDySum = 0.0;
+          float tlmDyW = 0.0;
+          for (int j = 0; j < 2; j++) {
+            float wj = j == 0 ? (1.0 - tlmF.y) : tlmF.y;
+            for (int i = 0; i < 2; i++) {
+              float bw = (i == 0 ? (1.0 - tlmF.x) : tlmF.x) * wj;
+              vec2 tuv = clamp((tlmBase + vec2(float(i), float(j)) + 0.5) * tlmInvRes, 0.0, 1.0);
+              vec4 tp = texture2D(tLampPool, tuv);
+              vec4 th = texture2D(tLampHeight, tuv);
+              float y0 = treeDecodeLampY(th.rg);
+              float y1 = treeDecodeLampY(th.ba);
+              float dy0 = ${params.worldPosExpr}.y - y0;
+              float dy1 = ${params.worldPosExpr}.y - y1;
+              ${bandCode}
+              float g0 = tp.r * b0;
+              float g1 = tp.b * b1;
+              float gSum = g0 + g1;
+              tlmGlow += gSum * bw;
+              tlmCore += max(tp.g * b0, tp.a * b1) * bw;
+              if (gSum > 0.001) {
+                tlmDySum += (max(dy0, 0.0) * g0 + max(dy1, 0.0) * g1) * bw;
+                tlmDyW += gSum * bw;
+              }
+            }
+          }
+          if (tlmGlow > 0.004) {
+            float tlmAvgDy = tlmDyW > 0.001 ? (tlmDySum / tlmDyW) : 0.0;
+            float tlmCamFade = 1.0 - smoothstep(uLampMapFadeStart, uLampMapFadeEnd, sqrt(tlmDistSq));
+            vec3 tlmN = ${params.worldNormExpr};
+            float tlmDownFace = clamp(-tlmN.y * 0.5 + 0.5, 0.0, 1.0);
+            // Underside leaves glow strongly from lamps below; bark keeps restrained wrap
+            float tlmLeafWrap = mix(0.62, 1.18, tlmDownFace);
+            float tlmBarkWrap = mix(0.48, 0.94, clamp(-tlmN.y * 0.35 + 0.65, 0.0, 1.0));
+            float tlmFacing = mix(tlmBarkWrap, tlmLeafWrap, treeIsLeaf);
+            // Soft outer canopy spread without extra texture taps
+            float tlmSoftGlow = mix(tlmGlow, pow(clamp(tlmGlow, 0.0, 1.0), 0.80), treeIsLeaf);
+            // Gentle height-weighted bounce so lower/mid leaves glow warmer than high crown tips
+            float tlmCrownGrad = mix(1.0, 0.72, smoothstep(2.2, 9.2, tlmAvgDy));
+            float tlmAmt = min(tlmSoftGlow, 1.0) * uLampMapOpacity * tlmCamFade * tlmFacing * tlmCrownGrad;
+            vec3 tlmCol = mix(uLampMapColor, uLampMapCoreColor, clamp(tlmCore * 0.68, 0.0, 1.0));
+            // Translucent warm chlorophyll bounce inside illuminated leaves vs muted bark diffuse
+            float tlmCoreH = 1.0 - smoothstep(1.8, 7.2, tlmAvgDy);
+            vec3 tlmBarkSurf = ${params.albedoExpr} * 1.42 + vec3(0.03);
+            vec3 tlmLeafSubsurf = (${params.albedoExpr} * vec3(1.12, 1.38, 0.42) + vec3(0.04, 0.06, 0.01)) * (tlmCore * tlmCoreH * 0.88);
+            vec3 tlmLeafSurf = ${params.albedoExpr} * 2.15 + vec3(0.05, 0.075, 0.015) + tlmLeafSubsurf;
+            vec3 tlmSurf = mix(tlmBarkSurf, tlmLeafSurf, treeIsLeaf);
+            ${params.targetAccumExpr} += tlmCol * tlmSurf * tlmAmt * mix(1.08, 1.32, treeIsLeaf);
+          }
+        }
+      }
+    }
+  `;
+}
+
 export function createTreeMaterialSet(
   foliageAtlas: THREE.Texture,
   enableAlphaToCoverage: boolean
 ): TreeMaterialSet {
+  const dummyLampTex = new THREE.DataTexture(new Uint8Array([0, 0, 0, 0]), 1, 1, THREE.RGBAFormat);
+  dummyLampTex.needsUpdate = true;
+  const dummyLampHeightTex = new THREE.DataTexture(new Uint8Array([0, 0, 0, 0]), 1, 1, THREE.RGBAFormat);
+  dummyLampHeightTex.needsUpdate = true;
+  let lampLightmapSource: LampPoolLightmapUniforms | null = null;
+
   const uniforms: TreeShaderUniforms = {
     uTreeTime: { value: 0 },
     uWindStrength: { value: 0.45 },
@@ -346,6 +486,44 @@ export function createTreeMaterialSet(
     uNightBlend: { value: 0 },
     uCameraPos: { value: new THREE.Vector3() },
     uDebugLodColors: { value: 0 },
+    tLampPool: { value: dummyLampTex },
+    tLampHeight: { value: dummyLampHeightTex },
+    uLampMapOrigin: { value: new THREE.Vector2(0, 0) },
+    uLampMapInvSize: { value: 1 / 864 },
+    uLampMapRes: { value: 1 },
+    uLampMapBaseY: { value: 0 },
+    uLampMapOpacity: { value: 0 },
+    uLampMapFadeStart: { value: 210 },
+    uLampMapFadeEnd: { value: 380 },
+    uLampMapColor: { value: new THREE.Color(0xffc96b) },
+    uLampMapCoreColor: { value: new THREE.Color(0xffe4a8) },
+  };
+
+  const syncLampLightmap = (): void => {
+    if (!lampLightmapSource) return;
+    uniforms.tLampPool.value = lampLightmapSource.tLampPool.value;
+    uniforms.tLampHeight.value = lampLightmapSource.tLampHeight.value;
+    uniforms.uLampMapOrigin.value.copy(lampLightmapSource.uLampMapOrigin.value);
+    uniforms.uLampMapInvSize.value = lampLightmapSource.uLampMapInvSize.value;
+    uniforms.uLampMapRes.value = lampLightmapSource.uLampMapRes.value;
+    uniforms.uLampMapBaseY.value = lampLightmapSource.uLampMapBaseY.value;
+    uniforms.uLampMapOpacity.value = lampLightmapSource.uLampMapOpacity.value;
+    uniforms.uLampMapFadeStart.value = lampLightmapSource.uLampMapFadeStart.value;
+    uniforms.uLampMapFadeEnd.value = lampLightmapSource.uLampMapFadeEnd.value;
+    uniforms.uLampMapColor.value.copy(lampLightmapSource.uLampMapColor.value);
+    uniforms.uLampMapCoreColor.value.copy(lampLightmapSource.uLampMapCoreColor.value);
+  };
+
+  const setLampLightmap = (source: LampPoolLightmapUniforms | null): void => {
+    lampLightmapSource = source;
+    if (!source) {
+      uniforms.tLampPool.value = dummyLampTex;
+      uniforms.tLampHeight.value = dummyLampHeightTex;
+      uniforms.uLampMapRes.value = 1;
+      uniforms.uLampMapOpacity.value = 0;
+      return;
+    }
+    syncLampLightmap();
   };
 
   const makeLodMaterial = (lodMode: 0 | 1): THREE.MeshLambertMaterial => {
@@ -359,7 +537,7 @@ export function createTreeMaterialSet(
       fog: true,
     });
     mat.customProgramCacheKey = () =>
-      `aburra_tree_lambert_v3_lod${lodMode}_${enableAlphaToCoverage ? 'a2c' : 'cut'}`;
+      `aburra_tree_lambert_v4_lod${lodMode}_${enableAlphaToCoverage ? 'a2c' : 'cut'}`;
 
     mat.onBeforeCompile = (shader) => {
       shader.uniforms.uTreeTime = uniforms.uTreeTime;
@@ -373,11 +551,22 @@ export function createTreeMaterialSet(
       shader.uniforms.uNightBlend = uniforms.uNightBlend;
       shader.uniforms.uCameraPos = uniforms.uCameraPos;
       shader.uniforms.uDebugLodColors = uniforms.uDebugLodColors;
+      shader.uniforms.tLampPool = uniforms.tLampPool;
+      shader.uniforms.tLampHeight = uniforms.tLampHeight;
+      shader.uniforms.uLampMapOrigin = uniforms.uLampMapOrigin;
+      shader.uniforms.uLampMapInvSize = uniforms.uLampMapInvSize;
+      shader.uniforms.uLampMapRes = uniforms.uLampMapRes;
+      shader.uniforms.uLampMapBaseY = uniforms.uLampMapBaseY;
+      shader.uniforms.uLampMapOpacity = uniforms.uLampMapOpacity;
+      shader.uniforms.uLampMapFadeStart = uniforms.uLampMapFadeStart;
+      shader.uniforms.uLampMapFadeEnd = uniforms.uLampMapFadeEnd;
+      shader.uniforms.uLampMapColor = uniforms.uLampMapColor;
+      shader.uniforms.uLampMapCoreColor = uniforms.uLampMapCoreColor;
 
       shader.vertexShader = shader.vertexShader
-        .replace('#include <common>', `#include <common>\n${WIND_GLSL_COMMON}`)
+        .replace('#include <common>', `#include <common>\n${WIND_GLSL_COMMON}\nvarying vec3 vTreeWorldNorm;`)
         .replace('#include <begin_vertex>', WIND_GLSL_BEGIN_VERTEX)
-        .replace('#include <project_vertex>', WORLD_POS_GLSL_PROJECT);
+        .replace('#include <project_vertex>', WORLD_POS_AND_NORM_GLSL_PROJECT);
 
       shader.fragmentShader = shader.fragmentShader
         .replace(
@@ -394,9 +583,11 @@ uniform vec3 uCameraPos;
 uniform float uDebugLodColors;
 varying float vIsLeaf;
 varying vec3 vTreeWorldPos;
+varying vec3 vTreeWorldNorm;
 flat varying float vLodSeed;
 flat varying float vLodCamDist;
-${COMPLEMENTARY_DITHER_GLSL}`
+${COMPLEMENTARY_DITHER_GLSL}
+${TREE_LAMP_MAP_DECL_GLSL}`
         )
         .replace(
           '#include <alphatest_fragment>',
@@ -427,6 +618,13 @@ ${COMPLEMENTARY_DITHER_GLSL}`
             float dayFactor = 1.0 - uNightBlend;
             reflectedLight.directDiffuse += diffuseColor.rgb * uSunColor * (backLight * 0.65 * dayFactor * RECIPROCAL_PI);
           }
+          ${buildTreeLampLightmapSampleGlsl({
+            worldPosExpr: 'vTreeWorldPos',
+            worldNormExpr: '(gl_FrontFacing ? normalize(vTreeWorldNorm) : -normalize(vTreeWorldNorm))',
+            albedoExpr: 'diffuseColor.rgb',
+            targetAccumExpr: 'reflectedLight.directDiffuse',
+            isImpostor: false,
+          })}
           if (uDebugLodColors > 0.5) {
             reflectedLight.directDiffuse = ${debugColorGlsl} * 0.65;
             reflectedLight.indirectDiffuse = ${debugColorGlsl} * 0.35;
@@ -565,6 +763,17 @@ ${COMPLEMENTARY_DITHER_GLSL}`
         uNightBlend: uniforms.uNightBlend,
         uCameraPos: uniforms.uCameraPos,
         uDebugLodColors: uniforms.uDebugLodColors,
+        tLampPool: uniforms.tLampPool,
+        tLampHeight: uniforms.tLampHeight,
+        uLampMapOrigin: uniforms.uLampMapOrigin,
+        uLampMapInvSize: uniforms.uLampMapInvSize,
+        uLampMapRes: uniforms.uLampMapRes,
+        uLampMapBaseY: uniforms.uLampMapBaseY,
+        uLampMapOpacity: uniforms.uLampMapOpacity,
+        uLampMapFadeStart: uniforms.uLampMapFadeStart,
+        uLampMapFadeEnd: uniforms.uLampMapFadeEnd,
+        uLampMapColor: uniforms.uLampMapColor,
+        uLampMapCoreColor: uniforms.uLampMapCoreColor,
       },
       side: THREE.DoubleSide,
       transparent: false,
@@ -767,6 +976,7 @@ ${COMPLEMENTARY_DITHER_GLSL}`
         flat varying float vLodCamDist;
 
         ${COMPLEMENTARY_DITHER_GLSL}
+        ${TREE_LAMP_MAP_DECL_GLSL}
 
         vec3 decodeRotatedNormal(vec2 nUv, float yaw) {
           vec3 encN = texture2D(uNormalAtlas, nUv).rgb * 2.0 - 1.0;
@@ -818,6 +1028,13 @@ ${COMPLEMENTARY_DITHER_GLSL}`
           vec3 directDiffuse = albedoRgb * uSunColor * ((ndl + backLight * 0.65 * dayFactor) * TREE_RECIPROCAL_PI);
           vec3 indirectDiffuse = albedoRgb * (hemiIrradiance + uAmbientColor) * TREE_RECIPROCAL_PI;
           vec3 outgoingLight = directDiffuse + indirectDiffuse;
+          ${buildTreeLampLightmapSampleGlsl({
+            worldPosExpr: 'vWorldPos',
+            worldNormExpr: 'N',
+            albedoExpr: 'albedoRgb',
+            targetAccumExpr: 'outgoingLight',
+            isImpostor: true,
+          })}
 
           if (uDebugLodColors > 0.5) {
             outgoingLight = vec3(0.18, 0.48, 0.98) * (0.65 + 0.35 * ndl);
@@ -857,6 +1074,8 @@ ${COMPLEMENTARY_DITHER_GLSL}`
     getDebugLodColors() {
       return uniforms.uDebugLodColors.value > 0.5;
     },
+    setLampLightmap,
+    syncLampLightmap,
     updateEnvironment(params) {
       uniforms.uTreeTime.value = params.timeSec;
       uniforms.uWindStrength.value = params.windStrength;
@@ -878,6 +1097,7 @@ ${COMPLEMENTARY_DITHER_GLSL}`
       uniforms.uFogMode.value = params.fogMode ?? 1;
       uniforms.uNightBlend.value = params.nightBlend;
       uniforms.uCameraPos.value.copy(params.cameraPos);
+      syncLampLightmap();
     },
     dispose() {
       lod0Material.dispose();
@@ -887,6 +1107,8 @@ ${COMPLEMENTARY_DITHER_GLSL}`
       lod1ShadowDepthMaterial.dispose();
       shadowOnlyMaterial.dispose();
       for (const m of impostorMaterials) m.dispose();
+      dummyLampTex.dispose();
+      dummyLampHeightTex.dispose();
     },
   };
 }

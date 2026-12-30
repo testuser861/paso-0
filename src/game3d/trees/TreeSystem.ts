@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import type { LampPoolLightmapUniforms } from '../lampPoolLightmap';
 import {
   buildTreeBufferGeometry,
   generateAllTreeModels,
@@ -45,7 +46,10 @@ import {
   TREE_SHADOW_DIST_M,
   TREE_SPECIES_LIST,
   TREE_VARIANTS_PER_SPECIES,
+  GUAYACAN_MIN_SPACING_M,
   computeTreeInstanceParams,
+  isGuayacanModelIndex,
+  selectNonGuayacanFallbackModel,
   selectTreeModelBySpeciesId,
   selectTreeModelForInstance,
 } from './treeSpecies';
@@ -177,6 +181,8 @@ interface StoredTileRecord {
   subCellMaxX: Float32Array;
   subCellMinZ: Float32Array;
   subCellMaxZ: Float32Array;
+  /** Interleaved world [x, z] pairs of accepted guayacanes in this tile for cross-tile spacing checks */
+  guayacanXZ: Float32Array;
 }
 
 interface PoolGrowthState {
@@ -1003,13 +1009,65 @@ export class TreeSystem {
     const l2SeedArr = this.lod2SeedAttr.array as Float32Array;
     const metrics = this.impostorAtlas.metrics;
 
+    const guayacanMinSq = GUAYACAN_MIN_SPACING_M * GUAYACAN_MIN_SPACING_M;
+    const localGuayacanXZ: number[] = [];
+
     for (let i = 0; i < n; i++) {
       const t = trees[i];
       const wx = centerX + t.x;
       const wz = centerZ + t.z;
       const isPark = isParkMask ? isParkMask[i] === 1 : false;
       const explicitModel = t.speciesId ? selectTreeModelBySpeciesId(t.speciesId, wx, wz) : null;
-      const modelIdx = explicitModel !== null ? explicitModel : selectTreeModelForInstance(t.isPalm, wx, wz, isPark);
+      let modelIdx = explicitModel !== null ? explicitModel : selectTreeModelForInstance(t.isPalm, wx, wz, isPark);
+      if (isGuayacanModelIndex(modelIdx)) {
+        let tooClose = false;
+        for (let g = 0; g < localGuayacanXZ.length; g += 2) {
+          const dx = wx - localGuayacanXZ[g];
+          const dz = wz - localGuayacanXZ[g + 1];
+          if (dx * dx + dz * dz < guayacanMinSq) {
+            tooClose = true;
+            break;
+          }
+        }
+        if (!tooClose) {
+          const gx0 = Math.floor((wx - GUAYACAN_MIN_SPACING_M) / TILE_GRID_CELL_M);
+          const gx1 = Math.floor((wx + GUAYACAN_MIN_SPACING_M) / TILE_GRID_CELL_M);
+          const gz0 = Math.floor((wz - GUAYACAN_MIN_SPACING_M) / TILE_GRID_CELL_M);
+          const gz1 = Math.floor((wz + GUAYACAN_MIN_SPACING_M) / TILE_GRID_CELL_M);
+          outerNeighbor: for (let gz = gz0; gz <= gz1; gz++) {
+            for (let gx = gx0; gx <= gx1; gx++) {
+              const bucket = this.tileGrid.get(gridCellKey(gx, gz));
+              if (!bucket) continue;
+              for (let b = 0; b < bucket.length; b++) {
+                const other = bucket[b];
+                if (
+                  other.guayacanXZ.length === 0 ||
+                  other.minX - GUAYACAN_MIN_SPACING_M > wx ||
+                  other.maxX + GUAYACAN_MIN_SPACING_M < wx ||
+                  other.minZ - GUAYACAN_MIN_SPACING_M > wz ||
+                  other.maxZ + GUAYACAN_MIN_SPACING_M < wz
+                ) {
+                  continue;
+                }
+                const oxz = other.guayacanXZ;
+                for (let g = 0; g < oxz.length; g += 2) {
+                  const dx = wx - oxz[g];
+                  const dz = wz - oxz[g + 1];
+                  if (dx * dx + dz * dz < guayacanMinSq) {
+                    tooClose = true;
+                    break outerNeighbor;
+                  }
+                }
+              }
+            }
+          }
+        }
+        if (tooClose) {
+          modelIdx = selectNonGuayacanFallbackModel(wx, wz, isPark);
+        } else {
+          localGuayacanXZ.push(wx, wz);
+        }
+      }
       const p = computeTreeInstanceParams(wx, wz, t.scale, t.rotY, t.colorIdx);
       const treeSeed = computeTreeLodSeed(keyHash, i);
 
@@ -1216,6 +1274,7 @@ export class TreeSystem {
       subCellMaxX,
       subCellMinZ,
       subCellMaxZ,
+      guayacanXZ: new Float32Array(localGuayacanXZ),
     };
 
     const gMinX = Math.floor(minX / TILE_GRID_CELL_M);
@@ -1339,6 +1398,7 @@ export class TreeSystem {
     explicitForward?: { x: number; y: number; z: number }
   ): boolean {
     this.lastStatsNowMs = nowMs;
+    this.materials.syncLampLightmap();
 
     const isCameraObj = typeof (cameraOrPos as THREE.Camera).isCamera === 'boolean' && (cameraOrPos as THREE.Camera).isCamera;
     let camX: number;
@@ -1705,6 +1765,10 @@ export class TreeSystem {
       this.sunDirZ = params.sunDir.z / len;
     }
     this.materials.updateEnvironment(params);
+  }
+
+  setLampLightmap(source: LampPoolLightmapUniforms | null): void {
+    this.materials.setLampLightmap(source);
   }
 
   setShadowsEnabled(enabled: boolean): void {

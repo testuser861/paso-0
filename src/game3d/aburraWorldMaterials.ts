@@ -446,7 +446,7 @@ export function createAburraWorldMaterials(
         vertexAoIndirectBoost: 0.48,
         nightBlendUniform,
         lampLightmap: lampLightmapUniforms,
-        lampLightmapMode: 'volume',
+        lampLightmapMode: 'foliage',
       }
     )
   );

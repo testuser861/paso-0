@@ -62,19 +62,11 @@ const C_ROOF_TRIM_GREEN: RGB = [0.11, 0.19, 0.13];
 
 // Vegetation & floral palettes derived from the 3 real photos
 const C_IRON_BLACK: RGB = [0.10, 0.11, 0.12]; // wrought-iron scrolled fence & lamp posts
-const C_GRASS_RICH: RGB = [0.22, 0.41, 0.17]; // lush green raised planter lawn beds
-const C_GRASS_ALT: RGB = [0.27, 0.46, 0.20];
-const C_SOIL_DARK: RGB = [0.24, 0.18, 0.12];
-const C_PALM_BARK_DARK: RGB = [0.30, 0.23, 0.18]; // chunky Phoenix palm annular trunk (Photo 3)
-const C_PALM_BARK_RING: RGB = [0.42, 0.35, 0.28]; // weathered grey-brown leaf-scar ridges
-const C_DRACAENA_BARK: RGB = [0.44, 0.38, 0.31]; // smooth pale woody dracaena/yuca stems
-const C_FROND_DARK: RGB = [0.18, 0.36, 0.14]; // olive-dark palm fronds & sword rosettes
-const C_FROND_SUN: RGB = [0.30, 0.49, 0.18]; // sun-warmed upper palm fronds
-const C_SHRUB_DARK: RGB = [0.16, 0.35, 0.14]; // glossy dark garden shrubs
-const C_SHRUB_LIME: RGB = [0.54, 0.68, 0.18]; // bright chartreuse duranta bushes (Photos 2 & 3)
-const C_SHRUB_LIME_SHADE: RGB = [0.40, 0.54, 0.14];
-const C_CINTA_LEAF: RGB = [0.52, 0.62, 0.44]; // variegated pale-green groundcover (Photo 3 foreground)
-const C_CINTA_VARIEGATED: RGB = [0.76, 0.80, 0.68]; // ivory-edged cinta blades
+const C_GRASS_RICH: RGB = [0.19, 0.35, 0.15]; // lush green raised planter lawn beds harmonized with TreeSystem
+const C_GRASS_ALT: RGB = [0.23, 0.39, 0.17];
+const C_SOIL_DARK: RGB = [0.17, 0.12, 0.08];
+const C_CINTA_LEAF: RGB = [0.22, 0.36, 0.16]; // grounded green cinta groundcover
+const C_CINTA_VARIEGATED: RGB = [0.34, 0.48, 0.25]; // soft sage-tipped cinta blades (no blinding ivory)
 
 const C_GLASS_DARK: RGB = [0.11, 0.14, 0.17];
 const C_BRONZE: RGB = [0.24, 0.20, 0.16];
@@ -83,8 +75,6 @@ const C_FLAG_YELLOW: RGB = [0.92, 0.76, 0.14];
 const C_FLAG_BLUE: RGB = [0.10, 0.24, 0.62];
 const C_FLAG_RED: RGB = [0.78, 0.16, 0.18];
 const C_KIOSK_ACCENT: RGB = [0.78, 0.24, 0.18];
-const C_FLOWER_RED: RGB = [0.82, 0.22, 0.20];
-const C_FLOWER_YELLOW: RGB = [0.95, 0.80, 0.14];
 
 interface ParqueFrame extends LandmarkLocalFrame {
   sampleY: (u: number, w: number) => number;
@@ -130,6 +120,43 @@ export function resolveParquePrincipalFrame(
     buryY: minY - BUILDING_BURY_DEPTH_M,
     sampleY,
   };
+}
+
+const CENTRAL_POOL_OUTER_R = 7.50;
+const GAZEBO_UPHILL_CLEARANCE_M = 0.06;
+
+/**
+ * Resolves the world-Y elevation base of the central gazebo & cobalt reflecting pool so
+ * the entire circular basin, water, coping rim, and podium sit cleanly above the highest
+ * uphill perimeter point on Caldas' natural slope (with zero burial on the SE side).
+ */
+export function resolveCentralGazeboBaseY(f: ParqueFrame): number {
+  let maxRimY = f.floorY;
+  const segs = 16;
+  for (let i = 0; i < segs; i++) {
+    const a = (i / segs) * Math.PI * 2;
+    const sy = f.sampleY(Math.cos(a) * CENTRAL_POOL_OUTER_R, Math.sin(a) * CENTRAL_POOL_OUTER_R);
+    if (sy > maxRimY) maxRimY = sy;
+  }
+  return maxRimY + GAZEBO_UPHILL_CLEARANCE_M;
+}
+
+/**
+ * Resolves the elevation base of a west-side octagonal mini-kiosk so its stone plinth sits
+ * cleanly above the highest uphill corner around its perimeter.
+ */
+function resolveSideKioskBaseY(f: ParqueFrame, cu: number, cw: number, radius: number): { baseY: number; minY: number } {
+  const centerY = f.sampleY(cu, cw);
+  let maxY = centerY;
+  let minY = centerY;
+  const rSample = radius * 0.92;
+  for (let i = 0; i < 8; i++) {
+    const a = (i / 8) * Math.PI * 2;
+    const sy = f.sampleY(cu + Math.cos(a) * rSample, cw + Math.sin(a) * rSample);
+    if (sy > maxY) maxY = sy;
+    if (sy < minY) minY = sy;
+  }
+  return { baseY: maxY + GAZEBO_UPHILL_CLEARANCE_M, minY };
 }
 
 /** Emits a generic N-sided tapered cylinder/drum (closed or open top) in the local frame. */
@@ -495,51 +522,6 @@ function emitGeometricBalustrade(
 }
 
 /**
- * Emits a lush multi-lobed ornamental park shrub (no boxy cubes):
- * - 'dark': glossy deep-green garden shrub
- * - 'lime': bright chartreuse/yellow-green duranta round (Photos 2 & 3)
- * - 'yellow_flower': dark green bush dotted with golden-yellow blossoms (Photo 3)
- * - 'red_flower': dark green bush with crimson blossoms
- */
-function emitOrnamentalShrub(
-  buf: ArchLayerBuffer,
-  f: ParqueFrame,
-  cu: number,
-  cw: number,
-  radius: number,
-  height: number,
-  variant: 'dark' | 'lime' | 'yellow_flower' | 'red_flower',
-  baseY: number
-): void {
-  const mainCol = variant === 'lime' ? C_SHRUB_LIME : C_SHRUB_DARK;
-  const shadeCol = variant === 'lime' ? C_SHRUB_LIME_SHADE : C_GRASS_RICH;
-  // Base rounded dome lobe
-  emitPolygonDrum(buf, f, cu, cw, 7, radius * 0.80, radius, 0.0, height * 0.48, shadeCol, mainCol, false, baseY);
-  emitPolygonDrum(buf, f, cu, cw, 7, radius, radius * 0.56, height * 0.48, height * 0.90, mainCol, shadeCol, true, baseY, 0.42);
-  // Side overlapping organic sub-lobes for soft botanical silhouette
-  for (let i = 0; i < 3; i++) {
-    const a = (i / 3) * Math.PI * 2 + cu * 0.7;
-    const ox = cu + Math.cos(a) * radius * 0.44;
-    const oz = cw + Math.sin(a) * radius * 0.44;
-    const sr = radius * 0.54;
-    const sh = height * (0.68 + (i % 2) * 0.14);
-    emitPolygonDrum(buf, f, ox, oz, 6, sr * 0.85, sr, 0.0, sh * 0.55, shadeCol, mainCol, false, baseY, a);
-    emitPolygonDrum(buf, f, ox, oz, 6, sr, sr * 0.42, sh * 0.55, sh, mainCol, shadeCol, true, baseY, a + 0.5);
-  }
-  if (variant === 'yellow_flower' || variant === 'red_flower') {
-    const flCol = variant === 'yellow_flower' ? C_FLOWER_YELLOW : C_FLOWER_RED;
-    for (let i = 0; i < 6; i++) {
-      const a = (i / 6) * Math.PI * 2 + cw * 0.5;
-      const dist = radius * (i % 2 === 0 ? 0.62 : 0.34);
-      const fu = cu + Math.cos(a) * dist;
-      const fw = cw + Math.sin(a) * dist;
-      const fy = height * (i % 2 === 0 ? 0.68 : 0.88);
-      emitBox(buf, f, fu - 0.11, fu + 0.11, fy - 0.06, fy + 0.11, fw - 0.11, fw + 0.11, flCol, { baseY });
-    }
-  }
-}
-
-/**
  * Emits a spiky variegated white-green `cinta` / `liriope` groundcover tuft (Photo 3 foreground).
  */
 function emitVariegatedCintaClump(
@@ -570,140 +552,6 @@ function emitVariegatedCintaClump(
 }
 
 /**
- * Emits a signature chunky annular-ringed **Palma Fenix / Dátil** (Phoenix canariensis),
- * directly inspired by the huge foreground ringed trunk & dense arching frond starburst in Photos 1 & 3.
- */
-function emitPhoenixPalm(
-  wallsBuf: ArchLayerBuffer,
-  trimBuf: ArchLayerBuffer,
-  f: ParqueFrame,
-  cu: number,
-  cw: number,
-  height: number,
-  rotOffset: number
-): void {
-  const baseY = f.sampleY(cu, cw);
-  const segs = 12;
-  const rBase = 0.40;
-  // Thick straight-to-slightly-bowed annular-ringed trunk (clean horizontal palm rings, zero twist!)
-  for (let i = 0; i < segs; i++) {
-    const t0 = i / segs;
-    const t1 = (i + 1) / segs;
-    const y0 = height * t0;
-    const y1 = height * t1;
-    const ringSwell0 = i === 0 ? 1.18 : i % 2 === 0 ? 1.04 : 0.95;
-    const ringSwell1 = i % 2 === 0 ? 0.96 : 1.05;
-    const taper0 = 1 - 0.16 * t0;
-    const taper1 = 1 - 0.16 * t1;
-    const ringCol = i % 2 === 0 ? C_PALM_BARK_DARK : C_PALM_BARK_RING;
-    emitPolygonDrum(
-      wallsBuf,
-      f,
-      cu,
-      cw,
-      8,
-      rBase * ringSwell0 * taper0,
-      rBase * ringSwell1 * taper1,
-      y0,
-      y1,
-      ringCol,
-      ringCol,
-      false,
-      baseY,
-      rotOffset
-    );
-  }
-
-  // Dense arching starburst of 18 stout pinnate fronds (3 layered tiers)
-  const crownY = height - 0.10;
-  const frondCount = 18;
-  for (let k = 0; k < frondCount; k++) {
-    const tier = k < 6 ? 0 : k < 12 ? 1 : 2;
-    const az = rotOffset + (k / frondCount) * Math.PI * 2 + tier * 0.22;
-    const dx = Math.cos(az);
-    const dz = Math.sin(az);
-    const sx = -dz;
-    const sz = dx;
-    const fLen = tier === 0 ? 3.25 : tier === 1 ? 3.85 : 3.45;
-    const lift = tier === 0 ? 2.15 : tier === 1 ? 0.95 : -0.15;
-    const droop = tier === 0 ? 1.25 : tier === 1 ? 2.15 : 2.85;
-    const col = tier === 0 ? C_FROND_SUN : tier === 1 ? C_FROND_DARK : C_GRASS_RICH;
-    const halfW = tier === 1 ? 0.38 : 0.32;
-
-    const fSegs = 4;
-    for (let s = 0; s < fSegs; s++) {
-      const s0 = s / fSegs;
-      const s1 = (s + 1) / fSegs;
-      const w0 = halfW * (0.42 + 0.58 * Math.sin(s0 * Math.PI * 0.92 + 0.2));
-      const w1 = halfW * (0.42 + 0.58 * Math.sin(s1 * Math.PI * 0.92 + 0.2));
-      const d0 = fLen * s0;
-      const d1 = fLen * s1;
-      const py0 = crownY + lift * s0 - droop * s0 * s0;
-      const py1 = crownY + lift * s1 - droop * s1 * s1;
-      const nUp = toWorldDir(f, dx * 0.18, 0.96, dz * 0.18);
-      const nDn = toWorldDir(f, -dx * 0.18, -0.96, -dz * 0.18);
-      const aL = toWorld(f, cu + dx * d0 - sx * w0, py0, cw + dz * d0 - sz * w0, baseY);
-      const aR = toWorld(f, cu + dx * d0 + sx * w0, py0, cw + dz * d0 + sz * w0, baseY);
-      const bR = toWorld(f, cu + dx * d1 + sx * w1, py1, cw + dz * d1 + sz * w1, baseY);
-      const bL = toWorld(f, cu + dx * d1 - sx * w1, py1, cw + dz * d1 - sz * w1, baseY);
-      pushArchQuad(trimBuf, aL, aR, bR, bL, nUp, 0, 0, 1, 1, col);
-      pushArchQuad(trimBuf, bL, bR, aR, aL, nDn, 0, 0, 1, 1, C_FROND_DARK);
-    }
-  }
-}
-
-/**
- * Emits a multi-head **Yuca / Dracaena** palm-lily (forking pale bare woody stems topped
- * with dense spiky radial leaf rosettes — clearly visible in Photo 1 left & Photo 3 right!).
- */
-function emitDracaenaYuca(
-  wallsBuf: ArchLayerBuffer,
-  trimBuf: ArchLayerBuffer,
-  f: ParqueFrame,
-  cu: number,
-  cw: number,
-  height: number,
-  rotOffset: number
-): void {
-  const baseY = f.sampleY(cu, cw);
-  const headCount = 3;
-  for (let h = 0; h < headCount; h++) {
-    const a = rotOffset + (h / headCount) * Math.PI * 2;
-    const dx = Math.cos(a);
-    const dz = Math.sin(a);
-    const stemH = height * (h === 0 ? 1.0 : h === 1 ? 0.80 : 0.66);
-    const splay = h === 0 ? 0.25 : 0.72;
-    const r0 = 0.14;
-    const r1 = 0.085;
-    // Lower vertical trunk segment + upper angled stem
-    const midU = cu + dx * splay * 0.35;
-    const midW = cw + dz * splay * 0.35;
-    const topU = cu + dx * splay;
-    const topW = cw + dz * splay;
-    emitPolygonDrum(wallsBuf, f, cu, cw, 6, r0, r0 * 0.84, 0, stemH * 0.45, C_DRACAENA_BARK, C_PALM_BARK_RING, false, baseY, a);
-    emitPolygonDrum(wallsBuf, f, midU, midW, 6, r0 * 0.82, r1, stemH * 0.45, stemH, C_DRACAENA_BARK, C_PALM_BARK_RING, true, baseY, a + 0.3);
-
-    // Dense spiky radial sword-leaf rosette at stem top
-    const blades = 12;
-    for (let b = 0; b < blades; b++) {
-      const ba = a + (b / blades) * Math.PI * 2;
-      const bdx = Math.cos(ba);
-      const bdz = Math.sin(ba);
-      const sx = -bdz * 0.085;
-      const sz = bdx * 0.085;
-      const tierLift = b % 3 === 0 ? 0.72 : b % 3 === 1 ? 0.32 : -0.14;
-      const reach = b % 3 === 0 ? 0.92 : 1.12;
-      const col = b % 2 === 0 ? C_FROND_DARK : C_FROND_SUN;
-      const pL = toWorld(f, topU - sx, stemH, topW - sz, baseY);
-      const pR = toWorld(f, topU + sx, stemH, topW + sz, baseY);
-      const pT = toWorld(f, topU + bdx * reach, stemH + tierLift, topW + bdz * reach, baseY);
-      pushArchTri(trimBuf, pL, pR, pT, toWorldDir(f, bdx * 0.3, 0.9, bdz * 0.3), 0, 0, 1, 0, 0.5, 1, col);
-      pushArchTri(trimBuf, pR, pL, pT, toWorldDir(f, -bdx * 0.3, -0.8, -bdz * 0.3), 0, 0, 1, 0, 0.5, 1, C_FROND_DARK);
-    }
-  }
-}
-
-/**
  * Hero centerpiece: El Quiosco Central del Parque Principal de Caldas (`1305538499`),
  * faithfully remodeled from the 3 real park photos:
  * - Iconic cobalt-blue ceramic-tiled circular reflecting pool (`espejo de agua azul`)
@@ -721,7 +569,7 @@ function emitCentralGazebo(
   trimBuf: ArchLayerBuffer,
   roofBuf: FastLayerBuffer
 ): void {
-  const baseY = f.floorY;
+  const baseY = resolveCentralGazeboBaseY(f);
   const minCornerY = Math.min(
     f.sampleY(-4.5, -4.5),
     f.sampleY(4.5, -4.5),
@@ -738,7 +586,7 @@ function emitCentralGazebo(
   const poolSegs = 16;
   const poolInnerR = 4.22;
   const poolOuterR = 7.22;
-  const wallOuterR = 7.50;
+  const wallOuterR = CENTRAL_POOL_OUTER_R;
   const curbTopY = 0.54;
   const waterY = 0.24;
   const floorTileY = 0.14;
@@ -832,11 +680,9 @@ function emitCentralGazebo(
   for (const isl of islands) {
     emitPolygonDrum(wallsBuf, f, isl.u, isl.w, 10, isl.r, isl.r, floorTileY, curbTopY + 0.02, C_POOL_BLUE_TILE, C_POOL_BLUE_ALT, false, baseY);
     emitPolygonDrum(trimBuf, f, isl.u, isl.w, 10, isl.r + 0.05, isl.r + 0.05, curbTopY, curbTopY + 0.08, C_STONE_WARM, C_STONE_LIGHT, true, baseY);
-    // Textured river boulders inside the island
+    // Textured river boulders inside the island (real TreeSystem shrubs planted via PARQUE_PRINCIPAL_TREES)
     emitPolygonDrum(trimBuf, f, isl.u - 0.24, isl.w + 0.18, 6, 0.42, 0.24, curbTopY + 0.06, curbTopY + 0.56, C_BOULDER_WARM, C_STONE_DARK, true, baseY, 0.4);
     emitPolygonDrum(trimBuf, f, isl.u + 0.28, isl.w - 0.16, 6, 0.36, 0.18, curbTopY + 0.06, curbTopY + 0.44, C_STONE_DARK, C_BOULDER_WARM, true, baseY, 1.1);
-    // Ornamental flowering shrub rising from each basin island
-    emitOrnamentalShrub(trimBuf, f, isl.u, isl.w, 0.68, 0.88, isl.kind, baseY + curbTopY + 0.10);
   }
 
   // 2) Elevated white-painted octagonal podium base + blue ceramic skirt + coping lip + wood deck
@@ -847,10 +693,27 @@ function emitCentralGazebo(
 
   // Pedestrian access bridge & stone steps across the blue pool on South (+w) and North (-w)
   for (const sgn of [1, -1] as const) {
-    // Concrete bridge deck spanning the water channel
-    emitBox(trimBuf, f, -1.30, 1.30, 0.38, 0.56, Math.min(sgn * 4.16, sgn * 7.62), Math.max(sgn * 4.16, sgn * 7.62), C_STONE_WARM, { baseY });
+    const outerW = sgn * 7.62;
+    const groundAtEnd = Math.min(
+      f.sampleY(-1.35, outerW),
+      f.sampleY(0, outerW),
+      f.sampleY(1.35, outerW)
+    );
+    const bridgeBury = Math.min(-0.75, groundAtEnd - baseY - 0.40);
+    // Concrete bridge deck + solid foundation apron spanning the water channel down into the slope
+    emitBox(wallsBuf, f, -1.30, 1.30, bridgeBury, 0.38, Math.min(sgn * 4.16, outerW), Math.max(sgn * 4.16, outerW), C_STONE_LIGHT, { baseY, top: false });
+    emitBox(trimBuf, f, -1.30, 1.30, 0.38, 0.56, Math.min(sgn * 4.16, outerW), Math.max(sgn * 4.16, outerW), C_STONE_WARM, { baseY });
     for (const side of [-1, 1] as const) {
-      emitBox(trimBuf, f, side * 1.24, side * 1.44, 0.36, 0.72, Math.min(sgn * 4.16, sgn * 7.62), Math.max(sgn * 4.16, sgn * 7.62), C_STONE_LIGHT, { baseY });
+      emitBox(trimBuf, f, side * 1.24, side * 1.44, bridgeBury, 0.72, Math.min(sgn * 4.16, outerW), Math.max(sgn * 4.16, outerW), C_STONE_LIGHT, { baseY });
+    }
+    // Outer stone approach steps descending from the raised bridge rim down to the sloping plaza
+    const dropM = Math.max(0, baseY + 0.56 - groundAtEnd);
+    const outerSteps = Math.max(2, Math.min(6, Math.ceil(dropM / 0.22)));
+    for (let st = 1; st <= outerSteps; st++) {
+      const syTop = 0.56 - st * (dropM / (outerSteps + 0.25));
+      const wStart = sgn * (7.62 + (st - 1) * 0.34);
+      const wEnd = sgn * (7.62 + st * 0.34);
+      emitBox(trimBuf, f, -1.32, 1.32, bridgeBury, syTop, Math.min(wStart, wEnd), Math.max(wStart, wEnd), C_STONE_WARM, { baseY });
     }
     // Steps rising from the bridge onto the octagonal gazebo deck
     for (let st = 0; st < 3; st++) {
@@ -926,8 +789,8 @@ function emitSideOctagonalKiosk(
   cw: number,
   radius: number
 ): void {
-  const baseY = f.sampleY(cu, cw);
-  const buryRel = -0.95;
+  const { baseY, minY } = resolveSideKioskBaseY(f, cu, cw, radius);
+  const buryRel = Math.min(-0.95, minY - baseY - 0.45);
   const counterTop = 1.05;
   const eaveY = 2.45;
 
@@ -982,32 +845,17 @@ function emitRaisedPlanter(
     nUp, 0, 0, 1, 1, C_GRASS_RICH, 0.94, 1.0, STYLE_STUCCO
   );
 
-  // Rich layered understory shrubs (dark emerald, bright lime duranta, yellow/red flowering) + cinta clumps
+  // Variegated cinta groundcover border tufts (real shrubs planted via TreeSystem in PARQUE_PRINCIPAL_TREES)
   const bedBaseY = baseY + wallHeightAboveHigh - 0.04;
   const cx = (u0 + u1) * 0.5;
   const cz = (w0 + w1) * 0.5;
   const spanU = u1 - u0;
   const spanW = w1 - w0;
-  const seed = Math.abs(Math.round(cx * 3 + cz * 7));
-  const kinds: ReadonlyArray<'dark' | 'lime' | 'yellow_flower' | 'red_flower'> = [
-    'lime',
-    'dark',
-    'yellow_flower',
-    'red_flower',
-  ];
-
-  // Fill bed edges with lush low shrubs and spiky variegated cinta tufts
-  emitOrnamentalShrub(trimBuf, f, u0 + spanU * 0.24, w0 + spanW * 0.30, 0.95, 1.15, kinds[seed % 4], bedBaseY);
-  emitOrnamentalShrub(trimBuf, f, u1 - spanU * 0.24, w1 - spanW * 0.30, 1.05, 1.28, kinds[(seed + 1) % 4], bedBaseY);
-  emitOrnamentalShrub(trimBuf, f, u0 + spanU * 0.72, w0 + spanW * 0.28, 0.88, 1.02, kinds[(seed + 2) % 4], bedBaseY);
-  emitOrnamentalShrub(trimBuf, f, u0 + spanU * 0.28, w1 - spanW * 0.26, 0.86, 0.98, kinds[(seed + 3) % 4], bedBaseY);
-
-  // Variegated cinta groundcover border tufts matching Photo 3 foreground
   const borderSignW = cz > 0 ? -1 : 1;
   const borderW = cz + borderSignW * (spanW * 0.36);
-  emitVariegatedCintaClump(trimBuf, f, u0 + spanU * 0.20, borderW, 1.05, bedBaseY);
-  emitVariegatedCintaClump(trimBuf, f, cx, borderW, 0.96, bedBaseY);
-  emitVariegatedCintaClump(trimBuf, f, u1 - spanU * 0.20, borderW, 1.10, bedBaseY);
+  emitVariegatedCintaClump(trimBuf, f, u0 + spanU * 0.20, borderW, 0.92, bedBaseY);
+  emitVariegatedCintaClump(trimBuf, f, cx, borderW, 0.86, bedBaseY);
+  emitVariegatedCintaClump(trimBuf, f, u1 - spanU * 0.20, borderW, 0.94, bedBaseY);
 }
 
 /** Modern minimalist concrete park bench matching the plaza perimeter. */
@@ -1142,38 +990,17 @@ export function emitParquePrincipalNear(
   emitRaisedPlanter(f, wallsBuf, trimBuf, 4.6, 17.8, 16.8, 22.0);
   emitRaisedPlanter(f, wallsBuf, trimBuf, 8.8, 16.8, 9.2, 15.6);
 
-  // 4) Signature botanical park flora baked around the blue pool ring (zero extra draw calls!)
-  // Chunky annular-ringed Phoenix palms (`palma_fenix`) flanking the kiosk (Photos 1 & 3)
-  for (const [pu, pw, ph, rot] of [
-    [-8.1, -7.8, 8.4, 0.3], // NW signature ringed palm
-    [8.1, -7.8, 8.8, 1.4], // NE signature ringed palm (Photo 1 right)
-    [-8.1, 7.8, 8.2, 2.1], // SW foreground close-up ringed palm (Photo 3 left)
-    [8.1, 7.8, 7.9, 0.8], // SE framing ringed palm
+  // 4) Concrete alcorques around the blue pool ring (planted with real TreeSystem palms via PARQUE_PRINCIPAL_TREES)
+  for (const [pu, pw] of [
+    [-8.1, -7.8],
+    [8.1, -7.8],
+    [-8.1, 7.8],
+    [8.1, 7.8],
   ] as const) {
     emitTreeRing(f, trimBuf, pu, pw, 1.38);
-    emitPhoenixPalm(wallsBuf, trimBuf, f, pu, pw, ph, rot);
   }
 
-  // Multi-head Yuca / Dracaena spiked rosettes behind & beside the kiosk (Photos 1 & 3)
-  emitDracaenaYuca(wallsBuf, trimBuf, f, -9.8, -5.6, 4.4, 0.5);
-  emitDracaenaYuca(wallsBuf, trimBuf, f, 9.8, -5.8, 4.1, 2.2);
-  emitDracaenaYuca(wallsBuf, trimBuf, f, 10.2, 5.4, 3.8, 1.1);
-  emitDracaenaYuca(wallsBuf, trimBuf, f, -10.2, 5.6, 3.9, 3.0);
-
-  // Extra bright chartreuse duranta & flowering shrubs framing the blue pool perimeter (Photos 2 & 3)
-  const ringShrubs: ReadonlyArray<{ u: number; w: number; r: number; h: number; v: 'lime' | 'dark' | 'yellow_flower' | 'red_flower' }> = [
-    { u: 6.4, w: -8.8, r: 1.05, h: 1.45, v: 'lime' },
-    { u: -6.4, w: -8.8, r: 0.96, h: 1.25, v: 'yellow_flower' },
-    { u: 6.6, w: 8.6, r: 1.02, h: 1.32, v: 'dark' },
-    { u: -6.5, w: 8.6, r: 0.98, h: 1.28, v: 'lime' },
-    { u: -8.9, w: -2.8, r: 0.88, h: 1.12, v: 'yellow_flower' },
-    { u: 8.9, w: 2.8, r: 0.92, h: 1.22, v: 'lime' },
-  ];
-  for (const rs of ringShrubs) {
-    const sy = f.sampleY(rs.u, rs.w);
-    emitOrnamentalShrub(trimBuf, f, rs.u, rs.w, rs.r, rs.h, rs.v, sy);
-    emitVariegatedCintaClump(trimBuf, f, rs.u + 0.65, rs.w + 0.45, 0.94, sy);
-  }
+  // (Perimeter & planter shrubs now rendered via real TreeSystem `arbusto` instances in PARQUE_PRINCIPAL_TREES)
 
   // 5) Modern concrete park benches lining axial walkways & perimeter
   for (const bu of [-13.5, -8.5, 8.5, 13.5]) {
@@ -1217,10 +1044,10 @@ export function emitParquePrincipalMid(
   tileSizeM = 500
 ): boolean {
   const f = resolveParquePrincipalFrame(anchor, gradedGrid, tileSizeM);
-  const y0 = f.floorY;
+  const y0 = resolveCentralGazeboBaseY(f);
 
   // Blue pool basin ring silhouette
-  emitFastOctagonalDrum(buf, f, 0, 0, 7.45, 7.45, -0.8, 0.44, C_STONE_LIGHT, C_POOL_BLUE_TILE, true, y0);
+  emitFastOctagonalDrum(buf, f, 0, 0, 7.45, 7.45, -1.8, 0.44, C_STONE_LIGHT, C_POOL_BLUE_TILE, true, y0);
   // Central gazebo silhouette (white podium + red balustrade/columns + terracotta scalloped roof & dome)
   emitFastOctagonalDrum(buf, f, 0, 0, 4.22, 4.18, 0.44, 1.06, C_PODIUM_WHITE, C_STONE_LIGHT, true, y0);
   emitFastOctagonalDrum(buf, f, 0, 0, 3.55, 3.55, 1.06, 4.18, C_BALUSTRADE_RED, C_WOOD_DARK, false, y0);
@@ -1229,8 +1056,9 @@ export function emitParquePrincipalMid(
 
   // Two west-side green-roofed mini-kiosks
   for (const k of PARQUE_SIDE_KIOSKS) {
-    const ky = f.sampleY(k.u, k.w);
-    emitFastOctagonalDrum(buf, f, k.u, k.w, k.radius * 0.86, k.radius * 0.86, -0.8, 1.05, C_STONE_LIGHT, C_STONE_DARK, true, ky);
+    const { baseY: ky, minY } = resolveSideKioskBaseY(f, k.u, k.w, k.radius);
+    const kBury = Math.min(-0.8, minY - ky - 0.45);
+    emitFastOctagonalDrum(buf, f, k.u, k.w, k.radius * 0.86, k.radius * 0.86, kBury, 1.05, C_STONE_LIGHT, C_STONE_DARK, true, ky);
     emitFastOctagonalDrum(buf, f, k.u, k.w, k.radius * 1.18, 0.08, 2.40, 3.55, C_ROOF_GREEN, C_ROOF_GREEN_ALT, true, ky);
   }
 
