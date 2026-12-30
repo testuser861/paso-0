@@ -129,7 +129,7 @@ export function getDefaultDisplaySettings(): DisplaySettings {
     hudScale: 'normal',
     showControlHints: true,
     showZoneBanners: true,
-    selectedMapId: 'caldas',
+    selectedMapId: 'aburra',
   };
 }
 
@@ -150,7 +150,7 @@ export function sanitizeDisplaySettings(
     raw.hudScale === 'compact' || raw.hudScale === 'normal' || raw.hudScale === 'large'
       ? raw.hudScale
       : def.hudScale;
-  const selectedMapId: MapId = raw.selectedMapId === 'aburra' ? 'aburra' : 'caldas';
+  const selectedMapId: MapId = 'aburra';
   return {
     fullscreenResolution,
     hudScale,

@@ -386,20 +386,18 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
         </svg>
 
         <p className="text-[14px] sm:text-[15px] text-[#f4f1ea]/80 leading-relaxed mb-5 max-w-lg">
-          Elige el mapa y sal directo a explorar calles reales, glorietas y montañas a escala 1:1.
+          Sal directo a explorar el Valle de Aburrá, calles reales, glorietas y montañas a escala 1:1.
         </p>
 
-        {/* Two-card map selector */}
+        {/* Active map card */}
         <div
           role="group"
-          aria-label="Selector de mapa"
-          className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-6 max-w-xl"
+          aria-label="Mapa activo"
+          className="grid grid-cols-1 gap-3 mb-6 max-w-md"
         >
           {MAP_CATALOG.map((entry) => {
-            const isAburra = entry.id === 'aburra';
-            const disabled = isAburra && !aburraAvailable;
+            const disabled = !aburraAvailable;
             const selected = selectedMapId === entry.id && !disabled;
-            const statusText = isAburra ? aburraStatusText : 'Disponible · Mapa actual';
 
             return (
               <button
@@ -417,9 +415,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                 className={`text-left rounded-sm border px-4 py-3.5 transition-all ${
                   disabled
                     ? 'border-white/10 bg-[#0b1017]/60 text-[#f4f1ea]/45 cursor-not-allowed'
-                    : selected
-                    ? 'border-amber-400 bg-amber-500/12 text-[#f8fafc] cursor-pointer shadow-[0_0_0_1px_rgba(251,191,36,0.35)]'
-                    : 'border-white/18 bg-[#0b1018]/80 text-[#f4f1ea]/85 hover:border-amber-400/60 cursor-pointer'
+                    : 'border-amber-400 bg-amber-500/12 text-[#f8fafc] cursor-pointer shadow-[0_0_0_1px_rgba(251,191,36,0.35)]'
                 }`}
               >
                 <div className="flex items-center justify-between gap-2">
@@ -430,14 +426,10 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                 </div>
                 <div
                   className={`mt-1.5 text-[11px] font-bold uppercase tracking-wider ${
-                    disabled
-                      ? 'text-[#f4f1ea]/45'
-                      : selected
-                      ? 'text-amber-300'
-                      : 'text-emerald-300/85'
+                    disabled ? 'text-[#f4f1ea]/45' : 'text-amber-300'
                   }`}
                 >
-                  {statusText}
+                  {aburraStatusText}
                 </div>
                 <p className="mt-1.5 text-[12px] leading-snug text-[#f4f1ea]/65">
                   {entry.description}

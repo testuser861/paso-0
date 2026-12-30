@@ -2808,10 +2808,12 @@ export function stepTrafficAI(
           const neighbors = targetNode.neighbors;
           let nextId = targetNode.id;
           for (let k = 0; k < neighbors.length; k++) {
-            if (neighbors[k] !== v.aiPrevNodeId) {
-              nextId = neighbors[k];
-              break;
-            }
+            const nbId = neighbors[k];
+            if (nbId === v.aiPrevNodeId) continue;
+            const nbSeg = getRoadSegmentBetween(targetNode.id, nbId);
+            if (nbSeg && nbSeg.roadClass >= 5) continue;
+            nextId = nbId;
+            break;
           }
           if (nextId !== targetNode.id) {
             v.aiPrevNodeId = targetNode.id;
@@ -2877,9 +2879,14 @@ export function stepTrafficAI(
       if (laneEndDist < 7.5 || nodeDist < 8.5) {
         const neighbors = targetNode.neighbors;
         const nLen = neighbors.length;
+        let drivableTotal = 0;
         let validCount = 0;
         for (let k = 0; k < nLen; k++) {
-          if (neighbors[k] !== v.aiPrevNodeId) validCount++;
+          const nbId = neighbors[k];
+          const nbSeg = getRoadSegmentBetween(targetNode.id, nbId);
+          if (nbSeg && nbSeg.roadClass >= 5) continue;
+          drivableTotal++;
+          if (nbId !== v.aiPrevNodeId) validCount++;
         }
         let nextId = targetNode.id;
         const passivePatrolCrime =
@@ -2896,13 +2903,16 @@ export function stepTrafficAI(
           if (curCrimeDist > 30 && curCrimeDist < 260) {
             let bestDist = Infinity;
             for (let k = 0; k < nLen; k++) {
-              if (neighbors[k] === v.aiPrevNodeId) continue;
-              const nb = getRoadNodeById(neighbors[k]);
+              const nbId = neighbors[k];
+              if (nbId === v.aiPrevNodeId) continue;
+              const nbSeg = getRoadSegmentBetween(targetNode.id, nbId);
+              if (nbSeg && nbSeg.roadClass >= 5) continue;
+              const nb = getRoadNodeById(nbId);
               if (!nb) continue;
               const dCrime = Math.hypot(lngToX(nb.lng) - cX, latToZ(nb.lat) - cZ);
               if (dCrime < bestDist) {
                 bestDist = dCrime;
-                nextId = neighbors[k];
+                nextId = nbId;
               }
             }
           }
@@ -2912,16 +2922,28 @@ export function stepTrafficAI(
           if (validCount > 0) {
             let pick = Math.floor(Math.random() * validCount);
             for (let k = 0; k < nLen; k++) {
-              if (neighbors[k] !== v.aiPrevNodeId) {
-                if (pick === 0) {
-                  nextId = neighbors[k];
-                  break;
-                }
-                pick--;
+              const nbId = neighbors[k];
+              if (nbId === v.aiPrevNodeId) continue;
+              const nbSeg = getRoadSegmentBetween(targetNode.id, nbId);
+              if (nbSeg && nbSeg.roadClass >= 5) continue;
+              if (pick === 0) {
+                nextId = nbId;
+                break;
               }
+              pick--;
             }
-          } else if (nLen > 0) {
-            nextId = neighbors[Math.floor(Math.random() * nLen)];
+          } else if (drivableTotal > 0) {
+            let pick = Math.floor(Math.random() * drivableTotal);
+            for (let k = 0; k < nLen; k++) {
+              const nbId = neighbors[k];
+              const nbSeg = getRoadSegmentBetween(targetNode.id, nbId);
+              if (nbSeg && nbSeg.roadClass >= 5) continue;
+              if (pick === 0) {
+                nextId = nbId;
+                break;
+              }
+              pick--;
+            }
           }
         }
         v.aiPrevNodeId = targetNode.id;

@@ -1,6 +1,6 @@
 import regionsJson from '../../docs/aburra/regions.json';
 
-export type MapId = 'caldas' | 'aburra';
+export type MapId = 'aburra';
 
 export const ABURRA_ENGINE_READY = true;
 
@@ -102,12 +102,6 @@ export interface MapCatalogEntry {
 
 export const MAP_CATALOG: ReadonlyArray<MapCatalogEntry> = [
   {
-    id: 'caldas',
-    name: 'Caldas clásico',
-    subtitle: 'Escala Urbana 1:1 · Disponible',
-    description: 'Parque Principal, calles reales, glorietas y río de Caldas, Antioquia.',
-  },
-  {
     id: 'aburra',
     name: 'Valle de Aburrá 1:1',
     subtitle: 'Mapa regional por streaming',
@@ -124,8 +118,8 @@ export interface AburraManifestSummary {
   regions: ReadonlyArray<AburraManifestRegionSummary>;
 }
 
-export function getMapDisplayName(mapId: MapId): string {
-  return mapId === 'aburra' ? 'Valle de Aburrá 1:1' : 'Caldas clásico';
+export function getMapDisplayName(_mapId?: MapId): string {
+  return 'Valle de Aburrá 1:1';
 }
 
 export function isAburraSelectable(

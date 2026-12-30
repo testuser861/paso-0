@@ -7,6 +7,10 @@ import {
   pushVerticalQuad,
   type ArchLayerBuffer,
 } from '../../../game3d/buildingArchitecture';
+import {
+  CALLE_130_SUR_PEDESTRIAN_OSM_ID,
+  isInsideCalle130SurPedestrianBlock,
+} from '../../../game/calle130SurLayout';
 import { sampleHeightGridBilinear } from '../aburraReaders';
 import {
   buildTileRoadSurfaceIndex,
@@ -1326,6 +1330,11 @@ export function appendFootpathRibbon(
 
   for (let i = 0; i < count - 1; i++) {
     if (skipDup && skipDup[i] === 1) continue;
+    if (prof.road.osmId === CALLE_130_SUR_PEDESTRIAN_OSM_ID) {
+      const smx = 0.5 * (xs[i] + xs[i + 1]);
+      const smz = 0.5 * (zs[i] + zs[i + 1]);
+      if (isInsideCalle130SurPedestrianBlock(smx, smz)) continue;
+    }
     const lx0 = xs[i] + lOffX[i];
     const lz0 = zs[i] + lOffZ[i];
     const rx0 = xs[i] + rOffX[i];

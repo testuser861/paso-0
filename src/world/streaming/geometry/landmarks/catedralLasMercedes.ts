@@ -1147,26 +1147,27 @@ function emitSurroundingBlock(
     emitPitchedRoofW(roofBuf, f, 25.08, 31.70, -24.5, 0.58, h, h + 2.4, C_TERRACOTTA_ROOF, C_TERRACOTTA_DARK, baseY);
   }
 
-  // 3b) Left Corner Cream Colonial Building ("Helados & Frutas", osmId 1305912747 left bay):
-  //     u in [31.65, 38.25], w in [-24.4, 0.0]
+  // 3b) Left Corner White Colonial Building ("Helados & Frutas", osmId 1305912747 SE corner):
+  //     u in [31.65, 38.25], w in [-8.2, 0.0] (west Calle 130 Sur bays Claro, Hogar Dalu &
+  //     Pan de cada día are modeled in `calle130SurBlock.ts`).
   {
     const baseY = sampleBase(35.0);
     const buryRel = f.buryY - baseY;
     const h = 7.7;
-    emitBox(wallsBuf, f, 31.65, 38.25, buryRel, h, -24.4, 0.0, C_HELADOS_CREAM, { baseY, top: false });
+    emitBox(wallsBuf, f, 31.65, 38.25, buryRel, h, -8.2, 0.0, C_MRP_WHITE, { baseY, top: false });
     // Ground-floor bright royal-blue walls & protruding canvas awning wrapping corner
-    emitBox(trimBuf, f, 31.65, 38.45, 0.0, 2.85, -6.5, 0.06, C_HELADOS_BLUE, { baseY });
+    emitBox(trimBuf, f, 31.65, 38.30, 0.0, 2.85, -8.2, 0.06, C_HELADOS_BLUE, { baseY });
     emitFrontPanel(trimBuf, f, 32.5, 37.5, 0.0, 2.35, 0.075, C_MRP_WHITE, baseY);
-    emitBox(trimBuf, f, 31.65, 38.58, 2.85, 3.38, -6.5, 0.62, C_HELADOS_BLUE, { baseY });
-    // Upper dark timber French balcony doors + wrapping wrought-iron corner balcony
+    emitBox(trimBuf, f, 31.65, 38.35, 2.85, 3.38, -8.2, 0.62, C_HELADOS_BLUE, { baseY });
+    // Upper dark timber French balcony doors + white metal wrapping corner balcony
     for (const wu of [33.4, 36.2]) {
       emitBox(trimBuf, f, wu - 0.68, wu + 0.68, 4.15, 6.55, -0.05, 0.14, C_COL_DARK_WOOD, { baseY });
       emitFrontPanel(trimBuf, f, wu - 0.48, wu + 0.48, 4.30, 6.40, 0.155, C_GLASS_DARK, baseY);
     }
-    emitIronBalcony(trimBuf, f, 31.95, 38.35, 4.12, 0.56, 0.90, C_COL_DARK_WOOD, C_COL_IRON, 0.28, baseY);
+    emitIronBalcony(trimBuf, f, 31.95, 38.30, 4.12, 0.56, 0.90, C_MRP_WHITE, C_MRP_WHITE, 0.28, baseY);
     // Overhanging wooden eaves with exposed rafter tails + pitched clay-tile roof
-    emitOverhangingEaves(trimBuf, f, 31.60, 38.55, h, 0.62, C_COL_DARK_WOOD, 0.68, baseY);
-    emitPitchedRoofW(roofBuf, f, 31.60, 38.55, -24.6, 0.64, h, h + 2.5, C_TERRACOTTA_ROOF, C_TERRACOTTA_DARK, baseY);
+    emitOverhangingEaves(trimBuf, f, 31.60, 38.35, h, 0.62, C_COL_DARK_WOOD, 0.68, baseY);
+    emitPitchedRoofW(roofBuf, f, 31.60, 38.35, -8.25, 0.64, h, h + 2.5, C_TERRACOTTA_ROOF, C_TERRACOTTA_DARK, baseY);
   }
 
   // ==================== RIGHT SIDE (-u, viewer's right looking at cathedral) ====================
@@ -1371,7 +1372,7 @@ export function emitCatedralLasMercedesMid(
   emitFastBox(buf, f, 11.21, 16.45, buryRel, 7.6, -9.7, 0.0, C_MRP_YELLOW, C_TERRACOTTA_ROOF);
   emitFastBox(buf, f, 16.45, 25.13, buryRel, 10.6, -29.1, 0.0, C_POS_YELLOW, C_POS_NAVY);
   emitFastBox(buf, f, 25.13, 31.65, buryRel, 7.9, -24.4, 0.0, C_ENC_CREAM, C_TERRACOTTA_ROOF);
-  emitFastBox(buf, f, 31.65, 38.25, buryRel, 7.7, -24.4, 0.0, C_COL_WHITE, C_TERRACOTTA_ROOF);
+  emitFastBox(buf, f, 31.65, 38.25, buryRel, 7.7, -8.2, 0.0, C_MRP_WHITE, C_TERRACOTTA_ROOF);
   emitFastBox(buf, f, -14.02, -11.21, buryRel, 9.7, -26.6, 0.0, C_ORAL_BEIGE, C_STEP_STONE);
   emitFastBox(buf, f, -26.53, -14.02, buryRel, 7.8, -13.2, 0.0, C_COL_WHITE, C_TERRACOTTA_ROOF);
   emitFastBox(buf, f, -26.53, -14.02, buryRel, 6.8, -25.6, -13.2, C_COL_WHITE, C_TERRACOTTA_DARK);

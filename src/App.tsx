@@ -20,7 +20,6 @@ import {
 import { getActiveMap } from './game/activeMap';
 import { GameAudio } from './game/audio';
 import './game/geo';
-import { buildGpsRoute } from './game/gps';
 import {
   getDefaultGraphicsSettings,
   loadGraphicsSettings,
@@ -49,8 +48,8 @@ import {
 import type { GamepadProfile } from './game/gamepad';
 import type { CustomWaypoint, LatLng } from './game/types';
 
-const MapPickerModal = lazy(() =>
-  import('./components/MapPickerModal').then((m) => ({ default: m.MapPickerModal }))
+const ValleMapModal = lazy(() =>
+  import('./components/ValleMapModal').then((m) => ({ default: m.ValleMapModal }))
 );
 
 interface AppErrorBoundaryState {
@@ -357,18 +356,14 @@ function AppContent() {
   const handleSelectTitleDestination = useCallback(
     (dest: LatLng, label: string) => {
       const activeMap = getActiveMap();
-      const routePath =
-        flow.selectedMapId === 'aburra'
-          ? [activeMap.origin, dest]
-          : buildGpsRoute(activeMap.origin, dest);
       setTitleWaypoint({
         lat: dest.lat,
         lng: dest.lng,
         label,
-        routePath,
+        routePath: [activeMap.origin, dest],
       });
     },
-    [flow.selectedMapId]
+    []
   );
 
   if (labStandaloneOpen) {
@@ -402,13 +397,10 @@ function AppContent() {
 
         <Suspense fallback={null}>
           {titleModal === 'map' && (
-            <MapPickerModal
+            <ValleMapModal
               open={true}
-              mapId={flow.selectedMapId}
               playerPos={getActiveMap().origin}
               playerHeading={-Math.PI / 2}
-              vehicles={[]}
-              places={[...getActiveMap().places]}
               activeWaypoint={titleWaypoint}
               gamepadConnected={titleGpStatus.connected}
               gamepadProfile={titleGpStatus.profile}
@@ -456,7 +448,7 @@ function AppContent() {
     <>
       <CaldasWorld
         key={flow.engineSessionId}
-        selectedMapId={flow.activeMapId ?? 'caldas'}
+        selectedMapId={flow.activeMapId ?? 'aburra'}
         onOpenStandaloneLab={() => setLabStandaloneOpen(true)}
         onLoadProgress={handleLoadProgress}
         onEngineReady={handleEngineReady}
@@ -466,7 +458,7 @@ function AppContent() {
 
       {flow.screen === 'loading' && (
         <LoadingScreen
-          mapId={flow.activeMapId ?? 'caldas'}
+          mapId={flow.activeMapId ?? 'aburra'}
           progress={flow.loadingProgress}
           label={flow.loadingLabel}
           error={flow.error}

@@ -147,6 +147,10 @@ import {
   type ClippedBuildingEntry,
 } from './buildingClip';
 import { extendFreeVehicularEnds } from './freeEndSnap';
+import {
+  CALLE_130_SUR_ANCHOR_OSM_ID,
+  buildCalle130SurSidewalkGeometryData,
+} from './geometry/landmarks/calle130SurBlock';
 
 import {
   ensureCCWXZ,
@@ -1915,28 +1919,35 @@ function buildTileNearGeometryBundleInternal(
       junctions: junctionNetwork.junctions,
     });
   }
+  const calle130AnchorNear = tile.buildings.find((b) => b.osmId === CALLE_130_SUR_ANCHOR_OSM_ID);
+  const calle130SidewalkNear = calle130AnchorNear
+    ? buildCalle130SurSidewalkGeometryData(calle130AnchorNear, gradedGrid, tileSizeM)
+    : null;
   const sidewalks = mergeRawNonIndexedGeometry(
-    useExp && expAndenesInput
-      ? buildAndenesFromPlanta({
-          ...expAndenesInput,
-          plantaUnificada,
-          nearWallFn,
-          precomputedNestedMm: expAndenesNestedMm,
-          precomputedBandPlan: expBandPlan,
-        }).geometry
-      : buildSidewalksGeometryData(
-          baseRoads,
-          grid,
-          tileSizeM,
-          roadProfiles,
-          sidewalkSkipMasks,
-          junctionNetwork.junctions,
-          bindings,
-          nearWallFn,
-          neighborTiles,
-          false
-        ),
-    bridgeSidewalks
+    mergeRawNonIndexedGeometry(
+      useExp && expAndenesInput
+        ? buildAndenesFromPlanta({
+            ...expAndenesInput,
+            plantaUnificada,
+            nearWallFn,
+            precomputedNestedMm: expAndenesNestedMm,
+            precomputedBandPlan: expBandPlan,
+          }).geometry
+        : buildSidewalksGeometryData(
+            baseRoads,
+            grid,
+            tileSizeM,
+            roadProfiles,
+            sidewalkSkipMasks,
+            junctionNetwork.junctions,
+            bindings,
+            nearWallFn,
+            neighborTiles,
+            false
+          ),
+      bridgeSidewalks
+    ),
+    calle130SidewalkNear
   );
   let finalGradedHeightsY = gradedHeightsY;
   let finalGradedGrid = gradedGrid;
@@ -2926,20 +2937,27 @@ export function buildTileMidGeometryBundle(
     tile.buildings,
     neighborTiles
   );
+  const calle130AnchorMid = tile.buildings.find((b) => b.osmId === CALLE_130_SUR_ANCHOR_OSM_ID);
+  const calle130SidewalkMid = calle130AnchorMid
+    ? buildCalle130SurSidewalkGeometryData(calle130AnchorMid, gradedGrid, tileSizeM)
+    : null;
   const sidewalks = mergeRawNonIndexedGeometry(
-    buildSidewalksGeometryData(
-      baseRoads,
-      grid,
-      tileSizeM,
-      roadProfiles,
-      sidewalkSkipMasks,
-      junctionNetwork.junctions,
-      bindings,
-      nearWallFn,
-      neighborTiles,
-      false
+    mergeRawNonIndexedGeometry(
+      buildSidewalksGeometryData(
+        baseRoads,
+        grid,
+        tileSizeM,
+        roadProfiles,
+        sidewalkSkipMasks,
+        junctionNetwork.junctions,
+        bindings,
+        nearWallFn,
+        neighborTiles,
+        false
+      ),
+      bridgeSidewalks
     ),
-    bridgeSidewalks
+    calle130SidewalkMid
   );
   const retainingWallBuilt = buildRetainingWallsMeshFromPolylines(
     wallPolylines,

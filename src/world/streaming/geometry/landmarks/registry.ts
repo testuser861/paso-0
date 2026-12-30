@@ -1,6 +1,8 @@
 import { BASILICA_METROPOLITANA_OSM_ID } from './basilicaMetropolitana';
+import { CALLE_130_SUR_ANCHOR_OSM_ID } from './calle130SurBlock';
 import { CATEDRAL_LAS_MERCEDES_OSM_ID } from './catedralLasMercedes';
 import { EDIFICIO_COLTEJER_OSM_ID } from './edificioColtejer';
+import { PARQUE_PRINCIPAL_ANCHOR_OSM_ID } from './parquePrincipalCaldas';
 
 /**
  * Offset used by `places_catalog.json.gz` for synthetic POI entries generated from OSM building ways.
@@ -62,6 +64,20 @@ export const REMODELED_LANDMARK_CATALOG: readonly RemodeledLandmarkEntry[] = [
     module: 'src/world/streaming/geometry/landmarks/catedralLasMercedes.ts',
     parts: ['core', 'openings', 'roofs', 'facade', 'props', 'surroundings', 'colliders'],
     inCaldasClasico: true,
+  },
+  {
+    osmId: CALLE_130_SUR_ANCHOR_OSM_ID,
+    name: 'Corredor Calle 130 Sur — Parque Principal de Caldas',
+    tile: '9_63',
+    module: 'src/world/streaming/geometry/landmarks/calle130SurBlock.ts',
+    parts: ['core', 'openings', 'roofs', 'facade', 'materials', 'surroundings'],
+  },
+  {
+    osmId: PARQUE_PRINCIPAL_ANCHOR_OSM_ID,
+    name: 'Parque Principal de Caldas — Quiosco Central y Plaza',
+    tile: '9_63',
+    module: 'src/world/streaming/geometry/landmarks/parquePrincipalCaldas.ts',
+    parts: ['core', 'roofs', 'props', 'vegetation', 'surroundings', 'colliders'],
   },
 ];
 

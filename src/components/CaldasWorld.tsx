@@ -43,7 +43,6 @@ import {
   getVehicleChassisSpec,
   getVehicleHullBounds,
 } from '../game/vehicleSuspension';
-import { buildGpsRoute } from '../game/gps';
 import {
   exitVehicle,
   findNearestStealableVehicle,
@@ -83,7 +82,6 @@ import { triggerMotoCrashEjection } from '../game/vehicleImpactPhysics';
 import { computeGamepadMotoPitchInput } from '../game/motoPhysics';
 import { triggerRagdoll } from '../game/ragdollPhysics';
 import {
-  createInitialTrafficSignalPoles,
   stepTrafficSignalPoles,
   stepVehicleTrafficPoleCollisions,
   type TrafficSignalPole,
@@ -165,9 +163,7 @@ import {
 } from '../game/weather';
 import { computeSolarLightingState } from '../game/solarLighting';
 import {
-  createInitialPedestrians,
   createInitialPlayer,
-  createInitialVehicles,
   PLAYER_MAX_HP,
   VEHICLE_SPECS,
 } from '../game/worldInit';
@@ -368,7 +364,7 @@ import { ParticlePool3D } from '../game3d/particles3d';
 import { createPostProcessPipeline } from '../game3d/postProcess3d';
 import { PuddleField3D } from '../game3d/puddles3d';
 import { createWeather3DRig, type Weather3DRig } from '../game3d/weather3d';
-import { createCaldasWorldProps3D, type WorldProps3D } from '../game3d/worldProps3d';
+import type { WorldProps3D } from '../game3d/worldProps3d';
 import {
   computePuddleSplashParams,
   getInitialWetnessForWeather,
@@ -391,8 +387,8 @@ import {
 import { buildVallePlaces } from '../world/valleMap';
 import type { ValleStreamingTelemetrySnapshot } from '../game3d/aburraWorldAdapter';
 
-const MapPickerModal = lazy(() =>
-  import('./MapPickerModal').then((m) => ({ default: m.MapPickerModal }))
+const ValleMapModal = lazy(() =>
+  import('./ValleMapModal').then((m) => ({ default: m.ValleMapModal }))
 );
 const DeveloperMenuModal = lazy(() =>
   import('./DeveloperMenuModal').then((m) => ({ default: m.DeveloperMenuModal }))
@@ -438,7 +434,7 @@ export interface CaldasWorldProps {
 }
 
 export const CaldasWorld: React.FC<CaldasWorldProps> = ({
-  selectedMapId = 'caldas',
+  selectedMapId = 'aburra',
   onOpenStandaloneLab,
   onLoadProgress,
   onEngineReady,
@@ -549,9 +545,7 @@ export const CaldasWorld: React.FC<CaldasWorldProps> = ({
     renderWidth: typeof window !== 'undefined' ? window.innerWidth : 1280,
     renderHeight: typeof window !== 'undefined' ? window.innerHeight : 720,
   });
-  const [placesUi] = useState<CaldasPlace[]>(() =>
-    selectedMapId === 'aburra' ? buildVallePlaces() : [...getActiveMap().places]
-  );
+  const [placesUi] = useState<CaldasPlace[]>(() => buildVallePlaces());
   const [customWaypointUi, setCustomWaypointUi] = useState<CustomWaypoint | null>(null);
   const [streamingOverlayOpen, setStreamingOverlayOpen] = useState(false);
   const [showJunctions, setShowJunctions] = useState(false);
@@ -660,23 +654,15 @@ export const CaldasWorld: React.FC<CaldasWorldProps> = ({
 
   const [initialWorldEntities] = useState(() => {
     const p = createInitialPlayer();
-    if (selectedMapId === 'aburra') {
-      p.lat = ABURRA_CALDAS_SPAWN.lat;
-      p.lng = ABURRA_CALDAS_SPAWN.lng;
-      p.heading = ABURRA_CALDAS_SPAWN.headingRad;
-      p.verticalY = 0.1;
-      return {
-        player: p,
-        vehicles: [] as Vehicle[],
-        pedestrians: [] as Pedestrian[],
-        trafficSignalPoles: [] as TrafficSignalPole[],
-      };
-    }
+    p.lat = ABURRA_CALDAS_SPAWN.lat;
+    p.lng = ABURRA_CALDAS_SPAWN.lng;
+    p.heading = ABURRA_CALDAS_SPAWN.headingRad;
+    p.verticalY = 0.1;
     return {
       player: p,
-      vehicles: createInitialVehicles(),
-      pedestrians: createInitialPedestrians(),
-      trafficSignalPoles: createInitialTrafficSignalPoles(),
+      vehicles: [] as Vehicle[],
+      pedestrians: [] as Pedestrian[],
+      trafficSignalPoles: [] as TrafficSignalPole[],
     };
   });
   const playerRef = useRef<PlayerState>(initialWorldEntities.player);
@@ -874,21 +860,14 @@ export const CaldasWorld: React.FC<CaldasWorldProps> = ({
   const resetWorld = useCallback(
     (targetPhase: GamePhase) => {
       const nextPlayer = createInitialPlayer();
-      if (selectedMapId === 'aburra') {
-        nextPlayer.lat = ABURRA_CALDAS_SPAWN.lat;
-        nextPlayer.lng = ABURRA_CALDAS_SPAWN.lng;
-        nextPlayer.heading = ABURRA_CALDAS_SPAWN.headingRad;
-        nextPlayer.verticalY = 0.1;
-        playerRef.current = nextPlayer;
-        vehiclesRef.current = [];
-        pedestriansRef.current = [];
-        trafficSignalPolesRef.current = [];
-      } else {
-        playerRef.current = nextPlayer;
-        vehiclesRef.current = createInitialVehicles();
-        pedestriansRef.current = createInitialPedestrians();
-        trafficSignalPolesRef.current = createInitialTrafficSignalPoles();
-      }
+      nextPlayer.lat = ABURRA_CALDAS_SPAWN.lat;
+      nextPlayer.lng = ABURRA_CALDAS_SPAWN.lng;
+      nextPlayer.heading = ABURRA_CALDAS_SPAWN.headingRad;
+      nextPlayer.verticalY = 0.1;
+      playerRef.current = nextPlayer;
+      vehiclesRef.current = [];
+      pedestriansRef.current = [];
+      trafficSignalPolesRef.current = [];
       worldPropsRef.current?.syncTrafficSignalPoles(trafficSignalPolesRef.current);
       customWaypointRef.current = null;
       minimapLiveRef.current.player = playerRef.current;
@@ -2137,13 +2116,8 @@ export const CaldasWorld: React.FC<CaldasWorldProps> = ({
   const handleSelectCustomDestination = useCallback(
     (dest: LatLng, label: string) => {
       const origin = { lat: playerRef.current.lat, lng: playerRef.current.lng };
-      const offlineRoute =
-        selectedMapId === 'aburra'
-          ? (() => {
-              const r = getActiveMap().roads.shortestPath(origin, dest);
-              return r.length >= 2 ? r : [origin, dest];
-            })()
-          : buildGpsRoute(origin, dest);
+      const r = getActiveMap().roads.shortestPath(origin, dest);
+      const offlineRoute = r.length >= 2 ? r : [origin, dest];
       const wp: CustomWaypoint = {
         lat: dest.lat,
         lng: dest.lng,
@@ -2156,7 +2130,7 @@ export const CaldasWorld: React.FC<CaldasWorldProps> = ({
       audioRef.current.playMissionChime(false);
       showToast(`Ruta GPS trazada: ${label}`, 2.6);
     },
-    [selectedMapId, showToast]
+    [showToast]
   );
 
   useEffect(() => {
@@ -2583,7 +2557,7 @@ export const CaldasWorld: React.FC<CaldasWorldProps> = ({
     if (!canvas) return;
     let cancelled = false;
     let engine: GameEngine | null = null;
-    const mapLabel = selectedMapId === 'aburra' ? 'Valle de Aburrá 1:1' : 'Caldas clásico';
+    const mapLabel = 'Valle de Aburrá 1:1';
     phaseRef.current = 'title';
     hudStore.set((prev) => ({ ...prev, phase: 'title', endReason: null }));
     onLoadProgressRef.current?.(0.08, `Preparando ${mapLabel}…`);
@@ -2758,30 +2732,20 @@ export const CaldasWorld: React.FC<CaldasWorldProps> = ({
       }
       setEngineError(null);
       engineRef.current = engine;
-      if (selectedMapId === 'aburra') {
-        const adapter = engine.getValleAdapter();
-        minimapLiveRef.current.getValleTiles = adapter
-          ? () => adapter.getLoadedNearAndMidTiles()
-          : undefined;
-        resetWorld('playing');
-      } else {
-        minimapLiveRef.current.getValleTiles = undefined;
-      }
-      if (selectedMapId !== 'aburra') {
-        onLoadProgressRef.current?.(0.95, 'Iniciando partida…');
-      }
+      const adapter = engine.getValleAdapter();
+      minimapLiveRef.current.getValleTiles = adapter
+        ? () => adapter.getLoadedNearAndMidTiles()
+        : undefined;
+      resetWorld('playing');
       startGame(false);
       engine.start();
-      if (selectedMapId === 'aburra') {
-        const adapter = engine.getValleAdapter();
-        if (adapter) {
-          void adapter.whenReady().then(() => {
-            if (cancelled) return;
-            onLoadProgressRef.current?.(1, 'Listo');
-            onEngineReadyRef.current?.();
-          });
-          return;
-        }
+      if (adapter) {
+        void adapter.whenReady().then(() => {
+          if (cancelled) return;
+          onLoadProgressRef.current?.(1, 'Listo');
+          onEngineReadyRef.current?.();
+        });
+        return;
       }
       onLoadProgressRef.current?.(1, 'Listo');
       onEngineReadyRef.current?.();
@@ -3228,29 +3192,12 @@ export const CaldasWorld: React.FC<CaldasWorldProps> = ({
 
         <Suspense fallback={null}>
           {mapModalOpen && (
-            <MapPickerModal
+            <ValleMapModal
               open={mapModalOpen}
-              mapId={selectedMapId}
               mode={mapModalMode}
               playerPos={{ lat: playerRef.current.lat, lng: playerRef.current.lng }}
               playerHeading={playerRef.current.heading}
-              vehicles={vehiclesRef.current}
-              places={placesUi}
               activeWaypoint={customWaypointUi}
-              wantedLevel={playerRef.current.wantedLevel}
-              wantedState={playerRef.current.wantedState}
-              crimeArea={
-                playerRef.current.wantedLevel > 0 &&
-                playerRef.current.crimeLat !== null &&
-                playerRef.current.crimeLng !== null &&
-                playerRef.current.crimeRadiusM > 0
-                  ? {
-                      lat: playerRef.current.crimeLat,
-                      lng: playerRef.current.crimeLng,
-                      radiusM: playerRef.current.crimeRadiusM,
-                    }
-                  : null
-              }
               gamepadConnected={hudGamepadConnected}
               gamepadProfile={hudGamepadProfile}
               onClose={() => {
@@ -3359,7 +3306,7 @@ export const CaldasWorld: React.FC<CaldasWorldProps> = ({
               onTeleport={handleDevTeleport}
               onTeleportRandomRamp={handleDevTeleportRandomRamp}
               onRegenerateRamps={handleDevRegenerateRamps}
-              isValleMap={selectedMapId === 'aburra'}
+              isValleMap={true}
               regionTeleports={regionTeleportsUi}
               onTeleportRegion={handleDevTeleportRegion}
               onOpenTeleportMap={handleOpenDevTeleportMap}
@@ -3415,7 +3362,7 @@ export const CaldasWorld: React.FC<CaldasWorldProps> = ({
           >
             <div className="flex items-center justify-between gap-3 border-b border-white/10 pb-1 mb-1">
               <span className="text-[10px] font-bold uppercase tracking-wider text-amber-300">
-                {selectedMapId === 'aburra' ? 'Streaming Valle' : 'Rendimiento'}
+                Streaming Valle
               </span>
               <span className="font-bold text-emerald-300">{Math.round(perfTelemetry.fps)} FPS</span>
             </div>

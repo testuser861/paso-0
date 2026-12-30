@@ -1,11 +1,5 @@
 import React, { useEffect, useRef } from 'react';
 import { latToZ, lngToX } from '../game/geo';
-import {
-  ATLAS_MIN_X,
-  ATLAS_MIN_Z,
-  ATLAS_PX_PER_M,
-  getOfflineCaldasAtlas,
-} from '../game/offlineMapRenderer';
 import { getActiveOutskirtsRamps } from '../game/ramps';
 import type { CustomWaypoint, LatLng, PlayerState, Vehicle } from '../game/types';
 import type { TileData } from '../world/streaming/types';
@@ -44,7 +38,6 @@ export const CaldasrottenMinimap: React.FC<CaldasrottenMinimapProps> = ({
 
     let rafId = 0;
     let lastDrawMs = 0;
-    let atlas: HTMLCanvasElement | null = null;
 
     let cssW = canvas.clientWidth || 252;
     let cssH = canvas.clientHeight || 154;
@@ -124,13 +117,13 @@ export const CaldasrottenMinimap: React.FC<CaldasrottenMinimapProps> = ({
       ctx.scale(dpr, dpr);
 
       // 1. Base dark slate background
-      ctx.fillStyle = getValleTiles ? '#131922' : '#0f141c';
+      ctx.fillStyle = '#131922';
       ctx.fillRect(0, 0, cssW, cssH);
 
       const cx = cssW * 0.5;
       const cy = cssH * 0.54;
 
-      // 2. Map base layer: Valle streaming tiles OR static 1:1 Caldas vector atlas
+      // 2. Map base layer: Valle de Aburrá streaming tiles
       if (getValleTiles) {
         const tiles = getValleTiles();
         const halfViewW = cssW / (2 * pxPerM) + 270;
@@ -292,19 +285,6 @@ export const CaldasrottenMinimap: React.FC<CaldasrottenMinimapProps> = ({
             ctx.stroke();
           }
         }
-      } else {
-        if (!atlas) {
-          atlas = getOfflineCaldasAtlas('tactical');
-        }
-        const atlasPx = (pxWorld - ATLAS_MIN_X) * ATLAS_PX_PER_M;
-        const atlasPy = (pzWorld - ATLAS_MIN_Z) * ATLAS_PX_PER_M;
-        const scale = pxPerM / ATLAS_PX_PER_M;
-
-        ctx.save();
-        ctx.translate(cx, cy);
-        ctx.scale(scale, scale);
-        ctx.drawImage(atlas, -atlasPx, -atlasPy);
-        ctx.restore();
       }
 
       // 3. Draw active GPS route

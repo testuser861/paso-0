@@ -24,13 +24,10 @@ export type AppFlowAction =
   | { type: 'RETURN_TO_TITLE' };
 
 export function sanitizeSelectedMapId(
-  mapId: MapId | string | null | undefined,
-  aburraAvailable: boolean
+  _mapId?: MapId | string | null | undefined,
+  _aburraAvailable?: boolean
 ): MapId {
-  if (mapId === 'aburra' && aburraAvailable) {
-    return 'aburra';
-  }
-  return 'caldas';
+  return 'aburra';
 }
 
 export function createInitialAppFlowState(options?: {
@@ -71,18 +68,16 @@ export function appFlowReducer(state: AppFlowState, action: AppFlowAction): AppF
   switch (action.type) {
     case 'SELECT_MAP': {
       if (state.screen !== 'title') return state;
-      if (action.mapId === 'aburra' && !state.aburraAvailable) return state;
-      if (state.selectedMapId === action.mapId) return state;
-      return { ...state, selectedMapId: action.mapId };
+      if (state.selectedMapId === 'aburra') return state;
+      return { ...state, selectedMapId: 'aburra' };
     }
 
     case 'SET_ABURRA_AVAILABILITY': {
       if (state.aburraAvailable === action.available) return state;
-      const nextSelected = sanitizeSelectedMapId(state.selectedMapId, action.available);
       return {
         ...state,
         aburraAvailable: action.available,
-        selectedMapId: nextSelected,
+        selectedMapId: 'aburra',
       };
     }
 

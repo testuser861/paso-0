@@ -180,3 +180,99 @@ export function emitRusticatedJamb(
     emitBox(buf, f, uCenter - halfW, uCenter + halfW, cy0, cy1, wFace - 0.05, wFace + proj, i % 2 === 0 ? lightCol : darkCol, { baseY });
   }
 }
+
+/**
+ * Emits a projecting sloped fabric/corrugated commercial awning with optional front valance flap
+ * extending outward along `+w` over a storefront entrance.
+ */
+export function emitSlopedAwning(
+  buf: ArchLayerBuffer,
+  f: LandmarkLocalFrame,
+  u0: number,
+  u1: number,
+  yWall: number,
+  yFront: number,
+  wWall: number,
+  wFront: number,
+  col: RGB,
+  valanceCol: RGB = col,
+  valanceH = 0.22,
+  baseY = f.floorY
+): void {
+  const drop = Math.max(0.05, yWall - yFront);
+  const proj = Math.max(0.15, wFront - wWall);
+  const len = Math.max(0.2, u1 - u0);
+  const midY = (yWall + yFront) * 0.5;
+  const midW = (wWall + wFront) * 0.5;
+  const thick = 0.055;
+  // Slightly stepped sloped canopy slab (2 longitudinal strips avoid custom non-axis box math while staying crisp)
+  const strips = 3;
+  for (let i = 0; i < strips; i++) {
+    const t0 = i / strips;
+    const t1 = (i + 1) / strips;
+    const w0 = wWall + proj * t0;
+    const w1 = wWall + proj * t1 + 0.01;
+    const yt = yWall - drop * ((t0 + t1) * 0.5);
+    emitBox(buf, f, u0, u1, yt - thick, yt, w0, w1, col, { baseY, bottom: true });
+  }
+  // Front vertical valance flap
+  if (valanceH > 0.02) {
+    emitBox(buf, f, u0, u1, yFront - valanceH, yFront, wFront - 0.03, wFront + 0.03, valanceCol, { baseY });
+  }
+  // Subtle slim side struts anchoring awning to storefront wall
+  if (len > 1.2 && proj > 0.3) {
+    emitBox(buf, f, u0 + 0.04, u0 + 0.09, yFront - 0.08, midY - 0.04, wWall + 0.04, midW + 0.08, valanceCol, { baseY });
+    emitBox(buf, f, u1 - 0.09, u1 - 0.04, yFront - 0.08, midY - 0.04, wWall + 0.04, midW + 0.08, valanceCol, { baseY });
+  }
+}
+
+/** Emits a corrugated horizontal-slat commercial roll-up metal shutter door on a `+w` wall face. */
+export function emitRollUpShutter(
+  buf: ArchLayerBuffer,
+  f: LandmarkLocalFrame,
+  u0: number,
+  u1: number,
+  y0: number,
+  y1: number,
+  wPlane: number,
+  slatLight: RGB,
+  slatDark: RGB,
+  slatStep = 0.24,
+  baseY = f.floorY
+): void {
+  emitFrontPanel(buf, f, u0, u1, y0, y1, wPlane, slatLight, baseY);
+  for (let sy = y0 + slatStep; sy < y1 - 0.06; sy += slatStep) {
+    emitFrontPanel(buf, f, u0 + 0.02, u1 - 0.02, sy - 0.025, sy + 0.025, wPlane + 0.012, slatDark, baseY);
+  }
+}
+
+/**
+ * Emits a subtle grid/checkered ceramic tile facade relief on a `+w` wall face using
+ * vertex-colored quads (zero extra textures or draw calls), ideal for Colombian modern
+ * terracotta-and-cream commercial buildings.
+ */
+export function emitTileGridFacade(
+  buf: ArchLayerBuffer,
+  f: LandmarkLocalFrame,
+  u0: number,
+  u1: number,
+  y0: number,
+  y1: number,
+  wPlane: number,
+  tileCol: RGB,
+  stepU = 0.72,
+  stepY = 0.62,
+  tileW = 0.30,
+  tileH = 0.26,
+  baseY = f.floorY
+): void {
+  let row = 0;
+  for (let y = y0; y + tileH <= y1; y += stepY) {
+    const offU = (row % 2) * (stepU * 0.5);
+    for (let u = u0 + offU; u + tileW <= u1; u += stepU) {
+      emitFrontPanel(buf, f, u, u + tileW, y, y + tileH, wPlane, tileCol, baseY);
+    }
+    row++;
+  }
+}
+

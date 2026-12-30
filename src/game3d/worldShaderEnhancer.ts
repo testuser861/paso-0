@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { getSharedCarBodyMirrorUniforms } from './carBodyMirror3d';
 
 export interface WorldMaterialEnhancerOptions {
   /** Strength of sky-hemisphere indirect cavity AO on vertical/recessed faces (0..0.55) */
@@ -80,7 +81,8 @@ export function enhanceWorldStandardMaterial(
   const wetnessUniform = opts.wetnessUniform ?? { value: 0 };
   const nightBlendUniform = opts.nightBlendUniform ?? { value: 0 };
 
-  const cacheKey = `caldas-world-ao-v4:${cavityAo.toFixed(2)}:${vertexAoBoost.toFixed(2)}:${asphaltWet ? 1 : 0}`;
+  const sharedMirror = asphaltWet ? getSharedCarBodyMirrorUniforms() : null;
+  const cacheKey = `caldas-world-ao-v5:${cavityAo.toFixed(2)}:${vertexAoBoost.toFixed(2)}:${asphaltWet ? 1 : 0}`;
   mat.customProgramCacheKey = () => cacheKey;
 
   mat.onBeforeCompile = (shader) => {
@@ -88,21 +90,54 @@ export function enhanceWorldStandardMaterial(
     shader.uniforms.uVertexAoBoost = { value: vertexAoBoost };
     shader.uniforms.uWetness = wetnessUniform;
     shader.uniforms.uNightBlend = nightBlendUniform;
+    if (sharedMirror) {
+      shader.uniforms.tCarMirror = sharedMirror.tCarMirror;
+      shader.uniforms.uCarMirrorViewProj = sharedMirror.uCarMirrorViewProj;
+      shader.uniforms.uCarMirrorStrength = sharedMirror.uCarMirrorStrength;
+      shader.uniforms.uCarMirrorTexel = sharedMirror.uCarMirrorTexel;
+      shader.uniforms.uCarMirrorSkyTop = sharedMirror.uCarMirrorSkyTop;
+      shader.uniforms.uCarMirrorSkyHorizon = sharedMirror.uCarMirrorSkyHorizon;
+    }
+
+    const vertHeader =
+      'varying vec3 vCaldasSkyUpView;\n' +
+      (asphaltWet
+        ? 'varying vec3 vCaldasRoadWorldPos;\nvarying vec3 vCaldasRoadWorldNorm;\n'
+        : '');
+
+    const vertBody = asphaltWet
+      ? `#include <begin_vertex>
+        vCaldasSkyUpView = normalize((viewMatrix * vec4(0.0, 1.0, 0.0, 0.0)).xyz);
+        vec4 caldasRoadWp = vec4(transformed, 1.0);
+        vec3 caldasRoadWn = objectNormal;
+        #ifdef USE_INSTANCING
+          caldasRoadWp = instanceMatrix * caldasRoadWp;
+          caldasRoadWn = mat3(instanceMatrix) * caldasRoadWn;
+        #endif
+        vCaldasRoadWorldPos = (modelMatrix * caldasRoadWp).xyz;
+        vCaldasRoadWorldNorm = normalize(mat3(modelMatrix) * caldasRoadWn);`
+      : `#include <begin_vertex>
+        vCaldasSkyUpView = normalize((viewMatrix * vec4(0.0, 1.0, 0.0, 0.0)).xyz);`;
 
     shader.vertexShader =
-      'varying vec3 vCaldasSkyUpView;\n' +
-      shader.vertexShader.replace(
-        '#include <begin_vertex>',
-        `#include <begin_vertex>
-        vCaldasSkyUpView = normalize((viewMatrix * vec4(0.0, 1.0, 0.0, 0.0)).xyz);`
-      );
+      vertHeader + shader.vertexShader.replace('#include <begin_vertex>', vertBody);
 
     const fragUniforms =
       'varying vec3 vCaldasSkyUpView;\n' +
       'uniform float uCavityAo;\n' +
       'uniform float uVertexAoBoost;\n' +
       'uniform float uWetness;\n' +
-      'uniform float uNightBlend;\n';
+      'uniform float uNightBlend;\n' +
+      (asphaltWet
+        ? 'varying vec3 vCaldasRoadWorldPos;\n' +
+          'varying vec3 vCaldasRoadWorldNorm;\n' +
+          'uniform sampler2D tCarMirror;\n' +
+          'uniform mat4 uCarMirrorViewProj;\n' +
+          'uniform float uCarMirrorStrength;\n' +
+          'uniform vec2 uCarMirrorTexel;\n' +
+          'uniform vec3 uCarMirrorSkyTop;\n' +
+          'uniform vec3 uCarMirrorSkyHorizon;\n'
+        : '');
 
     const fragHook = `
       #include <lights_fragment_end>
@@ -123,20 +158,113 @@ export function enhanceWorldStandardMaterial(
         ${
           asphaltWet
             ? `
-          // Realistic wet asphalt darkening + crisp Fresnel sky/lamp sheen during rain
-          if (uWetness > 0.01) {
-            float caldasWetDark = 1.0 - clamp(uWetness, 0.0, 1.0) * 0.28;
+          // Matte wet asphalt with organic damp patches & degraded screen-space reflection
+          // reusing the shared low-res car mirror buffer (zero extra render passes).
+          float caldasWet = clamp(uWetness, 0.0, 1.0);
+          if (caldasWet > 0.01) {
+            vec2 wp = vCaldasRoadWorldPos.xz;
+            float p1 = sin(wp.x * 0.085 + sin(wp.y * 0.068) * 1.35) * cos(wp.y * 0.078 - sin(wp.x * 0.058) * 1.15);
+            float p2 = sin(wp.x * 0.25 - wp.y * 0.19) * cos(wp.y * 0.22 + wp.x * 0.17);
+            float caldasWetPatch = smoothstep(-0.62, 0.72, p1 * 0.68 + p2 * 0.32);
+
+            // Darker porous rain-soaked tarmac (stronger inside damper patches)
+            float caldasWetDark = 1.0 - caldasWet * mix(0.22, 0.39, caldasWetPatch);
             reflectedLight.directDiffuse *= caldasWetDark;
             reflectedLight.indirectDiffuse *= caldasWetDark;
-          }
-          float caldasNdotV = clamp(dot(normal, normalize(vViewPosition)), 0.0, 1.0);
-          float caldasF1 = 1.0 - caldasNdotV;
-          float caldasF2 = caldasF1 * caldasF1;
-          float caldasFresnel = caldasF2 * caldasF2;
-          if (caldasFresnel > 0.002) {
-            float caldasDryNightFade = mix(1.0 - caldasNightRelax * 0.85, 1.0, clamp(uWetness * 1.6, 0.0, 1.0));
-            vec3 caldasSkyGlint = mix(vec3(0.28, 0.38, 0.50), vec3(0.68, 0.80, 0.94), uWetness);
-            reflectedLight.indirectSpecular += caldasSkyGlint * caldasFresnel * (0.04 + uWetness * 0.42) * caldasDryNightFade;
+
+            vec3 cmWorldN = normalize(vCaldasRoadWorldNorm);
+            vec3 cmToCam = cameraPosition - vCaldasRoadWorldPos;
+            float cmDistSq = dot(cmToCam, cmToCam);
+            float cmUpGate = smoothstep(0.55, 0.88, cmWorldN.y);
+            if (cmDistSq < 6400.0 && cmUpGate > 0.01) {
+              vec3 cmV = cmToCam * inversesqrt(max(cmDistSq, 1e-4));
+              float cmNdotV = clamp(dot(cmWorldN, cmV), 0.0, 1.0);
+              vec3 cmR = reflect(-cmV, cmWorldN);
+              float cmF1 = 1.0 - cmNdotV;
+              float cmF2 = cmF1 * cmF1;
+              // Restrained matte Fresnel (much softer broadside than glossy car paint)
+              float cmFresnel = 0.05 + 0.04 * caldasNightRelax + (0.91 - 0.04 * caldasNightRelax) * (cmF2 * cmF1);
+              float cmDistFade = 1.0 - smoothstep(42.0, 80.0, sqrt(cmDistSq));
+              float cmPatchGain = mix(0.32, 1.0, caldasWetPatch);
+
+              // Subtle live sky fallback (used outside screen edges or when mirror RT is off)
+              float cmSkyH = clamp(max(cmR.y, 0.0), 0.0, 1.0);
+              vec3 cmSkyBase = mix(uCarMirrorSkyHorizon, uCarMirrorSkyTop, pow(max(cmSkyH, 1e-4), 0.65));
+              float cmSkyLum = dot(cmSkyBase, vec3(0.299, 0.587, 0.114));
+              vec3 cmSkyFallback = mix(vec3(cmSkyLum), cmSkyBase, 0.55) * mix(0.72, 0.24, caldasNightRelax);
+
+              vec3 cmReflCol = cmSkyFallback;
+              float cmLightPop = 0.0;
+
+              if (uCarMirrorStrength > 0.005) {
+                vec4 cmSelfClip = uCarMirrorViewProj * vec4(vCaldasRoadWorldPos, 1.0);
+                vec2 cmSelfUv = (cmSelfClip.xy / max(cmSelfClip.w, 1e-4)) * 0.5 + 0.5;
+                vec4 cmClip = uCarMirrorViewProj * vec4(vCaldasRoadWorldPos + cmR * 12.0, 1.0);
+                if (cmClip.w > 0.5) {
+                  vec2 rawUv = (cmClip.xy / cmClip.w) * 0.5 + 0.5;
+                  // Grain-diffused, vertically smeared 3-tap probe (distinct from crisp horizontal car paint)
+                  float hJitter = p2 * uCarMirrorTexel.x * 1.45;
+                  float vSpread = uCarMirrorTexel.y * mix(3.8, 2.2, caldasWetPatch);
+                  vec2 uv0 = rawUv + vec2(hJitter, 0.0);
+                  vec2 uv1 = rawUv + vec2(-hJitter * 0.7, -vSpread * 0.85);
+                  vec2 uv2 = rawUv + vec2(hJitter * 0.5, vSpread * 1.15);
+
+                  float e0 = smoothstep(0.01, 0.10, uv0.x) * smoothstep(0.99, 0.90, uv0.x)
+                           * smoothstep(0.01, 0.12, uv0.y) * smoothstep(0.99, 0.88, uv0.y);
+                  float e1 = smoothstep(0.01, 0.10, uv1.x) * smoothstep(0.99, 0.90, uv1.x)
+                           * smoothstep(0.01, 0.12, uv1.y) * smoothstep(0.99, 0.88, uv1.y);
+                  float e2 = smoothstep(0.01, 0.10, uv2.x) * smoothstep(0.99, 0.90, uv2.x)
+                           * smoothstep(0.01, 0.12, uv2.y) * smoothstep(0.99, 0.88, uv2.y);
+
+                  // Ensure road samples above itself (facades, vehicles, streetlamps), not road pixels
+                  float sep = smoothstep(0.014, 0.065, length(rawUv - cmSelfUv))
+                            * smoothstep(-0.004, 0.032, rawUv.y - cmSelfUv.y);
+                  float w0 = e0 * sep * 0.44;
+                  float w1 = e1 * sep * 0.28;
+                  float w2 = e2 * sep * 0.28;
+                  float wSum = w0 + w1 + w2;
+
+                  if (wSum > 0.02) {
+                    vec3 scrRaw = (
+                      texture2D(tCarMirror, uv0).rgb * w0 +
+                      texture2D(tCarMirror, uv1).rgb * w1 +
+                      texture2D(tCarMirror, uv2).rgb * w2
+                    ) / wSum;
+                    float scrLum = dot(scrRaw, vec3(0.299, 0.587, 0.114));
+                    cmLightPop = smoothstep(0.14, 0.68, scrLum);
+                    // Desaturate & softly cap so asphalt reads as damp matte stone, not glossy mirror
+                    vec3 scrMuted = mix(vec3(scrLum), scrRaw, 0.68);
+                    float nightGain = 1.0 + caldasNightRelax * (0.35 + cmLightPop * 0.65);
+                    vec3 scrCol = min(scrMuted * 0.88 * nightGain, vec3(0.92 + caldasNightRelax * 0.42));
+                    float scrBlend = clamp(wSum * 1.15, 0.0, 1.0);
+                    cmReflCol = mix(cmSkyFallback, scrCol, scrBlend);
+                  }
+                }
+              }
+
+              // Soft, restrained blend (~3x weaker than vehicle bodywork)
+              float mirrorStrengthScale = uCarMirrorStrength > 0.005
+                ? clamp(uCarMirrorStrength / 0.30, 0.58, 1.12)
+                : 0.52;
+              float cmWetMix = clamp(
+                caldasWet * cmPatchGain * cmFresnel * cmDistFade * cmUpGate * mirrorStrengthScale * 0.34,
+                0.0,
+                0.26 + caldasNightRelax * 0.06
+              );
+              reflectedLight.directDiffuse *= (1.0 - cmWetMix * 0.14);
+              reflectedLight.indirectSpecular = mix(reflectedLight.indirectSpecular, cmReflCol, cmWetMix * 0.82);
+              reflectedLight.indirectSpecular += cmReflCol * cmWetMix * (0.08 + cmLightPop * caldasNightRelax * 0.30);
+            }
+          } else {
+            // Very subtle dry-road grazing sky dust (zero noise or mirror fetches when dry)
+            float caldasNdotV = clamp(dot(normal, normalize(vViewPosition)), 0.0, 1.0);
+            float caldasF1 = 1.0 - caldasNdotV;
+            float caldasF2 = caldasF1 * caldasF1;
+            float caldasDryFresnel = caldasF2 * caldasF2;
+            if (caldasDryFresnel > 0.01) {
+              float caldasDryNightFade = 1.0 - caldasNightRelax * 0.85;
+              reflectedLight.indirectSpecular += vec3(0.24, 0.30, 0.38) * caldasDryFresnel * 0.025 * caldasDryNightFade;
+            }
           }
         `
             : ''
@@ -144,9 +272,22 @@ export function enhanceWorldStandardMaterial(
       }
     `;
 
-    shader.fragmentShader =
-      fragUniforms +
-      shader.fragmentShader.replace('#include <lights_fragment_end>', fragHook);
+    let patchedFrag = fragUniforms + shader.fragmentShader.replace('#include <lights_fragment_end>', fragHook);
+    if (asphaltWet) {
+      // Gently lower roughness in damper patches while keeping tarmac clearly satin-matte (never glassy)
+      patchedFrag = patchedFrag.replace(
+        '#include <roughnessmap_fragment>',
+        `#include <roughnessmap_fragment>
+        if (uWetness > 0.01) {
+          vec2 rWp = vCaldasRoadWorldPos.xz;
+          float rP1 = sin(rWp.x * 0.085 + sin(rWp.y * 0.068) * 1.35) * cos(rWp.y * 0.078 - sin(rWp.x * 0.058) * 1.15);
+          float rPatch = smoothstep(-0.55, 0.68, rP1);
+          float rTarget = mix(0.74, 0.40, rPatch);
+          roughnessFactor = mix(roughnessFactor, rTarget, clamp(uWetness, 0.0, 1.0) * 0.68);
+        }`
+      );
+    }
+    shader.fragmentShader = patchedFrag;
   };
 
   return mat;

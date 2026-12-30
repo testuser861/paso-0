@@ -120,7 +120,6 @@ import {
   encodeDxt1Mipmaps,
   flipRgbaVertical,
 } from '../game3d/textureCompression.ts';
-import { buildSkylineSectorDescriptors } from '../game3d/distantSkyline3d.ts';
 import {
   applyUnarmedMeleeAttack,
   applyWeaponShotImpact,
@@ -2090,15 +2089,6 @@ test('police AI: police cannot enter passive search while player stays inside th
     'Police must stay active and never enter passive search while player remains inside the crime circle'
   );
   assert.ok(VEHICLE_SPECS.police.maxSpeed >= 46, 'Police vehicles must be significantly faster in pursuit');
-});
-
-test('distantSkyline: builds compact orthogonal building facade tiles from real Caldas footprints', () => {
-  const sectors = buildSkylineSectorDescriptors(CALDAS_BUILDINGS, 140);
-  assert.ok(sectors.length > 0 && sectors.length <= 256, `Skyline sector count (${sectors.length}) must fit 256 atlas cells`);
-  for (const s of sectors) {
-    assert.ok(s.nsSlices.length > 0 && s.ewSlices.length > 0, 'Each skyline tile needs N-S and E-W facade slices');
-    assert.ok(s.maxHeightM >= 4, 'Skyline tile max height must reflect building heights');
-  }
 });
 
 test('weapons: radial wheel selection, 3D raycast hits (ped/vehicle/building/ground), and panic reactions', () => {

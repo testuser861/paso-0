@@ -12,53 +12,48 @@ import {
   isAburraSelectable,
 } from '../world/aburraConfig';
 
-test('appFlow starts in title with caldas selected and no active engine', () => {
+test('appFlow starts in title with aburra selected and no active engine', () => {
   const state = createInitialAppFlowState();
   assert.equal(state.screen, 'title');
-  assert.equal(state.selectedMapId, 'caldas');
+  assert.equal(state.selectedMapId, 'aburra');
   assert.equal(state.activeMapId, null);
   assert.equal(state.aburraAvailable, false);
   assert.equal(state.engineSessionId, 0);
   assert.equal(state.error, null);
 });
 
-test('appFlow falls back to caldas if persisted selectedMapId is aburra while unavailable', () => {
-  assert.equal(sanitizeSelectedMapId('aburra', false), 'caldas');
+test('appFlow always sanitizes selectedMapId to aburra', () => {
+  assert.equal(sanitizeSelectedMapId('aburra', false), 'aburra');
   assert.equal(sanitizeSelectedMapId('aburra', true), 'aburra');
-  assert.equal(sanitizeSelectedMapId('unknown', true), 'caldas');
+  assert.equal(sanitizeSelectedMapId('unknown', true), 'aburra');
+  assert.equal(sanitizeSelectedMapId('caldas', true), 'aburra');
 
-  const unavailable = createInitialAppFlowState({
-    selectedMapId: 'aburra',
-    aburraAvailable: false,
-  });
-  assert.equal(unavailable.selectedMapId, 'caldas');
-
-  const available = createInitialAppFlowState({
-    selectedMapId: 'aburra',
+  const state = createInitialAppFlowState({
+    selectedMapId: 'caldas',
     aburraAvailable: true,
   });
-  assert.equal(available.selectedMapId, 'aburra');
+  assert.equal(state.selectedMapId, 'aburra');
 });
 
-test('appFlow autostart enters loading directly with activeMapId and session 1', () => {
+test('appFlow autostart enters loading directly with activeMapId aburra and session 1', () => {
   const state = createInitialAppFlowState({ autoStart: true });
   assert.equal(state.screen, 'loading');
-  assert.equal(state.activeMapId, 'caldas');
+  assert.equal(state.activeMapId, 'aburra');
   assert.equal(state.engineSessionId, 1);
-  assert.match(state.loadingLabel, /Caldas clásico/);
+  assert.match(state.loadingLabel, /Valle de Aburrá/);
 });
 
-test('appFlow enforces map availability on SELECT_MAP and SET_ABURRA_AVAILABILITY', () => {
+test('appFlow updates aburraAvailable while keeping aburra selected', () => {
   let state = createInitialAppFlowState({ aburraAvailable: false });
-  state = appFlowReducer(state, { type: 'SELECT_MAP', mapId: 'aburra' });
-  assert.equal(state.selectedMapId, 'caldas');
+  assert.equal(state.selectedMapId, 'aburra');
 
   state = appFlowReducer(state, { type: 'SET_ABURRA_AVAILABILITY', available: true });
-  state = appFlowReducer(state, { type: 'SELECT_MAP', mapId: 'aburra' });
+  assert.equal(state.aburraAvailable, true);
   assert.equal(state.selectedMapId, 'aburra');
 
   state = appFlowReducer(state, { type: 'SET_ABURRA_AVAILABILITY', available: false });
-  assert.equal(state.selectedMapId, 'caldas');
+  assert.equal(state.aburraAvailable, false);
+  assert.equal(state.selectedMapId, 'aburra');
 });
 
 test('appFlow transitions title -> loading -> playing -> title and increments engineSessionId each play', () => {
@@ -71,10 +66,6 @@ test('appFlow transitions title -> loading -> playing -> title and increments en
   assert.equal(state.activeMapId, 'aburra');
   assert.equal(state.engineSessionId, 1);
   assert.equal(state.loadingProgress, 0);
-
-  // Ignore SELECT_MAP while loading
-  const unchanged = appFlowReducer(state, { type: 'SELECT_MAP', mapId: 'caldas' });
-  assert.equal(unchanged.selectedMapId, 'aburra');
 
   // Monotonic clamped progress
   state = appFlowReducer(state, { type: 'LOADING_PROGRESS', progress: 0.4, label: 'Cielo…' });

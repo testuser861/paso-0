@@ -9,6 +9,11 @@ import {
   buildCatedralExtraColliders,
   resolveCatedralAxesFromPts,
 } from '../../game/catedralLayout';
+import {
+  PARQUE_PRINCIPAL_ANCHOR_OSM_ID,
+  buildParquePrincipalExtraColliders,
+  resolveParquePrincipalCenterFromPts,
+} from '../../game/parquePrincipalLayout';
 import type { AburraLatLng, TileData } from './types';
 
 const METERS_PER_DEG_LAT = 110574;
@@ -85,6 +90,11 @@ export function buildTileStaticColliders(
           `aburra-${tile.id}`
         )
       );
+    }
+
+    if (b.osmId === PARQUE_PRINCIPAL_ANCHOR_OSM_ID) {
+      const { cx: pkX, cz: pkZ } = resolveParquePrincipalCenterFromPts(pts);
+      out.push(...buildParquePrincipalExtraColliders(pkX, pkZ, `aburra-${tile.id}`));
     }
   }
 
@@ -215,11 +225,16 @@ export function buildTileRoadSegments(
     const a = getOrCreateNode(e.aOsmId, e.ax, e.az, e.aYdm, roadName, isMain);
     const b = getOrCreateNode(e.bOsmId, e.bx, e.bz, e.bYdm, roadName, isMain);
 
-    if (!a.neighbors.includes(b.id)) {
-      a.neighbors.push(b.id);
-    }
-    if (!b.neighbors.includes(a.id)) {
-      b.neighbors.push(a.id);
+    const clampedRoadClass = Math.max(0, Math.min(5, e.roadClass));
+    // Match geo.ts CALDAS_ROAD_NODES: pedestrian-only ways (roadClass >= 5) must NOT be added
+    // to node.neighbors so AI traffic vehicles (cars, motos, buses, police) never turn onto them.
+    if (clampedRoadClass < 5) {
+      if (!a.neighbors.includes(b.id)) {
+        a.neighbors.push(b.id);
+      }
+      if (!b.neighbors.includes(a.id)) {
+        b.neighbors.push(a.id);
+      }
     }
 
     segments.push({
@@ -231,7 +246,7 @@ export function buildTileRoadSegments(
       bx: e.bx,
       bz: e.bz,
       widthM: Math.max(2.5, e.widthM),
-      roadClass: Math.max(0, Math.min(5, e.roadClass)),
+      roadClass: clampedRoadClass,
       isMain,
       roadName,
     });

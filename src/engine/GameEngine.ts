@@ -359,7 +359,7 @@ import {
   createHeroShadowProjector,
   type HeroShadowProjector,
 } from '../game3d/heroShadow3d';
-import { createCaldasWorldProps3D, type WorldProps3D } from '../game3d/worldProps3d';
+import type { WorldProps3D } from '../game3d/worldProps3d';
 import {
   createValleWorldProps3D,
   type ValleWorldProps3D,
@@ -1286,19 +1286,18 @@ export class GameEngine {
     st.activeEnvIsNight = weatherRef.current.current === 'night';
     scene.environment = st.activeEnvIsNight ? envCubemaps.nightTexture : envCubemaps.dayTexture;
 
-    const isValleMap = callbacks.selectedMapId === 'aburra';
     const camera = new THREE.PerspectiveCamera(
       58,
       window.innerWidth / Math.max(1, window.innerHeight),
       0.5,
-      isValleMap ? 22000 : 2400
+      22000
     );
     camera.position.set(45, 22, 48);
 
     callbacks.onProgress?.(0.4, 'Preparando cielo y clima…');
     const compressionCaps = detectTextureCompressionCaps(renderer, isSoftwareGl);
     const weatherRig = createWeather3DRig(scene, isSoftwareGl, {
-      valleySky: isValleMap,
+      valleySky: true,
       heightBaseM: 1300,
     });
     weatherRigRef.current = weatherRig;
@@ -1314,26 +1313,17 @@ export class GameEngine {
       weatherRig.setSolarTimeHours(22.5);
     }
     callbacks.onProgress?.(0.62, 'Construyendo ciudad y terreno…');
-    let worldProps: WorldProps3D;
-    if (callbacks.selectedMapId === 'aburra') {
-      const valleAdapter = createValleWorldProps3D(
-        scene,
-        Math.min(maxAnisotropyRef.current, initSettings.anisotropy),
-        compressionCaps,
-        initSettings.preset,
-        callbacks.onProgress,
-        renderer,
-        camera
-      );
-      this.valleAdapter = valleAdapter;
-      worldProps = valleAdapter;
-    } else {
-      worldProps = createCaldasWorldProps3D(
-        scene,
-        Math.min(maxAnisotropyRef.current, initSettings.anisotropy),
-        compressionCaps
-      );
-    }
+    const valleAdapter = createValleWorldProps3D(
+      scene,
+      Math.min(maxAnisotropyRef.current, initSettings.anisotropy),
+      compressionCaps,
+      initSettings.preset,
+      callbacks.onProgress,
+      renderer,
+      camera
+    );
+    this.valleAdapter = valleAdapter;
+    const worldProps: WorldProps3D = valleAdapter;
     worldPropsRef.current = worldProps;
     if (placesRef.current.length > 0) {
       worldProps.setLivePlaces(placesRef.current);
@@ -2115,7 +2105,7 @@ export class GameEngine {
     return this.labModeController;
   }
 
-  public requestDebugScreenshot(mapId = 'caldas'): Promise<DebugScreenshotResult> {
+  public requestDebugScreenshot(mapId = 'aburra'): Promise<DebugScreenshotResult> {
     if (this.pendingDebugScreenshot) {
       window.clearTimeout(this.pendingDebugScreenshot.timer);
       this.pendingDebugScreenshot.resolve({

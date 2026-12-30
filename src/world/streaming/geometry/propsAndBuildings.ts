@@ -274,10 +274,25 @@ import {
   emitCatedralLasMercedesNear,
 } from './landmarks/catedralLasMercedes';
 import {
+  CALLE_130_SUR_ANCHOR_OSM_ID,
+  CALLE_130_SUR_SURROUNDING_OSM_IDS,
+  emitCalle130SurMid,
+  emitCalle130SurNear,
+} from './landmarks/calle130SurBlock';
+import {
   EDIFICIO_COLTEJER_OSM_ID,
   emitEdificioColtejerMid,
   emitEdificioColtejerNear,
 } from './landmarks/edificioColtejer';
+import {
+  PARQUE_PRINCIPAL_ANCHOR_OSM_ID,
+  emitParquePrincipalMid,
+  emitParquePrincipalNear,
+} from './landmarks/parquePrincipalCaldas';
+import {
+  PARQUE_PRINCIPAL_TREES,
+  resolveParquePrincipalCenterFromPts,
+} from '../../../game/parquePrincipalLayout';
 import { centroFlattenWeight } from '../centroTerrain';
 
 function resolveCentroAlignedBaseY(
@@ -500,6 +515,30 @@ export function buildTilePropPlacements(
         }
         accum += segLen;
       }
+    }
+  }
+
+  // Curated lush shade trees & royal palms for remodeled Parque Principal de Caldas (tile 9_63),
+  // reusing the instanced tree renderer (zero extra draw calls).
+  const parqueAnchor = tile.buildings.find((b) => b.osmId === PARQUE_PRINCIPAL_ANCHOR_OSM_ID);
+  if (parqueAnchor) {
+    const pts: Array<[number, number]> = [];
+    for (let i = 0; i + 1 < parqueAnchor.polyDm.length; i += 2) {
+      pts.push([parqueAnchor.polyDm[i] * 0.1, parqueAnchor.polyDm[i + 1] * 0.1]);
+    }
+    const { cx, cz } = resolveParquePrincipalCenterFromPts(pts);
+    for (const pt of PARQUE_PRINCIPAL_TREES) {
+      const tx = cx + pt.u;
+      const tz = cz + pt.w;
+      trees.push({
+        x: tx,
+        y: sampleLocalTileHeightY(grid, tileSizeM, tx, tz) + 0.36,
+        z: tz,
+        scale: pt.scale,
+        isPalm: pt.isPalm,
+        rotY: pt.rotY,
+        colorIdx: pt.colorIdx,
+      });
     }
   }
 
@@ -989,6 +1028,8 @@ export function buildBuildingsNearData(
   const deferredBasilicas: TileBuilding[] = [];
   const deferredColtejers: TileBuilding[] = [];
   const deferredCatedrales: TileBuilding[] = [];
+  const deferredCalle130: TileBuilding[] = [];
+  const deferredParques: TileBuilding[] = [];
   for (let i = 0; i < clipped.length; i++) {
     const entry = clipped[i];
     if (entry.wasOmitted || entry.pieces.length === 0) continue;
@@ -1006,6 +1047,17 @@ export function buildBuildingsNearData(
       continue;
     }
     if (CATEDRAL_LAS_MERCEDES_SURROUNDING_OSM_IDS.has(b.osmId)) {
+      continue;
+    }
+    if (b.osmId === CALLE_130_SUR_ANCHOR_OSM_ID) {
+      deferredCalle130.push(b);
+      continue;
+    }
+    if (CALLE_130_SUR_SURROUNDING_OSM_IDS.has(b.osmId)) {
+      continue;
+    }
+    if (b.osmId === PARQUE_PRINCIPAL_ANCHOR_OSM_ID) {
+      deferredParques.push(b);
       continue;
     }
     const isOb = b.source === 'google_ob';
@@ -1186,6 +1238,12 @@ export function buildBuildingsNearData(
   for (let i = 0; i < deferredCatedrales.length; i++) {
     emitCatedralLasMercedesNear(deferredCatedrales[i], wallsBuf, trimBuf, roofBuf, gradedGrid, tileSizeM);
   }
+  for (let i = 0; i < deferredCalle130.length; i++) {
+    emitCalle130SurNear(deferredCalle130[i], wallsBuf, trimBuf, roofBuf, gradedGrid, tileSizeM);
+  }
+  for (let i = 0; i < deferredParques.length; i++) {
+    emitParquePrincipalNear(deferredParques[i], wallsBuf, trimBuf, roofBuf, gradedGrid, tileSizeM);
+  }
 
   return {
     walls: finalizeLayerBuf(wallsBuf, true),
@@ -1322,6 +1380,21 @@ export function buildBuildingsMidSimpleData(
       continue;
     }
     if (CATEDRAL_LAS_MERCEDES_SURROUNDING_OSM_IDS.has(b.osmId)) {
+      continue;
+    }
+    if (
+      b.osmId === CALLE_130_SUR_ANCHOR_OSM_ID &&
+      emitCalle130SurMid(b, buf, gradedGrid, tileSizeM)
+    ) {
+      continue;
+    }
+    if (CALLE_130_SUR_SURROUNDING_OSM_IDS.has(b.osmId)) {
+      continue;
+    }
+    if (
+      b.osmId === PARQUE_PRINCIPAL_ANCHOR_OSM_ID &&
+      emitParquePrincipalMid(b, buf, gradedGrid, tileSizeM)
+    ) {
       continue;
     }
     const rawBaseGameY = dmToGameY(b.baseYdm);

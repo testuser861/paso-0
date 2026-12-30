@@ -946,7 +946,7 @@ export function createAburraWorldMaterials(
           lampPool.visible = poolOpacity > 0.005;
 
           const dryRoadEnv = 0.20 * (1 - nightAmount * 0.55);
-          const roadEnv = dryRoadEnv + rainAmount * (1.35 - dryRoadEnv);
+          const roadEnv = dryRoadEnv + rainAmount * (0.46 - dryRoadEnv);
           roads.envMapIntensity = roadEnv;
           intersections.envMapIntensity = roadEnv;
           bridges.envMapIntensity = roadEnv;
@@ -959,10 +959,10 @@ export function createAburraWorldMaterials(
         if (rainChanged) {
           lastRainBucket = rainBucket;
           rainWetnessUniform.value = rainAmount;
-          const roadRough = Math.max(0.14, 0.94 - rainAmount * 0.78);
+          const roadRough = Math.max(0.62, 0.94 - rainAmount * 0.32);
           roads.roughness = roadRough;
           intersections.roughness = roadRough;
-          bridges.roughness = Math.max(0.14, 0.88 - rainAmount * 0.72);
+          bridges.roughness = Math.max(0.60, 0.88 - rainAmount * 0.28);
           sidewalks.roughness = Math.max(0.28, 0.94 - rainAmount * 0.62);
           plazas.roughness = Math.max(0.28, 0.93 - rainAmount * 0.60);
         }
