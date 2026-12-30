@@ -1,9 +1,18 @@
 import * as THREE from 'three';
-import { setAburraCatedralLayoutFrame, setDynamicSurfaceProvider, setDynamicSurfaceRoadSegments } from '../game/geo';
+import {
+  setAburraCatedralLayoutFrame,
+  setAburraParquePrincipalFrame,
+  setDynamicSurfaceProvider,
+  setDynamicSurfaceRoadSegments,
+} from '../game/geo';
 import {
   CATEDRAL_LAS_MERCEDES_OSM_ID,
   resolveCatedralLasMercedesFrame,
 } from '../world/streaming/geometry/landmarks/catedralLasMercedes';
+import {
+  PARQUE_PRINCIPAL_ANCHOR_OSM_ID,
+  resolveParquePrincipalWalkableFrame,
+} from '../world/streaming/geometry/landmarks/parquePrincipalCaldas';
 import { setDynamicDrivableSegments } from '../game/populationStreaming';
 import { StaticColliderIndex } from '../game/staticColliderIndex';
 import { shouldBuildingChunkCastShadow } from '../game/buildingShadowCull';
@@ -2502,7 +2511,22 @@ export class AburraStreamingWorld {
     if (ring === 'near') {
       const retainingWallSegments =
         bundle.ring === 'near' ? bundle.retainingWallSegments : undefined;
-      this.colliderIndex.insertTile(key, buildTileStaticColliders(tile, retainingWallSegments));
+      const samplesPerSide = Math.round(Math.sqrt(gradedHeightsY.length));
+      const gradedGrid =
+        samplesPerSide * samplesPerSide === gradedHeightsY.length && samplesPerSide >= 2
+          ? {
+              heightsDm: new Int16Array(0),
+              heightsY: gradedHeightsY,
+              samplesPerSide,
+              heightBase: manifest.heightBase,
+              minGameY: 0,
+              maxGameY: 0,
+            }
+          : this.streamer.getHeightGrid(key) ?? undefined;
+      this.colliderIndex.insertTile(
+        key,
+        buildTileStaticColliders(tile, retainingWallSegments, gradedGrid, manifest.tileSize)
+      );
       hasColliders = true;
       const catBldg = tile.buildings.find((b) => b.osmId === CATEDRAL_LAS_MERCEDES_OSM_ID);
       if (catBldg) {
@@ -2516,6 +2540,18 @@ export class AburraStreamingWorld {
           ox: tile.centerX + localFrame.ox,
           oz: tile.centerZ + localFrame.oz,
         });
+      }
+      const parqueBldg = tile.buildings.find((b) => b.osmId === PARQUE_PRINCIPAL_ANCHOR_OSM_ID);
+      if (parqueBldg) {
+        setAburraParquePrincipalFrame(
+          resolveParquePrincipalWalkableFrame(
+            parqueBldg,
+            gradedGrid,
+            manifest.tileSize,
+            tile.centerX,
+            tile.centerZ
+          )
+        );
       }
       roadChunk = buildTileRoadSegments(tile, manifest.origin);
       this.populationDirty = true;
@@ -2658,7 +2694,10 @@ export class AburraStreamingWorld {
 
     if (rig.hasColliders) {
       this.colliderIndex.removeTile(key);
-      if (key === '9_63') setAburraCatedralLayoutFrame(null);
+      if (key === '9_63') {
+        setAburraCatedralLayoutFrame(null);
+        setAburraParquePrincipalFrame(null);
+      }
       rig.hasColliders = false;
       this.populationDirty = true;
     }
@@ -4899,6 +4938,7 @@ export class AburraStreamingWorld {
       setDynamicSurfaceRoadSegments(null);
       setDynamicSurfaceProvider(null);
       setAburraCatedralLayoutFrame(null);
+      setAburraParquePrincipalFrame(null);
     }
 
     this.debugPolyMat.dispose();

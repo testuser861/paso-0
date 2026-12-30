@@ -75,6 +75,17 @@ export interface TreeSpeciesParams {
   lod0MaxTris: number;
   /** Triangle budget for LOD1. */
   lod1MaxTris: number;
+  /** Physical trunk collision contract attached directly to the tree species asset. */
+  collision: TreeCollisionSpec;
+}
+
+export interface TreeCollisionSpec {
+  /** Base trunk collision radius at 1.0x scale (meters). */
+  trunkRadiusM: number;
+  /** Effective blocking height in meters at 1.0x scale. */
+  colliderHeightM: number;
+  /** True for solid trunks/palms/guadua clumps; false for soft walk-through shrubs. */
+  blocksMovement: boolean;
 }
 
 export const TREE_VARIANTS_PER_SPECIES = 3;
@@ -120,6 +131,7 @@ export const TREE_SPECIES_LIST: ReadonlyArray<TreeSpeciesParams> = [
     flowerRatio: 0.72,
     lod0MaxTris: 3000,
     lod1MaxTris: 500,
+    collision: { trunkRadiusM: 0.34, colliderHeightM: 4.0, blocksMovement: true },
   },
   {
     id: 'guayacan_rosado',
@@ -148,6 +160,7 @@ export const TREE_SPECIES_LIST: ReadonlyArray<TreeSpeciesParams> = [
     flowerRatio: 0.76,
     lod0MaxTris: 3000,
     lod1MaxTris: 500,
+    collision: { trunkRadiusM: 0.33, colliderHeightM: 3.8, blocksMovement: true },
   },
   {
     id: 'saman',
@@ -173,6 +186,7 @@ export const TREE_SPECIES_LIST: ReadonlyArray<TreeSpeciesParams> = [
     leafSlot: 1,
     lod0MaxTris: 3000,
     lod1MaxTris: 500,
+    collision: { trunkRadiusM: 0.60, colliderHeightM: 4.6, blocksMovement: true },
   },
   {
     id: 'mango',
@@ -198,6 +212,7 @@ export const TREE_SPECIES_LIST: ReadonlyArray<TreeSpeciesParams> = [
     leafSlot: 0,
     lod0MaxTris: 3000,
     lod1MaxTris: 500,
+    collision: { trunkRadiusM: 0.42, colliderHeightM: 3.2, blocksMovement: true },
   },
   {
     id: 'urapan',
@@ -223,6 +238,7 @@ export const TREE_SPECIES_LIST: ReadonlyArray<TreeSpeciesParams> = [
     leafSlot: 2,
     lod0MaxTris: 3000,
     lod1MaxTris: 500,
+    collision: { trunkRadiusM: 0.36, colliderHeightM: 6.2, blocksMovement: true },
   },
   {
     id: 'palma',
@@ -248,6 +264,7 @@ export const TREE_SPECIES_LIST: ReadonlyArray<TreeSpeciesParams> = [
     leafSlot: 3,
     lod0MaxTris: 2000,
     lod1MaxTris: 500,
+    collision: { trunkRadiusM: 0.27, colliderHeightM: 9.8, blocksMovement: true },
   },
   {
     id: 'guadua',
@@ -273,6 +290,7 @@ export const TREE_SPECIES_LIST: ReadonlyArray<TreeSpeciesParams> = [
     leafSlot: 6,
     lod0MaxTris: 2000,
     lod1MaxTris: 500,
+    collision: { trunkRadiusM: 0.30, colliderHeightM: 8.8, blocksMovement: true },
   },
   {
     id: 'arbusto',
@@ -298,6 +316,7 @@ export const TREE_SPECIES_LIST: ReadonlyArray<TreeSpeciesParams> = [
     leafSlot: 6,
     lod0MaxTris: 3000,
     lod1MaxTris: 500,
+    collision: { trunkRadiusM: 0.28, colliderHeightM: 1.1, blocksMovement: false },
   },
   {
     id: 'araucaria',
@@ -323,6 +342,7 @@ export const TREE_SPECIES_LIST: ReadonlyArray<TreeSpeciesParams> = [
     leafSlot: 6,
     lod0MaxTris: 2600,
     lod1MaxTris: 500,
+    collision: { trunkRadiusM: 0.32, colliderHeightM: 12.8, blocksMovement: true },
   },
   {
     id: 'palma_abanico',
@@ -348,6 +368,7 @@ export const TREE_SPECIES_LIST: ReadonlyArray<TreeSpeciesParams> = [
     leafSlot: 3,
     lod0MaxTris: 2200,
     lod1MaxTris: 500,
+    collision: { trunkRadiusM: 0.26, colliderHeightM: 12.4, blocksMovement: true },
   },
 ];
 
@@ -442,6 +463,34 @@ export function hashTreeCoord(x: number, z: number, salt: number): number {
   let h = (Math.imul(Math.round(x * 10), 374761393) ^ Math.imul(Math.round(z * 10), 668265263) ^ Math.imul(salt | 0, 2147483647)) >>> 0;
   h = Math.imul(h ^ (h >>> 13), 1274126177) >>> 0;
   return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+}
+
+/** Returns the catalog `TreeSpeciesParams` for a given species ID, or `null` if unknown. */
+export function getTreeSpeciesById(speciesId: string | undefined): TreeSpeciesParams | null {
+  if (!speciesId) return null;
+  const idx = SPECIES_INDEX_BY_ID[speciesId as TreeSpeciesId];
+  return idx !== undefined ? TREE_SPECIES_LIST[idx] : null;
+}
+
+/**
+ * Resolves the scaled trunk collision radius & height directly from the species asset metadata,
+ * clamping scale identically to `computeTreeInstanceParams`.
+ * Returns `null` when the species does not block movement (e.g., soft shrubs).
+ */
+export function getTreeColliderSpec(
+  speciesId: string | undefined,
+  rawScale: number,
+  isPalmFallback = false
+): { radius: number; height: number } | null {
+  const species =
+    getTreeSpeciesById(speciesId) ??
+    TREE_SPECIES_LIST[isPalmFallback ? PALM_SPECIES_INDEX : 3]; // default mango when unspecified
+  if (!species.collision.blocksMovement) return null;
+  const clampedScale = Math.max(0.8, Math.min(1.25, rawScale));
+  return {
+    radius: Math.max(0.18, species.collision.trunkRadiusM * clampedScale),
+    height: Math.max(1.8, species.collision.colliderHeightM * clampedScale),
+  };
 }
 
 /** Deterministic mapping from an explicit species ID (if valid) to one of its 3 catalog variants. */

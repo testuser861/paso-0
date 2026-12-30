@@ -287,6 +287,41 @@ export interface RagdollState {
   muscleSide?: -1 | 1;
 }
 
+export type ClimbKind = 'step_up' | 'vault_low' | 'climb_mid' | 'climb_high';
+
+export interface ClimbState {
+  kind: ClimbKind;
+  targetType: 'vehicle' | 'collider' | 'terrain';
+  targetVehicleId?: string | null;
+  targetColliderId?: string | null;
+  vehLocalStartF?: number;
+  vehLocalStartR?: number;
+  vehLocalLedgeF?: number;
+  vehLocalLedgeR?: number;
+  vehLocalEndF?: number;
+  vehLocalEndR?: number;
+  vehLastX?: number;
+  vehLastZ?: number;
+  vehLastY?: number;
+  startX: number;
+  startY: number;
+  startZ: number;
+  ledgeX: number;
+  ledgeY: number;
+  ledgeZ: number;
+  endX: number;
+  endY: number;
+  endZ: number;
+  heading: number;
+  /** Height delta in character-relative meters (scaled by 1 / ENTITY_SCALE) */
+  heightDeltaM: number;
+  /** Height delta in world meters */
+  worldHeightDeltaM: number;
+  leadSide: 1 | -1;
+  elapsed: number;
+  duration: number;
+}
+
 export interface PlayerState {
   lat: number;
   lng: number;
@@ -323,8 +358,26 @@ export interface PlayerState {
   airVx?: number;
   airVz?: number;
   jumpLeadSide?: 1 | -1;
+  jumpMode?: 'standing' | 'moving';
+  jumpWindupTimer?: number;
+  jumpWindupDuration?: number;
+  jumpWindupDirX?: number;
+  jumpWindupDirZ?: number;
   jumpLandTimer?: number;
+  jumpLandDuration?: number;
   jumpLandImpact?: number;
+  /** Active mantle/vault/climb animation state when climbing vehicles, walls, or ledges */
+  climb?: ClimbState;
+  /** World-space Y of elevated standable surface directly under feet (vehicle roof/hood, planter, bench, wall) */
+  supportTopY?: number;
+  /** Vehicle ID supporting the player while standing on its hood/trunk/roof */
+  supportVehicleId?: string | null;
+  /** Static collider ID supporting the player while standing on top */
+  supportColliderId?: string | null;
+  /** Last known vehicle world position while riding on top of a vehicle */
+  supportVehLastX?: number;
+  supportVehLastZ?: number;
+  supportVehLastY?: number;
   knockTimer?: number;
   knockVx?: number;
   knockVz?: number;

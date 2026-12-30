@@ -34,6 +34,49 @@ export type AssetPlacementZone =
   | 'roadway'           // Calzada vehicular (resaltos, cebras, cajas amarillas, tachas)
   | 'green_area';       // Parques, alcorques, materas, riberas
 
+export type AssetGroundingMode =
+  | 'flat_base'
+  | 'slope_skirt'
+  | 'slope_steps'
+  | 'surface_flush'
+  | 'wall_mounted';
+
+export interface AssetGroundingSpec {
+  /** How the asset seats onto uneven/sloped terrain. */
+  mode: AssetGroundingMode;
+  /** Minimum downward skirt burial below the lowest sampled corner (meters). */
+  buryDepthM: number;
+  /** Maximum recommended slope difference across the footprint before requiring stepped/terraced adaptation (meters). */
+  maxSlopeAdaptM?: number;
+}
+
+export type AssetCollisionSpec =
+  | { kind: 'none' }
+  | {
+      kind: 'circle';
+      radiusM: number;
+      heightM: number;
+      scaleWithInstance?: boolean;
+    }
+  | {
+      kind: 'box';
+      halfWidthM: number;
+      halfDepthM: number;
+      heightM: number;
+    }
+  | {
+      kind: 'ring_wall';
+      outerRadiusM: number;
+      innerRadiusM: number;
+      heightM: number;
+    }
+  | {
+      kind: 'auto_from_bounds';
+      heightM?: number;
+      /** True when the asset is internally walkable (stairs, bridges, open kiosks) and uses custom wall/floor hulls instead of a solid bounding box. */
+      walkableInterior?: boolean;
+    };
+
 export interface AssetPlacementRecord {
   id: string;
   family: AssetFamily;
@@ -48,9 +91,119 @@ export interface AssetPlacementRecord {
   spacingM?: readonly [number, number];
   /** Typical OSM / road class affinity (`<= 3` vehicular, `>= 4` pedestrian). */
   roadClassHint?: string;
+  /** Grounding contract attached to the asset for slope-safe placement. */
+  grounding?: AssetGroundingSpec;
+  /** Collision hull contract attached to the asset for physics & future bake algorithms. */
+  collision?: AssetCollisionSpec;
   /** Short placement guidance for future scatter/bake algorithms. */
   placementNotes: string;
 }
+
+/**
+ * Reusable physical dimension, grounding, and collision presets for plaza/park assets.
+ * Consumed directly by landmark builders (e.g., Parque Principal de Caldas) and future
+ * procedural plaza/city-fill algorithms so visuals, seating, and colliders never drift.
+ */
+export const PLAZA_ASSET_SPECS = {
+  concreteBench: {
+    halfLenM: 0.92,
+    halfDepM: 0.28,
+    legHeightM: 0.40,
+    slabHeightM: 0.12,
+    totalHeightM: 0.52,
+    grounding: { mode: 'slope_skirt', buryDepthM: 0.35 } satisfies AssetGroundingSpec,
+    collision: {
+      kind: 'box',
+      halfWidthM: 0.92,
+      halfDepthM: 0.28,
+      heightM: 0.52,
+    } satisfies AssetCollisionSpec,
+  },
+  treeRing: {
+    defaultRadiusM: 1.38,
+    heightM: 0.44,
+    grounding: { mode: 'slope_skirt', buryDepthM: 0.55 } satisfies AssetGroundingSpec,
+    collision: {
+      kind: 'circle',
+      radiusM: 1.38,
+      heightM: 0.44,
+      scaleWithInstance: true,
+    } satisfies AssetCollisionSpec,
+  },
+  raisedPlanter: {
+    defaultHeightM: 0.54,
+    rimThicknessM: 0.22,
+    grounding: { mode: 'slope_skirt', buryDepthM: 0.55 } satisfies AssetGroundingSpec,
+    collision: {
+      kind: 'auto_from_bounds',
+      heightM: 0.58,
+    } satisfies AssetCollisionSpec,
+  },
+  ornamentalLamp: {
+    collisionRadiusM: 0.18,
+    heightM: 3.6,
+    grounding: { mode: 'slope_skirt', buryDepthM: 0.25 } satisfies AssetGroundingSpec,
+    collision: {
+      kind: 'circle',
+      radiusM: 0.18,
+      heightM: 3.6,
+    } satisfies AssetCollisionSpec,
+  },
+  wroughtIronFence: {
+    halfThicknessM: 0.10,
+    defaultHeightM: 0.92,
+    grounding: { mode: 'surface_flush', buryDepthM: 0.08 } satisfies AssetGroundingSpec,
+    collision: {
+      kind: 'auto_from_bounds',
+      heightM: 1.54,
+    } satisfies AssetCollisionSpec,
+  },
+  approachStairs: {
+    treadDepthM: 0.34,
+    maxRiserM: 0.18,
+    minRiserM: 0.13,
+    cheekWidthM: 0.20,
+    cheekRailAboveStepM: 0.16,
+    /** Rendered plaza paver vertical offset above raw terrain grid (matches `waterAndGreen.ts`). */
+    surfaceOffsetM: 0.055,
+    /** Minimum clearance above the highest rendered ground point across the full stair width. */
+    highSideClearanceM: 0.05,
+    /** Cross-slope delta (m) above which a ruled transition apron is emitted below the last full step. */
+    apronCrossSlopeThresholdM: 0.04,
+    grounding: {
+      mode: 'slope_steps',
+      buryDepthM: 0.85,
+      maxSlopeAdaptM: 1.8,
+    } satisfies AssetGroundingSpec,
+    collision: {
+      kind: 'none',
+    } satisfies AssetCollisionSpec,
+  },
+  sideKiosk: {
+    collisionPadM: 0.08,
+    heightM: 3.4,
+    grounding: { mode: 'slope_skirt', buryDepthM: 0.95 } satisfies AssetGroundingSpec,
+    collision: {
+      kind: 'auto_from_bounds',
+      heightM: 3.4,
+    } satisfies AssetCollisionSpec,
+  },
+  monument: {
+    grounding: { mode: 'slope_skirt', buryDepthM: 0.85 } satisfies AssetGroundingSpec,
+    collision: {
+      kind: 'auto_from_bounds',
+      heightM: 3.35,
+    } satisfies AssetCollisionSpec,
+  },
+  terraceDeck: {
+    fenceHeightM: 0.95,
+    grounding: { mode: 'slope_skirt', buryDepthM: 1.25 } satisfies AssetGroundingSpec,
+    collision: {
+      kind: 'auto_from_bounds',
+      heightM: 1.67,
+    } satisfies AssetCollisionSpec,
+  },
+} as const;
 
 export const ASSET_PLACEMENT_CATALOG: readonly AssetPlacementRecord[] = [
   // ---- Wall textures & facade surface details ----
@@ -62,6 +215,8 @@ export const ASSET_PLACEMENT_CATALOG: readonly AssetPlacementRecord[] = [
     symbolName: 'WALL_MATERIAL_PRESETS',
     targetBuffer: 'wallsBuf',
     zones: ['building_facade'],
+    grounding: { mode: 'wall_mounted', buryDepthM: 0 },
+    collision: { kind: 'none' },
     placementNotes: 'Cinco estilos nativos del shader: stucco (0.0), brick (0.25), modern_panel (0.50), corrugated_metal (0.75) y ashlar_stone (1.0).',
   },
   {
@@ -310,6 +465,80 @@ export const ASSET_PLACEMENT_CATALOG: readonly AssetPlacementRecord[] = [
     placementNotes: 'Bandas transversales de alerta 5–12 m antes de resaltos, glorietas o cruces escolares.',
   },
 
+  // ---- Plaza & park modular assets (grounding + collision contracts) ----
+  {
+    id: 'plaza_concrete_bench',
+    family: 'props',
+    displayName: 'Banca de concreto para plaza',
+    modulePath: 'src/world/streaming/geometry/landmarks/kit/catalog.ts',
+    symbolName: 'PLAZA_ASSET_SPECS.concreteBench',
+    targetBuffer: 'trimBuf',
+    zones: ['atrium_or_plaza', 'green_area'],
+    grounding: PLAZA_ASSET_SPECS.concreteBench.grounding,
+    collision: PLAZA_ASSET_SPECS.concreteBench.collision,
+    placementNotes: 'Alineada a senderos axiales y bordes de plaza; las patas bajan al menos 0.35 m para asentarse en pendientes.',
+  },
+  {
+    id: 'plaza_tree_ring',
+    family: 'sidewalk_details',
+    displayName: 'Alcorque elevado en concreto',
+    modulePath: 'src/world/streaming/geometry/landmarks/kit/catalog.ts',
+    symbolName: 'PLAZA_ASSET_SPECS.treeRing',
+    targetBuffer: 'trimBuf',
+    zones: ['atrium_or_plaza', 'green_area'],
+    grounding: PLAZA_ASSET_SPECS.treeRing.grounding,
+    collision: PLAZA_ASSET_SPECS.treeRing.collision,
+    placementNotes: 'Rodea palmas y árboles singulares sobre pavimento; el faldón inferior se entierra 0.55 m y bloquea el paso con colisión circular.',
+  },
+  {
+    id: 'plaza_raised_planter',
+    family: 'sidewalk_details',
+    displayName: 'Matera elevada de plaza',
+    modulePath: 'src/world/streaming/geometry/landmarks/kit/catalog.ts',
+    symbolName: 'PLAZA_ASSET_SPECS.raisedPlanter',
+    targetBuffer: 'wallsBuf',
+    zones: ['atrium_or_plaza', 'green_area'],
+    grounding: PLAZA_ASSET_SPECS.raisedPlanter.grounding,
+    collision: PLAZA_ASSET_SPECS.raisedPlanter.collision,
+    placementNotes: 'Cuadrantes ajardinados elevados que absorben pendientes con faldón enterrado y colisión derivada automáticamente de su huella.',
+  },
+  {
+    id: 'plaza_approach_stairs',
+    family: 'sidewalk_details',
+    displayName: 'Escalinata adaptada a pendiente con zancas',
+    modulePath: 'src/world/streaming/geometry/landmarks/kit/sidewalkDetails.ts',
+    symbolName: 'emitSlopeAdaptedStairFlight',
+    targetBuffer: 'trimBuf',
+    zones: ['atrium_or_plaza', 'building_entrance'],
+    grounding: PLAZA_ASSET_SPECS.approachStairs.grounding,
+    collision: PLAZA_ASSET_SPECS.approachStairs.collision,
+    placementNotes: 'Resuelve iterativamente la altura real al pie, extiende muros laterales (zancas) y genera un proxy caminable compartido con la física.',
+  },
+  {
+    id: 'plaza_ornamental_lamp',
+    family: 'props',
+    displayName: 'Farol ornamental de parque',
+    modulePath: 'src/world/streaming/geometry/landmarks/kit/catalog.ts',
+    symbolName: 'PLAZA_ASSET_SPECS.ornamentalLamp',
+    targetBuffer: 'trimBuf',
+    zones: ['atrium_or_plaza', 'green_area'],
+    grounding: PLAZA_ASSET_SPECS.ornamentalLamp.grounding,
+    collision: PLAZA_ASSET_SPECS.ornamentalLamp.collision,
+    placementNotes: 'Poste de hierro con colisión circular y luz funcional inyectada en senderos y bordes de plaza.',
+  },
+  {
+    id: 'plaza_wrought_iron_fence',
+    family: 'props',
+    displayName: 'Reja perimetral en hierro forjado',
+    modulePath: 'src/world/streaming/geometry/landmarks/kit/catalog.ts',
+    symbolName: 'PLAZA_ASSET_SPECS.wroughtIronFence',
+    targetBuffer: 'trimBuf',
+    zones: ['atrium_or_plaza', 'green_area'],
+    grounding: PLAZA_ASSET_SPECS.wroughtIronFence.grounding,
+    collision: PLAZA_ASSET_SPECS.wroughtIronFence.collision,
+    placementNotes: 'Cerramiento continuo sobre zócalo o espejo de agua; las aberturas peatonales deben quedar alineadas con las escalinatas.',
+  },
+
   // ---- Vegetation system link ----
   {
     id: 'vegetation_catalog',
@@ -319,6 +548,8 @@ export const ASSET_PLACEMENT_CATALOG: readonly AssetPlacementRecord[] = [
     symbolName: 'CUSTOM_VEGETATION_LIBRARY',
     targetBuffer: 'treeSystem',
     zones: ['green_area', 'atrium_or_plaza', 'sidewalk_furniture'],
-    placementNotes: 'Almacena árboles/plantas recreados desde fotos sin alterar `TREE_SPECIES_LIST` (8 especies / 24 modelos activos) hasta el futuro algoritmo/bakeo.',
+    grounding: { mode: 'slope_skirt', buryDepthM: 0.2 },
+    collision: { kind: 'circle', radiusM: 0.35, heightM: 4.0, scaleWithInstance: true },
+    placementNotes: 'Cada especie en `TREE_SPECIES_LIST` porta su atributo `collision` (`trunkRadiusM`, `colliderHeightM`, `blocksMovement`) escalado por instancia vía `getTreeColliderSpec`.',
   },
 ];

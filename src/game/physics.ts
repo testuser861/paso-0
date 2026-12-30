@@ -131,10 +131,21 @@ import {
   getCrimeRadiusForLevel,
   normalizeAngle,
   pushPointOutOfWorld,
+  pushPointOutOfWorldAtHeightInPlace,
   pushPointOutOfWorldInPlace,
   resolveCircleAgainstColliderInPlace,
   triggerCrimeAlert,
 } from './vehicleQueries';
+import {
+  _climbSupportScratch,
+  _climbTrajScratch,
+  RIDE_MAX_VEHICLE_SPEED_MPS,
+  detectClimbTarget,
+  getVehicleTopYAtWorldXZ,
+  isVehicleStandable,
+  queryElevatedSupportInPlace,
+  sampleClimbTrajectoryInPlace,
+} from './climb';
 export {
   getCrimeRadiusForLevel,
   normalizeAngle,
@@ -620,6 +631,10 @@ export function stepPlayerOnFoot(
     (player.euphoria && player.euphoria.phase !== 'none') ||
     (player.knockTimer ?? 0) > 0
   ) {
+    player.climb = undefined;
+    player.supportTopY = undefined;
+    player.supportVehicleId = null;
+    player.supportColliderId = null;
     const stillActive = stepPlayerKnockdown(
       player,
       dt,
@@ -635,17 +650,215 @@ export function stepPlayerOnFoot(
     }
   }
 
-  const curX = lngToX(player.lng);
-  const curZ = latToZ(player.lat);
-  const prevSurfY = surfaceHeightAtXZ(curX, curZ, player.bodyY);
+  let curX = lngToX(player.lng);
+  let curZ = latToZ(player.lat);
+  let prevSurfY = surfaceHeightAtXZ(curX, curZ, player.bodyY);
+  let feetY =
+    player.bodyY !== undefined && Number.isFinite(player.bodyY)
+      ? player.bodyY
+      : prevSurfY + (player.verticalY ?? 0);
+
+  // Active climb / mantle / vault progression (takes full control of position & pose)
+  if (player.climb) {
+    const climb = player.climb;
+    player.jumpWindupTimer = 0;
+    player.jumpWindupDuration = 0;
+    player.jumpLandTimer = 0;
+    player.jumpLandDuration = 0;
+    player.jumpLandImpact = 0;
+    player.airVx = undefined;
+    player.airVz = undefined;
+    player.fallTime = 0;
+
+    if (climb.targetType === 'vehicle' && climb.targetVehicleId && vehicles) {
+      let targetVeh: Vehicle | null = null;
+      for (let i = 0; i < vehicles.length; i++) {
+        if (vehicles[i].id === climb.targetVehicleId) {
+          targetVeh = vehicles[i];
+          break;
+        }
+      }
+      if (!targetVeh || !isVehicleStandable(targetVeh)) {
+        player.climb = undefined;
+        player.supportTopY = undefined;
+        player.supportVehicleId = null;
+        player.supportColliderId = null;
+      } else {
+        const vSpd = Math.hypot(targetVeh.speed, targetVeh.lateralSpeed);
+        if (vSpd > RIDE_MAX_VEHICLE_SPEED_MPS) {
+          const fx = Math.cos(targetVeh.heading);
+          const fz = Math.sin(targetVeh.heading);
+          player.climb = undefined;
+          player.supportTopY = undefined;
+          player.supportVehicleId = null;
+          player.supportColliderId = null;
+          triggerRagdoll(player, {
+            vx: fx * vSpd * 0.45,
+            vy: 2.2,
+            vz: fz * vSpd * 0.45,
+            spinRate: 2.4,
+            impactZone: 'general',
+            startVertY: Math.max(0.25, player.verticalY ?? 0.5),
+            holdDurationSec: 0.9,
+            alive: player.hp > 0,
+          });
+          return;
+        }
+        const vx = lngToX(targetVeh.lng);
+        const vz = latToZ(targetVeh.lat);
+        const vBaseY =
+          targetVeh.bodyY !== undefined && Number.isFinite(targetVeh.bodyY)
+            ? targetVeh.bodyY
+            : surfaceHeightAtXZ(vx, vz) + (targetVeh.verticalY ?? 0);
+        const dxV = vx - (climb.vehLastX ?? vx);
+        const dzV = vz - (climb.vehLastZ ?? vz);
+        const dyV = vBaseY - (climb.vehLastY ?? vBaseY);
+        climb.startX += dxV;
+        climb.startZ += dzV;
+        climb.startY += dyV;
+        climb.ledgeX += dxV;
+        climb.ledgeZ += dzV;
+        climb.ledgeY += dyV;
+        climb.endX += dxV;
+        climb.endZ += dzV;
+        climb.endY += dyV;
+        climb.vehLastX = vx;
+        climb.vehLastZ = vz;
+        climb.vehLastY = vBaseY;
+      }
+    }
+
+    if (player.climb) {
+      climb.elapsed += dt;
+      const traj = sampleClimbTrajectoryInPlace(climb, _climbTrajScratch);
+      const nLat = zToLat(traj.z);
+      const nLng = xToLng(traj.x);
+      player.lat = nLat < bounds.south ? bounds.south : nLat > bounds.north ? bounds.north : nLat;
+      player.lng = nLng < bounds.west ? bounds.west : nLng > bounds.east ? bounds.east : nLng;
+      player.heading = traj.heading;
+      player.speed = 0;
+      player.turnVel = 0;
+      player.turnAngleDiff = 0;
+      const nSurfY = surfaceHeightAtXZ(traj.x, traj.z, traj.y);
+      player.bodyY = traj.y;
+      player.verticalY = Math.max(0, traj.y - nSurfY);
+      player.verticalVel = 0;
+      player.inWater = false;
+      player.swimming = false;
+      player.waterDepth = 0;
+
+      if (climb.elapsed >= climb.duration) {
+        const landedOnSupport =
+          climb.targetType === 'vehicle' || climb.targetType === 'collider';
+        player.supportTopY = landedOnSupport ? climb.endY : undefined;
+        player.supportVehicleId =
+          climb.targetType === 'vehicle' ? (climb.targetVehicleId ?? null) : null;
+        player.supportColliderId =
+          climb.targetType === 'collider' ? (climb.targetColliderId ?? null) : null;
+        if (climb.targetType === 'vehicle') {
+          player.supportVehLastX = climb.vehLastX;
+          player.supportVehLastZ = climb.vehLastZ;
+          player.supportVehLastY = climb.vehLastY;
+        }
+        player.climb = undefined;
+        player.jumpMode = 'standing';
+        player.jumpLandDuration = 0.14;
+        player.jumpLandTimer = 0.14;
+        player.jumpLandImpact = 0.24;
+        callbacks?.onLand?.();
+      }
+      return;
+    }
+  }
+
+  // Follow a slowly moving vehicle while standing on its hood/trunk/roof
+  if (player.supportVehicleId && vehicles && (player.verticalY ?? 0) >= 0) {
+    let supVeh: Vehicle | null = null;
+    for (let i = 0; i < vehicles.length; i++) {
+      if (vehicles[i].id === player.supportVehicleId) {
+        supVeh = vehicles[i];
+        break;
+      }
+    }
+    if (supVeh) {
+      const vSpd = Math.hypot(supVeh.speed, supVeh.lateralSpeed);
+      if (!isVehicleStandable(supVeh) || vSpd > RIDE_MAX_VEHICLE_SPEED_MPS) {
+        const fx = Math.cos(supVeh.heading);
+        const fz = Math.sin(supVeh.heading);
+        player.supportTopY = undefined;
+        player.supportVehicleId = null;
+        player.supportColliderId = null;
+        triggerRagdoll(player, {
+          vx: fx * vSpd * 0.5,
+          vy: 2.0,
+          vz: fz * vSpd * 0.5,
+          spinRate: 2.8,
+          impactZone: 'general',
+          startVertY: Math.max(0.25, player.verticalY ?? 0.6),
+          holdDurationSec: 0.95,
+          alive: player.hp > 0,
+        });
+        return;
+      }
+      const vx = lngToX(supVeh.lng);
+      const vz = latToZ(supVeh.lat);
+      const vBaseY =
+        supVeh.bodyY !== undefined && Number.isFinite(supVeh.bodyY)
+          ? supVeh.bodyY
+          : surfaceHeightAtXZ(vx, vz) + (supVeh.verticalY ?? 0);
+      if (
+        player.supportVehLastX !== undefined &&
+        player.supportVehLastZ !== undefined &&
+        player.supportVehLastY !== undefined
+      ) {
+        const dvx = vx - player.supportVehLastX;
+        const dvz = vz - player.supportVehLastZ;
+        const dvy = vBaseY - player.supportVehLastY;
+        if (Math.abs(dvx) < 2.0 && Math.abs(dvz) < 2.0 && Math.abs(dvy) < 1.5) {
+          curX += dvx;
+          curZ += dvz;
+          feetY += dvy;
+          const nLat = zToLat(curZ);
+          const nLng = xToLng(curX);
+          player.lat = nLat < bounds.south ? bounds.south : nLat > bounds.north ? bounds.north : nLat;
+          player.lng = nLng < bounds.west ? bounds.west : nLng > bounds.east ? bounds.east : nLng;
+          prevSurfY = surfaceHeightAtXZ(curX, curZ, feetY);
+        }
+      }
+      player.supportVehLastX = vx;
+      player.supportVehLastZ = vz;
+      player.supportVehLastY = vBaseY;
+    } else {
+      player.supportVehicleId = null;
+      player.supportTopY = undefined;
+    }
+  }
+
+  const prevSupport = queryElevatedSupportInPlace(
+    curX,
+    curZ,
+    prevSurfY,
+    feetY,
+    vehicles,
+    _climbSupportScratch,
+    surfaceHeightAtXZ
+  );
+  const prevGroundY = prevSupport.found ? prevSupport.topY : prevSurfY;
+  player.supportTopY = prevSupport.found ? prevSupport.topY : undefined;
+  player.supportVehicleId = prevSupport.vehicleId;
+  player.supportColliderId = prevSupport.colliderId;
+
   getWaterStateAtXZInPlace(curX, curZ, _playerWaterScratch);
   const wasInWater = Boolean(player.inWater);
-  const waterDepth = _playerWaterScratch.inWater ? _playerWaterScratch.depth : 0;
-  const inWaterNow = _playerWaterScratch.inWater && waterDepth > 0.08;
+  const waterDepth = prevSupport.found ? 0 : (_playerWaterScratch.inWater ? _playerWaterScratch.depth : 0);
+  const inWaterNow = !prevSupport.found && _playerWaterScratch.inWater && waterDepth > 0.08;
   const swimmingNow = inWaterNow && waterDepth > 0.66;
   const floatVertY = swimmingNow ? Math.max(0, waterDepth - 1.08) : 0;
 
-  let vertY = player.verticalY ?? 0;
+  let vertY = feetY - prevGroundY;
+  if (vertY < 0 && vertY > -0.35 && (player.verticalVel ?? 0) <= 0.5) {
+    vertY = 0;
+  }
   let vertVel = player.verticalVel ?? 0;
 
   if (!wasInWater && inWaterNow && vertY <= 0.25) {
@@ -703,7 +916,10 @@ export function stepPlayerOnFoot(
   if (swimmingNow) {
     player.airVx = undefined;
     player.airVz = undefined;
+    player.jumpWindupTimer = 0;
+    player.jumpWindupDuration = 0;
     player.jumpLandTimer = 0;
+    player.jumpLandDuration = 0;
     player.jumpLandImpact = 0;
     if (
       input.jumpJustPressed &&
@@ -748,31 +964,127 @@ export function stepPlayerOnFoot(
       vertY = Math.max(0, vertY + vertVel * dt);
     }
   } else {
-    if (input.jumpJustPressed && grounded) {
-      // Physical forward leap: launches forward along current input or facing direction
-      // and carries running momentum into a true ballistic arc.
-      const launchDirX = hasMove ? moveX : Math.cos(player.heading);
-      const launchDirZ = hasMove ? moveZ : Math.sin(player.heading);
-      const launchHeading = Math.atan2(launchDirZ, launchDirX);
-      const baseLeapSpd = inWaterNow ? 3.2 : 5.4;
-      const runCarry = player.speed * (inWaterNow ? 0.72 : 1.05);
-      const launchSpd = Math.min(inWaterNow ? 5.8 : 9.4, Math.max(baseLeapSpd, runCarry + (inWaterNow ? 1.2 : 1.9)));
+    const activeWindup = player.jumpWindupTimer ?? 0;
 
-      player.heading = launchHeading;
-      player.airVx = launchDirX * launchSpd;
-      player.airVz = launchDirZ * launchSpd;
-      player.speed = launchSpd;
-      player.jumpLeadSide = Math.sin(player.walkPhase) >= 0 ? -1 : 1;
+    // 0) Try height-aware climbing/mantling onto vehicles, walls, benches, planters, or ledges
+    //    when pressing Jump facing an obstacle (or automatically grabbing a reachable ledge mid-jump).
+    //    Obstacles that are too tall (e.g. a bus from ground or tall buildings) return null and fall
+    //    through to the normal jump wind-up.
+    const wantClimbCheck =
+      (input.jumpJustPressed && activeWindup <= 0) ||
+      (!grounded && hasMove && vertY > 0.22 && vertVel > -5.5);
+    if (wantClimbCheck) {
+      const cDirX = hasMove ? moveX : Math.cos(player.heading);
+      const cDirZ = hasMove ? moveZ : Math.sin(player.heading);
+      const cLeadSide: 1 | -1 = Math.sin(player.walkPhase) >= 0 ? 1 : -1;
+      const climbTarget = detectClimbTarget({
+        x: curX,
+        z: curZ,
+        feetY: prevGroundY + Math.max(0, vertY),
+        dirX: cDirX,
+        dirZ: cDirZ,
+        airborne: !grounded,
+        leadSide: cLeadSide,
+        vehicles,
+        surfaceHeightFn: surfaceHeightAtXZ,
+      });
+      if (climbTarget) {
+        player.climb = climbTarget;
+        player.heading = climbTarget.heading;
+        player.speed = 0;
+        player.turnVel = 0;
+        player.turnAngleDiff = 0;
+        player.jumpWindupTimer = 0;
+        player.jumpWindupDuration = 0;
+        player.jumpLandTimer = 0;
+        player.jumpLandDuration = 0;
+        player.jumpLandImpact = 0;
+        player.airVx = undefined;
+        player.airVz = undefined;
+        player.fallTime = 0;
+        player.stamina = Math.max(0, player.stamina - 4);
+        callbacks?.onJump?.();
+        return;
+      }
+    }
+
+    // 1) Start a realistic grounded knee-bend wind-up instead of snapping into the air:
+    //    - Directional / moving jump -> single-foot plant & knee load (~0.25 s)
+    //    - Standing still jump -> deeper two-foot counter-movement squat & arm backswing (~0.36 s)
+    if (input.jumpJustPressed && grounded && activeWindup <= 0) {
+      const isMovingJump = hasMove || player.speed >= 1.6;
+      const dirX = hasMove ? moveX : Math.cos(player.heading);
+      const dirZ = hasMove ? moveZ : Math.sin(player.heading);
+      player.jumpMode = isMovingJump ? 'moving' : 'standing';
+      const dur = isMovingJump ? 0.25 : 0.36;
+      player.jumpWindupDuration = dur;
+      player.jumpWindupTimer = dur;
+      player.jumpWindupDirX = dirX;
+      player.jumpWindupDirZ = dirZ;
+      // In characterRunPose.ts, sin(walkPhase) >= 0 means LEFT leg is forward and RIGHT leg is back.
+      // Plant the forward leg and drive the trailing leg forward seamlessly (no leg swap!).
+      player.jumpLeadSide = isMovingJump
+        ? Math.sin(player.walkPhase) >= 0
+          ? 1
+          : -1
+        : -1;
+      if (isMovingJump && hasMove) {
+        player.heading = Math.atan2(dirZ, dirX);
+      }
       player.jumpLandTimer = 0;
+      player.jumpLandDuration = 0;
       player.jumpLandImpact = 0;
+    }
 
-      vertVel = inWaterNow ? 5.2 : 6.4;
-      vertY = 0.03;
-      player.fallTime = 0;
-      player.stamina = Math.max(0, player.stamina - 6);
-      callbacks?.onJump?.();
-      if (inWaterNow) {
-        callbacks?.onWaterSplash?.(player.lat, player.lng, 0.55);
+    // 2) Progress grounded wind-up and fire liftoff the moment the knees extend
+    if ((player.jumpWindupTimer ?? 0) > 0) {
+      if (!grounded) {
+        // Walked off a ledge mid-windup -> drop cleanly into fall
+        player.jumpWindupTimer = 0;
+        player.jumpWindupDuration = 0;
+      } else {
+        player.jumpWindupTimer = Math.max(0, (player.jumpWindupTimer ?? 0) - dt);
+        if (player.jumpWindupTimer === 0) {
+          const mode = player.jumpMode ?? (hasMove || player.speed >= 1.6 ? 'moving' : 'standing');
+          player.jumpWindupDuration = 0;
+
+          if (mode === 'standing') {
+            // True two-foot vertical jump: rises cleanly in place (minimal drift, no cartoon forward launch)
+            const launchDirX = Math.cos(player.heading);
+            const launchDirZ = Math.sin(player.heading);
+            const driftSpd = Math.min(0.35, player.speed * 0.45);
+            player.airVx = launchDirX * driftSpd;
+            player.airVz = launchDirZ * driftSpd;
+            player.speed = driftSpd;
+            vertVel = inWaterNow ? 4.8 : 5.75;
+          } else {
+            // True single-foot directional leap: carries actual running/walking momentum
+            const launchDirX = hasMove ? moveX : (player.jumpWindupDirX ?? Math.cos(player.heading));
+            const launchDirZ = hasMove ? moveZ : (player.jumpWindupDirZ ?? Math.sin(player.heading));
+            const launchLen = Math.hypot(launchDirX, launchDirZ) || 1;
+            const ndx = launchDirX / launchLen;
+            const ndz = launchDirZ / launchLen;
+            const baseSpd = inWaterNow ? 2.4 : 3.2;
+            const maxSpd = inWaterNow ? 5.2 : 8.2;
+            const launchSpd = Math.min(maxSpd, Math.max(baseSpd, player.speed * (inWaterNow ? 0.78 : 1.03)));
+            player.heading = Math.atan2(ndz, ndx);
+            player.airVx = ndx * launchSpd;
+            player.airVz = ndz * launchSpd;
+            player.speed = launchSpd;
+            vertVel = inWaterNow ? 4.9 : 5.8 + Math.min(0.65, launchSpd * 0.08);
+          }
+
+          player.jumpLandTimer = 0;
+          player.jumpLandDuration = 0;
+          player.jumpLandImpact = 0;
+          vertY = 0.025;
+          player.fallTime = 0;
+          player.stamina = Math.max(0, player.stamina - 6);
+          callbacks?.onJump?.();
+          if (inWaterNow) {
+            callbacks?.onWaterSplash?.(player.lat, player.lng, 0.55);
+          }
+        }
       }
     }
 
@@ -784,6 +1096,8 @@ export function stepPlayerOnFoot(
         justLandedThisStep = true;
         player.airVx = undefined;
         player.airVz = undefined;
+        player.jumpWindupTimer = 0;
+        player.jumpWindupDuration = 0;
         player.fallTime = 0;
         const fallDmg = computePlayerFallDamage(impactSpeed, inWaterNow, waterDepth);
         if (fallDmg > 0) {
@@ -796,6 +1110,7 @@ export function stepPlayerOnFoot(
             player.verticalY = 0;
             player.verticalVel = 0;
             player.jumpLandTimer = 0;
+            player.jumpLandDuration = 0;
             player.jumpLandImpact = 0;
             player.inWater = inWaterNow;
             player.swimming = false;
@@ -812,7 +1127,7 @@ export function stepPlayerOnFoot(
             });
             return;
           }
-        } else if (impactSpeed > 3.8) {
+        } else if (impactSpeed > 3.6) {
           if (inWaterNow) {
             callbacks?.onWaterSplash?.(player.lat, player.lng, Math.min(1.3, impactSpeed / 6.5));
           } else {
@@ -820,10 +1135,13 @@ export function stepPlayerOnFoot(
           }
         }
         const landSev = Math.min(1, Math.max(0.24, (impactSpeed - 1.2) / 7.2));
+        const isStandingLand = player.jumpMode === 'standing' && !hasMove;
+        const landDur = isStandingLand ? 0.22 + landSev * 0.16 : 0.44 + landSev * 0.20;
         player.jumpLandImpact = landSev;
-        player.jumpLandTimer = 0.16 + landSev * 0.14;
-        // Absorb landing momentum solidly instead of sliding endlessly
-        player.speed *= hasMove ? 0.88 : 0.42 + 0.18 * (1 - landSev);
+        player.jumpLandDuration = landDur;
+        player.jumpLandTimer = landDur;
+        // Standing jumps absorb cleanly in place; moving jumps preserve momentum for a short run-out
+        player.speed *= hasMove ? 0.90 : isStandingLand ? 0.15 : 0.72;
         vertY = 0;
         vertVel = 0;
       } else if (vertY > 0.15 && vertVel < -1.5) {
@@ -838,6 +1156,7 @@ export function stepPlayerOnFoot(
       if ((player.jumpLandTimer ?? 0) > 0) {
         player.jumpLandTimer = Math.max(0, (player.jumpLandTimer ?? 0) - dt);
         if (player.jumpLandTimer === 0) {
+          player.jumpLandDuration = 0;
           player.jumpLandImpact = 0;
         }
       }
@@ -964,14 +1283,18 @@ export function stepPlayerOnFoot(
       player.speed += (targetSpeed - player.speed) * Math.min(1, dt * swimRate);
     } else if (grounded) {
       if (!hasMove) {
-        // Keep walk stops & jump-landing cushions crisp and planted, while smoothly capping
-        // sprint-to-stop deceleration so torso, arms, and FootIK never slam in 3 frames.
-        const isLandingCushion = (player.jumpLandTimer ?? 0) > 0 && !justLandedThisStep;
-        const isStoppingFromRun = !isLandingCushion && player.speed > PLAYER_BRISK_WALK_SPEED_MPS + 0.35;
-        const stopDamp = isStoppingFromRun ? 7.8 : landingCushionDamp;
-        const rawDelta = (targetSpeed - player.speed) * Math.min(1, dt * stopDamp);
-        const maxStopDecel = (isLandingCushion ? 28.0 : isStoppingFromRun ? 19.0 : 22.0) * dt;
-        player.speed += Math.max(rawDelta, -maxStopDecel);
+        // Keep standing landings & walk stops crisp and planted, while letting moving jumps
+        // bleed momentum naturally with a short forward run-out deceleration.
+        // Skip extra damping on the exact touchdown frame because impact scaling already ran.
+        if (!justLandedThisStep) {
+          const isLandingCushion = (player.jumpLandTimer ?? 0) > 0;
+          const isMovingRunout = isLandingCushion && player.jumpMode === 'moving' && player.speed > 0.2;
+          const isStoppingFromRun = !isLandingCushion && player.speed > PLAYER_BRISK_WALK_SPEED_MPS + 0.35;
+          const stopDamp = isMovingRunout ? 4.2 : isStoppingFromRun ? 7.8 : landingCushionDamp;
+          const rawDelta = (targetSpeed - player.speed) * Math.min(1, dt * stopDamp);
+          const maxStopDecel = (isMovingRunout ? 12.5 : isLandingCushion ? 28.0 : isStoppingFromRun ? 19.0 : 22.0) * dt;
+          player.speed += Math.max(rawDelta, -maxStopDecel);
+        }
       } else if (targetSpeed >= player.speed) {
         // Smooth athletic acceleration:
         //  - Gentle push-off when rising from walk toward jog/sprint
@@ -1020,16 +1343,27 @@ export function stepPlayerOnFoot(
         stepX = travelX * player.speed + _playerWaterScratch.flowX * flowSpeed;
         stepZ = travelZ * player.speed + _playerWaterScratch.flowZ * flowSpeed;
       }
+    } else if (
+      player.jumpMode === 'moving' &&
+      (player.jumpLandTimer ?? 0) > 0 &&
+      player.speed > 0.15
+    ) {
+      // Carry forward momentum along heading during the brief landing run-out steps
+      stepX = Math.cos(player.heading) * player.speed + _playerWaterScratch.flowX * flowSpeed;
+      stepZ = Math.sin(player.heading) * player.speed + _playerWaterScratch.flowZ * flowSpeed;
     } else {
       stepX = _playerWaterScratch.flowX * flowSpeed;
       stepZ = _playerWaterScratch.flowZ * flowSpeed;
     }
   }
 
+  let finalSurfY = prevSurfY;
+  let finalGroundY = prevGroundY;
   if (Math.abs(stepX) > 1e-4 || Math.abs(stepZ) > 1e-4) {
     const nextX = curX + stepX * dt;
     const nextZ = curZ + stepZ * dt;
-    pushPointOutOfWorldInPlace(nextX, nextZ, 0.58);
+    const curFeetY = prevGroundY + Math.max(0, vertY);
+    pushPointOutOfWorldAtHeightInPlace(nextX, nextZ, 0.58, curFeetY, surfaceHeightAtXZ);
     if (airborneOnFoot && player.airVx !== undefined && player.airVz !== undefined) {
       const pdx = _pushPtRes.x - nextX;
       const pdz = _pushPtRes.z - nextZ;
@@ -1046,22 +1380,52 @@ export function stepPlayerOnFoot(
         }
       }
     }
-    const nextSurfY = surfaceHeightAtXZ(_pushPtRes.x, _pushPtRes.z, player.bodyY);
-    if (nextSurfY < prevSurfY - 0.35) {
-      vertY += prevSurfY - nextSurfY;
-    } else if (nextSurfY > prevSurfY + 0.12 && vertY > 0.02) {
-      vertY = Math.max(0, vertY - (nextSurfY - prevSurfY));
+    const nextSurfY = surfaceHeightAtXZ(_pushPtRes.x, _pushPtRes.z, curFeetY);
+    const nextSupport = queryElevatedSupportInPlace(
+      _pushPtRes.x,
+      _pushPtRes.z,
+      nextSurfY,
+      curFeetY,
+      vehicles,
+      _climbSupportScratch,
+      surfaceHeightAtXZ
+    );
+    const nextGroundY = nextSupport.found ? nextSupport.topY : nextSurfY;
+    player.supportTopY = nextSupport.found ? nextSupport.topY : undefined;
+    player.supportVehicleId = nextSupport.vehicleId;
+    player.supportColliderId = nextSupport.colliderId;
+    if (nextSupport.found && nextSupport.vehicleId && vehicles) {
+      for (let vi = 0; vi < vehicles.length; vi++) {
+        if (vehicles[vi].id === nextSupport.vehicleId) {
+          const svx = lngToX(vehicles[vi].lng);
+          const svz = latToZ(vehicles[vi].lat);
+          player.supportVehLastX = svx;
+          player.supportVehLastZ = svz;
+          player.supportVehLastY =
+            vehicles[vi].bodyY !== undefined && Number.isFinite(vehicles[vi].bodyY)
+              ? vehicles[vi].bodyY
+              : surfaceHeightAtXZ(svx, svz) + (vehicles[vi].verticalY ?? 0);
+          break;
+        }
+      }
+    }
+    if (nextGroundY < prevGroundY - 0.35) {
+      vertY += prevGroundY - nextGroundY;
+    } else if (nextGroundY > prevGroundY + 0.12 && vertY > 0.02) {
+      vertY = Math.max(0, vertY - (nextGroundY - prevGroundY));
     }
     const nLat = zToLat(_pushPtRes.z);
     const nLng = xToLng(_pushPtRes.x);
     player.lat = nLat < bounds.south ? bounds.south : nLat > bounds.north ? bounds.north : nLat;
     player.lng = nLng < bounds.west ? bounds.west : nLng > bounds.east ? bounds.east : nLng;
-    player.bodyY = nextSurfY + vertY;
+    finalSurfY = nextSurfY;
+    finalGroundY = nextGroundY;
+    player.bodyY = nextGroundY + vertY;
   } else {
-    player.bodyY = prevSurfY + vertY;
+    player.bodyY = prevGroundY + vertY;
   }
 
-  player.verticalY = vertY;
+  player.verticalY = Math.max(0, finalGroundY + vertY - finalSurfY);
   player.verticalVel = vertVel;
   player.inWater = inWaterNow;
   player.swimming = swimmingNow;
@@ -5440,9 +5804,26 @@ export function resolveCollisions(
     const ax = _vehXBuf[i];
     const az = _vehZBuf[i];
 
-    // Solid vehicle vs on-foot player separation (honor brief doorway/bail-out grace window)
+    // Solid vehicle vs on-foot player separation (honor brief doorway/bail-out grace window,
+    // active climbing onto this vehicle, and standing/walking on top of its hood/trunk/roof)
     const graceSkip = a.id === player.exitGraceVehicleId && (player.exitGraceTimer ?? 0) > 0;
-    if (!skipPlayerCollisions && playerOnFoot && a.id !== skipVehicleId && !graceSkip) {
+    const climbingThisVeh = player.climb?.targetVehicleId === a.id;
+    const standingOnThisVeh = player.supportVehicleId === a.id;
+    const vehTopAtPlayer =
+      !graceSkip && !climbingThisVeh && !standingOnThisVeh && playerOnFoot && player.bodyY !== undefined
+        ? getVehicleTopYAtWorldXZ(a, playerX, playerZ, 0.28)
+        : null;
+    const aboveThisVeh =
+      vehTopAtPlayer !== null && player.bodyY !== undefined && player.bodyY >= vehTopAtPlayer - 0.28;
+    if (
+      !skipPlayerCollisions &&
+      playerOnFoot &&
+      a.id !== skipVehicleId &&
+      !graceSkip &&
+      !climbingThisVeh &&
+      !standingOnThisVeh &&
+      !aboveThisVeh
+    ) {
       const dx = playerX - ax;
       const dz = playerZ - az;
       if (Math.abs(dx) < 6 && Math.abs(dz) < 6) {

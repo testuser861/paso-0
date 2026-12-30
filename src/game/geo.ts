@@ -23,6 +23,10 @@ import {
   sampleCatedralWalkableSurfaceY,
   type CatedralLayoutFrame,
 } from './catedralLayout';
+import {
+  sampleParquePrincipalWalkableSurfaceY,
+  type ParquePrincipalLayoutFrame,
+} from './parquePrincipalLayout';
 import type {
   BuildingFootprint,
   BuildingStyle,
@@ -1517,6 +1521,10 @@ export function surfaceHeightAtXZ(x: number, z: number, refY?: number): number {
         const catY = sampleCatedralWalkableSurfaceY(aburraCatedralFrame, x, z, false);
         if (catY !== null && catY > dynY) dynY = catY;
       }
+      if (aburraParquePrincipalFrame) {
+        const parqueY = sampleParquePrincipalWalkableSurfaceY(aburraParquePrincipalFrame, x, z);
+        if (parqueY !== null && parqueY > dynY) dynY = parqueY;
+      }
       if (rampRise > 0) {
         const rampY = groundHeightAtXZ(x, z) + rampRise;
         return rampY > dynY ? rampY : dynY;
@@ -2136,6 +2144,11 @@ export const CALDAS_CATEDRAL_LAYOUT_FRAME: CatedralLayoutFrame | null = (() => {
 let aburraCatedralFrame: CatedralLayoutFrame | null = null;
 export function setAburraCatedralLayoutFrame(frame: CatedralLayoutFrame | null): void {
   aburraCatedralFrame = frame;
+}
+
+let aburraParquePrincipalFrame: ParquePrincipalLayoutFrame | null = null;
+export function setAburraParquePrincipalFrame(frame: ParquePrincipalLayoutFrame | null): void {
+  aburraParquePrincipalFrame = frame;
 }
 
 /**

@@ -1,9 +1,38 @@
 import type { ArchLayerBuffer } from '../../../../game3d/buildingArchitecture';
 import {
+  PARQUE_BENCHES,
+  PARQUE_BRIDGE_CHEEK_W,
+  PARQUE_BRIDGE_HALF_WIDTH_U,
+  PARQUE_BRIDGE_INNER_W,
+  PARQUE_BRIDGE_OUTER_W,
+  PARQUE_BRIDGE_PARAPET_TOP_Y,
+  PARQUE_BRIDGE_TOP_Y,
+  PARQUE_CENTRAL_DECK_TOP_Y,
+  PARQUE_CENTRAL_FENCE_HEIGHT_M,
+  PARQUE_CENTRAL_PODIUM_TOP_Y,
+  PARQUE_CENTRAL_POOL_BASIN_R,
+  PARQUE_CENTRAL_POOL_CURB_TOP_Y,
+  PARQUE_CENTRAL_POOL_INNER_R,
+  PARQUE_CENTRAL_POOL_OUTER_R,
+  PARQUE_EAST_TERRACES,
+  PARQUE_GAZEBO_COL_R,
+  PARQUE_GAZEBO_SEGS,
+  PARQUE_GAZEBO_UPHILL_CLEARANCE_M,
+  PARQUE_INNER_STAIRS_COUNT,
+  PARQUE_INNER_STAIRS_TREAD_M,
+  PARQUE_INNER_STAIRS_W_START,
   PARQUE_MONUMENTS,
+  PARQUE_POOL_ISLANDS,
+  PARQUE_POOL_SEGS,
   PARQUE_PRINCIPAL_ANCHOR_OSM_ID,
+  PARQUE_RAISED_PLANTERS,
   PARQUE_SIDE_KIOSKS,
+  PARQUE_TREE_RINGS,
+  isParqueGazeboStairBay,
+  isParquePoolBridgeOpening,
   resolveParquePrincipalCenterFromPts,
+  solveParquePrincipalOuterStairs,
+  type ParquePrincipalLayoutFrame,
 } from '../../../../game/parquePrincipalLayout';
 import type { DecodedHeightGrid, TileBuilding } from '../../types';
 import {
@@ -13,11 +42,13 @@ import {
 } from '../common';
 import { sampleLocalTileHeightY } from '../terrain';
 import {
+  PLAZA_ASSET_SPECS,
   STYLE_STUCCO,
   emitBox,
   emitFastBox,
   emitFastOctagonalDrum,
   emitOctagonalDrum,
+  emitSlopeAdaptedStairFlight,
   pushArchQuad,
   pushArchTri,
   toWorld,
@@ -122,8 +153,8 @@ export function resolveParquePrincipalFrame(
   };
 }
 
-const CENTRAL_POOL_OUTER_R = 7.50;
-const GAZEBO_UPHILL_CLEARANCE_M = 0.06;
+const CENTRAL_POOL_OUTER_R = PARQUE_CENTRAL_POOL_OUTER_R;
+const GAZEBO_UPHILL_CLEARANCE_M = PARQUE_GAZEBO_UPHILL_CLEARANCE_M;
 
 /**
  * Resolves the world-Y elevation base of the central gazebo & cobalt reflecting pool so
@@ -132,13 +163,36 @@ const GAZEBO_UPHILL_CLEARANCE_M = 0.06;
  */
 export function resolveCentralGazeboBaseY(f: ParqueFrame): number {
   let maxRimY = f.floorY;
-  const segs = 16;
+  const segs = PARQUE_POOL_SEGS;
   for (let i = 0; i < segs; i++) {
     const a = (i / segs) * Math.PI * 2;
     const sy = f.sampleY(Math.cos(a) * CENTRAL_POOL_OUTER_R, Math.sin(a) * CENTRAL_POOL_OUTER_R);
     if (sy > maxRimY) maxRimY = sy;
   }
   return maxRimY + GAZEBO_UPHILL_CLEARANCE_M;
+}
+
+/**
+ * Resolves the full walkable & stair-adapted layout frame for Parque Principal de Caldas
+ * (shared between `tilePhysicsAdapter.ts` colliders and `geo.ts` walkable surface heights).
+ */
+export function resolveParquePrincipalWalkableFrame(
+  anchor: TileBuilding,
+  gradedGrid?: DecodedHeightGrid,
+  tileSizeM = 500,
+  worldOffsetX = 0,
+  worldOffsetZ = 0
+): ParquePrincipalLayoutFrame {
+  const f = resolveParquePrincipalFrame(anchor, gradedGrid, tileSizeM);
+  const baseY = resolveCentralGazeboBaseY(f);
+  const { south, north } = solveParquePrincipalOuterStairs(f.sampleY, baseY);
+  return {
+    cx: f.ox + worldOffsetX,
+    cz: f.oz + worldOffsetZ,
+    baseY,
+    southStair: south,
+    northStair: north,
+  };
 }
 
 /**
@@ -578,16 +632,16 @@ function emitCentralGazebo(
   );
   const buryRel = Math.min(-0.95, minCornerY - baseY - 0.6);
 
-  const podiumTop = 1.06;
+  const podiumTop = PARQUE_CENTRAL_PODIUM_TOP_Y;
   const colBot = podiumTop;
   const colTop = 4.18;
 
   // 1) Cobalt-blue ceramic-tiled circular reflecting pool (`espejo de agua azul`)
-  const poolSegs = 16;
-  const poolInnerR = 4.22;
-  const poolOuterR = 7.22;
+  const poolSegs = PARQUE_POOL_SEGS;
+  const poolInnerR = PARQUE_CENTRAL_POOL_INNER_R;
+  const poolOuterR = PARQUE_CENTRAL_POOL_BASIN_R;
   const wallOuterR = CENTRAL_POOL_OUTER_R;
-  const curbTopY = 0.54;
+  const curbTopY = PARQUE_CENTRAL_POOL_CURB_TOP_Y;
   const waterY = 0.24;
   const floorTileY = 0.14;
   const nUp: Vec3 = { x: 0, y: 1, z: 0 };
@@ -602,8 +656,7 @@ function emitCentralGazebo(
     const nIn = toWorldDir(f, -Math.cos(am), 0, -Math.sin(am));
 
     // Check if angle overlaps South (+w, pi/2) or North (-w, -pi/2) pedestrian entrance bridge
-    const sinM = Math.sin(am);
-    const isBridgeOpening = Math.abs(sinM) > 0.94;
+    const isBridgeOpening = isParquePoolBridgeOpening(Math.sin(am));
 
     // Sample downhill terrain so outer concrete basin wall seats cleanly on Caldas slope
     const localBury = Math.min(
@@ -667,17 +720,12 @@ function emitCentralGazebo(
     // Curved black wrought-iron scrolled perimeter fence with gold spear tips (Photo 2)
     if (!isBridgeOpening) {
       const fR = wallOuterR - 0.14;
-      emitFenceRun(trimBuf, f, cos0 * fR, sin0 * fR, cos1 * fR, sin1 * fR, curbTopY, 0.92, C_IRON_BLACK, baseY, true);
+      emitFenceRun(trimBuf, f, cos0 * fR, sin0 * fR, cos1 * fR, sin1 * fR, curbTopY, PARQUE_CENTRAL_FENCE_HEIGHT_M, C_IRON_BLACK, baseY, true);
     }
   }
 
   // 3 raised cobalt-blue tiled planter islands inside the blue basin (Photos 1, 2, 3)
-  const islands: ReadonlyArray<{ u: number; w: number; r: number; kind: 'yellow_flower' | 'lime' | 'red_flower' }> = [
-    { u: -4.15, w: 3.95, r: 0.96, kind: 'yellow_flower' }, // foreground left island in Photos 1 & 2
-    { u: 4.35, w: 3.65, r: 0.92, kind: 'lime' }, // right side island in Photo 2
-    { u: -4.05, w: -3.95, r: 0.94, kind: 'red_flower' }, // rear island in Photo 1
-  ];
-  for (const isl of islands) {
+  for (const isl of PARQUE_POOL_ISLANDS) {
     emitPolygonDrum(wallsBuf, f, isl.u, isl.w, 10, isl.r, isl.r, floorTileY, curbTopY + 0.02, C_POOL_BLUE_TILE, C_POOL_BLUE_ALT, false, baseY);
     emitPolygonDrum(trimBuf, f, isl.u, isl.w, 10, isl.r + 0.05, isl.r + 0.05, curbTopY, curbTopY + 0.08, C_STONE_WARM, C_STONE_LIGHT, true, baseY);
     // Textured river boulders inside the island (real TreeSystem shrubs planted via PARQUE_PRINCIPAL_TREES)
@@ -689,44 +737,51 @@ function emitCentralGazebo(
   emitOctagonalDrum(wallsBuf, f, 0, 0, 4.34, 4.34, buryRel, curbTopY - 0.02, C_POOL_BLUE_TILE, C_POOL_BLUE_ALT, false, baseY);
   emitOctagonalDrum(wallsBuf, f, 0, 0, 4.22, 4.18, curbTopY - 0.04, podiumTop - 0.14, C_PODIUM_WHITE, C_STONE_LIGHT, false, baseY);
   emitOctagonalDrum(trimBuf, f, 0, 0, 4.32, 4.28, podiumTop - 0.14, podiumTop + 0.02, C_STONE_WARM, C_PODIUM_WHITE, true, baseY);
-  emitOctagonalDrum(trimBuf, f, 0, 0, 3.92, 3.92, podiumTop + 0.02, podiumTop + 0.06, C_DECK_FLOOR, C_WOOD_GOLD, true, baseY);
+  emitOctagonalDrum(trimBuf, f, 0, 0, 3.92, 3.92, podiumTop + 0.02, PARQUE_CENTRAL_DECK_TOP_Y, C_DECK_FLOOR, C_WOOD_GOLD, true, baseY);
 
-  // Pedestrian access bridge & stone steps across the blue pool on South (+w) and North (-w)
-  for (const sgn of [1, -1] as const) {
-    const outerW = sgn * 7.62;
-    const groundAtEnd = Math.min(
-      f.sampleY(-1.35, outerW),
-      f.sampleY(0, outerW),
-      f.sampleY(1.35, outerW)
-    );
-    const bridgeBury = Math.min(-0.75, groundAtEnd - baseY - 0.40);
+  // Pedestrian access bridge & slope-adapted stone stairs across the blue pool on South (+w) and North (-w)
+  const { south: southStair, north: northStair } = solveParquePrincipalOuterStairs(f.sampleY, baseY);
+  const bridgeInnerW = PARQUE_BRIDGE_INNER_W;
+  const bridgeOuterW = PARQUE_BRIDGE_OUTER_W;
+  const bridgeHalfU = PARQUE_BRIDGE_HALF_WIDTH_U;
+  const cheekW = PARQUE_BRIDGE_CHEEK_W;
+  const bridgeTop = PARQUE_BRIDGE_TOP_Y;
+  const bridgeParapetTop = PARQUE_BRIDGE_PARAPET_TOP_Y;
+
+  for (const flight of [southStair, northStair] as const) {
+    const sgn = flight.sgn;
+    const wA = sgn * bridgeInnerW;
+    const wB = sgn * bridgeOuterW;
+    const bridgeBury = Math.min(-0.85, flight.buryRel);
     // Concrete bridge deck + solid foundation apron spanning the water channel down into the slope
-    emitBox(wallsBuf, f, -1.30, 1.30, bridgeBury, 0.38, Math.min(sgn * 4.16, outerW), Math.max(sgn * 4.16, outerW), C_STONE_LIGHT, { baseY, top: false });
-    emitBox(trimBuf, f, -1.30, 1.30, 0.38, 0.56, Math.min(sgn * 4.16, outerW), Math.max(sgn * 4.16, outerW), C_STONE_WARM, { baseY });
+    emitBox(wallsBuf, f, -bridgeHalfU, bridgeHalfU, bridgeBury, 0.38, Math.min(wA, wB), Math.max(wA, wB), C_STONE_LIGHT, { baseY, top: false });
+    emitBox(trimBuf, f, -bridgeHalfU, bridgeHalfU, 0.38, bridgeTop, Math.min(wA, wB), Math.max(wA, wB), C_STONE_WARM, { baseY });
     for (const side of [-1, 1] as const) {
-      emitBox(trimBuf, f, side * 1.24, side * 1.44, bridgeBury, 0.72, Math.min(sgn * 4.16, outerW), Math.max(sgn * 4.16, outerW), C_STONE_LIGHT, { baseY });
+      const uLo = side < 0 ? -(bridgeHalfU + cheekW) : bridgeHalfU;
+      const uHi = side < 0 ? -bridgeHalfU : bridgeHalfU + cheekW;
+      emitBox(wallsBuf, f, uLo, uHi, bridgeBury, bridgeParapetTop - 0.04, Math.min(wA, wB), Math.max(wA, wB), C_STONE_LIGHT, { baseY, top: false });
+      emitBox(trimBuf, f, uLo - 0.01, uHi + 0.01, bridgeParapetTop - 0.04, bridgeParapetTop, Math.min(wA, wB), Math.max(wA, wB), C_STONE_WARM, { baseY });
     }
-    // Outer stone approach steps descending from the raised bridge rim down to the sloping plaza
-    const dropM = Math.max(0, baseY + 0.56 - groundAtEnd);
-    const outerSteps = Math.max(2, Math.min(6, Math.ceil(dropM / 0.22)));
-    for (let st = 1; st <= outerSteps; st++) {
-      const syTop = 0.56 - st * (dropM / (outerSteps + 0.25));
-      const wStart = sgn * (7.62 + (st - 1) * 0.34);
-      const wEnd = sgn * (7.62 + st * 0.34);
-      emitBox(trimBuf, f, -1.32, 1.32, bridgeBury, syTop, Math.min(wStart, wEnd), Math.max(wStart, wEnd), C_STONE_WARM, { baseY });
-    }
-    // Steps rising from the bridge onto the octagonal gazebo deck
-    for (let st = 0; st < 3; st++) {
-      const syTop = podiumTop - st * 0.22;
-      const wStart = sgn * (3.92 + st * 0.34);
-      const wEnd = sgn * (4.30 + st * 0.34);
-      emitBox(trimBuf, f, -1.18, 1.18, 0.40, syTop, Math.min(wStart, wEnd), Math.max(wStart, wEnd), C_STONE_WARM, { baseY });
+    // Slope-adapted outer stone approach stairs with full-length sloped cheek walls (`zancas`),
+    // contrasting vertical risers, and deep masonry burial seated flush into the sloped plaza
+    emitSlopeAdaptedStairFlight(trimBuf, wallsBuf, f, flight, C_STONE_WARM, C_STONE_LIGHT, C_STONE_LIGHT, baseY);
+
+    // 3 equal inner steps rising smoothly from the bridge deck (0.56 m) onto the gazebo deck (1.12 m)
+    const innerStepRise = (PARQUE_CENTRAL_DECK_TOP_Y - bridgeTop) / PARQUE_INNER_STAIRS_COUNT;
+    for (let st = 0; st < PARQUE_INNER_STAIRS_COUNT; st++) {
+      const syTop = PARQUE_CENTRAL_DECK_TOP_Y - st * innerStepRise;
+      const wStart = sgn * (PARQUE_INNER_STAIRS_W_START + st * PARQUE_INNER_STAIRS_TREAD_M);
+      const wEnd = sgn * (PARQUE_INNER_STAIRS_W_START + (st + 1) * PARQUE_INNER_STAIRS_TREAD_M);
+      const wLo = Math.min(wStart, wEnd);
+      const wHi = Math.max(wStart, wEnd);
+      emitBox(wallsBuf, f, -bridgeHalfU + 0.04, bridgeHalfU - 0.04, bridgeTop - 0.16, syTop - 0.05, wLo, wHi, C_STONE_LIGHT, { baseY, top: false });
+      emitBox(trimBuf, f, -bridgeHalfU + 0.04, bridgeHalfU - 0.04, syTop - 0.05, syTop, wLo, wHi, C_STONE_WARM, { baseY });
     }
   }
 
   // 3) 8 heritage timber columns with painted red lower shafts + yellow/green collars (Photo 2)
-  const segs = 8;
-  const colR = 3.55;
+  const segs = PARQUE_GAZEBO_SEGS;
+  const colR = PARQUE_GAZEBO_COL_R;
   const vertU: number[] = [];
   const vertW: number[] = [];
   for (let i = 0; i < segs; i++) {
@@ -755,7 +810,7 @@ function emitCentralGazebo(
     const j = (i + 1) % segs;
     const u0 = vertU[i], w0 = vertW[i];
     const u1 = vertU[j], w1 = vertW[j];
-    const isStairOpening = i === 1 || i === 5; // South (+w) and North (-w) stair entrances
+    const isStairOpening = isParqueGazeboStairBay(i); // South (+w) and North (-w) stair entrances
     if (!isStairOpening) {
       // Iconic terracotta-red geometric lattice balustrade railing (Photos 2 & 3)
       emitGeometricBalustrade(trimBuf, f, u0, w0, u1, w1, colBot + 0.06, 0.96, C_BALUSTRADE_RED, baseY);
@@ -830,8 +885,8 @@ function emitRaisedPlanter(
     f.sampleY(u1, w1)
   );
   const baseY = yMax;
-  const buryRel = yMin - yMax - 0.55;
-  const rimT = 0.22;
+  const buryRel = yMin - yMax - PLAZA_ASSET_SPECS.raisedPlanter.grounding.buryDepthM;
+  const rimT = PLAZA_ASSET_SPECS.raisedPlanter.rimThicknessM;
 
   emitBox(wallsBuf, f, u0, u1, buryRel, wallHeightAboveHigh - 0.09, w0, w1, C_STONE_LIGHT, { baseY, top: false });
   emitBox(trimBuf, f, u0 - 0.04, u1 + 0.04, wallHeightAboveHigh - 0.09, wallHeightAboveHigh, w0 - 0.04, w1 + 0.04, C_STONE_WARM, { baseY });
@@ -867,11 +922,12 @@ function emitConcreteBench(
   alongU: boolean
 ): void {
   const baseY = f.sampleY(cu, cw);
-  const halfLen = 0.92;
-  const halfDep = 0.28;
-  const legH = 0.40;
-  const slabH = 0.12;
-  const bury = -0.35;
+  const spec = PLAZA_ASSET_SPECS.concreteBench;
+  const halfLen = spec.halfLenM;
+  const halfDep = spec.halfDepM;
+  const legH = spec.legHeightM;
+  const slabH = spec.slabHeightM;
+  const bury = -spec.grounding.buryDepthM;
 
   if (alongU) {
     emitBox(trimBuf, f, cu - 0.62, cu - 0.44, bury, legH, cw - 0.20, cw + 0.20, C_STONE_DARK, { baseY, top: false });
@@ -890,14 +946,16 @@ function emitTreeRing(
   trimBuf: ArchLayerBuffer,
   cu: number,
   cw: number,
-  radius = 1.42
+  radius: number = PLAZA_ASSET_SPECS.treeRing.defaultRadiusM
 ): void {
   const baseY = f.sampleY(cu, cw);
-  emitOctagonalDrum(trimBuf, f, cu, cw, radius, radius, -0.55, 0.42, C_STONE_LIGHT, C_STONE_WARM, true, baseY);
-  emitOctagonalDrum(trimBuf, f, cu, cw, radius * 0.78, radius * 0.78, 0.36, 0.44, C_SOIL_DARK, C_GRASS_RICH, true, baseY);
+  const bury = -PLAZA_ASSET_SPECS.treeRing.grounding.buryDepthM;
+  const h = PLAZA_ASSET_SPECS.treeRing.heightM;
+  emitOctagonalDrum(trimBuf, f, cu, cw, radius, radius, bury, h - 0.02, C_STONE_LIGHT, C_STONE_WARM, true, baseY);
+  emitOctagonalDrum(trimBuf, f, cu, cw, radius * 0.78, radius * 0.78, h - 0.08, h, C_SOIL_DARK, C_GRASS_RICH, true, baseY);
   // Subtle variegated cinta grass skirt around the base of each signature palm
-  emitVariegatedCintaClump(trimBuf, f, cu - radius * 0.45, cw + radius * 0.32, 0.92, baseY + 0.44);
-  emitVariegatedCintaClump(trimBuf, f, cu + radius * 0.42, cw - radius * 0.30, 0.88, baseY + 0.44);
+  emitVariegatedCintaClump(trimBuf, f, cu - radius * 0.45, cw + radius * 0.32, 0.92, baseY + h);
+  emitVariegatedCintaClump(trimBuf, f, cu + radius * 0.42, cw - radius * 0.30, 0.88, baseY + h);
 }
 
 /** Corner monuments with sculpted dark-bronze busts. */
@@ -910,7 +968,7 @@ function emitMonument(
   style: 'shield_plinth' | 'tiered_octagonal'
 ): void {
   const baseY = f.sampleY(cu, cw);
-  const buryRel = -0.85;
+  const buryRel = -PLAZA_ASSET_SPECS.monument.grounding.buryDepthM;
   let bustBaseY = 2.42;
 
   if (style === 'shield_plinth') {
@@ -940,21 +998,15 @@ function emitEastCornerTerraces(
   wallsBuf: ArchLayerBuffer,
   trimBuf: ArchLayerBuffer
 ): void {
-  {
-    const baseY = f.sampleY(22.2, 18.8);
-    const h = 0.72;
-    emitBox(wallsBuf, f, 21.4, 24.4, -1.25, h - 0.06, 12.2, 21.6, C_STONE_LIGHT, { baseY, top: false });
-    emitBox(trimBuf, f, 21.4, 24.4, h - 0.06, h, 12.2, 21.6, C_PLAZA_TILE, { baseY });
-    emitFenceRun(trimBuf, f, 24.25, 12.35, 24.25, 21.45, h, 0.95, C_IRON_BLACK, baseY);
-    emitFenceRun(trimBuf, f, 21.55, 21.45, 24.25, 21.45, h, 0.95, C_IRON_BLACK, baseY);
-  }
-  {
-    const baseY = f.sampleY(22.2, -19.2);
-    const h = 0.68;
-    emitBox(wallsBuf, f, 21.4, 24.4, -1.25, h - 0.06, -21.8, -12.2, C_STONE_LIGHT, { baseY, top: false });
-    emitBox(trimBuf, f, 21.4, 24.4, h - 0.06, h, -21.8, -12.2, C_PLAZA_TILE, { baseY });
-    emitFenceRun(trimBuf, f, 24.25, -21.65, 24.25, -12.35, h, 0.95, C_IRON_BLACK, baseY);
-    emitFenceRun(trimBuf, f, 21.55, -21.65, 24.25, -21.65, h, 0.95, C_IRON_BLACK, baseY);
+  const bury = -PLAZA_ASSET_SPECS.terraceDeck.grounding.buryDepthM;
+  const fenceH = PLAZA_ASSET_SPECS.terraceDeck.fenceHeightM;
+  for (const t of PARQUE_EAST_TERRACES) {
+    const baseY = f.sampleY(t.sampleU, t.sampleW);
+    const h = t.heightM;
+    emitBox(wallsBuf, f, t.u0, t.u1, bury, h - 0.06, t.w0, t.w1, C_STONE_LIGHT, { baseY, top: false });
+    emitBox(trimBuf, f, t.u0, t.u1, h - 0.06, h, t.w0, t.w1, C_PLAZA_TILE, { baseY });
+    emitFenceRun(trimBuf, f, t.u1 - 0.15, t.w0 + 0.15, t.u1 - 0.15, t.w1 - 0.15, h, fenceH, C_IRON_BLACK, baseY);
+    emitFenceRun(trimBuf, f, t.u0 + 0.15, t.fenceW, t.u1 - 0.15, t.fenceW, h, fenceH, C_IRON_BLACK, baseY);
   }
 }
 
@@ -977,46 +1029,20 @@ export function emitParquePrincipalNear(
   }
 
   // 3) Four symmetrical quadrants of raised concrete planter beds (`materas`) filled with shrubs & cinta
-  // NW quadrant
-  emitRaisedPlanter(f, wallsBuf, trimBuf, -17.8, -4.6, -22.2, -16.8);
-  emitRaisedPlanter(f, wallsBuf, trimBuf, -16.8, -8.8, -15.6, -9.2);
-  // NE quadrant
-  emitRaisedPlanter(f, wallsBuf, trimBuf, 4.6, 17.8, -22.2, -16.8);
-  emitRaisedPlanter(f, wallsBuf, trimBuf, 8.8, 16.8, -15.6, -9.2);
-  // SW quadrant
-  emitRaisedPlanter(f, wallsBuf, trimBuf, -17.8, -4.6, 16.8, 22.0);
-  emitRaisedPlanter(f, wallsBuf, trimBuf, -16.8, -8.8, 9.2, 15.6);
-  // SE quadrant
-  emitRaisedPlanter(f, wallsBuf, trimBuf, 4.6, 17.8, 16.8, 22.0);
-  emitRaisedPlanter(f, wallsBuf, trimBuf, 8.8, 16.8, 9.2, 15.6);
+  for (const p of PARQUE_RAISED_PLANTERS) {
+    emitRaisedPlanter(f, wallsBuf, trimBuf, p.u0, p.u1, p.w0, p.w1, p.wallHeightM);
+  }
 
   // 4) Concrete alcorques around the blue pool ring (planted with real TreeSystem palms via PARQUE_PRINCIPAL_TREES)
-  for (const [pu, pw] of [
-    [-8.1, -7.8],
-    [8.1, -7.8],
-    [-8.1, 7.8],
-    [8.1, 7.8],
-  ] as const) {
-    emitTreeRing(f, trimBuf, pu, pw, 1.38);
+  for (const tr of PARQUE_TREE_RINGS) {
+    emitTreeRing(f, trimBuf, tr.u, tr.w, tr.radius);
   }
 
   // (Perimeter & planter shrubs now rendered via real TreeSystem `arbusto` instances in PARQUE_PRINCIPAL_TREES)
 
   // 5) Modern concrete park benches lining axial walkways & perimeter
-  for (const bu of [-13.5, -8.5, 8.5, 13.5]) {
-    emitConcreteBench(f, trimBuf, bu, 23.2, true);
-    emitConcreteBench(f, trimBuf, bu, -23.4, true);
-  }
-  for (const bw of [-16.0, -7.2, 7.2, 16.0]) {
-    emitConcreteBench(f, trimBuf, -22.8, bw, false);
-  }
-  for (const bw of [-13.0, 13.0]) {
-    emitConcreteBench(f, trimBuf, -3.5, bw, false);
-    emitConcreteBench(f, trimBuf, 3.5, bw, false);
-  }
-  for (const bu of [-12.5, 12.5]) {
-    emitConcreteBench(f, trimBuf, bu, -3.5, true);
-    emitConcreteBench(f, trimBuf, bu, 3.5, true);
+  for (const b of PARQUE_BENCHES) {
+    emitConcreteBench(f, trimBuf, b.u, b.w, b.alongU);
   }
 
   // 6) Two monumental corner bronze busts

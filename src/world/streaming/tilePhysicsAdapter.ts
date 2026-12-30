@@ -12,9 +12,9 @@ import {
 import {
   PARQUE_PRINCIPAL_ANCHOR_OSM_ID,
   buildParquePrincipalExtraColliders,
-  resolveParquePrincipalCenterFromPts,
 } from '../../game/parquePrincipalLayout';
-import type { AburraLatLng, TileData } from './types';
+import { resolveParquePrincipalWalkableFrame } from './geometry/landmarks/parquePrincipalCaldas';
+import type { AburraLatLng, DecodedHeightGrid, TileData } from './types';
 
 const METERS_PER_DEG_LAT = 110574;
 
@@ -24,7 +24,9 @@ const METERS_PER_DEG_LAT = 110574;
  */
 export function buildTileStaticColliders(
   tile: TileData,
-  retainingWallSegments?: ReadonlyArray<RetainingWallSegment>
+  retainingWallSegments?: ReadonlyArray<RetainingWallSegment>,
+  gradedGrid?: DecodedHeightGrid,
+  tileSizeM = 500
 ): StaticCollider[] {
   const out: StaticCollider[] = [];
   const cx = tile.centerX;
@@ -33,6 +35,20 @@ export function buildTileStaticColliders(
   for (let i = 0; i < tile.buildings.length; i++) {
     const b = tile.buildings[i];
     if (b.polyDm.length < 6) continue;
+
+    // Parque Principal de Caldas uses custom walkable gazebo/bridge/stair physics and
+    // asset-driven plaza colliders (fence, islands, planters, benches, alcorques, lamps, trees)
+    // instead of a blanket solid building polygon that would block stair entry.
+    if (b.osmId === PARQUE_PRINCIPAL_ANCHOR_OSM_ID) {
+      const pkFrame = resolveParquePrincipalWalkableFrame(b, gradedGrid, tileSizeM, cx, cz);
+      out.push(
+        ...buildParquePrincipalExtraColliders(pkFrame.cx, pkFrame.cz, `aburra-${tile.id}`, {
+          southFootW: pkFrame.southStair.wEnd,
+          northFootW: pkFrame.northStair.wEnd,
+        })
+      );
+      continue;
+    }
 
     const pts: Array<[number, number]> = [];
     for (let k = 0; k < b.polyDm.length - 1; k += 2) {
@@ -90,11 +106,6 @@ export function buildTileStaticColliders(
           `aburra-${tile.id}`
         )
       );
-    }
-
-    if (b.osmId === PARQUE_PRINCIPAL_ANCHOR_OSM_ID) {
-      const { cx: pkX, cz: pkZ } = resolveParquePrincipalCenterFromPts(pts);
-      out.push(...buildParquePrincipalExtraColliders(pkX, pkZ, `aburra-${tile.id}`));
     }
   }
 

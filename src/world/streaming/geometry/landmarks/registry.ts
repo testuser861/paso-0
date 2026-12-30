@@ -36,6 +36,12 @@ export interface RemodeledLandmarkEntry {
   parts: readonly LandmarkPartCategory[];
   /** True when also wired into the standalone Caldas clásico map. */
   inCaldasClasico?: boolean;
+  /**
+   * Collision strategy attached to the landmark asset:
+   * - `'solid_building'` (default): keep the anchor polygon collider plus any extra hulls.
+   * - `'custom_walkable'`: omit the blanket anchor polygon collider because the landmark provides exact walkable floors, stairs, walls, and rails.
+   */
+  collisionMode?: 'solid_building' | 'custom_walkable';
 }
 
 /**
@@ -78,6 +84,7 @@ export const REMODELED_LANDMARK_CATALOG: readonly RemodeledLandmarkEntry[] = [
     tile: '9_63',
     module: 'src/world/streaming/geometry/landmarks/parquePrincipalCaldas.ts',
     parts: ['core', 'roofs', 'props', 'vegetation', 'surroundings', 'colliders'],
+    collisionMode: 'custom_walkable',
   },
 ];
 

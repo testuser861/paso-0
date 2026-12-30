@@ -1,8 +1,17 @@
+import { getTreeColliderSpec } from '../game3d/trees/treeSpecies';
+import { PLAZA_ASSET_SPECS } from '../world/streaming/geometry/landmarks/kit/catalog';
+import {
+  resolveSlopeAdaptedStairFlight,
+  type SolvedSlopeStairFlight,
+} from '../world/streaming/geometry/landmarks/kit/sidewalkDetails';
 import type { StaticCollider } from './types';
 
 /**
  * Shared layout constants & pure-math helpers for Parque Principal de Caldas
  * (Parque Santander, plaza OSM `406657857`, central gazebo anchor OSM `1305538499`, tile `9_63`).
+ *
+ * Single source of truth consumed by visuals (`parquePrincipalCaldas.ts`),
+ * walkable surface sampling (`geo.ts`), and static collision hulls (`tilePhysicsAdapter.ts`).
  *
  * Local frame centered on the octagonal central gazebo (`ox = 154.65, oz = 113.40`):
  *   +u -> East (toward Carrera 49 / Alcaldía)
@@ -12,6 +21,41 @@ import type { StaticCollider } from './types';
  */
 export const PARQUE_PRINCIPAL_ANCHOR_OSM_ID = 1305538499;
 export const PARQUE_PRINCIPAL_PLAZA_OSM_ID = 406657857;
+
+// --- Shared Central Gazebo, Reflecting Pool & Access Bridge Dimensions ---
+export const PARQUE_POOL_SEGS = 16;
+export const PARQUE_GAZEBO_SEGS = 8;
+export const PARQUE_CENTRAL_POOL_INNER_R = 4.22;
+export const PARQUE_CENTRAL_POOL_OUTER_R = 7.50;
+export const PARQUE_CENTRAL_POOL_BASIN_R = 7.22;
+export const PARQUE_CENTRAL_POOL_CURB_TOP_Y = 0.54;
+export const PARQUE_CENTRAL_FENCE_HEIGHT_M = PLAZA_ASSET_SPECS.wroughtIronFence.defaultHeightM;
+export const PARQUE_GAZEBO_UPHILL_CLEARANCE_M = 0.06;
+export const PARQUE_CENTRAL_PODIUM_TOP_Y = 1.06;
+export const PARQUE_CENTRAL_DECK_TOP_Y = 1.12;
+export const PARQUE_GAZEBO_COL_R = 3.55;
+export const PARQUE_BRIDGE_HALF_WIDTH_U = 1.24;
+export const PARQUE_BRIDGE_CHEEK_W = PLAZA_ASSET_SPECS.approachStairs.cheekWidthM;
+export const PARQUE_BRIDGE_INNER_W = 4.16;
+export const PARQUE_BRIDGE_OUTER_W = 7.62;
+export const PARQUE_BRIDGE_TOP_Y = 0.56;
+export const PARQUE_BRIDGE_PARAPET_TOP_Y = PARQUE_BRIDGE_TOP_Y + PLAZA_ASSET_SPECS.approachStairs.cheekRailAboveStepM;
+export const PARQUE_INNER_STAIRS_W_START = 3.92;
+export const PARQUE_INNER_STAIRS_TREAD_M = 0.36;
+export const PARQUE_INNER_STAIRS_COUNT = 3;
+export const PARQUE_OUTER_STAIRS_TREAD_M = PLAZA_ASSET_SPECS.approachStairs.treadDepthM;
+export const PARQUE_OUTER_STAIRS_MAX_RISER_M = PLAZA_ASSET_SPECS.approachStairs.maxRiserM;
+export const PARQUE_OUTER_STAIRS_MIN_RISER_M = PLAZA_ASSET_SPECS.approachStairs.minRiserM;
+
+/** Returns true when a pool ring segment angle faces the North or South bridge opening. */
+export function isParquePoolBridgeOpening(sinMid: number): boolean {
+  return Math.abs(sinMid) > 0.94;
+}
+
+/** Returns true when a gazebo octagon bay index (`0..7`) is the South (`1`) or North (`5`) stair entry. */
+export function isParqueGazeboStairBay(bayIndex: number): boolean {
+  return bayIndex === 1 || bayIndex === 5;
+}
 
 export interface ParkPointUW {
   u: number;
@@ -27,6 +71,90 @@ export interface ParkTreeSpec extends ParkPointUW {
   /** Optional vertical seating offset in meters above local ground (defaults to 0.36 for raised planters). */
   yOffset?: number;
 }
+
+export interface ParkRectPlanterSpec {
+  id: string;
+  u0: number;
+  u1: number;
+  w0: number;
+  w1: number;
+  wallHeightM: number;
+}
+
+export interface ParkBenchSpec extends ParkPointUW {
+  id: string;
+  alongU: boolean;
+}
+
+export interface ParkTerraceSpec {
+  id: string;
+  u0: number;
+  u1: number;
+  w0: number;
+  w1: number;
+  sampleU: number;
+  sampleW: number;
+  heightM: number;
+  fenceW: number;
+}
+
+/** Three cobalt-blue tiled planter islands inside the central reflecting pool. */
+export const PARQUE_POOL_ISLANDS: ReadonlyArray<{
+  id: string;
+  u: number;
+  w: number;
+  r: number;
+  kind: 'yellow_flower' | 'lime' | 'red_flower';
+}> = [
+  { id: 'sw', u: -4.15, w: 3.95, r: 0.96, kind: 'yellow_flower' },
+  { id: 'se', u: 4.35, w: 3.65, r: 0.92, kind: 'lime' },
+  { id: 'nw', u: -4.05, w: -3.95, r: 0.94, kind: 'red_flower' },
+];
+
+/** Four symmetrical quadrants of raised concrete planter beds (`materas`). */
+export const PARQUE_RAISED_PLANTERS: ReadonlyArray<ParkRectPlanterSpec> = [
+  { id: 'nw-outer', u0: -17.8, u1: -4.6, w0: -22.2, w1: -16.8, wallHeightM: PLAZA_ASSET_SPECS.raisedPlanter.defaultHeightM },
+  { id: 'nw-inner', u0: -16.8, u1: -8.8, w0: -15.6, w1: -9.2, wallHeightM: PLAZA_ASSET_SPECS.raisedPlanter.defaultHeightM },
+  { id: 'ne-outer', u0: 4.6, u1: 17.8, w0: -22.2, w1: -16.8, wallHeightM: PLAZA_ASSET_SPECS.raisedPlanter.defaultHeightM },
+  { id: 'ne-inner', u0: 8.8, u1: 16.8, w0: -15.6, w1: -9.2, wallHeightM: PLAZA_ASSET_SPECS.raisedPlanter.defaultHeightM },
+  { id: 'sw-outer', u0: -17.8, u1: -4.6, w0: 16.8, w1: 22.0, wallHeightM: PLAZA_ASSET_SPECS.raisedPlanter.defaultHeightM },
+  { id: 'sw-inner', u0: -16.8, u1: -8.8, w0: 9.2, w1: 15.6, wallHeightM: PLAZA_ASSET_SPECS.raisedPlanter.defaultHeightM },
+  { id: 'se-outer', u0: 4.6, u1: 17.8, w0: 16.8, w1: 22.0, wallHeightM: PLAZA_ASSET_SPECS.raisedPlanter.defaultHeightM },
+  { id: 'se-inner', u0: 8.8, u1: 16.8, w0: 9.2, w1: 15.6, wallHeightM: PLAZA_ASSET_SPECS.raisedPlanter.defaultHeightM },
+];
+
+/** Four concrete `alcorques` surrounding the reflecting pool ring. */
+export const PARQUE_TREE_RINGS: ReadonlyArray<{ id: string; u: number; w: number; radius: number }> = [
+  { id: 'nw', u: -8.1, w: -7.8, radius: PLAZA_ASSET_SPECS.treeRing.defaultRadiusM },
+  { id: 'ne', u: 8.1, w: -7.8, radius: PLAZA_ASSET_SPECS.treeRing.defaultRadiusM },
+  { id: 'sw', u: -8.1, w: 7.8, radius: PLAZA_ASSET_SPECS.treeRing.defaultRadiusM },
+  { id: 'se', u: 8.1, w: 7.8, radius: PLAZA_ASSET_SPECS.treeRing.defaultRadiusM },
+];
+
+/** Twenty modern minimalist concrete park benches lining axial walkways & perimeter. */
+export const PARQUE_BENCHES: ReadonlyArray<ParkBenchSpec> = [
+  ...[-13.5, -8.5, 8.5, 13.5].flatMap((bu, idx) => [
+    { id: `south-${idx}`, u: bu, w: 23.2, alongU: true },
+    { id: `north-${idx}`, u: bu, w: -23.4, alongU: true },
+  ]),
+  ...[-16.0, -7.2, 7.2, 16.0].map((bw, idx) => ({
+    id: `west-${idx}`, u: -22.8, w: bw, alongU: false,
+  })),
+  ...[-13.0, 13.0].flatMap((bw, idx) => [
+    { id: `inner-ns-w-${idx}`, u: -3.5, w: bw, alongU: false },
+    { id: `inner-ns-e-${idx}`, u: 3.5, w: bw, alongU: false },
+  ]),
+  ...[-12.5, 12.5].flatMap((bu, idx) => [
+    { id: `inner-ew-n-${idx}`, u: bu, w: -3.5, alongU: true },
+    { id: `inner-ew-s-${idx}`, u: bu, w: 3.5, alongU: true },
+  ]),
+];
+
+/** Two raised east-corner concrete terrace decks bordered by wrought-iron fencing. */
+export const PARQUE_EAST_TERRACES: ReadonlyArray<ParkTerraceSpec> = [
+  { id: 'se', u0: 21.4, u1: 24.4, w0: 12.2, w1: 21.6, sampleU: 22.2, sampleW: 18.8, heightM: 0.72, fenceW: 21.45 },
+  { id: 'ne', u0: 21.4, u1: 24.4, w0: -21.8, w1: -12.2, sampleU: 22.2, sampleW: -19.2, heightM: 0.68, fenceW: -21.65 },
+];
 
 /** Two iconic octagonal dark-green-roofed coffee/tinto kiosks along the west side (Cra. 50). */
 export const PARQUE_SIDE_KIOSKS: ReadonlyArray<{ id: string; u: number; w: number; radius: number }> = [
@@ -181,24 +309,344 @@ export function resolveParquePrincipalCenterFromPts(
   return { cx: sx / pts.length, cz: sz / pts.length };
 }
 
+/** Solves both South (`+w`) and North (`-w`) slope-adapted approach stair flights against terrain. */
+export function solveParquePrincipalOuterStairs(
+  sampleGroundY: (u: number, w: number) => number,
+  gazeboBaseY: number
+): { south: SolvedSlopeStairFlight; north: SolvedSlopeStairFlight } {
+  const buildFor = (sgn: 1 | -1): SolvedSlopeStairFlight =>
+    resolveSlopeAdaptedStairFlight(sampleGroundY, {
+      sgn,
+      halfWidthU: PARQUE_BRIDGE_HALF_WIDTH_U,
+      cheekWidthM: PARQUE_BRIDGE_CHEEK_W,
+      wStart: sgn * PARQUE_BRIDGE_OUTER_W,
+      yTopRel: PARQUE_BRIDGE_TOP_Y,
+      treadDepthM: PARQUE_OUTER_STAIRS_TREAD_M,
+      maxRiserM: PARQUE_OUTER_STAIRS_MAX_RISER_M,
+      minRiserM: PARQUE_OUTER_STAIRS_MIN_RISER_M,
+      cheekRailAboveStepM: PLAZA_ASSET_SPECS.approachStairs.cheekRailAboveStepM,
+      minSteps: 2,
+      maxSteps: 18,
+      buryDepthM: PLAZA_ASSET_SPECS.approachStairs.grounding.buryDepthM,
+      surfaceOffsetM: PLAZA_ASSET_SPECS.approachStairs.surfaceOffsetM,
+      highSideClearanceM: PLAZA_ASSET_SPECS.approachStairs.highSideClearanceM,
+      apronCrossSlopeThresholdM: PLAZA_ASSET_SPECS.approachStairs.apronCrossSlopeThresholdM,
+      baseY: gazeboBaseY,
+    });
+  return { south: buildFor(1), north: buildFor(-1) };
+}
+
+/** World-space walkable frame registered by `AburraStreamingWorld` for exact gazebo/bridge/stair heights. */
+export interface ParquePrincipalLayoutFrame {
+  cx: number;
+  cz: number;
+  baseY: number;
+  southStair: SolvedSlopeStairFlight;
+  northStair: SolvedSlopeStairFlight;
+}
+
 /**
- * Generates lightweight static circular colliders for the two west octagonal coffee kiosks
- * and the two corner bronze monuments (the central gazebo already has its building collider).
+ * Exact walkable surface Y for the central gazebo deck, 3 equal inner steps, N/S access bridges,
+ * and both slope-adapted outer approach stair flights.
+ * Returns `null` when `(x, z)` lies outside the walkable gazebo/bridge/stair corridor.
+ */
+export function sampleParquePrincipalWalkableSurfaceY(
+  frame: ParquePrincipalLayoutFrame,
+  x: number,
+  z: number
+): number | null {
+  const u = x - frame.cx;
+  const w = z - frame.cz;
+  const absU = Math.abs(u);
+  const absW = Math.abs(w);
+
+  // 1) Octagonal central gazebo deck (inside the red balustrade columns, radius ~3.55 m / podium 4.18 m)
+  if (absW <= PARQUE_INNER_STAIRS_W_START && Math.hypot(u, w) <= PARQUE_CENTRAL_POOL_INNER_R) {
+    return frame.baseY + PARQUE_CENTRAL_DECK_TOP_Y;
+  }
+
+  // 2) North/South bridge + inner stairs + outer approach stairs corridor
+  if (absU > PARQUE_BRIDGE_HALF_WIDTH_U + 0.08) return null;
+
+  const innerEndW = PARQUE_INNER_STAIRS_W_START + PARQUE_INNER_STAIRS_COUNT * PARQUE_INNER_STAIRS_TREAD_M;
+  if (absW >= PARQUE_INNER_STAIRS_W_START && absW <= innerEndW) {
+    const t = Math.max(
+      0,
+      Math.min(1, (absW - PARQUE_INNER_STAIRS_W_START) / (innerEndW - PARQUE_INNER_STAIRS_W_START))
+    );
+    return frame.baseY + PARQUE_CENTRAL_DECK_TOP_Y + (PARQUE_BRIDGE_TOP_Y - PARQUE_CENTRAL_DECK_TOP_Y) * t;
+  }
+
+  if (absW > innerEndW && absW <= PARQUE_BRIDGE_OUTER_W) {
+    return frame.baseY + PARQUE_BRIDGE_TOP_Y;
+  }
+
+  const stair = w >= 0 ? frame.southStair : frame.northStair;
+  const wLo = Math.min(stair.wStart, stair.wFoot);
+  const wHi = Math.max(stair.wStart, stair.wFoot);
+  if (w >= wLo - 0.04 && w <= wHi + 0.04) {
+    const runLen = Math.max(0.1, Math.abs(stair.wFoot - stair.wStart));
+    const t = Math.max(0, Math.min(1, Math.abs(w - stair.wStart) / runLen));
+    return frame.baseY + stair.yTopRel + (stair.yFootRel - stair.yTopRel) * t;
+  }
+
+  if (stair.hasApron && stair.apronEndSamplesRel.length >= 2) {
+    const aLo = Math.min(stair.wFoot, stair.wApron);
+    const aHi = Math.max(stair.wFoot, stair.wApron);
+    if (w >= aLo - 0.04 && w <= aHi + 0.04) {
+      const aLen = Math.max(0.05, Math.abs(stair.wApron - stair.wFoot));
+      const tw = Math.max(0, Math.min(1, Math.abs(w - stair.wFoot) / aLen));
+      const tu = Math.max(0, Math.min(1, (u + stair.halfWidthU) / (2 * stair.halfWidthU)));
+      const segs = stair.apronEndSamplesRel.length - 1;
+      const fIdx = tu * segs;
+      const i0 = Math.min(segs - 1, Math.floor(fIdx));
+      const frac = fIdx - i0;
+      const yFront =
+        stair.apronEndSamplesRel[i0] +
+        (stair.apronEndSamplesRel[i0 + 1] - stair.apronEndSamplesRel[i0]) * frac;
+      return frame.baseY + stair.apronBackRel + (yFront - stair.apronBackRel) * tw;
+    }
+  }
+
+  return null;
+}
+
+function makeSegmentWallCollider(
+  id: string,
+  ax: number,
+  az: number,
+  bx: number,
+  bz: number,
+  halfThick: number,
+  height: number
+): StaticCollider {
+  const dx = bx - ax;
+  const dz = bz - az;
+  const len = Math.hypot(dx, dz) || 1;
+  const nx = (-dz / len) * halfThick;
+  const nz = (dx / len) * halfThick;
+  const cx = 0.5 * (ax + bx);
+  const cz = 0.5 * (az + bz);
+  return {
+    kind: 'poly',
+    id,
+    x: cx,
+    z: cz,
+    radius: 0.5 * len + halfThick + 0.2,
+    pts: [
+      [ax + nx, az + nz],
+      [bx + nx, bz + nz],
+      [bx - nx, bz - nz],
+      [ax - nx, az - nz],
+    ],
+    height,
+  };
+}
+
+function makeRectCollider(
+  id: string,
+  centerX: number,
+  centerZ: number,
+  u0: number,
+  u1: number,
+  w0: number,
+  w1: number,
+  height: number
+): StaticCollider {
+  return {
+    kind: 'box',
+    id,
+    x: centerX + 0.5 * (u0 + u1),
+    z: centerZ + 0.5 * (w0 + w1),
+    halfW: 0.5 * Math.abs(u1 - u0),
+    halfD: 0.5 * Math.abs(w1 - w0),
+    height,
+  };
+}
+
+/**
+ * Generates exact asset-driven static collision hulls for ALL of Parque Principal de Caldas:
+ * - Reflecting pool basin & wrought-iron fence ring (14 solid arcs, N/S bridge mouths OPEN)
+ * - 3 pool planter islands
+ * - Bridge & slope-adapted stair flanking cheek walls (guides walking straight up/down the stairs)
+ * - Central gazebo 8 columns + 6 red geometric balustrade bays (N/S stair openings OPEN)
+ * - 8 raised concrete planter beds (`materas`)
+ * - 4 concrete tree rings (`alcorques`)
+ * - 20 concrete park benches
+ * - 2 east-corner raised terraces
+ * - 2 west octagonal coffee kiosks & 2 corner bronze monuments
+ * - 12 cast-iron park lanterns (`faroles`)
+ * - ALL blocking trees & palms from `PARQUE_PRINCIPAL_TREES`, sized from `TREE_SPECIES_LIST.collision`
  */
 export function buildParquePrincipalExtraColliders(
   centerX: number,
   centerZ: number,
-  idPrefix: string
+  idPrefix: string,
+  stairBounds?: { southFootW: number; northFootW: number }
 ): StaticCollider[] {
   const out: StaticCollider[] = [];
+  const fenceH = PLAZA_ASSET_SPECS.wroughtIronFence.collision.heightM ?? 1.54;
+
+  // 1) Reflecting pool outer retaining wall & black wrought-iron fence ring (N/S bridge openings open)
+  for (let i = 0; i < PARQUE_POOL_SEGS; i++) {
+    const a0 = (i / PARQUE_POOL_SEGS) * Math.PI * 2 + Math.PI / PARQUE_POOL_SEGS;
+    const a1 = ((i + 1) / PARQUE_POOL_SEGS) * Math.PI * 2 + Math.PI / PARQUE_POOL_SEGS;
+    const am = (a0 + a1) * 0.5;
+    if (isParquePoolBridgeOpening(Math.sin(am))) continue;
+    const wallR = PARQUE_CENTRAL_POOL_OUTER_R - 0.14;
+    out.push(
+      makeSegmentWallCollider(
+        `${idPrefix}-parque-pool-fence-${i}`,
+        centerX + Math.cos(a0) * wallR,
+        centerZ + Math.sin(a0) * wallR,
+        centerX + Math.cos(a1) * wallR,
+        centerZ + Math.sin(a1) * wallR,
+        0.22,
+        fenceH
+      )
+    );
+  }
+
+  // 2) 3 cobalt-blue pool islands
+  for (const isl of PARQUE_POOL_ISLANDS) {
+    out.push({
+      kind: 'circle',
+      id: `${idPrefix}-parque-pool-island-${isl.id}`,
+      x: centerX + isl.u,
+      z: centerZ + isl.w,
+      radius: isl.r + 0.05,
+      height: PARQUE_CENTRAL_POOL_CURB_TOP_Y + 0.56,
+    });
+  }
+
+  // 3) N/S bridge & slope-adapted stair cheek walls (blocks walking off the bridge into water)
+  const southFootW = stairBounds?.southFootW ?? PARQUE_BRIDGE_OUTER_W + 6 * PARQUE_OUTER_STAIRS_TREAD_M;
+  const northFootW = stairBounds?.northFootW ?? -(PARQUE_BRIDGE_OUTER_W + 6 * PARQUE_OUTER_STAIRS_TREAD_M);
+  for (const [label, innerW, footW] of [
+    ['south', PARQUE_BRIDGE_INNER_W, southFootW],
+    ['north', -PARQUE_BRIDGE_INNER_W, northFootW],
+  ] as const) {
+    const w0 = Math.min(innerW, footW);
+    const w1 = Math.max(innerW, footW);
+    for (const side of [-1, 1] as const) {
+      const uInner = side * PARQUE_BRIDGE_HALF_WIDTH_U;
+      const uOuter = side * (PARQUE_BRIDGE_HALF_WIDTH_U + PARQUE_BRIDGE_CHEEK_W);
+      out.push(
+        makeRectCollider(
+          `${idPrefix}-parque-bridge-wall-${label}-${side > 0 ? 'e' : 'w'}`,
+          centerX,
+          centerZ,
+          Math.min(uInner, uOuter),
+          Math.max(uInner, uOuter),
+          w0,
+          w1,
+          1.25
+        )
+      );
+    }
+  }
+
+  // 4) Central gazebo 8 columns & 6 red geometric balustrade walls (N/S stair bays open)
+  const colPtsU: number[] = [];
+  const colPtsW: number[] = [];
+  for (let i = 0; i < PARQUE_GAZEBO_SEGS; i++) {
+    const a = (i / PARQUE_GAZEBO_SEGS) * Math.PI * 2 + Math.PI / PARQUE_GAZEBO_SEGS;
+    const cu = Math.cos(a) * PARQUE_GAZEBO_COL_R;
+    const cw = Math.sin(a) * PARQUE_GAZEBO_COL_R;
+    colPtsU.push(cu);
+    colPtsW.push(cw);
+    out.push({
+      kind: 'circle',
+      id: `${idPrefix}-parque-gazebo-col-${i}`,
+      x: centerX + cu,
+      z: centerZ + cw,
+      radius: 0.22,
+      height: 4.2,
+    });
+  }
+  for (let i = 0; i < PARQUE_GAZEBO_SEGS; i++) {
+    if (isParqueGazeboStairBay(i)) continue;
+    const j = (i + 1) % PARQUE_GAZEBO_SEGS;
+    out.push(
+      makeSegmentWallCollider(
+        `${idPrefix}-parque-gazebo-rail-${i}`,
+        centerX + colPtsU[i],
+        centerZ + colPtsW[i],
+        centerX + colPtsU[j],
+        centerZ + colPtsW[j],
+        0.14,
+        1.12 + 0.96
+      )
+    );
+  }
+
+  // 5) 8 raised concrete planter beds (`materas`)
+  for (const p of PARQUE_RAISED_PLANTERS) {
+    out.push(
+      makeRectCollider(
+        `${idPrefix}-parque-planter-${p.id}`,
+        centerX,
+        centerZ,
+        p.u0 - 0.04,
+        p.u1 + 0.04,
+        p.w0 - 0.04,
+        p.w1 + 0.04,
+        PLAZA_ASSET_SPECS.raisedPlanter.collision.heightM ?? p.wallHeightM + 0.04
+      )
+    );
+  }
+
+  // 6) 4 concrete tree rings (`alcorques`)
+  for (const tr of PARQUE_TREE_RINGS) {
+    out.push({
+      kind: 'circle',
+      id: `${idPrefix}-parque-alcorque-${tr.id}`,
+      x: centerX + tr.u,
+      z: centerZ + tr.w,
+      radius: tr.radius + 0.02,
+      height: PLAZA_ASSET_SPECS.treeRing.heightM,
+    });
+  }
+
+  // 7) 20 concrete park benches
+  const benchSpec = PLAZA_ASSET_SPECS.concreteBench;
+  for (const b of PARQUE_BENCHES) {
+    out.push({
+      kind: 'box',
+      id: `${idPrefix}-parque-bench-${b.id}`,
+      x: centerX + b.u,
+      z: centerZ + b.w,
+      halfW: b.alongU ? benchSpec.halfLenM : benchSpec.halfDepM,
+      halfD: b.alongU ? benchSpec.halfDepM : benchSpec.halfLenM,
+      height: benchSpec.totalHeightM,
+    });
+  }
+
+  // 8) 2 raised east-corner terraces
+  for (const t of PARQUE_EAST_TERRACES) {
+    out.push(
+      makeRectCollider(
+        `${idPrefix}-parque-terrace-${t.id}`,
+        centerX,
+        centerZ,
+        t.u0,
+        t.u1,
+        t.w0,
+        t.w1,
+        t.heightM + PLAZA_ASSET_SPECS.terraceDeck.fenceHeightM
+      )
+    );
+  }
+
+  // 9) 2 west octagonal coffee kiosks & 2 corner bronze monuments
   for (const k of PARQUE_SIDE_KIOSKS) {
     out.push({
       kind: 'circle',
       id: `${idPrefix}-parque-kiosk-${k.id}`,
       x: centerX + k.u,
       z: centerZ + k.w,
-      radius: k.radius + 0.08,
-      height: 3.4,
+      radius: k.radius + PLAZA_ASSET_SPECS.sideKiosk.collisionPadM,
+      height: PLAZA_ASSET_SPECS.sideKiosk.heightM,
     });
   }
   for (const m of PARQUE_MONUMENTS) {
@@ -211,5 +659,35 @@ export function buildParquePrincipalExtraColliders(
       height: m.height,
     });
   }
+
+  // 10) 12 cast-iron ornamental park lanterns (`faroles`)
+  const lampSpec = PLAZA_ASSET_SPECS.ornamentalLamp;
+  for (let i = 0; i < PARQUE_PRINCIPAL_LAMPS.length; i++) {
+    const lp = PARQUE_PRINCIPAL_LAMPS[i];
+    out.push({
+      kind: 'circle',
+      id: `${idPrefix}-parque-lamp-${i}`,
+      x: centerX + lp.u,
+      z: centerZ + lp.w,
+      radius: lampSpec.collisionRadiusM,
+      height: lampSpec.heightM,
+    });
+  }
+
+  // 11) ALL blocking trees & palms inside the plaza, derived straight from `TREE_SPECIES_LIST.collision`
+  for (let i = 0; i < PARQUE_PRINCIPAL_TREES.length; i++) {
+    const pt = PARQUE_PRINCIPAL_TREES[i];
+    const colSpec = getTreeColliderSpec(pt.speciesId, pt.scale, pt.isPalm);
+    if (!colSpec) continue;
+    out.push({
+      kind: 'circle',
+      id: `${idPrefix}-parque-tree-${i}`,
+      x: centerX + pt.u,
+      z: centerZ + pt.w,
+      radius: colSpec.radius,
+      height: colSpec.height,
+    });
+  }
+
   return out;
 }

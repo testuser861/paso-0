@@ -11,7 +11,8 @@ import {
   getSharedCarBodyMirrorUniforms,
   getVehicleMirrorGloss,
 } from './carBodyMirror3d';
-import { isMotoKind, isPoliceKind, type EuphoriaBodyState, type RagdollState, type Vehicle, type VehicleKind } from '../game/types';
+import { isMotoKind, isPoliceKind, type ClimbState, type EuphoriaBodyState, type RagdollState, type Vehicle, type VehicleKind } from '../game/types';
+import { computeCharacterClimbPoseInPlace } from '../game/climb';
 import { ENTITY_SCALE } from '../game/entityScale';
 import type { PoliceArrestMode, PoliceArrestPhase } from '../game/policeArrest';
 import { solveMotoPickupPose, type MotoPickupKind, type MotoPickupSide } from '../game/motoPickupIK';
@@ -55,8 +56,10 @@ import {
   solveTwoBoneArmIkInPlace,
 } from '../game/characterArrestPose';
 import {
+  applyJumpDynamicsToPose,
   computeCharacterJumpPoseInPlace,
   type CharacterJumpPoseInput,
+  type JumpDynamicsState,
 } from '../game/characterJumpPose';
 import { clamp01 } from '../game/mathUtils';
 
@@ -5890,14 +5893,32 @@ export function applyCharacterRunPose(
   dynamics?: LocomotionDynamicsState,
   locomotionHint?: CharacterLocomotionHint,
   aimStrafeFwd?: number,
-  aimStrafeRight?: number
+  aimStrafeRight?: number,
+  jumpDynamics?: JumpDynamicsState
 ): void {
   rig.bodyPivot.position.x = 0;
   rig.bodyPivot.position.z = 0;
   const inAir = jumpY > 0.05 || (jumpPoseInput !== undefined && jumpPoseInput.verticalVel > 0.6 && jumpY > 0.01);
+  const windup01 = jumpPoseInput?.windup01 ?? 0;
+  const inWindup = !inAir && windup01 > 0.001;
   const landRecover = jumpPoseInput ? jumpPoseInput.landRecover01 : 0;
+  const dynWindupBlend =
+    jumpDynamics && jumpDynamics.initialized
+      ? jumpDynamics.windupBlend01
+      : inWindup
+        ? jumpPoseInput?.mode === 'standing'
+          ? 1
+          : Math.min(1, windup01 / 0.26)
+        : 0;
+  const dynAirBlend = jumpDynamics && jumpDynamics.initialized ? jumpDynamics.airBlend01 : inAir ? 1 : 0;
+  const dynLandBlend = jumpDynamics && jumpDynamics.initialized ? jumpDynamics.landBlend01 : landRecover;
+  const jumpBlendW = inAir
+    ? Math.max(0, Math.min(1, dynAirBlend))
+    : inWindup
+      ? Math.max(0, Math.min(1, dynWindupBlend))
+      : Math.max(0, Math.min(1, dynLandBlend));
 
-  if (inAir || landRecover > 0.01) {
+  if (inAir || inWindup || landRecover > 0.01 || jumpBlendW > 0.008) {
     const jp = computeCharacterJumpPoseInPlace(
       jumpPoseInput ?? {
         verticalVel: 0,
@@ -5909,8 +5930,9 @@ export function applyCharacterRunPose(
       },
       _jumpPoseScratch
     );
+    applyJumpDynamicsToPose(jp, jumpDynamics);
 
-    if (inAir) {
+    if (jumpBlendW >= 0.996 && inAir) {
       rig.bodyPivot.position.y = jp.bodyPosY;
       rig.bodyPivot.rotation.set(jp.bodyRotX, jp.bodyRotY, jp.bodyRotZ);
       rig.headPivot.rotation.set(jp.headRotX, jp.headRotY, jp.headRotZ);
@@ -5931,7 +5953,7 @@ export function applyCharacterRunPose(
       return;
     }
 
-    // Smooth blend from landing knee-absorption crouch back into standing/running gait
+    // Smooth blend between live walk/jog/run gait and takeoff/air/landing crouch pose
     const gp = computeCharacterLocomotionPoseInPlace(
       walkPhase,
       movingRatio,
@@ -5940,7 +5962,7 @@ export function applyCharacterRunPose(
       _runPoseScratch
     );
     applyLocomotionDynamicsToPose(gp, dynamics);
-    const w = Math.max(0, Math.min(1, landRecover));
+    const w = jumpBlendW;
     const k = 1 - w;
     rig.bodyPivot.position.y = gp.bodyPosY * k + jp.bodyPosY * w;
     rig.bodyPivot.rotation.set(
@@ -6033,7 +6055,8 @@ export function applyCharacterAimPose(
   jumpPoseInput?: CharacterJumpPoseInput,
   locomotionHint?: CharacterLocomotionHint,
   moveLocalFwd = 1,
-  moveLocalRight = 0
+  moveLocalRight = 0,
+  jumpDynamics?: JumpDynamicsState
 ): void {
   if (rig.pistolGroup) rig.pistolGroup.visible = true;
   if (rig.muzzleFlashMesh) {
@@ -6060,7 +6083,10 @@ export function applyCharacterAimPose(
       0,
       jumpPoseInput,
       dynamics,
-      locomotionHint
+      locomotionHint,
+      moveLocalFwd,
+      moveLocalRight,
+      jumpDynamics
     );
     return;
   }
@@ -6081,9 +6107,26 @@ export function applyCharacterAimPose(
   });
   const legCounterYaw = Math.max(-0.85, Math.min(0.85, -torsoYawRad));
   const inAir = jumpY > 0.05 || (jumpPoseInput !== undefined && jumpPoseInput.verticalVel > 0.6 && jumpY > 0.01);
+  const windup01 = jumpPoseInput?.windup01 ?? 0;
+  const inWindup = !inAir && windup01 > 0.001;
   const landRecover = jumpPoseInput ? jumpPoseInput.landRecover01 : 0;
+  const aimJumpW = inAir
+    ? Math.max(0, Math.min(1, jumpDynamics && jumpDynamics.initialized ? jumpDynamics.airBlend01 : 1))
+    : inWindup
+      ? Math.max(
+          0,
+          Math.min(
+            1,
+            jumpDynamics && jumpDynamics.initialized
+              ? jumpDynamics.windupBlend01
+              : jumpPoseInput?.mode === 'standing'
+                ? 1
+                : windup01 / 0.26
+          )
+        )
+      : Math.max(0, Math.min(1, jumpDynamics && jumpDynamics.initialized ? jumpDynamics.landBlend01 : landRecover));
 
-  if (inAir || landRecover > 0.01) {
+  if (inAir || inWindup || landRecover > 0.01 || aimJumpW > 0.008) {
     const jp = computeCharacterJumpPoseInPlace(
       jumpPoseInput ?? {
         verticalVel: 0,
@@ -6095,7 +6138,8 @@ export function applyCharacterAimPose(
       },
       _jumpPoseScratch
     );
-    const w = inAir ? 1 : Math.max(0, Math.min(1, landRecover));
+    applyJumpDynamicsToPose(jp, jumpDynamics);
+    const w = aimJumpW;
     const k = 1 - w;
     rig.legL.rotation.set(pose.legLRotX * k + jp.legLRotX * w, legCounterYaw * k, pose.legLRotZ * k + jp.legLRotZ * w);
     rig.legR.rotation.set(pose.legRRotX * k + jp.legRRotX * w, legCounterYaw * k, pose.legRRotZ * k + jp.legRRotZ * w);
@@ -6136,7 +6180,8 @@ export function applyCharacterMolotovPose(
   jumpPoseInput?: CharacterJumpPoseInput,
   locomotionHint?: CharacterLocomotionHint,
   moveLocalFwd = 1,
-  moveLocalRight = 0
+  moveLocalRight = 0,
+  jumpDynamics?: JumpDynamicsState
 ): void {
   if (rig.pistolGroup) rig.pistolGroup.visible = false;
   if (rig.muzzleFlashMesh) rig.muzzleFlashMesh.visible = false;
@@ -6172,7 +6217,10 @@ export function applyCharacterMolotovPose(
       0,
       jumpPoseInput,
       dynamics,
-      locomotionHint
+      locomotionHint,
+      moveLocalFwd,
+      moveLocalRight,
+      jumpDynamics
     );
     return;
   }
@@ -6193,9 +6241,26 @@ export function applyCharacterMolotovPose(
   });
   const legCounterYaw = 0.22;
   const inAir = jumpY > 0.05 || (jumpPoseInput !== undefined && jumpPoseInput.verticalVel > 0.6 && jumpY > 0.01);
+  const windup01 = jumpPoseInput?.windup01 ?? 0;
+  const inWindup = !inAir && windup01 > 0.001;
   const landRecover = jumpPoseInput ? jumpPoseInput.landRecover01 : 0;
+  const throwJumpW = inAir
+    ? Math.max(0, Math.min(1, jumpDynamics && jumpDynamics.initialized ? jumpDynamics.airBlend01 : 1))
+    : inWindup
+      ? Math.max(
+          0,
+          Math.min(
+            1,
+            jumpDynamics && jumpDynamics.initialized
+              ? jumpDynamics.windupBlend01
+              : jumpPoseInput?.mode === 'standing'
+                ? 1
+                : windup01 / 0.26
+          )
+        )
+      : Math.max(0, Math.min(1, jumpDynamics && jumpDynamics.initialized ? jumpDynamics.landBlend01 : landRecover));
 
-  if (inAir || landRecover > 0.01) {
+  if (inAir || inWindup || landRecover > 0.01 || throwJumpW > 0.008) {
     const jp = computeCharacterJumpPoseInPlace(
       jumpPoseInput ?? {
         verticalVel: 0,
@@ -6207,7 +6272,8 @@ export function applyCharacterMolotovPose(
       },
       _jumpPoseScratch
     );
-    const w = inAir ? 1 : Math.max(0, Math.min(1, landRecover));
+    applyJumpDynamicsToPose(jp, jumpDynamics);
+    const w = throwJumpW;
     const k = 1 - w;
     rig.legL.rotation.set(pose.legLRotX * k + jp.legLRotX * w, legCounterYaw * k, pose.legLRotZ * k + jp.legLRotZ * w);
     rig.legR.rotation.set(pose.legRRotX * k + jp.legRRotX * w, legCounterYaw * k, pose.legRRotZ * k + jp.legRRotZ * w);
@@ -6805,6 +6871,28 @@ export function applyCharacterKnockdownPose(
     rig.armL.rotation.set(0.35, 0, 0.85);
     rig.armR.rotation.set(-0.35, 0, 0.55);
   }
+}
+
+const _climbPoseScratch = createCharacterRunPoseScratch();
+
+/**
+ * Applies the height-aware procedural climb/mantle/vault pose onto a character rig.
+ */
+export function applyCharacterClimbPose(rig: CharacterRig, climb: ClimbState): void {
+  if (rig.pistolGroup) rig.pistolGroup.visible = false;
+  if (rig.muzzleFlashMesh) rig.muzzleFlashMesh.visible = false;
+  const p = computeCharacterClimbPoseInPlace(climb, _climbPoseScratch);
+  rig.bodyPivot.position.set(0, p.bodyPosY, 0);
+  rig.bodyPivot.rotation.set(p.bodyRotX, p.bodyRotY, p.bodyRotZ);
+  rig.headPivot.rotation.set(p.headRotX, p.headRotY, p.headRotZ);
+  rig.legL.rotation.set(p.legLRotX, 0, p.legLRotZ);
+  rig.legR.rotation.set(p.legRRotX, 0, p.legRRotZ);
+  rig.kneeL.rotation.set(p.kneeLRotX, 0, p.kneeLRotZ);
+  rig.kneeR.rotation.set(p.kneeRRotX, 0, p.kneeRRotZ);
+  rig.armL.rotation.set(p.armLRotX, 0, p.armLRotZ);
+  rig.armR.rotation.set(p.armRRotX, 0, p.armRRotZ);
+  rig.elbowL.rotation.set(0, p.elbowLRotY, p.elbowLRotZ);
+  rig.elbowR.rotation.set(0, p.elbowRRotY, p.elbowRRotZ);
 }
 
 /**

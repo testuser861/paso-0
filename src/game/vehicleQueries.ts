@@ -192,6 +192,60 @@ export function pushPointOutOfWorldInPlace(x: number, z: number, radius: number)
   _pushPtRes.hit = hit;
 }
 
+/**
+ * Same as `pushPointOutOfWorldInPlace`, but skips static colliders whose top surface
+ * is already at or below `feetY + 0.28 m`, allowing the player to stand and walk cleanly
+ * on top of climbed benches, planters, fountain rims, signs, and low walls.
+ */
+export function pushPointOutOfWorldAtHeightInPlace(
+  x: number,
+  z: number,
+  radius: number,
+  feetY: number,
+  surfaceHeightFn: (px: number, pz: number, refY?: number) => number
+): void {
+  let outX = x;
+  let outZ = z;
+  let hit = false;
+
+  const nearby = queryStaticCollidersNear(outX, outZ, radius + 2.5);
+  const len = nearby.length;
+  if (len > 0) {
+    for (let pass = 0; pass < 2; pass++) {
+      let any = false;
+      for (let i = 0; i < len; i++) {
+        const col = nearby[i];
+        if (col.height !== undefined) {
+          const id = col.id;
+          const isThinProp =
+            (col.kind === 'circle' && col.radius < 0.38) ||
+            id.includes('-lamp-') ||
+            id.includes('-tree-') ||
+            id.includes('-gazebo-col-') ||
+            id.includes('-pool-fence-');
+          if (!isThinProp) {
+            const topY = surfaceHeightFn(col.x, col.z, feetY) + col.height;
+            if (feetY >= topY - 0.28) {
+              continue;
+            }
+          }
+        }
+        if (resolveCircleAgainstColliderInPlace(outX, outZ, radius, col)) {
+          outX += _colRes.dx;
+          outZ += _colRes.dz;
+          hit = true;
+          any = true;
+        }
+      }
+      if (!any) break;
+    }
+  }
+
+  _pushPtRes.x = outX;
+  _pushPtRes.z = outZ;
+  _pushPtRes.hit = hit;
+}
+
 export function pushPointOutOfWorld(
   x: number,
   z: number,

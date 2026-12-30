@@ -64,9 +64,16 @@ import {
   resetProceduralFootIKState,
   type ProceduralFootIKState,
 } from '../game/proceduralFootIK';
+import {
+  createJumpDynamicsState,
+  resetJumpDynamicsState,
+  stepJumpDynamics,
+  type JumpDynamicsState,
+} from '../game/characterJumpPose';
 import { computeVehiclePulloutSeatOffsetZ } from '../game/characterArrestPose';
 import {
   applyCharacterAimPose,
+  applyCharacterClimbPose,
   applyCharacterEuphoriaPose,
   applyCharacterExitPose,
   applyCharacterHijackPose,
@@ -112,6 +119,8 @@ export interface JumpPoseScratch {
   leadSide: 1 | -1;
   landRecover01: number;
   landImpact: number;
+  mode: 'standing' | 'moving';
+  windup01: number;
 }
 
 export interface SceneSyncContext {
@@ -245,11 +254,13 @@ export interface SceneSyncContext {
     jumpPoseInput?: JumpPoseScratch,
     locomotionHint?: CharacterLocomotionHint,
     moveLocalFwd?: number,
-    moveLocalRight?: number
+    moveLocalRight?: number,
+    jumpDynamics?: JumpDynamicsState
   ) => void;
 }
 
 const _playerZHeadLookState = createPlayerZTargetHeadLookState();
+const _playerJumpDyn = createJumpDynamicsState();
 
 export function syncEntitiesToScene(
   ctx: SceneSyncContext,
@@ -1847,10 +1858,26 @@ export function syncEntitiesToScene(
 
     const px = lngToX(player.lng);
     const pz = latToZ(player.lat);
-    // Ground feet strictly flush on exact surfaceHeightAtXZ (road +0.08 or sidewalk +0.14), preserving bridge deck via refY
+    // Ground feet strictly flush on exact surfaceHeightAtXZ (road +0.08 or sidewalk +0.14),
+    // preserving bridge deck via refY and exact world feet height when climbing or standing on roofs/walls
     const pSurfY = surfaceHeightAtXZ(px, pz, player.bodyY);
     const jumpY = activeArrest || activeHijack || activeExit ? 0 : (player.verticalY ?? 0);
-    playerRig.root.position.set(px, pSurfY + jumpY, pz);
+    const airJumpY =
+      activeArrest || activeHijack || activeExit || player.climb
+        ? 0
+        : player.supportTopY !== undefined
+          ? Math.max(0, (player.bodyY ?? pSurfY + jumpY) - player.supportTopY)
+          : jumpY;
+    const rootWorldY =
+      !activeArrest &&
+      !activeHijack &&
+      !activeExit &&
+      (player.climb || player.supportTopY !== undefined) &&
+      player.bodyY !== undefined &&
+      Number.isFinite(player.bodyY)
+        ? player.bodyY
+        : pSurfY + jumpY;
+    playerRig.root.position.set(px, rootWorldY, pz);
     playerRig.root.rotation.y = -player.heading;
 
     if (activeArrest) {
@@ -1901,16 +1928,19 @@ export function syncEntitiesToScene(
       );
     } else if (player.ragdoll && player.ragdoll.phase !== 'none') {
       resetLocomotionDynamicsState(_playerLocoDyn);
+      resetJumpDynamicsState(_playerJumpDyn);
       resetProceduralFootIKState(_playerFootIK);
       resetPlayerZTargetHeadLookState(_playerZHeadLookState);
       applyCharacterRagdollPose(playerRig, player.ragdoll);
     } else if (player.euphoria && player.euphoria.phase !== 'none') {
       resetLocomotionDynamicsState(_playerLocoDyn);
+      resetJumpDynamicsState(_playerJumpDyn);
       resetProceduralFootIKState(_playerFootIK);
       resetPlayerZTargetHeadLookState(_playerZHeadLookState);
       applyCharacterEuphoriaPose(playerRig, player.euphoria);
     } else if ((player.knockTimer ?? 0) > 0) {
       resetLocomotionDynamicsState(_playerLocoDyn);
+      resetJumpDynamicsState(_playerJumpDyn);
       resetProceduralFootIKState(_playerFootIK);
       resetPlayerZTargetHeadLookState(_playerZHeadLookState);
       applyCharacterKnockdownPose(
@@ -1921,8 +1951,15 @@ export function syncEntitiesToScene(
         jumpY > 0.08,
         jumpY
       );
+    } else if (player.climb) {
+      resetLocomotionDynamicsState(_playerLocoDyn);
+      resetJumpDynamicsState(_playerJumpDyn);
+      resetProceduralFootIKState(_playerFootIK);
+      resetPlayerZTargetHeadLookState(_playerZHeadLookState);
+      applyCharacterClimbPose(playerRig, player.climb);
     } else if (player.swimming) {
       resetLocomotionDynamicsState(_playerLocoDyn);
+      resetJumpDynamicsState(_playerJumpDyn);
       resetProceduralFootIKState(_playerFootIK);
       resetPlayerZTargetHeadLookState(_playerZHeadLookState);
       const movingRatio = Math.min(1, player.speed / 3.4);
@@ -1931,12 +1968,38 @@ export function syncEntitiesToScene(
       const gait = computeLocomotionGaitInPlace(player.speed, _playerGaitScratch);
       _playerLocomotionHint.anticipation01 = _playerPaceTransition.anticipation01;
       _playerLocomotionHint.drive01 = _playerPaceTransition.drive01;
+      const windupTimer = player.jumpWindupTimer ?? 0;
+      const windupDur = player.jumpWindupDuration ?? 0;
+      const windup01 =
+        windupDur > 0 && windupTimer > 0
+          ? Math.min(1, Math.max(0, 1 - windupTimer / windupDur))
+          : 0;
       _playerJumpPoseScratch.verticalVel = player.verticalVel ?? 0;
-      _playerJumpPoseScratch.verticalY = jumpY;
+      _playerJumpPoseScratch.verticalY = airJumpY;
       _playerJumpPoseScratch.speed = player.speed;
       _playerJumpPoseScratch.leadSide = player.jumpLeadSide ?? -1;
-      _playerJumpPoseScratch.landRecover01 = Math.min(1, (player.jumpLandTimer ?? 0) / 0.28);
+      const landDur = player.jumpLandDuration ?? 0;
+      _playerJumpPoseScratch.landRecover01 =
+        landDur > 0
+          ? Math.min(1, (player.jumpLandTimer ?? 0) / landDur)
+          : Math.min(1, (player.jumpLandTimer ?? 0) / 0.28);
       _playerJumpPoseScratch.landImpact = player.jumpLandImpact ?? 0;
+      _playerJumpPoseScratch.mode = player.jumpMode ?? 'standing';
+      _playerJumpPoseScratch.windup01 = windup01;
+      const inAirNow =
+        airJumpY > 0.05 || (_playerJumpPoseScratch.verticalVel > 0.6 && airJumpY > 0.01);
+      stepJumpDynamics(_playerJumpDyn, {
+        dt,
+        inAir: inAirNow,
+        verticalVel: _playerJumpPoseScratch.verticalVel,
+        verticalY: airJumpY,
+        speed: player.speed,
+        leadSide: _playerJumpPoseScratch.leadSide,
+        landRecover01: _playerJumpPoseScratch.landRecover01,
+        landImpact: _playerJumpPoseScratch.landImpact,
+        mode: _playerJumpPoseScratch.mode,
+        windup01: _playerJumpPoseScratch.windup01,
+      });
       stepLocomotionDynamics(_playerLocoDyn, {
         dt,
         speed: player.speed,
@@ -1944,7 +2007,7 @@ export function syncEntitiesToScene(
         walkPhase: player.walkPhase,
         groundSlope: sampleGroundSlopeAlongHeading(px, pz, player.heading),
         stamina01: Math.max(0, Math.min(1, (player.stamina ?? 100) / 100)),
-        airborne: jumpY > 0.05,
+        airborne: airJumpY > 0.05,
         anticipation01: _playerPaceTransition.anticipation01,
         drive01: _playerPaceTransition.drive01,
         turnAngleDiff: player.turnAngleDiff ?? 0,
@@ -1979,13 +2042,14 @@ export function syncEntitiesToScene(
             wVis.isAiming,
             wVis.recoil01,
             wVis.muzzleFlashActive,
-            jumpY,
+            airJumpY,
             gait.runBlend,
             _playerLocoDyn,
             _playerJumpPoseScratch,
             _playerLocomotionHint,
             pMoveFwd,
-            pMoveRight
+            pMoveRight,
+            _playerJumpDyn
           );
         } else {
           applyCharacterAimPose(
@@ -1996,7 +2060,7 @@ export function syncEntitiesToScene(
             false,
             wVis.recoil01,
             wVis.muzzleFlashActive,
-            jumpY,
+            airJumpY,
             0,
             0,
             0,
@@ -2006,7 +2070,8 @@ export function syncEntitiesToScene(
             _playerJumpPoseScratch,
             _playerLocomotionHint,
             pMoveFwd,
-            pMoveRight
+            pMoveRight,
+            _playerJumpDyn
           );
         }
       } else if (playerThrowableKind) {
@@ -2017,7 +2082,7 @@ export function syncEntitiesToScene(
           player.walkPhase,
           wVis.activelyAiming,
           wVis.molotovThrow01,
-          jumpY,
+          airJumpY,
           timeSec,
           true,
           playerThrowableKind,
@@ -2026,7 +2091,8 @@ export function syncEntitiesToScene(
           _playerJumpPoseScratch,
           _playerLocomotionHint,
           pMoveFwd,
-          pMoveRight
+          pMoveRight,
+          _playerJumpDyn
         );
       } else {
         applyCharacterRunPose(
@@ -2034,16 +2100,17 @@ export function syncEntitiesToScene(
           player.walkPhase,
           gait.movingRatio,
           gait.runBlend,
-          jumpY,
+          airJumpY,
           wVis.recoil01,
           _playerJumpPoseScratch,
           _playerLocoDyn,
           _playerLocomotionHint,
           pMoveFwd,
-          pMoveRight
+          pMoveRight,
+          _playerJumpDyn
         );
         // Basic unarmed Z-targeting melee pose overlay (guard, punch swing, boxing stance)
-        if (!player.swimming && jumpY <= 0.04) {
+        if (!player.swimming && airJumpY <= 0.04) {
           if (_meleeCombatState.swingTimer > 0) {
             const dur = _meleeCombatState.swingIsFinisher
               ? MELEE_PUNCH_SWING_DURATION_SEC + 0.06

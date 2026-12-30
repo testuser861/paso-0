@@ -233,6 +233,7 @@ import {
   stepLocomotionDynamics,
   type LocomotionDynamicsState,
 } from '../game/locomotionDynamics';
+import type { JumpDynamicsState } from '../game/characterJumpPose';
 import {
   createPaceHoldTransitionState,
   stepPaceHoldTransition,
@@ -806,6 +807,8 @@ const _playerJumpPoseScratch = {
   leadSide: -1 as 1 | -1,
   landRecover01: 0,
   landImpact: 0,
+  mode: 'standing' as 'standing' | 'moving',
+  windup01: 0,
 };
 
 function sampleGroundSlopeAlongHeading(x: number, z: number, heading: number): number {
@@ -1865,7 +1868,8 @@ export class GameEngine {
       jumpPoseInput?: typeof _playerJumpPoseScratch,
       locomotionHint?: CharacterLocomotionHint,
       moveLocalFwd = 1,
-      moveLocalRight = 0
+      moveLocalRight = 0,
+      jumpDynamics?: JumpDynamicsState
     ) => {
       rig.root.updateMatrixWorld();
       const bobY = jumpY > 0.1 ? 0 : Math.abs(Math.sin(walkPhase)) * 0.05 * movingRatio;
@@ -1918,7 +1922,8 @@ export class GameEngine {
         jumpPoseInput,
         locomotionHint,
         moveLocalFwd,
-        moveLocalRight
+        moveLocalRight,
+        jumpDynamics
       );
     };
 
