@@ -637,7 +637,7 @@ export function stepPlayerOnFoot(
 
   const curX = lngToX(player.lng);
   const curZ = latToZ(player.lat);
-  const prevSurfY = surfaceHeightAtXZ(curX, curZ);
+  const prevSurfY = surfaceHeightAtXZ(curX, curZ, player.bodyY);
   getWaterStateAtXZInPlace(curX, curZ, _playerWaterScratch);
   const wasInWater = Boolean(player.inWater);
   const waterDepth = _playerWaterScratch.inWater ? _playerWaterScratch.depth : 0;
@@ -1046,7 +1046,7 @@ export function stepPlayerOnFoot(
         }
       }
     }
-    const nextSurfY = surfaceHeightAtXZ(_pushPtRes.x, _pushPtRes.z);
+    const nextSurfY = surfaceHeightAtXZ(_pushPtRes.x, _pushPtRes.z, player.bodyY);
     if (nextSurfY < prevSurfY - 0.35) {
       vertY += prevSurfY - nextSurfY;
     } else if (nextSurfY > prevSurfY + 0.12 && vertY > 0.02) {
@@ -1056,6 +1056,9 @@ export function stepPlayerOnFoot(
     const nLng = xToLng(_pushPtRes.x);
     player.lat = nLat < bounds.south ? bounds.south : nLat > bounds.north ? bounds.north : nLat;
     player.lng = nLng < bounds.west ? bounds.west : nLng > bounds.east ? bounds.east : nLng;
+    player.bodyY = nextSurfY + vertY;
+  } else {
+    player.bodyY = prevSurfY + vertY;
   }
 
   player.verticalY = vertY;
@@ -6232,6 +6235,7 @@ export function hijackVehicle(
   player.lat = vehicle.lat;
   player.lng = vehicle.lng;
   player.heading = vehicle.heading;
+  player.bodyY = vehicle.bodyY;
 
   if (hadDriver) {
     const wantedBump = (vehicle.kind === 'police' || vehicle.kind === 'police_moto') ? 2 : 1;

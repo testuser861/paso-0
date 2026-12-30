@@ -1764,6 +1764,40 @@ export function clampProfilesForMaxWallHeight(
   return walls;
 }
 
+/** Maximum vertical gap (m) between road/sidewalk and raw ground that receives 100% upward terrain molding. */
+export const SMART_FILL_SMALL_GAP_M = 1.8;
+/** Vertical gap (m) above which upward terrain molding tapers completely to 0 (leaves large drops, ravines, and embankments untouched). */
+export const SMART_FILL_LARGE_GAP_M = 3.2;
+/** Local raw terrain slope (m/m, ~23°) where upward molding begins tapering off to preserve natural hillsides. */
+export const SMART_FILL_STEEP_SLOPE_START = 0.42;
+/** Local raw terrain slope (m/m, ~36°) above which upward molding is disabled completely. */
+export const SMART_FILL_STEEP_SLOPE_FULL = 0.72;
+
+/**
+ * Computes how strongly [0..1] terrain should be molded UP to meet a raised road or sidewalk edge.
+ * - Small gaps (<= 1.8 m) on gentle/moderate urban ground return 1.0 (flush fit with curb).
+ * - Medium gaps (1.8..3.2 m) taper smoothly down to 0 so no oversized artificial mounds appear.
+ * - Large gaps (>= 3.2 m), steep hillsides (>= 0.72 m/m), and water-protected river/bank cells return 0.
+ */
+export function computeSmartRoadFillWeight(
+  gapM: number,
+  localRawSlope: number,
+  isWaterProtected: boolean
+): number {
+  if (isWaterProtected) return 0;
+  if (!(gapM > 0) || gapM >= SMART_FILL_LARGE_GAP_M) return 0;
+  if (localRawSlope >= SMART_FILL_STEEP_SLOPE_FULL) return 0;
+  const gapWeight =
+    gapM <= SMART_FILL_SMALL_GAP_M
+      ? 1
+      : 1 - smoothstep01((gapM - SMART_FILL_SMALL_GAP_M) / (SMART_FILL_LARGE_GAP_M - SMART_FILL_SMALL_GAP_M));
+  const slopeWeight =
+    localRawSlope <= SMART_FILL_STEEP_SLOPE_START
+      ? 1
+      : 1 - smoothstep01((localRawSlope - SMART_FILL_STEEP_SLOPE_START) / (SMART_FILL_STEEP_SLOPE_FULL - SMART_FILL_STEEP_SLOPE_START));
+  return gapWeight * slopeWeight;
+}
+
 /**
  * Grades interior terrain grid vertices underneath every non-bridge conformed road profile
  * AND junction polygon, stitched directly to retaining wall polylines and water protection:
@@ -1772,6 +1806,8 @@ export function clampProfilesForMaxWallHeight(
  *   - Cut wall: 1-cell (4 m) strip behind wall stitched EXACTLY to wall top Y, blending out at 1:1.5.
  *   - Fill wall: outside foot exposed at terrain/foot height (never pulled up to road).
  * - Water protection: inside water polygons exact raw Y; within 15 m never lowered below water floor.
+ * - Smart small-gap molding: raises ground smoothly up to meet small (< 1.8 m, tapered to 3.2 m)
+ *   gaps on gentle/moderate ground while never molding rivers, large drops, or steep hillsides.
  * - Slope relaxation: NO edge NOT crossing a wall line may gain a new jump > 4 m (delta >= 2 m).
  * - Border vertices remain strictly locked to raw terrain.
  */
@@ -1957,9 +1993,14 @@ export function gradeTerrainHeightsUnderRoads(
   minDilatedY.fill(Infinity);
 
   // Rule (b): distance-weighted blend accumulators outside footprints
+  // Cut side (targetY < rawY) uses blendW/blendWY/maxFalloff; upward fill uses fillW/fillWY/maxFillFalloff
+  // so smart gap/slope/water gating only affects raising terrain to meet small curb gaps.
   const blendW = new Float32Array(totalVerts);
   const blendWY = new Float32Array(totalVerts);
   const maxFalloff = new Float32Array(totalVerts);
+  const fillW = new Float32Array(totalVerts);
+  const fillWY = new Float32Array(totalVerts);
+  const maxFillFalloff = new Float32Array(totalVerts);
   const pedDeltaAcc = new Float32Array(totalVerts);
   const pedDeltaW = new Float32Array(totalVerts);
 
@@ -1971,17 +2012,28 @@ export function gradeTerrainHeightsUnderRoads(
   const maxShoulderM = 12.0;
 
   const accumulateShoulder = (idx: number, excess: number, targetY: number, dhAbs: number) => {
-    if (dhAbs > maxGradeDelta) return;
-    // Fill talud 1:1.5, cut talud 1:1
     const isCut = targetY < srcHeightsY[idx];
-    const slopeRun = isCut ? dhAbs * RETAINING_WALL_CUT_RUN_PER_M : dhAbs * RETAINING_WALL_FILL_RUN_PER_M;
-    const effBlend = Math.min(maxShoulderM, Math.max(baseBlendW, slopeRun));
-    if (excess >= effBlend) return;
-    const f = smoothstep01(1 - excess / effBlend);
-    const w = 1 / (excess * excess + 1.0);
-    blendW[idx] += w;
-    blendWY[idx] += w * targetY;
-    if (f > maxFalloff[idx]) maxFalloff[idx] = f;
+    if (isCut) {
+      if (dhAbs > maxGradeDelta) return;
+      const slopeRun = dhAbs * RETAINING_WALL_CUT_RUN_PER_M;
+      const effBlend = Math.min(maxShoulderM, Math.max(baseBlendW, slopeRun));
+      if (excess >= effBlend) return;
+      const f = smoothstep01(1 - excess / effBlend);
+      const w = 1 / (excess * excess + 1.0);
+      blendW[idx] += w;
+      blendWY[idx] += w * targetY;
+      if (f > maxFalloff[idx]) maxFalloff[idx] = f;
+    } else {
+      // Smart upward molding only considers gaps smaller than SMART_FILL_LARGE_GAP_M
+      if (dhAbs <= 0 || dhAbs >= SMART_FILL_LARGE_GAP_M) return;
+      const effBlend = Math.min(maxShoulderM, Math.max(4.5, dhAbs * 2.2));
+      if (excess >= effBlend) return;
+      const f = smoothstep01(1 - excess / effBlend);
+      const w = 1 / (excess * excess + 1.0);
+      fillW[idx] += w;
+      fillWY[idx] += w * targetY;
+      if (f > maxFillFalloff[idx]) maxFillFalloff[idx] = f;
+    }
   };
 
   const segDistSq2D = (
@@ -2121,19 +2173,28 @@ export function gradeTerrainHeightsUnderRoads(
               actualGroundRoadMask[idx] = 1;
             }
           }
-          if (dist <= dilatedHalfW) {
-            inDilated[idx] = 1;
-            if (targetY < minDilatedY[idx]) minDilatedY[idx] = targetY;
-          } else {
+          if (dist <= fpHalfW) {
+            if (targetY < srcHeightsY[idx]) {
+              inDilated[idx] = 1;
+              if (targetY < minDilatedY[idx]) minDilatedY[idx] = targetY;
+            } else {
+              accumulateShoulder(idx, 0, targetY, targetY - srcHeightsY[idx]);
+            }
+          } else if (targetY >= srcHeightsY[idx]) {
+            // Measure upward fill from the real curb/sidewalk edge (fpHalfW) so the ground
+            // rises right up to meet the sidewalk instead of leaving a dark gap.
+            accumulateShoulder(idx, dist - fpHalfW, targetY, targetY - srcHeightsY[idx]);
+          } else if (dist > dilatedHalfW) {
             const excess = dist - dilatedHalfW;
-            accumulateShoulder(idx, excess, targetY, Math.abs(srcHeightsY[idx] - targetY));
+            accumulateShoulder(idx, excess, targetY, srcHeightsY[idx] - targetY);
           }
         }
       }
 
       if (isPed) continue;
 
-      // Exact terrain-triangle overlap pass for vehicular roads ONLY
+      // Collect exact terrain-triangle border caps where a vehicular road touches a tile edge
+      // (interior triangles are clamped with exact clipped-polygon lowering after smart fill below).
       const tMinX = (ax < bx ? ax : bx) - tightPad;
       const tMaxX = (ax > bx ? ax : bx) + tightPad;
       const tMinZ = (az < bz ? az : bz) - tightPad;
@@ -2143,9 +2204,10 @@ export function gradeTerrainHeightsUnderRoads(
       const tr0 = Math.max(0, Math.floor((tMinZ + halfTile) * invSpacing));
       const tr1 = Math.min(srcN - 2, Math.floor((tMaxZ + halfTile) * invSpacing));
       const fastSkipCellSq = (tightPad + spacingM * 1.42) * (tightPad + spacingM * 1.42);
-      const segMidSlope = ((ly1 + ry1) - (ly0 + ry0)) * 0.5;
 
-      const markTightVert = (rr: number, cc: number) => {
+      const markBorderVert = (rr: number, cc: number) => {
+        if (lockBorderToExtraMaxY) return;
+        if (rr > 0 && rr < srcN - 1 && cc > 0 && cc < srcN - 1) return;
         const gx = -halfTile + cc * spacingM;
         const gz = -halfTile + rr * spacingM;
         const idx = rr * srcN + cc;
@@ -2166,45 +2228,32 @@ export function gradeTerrainHeightsUnderRoads(
         const fLat = rawFLat < 0 ? 0 : rawFLat > 1 ? 1 : rawFLat;
         const lY = ly0 + dly * t;
         const rY = ry0 + dry * t;
-        const clampedEdgeY = rY + (lY - rY) * fLat;
-        if (rr <= 0 || rr >= srcN - 1 || cc <= 0 || cc >= srcN - 1) {
-          if (lockBorderToExtraMaxY) return;
-          const tY = clampedEdgeY - tightClearance;
-          if (tY < borderSurfaceMaxY[idx]) borderSurfaceMaxY[idx] = tY;
-          return;
-        }
-        const extFLat = rawFLat < -0.6 ? -0.6 : rawFLat > 1.6 ? 1.6 : rawFLat;
-        const planeLatY = rY + (lY - rY) * extFLat;
-        const longDrop = segMidSlope * (rawT - t);
-        const effY = (clampedEdgeY < planeLatY ? clampedEdgeY : planeLatY) + (longDrop < 0 ? (longDrop < -1.5 ? -1.5 : longDrop) : 0);
-        const tY = effY - tightClearance;
-        inTight[idx] = 1;
-        inDilated[idx] = 1;
-        if (tY < minTightY[idx]) minTightY[idx] = tY;
-        if (tY < minDilatedY[idx]) minDilatedY[idx] = tY;
+        const tY = rY + (lY - rY) * fLat - tightClearance;
+        if (tY < borderSurfaceMaxY[idx]) borderSurfaceMaxY[idx] = tY;
       };
 
-      for (let rCell = tr0; rCell <= tr1; rCell++) {
-        const zA = -halfTile + rCell * spacingM;
-        const zB = zA + spacingM;
-        for (let cCell = tc0; cCell <= tc1; cCell++) {
-          const xA = -halfTile + cCell * spacingM;
-          const xB = xA + spacingM;
-          // Fast corner rejection before testing triangle midpoints/centroid
-          const cellMidX = xA + spacingM * 0.5;
-          const cellMidZ = zA + spacingM * 0.5;
-          if (segDistSq2D(cellMidX, cellMidZ, ax, az, bx, bz, vx, vz, invLenSq) > fastSkipCellSq) {
-            continue;
-          }
-          if (triTouchesCapsule(xA, zA, xA, zB, xB, zA, ax, az, bx, bz, vx, vz, invLenSq, tightPadSq)) {
-            markTightVert(rCell, cCell);
-            markTightVert(rCell + 1, cCell);
-            markTightVert(rCell, cCell + 1);
-          }
-          if (triTouchesCapsule(xB, zA, xA, zB, xB, zB, ax, az, bx, bz, vx, vz, invLenSq, tightPadSq)) {
-            markTightVert(rCell, cCell + 1);
-            markTightVert(rCell + 1, cCell);
-            markTightVert(rCell + 1, cCell + 1);
+      if (!lockBorderToExtraMaxY) {
+        for (let rCell = tr0; rCell <= tr1; rCell++) {
+          const onRowB = rCell === 0 || rCell === srcN - 2;
+          const zA = -halfTile + rCell * spacingM;
+          const zB = zA + spacingM;
+          for (let cCell = tc0; cCell <= tc1; cCell++) {
+            if (!onRowB && cCell !== 0 && cCell !== srcN - 2) continue;
+            const xA = -halfTile + cCell * spacingM;
+            const xB = xA + spacingM;
+            if (segDistSq2D(xA + spacingM * 0.5, zA + spacingM * 0.5, ax, az, bx, bz, vx, vz, invLenSq) > fastSkipCellSq) {
+              continue;
+            }
+            if (triTouchesCapsule(xA, zA, xA, zB, xB, zA, ax, az, bx, bz, vx, vz, invLenSq, tightPadSq)) {
+              markBorderVert(rCell, cCell);
+              markBorderVert(rCell + 1, cCell);
+              markBorderVert(rCell, cCell + 1);
+            }
+            if (triTouchesCapsule(xB, zA, xA, zB, xB, zB, ax, az, bx, bz, vx, vz, invLenSq, tightPadSq)) {
+              markBorderVert(rCell, cCell + 1);
+              markBorderVert(rCell + 1, cCell);
+              markBorderVert(rCell + 1, cCell + 1);
+            }
           }
         }
       }
@@ -2293,55 +2342,59 @@ export function gradeTerrainHeightsUnderRoads(
           if (actualGroundRoadMask && sd <= fpPad) {
             actualGroundRoadMask[idx] = 1;
           }
-          if (sd <= dilatedPad) {
-            inDilated[idx] = 1;
-            if (targetY < minDilatedY[idx]) minDilatedY[idx] = targetY;
-          } else {
+          if (sd <= fpPad) {
+            if (targetY < srcHeightsY[idx]) {
+              inDilated[idx] = 1;
+              if (targetY < minDilatedY[idx]) minDilatedY[idx] = targetY;
+            } else {
+              accumulateShoulder(idx, 0, targetY, targetY - srcHeightsY[idx]);
+            }
+          } else if (targetY >= srcHeightsY[idx]) {
+            accumulateShoulder(idx, sd - fpPad, targetY, targetY - srcHeightsY[idx]);
+          } else if (sd > dilatedPad) {
             const excess = sd - dilatedPad;
-            accumulateShoulder(idx, excess, targetY, Math.abs(srcHeightsY[idx] - targetY));
+            accumulateShoulder(idx, excess, targetY, srcHeightsY[idx] - targetY);
           }
         }
       }
 
-      const jc0 = Math.max(c0, Math.floor((j.minX - tightPad + halfTile) * invSpacing));
-      const jc1 = Math.min(c1 - 1, Math.floor((j.maxX + tightPad + halfTile) * invSpacing));
-      const jr0 = Math.max(r0, Math.floor((j.minZ - tightPad + halfTile) * invSpacing));
-      const jr1 = Math.min(r1 - 1, Math.floor((j.maxZ + tightPad + halfTile) * invSpacing));
-      const markJuncVert = (rr: number, cc: number) => {
-        const gx = -halfTile + cc * spacingM;
-        const gz = -halfTile + rr * spacingM;
-        const tY = evalJunctionSurfaceY(j, gx, gz) - tightClearance;
-        const idx = rr * srcN + cc;
-        if (rr <= 0 || rr >= srcN - 1 || cc <= 0 || cc >= srcN - 1) {
-          if (!lockBorderToExtraMaxY && tY < borderSurfaceMaxY[idx]) borderSurfaceMaxY[idx] = tY;
-          return;
-        }
-        inTight[idx] = 1;
-        inDilated[idx] = 1;
-        if (tY < minTightY[idx]) minTightY[idx] = tY;
-        if (tY < minDilatedY[idx]) minDilatedY[idx] = tY;
-      };
-      const cellTouchPad = tightPad + spacingM * 0.5;
-      for (let rCell = jr0; rCell <= jr1; rCell++) {
-        const gr0 = (rCell - r0) * gW;
-        const gr1 = (rCell + 1 - r0) * gW;
-        for (let cCell = jc0; cCell <= jc1; cCell++) {
-          const gc0 = cCell - c0;
-          const gc1 = gc0 + 1;
-          const sd0 = sdGrid[gr0 + gc0];
-          const sd1 = sdGrid[gr1 + gc0];
-          const sd2 = sdGrid[gr0 + gc1];
-          const sd3 = sdGrid[gr1 + gc1];
-          if (sd0 > cellTouchPad && sd1 > cellTouchPad && sd2 > cellTouchPad && sd3 > cellTouchPad) continue;
-          if (sd0 <= tightPad || sd1 <= tightPad || sd2 <= tightPad) {
-            markJuncVert(rCell, cCell);
-            markJuncVert(rCell + 1, cCell);
-            markJuncVert(rCell, cCell + 1);
-          }
-          if (sd2 <= tightPad || sd1 <= tightPad || sd3 <= tightPad) {
-            markJuncVert(rCell, cCell + 1);
-            markJuncVert(rCell + 1, cCell);
-            markJuncVert(rCell + 1, cCell + 1);
+      if (!lockBorderToExtraMaxY) {
+        const jc0 = Math.max(c0, Math.floor((j.minX - tightPad + halfTile) * invSpacing));
+        const jc1 = Math.min(c1 - 1, Math.floor((j.maxX + tightPad + halfTile) * invSpacing));
+        const jr0 = Math.max(r0, Math.floor((j.minZ - tightPad + halfTile) * invSpacing));
+        const jr1 = Math.min(r1 - 1, Math.floor((j.maxZ + tightPad + halfTile) * invSpacing));
+        const markJuncBorderVert = (rr: number, cc: number) => {
+          if (rr > 0 && rr < srcN - 1 && cc > 0 && cc < srcN - 1) return;
+          const gx = -halfTile + cc * spacingM;
+          const gz = -halfTile + rr * spacingM;
+          const tY = evalJunctionSurfaceY(j, gx, gz) - tightClearance;
+          const idx = rr * srcN + cc;
+          if (tY < borderSurfaceMaxY[idx]) borderSurfaceMaxY[idx] = tY;
+        };
+        const cellTouchPad = tightPad + spacingM * 0.5;
+        for (let rCell = jr0; rCell <= jr1; rCell++) {
+          const onRowB = rCell === 0 || rCell === srcN - 2;
+          const gr0 = (rCell - r0) * gW;
+          const gr1 = (rCell + 1 - r0) * gW;
+          for (let cCell = jc0; cCell <= jc1; cCell++) {
+            if (!onRowB && cCell !== 0 && cCell !== srcN - 2) continue;
+            const gc0 = cCell - c0;
+            const gc1 = gc0 + 1;
+            const sd0 = sdGrid[gr0 + gc0];
+            const sd1 = sdGrid[gr1 + gc0];
+            const sd2 = sdGrid[gr0 + gc1];
+            const sd3 = sdGrid[gr1 + gc1];
+            if (sd0 > cellTouchPad && sd1 > cellTouchPad && sd2 > cellTouchPad && sd3 > cellTouchPad) continue;
+            if (sd0 <= tightPad || sd1 <= tightPad || sd2 <= tightPad) {
+              markJuncBorderVert(rCell, cCell);
+              markJuncBorderVert(rCell + 1, cCell);
+              markJuncBorderVert(rCell, cCell + 1);
+            }
+            if (sd2 <= tightPad || sd1 <= tightPad || sd3 <= tightPad) {
+              markJuncBorderVert(rCell, cCell + 1);
+              markJuncBorderVert(rCell + 1, cCell);
+              markJuncBorderVert(rCell + 1, cCell + 1);
+            }
           }
         }
       }
@@ -2364,6 +2417,13 @@ export function gradeTerrainHeightsUnderRoads(
         continue;
       }
 
+      const isWaterProtected =
+        (waterFloor != null && waterFloor[idx] > -Infinity) ||
+        (linearWaterMask != null && linearWaterMask[idx] === 1);
+      const sx = (srcHeightsY[idx + 1] - srcHeightsY[idx - 1]) / (2 * spacingM);
+      const sz = (srcHeightsY[idx + srcN] - srcHeightsY[idx - srcN]) / (2 * spacingM);
+      const localRawSlope = Math.sqrt(sx * sx + sz * sz);
+
       if (pinnedByCutWall[idx]) {
         // Cut wall dictates terrain height behind wall (never above wall top!)
         let targetY = cutWallMaxY[idx];
@@ -2376,10 +2436,10 @@ export function gradeTerrainHeightsUnderRoads(
       } else if (inTight[idx]) {
         const reqY = Math.min(minTightY[idx], minDilatedY[idx]);
         if (reqY >= rawY) {
-          // Fill: raise up to +maxGradeDelta (excess handled by fill wall)
-          if (reqY - rawY <= maxGradeDelta) {
-            graded[idx] = reqY;
-          }
+          // Smart upward fill: raise smoothly for small urban gaps; leave large drops, steep hillsides, and rivers alone.
+          const gap = reqY - rawY;
+          const fw = computeSmartRoadFillWeight(gap, localRawSlope, isWaterProtected);
+          graded[idx] = rawY + gap * fw;
         } else {
           // Cut: lower strictly to reqY so zero terrain triangles ever poke through road
           graded[idx] = reqY;
@@ -2388,20 +2448,26 @@ export function gradeTerrainHeightsUnderRoads(
       } else if (pinnedByFillFoot[idx]) {
         // Keep terrain at the foot of a fill retaining wall at/below raw height
         graded[idx] = rawY;
-      } else if (inDilated[idx]) {
-        const tY = minDilatedY[idx];
-        const diff = tY - rawY;
-        if (Math.abs(diff) <= maxGradeDelta) {
-          graded[idx] = tY;
+      } else {
+        let nextY = rawY;
+        if (fillW[idx] > 1e-6) {
+          const avgFillY = fillWY[idx] / fillW[idx];
+          const gap = avgFillY - rawY;
+          if (gap > 0) {
+            const fw = computeSmartRoadFillWeight(gap, localRawSlope, isWaterProtected);
+            const fillDelta = gap * maxFillFalloff[idx] * fw;
+            if (rawY + fillDelta > nextY) nextY = rawY + fillDelta;
+          }
         }
-      } else if (blendW[idx] > 1e-6) {
-        const avgTargetY = blendWY[idx] / blendW[idx];
-        const rawDelta = avgTargetY - rawY;
-        const clamped = Math.max(-maxGradeDelta, Math.min(maxGradeDelta, rawDelta)) * maxFalloff[idx];
-        graded[idx] = rawY + clamped;
-      } else if (pedDeltaW[idx] > 1e-6) {
-        const pedD = clamp(pedDeltaAcc[idx] / pedDeltaW[idx], -MAX_PED_GRADE_DELTA_M, MAX_PED_GRADE_DELTA_M);
-        graded[idx] = rawY + pedD;
+        if (nextY === rawY && blendW[idx] > 1e-6) {
+          const avgCutY = blendWY[idx] / blendW[idx];
+          const cutDelta = Math.max(-maxGradeDelta, Math.min(0, avgCutY - rawY)) * maxFalloff[idx];
+          nextY = rawY + cutDelta;
+        } else if (nextY === rawY && pedDeltaW[idx] > 1e-6) {
+          const pedD = clamp(pedDeltaAcc[idx] / pedDeltaW[idx], -MAX_PED_GRADE_DELTA_M, MAX_PED_GRADE_DELTA_M);
+          nextY = rawY + pedD;
+        }
+        graded[idx] = nextY;
       }
 
       if (waterFloor && waterFloor[idx] > -Infinity && graded[idx] < waterFloor[idx]) {
@@ -2418,6 +2484,201 @@ export function gradeTerrainHeightsUnderRoads(
       if (pinnedByCutWall[idx] && graded[idx] > cutWallMaxY[idx]) {
         graded[idx] = cutWallMaxY[idx];
       }
+    }
+  }
+
+  // Exact triangle-vs-triangle clipped clearance pass:
+  // Lowers interior terrain vertices ONLY where an overlapping road, sidewalk, or junction triangle
+  // actually has terrY(p) > surfY(p) - tightClearance, proportional to barycentric weights.
+  // Eliminates artificial 1.5-2.5 m trenches under sloped roads while guaranteeing zero poke-through!
+  const clipPolyEdge = (
+    poly: Array<{ x: number; z: number }>,
+    ax: number, az: number, bx: number, bz: number, sign: number
+  ): Array<{ x: number; z: number }> => {
+    const n = poly.length;
+    if (n === 0) return poly;
+    const ex = bx - ax;
+    const ez = bz - az;
+    const out: Array<{ x: number; z: number }> = [];
+    let prev = poly[n - 1];
+    let prevD = ((prev.x - ax) * ez - (prev.z - az) * ex) * sign;
+    const eps = -1e-6;
+    for (let i = 0; i < n; i++) {
+      const cur = poly[i];
+      const curD = ((cur.x - ax) * ez - (cur.z - az) * ex) * sign;
+      const prevIn = prevD >= eps;
+      const curIn = curD >= eps;
+      if (curIn) {
+        if (!prevIn) {
+          const denom = prevD - curD;
+          if (Math.abs(denom) > 1e-12) {
+            const t = prevD / denom;
+            out.push({ x: prev.x + (cur.x - prev.x) * t, z: prev.z + (cur.z - prev.z) * t });
+          }
+        }
+        out.push(cur);
+      } else if (prevIn) {
+        const denom = prevD - curD;
+        if (Math.abs(denom) > 1e-12) {
+          const t = prevD / denom;
+          out.push({ x: prev.x + (cur.x - prev.x) * t, z: prev.z + (cur.z - prev.z) * t });
+        }
+      }
+      prev = cur;
+      prevD = curD;
+    }
+    return out;
+  };
+
+  const preClipHeights = new Float32Array(graded);
+  const clampMaxY = new Float32Array(graded);
+  const clipClearanceM = isMidRing ? ROAD_TERRAIN_CLEARANCE_M + 0.22 : ROAD_TERRAIN_CLEARANCE_M + 0.08;
+  const epsBary = 1e-4;
+  const applyExactSurfTriCap = (
+    ax: number, ay: number, az: number,
+    bx: number, by: number, bz: number,
+    cx: number, cy: number, cz: number
+  ) => {
+    const surfDet = (bz - cz) * (ax - cx) + (cx - bx) * (az - cz);
+    if (Math.abs(surfDet) < 2e-6) return;
+    const invSurfDet = 1 / surfDet;
+    const minX = ax < bx ? (ax < cx ? ax : cx) : (bx < cx ? bx : cx);
+    const maxX = ax > bx ? (ax > cx ? ax : cx) : (bx > cx ? bx : cx);
+    const minZ = az < bz ? (az < cz ? az : cz) : (bz < cz ? bz : cz);
+    const maxZ = az > bz ? (az > cz ? az : cz) : (bz > cz ? bz : cz);
+    if (maxX < -halfTile || minX > halfTile || maxZ < -halfTile || minZ > halfTile) return;
+    const c0 = Math.max(0, Math.min(maxIdx, Math.floor((minX + halfTile) * invSpacing)));
+    const c1 = Math.min(maxIdx, Math.floor((maxX + halfTile) * invSpacing));
+    const r0 = Math.max(0, Math.min(maxIdx, Math.floor((minZ + halfTile) * invSpacing)));
+    const r1 = Math.min(maxIdx, Math.floor((maxZ + halfTile) * invSpacing));
+    const surfTri = [
+      { x: ax, z: az },
+      { x: bx, z: bz },
+      { x: cx, z: cz },
+    ];
+    const checkCellTri = (
+      i0: number, i1: number, i2: number,
+      x0: number, z0: number,
+      x1: number, z1: number,
+      x2: number, z2: number
+    ) => {
+      const triCross = (x1 - x0) * (z2 - z0) - (z1 - z0) * (x2 - x0);
+      if (Math.abs(triCross) < 1e-8) return;
+      const sign = triCross > 0 ? -1 : 1;
+      let poly = clipPolyEdge(surfTri, x0, z0, x1, z1, sign);
+      if (poly.length < 3) return;
+      poly = clipPolyEdge(poly, x1, z1, x2, z2, sign);
+      if (poly.length < 3) return;
+      poly = clipPolyEdge(poly, x2, z2, x0, z0, sign);
+      if (poly.length < 3) return;
+      const y0 = preClipHeights[i0];
+      const y1 = preClipHeights[i1];
+      const y2 = preClipHeights[i2];
+      const invTriDen = 1 / ((z1 - z2) * (x0 - x2) + (x2 - x1) * (z0 - z2));
+      const rA = (i0 / srcN) | 0, cA = i0 - rA * srcN;
+      const rB = (i1 / srcN) | 0, cB = i1 - rB * srcN;
+      const rC = (i2 / srcN) | 0, cC = i2 - rC * srcN;
+      const int0 = rA > 0 && rA < srcN - 1 && cA > 0 && cA < srcN - 1 && !(waterInside && waterInside[i0]);
+      const int1 = rB > 0 && rB < srcN - 1 && cB > 0 && cB < srcN - 1 && !(waterInside && waterInside[i1]);
+      const int2 = rC > 0 && rC < srcN - 1 && cC > 0 && cC < srcN - 1 && !(waterInside && waterInside[i2]);
+      for (let k = 0; k < poly.length; k++) {
+        const px = poly[k].x;
+        const pz = poly[k].z;
+        const w0 = ((z1 - z2) * (px - x2) + (x2 - x1) * (pz - z2)) * invTriDen;
+        const w1 = ((z2 - z0) * (px - x2) + (x0 - x2) * (pz - z2)) * invTriDen;
+        const w2 = 1 - w0 - w1;
+        const terrY = w0 * y0 + w1 * y1 + w2 * y2;
+        const sa = ((bz - cz) * (px - cx) + (cx - bx) * (pz - cz)) * invSurfDet;
+        const sb = ((cz - az) * (px - cx) + (ax - cx) * (pz - cz)) * invSurfDet;
+        const sc = 1 - sa - sb;
+        const surfY = sa * ay + sb * by + sc * cy;
+        const targetY = surfY - clipClearanceM;
+        const deficit = terrY - targetY;
+        if (deficit <= 0) continue;
+        let cap = 0;
+        if (int0 && w0 > epsBary && y0 > targetY) cap += w0 * (y0 - targetY);
+        if (int1 && w1 > epsBary && y1 > targetY) cap += w1 * (y1 - targetY);
+        if (int2 && w2 > epsBary && y2 > targetY) cap += w2 * (y2 - targetY);
+        if (cap <= 1e-9) continue;
+        const alpha = Math.min(1, deficit / cap);
+        if (int0 && w0 > epsBary && y0 > targetY) {
+          const ny = y0 - alpha * (y0 - targetY);
+          if (ny < clampMaxY[i0]) { clampMaxY[i0] = ny; roadPinned[i0] = 1; inTight[i0] = 1; }
+        }
+        if (int1 && w1 > epsBary && y1 > targetY) {
+          const ny = y1 - alpha * (y1 - targetY);
+          if (ny < clampMaxY[i1]) { clampMaxY[i1] = ny; roadPinned[i1] = 1; inTight[i1] = 1; }
+        }
+        if (int2 && w2 > epsBary && y2 > targetY) {
+          const ny = y2 - alpha * (y2 - targetY);
+          if (ny < clampMaxY[i2]) { clampMaxY[i2] = ny; roadPinned[i2] = 1; inTight[i2] = 1; }
+        }
+      }
+    };
+    for (let r = r0; r <= r1; r++) {
+      const zA = -halfTile + r * spacingM;
+      const zB = zA + spacingM;
+      const rowA = r * srcN;
+      const rowB = rowA + srcN;
+      for (let c = c0; c <= c1; c++) {
+        const xA = -halfTile + c * spacingM;
+        const xB = xA + spacingM;
+        const iA = rowA + c;
+        const iB = iA + 1;
+        const iD = rowB + c;
+        const iE = iD + 1;
+        checkCellTri(iA, iD, iB, xA, zA, xA, zB, xB, zA);
+        checkCellTri(iB, iD, iE, xB, zA, xA, zB, xB, zB);
+      }
+    }
+  };
+
+  for (let p = 0; p < profiles.length; p++) {
+    if (skipProfiles && skipProfiles.has(p)) continue;
+    const prof = profiles[p];
+    if (prof.isBridge || prof.road.roadClass > MAX_VEHICULAR_ROAD_CLASS) continue;
+    const swPad = prof.road.roadClass >= 1 && prof.road.roadClass <= 3 ? SIDEWALK_WIDTH_M : 0;
+    for (let k = 0; k < prof.count - 1; k++) {
+      const l0x = prof.xs[k] + prof.lOffX[k] + prof.perpX[k] * swPad;
+      const l0z = prof.zs[k] + prof.lOffZ[k] + prof.perpZ[k] * swPad;
+      const r0x = prof.xs[k] + prof.rOffX[k] - prof.perpX[k] * swPad;
+      const r0z = prof.zs[k] + prof.rOffZ[k] - prof.perpZ[k] * swPad;
+      const l1x = prof.xs[k + 1] + prof.lOffX[k + 1] + prof.perpX[k + 1] * swPad;
+      const l1z = prof.zs[k + 1] + prof.lOffZ[k + 1] + prof.perpZ[k + 1] * swPad;
+      const r1x = prof.xs[k + 1] + prof.rOffX[k + 1] - prof.perpX[k + 1] * swPad;
+      const r1z = prof.zs[k + 1] + prof.rOffZ[k + 1] - prof.perpZ[k + 1] * swPad;
+      const ly0 = prof.leftYs[k];
+      const ry0 = prof.rightYs[k];
+      const ly1 = prof.leftYs[k + 1];
+      const ry1 = prof.rightYs[k + 1];
+      applyExactSurfTriCap(l0x, ly0, l0z, l1x, ly1, l1z, r1x, ry1, r1z);
+      applyExactSurfTriCap(l0x, ly0, l0z, r1x, ry1, r1z, r0x, ry0, r0z);
+    }
+  }
+  if (junctions && junctions.length > 0) {
+    for (let ji = 0; ji < junctions.length; ji++) {
+      const j = junctions[ji];
+      if (j.isBridgeDeck) continue;
+      const pX = j.polyX;
+      const pZ = j.polyZ;
+      const tris = j.triIndices;
+      for (let t = 0; t + 2 < tris.length; t += 3) {
+        const i0 = tris[t], i1 = tris[t + 1], i2 = tris[t + 2];
+        const ax = pX[i0], az = pZ[i0];
+        const bx = pX[i1], bz = pZ[i1];
+        const cx = pX[i2], cz = pZ[i2];
+        applyExactSurfTriCap(
+          ax, evalJunctionSurfaceY(j, ax, az), az,
+          bx, evalJunctionSurfaceY(j, bx, bz), bz,
+          cx, evalJunctionSurfaceY(j, cx, cz), cz
+        );
+      }
+    }
+  }
+  for (let i = 0; i < totalVerts; i++) {
+    if (clampMaxY[i] < graded[i]) {
+      const minAllowed = waterFloor && waterFloor[i] > -Infinity ? waterFloor[i] : -Infinity;
+      graded[i] = clampMaxY[i] < minAllowed ? minAllowed : clampMaxY[i];
     }
   }
 

@@ -489,6 +489,7 @@ export function detonateVehicleExplosion(
     playerBlastHit = true;
     playerBlastDamage = Math.max(1, player.hp);
     player.vehicleId = null;
+    player.bodyY = v.bodyY;
     player.hp = 0;
     player.hitFlash = 1;
     player.swimming = false;
@@ -554,6 +555,7 @@ export function detonateVehicleExplosion(
       if (playerOtherVeh) {
         if (player.hp <= 0 || ((playerOtherVeh.kind === 'moto' || playerOtherVeh.kind === 'police_moto') && (blast.damage >= 28 || playerOtherVeh.fallen))) {
           player.vehicleId = null;
+          player.bodyY = playerOtherVeh.bodyY;
           playerOtherVeh.occupiedBy = 'none';
           triggerDriverlessCoasting(playerOtherVeh, -1);
           player.heading = Math.atan2(uz, ux);

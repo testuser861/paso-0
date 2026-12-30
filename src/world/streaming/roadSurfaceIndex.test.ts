@@ -10,15 +10,28 @@ import {
   weldRoadJunctions,
 } from './aburraGeometry';
 import {
+  SMART_FILL_LARGE_GAP_M,
+  SMART_FILL_SMALL_GAP_M,
+  SMART_FILL_STEEP_SLOPE_FULL,
+  computeSmartRoadFillWeight,
+} from './geometry/terrainGrading';
+import {
   AburraRoadSurfaceManager,
   SURFACE_KIND_ASPHALT,
   SURFACE_KIND_BRIDGE,
   SURFACE_KIND_SIDEWALK,
   SURFACE_KIND_TERRAIN,
+  SURFACE_META_ELEVATED_BIT,
   buildTileRoadSurfaceIndex,
   createRoadSurfaceSample,
+  extractWalkableTopTrianglesFromLayer,
+  mergeExtraCollisionTriangles,
   sampleTerrainTriangleY,
 } from './roadSurfaceIndex';
+import {
+  decodeGeometryBundleFromCache,
+  encodeGeometryBundleForCache,
+} from './geometryCache';
 import {
   getSurfaceAtXZ,
   getTerrainSlopeXZ,
@@ -450,5 +463,372 @@ test('allowPinchedRoadSlivers prevents inner-miter sliver quads from punching ho
   assert.ok(sample.y > 101.4 && sample.y < 102.3, `expected deck height ~101.7 m, got ${sample.y}`);
   assert.ok(sample.ny >= 0.5, `expected safe upward normal >= 0.5, got ${sample.ny}`);
 });
+
+test('extractWalkableTopTrianglesFromLayer keeps upward faces, fixes winding, rejects curbs/soffits/slivers, and marks elevated bit', () => {
+  const positions = new Float32Array([
+    // 0: Upward top triangle (CCW -> ny > 0)
+    0, 10, 0,   0, 10, 4,   4, 10, 0,
+    // 1: Upward top triangle with reversed winding (should be flipped upward)
+    10, 10, 0,  14, 10, 0,  10, 10, 4,
+    // 2: Vertical curb wall (ny = 0 -> rejected)
+    0, 10, 0,   4, 10, 0,   0, 10.2, 0,
+    // 3: Downward bridge soffit (stored normal ny = -1 -> rejected)
+    20, 9, 0,   24, 9, 0,   20, 9, 4,
+    // 4: Degenerate sliver (area ~0 -> rejected)
+    30, 10, 0,  30.0001, 10, 0,  30.0002, 10, 0,
+  ]);
+  const normals = new Float32Array([
+    0, 1, 0,   0, 1, 0,   0, 1, 0,
+    0, 1, 0,   0, 1, 0,   0, 1, 0,
+    0, 0, 1,   0, 0, 1,   0, 0, 1,
+    0, -1, 0,  0, -1, 0,  0, -1, 0,
+    0, 1, 0,   0, 1, 0,   0, 1, 0,
+  ]);
+
+  const chunk = extractWalkableTopTrianglesFromLayer(
+    { positions, normals },
+    { kind: SURFACE_KIND_SIDEWALK, roadClass: 2, elevated: true }
+  );
+
+  assert.equal(chunk.count, 2);
+  assert.equal(chunk.tris.length, 18);
+  assert.equal(chunk.meta.length, 2);
+  const expectedMeta = (SURFACE_KIND_SIDEWALK & 3) | ((2 & 7) << 2) | SURFACE_META_ELEVATED_BIT;
+  assert.equal(chunk.meta[0], expectedMeta);
+  assert.equal(chunk.meta[1], expectedMeta);
+
+  // Confirm both emitted triangles have positive geometric Y normal (upward winding)
+  for (let i = 0; i < chunk.count; i++) {
+    const o = i * 9;
+    const e1x = chunk.tris[o + 3] - chunk.tris[o];
+    const e1y = chunk.tris[o + 4] - chunk.tris[o + 1];
+    const e1z = chunk.tris[o + 5] - chunk.tris[o + 2];
+    const e2x = chunk.tris[o + 6] - chunk.tris[o];
+    const e2y = chunk.tris[o + 7] - chunk.tris[o + 1];
+    const e2z = chunk.tris[o + 8] - chunk.tris[o + 2];
+    const ny = e1z * e2x - e1x * e2z;
+    assert.ok(ny > 0, `triangle ${i} must have upward winding, got ny=${ny}`);
+  }
+});
+
+test('skipSyntheticSidewalks uses exact rendered sidewalk and elevated bridge sidewalk triangles', () => {
+  const N = 126;
+  const tileSize = 500;
+  const spacing = tileSize / (N - 1);
+  const grid = makeHeightGrid(N, tileSize, () => 100);
+  const graded = new Float32Array(grid.heightsY);
+  const road = makeRoad([[-40, 0], [40, 0]], { osmId: 500, roadClass: 2, widthM: 8 });
+  const tile = makeTile([road], 2, 2, tileSize);
+  const profiles = buildAllConformedRoadProfiles([road], grid, tileSize, false);
+  profiles[0].leftYs.fill(100.14);
+  profiles[0].rightYs.fill(100.14);
+
+  // Ground sidewalk ONLY on the south side (+Z) at 5..7 m with height 100.28 m
+  const groundSw = extractWalkableTopTrianglesFromLayer(
+    {
+      positions: new Float32Array([
+        -10, 100.28, 5,   -10, 100.28, 7,   10, 100.28, 5,
+        10, 100.28, 5,    -10, 100.28, 7,   10, 100.28, 7,
+      ]),
+      normals: new Float32Array([
+        0, 1, 0,  0, 1, 0,  0, 1, 0,
+        0, 1, 0,  0, 1, 0,  0, 1, 0,
+      ]),
+    },
+    { kind: SURFACE_KIND_SIDEWALK, roadClass: 2, elevated: false }
+  );
+
+  // Elevated bridge sidewalk above the road deck at +108.28 m
+  const bridgeSw = extractWalkableTopTrianglesFromLayer(
+    {
+      positions: new Float32Array([
+        -5, 108.28, -2,   -5, 108.28, 2,   5, 108.28, -2,
+        5, 108.28, -2,    -5, 108.28, 2,   5, 108.28, 2,
+      ]),
+      normals: new Float32Array([
+        0, 1, 0,  0, 1, 0,  0, 1, 0,
+        0, 1, 0,  0, 1, 0,  0, 1, 0,
+      ]),
+    },
+    { kind: SURFACE_KIND_SIDEWALK, roadClass: 2, elevated: true }
+  );
+
+  const merged = mergeExtraCollisionTriangles(groundSw, bridgeSw);
+  const idx = buildTileRoadSurfaceIndex(
+    tile,
+    grid,
+    graded,
+    tileSize,
+    spacing,
+    profiles,
+    undefined,
+    undefined,
+    merged.tris,
+    merged.meta,
+    merged.count,
+    undefined,
+    true,
+    true
+  );
+
+  const s = createRoadSurfaceSample();
+  // North side (-Z) has NO rendered sidewalk mesh -> must fall back to terrain (no synthetic ghost sidewalk!)
+  idx.sampleWorldInPlace(tile.centerX, tile.centerZ - 5.2, 100.2, s);
+  assert.equal(s.kind, SURFACE_KIND_TERRAIN);
+
+  // South side (+Z) hits exact rendered ground sidewalk mesh at 100.28 m
+  idx.sampleWorldInPlace(tile.centerX, tile.centerZ + 6.0, 100.3, s);
+  assert.equal(s.kind, SURFACE_KIND_SIDEWALK);
+  assert.ok(Math.abs(s.y - 100.28) < 0.02);
+
+  // Without refY: elevated bridge sidewalk must NOT hijack ground asphalt at center
+  idx.sampleWorldInPlace(tile.centerX, tile.centerZ, undefined, s);
+  assert.equal(s.kind, SURFACE_KIND_ASPHALT);
+  assert.ok(Math.abs(s.y - 100.14) < 0.05);
+
+  // With refY near bridge sidewalk: hits exact elevated bridge sidewalk
+  idx.sampleWorldInPlace(tile.centerX, tile.centerZ, 108.4, s);
+  assert.equal(s.kind, SURFACE_KIND_SIDEWALK);
+  assert.ok(Math.abs(s.y - 108.28) < 0.02);
+});
+
+test('AburraRoadSurfaceManager seam fallback queries adjacent mounted tile within 2.5m of border', () => {
+  const N = 126;
+  const tileSize = 500;
+  const spacing = tileSize / (N - 1);
+  const grid = makeHeightGrid(N, tileSize, () => 100);
+  const graded = new Float32Array(grid.heightsY);
+
+  // Tile (0,0) has NO roads at all (only terrain).
+  const emptyTile = makeTile([], 0, 0, tileSize);
+  const idx0 = buildTileRoadSurfaceIndex(emptyTile, grid, graded, tileSize, spacing, [], undefined, undefined, undefined, undefined, 0, undefined, true, true);
+
+  // Tile (1,0) has a sidewalk triangle that overhangs 1.2m into tile (0,0) across x = 500.
+  const roadTile = makeTile([], 1, 0, tileSize);
+  const overhangSw = extractWalkableTopTrianglesFromLayer(
+    {
+      positions: new Float32Array([
+        -251.2, 100.25, -4,  -251.2, 100.25, 4,  -246, 100.25, -4,
+        -246, 100.25, -4,    -251.2, 100.25, 4,  -246, 100.25, 4,
+      ]),
+      normals: new Float32Array([
+        0, 1, 0,  0, 1, 0,  0, 1, 0,
+        0, 1, 0,  0, 1, 0,  0, 1, 0,
+      ]),
+    },
+    { kind: SURFACE_KIND_SIDEWALK, roadClass: 2, elevated: false }
+  );
+  const idx1 = buildTileRoadSurfaceIndex(
+    roadTile,
+    grid,
+    graded,
+    tileSize,
+    spacing,
+    [],
+    undefined,
+    undefined,
+    overhangSw.tris,
+    overhangSw.meta,
+    overhangSw.count,
+    undefined,
+    true,
+    true
+  );
+
+  const mgr = new AburraRoadSurfaceManager();
+  mgr.insertTile(idx0);
+  mgr.insertTile(idx1);
+  try {
+    setDynamicSurfaceProvider(mgr);
+    // Point x = 499.4 is inside empty tile (0,0), 0.6m from the east border (< 2.5m seam margin)
+    assert.equal(getSurfaceAtXZ(499.4, 250, 100.3), 'cobblestone');
+    assert.ok(Math.abs(surfaceHeightAtXZ(499.4, 250, 100.3) - 100.25) < 0.02);
+  } finally {
+    setDynamicSurfaceProvider(null);
+  }
+});
+
+test('geometryCache encode/decode round-trips allowPinchedRoadSlivers flag', async () => {
+  const N = 126;
+  const tileSize = 500;
+  const spacing = tileSize / (N - 1);
+  const grid = makeHeightGrid(N, tileSize, () => 100);
+  const road = makeRoad([[-40, 0], [40, 0]], { osmId: 777, roadClass: 2, widthM: 8 });
+  const tile = makeTile([road], 3, 3, tileSize);
+  const bundle = buildTileNearGeometryBundle(tile, grid, tileSize, spacing);
+
+  const encoded = await encodeGeometryBundleForCache({
+    ...bundle,
+    ring: 'near',
+    surfaceIndex: {
+      ...bundle.surfaceIndex,
+      allowPinchedRoadSlivers: true,
+    },
+  } as Parameters<typeof encodeGeometryBundleForCache>[0]);
+  const decoded = await decodeGeometryBundleFromCache(encoded);
+  assert.equal(decoded.ring, 'near');
+  if (decoded.ring === 'near') {
+    assert.equal(decoded.surfaceIndex.allowPinchedRoadSlivers, true);
+  }
+});
+
+test('raised road emits flat drivable asphalt shoulders with vertical anchor lip instead of diagonal bevel skirt', () => {
+  const N = 126;
+  const tileSize = 500;
+  const spacing = tileSize / (N - 1);
+  // Lower terrain around z=0 by 0.35 m so the road ribbon clears terrain by > SKIRT_MIN_CLEARANCE_M
+  const grid = makeHeightGrid(N, tileSize, (_lx, lz) => (Math.abs(lz) > 2 ? 99.65 : 100.0));
+  const road = makeRoad([[-40, 0], [40, 0]], { osmId: 888, roadClass: 4, widthM: 4 });
+  const tile = makeTile([road], 4, 4, tileSize);
+  const bundle = buildTileNearGeometryBundle(tile, grid, tileSize, spacing);
+
+  // Narrow roads (< 5.5 m) route to bundle.intersections (plain unmarked asphalt, no painted lines)
+  assert.equal(bundle.roads, null, 'narrow road (< 5.5 m) must not use lined asphalt layer');
+  assert.ok(bundle.intersections && bundle.intersections.positions.length > 0);
+  const pos = bundle.intersections.positions;
+  const nrm = bundle.intersections.normals;
+  const uv = bundle.intersections.uvs;
+
+  // Verify NO diagonal beveled skirt triangles exist (normals must be either flat top ny >= 0.85 or vertical lip |ny| <= 0.15)
+  let flatShoulderCount = 0;
+  let verticalLipCount = 0;
+  let diagonalBevelCount = 0;
+  for (let i = 0; i < pos.length; i += 9) {
+    const avgNy = (nrm[i + 1] + nrm[i + 4] + nrm[i + 7]) / 3;
+    const avgU = (uv[Math.floor(i / 9) * 6] + uv[Math.floor(i / 9) * 6 + 2] + uv[Math.floor(i / 9) * 6 + 4]) / 3;
+    if (avgNy > 0.2 && avgNy < 0.8) {
+      diagonalBevelCount++;
+    } else if (Math.abs(avgNy) <= 0.15) {
+      verticalLipCount++;
+    } else if (avgNy >= 0.85 && (avgU < 0.03 || avgU > 0.97)) {
+      flatShoulderCount++;
+    }
+  }
+  assert.equal(diagonalBevelCount, 0, `expected zero diagonal beveled skirt triangles, found ${diagonalBevelCount}`);
+  assert.ok(flatShoulderCount >= 4, `expected flat drivable shoulder triangles, found ${flatShoulderCount}`);
+  assert.ok(verticalLipCount >= 4, `expected vertical anchor lip triangles, found ${verticalLipCount}`);
+
+  // Confirm collision index treats the flat outer shoulder (halfW + 0.30 m) as drivable asphalt
+  const sample = createRoadSurfaceSample();
+  bundle.surfaceIndex.sampleWorldInPlace(tile.centerX, tile.centerZ + 2.0 + 0.30, 100.3, sample);
+  assert.equal(sample.kind, SURFACE_KIND_ASPHALT);
+
+  // Standard 6 m residential streets (e.g. Parque Principal de Caldas) KEEP painted lane lines in bundle.roads,
+  // raise the sidewalk cleanly at the curb, and emit ZERO outward asphalt shoulder triangles under the sidewalk.
+  const roadWithSw = makeRoad([[-40, 0], [40, 0]], { osmId: 889, roadClass: 3, widthM: 6 });
+  const swBundle = buildTileNearGeometryBundle(makeTile([roadWithSw], 4, 4, tileSize), grid, tileSize, spacing);
+  assert.ok(swBundle.roads && swBundle.roads.positions.length > 0, '6 m residential streets (Parque Principal) must keep lined asphalt');
+  let swOutwardShoulderCount = 0;
+  for (let i = 0; i < swBundle.roads.positions.length; i += 9) {
+    const avgNy = (swBundle.roads.normals[i + 1] + swBundle.roads.normals[i + 4] + swBundle.roads.normals[i + 7]) / 3;
+    const uBase = Math.floor(i / 9) * 6;
+    const avgU = (swBundle.roads.uvs[uBase] + swBundle.roads.uvs[uBase + 2] + swBundle.roads.uvs[uBase + 4]) / 3;
+    if (avgNy >= 0.85 && (avgU < 0.03 || avgU > 0.97)) swOutwardShoulderCount++;
+  }
+  assert.equal(swOutwardShoulderCount, 0, 'sidewalk-bearing roads must not protrude asphalt shoulders under the sidewalk');
+  swBundle.surfaceIndex.sampleWorldInPlace(tile.centerX, tile.centerZ + 3.0 + 0.30, 100.3, sample);
+  assert.equal(sample.kind, SURFACE_KIND_SIDEWALK);
+
+  // Ultra-narrow residential alleys (< 5.5 m, e.g. 3.6 m) also render as plain unmarked asphalt
+  const alley = makeRoad([[-40, 0], [40, 0]], { osmId: 891, roadClass: 3, widthM: 3.6 });
+  const alleyBundle = buildTileNearGeometryBundle(makeTile([alley], 4, 4, tileSize), grid, tileSize, spacing);
+  assert.equal(alleyBundle.roads, null, '3.6 m alley must use plain unmarked asphalt');
+  assert.ok(alleyBundle.intersections && alleyBundle.intersections.positions.length > 0);
+});
+
+test('narrow (< 5.5 m) crossing suppresses stop lines and crosswalk markings while 6 m residential crossing keeps them', () => {
+  const N = 126;
+  const tileSize = 500;
+  const spacing = tileSize / (N - 1);
+  const grid = makeHeightGrid(N, tileSize, () => 100);
+  const nA = makeRoad([[-40, 0], [0, 0]], { osmId: 910, roadClass: 4, widthM: 4 });
+  const nB = makeRoad([[0, 0], [40, 0]], { osmId: 911, roadClass: 4, widthM: 4 });
+  const nC = makeRoad([[0, -40], [0, 0]], { osmId: 912, roadClass: 4, widthM: 4 });
+  const nD = makeRoad([[0, 0], [0, 40]], { osmId: 913, roadClass: 4, widthM: 4 });
+  const narrowBundle = buildTileNearGeometryBundle(makeTile([nA, nB, nC, nD], 5, 5, tileSize), grid, tileSize, spacing);
+
+  assert.equal(narrowBundle.roads, null);
+  assert.ok(narrowBundle.intersections && narrowBundle.intersections.positions.length > 0);
+  assert.equal(narrowBundle.roadMarkings, null, 'narrow (< 5.5 m) intersection must emit zero stop/crosswalk markings');
+
+  const rA = makeRoad([[-40, 0], [0, 0]], { osmId: 920, roadClass: 3, widthM: 6 });
+  const rB = makeRoad([[0, 0], [40, 0]], { osmId: 921, roadClass: 3, widthM: 6 });
+  const rC = makeRoad([[0, -40], [0, 0]], { osmId: 922, roadClass: 3, widthM: 6 });
+  const rD = makeRoad([[0, 0], [0, 40]], { osmId: 923, roadClass: 3, widthM: 6 });
+  const resBundle = buildTileNearGeometryBundle(makeTile([rA, rB, rC, rD], 5, 5, tileSize), grid, tileSize, spacing);
+  assert.ok(resBundle.roads && resBundle.roads.positions.length > 0, '6 m residential intersection keeps lined asphalt');
+});
+
+test('smart terrain molding fills small urban gaps while leaving large drops, steep slopes, and water untouched', () => {
+  // 1) Pure gating function checks
+  assert.equal(computeSmartRoadFillWeight(0.8, 0.1, false), 1);
+  assert.equal(computeSmartRoadFillWeight(SMART_FILL_SMALL_GAP_M, 0.2, false), 1);
+  const mid = computeSmartRoadFillWeight(2.5, 0.1, false);
+  assert.ok(mid > 0 && mid < 1, `Expected smooth taper in medium gap band, got ${mid}`);
+  assert.equal(computeSmartRoadFillWeight(SMART_FILL_LARGE_GAP_M, 0.1, false), 0);
+  assert.equal(computeSmartRoadFillWeight(5.0, 0.1, false), 0);
+  assert.equal(computeSmartRoadFillWeight(0.8, SMART_FILL_STEEP_SLOPE_FULL, false), 0);
+  assert.equal(computeSmartRoadFillWeight(0.8, 0.1, true), 0);
+  assert.equal(computeSmartRoadFillWeight(-0.5, 0.1, false), 0);
+
+  // 2) Full terrain grading behavior on synthetic 126x126 flat tile (y = 100)
+  const N = 126;
+  const tileSize = 500;
+  const spacing = tileSize / (N - 1);
+  const half = tileSize * 0.5;
+  const grid = makeHeightGrid(N, tileSize, () => 100);
+  const sampleGrid = (arr: Float32Array, lx: number, lz: number) => {
+    const cx = Math.round((lx + half) / spacing);
+    const rz = Math.round((lz + half) / spacing);
+    return arr[rz * N + cx];
+  };
+
+  // Road A: small 1.2 m gap above flat ground (z = 0, x in [-40, 40]) -> ground must rise smoothly near curb!
+  const roadSmall = makeRoad([[-40, 0], [40, 0]], { osmId: 950, roadClass: 3, widthM: 6 });
+  const profSmall = buildAllConformedRoadProfiles([roadSmall], grid, tileSize, false);
+  for (let k = 0; k < profSmall[0].count; k++) {
+    profSmall[0].ys[k] = 101.2;
+    profSmall[0].leftYs[k] = 101.2;
+    profSmall[0].rightYs[k] = 101.2;
+  }
+  const grdSmall = gradeTerrainHeightsUnderRoads(grid.heightsY, N, tileSize, spacing, profSmall);
+  const nearCurbY = sampleGrid(grdSmall, 0, 4.0);
+  assert.ok(nearCurbY > 100.8, `Expected small 1.2m gap to mold ground up near road (got ${nearCurbY.toFixed(2)})`);
+
+  // Road B: large 4.5 m gap above flat ground -> ground must stay natural (100 m)!
+  const profLarge = buildAllConformedRoadProfiles([roadSmall], grid, tileSize, false);
+  for (let k = 0; k < profLarge[0].count; k++) {
+    profLarge[0].ys[k] = 104.5;
+    profLarge[0].leftYs[k] = 104.5;
+    profLarge[0].rightYs[k] = 104.5;
+  }
+  const grdLarge = gradeTerrainHeightsUnderRoads(grid.heightsY, N, tileSize, spacing, profLarge);
+  assert.ok(
+    Math.abs(sampleGrid(grdLarge, 0, 4.0) - 100) < 0.05,
+    `Expected large 4.5m gap to leave ground untouched (got ${sampleGrid(grdLarge, 0, 4.0).toFixed(2)})`
+  );
+
+  // Road C: small 1.2 m gap over water-protected area -> riverbed/bank must stay untouched!
+  const waterFloor = new Float32Array(N * N).fill(-Infinity);
+  const waterInside = new Uint8Array(N * N);
+  for (let i = 0; i < N * N; i++) waterFloor[i] = 100;
+  const grdWater = gradeTerrainHeightsUnderRoads(
+    grid.heightsY,
+    N,
+    tileSize,
+    spacing,
+    profSmall,
+    false,
+    undefined,
+    undefined,
+    { floorY: waterFloor, insideMask: waterInside }
+  );
+  assert.ok(
+    Math.abs(sampleGrid(grdWater, 0, 4.0) - 100) < 0.05,
+    `Expected water-protected ground to stay untouched (got ${sampleGrid(grdWater, 0, 4.0).toFixed(2)})`
+  );
+});
+
+
 
 

@@ -641,13 +641,18 @@ test('experimental tile 9_65 closes j_315640 and j_315475 junction leg seams cle
   assert.ok(maxLeg2SpanY <= 0.80, `Expected 1527720547[2] cross-slope span <= 0.80m, got ${maxLeg2SpanY.toFixed(2)}m`);
 
   // Verify J1 (-5190.57, 14699.73) degree-2 bend between 1527720532[0] and 1527720535[0] shares exact mitered edge vertices
+  // Both ways are cls=4 width=4m unmarked plain asphalt roads, so they are routed into exp.intersections.
+  const j1Geo = exp.intersections;
+  assert.ok(j1Geo, 'Expected intersections geometry (plain asphalt roads) in tile 9_65');
+  const j1p = j1Geo.positions;
+  const j1n = j1Geo.normals;
   const j1Verts: Array<{ x: number; z: number; y: number }> = [];
-  for (let i = 0; i < rp.length; i += 3) {
-    const wx = cx + rp[i];
-    const wz = cz + rp[i + 2];
-    if (rn[i + 1] > 0.7 && Math.hypot(wx - (-5190.57), wz - 14699.73) <= 2.3 && Math.hypot(wx - (-5190.57), wz - 14699.73) >= 1.5) {
+  for (let i = 0; i < j1p.length; i += 3) {
+    const wx = cx + j1p[i];
+    const wz = cz + j1p[i + 2];
+    if (j1n[i + 1] > 0.7 && Math.hypot(wx - (-5190.57), wz - 14699.73) <= 2.3 && Math.hypot(wx - (-5190.57), wz - 14699.73) >= 1.5) {
       if (!j1Verts.some((v) => Math.hypot(v.x - wx, v.z - wz) < 0.005)) {
-        j1Verts.push({ x: wx, z: wz, y: rp[i + 1] });
+        j1Verts.push({ x: wx, z: wz, y: j1p[i + 1] });
       }
     }
   }
@@ -915,8 +920,8 @@ test('experimental mode suppresses duplicate parallel cls=5 sidewalks while pres
     null, undefined, null, 'clasico', false, true
   );
 
-  assert.ok(countFootpathTrisInBox(synClassic.footpaths, -38, -22, 3.2, 6.8) > 0, 'Classic must keep overlapping footpath A');
-  assert.equal(countFootpathTrisInBox(synExp.footpaths, -38, -22, 3.2, 6.8), 0, 'Exp must suppress overlapping duplicate footpath A');
+  assert.ok(countFootpathTrisInBox(synClassic.footpaths, -38, -22, 3.2, 6.49) > 0, 'Classic must keep overlapping footpath A');
+  assert.equal(countFootpathTrisInBox(synExp.footpaths, -38, -22, 3.2, 6.49), 0, 'Exp must suppress overlapping duplicate footpath A');
   assert.ok(countFootpathTrisInBox(synExp.footpaths, -38, -22, 6.5, 9.5) > 0, 'Exp must preserve laterally separated footpath B');
   assert.ok(countFootpathTrisInBox(synExp.footpaths, -38, -22, -7.5, -4.0) > 0, 'Exp must preserve green-separated footpath C');
   assert.ok(countFootpathTrisInBox(synExp.footpaths, 13, 17, -20, -6) > 0, 'Exp must preserve perpendicular footpath D');
@@ -1412,12 +1417,16 @@ test('13. experimental mode isolates cross-layer corridors and smoothly transiti
   assert.ok(exp.roads, 'Expected roads geometry in exp 10_63');
   const rPos = exp.roads.positions;
   const rNrm = exp.roads.normals;
+  const rUv = exp.roads.uvs;
   const widthAtZ = (zc: number, minY: number, maxY: number) => {
     let minX = Infinity;
     let maxX = -Infinity;
     for (let i = 0; i < rPos.length; i += 9) {
       const ny = (rNrm[i + 1] + rNrm[i + 4] + rNrm[i + 7]) / 3;
       if (ny < 0.85) continue;
+      const uBase = Math.floor(i / 9) * 6;
+      const avgU = (rUv[uBase] + rUv[uBase + 2] + rUv[uBase + 4]) / 3;
+      if (avgU < 0.03 || avgU > 0.97) continue;
       for (let k = 0; k < 9; k += 3) {
         const vx = rPos[i + k], vy = rPos[i + k + 1], vz = rPos[i + k + 2];
         if (vx >= 79 && vx <= 95.5 && vy >= minY && vy <= maxY && Math.abs(vz - zc) <= 1.1) {

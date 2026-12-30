@@ -813,6 +813,7 @@ function detonateGrenadeExplosion(
         const playerVeh = vehicles.find((vh) => vh.id === player.vehicleId);
         if (playerVeh && (player.hp <= 0 || ((playerVeh.kind === 'moto' || playerVeh.kind === 'police_moto') && (blast.damage >= 55 || playerVeh.fallen)))) {
           player.vehicleId = null;
+          player.bodyY = playerVeh.bodyY;
           playerVeh.occupiedBy = 'none';
           triggerDriverlessCoasting(playerVeh, -1);
           player.heading = Math.atan2(uz, ux);

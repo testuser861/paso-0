@@ -9,7 +9,10 @@ import {
 } from '../../game3d/buildingArchitecture';
 import { sampleHeightGridBilinear } from './aburraReaders';
 import {
+  SURFACE_KIND_SIDEWALK,
   buildTileRoadSurfaceIndex,
+  extractWalkableTopTrianglesFromLayer,
+  mergeExtraCollisionTriangles,
   sampleTerrainTriangleY,
   type SidewalkEmitMask,
   type TileRoadSurfaceIndex,
@@ -1891,7 +1894,18 @@ function buildTileNearGeometryBundleInternal(
           lz: p.z - tile.centerZ,
         }))
       : null;
-  const { roads, footpaths: rawFootpaths, bridges, tunnelPortals, bridgeSidewalks, bridgeMarkings } = buildRoadAndTunnelData(
+  const {
+    roads,
+    plainRoads,
+    footpaths: rawFootpaths,
+    bridges,
+    tunnelPortals,
+    bridgeSidewalks,
+    bridgeMarkings,
+    shoulderCollisionTris,
+    shoulderCollisionMeta,
+    shoulderTriCount,
+  } = buildRoadAndTunnelData(
     baseRoads,
     grid,
     tileSizeM,
@@ -1923,32 +1937,30 @@ function buildTileNearGeometryBundleInternal(
   const calle130SidewalkNear = calle130AnchorNear
     ? buildCalle130SurSidewalkGeometryData(calle130AnchorNear, gradedGrid, tileSizeM)
     : null;
-  const sidewalks = mergeRawNonIndexedGeometry(
-    mergeRawNonIndexedGeometry(
-      useExp && expAndenesInput
-        ? buildAndenesFromPlanta({
-            ...expAndenesInput,
-            plantaUnificada,
-            nearWallFn,
-            precomputedNestedMm: expAndenesNestedMm,
-            precomputedBandPlan: expBandPlan,
-          }).geometry
-        : buildSidewalksGeometryData(
-            baseRoads,
-            grid,
-            tileSizeM,
-            roadProfiles,
-            sidewalkSkipMasks,
-            junctionNetwork.junctions,
-            bindings,
-            nearWallFn,
-            neighborTiles,
-            false
-          ),
-      bridgeSidewalks
-    ),
+  const groundSidewalks = mergeRawNonIndexedGeometry(
+    useExp && expAndenesInput
+      ? buildAndenesFromPlanta({
+          ...expAndenesInput,
+          plantaUnificada,
+          nearWallFn,
+          precomputedNestedMm: expAndenesNestedMm,
+          precomputedBandPlan: expBandPlan,
+        }).geometry
+      : buildSidewalksGeometryData(
+          baseRoads,
+          grid,
+          tileSizeM,
+          roadProfiles,
+          sidewalkSkipMasks,
+          junctionNetwork.junctions,
+          bindings,
+          nearWallFn,
+          neighborTiles,
+          false
+        ),
     calle130SidewalkNear
   );
+  const sidewalks = mergeRawNonIndexedGeometry(groundSidewalks, bridgeSidewalks);
   let finalGradedHeightsY = gradedHeightsY;
   let finalGradedGrid = gradedGrid;
   let preAbutmentSpecs: ReturnType<typeof buildOverpassAbutmentsForTrenchExperimental> | null = null;
@@ -2108,6 +2120,36 @@ function buildTileNearGeometryBundleInternal(
     useExp && expTunnelGeom && expTunnelGeom.floorQuads.length > 0
       ? expTunnelGeom.floorQuads
       : undefined;
+  const groundSidewalkTris = extractWalkableTopTrianglesFromLayer(groundSidewalks, {
+    kind: SURFACE_KIND_SIDEWALK,
+    roadClass: 2,
+    elevated: false,
+  });
+  const bridgeSidewalkTris = extractWalkableTopTrianglesFromLayer(bridgeSidewalks, {
+    kind: SURFACE_KIND_SIDEWALK,
+    roadClass: 2,
+    elevated: true,
+  });
+  const footpathTris = extractWalkableTopTrianglesFromLayer(footpaths, {
+    kind: SURFACE_KIND_SIDEWALK,
+    roadClass: 5,
+    elevated: false,
+  });
+  const mergedExtraTris = mergeExtraCollisionTriangles(
+    {
+      tris: junctionBuilt.collisionTris,
+      meta: junctionBuilt.collisionMeta,
+      count: junctionBuilt.triCount,
+    },
+    {
+      tris: shoulderCollisionTris,
+      meta: shoulderCollisionMeta,
+      count: shoulderTriCount,
+    },
+    groundSidewalkTris,
+    bridgeSidewalkTris,
+    footpathTris
+  );
   const surfaceIndex = buildTileRoadSurfaceIndex(
     tile,
     grid,
@@ -2117,11 +2159,12 @@ function buildTileNearGeometryBundleInternal(
     roadProfiles,
     sidewalkSkipMasks,
     undefined,
-    junctionBuilt.collisionTris,
-    junctionBuilt.collisionMeta,
-    junctionBuilt.triCount,
+    mergedExtraTris.tris,
+    mergedExtraTris.meta,
+    mergedExtraTris.count,
     tunnelFloorQuads,
-    useExp
+    true,
+    true
   );
   const retainingWallBuilt = buildRetainingWallsMeshFromPolylines(
     wallPolylines,
@@ -2281,7 +2324,7 @@ function buildTileNearGeometryBundleInternal(
     terrain,
     roads: finalRoads,
     footpaths,
-    intersections: junctionBuilt.geometry,
+    intersections: mergeRawNonIndexedGeometry(junctionBuilt.geometry, plainRoads),
     roadMarkings: mergeRawNonIndexedGeometry(junctionBuilt.markings, bridgeMarkings),
     sidewalks,
     bridges,
@@ -2920,7 +2963,7 @@ export function buildTileMidGeometryBundle(
     hasUrban,
     TERRAIN_MID_SAMPLE_STEP
   );
-  const { roads, footpaths, bridges, bridgeSidewalks, bridgeMarkings } = buildRoadAndTunnelData(
+  const { roads, plainRoads: plainRoadsMid, footpaths, bridges, bridgeSidewalks, bridgeMarkings } = buildRoadAndTunnelData(
     baseRoads,
     grid,
     tileSizeM,
@@ -2985,7 +3028,7 @@ export function buildTileMidGeometryBundle(
     terrain,
     roads,
     footpaths,
-    intersections: junctionBuilt.geometry,
+    intersections: mergeRawNonIndexedGeometry(junctionBuilt.geometry, plainRoadsMid),
     roadMarkings: mergeRawNonIndexedGeometry(junctionBuilt.markings, bridgeMarkings),
     sidewalks,
     bridges,

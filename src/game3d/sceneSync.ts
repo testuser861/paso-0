@@ -1847,8 +1847,8 @@ export function syncEntitiesToScene(
 
     const px = lngToX(player.lng);
     const pz = latToZ(player.lat);
-    // Ground feet strictly flush on exact surfaceHeightAtXZ (road +0.08 or sidewalk +0.14)
-    const pSurfY = surfaceHeightAtXZ(px, pz);
+    // Ground feet strictly flush on exact surfaceHeightAtXZ (road +0.08 or sidewalk +0.14), preserving bridge deck via refY
+    const pSurfY = surfaceHeightAtXZ(px, pz, player.bodyY);
     const jumpY = activeArrest || activeHijack || activeExit ? 0 : (player.verticalY ?? 0);
     playerRig.root.position.set(px, pSurfY + jumpY, pz);
     playerRig.root.rotation.y = -player.heading;

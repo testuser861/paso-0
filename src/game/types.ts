@@ -317,6 +317,8 @@ export interface PlayerState {
   hitFlash: number;
   verticalY?: number;
   verticalVel?: number;
+  /** World-space elevation (m) used as refY for multi-level bridge/overpass surface queries on foot */
+  bodyY?: number;
   fallTime?: number;
   airVx?: number;
   airVz?: number;

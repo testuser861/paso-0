@@ -8,6 +8,10 @@ export const SURFACE_KIND_BRIDGE = 2;
 export const SURFACE_KIND_TERRAIN = 3;
 /** Unused bit 5 in quad `meta` byte marking a closed underground tunnel floor quad. */
 export const SURFACE_META_TUNNEL_BIT = 32;
+/** Unused bit 6 in `extraTriMeta` marking an elevated bridge sidewalk triangle (ignored when `refY` is undefined). */
+export const SURFACE_META_ELEVATED_BIT = 64;
+/** Neighbor-tile seam margin (m) checked when primary tile misses a road/sidewalk right at a tile boundary. */
+const TILE_BORDER_SEAM_M = 2.5;
 
 export const DEFAULT_SURFACE_GRID_CELL_M = 16;
 const SIDEWALK_WIDTH_M = 2.0;
@@ -604,6 +608,8 @@ export class TileRoadSurfaceIndex {
         const mb = tMeta[ti];
         const kind = mb & 3;
         const roadClass = (mb >> 2) & 7;
+        const isElevatedTri = (mb & SURFACE_META_ELEVATED_BIT) !== 0;
+        if (!hasRefY && isElevatedTri) continue;
 
         if (hasRefY) {
           if (hitY <= refY + MULTI_LEVEL_STEP_UP_M) {
@@ -729,9 +735,140 @@ export class TileRoadSurfaceIndex {
   }
 }
 
+export interface ExtraCollisionTriChunk {
+  tris: Float32Array;
+  meta: Uint8Array;
+  count: number;
+}
+
+/**
+ * Extracts every walkable/drivable top-facing triangle directly from a rendered non-indexed mesh
+ * (e.g. merged sidewalks, Clipper2-clipped corners, corner fans, unified `andenesPlanta` polygons,
+ * custom landmark sidewalks like Calle 130 Sur, bridge sidewalks, and footpaths).
+ * Filters out vertical curb faces, retaining skirts, bridge soffits, and degenerate slivers so
+ * collision matches the rendered surface 1:1 with zero ghost overlap.
+ */
+export function extractWalkableTopTrianglesFromLayer(
+  geom: { positions: Float32Array; normals?: Float32Array } | null | undefined,
+  opts: {
+    kind: number;
+    roadClass: number;
+    elevated?: boolean;
+    minNormalY?: number;
+    minArea2?: number;
+  }
+): ExtraCollisionTriChunk {
+  if (!geom || !geom.positions || geom.positions.length < 9) {
+    return { tris: new Float32Array(0), meta: new Uint8Array(0), count: 0 };
+  }
+  const pos = geom.positions;
+  const nrm = geom.normals;
+  const hasNrm = Boolean(nrm && nrm.length >= pos.length);
+  const srcTriCount = Math.floor(pos.length / 9);
+  const minNormalY = opts.minNormalY ?? 0.5;
+  const minArea2 = opts.minArea2 ?? 1e-4;
+  const metaByte =
+    (opts.kind & 3) |
+    ((Math.max(0, Math.min(7, opts.roadClass)) & 7) << 2) |
+    (opts.elevated ? SURFACE_META_ELEVATED_BIT : 0);
+
+  const outTris = new Float32Array(srcTriCount * 9);
+  const outMeta = new Uint8Array(srcTriCount);
+  let outCount = 0;
+
+  for (let i = 0; i < srcTriCount; i++) {
+    const o = i * 9;
+    // Reject vertical curb/skirt/parapet faces and downward bridge soffits using stored vertex normals.
+    if (hasNrm) {
+      const avgNy = (nrm![o + 1] + nrm![o + 4] + nrm![o + 7]) / 3;
+      if (avgNy < 0.35) continue;
+    }
+
+    const ax = pos[o];
+    const ay = pos[o + 1];
+    const az = pos[o + 2];
+    const bx = pos[o + 3];
+    const by = pos[o + 4];
+    const bz = pos[o + 5];
+    const cx = pos[o + 6];
+    const cy = pos[o + 7];
+    const cz = pos[o + 8];
+    if (
+      !Number.isFinite(ax) || !Number.isFinite(ay) || !Number.isFinite(az) ||
+      !Number.isFinite(bx) || !Number.isFinite(by) || !Number.isFinite(bz) ||
+      !Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(cz)
+    ) {
+      continue;
+    }
+
+    const e1x = bx - ax;
+    const e1y = by - ay;
+    const e1z = bz - az;
+    const e2x = cx - ax;
+    const e2y = cy - ay;
+    const e2z = cz - az;
+    const nx = e1y * e2z - e1z * e2y;
+    const ny = e1z * e2x - e1x * e2z;
+    const nz = e1x * e2y - e1y * e2x;
+    const len = Math.hypot(nx, ny, nz);
+    if (len < minArea2) continue;
+    const absNy = Math.abs(ny) / len;
+    if (absNy < minNormalY) continue;
+
+    // Ensure geometric upward winding (ny > 0) for consistent normal orientation.
+    const dst = outCount * 9;
+    outTris[dst] = ax; outTris[dst + 1] = ay; outTris[dst + 2] = az;
+    if (ny >= 0) {
+      outTris[dst + 3] = bx; outTris[dst + 4] = by; outTris[dst + 5] = bz;
+      outTris[dst + 6] = cx; outTris[dst + 7] = cy; outTris[dst + 8] = cz;
+    } else {
+      outTris[dst + 3] = cx; outTris[dst + 4] = cy; outTris[dst + 5] = cz;
+      outTris[dst + 6] = bx; outTris[dst + 7] = by; outTris[dst + 8] = bz;
+    }
+    outMeta[outCount] = metaByte;
+    outCount++;
+  }
+
+  return {
+    tris: outCount === srcTriCount ? outTris : outTris.slice(0, outCount * 9),
+    meta: outCount === srcTriCount ? outMeta : outMeta.slice(0, outCount),
+    count: outCount,
+  };
+}
+
+/**
+ * Merges multiple collision triangle chunks (junction hubs, ground sidewalks, bridge sidewalks,
+ * footpaths) into one contiguous typed-array pair with a single allocation.
+ */
+export function mergeExtraCollisionTriangles(
+  ...parts: Array<ExtraCollisionTriChunk | null | undefined>
+): ExtraCollisionTriChunk {
+  let total = 0;
+  for (let i = 0; i < parts.length; i++) {
+    const p = parts[i];
+    if (p && p.count > 0) total += p.count;
+  }
+  if (total === 0) {
+    return { tris: new Float32Array(0), meta: new Uint8Array(0), count: 0 };
+  }
+  const tris = new Float32Array(total * 9);
+  const meta = new Uint8Array(total);
+  let cursor = 0;
+  for (let i = 0; i < parts.length; i++) {
+    const p = parts[i];
+    if (!p || p.count <= 0) continue;
+    const fLen = p.count * 9;
+    tris.set(p.tris.length === fLen ? p.tris : p.tris.subarray(0, fLen), cursor * 9);
+    meta.set(p.meta.length === p.count ? p.meta : p.meta.subarray(0, p.count), cursor);
+    cursor += p.count;
+  }
+  return { tris, meta, count: total };
+}
+
 /**
  * Builds the exact CSR road/bridge/sidewalk surface index for a Valle de Aburrá tile
- * using the post-welded, post-lifted conformed road profiles and sidewalk skip masks.
+ * using the post-welded, post-lifted conformed road profiles and sidewalk skip masks
+ * (or exact rendered sidewalk mesh triangles when `skipSyntheticSidewalks` is true).
  */
 export function buildTileRoadSurfaceIndex(
   tile: TileData,
@@ -746,7 +883,8 @@ export function buildTileRoadSurfaceIndex(
   extraTriMeta?: Uint8Array,
   extraTriCount = 0,
   extraTunnelQuads?: Float32Array,
-  allowPinchedRoadSlivers = false
+  allowPinchedRoadSlivers = false,
+  skipSyntheticSidewalks = false
 ): TileRoadSurfaceIndex {
   const half = tileSizeM * 0.5;
   const gridDim = Math.max(1, Math.ceil(tileSizeM / cellSizeM));
@@ -763,7 +901,7 @@ export function buildTileRoadSurfaceIndex(
     if (segs === 0) continue;
     totalQuads += segs; // deck (asphalt or bridge)
     const r = prof.road;
-    if (!prof.isBridge && !r.tunnel && r.roadClass >= 1 && r.roadClass <= 3) {
+    if (!skipSyntheticSidewalks && !prof.isBridge && !r.tunnel && r.roadClass >= 1 && r.roadClass <= 3) {
       const mask = sidewalkSkipMasks?.[i];
       if (!mask) {
         totalQuads += segs * 2;
@@ -805,7 +943,8 @@ export function buildTileRoadSurfaceIndex(
     const segs = prof.count - 1;
     if (segs <= 0) continue;
     const deckKind = prof.isBridge ? SURFACE_KIND_BRIDGE : SURFACE_KIND_ASPHALT;
-    const hasSidewalks = !prof.isBridge && !r.tunnel && r.roadClass >= 1 && r.roadClass <= 3;
+    const hasSidewalks =
+      !skipSyntheticSidewalks && !prof.isBridge && !r.tunnel && r.roadClass >= 1 && r.roadClass <= 3;
     const mask = hasSidewalks ? sidewalkSkipMasks?.[i] : null;
     const { xs, zs, lOffX, lOffZ, rOffX, rOffZ, perpX, perpZ, leftYs, rightYs } = prof;
 
@@ -1084,6 +1223,8 @@ export class AburraRoadSurfaceManager implements DynamicSurfaceProvider {
     return this.tilesByKey.get(key);
   }
 
+  private readonly neighborScratch: RoadSurfaceSample = createRoadSurfaceSample();
+
   sampleSurfaceInPlace(
     x: number,
     z: number,
@@ -1091,13 +1232,48 @@ export class AburraRoadSurfaceManager implements DynamicSurfaceProvider {
     out: DynamicSurfaceSample
   ): boolean {
     if (!this.hasOriginRef || this.tilesByCoords.size === 0) return false;
-    const ix = Math.floor((x - this.originRefX) / this.tileSizeM);
-    const iz = Math.floor((z - this.originRefZ) / this.tileSizeM);
+    const fx = (x - this.originRefX) / this.tileSizeM;
+    const fz = (z - this.originRefZ) / this.tileSizeM;
+    const ix = Math.floor(fx);
+    const iz = Math.floor(fz);
     const tile = this.tilesByCoords.get(numericTileKey(ix, iz));
     if (!tile) return false;
 
     const ok = tile.sampleWorldInPlace(x, z, refY, this.sampleScratch);
     if (!ok) return false;
+
+    // Near a tile seam, if the owning tile fell back to terrain (no road/sidewalk/bridge hit),
+    // check adjacent mounted tiles whose road/junction/sidewalk triangles slightly cross the seam.
+    if (this.sampleScratch.kind === SURFACE_KIND_TERRAIN && this.tilesByCoords.size > 1) {
+      const localX = (fx - ix) * this.tileSizeM;
+      const localZ = (fz - iz) * this.tileSizeM;
+      const dx = localX < TILE_BORDER_SEAM_M ? -1 : localX > this.tileSizeM - TILE_BORDER_SEAM_M ? 1 : 0;
+      const dz = localZ < TILE_BORDER_SEAM_M ? -1 : localZ > this.tileSizeM - TILE_BORDER_SEAM_M ? 1 : 0;
+      if (dx !== 0 || dz !== 0) {
+        const tryNeighbor = (nix: number, niz: number): boolean => {
+          const nt = this.tilesByCoords.get(numericTileKey(nix, niz));
+          if (!nt) return false;
+          if (!nt.sampleWorldInPlace(x, z, refY, this.neighborScratch)) return false;
+          if (this.neighborScratch.kind === SURFACE_KIND_TERRAIN) return false;
+          this.sampleScratch.y = this.neighborScratch.y;
+          this.sampleScratch.nx = this.neighborScratch.nx;
+          this.sampleScratch.ny = this.neighborScratch.ny;
+          this.sampleScratch.nz = this.neighborScratch.nz;
+          this.sampleScratch.kind = this.neighborScratch.kind;
+          this.sampleScratch.roadClass = this.neighborScratch.roadClass;
+          this.sampleScratch.isBridge = this.neighborScratch.isBridge;
+          return true;
+        };
+        if (dx !== 0 && tryNeighbor(ix + dx, iz)) {
+          // matched horizontal seam neighbor
+        } else if (dz !== 0 && tryNeighbor(ix, iz + dz)) {
+          // matched vertical seam neighbor
+        } else if (dx !== 0 && dz !== 0) {
+          tryNeighbor(ix + dx, iz + dz);
+        }
+      }
+    }
+
     out.y = this.sampleScratch.y;
     out.nx = this.sampleScratch.nx;
     out.ny = this.sampleScratch.ny;

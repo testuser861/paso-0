@@ -656,6 +656,7 @@ export function triggerMotoCrashEjection(
   if (moto.occupiedBy === 'player' && player.vehicleId === moto.id) {
     moto.occupiedBy = 'none';
     player.vehicleId = null;
+    player.bodyY = moto.bodyY;
 
     // Position rider slightly forward/up over handlebars when flying forward, staying outside walls
     const spawnPushX = flyTogether
@@ -2844,6 +2845,7 @@ export function tryCarWindshieldEjection(
   veh.frontDamage = Math.min(1, veh.frontDamage + 0.35);
   veh.occupiedBy = 'none';
   player.vehicleId = null;
+  player.bodyY = veh.bodyY;
 
   const spec = getVehicleCabinBallisticSpec(veh.kind);
   const vx = lngToX(veh.lng);

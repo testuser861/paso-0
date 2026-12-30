@@ -1,0 +1,1567 @@
+{
+  "version_generador": 78,
+  "fecha": "2026-12-27",
+  "modo": "muestra",
+  "modo_vias": "clasico",
+  "experimental": true,
+  "tiles_auditados": 51,
+  "tiles_muestra_extra_puntos_control": [
+    "21_38",
+    "22_38",
+    "22_39",
+    "23_39",
+    "23_40",
+    "22_40",
+    "22_41",
+    "21_42",
+    "22_43",
+    "23_43",
+    "10_54",
+    "14_46",
+    "10_55",
+    "10_50",
+    "23_32",
+    "9_63"
+  ],
+  "duracion_s": 250,
+  "bajada_dtm": {
+    "disponible": false,
+    "tiles_con_dtm": 0,
+    "p50_m": 0,
+    "p95_m": 0,
+    "max_m": 0,
+    "por_tile": []
+  },
+  "invariantes": {
+    "I1": {
+      "valor": 65,
+      "unidad": "pts > 1 cm",
+      "pasa": false,
+      "detalle": {
+        "pares": 50,
+        "puntos": 1373,
+        "gt1cm": 65,
+        "gt2cm": 46,
+        "gt5cm": 35,
+        "maxM": 6.9443,
+        "roads_gt1cm": 19,
+        "intersections_gt1cm": 2,
+        "sidewalks_gt1cm": 36,
+        "bridges_gt1cm": 8
+      }
+    },
+    "I2": {
+      "valor": 0,
+      "unidad": "muestras",
+      "pasa": true,
+      "detalle": {
+        "muestras": 7845204,
+        "borde": 0
+      }
+    },
+    "I3": {
+      "valor": 22.1,
+      "unidad": "m²",
+      "pasa": false,
+      "detalle": {
+        "total_anden_m2": 705168.5,
+        "pct": 0.0031
+      }
+    },
+    "I4": {
+      "valor": 296.8,
+      "unidad": "m²",
+      "pasa": false,
+      "detalle": {}
+    },
+    "I5": {
+      "valor": 6325,
+      "unidad": "violaciones",
+      "pasa": false,
+      "detalle": {
+        "bocas_pata": 6953,
+        "uniones_puente": 71,
+        "uniones_anden": 7545
+      }
+    },
+    "I6": {
+      "valor": 90.09,
+      "unidad": "%",
+      "pasa": false,
+      "detalle": {
+        "ok": 43909,
+        "total": 48741
+      }
+    },
+    "I7": {
+      "valor": 14,
+      "unidad": "violaciones",
+      "pasa": false,
+      "detalle": {
+        "puente_calzada": 4,
+        "puente_agua": 0,
+        "tunel": 10,
+        "tableros_injustificados_12m": 0
+      }
+    },
+    "I8": {
+      "valor": 8,
+      "unidad": "violaciones",
+      "pasa": false,
+      "detalle": {
+        "extremos_comprobados": 71
+      }
+    },
+    "I9": {
+      "valor": 1927,
+      "unidad": "aristas",
+      "pasa": false,
+      "detalle": {}
+    },
+    "I10": {
+      "valor": 10,
+      "unidad": "violaciones",
+      "pasa": false,
+      "detalle": {
+        "muros_total": 168,
+        "alas_borde": 0,
+        "cortos_8m": 0,
+        "cruzan_superficie": 10,
+        "lejos_05m": 0
+      }
+    },
+    "I11": {
+      "valor": 1,
+      "unidad": "violaciones",
+      "pasa": false,
+      "detalle": {
+        "tris_agua": 1876,
+        "inclinados_2pct": 0,
+        "agua_sobre_calzada": 1
+      }
+    },
+    "I12": {
+      "valor": 145.08,
+      "unidad": "m²",
+      "pasa": false,
+      "detalle": {
+        "edificios_total": 11267,
+        "edificios_violando": 0,
+        "edificios_puente": 1
+      }
+    },
+    "I13": {
+      "valor": 15467,
+      "unidad": "violaciones",
+      "pasa": false,
+      "detalle": {
+        "altura_gt_5cm": 15466,
+        "clase5_en_roads": 1,
+        "muros_clase5": 0
+      }
+    },
+    "I14": {
+      "valor": 261,
+      "unidad": "violaciones",
+      "pasa": false,
+      "detalle": {
+        "nan_inf": 0,
+        "degenerados_001m2": 261,
+        "normales_abajo": 0,
+        "cruces_autointersectados": 0
+      }
+    },
+    "I15": {
+      "valor": 99.62,
+      "unidad": "%",
+      "pasa": true,
+      "detalle": {
+        "dibujada_m": 251498.7,
+        "osm_m": 252453.2
+      }
+    },
+    "I16": {
+      "valor": 0,
+      "unidad": "%",
+      "pasa": false,
+      "detalle": {
+        "ventanas_urbanas": 1077,
+        "dsm_stddev_medio_m": 2.42,
+        "nota": "Sin public/maps/aburra/net/ (usando DSM sin filtrar)"
+      }
+    }
+  },
+  "i2_puentes": {
+    "valor": 0,
+    "unidad": "muestras",
+    "detalle": {
+      "muestras": 79197,
+      "borde": 0
+    }
+  },
+  "puentes_imposibles": [
+    {
+      "groupKey": "bg_8b11dd7f7bd9e2d3",
+      "osmIds": [
+        607398845
+      ],
+      "layer": 1,
+      "cause": "pendiente excede 25% por acceso corto",
+      "maxRampSlope": 189.11,
+      "minAchievedClearanceM": 3.57,
+      "requiredClearanceM": 5.5,
+      "centerX": 5016.700000000001,
+      "centerZ": -2421.8,
+      "chainSides": [
+        {
+          "side": 0,
+          "startX": 4994,
+          "startZ": -2420.8,
+          "lengthM": 104,
+          "segmentsCrossed": 3,
+          "junctionsCrossed": 0,
+          "stopReason": "sin_conexion",
+          "stopDetail": "calle sin salida (104 m)"
+        },
+        {
+          "side": 1,
+          "startX": 4969.400000000001,
+          "startZ": -2413.9,
+          "lengthM": 20.8,
+          "segmentsCrossed": 1,
+          "junctionsCrossed": 0,
+          "stopReason": "sin_conexion",
+          "stopDetail": "calle sin salida (21 m)"
+        }
+      ],
+      "tiles": [
+        "29_31"
+      ]
+    },
+    {
+      "groupKey": "bg_9ee930c14eda3237",
+      "osmIds": [
+        1154543186
+      ],
+      "layer": 1,
+      "cause": "rampa máx. 25% no alcanza gálibo sobre agua (-1.48 m)",
+      "maxRampSlope": 25,
+      "minAchievedClearanceM": 0.02,
+      "requiredClearanceM": 5.5,
+      "centerX": -1080.7,
+      "centerZ": -6820.050000000001,
+      "chainSides": [
+        {
+          "side": 0,
+          "startX": -1146.2,
+          "startZ": -6911.200000000001,
+          "lengthM": 39.2,
+          "segmentsCrossed": 1,
+          "junctionsCrossed": 0,
+          "stopReason": "sin_conexion",
+          "stopDetail": "calle sin salida (39 m)"
+        },
+        {
+          "side": 1,
+          "startX": -1128.7,
+          "startZ": -6912.900000000001,
+          "lengthM": 307.9,
+          "segmentsCrossed": 2,
+          "junctionsCrossed": 1,
+          "stopReason": "limite_longitud",
+          "stopDetail": "alcanzó límite de cadena (250 m)"
+        }
+      ],
+      "tiles": [
+        "17_22"
+      ]
+    },
+    {
+      "groupKey": "bg_dc3047c473615ffa",
+      "osmIds": [
+        1081942170
+      ],
+      "layer": 1,
+      "cause": "rampa máx. 25% no alcanza gálibo sobre calzada (-0.52 m)",
+      "maxRampSlope": 25,
+      "minAchievedClearanceM": 4.98,
+      "requiredClearanceM": 5.5,
+      "centerX": -105.80000000000001,
+      "centerZ": -2573.7,
+      "chainSides": [
+        {
+          "side": 0,
+          "startX": -27.8,
+          "startZ": -2441,
+          "lengthM": 38.6,
+          "segmentsCrossed": 1,
+          "junctionsCrossed": 0,
+          "stopReason": "sin_conexion",
+          "stopDetail": "calle sin salida (39 m)"
+        },
+        {
+          "side": 1,
+          "startX": -21.5,
+          "startZ": -2447.1,
+          "lengthM": 375,
+          "segmentsCrossed": 4,
+          "junctionsCrossed": 1,
+          "stopReason": "cruce",
+          "stopDetail": "giro cerrado en cruce tras 375 m (mejor cos=-0.03)"
+        }
+      ],
+      "tiles": [
+        "19_31"
+      ]
+    },
+    {
+      "groupKey": "bg_dd81098ae4fe6182",
+      "osmIds": [
+        803911193
+      ],
+      "layer": 1,
+      "cause": "pendiente excede 12% por acceso corto",
+      "maxRampSlope": 321.96,
+      "minAchievedClearanceM": 5.49,
+      "requiredClearanceM": 5.5,
+      "centerX": 1525.25,
+      "centerZ": -8044.800000000001,
+      "chainSides": [
+        {
+          "side": 0,
+          "startX": 1440.1000000000001,
+          "startZ": -7694,
+          "lengthM": 818.3,
+          "segmentsCrossed": 3,
+          "junctionsCrossed": 1,
+          "stopReason": "limite_longitud",
+          "stopDetail": "alcanzó límite de cadena (400 m)"
+        },
+        {
+          "side": 1,
+          "startX": 1434,
+          "startZ": -7685.900000000001,
+          "lengthM": 109.7,
+          "segmentsCrossed": 1,
+          "junctionsCrossed": 0,
+          "stopReason": "sin_conexion",
+          "stopDetail": "calle sin salida (110 m)"
+        }
+      ],
+      "tiles": [
+        "22_20"
+      ]
+    }
+  ],
+  "puntos_control": [
+    {
+      "tile": "21_38",
+      "x": 239.6,
+      "z": 163.3,
+      "vigilados": [
+        "I4",
+        "I7"
+      ],
+      "fallan_en_radio": [
+        "I13",
+        "I15",
+        "I5",
+        "I6",
+        "I8"
+      ],
+      "vigilados_ok": true,
+      "total_violaciones_radio": 24
+    },
+    {
+      "tile": "22_38",
+      "x": -161.2,
+      "z": 195.2,
+      "vigilados": [
+        "I6",
+        "I7",
+        "I8"
+      ],
+      "fallan_en_radio": [
+        "I6"
+      ],
+      "vigilados_ok": false,
+      "total_violaciones_radio": 11
+    },
+    {
+      "tile": "22_39",
+      "x": 18.5,
+      "z": -217.3,
+      "vigilados": [
+        "I7",
+        "I8"
+      ],
+      "fallan_en_radio": [
+        "I13",
+        "I5",
+        "I6"
+      ],
+      "vigilados_ok": true,
+      "total_violaciones_radio": 36
+    },
+    {
+      "tile": "23_39",
+      "x": -220.3,
+      "z": -107.6,
+      "vigilados": [
+        "I1",
+        "I5"
+      ],
+      "fallan_en_radio": [
+        "I5",
+        "I6"
+      ],
+      "vigilados_ok": false,
+      "total_violaciones_radio": 17
+    },
+    {
+      "tile": "23_39",
+      "x": -134.2,
+      "z": -77.6,
+      "vigilados": [
+        "I3",
+        "I8"
+      ],
+      "fallan_en_radio": [
+        "I5",
+        "I6"
+      ],
+      "vigilados_ok": true,
+      "total_violaciones_radio": 19
+    },
+    {
+      "tile": "23_39",
+      "x": -163.8,
+      "z": -12.5,
+      "vigilados": [
+        "I7",
+        "I8"
+      ],
+      "fallan_en_radio": [
+        "I13",
+        "I5",
+        "I6",
+        "I8"
+      ],
+      "vigilados_ok": false,
+      "total_violaciones_radio": 50
+    },
+    {
+      "tile": "22_39",
+      "x": 218.5,
+      "z": 238.3,
+      "vigilados": [
+        "I10",
+        "I1"
+      ],
+      "fallan_en_radio": [
+        "I13",
+        "I6",
+        "I9"
+      ],
+      "vigilados_ok": true,
+      "total_violaciones_radio": 37
+    },
+    {
+      "tile": "22_39",
+      "x": 235.9,
+      "z": 248.4,
+      "vigilados": [
+        "I1"
+      ],
+      "fallan_en_radio": [
+        "I13",
+        "I6"
+      ],
+      "vigilados_ok": true,
+      "total_violaciones_radio": 25
+    },
+    {
+      "tile": "23_40",
+      "x": -226.7,
+      "z": -200.7,
+      "vigilados": [
+        "I3",
+        "I5"
+      ],
+      "fallan_en_radio": [
+        "I13",
+        "I4",
+        "I5",
+        "I6"
+      ],
+      "vigilados_ok": false,
+      "total_violaciones_radio": 25
+    },
+    {
+      "tile": "23_40",
+      "x": -91.3,
+      "z": -130.4,
+      "vigilados": [
+        "I12"
+      ],
+      "fallan_en_radio": [
+        "I9"
+      ],
+      "vigilados_ok": true,
+      "total_violaciones_radio": 6
+    },
+    {
+      "tile": "23_40",
+      "x": -89,
+      "z": -65.4,
+      "vigilados": [
+        "I3",
+        "I5"
+      ],
+      "fallan_en_radio": [
+        "I13",
+        "I15",
+        "I3",
+        "I4",
+        "I5",
+        "I6",
+        "I9"
+      ],
+      "vigilados_ok": false,
+      "total_violaciones_radio": 86
+    },
+    {
+      "tile": "22_40",
+      "x": -86.1,
+      "z": 131.5,
+      "vigilados": [
+        "I7",
+        "I12"
+      ],
+      "fallan_en_radio": [
+        "I13",
+        "I14",
+        "I15",
+        "I3",
+        "I4",
+        "I5",
+        "I6",
+        "I8",
+        "I9"
+      ],
+      "vigilados_ok": true,
+      "total_violaciones_radio": 102
+    },
+    {
+      "tile": "22_40",
+      "x": -87.5,
+      "z": 246.3,
+      "vigilados": [
+        "I4",
+        "I7"
+      ],
+      "fallan_en_radio": [
+        "I4",
+        "I5",
+        "I6",
+        "I9"
+      ],
+      "vigilados_ok": false,
+      "total_violaciones_radio": 40
+    },
+    {
+      "tile": "22_41",
+      "x": -132,
+      "z": -228.7,
+      "vigilados": [
+        "I7",
+        "I8"
+      ],
+      "fallan_en_radio": [
+        "I13",
+        "I3",
+        "I5",
+        "I6"
+      ],
+      "vigilados_ok": true,
+      "total_violaciones_radio": 90
+    },
+    {
+      "tile": "22_41",
+      "x": -157,
+      "z": -146.4,
+      "vigilados": [
+        "I7"
+      ],
+      "fallan_en_radio": [
+        "I13",
+        "I3",
+        "I5",
+        "I6",
+        "I8"
+      ],
+      "vigilados_ok": true,
+      "total_violaciones_radio": 74
+    },
+    {
+      "tile": "21_42",
+      "x": 145.7,
+      "z": -31.2,
+      "vigilados": [
+        "I3",
+        "I5"
+      ],
+      "fallan_en_radio": [
+        "I5",
+        "I6"
+      ],
+      "vigilados_ok": false,
+      "total_violaciones_radio": 14
+    },
+    {
+      "tile": "22_43",
+      "x": -187.9,
+      "z": -161.4,
+      "vigilados": [
+        "I11"
+      ],
+      "fallan_en_radio": [
+        "I5"
+      ],
+      "vigilados_ok": true,
+      "total_violaciones_radio": 9
+    },
+    {
+      "tile": "22_43",
+      "x": -134.8,
+      "z": -44.4,
+      "vigilados": [
+        "I3",
+        "I4"
+      ],
+      "fallan_en_radio": [
+        "I5",
+        "I6"
+      ],
+      "vigilados_ok": true,
+      "total_violaciones_radio": 17
+    },
+    {
+      "tile": "23_43",
+      "x": -118.6,
+      "z": -160,
+      "vigilados": [
+        "I9"
+      ],
+      "fallan_en_radio": [
+        "I6"
+      ],
+      "vigilados_ok": true,
+      "total_violaciones_radio": 1
+    },
+    {
+      "tile": "10_54",
+      "x": -170.3,
+      "z": 35.8,
+      "vigilados": [
+        "I7"
+      ],
+      "fallan_en_radio": [
+        "I6"
+      ],
+      "vigilados_ok": true,
+      "total_violaciones_radio": 4
+    },
+    {
+      "tile": "14_46",
+      "x": 142.4,
+      "z": -88.3,
+      "vigilados": [
+        "I12"
+      ],
+      "fallan_en_radio": [
+        "I15",
+        "I5",
+        "I6"
+      ],
+      "vigilados_ok": true,
+      "total_violaciones_radio": 20
+    },
+    {
+      "tile": "10_55",
+      "x": 240.7,
+      "z": -187.8,
+      "vigilados": [
+        "I10"
+      ],
+      "fallan_en_radio": [
+        "I6",
+        "I9"
+      ],
+      "vigilados_ok": true,
+      "total_violaciones_radio": 5
+    },
+    {
+      "tile": "10_50",
+      "x": -228.9,
+      "z": -204.7,
+      "vigilados": [
+        "I5"
+      ],
+      "fallan_en_radio": [
+        "I5"
+      ],
+      "vigilados_ok": false,
+      "total_violaciones_radio": 2
+    },
+    {
+      "tile": "23_32",
+      "x": -237.7,
+      "z": 190.6,
+      "vigilados": [
+        "I1",
+        "I2"
+      ],
+      "fallan_en_radio": [
+        "I1",
+        "I10",
+        "I6",
+        "I9"
+      ],
+      "vigilados_ok": false,
+      "total_violaciones_radio": 23
+    },
+    {
+      "tile": "9_63",
+      "x": 129,
+      "z": 88,
+      "vigilados": [
+        "I13"
+      ],
+      "fallan_en_radio": [
+        "I13",
+        "I5"
+      ],
+      "vigilados_ok": false,
+      "total_violaciones_radio": 5
+    }
+  ],
+  "por_tile": [
+    {
+      "tile": "10_22",
+      "i2": 0,
+      "i2_puentes": 0,
+      "i3": 0,
+      "i4": 0,
+      "i5": 150,
+      "i7": 0,
+      "i8": 0,
+      "i9": 39,
+      "i10": 0,
+      "i11": 0,
+      "i12": 0,
+      "i13": 225,
+      "i14": 4
+    },
+    {
+      "tile": "10_63",
+      "i2": 0,
+      "i2_puentes": 0,
+      "i3": 0,
+      "i4": 4.23,
+      "i5": 143,
+      "i7": 0,
+      "i8": 0,
+      "i9": 40,
+      "i10": 0,
+      "i11": 0,
+      "i12": 0,
+      "i13": 58,
+      "i14": 5
+    },
+    {
+      "tile": "11_47",
+      "i2": 0,
+      "i2_puentes": 0,
+      "i3": 0,
+      "i4": 0,
+      "i5": 33,
+      "i7": 0,
+      "i8": 0,
+      "i9": 2,
+      "i10": 0,
+      "i11": 0,
+      "i12": 0,
+      "i13": 81,
+      "i14": 1
+    },
+    {
+      "tile": "12_46",
+      "i2": 0,
+      "i2_puentes": 0,
+      "i3": 0,
+      "i4": 0.58,
+      "i5": 78,
+      "i7": 0,
+      "i8": 0,
+      "i9": 4,
+      "i10": 0,
+      "i11": 0,
+      "i12": 0,
+      "i13": 2,
+      "i14": 5
+    },
+    {
+      "tile": "13_45",
+      "i2": 0,
+      "i2_puentes": 0,
+      "i3": 0,
+      "i4": 0,
+      "i5": 84,
+      "i7": 0,
+      "i8": 0,
+      "i9": 24,
+      "i10": 0,
+      "i11": 0,
+      "i12": 0,
+      "i13": 121,
+      "i14": 3
+    },
+    {
+      "tile": "14_25",
+      "i2": 0,
+      "i2_puentes": 0,
+      "i3": 0,
+      "i4": 0,
+      "i5": 144,
+      "i7": 0,
+      "i8": 0,
+      "i9": 97,
+      "i10": 0,
+      "i11": 0,
+      "i12": 0,
+      "i13": 718,
+      "i14": 6
+    },
+    {
+      "tile": "14_48",
+      "i2": 0,
+      "i2_puentes": 0,
+      "i3": 0.8,
+      "i4": 62.8,
+      "i5": 75,
+      "i7": 0,
+      "i8": 1,
+      "i9": 13,
+      "i10": 0,
+      "i11": 0,
+      "i12": 0,
+      "i13": 233,
+      "i14": 5
+    },
+    {
+      "tile": "15_30",
+      "i2": 0,
+      "i2_puentes": 0,
+      "i3": 0,
+      "i4": 0,
+      "i5": 81,
+      "i7": 0,
+      "i8": 0,
+      "i9": 13,
+      "i10": 0,
+      "i11": 0,
+      "i12": 0,
+      "i13": 107,
+      "i14": 4
+    },
+    {
+      "tile": "15_49",
+      "i2": 0,
+      "i2_puentes": 0,
+      "i3": 0,
+      "i4": 3.12,
+      "i5": 162,
+      "i7": 0,
+      "i8": 0,
+      "i9": 1,
+      "i10": 0,
+      "i11": 0,
+      "i12": 0,
+      "i13": 331,
+      "i14": 9
+    },
+    {
+      "tile": "16_34",
+      "i2": 0,
+      "i2_puentes": 0,
+      "i3": 0,
+      "i4": 0,
+      "i5": 71,
+      "i7": 0,
+      "i8": 0,
+      "i9": 0,
+      "i10": 0,
+      "i11": 1,
+      "i12": 0,
+      "i13": 119,
+      "i14": 3
+    },
+    {
+      "tile": "17_22",
+      "i2": 0,
+      "i2_puentes": 0,
+      "i3": 0.07,
+      "i4": 8.88,
+      "i5": 81,
+      "i7": 0,
+      "i8": 0,
+      "i9": 42,
+      "i10": 0,
+      "i11": 0,
+      "i12": 144.95,
+      "i13": 427,
+      "i14": 7
+    },
+    {
+      "tile": "17_35",
+      "i2": 0,
+      "i2_puentes": 0,
+      "i3": 0.17,
+      "i4": 8.71,
+      "i5": 241,
+      "i7": 10,
+      "i8": 0,
+      "i9": 36,
+      "i10": 0,
+      "i11": 0,
+      "i12": 0,
+      "i13": 130,
+      "i14": 9
+    },
+    {
+      "tile": "18_21",
+      "i2": 0,
+      "i2_puentes": 0,
+      "i3": 0,
+      "i4": 0,
+      "i5": 91,
+      "i7": 0,
+      "i8": 0,
+      "i9": 33,
+      "i10": 0,
+      "i11": 0,
+      "i12": 0,
+      "i13": 82,
+      "i14": 5
+    },
+    {
+      "tile": "18_34",
+      "i2": 0,
+      "i2_puentes": 0,
+      "i3": 0,
+      "i4": 3.17,
+      "i5": 198,
+      "i7": 0,
+      "i8": 0,
+      "i9": 2,
+      "i10": 0,
+      "i11": 0,
+      "i12": 0,
+      "i13": 57,
+      "i14": 3
+    },
+    {
+      "tile": "18_48",
+      "i2": 0,
+      "i2_puentes": 0,
+      "i3": 0.7,
+      "i4": 3.83,
+      "i5": 134,
+      "i7": 0,
+      "i8": 0,
+      "i9": 2,
+      "i10": 0,
+      "i11": 0,
+      "i12": 0,
+      "i13": 268,
+      "i14": 8
+    },
+    {
+      "tile": "19_31",
+      "i2": 0,
+      "i2_puentes": 0,
+      "i3": 2.31,
+      "i4": 69.63,
+      "i5": 249,
+      "i7": 0,
+      "i8": 0,
+      "i9": 87,
+      "i10": 4,
+      "i11": 0,
+      "i12": 0,
+      "i13": 175,
+      "i14": 4
+    },
+    {
+      "tile": "19_45",
+      "i2": 0,
+      "i2_puentes": 0,
+      "i3": 0.66,
+      "i4": 2.61,
+      "i5": 173,
+      "i7": 0,
+      "i8": 0,
+      "i9": 14,
+      "i10": 0,
+      "i11": 0,
+      "i12": 0,
+      "i13": 307,
+      "i14": 9
+    },
+    {
+      "tile": "20_26",
+      "i2": 0,
+      "i2_puentes": 0,
+      "i3": 0,
+      "i4": 0,
+      "i5": 79,
+      "i7": 0,
+      "i8": 0,
+      "i9": 2,
+      "i10": 0,
+      "i11": 0,
+      "i12": 0,
+      "i13": 372,
+      "i14": 4
+    },
+    {
+      "tile": "20_40",
+      "i2": 0,
+      "i2_puentes": 0,
+      "i3": 0.12,
+      "i4": 0,
+      "i5": 69,
+      "i7": 0,
+      "i8": 1,
+      "i9": 0,
+      "i10": 0,
+      "i11": 0,
+      "i12": 0,
+      "i13": 22,
+      "i14": 5
+    },
+    {
+      "tile": "21_16",
+      "i2": 0,
+      "i2_puentes": 0,
+      "i3": 0,
+      "i4": 0,
+      "i5": 299,
+      "i7": 0,
+      "i8": 0,
+      "i9": 202,
+      "i10": 2,
+      "i11": 0,
+      "i12": 0,
+      "i13": 995,
+      "i14": 0
+    },
+    {
+      "tile": "21_31",
+      "i2": 0,
+      "i2_puentes": 0,
+      "i3": 7.6,
+      "i4": 0,
+      "i5": 110,
+      "i7": 0,
+      "i8": 0,
+      "i9": 45,
+      "i10": 0,
+      "i11": 0,
+      "i12": 0,
+      "i13": 464,
+      "i14": 0
+    },
+    {
+      "tile": "21_44",
+      "i2": 0,
+      "i2_puentes": 0,
+      "i3": 1.16,
+      "i4": 0,
+      "i5": 146,
+      "i7": 0,
+      "i8": 1,
+      "i9": 0,
+      "i10": 0,
+      "i11": 0,
+      "i12": 0.13,
+      "i13": 23,
+      "i14": 6
+    },
+    {
+      "tile": "22_20",
+      "i2": 0,
+      "i2_puentes": 0,
+      "i3": 0,
+      "i4": 0,
+      "i5": 178,
+      "i7": 0,
+      "i8": 1,
+      "i9": 35,
+      "i10": 0,
+      "i11": 0,
+      "i12": 0,
+      "i13": 189,
+      "i14": 4
+    },
+    {
+      "tile": "22_33",
+      "i2": 0,
+      "i2_puentes": 0,
+      "i3": 1.39,
+      "i4": 10.36,
+      "i5": 123,
+      "i7": 0,
+      "i8": 0,
+      "i9": 22,
+      "i10": 0,
+      "i11": 0,
+      "i12": 0,
+      "i13": 134,
+      "i14": 10
+    },
+    {
+      "tile": "22_46",
+      "i2": 0,
+      "i2_puentes": 0,
+      "i3": 0.05,
+      "i4": 7.49,
+      "i5": 174,
+      "i7": 4,
+      "i8": 1,
+      "i9": 52,
+      "i10": 0,
+      "i11": 0,
+      "i12": 0,
+      "i13": 346,
+      "i14": 9
+    },
+    {
+      "tile": "23_24",
+      "i2": 0,
+      "i2_puentes": 0,
+      "i3": 0.14,
+      "i4": 25.82,
+      "i5": 167,
+      "i7": 0,
+      "i8": 0,
+      "i9": 14,
+      "i10": 0,
+      "i11": 0,
+      "i12": 0,
+      "i13": 68,
+      "i14": 7
+    },
+    {
+      "tile": "23_37",
+      "i2": 0,
+      "i2_puentes": 0,
+      "i3": 0,
+      "i4": 14.16,
+      "i5": 137,
+      "i7": 0,
+      "i8": 0,
+      "i9": 27,
+      "i10": 0,
+      "i11": 0,
+      "i12": 0,
+      "i13": 118,
+      "i14": 5
+    },
+    {
+      "tile": "23_9",
+      "i2": 0,
+      "i2_puentes": 0,
+      "i3": 0,
+      "i4": 0,
+      "i5": 71,
+      "i7": 0,
+      "i8": 0,
+      "i9": 38,
+      "i10": 0,
+      "i11": 0,
+      "i12": 0,
+      "i13": 143,
+      "i14": 6
+    },
+    {
+      "tile": "24_23",
+      "i2": 0,
+      "i2_puentes": 0,
+      "i3": 0,
+      "i4": 12.35,
+      "i5": 51,
+      "i7": 0,
+      "i8": 0,
+      "i9": 14,
+      "i10": 0,
+      "i11": 0,
+      "i12": 0,
+      "i13": 240,
+      "i14": 6
+    },
+    {
+      "tile": "24_36",
+      "i2": 0,
+      "i2_puentes": 0,
+      "i3": 0,
+      "i4": 0,
+      "i5": 160,
+      "i7": 0,
+      "i8": 0,
+      "i9": 43,
+      "i10": 0,
+      "i11": 0,
+      "i12": 0,
+      "i13": 60,
+      "i14": 12
+    },
+    {
+      "tile": "24_5",
+      "i2": 0,
+      "i2_puentes": 0,
+      "i3": 0,
+      "i4": 0,
+      "i5": 102,
+      "i7": 0,
+      "i8": 0,
+      "i9": 19,
+      "i10": 0,
+      "i11": 0,
+      "i12": 0,
+      "i13": 199,
+      "i14": 4
+    },
+    {
+      "tile": "25_18",
+      "i2": 0,
+      "i2_puentes": 0,
+      "i3": 0,
+      "i4": 4.56,
+      "i5": 92,
+      "i7": 0,
+      "i8": 0,
+      "i9": 56,
+      "i10": 0,
+      "i11": 0,
+      "i12": 0,
+      "i13": 724,
+      "i14": 8
+    },
+    {
+      "tile": "25_31",
+      "i2": 0,
+      "i2_puentes": 0,
+      "i3": 0,
+      "i4": 0,
+      "i5": 110,
+      "i7": 0,
+      "i8": 0,
+      "i9": 51,
+      "i10": 0,
+      "i11": 0,
+      "i12": 0,
+      "i13": 204,
+      "i14": 5
+    },
+    {
+      "tile": "25_45",
+      "i2": 0,
+      "i2_puentes": 0,
+      "i3": 0,
+      "i4": 1.57,
+      "i5": 97,
+      "i7": 0,
+      "i8": 0,
+      "i9": 39,
+      "i10": 0,
+      "i11": 0,
+      "i12": 0,
+      "i13": 0,
+      "i14": 3
+    },
+    {
+      "tile": "26_17",
+      "i2": 0,
+      "i2_puentes": 0,
+      "i3": 0.58,
+      "i4": 6.28,
+      "i5": 72,
+      "i7": 0,
+      "i8": 0,
+      "i9": 21,
+      "i10": 0,
+      "i11": 0,
+      "i12": 0,
+      "i13": 859,
+      "i14": 7
+    },
+    {
+      "tile": "26_31",
+      "i2": 0,
+      "i2_puentes": 0,
+      "i3": 0,
+      "i4": 0.28,
+      "i5": 152,
+      "i7": 0,
+      "i8": 0,
+      "i9": 7,
+      "i10": 0,
+      "i11": 0,
+      "i12": 0,
+      "i13": 0,
+      "i14": 1
+    },
+    {
+      "tile": "26_45",
+      "i2": 0,
+      "i2_puentes": 0,
+      "i3": 0,
+      "i4": 0,
+      "i5": 123,
+      "i7": 0,
+      "i8": 0,
+      "i9": 24,
+      "i10": 0,
+      "i11": 0,
+      "i12": 0,
+      "i13": 0,
+      "i14": 3
+    },
+    {
+      "tile": "27_17",
+      "i2": 0,
+      "i2_puentes": 0,
+      "i3": 0,
+      "i4": 0,
+      "i5": 88,
+      "i7": 0,
+      "i8": 0,
+      "i9": 30,
+      "i10": 0,
+      "i11": 0,
+      "i12": 0,
+      "i13": 75,
+      "i14": 2
+    },
+    {
+      "tile": "27_30",
+      "i2": 0,
+      "i2_puentes": 0,
+      "i3": 0.58,
+      "i4": 17.15,
+      "i5": 110,
+      "i7": 0,
+      "i8": 2,
+      "i9": 7,
+      "i10": 0,
+      "i11": 0,
+      "i12": 0,
+      "i13": 277,
+      "i14": 4
+    },
+    {
+      "tile": "28_13",
+      "i2": 0,
+      "i2_puentes": 0,
+      "i3": 0,
+      "i4": 0,
+      "i5": 142,
+      "i7": 0,
+      "i8": 0,
+      "i9": 2,
+      "i10": 0,
+      "i11": 0,
+      "i12": 0,
+      "i13": 47,
+      "i14": 3
+    },
+    {
+      "tile": "28_28",
+      "i2": 0,
+      "i2_puentes": 0,
+      "i3": 0,
+      "i4": 0,
+      "i5": 101,
+      "i7": 0,
+      "i8": 0,
+      "i9": 3,
+      "i10": 0,
+      "i11": 0,
+      "i12": 0,
+      "i13": 47,
+      "i14": 4
+    },
+    {
+      "tile": "29_16",
+      "i2": 0,
+      "i2_puentes": 0,
+      "i3": 0,
+      "i4": 0,
+      "i5": 130,
+      "i7": 0,
+      "i8": 0,
+      "i9": 140,
+      "i10": 0,
+      "i11": 0,
+      "i12": 0,
+      "i13": 4,
+      "i14": 9
+    },
+    {
+      "tile": "29_31",
+      "i2": 0,
+      "i2_puentes": 0,
+      "i3": 0.48,
+      "i4": 11.44,
+      "i5": 127,
+      "i7": 0,
+      "i8": 0,
+      "i9": 18,
+      "i10": 0,
+      "i11": 0,
+      "i12": 0,
+      "i13": 525,
+      "i14": 9
+    },
+    {
+      "tile": "30_22",
+      "i2": 0,
+      "i2_puentes": 0,
+      "i3": 0,
+      "i4": 0,
+      "i5": 47,
+      "i7": 0,
+      "i8": 0,
+      "i9": 153,
+      "i10": 1,
+      "i11": 0,
+      "i12": 0,
+      "i13": 2027,
+      "i14": 1
+    },
+    {
+      "tile": "31_10",
+      "i2": 0,
+      "i2_puentes": 0,
+      "i3": 0,
+      "i4": 0,
+      "i5": 130,
+      "i7": 0,
+      "i8": 0,
+      "i9": 13,
+      "i10": 0,
+      "i11": 0,
+      "i12": 0,
+      "i13": 169,
+      "i14": 8
+    },
+    {
+      "tile": "31_32",
+      "i2": 0,
+      "i2_puentes": 0,
+      "i3": 5.26,
+      "i4": 4.22,
+      "i5": 186,
+      "i7": 0,
+      "i8": 0,
+      "i9": 61,
+      "i10": 0,
+      "i11": 0,
+      "i12": 0,
+      "i13": 775,
+      "i14": 7
+    },
+    {
+      "tile": "33_16",
+      "i2": 0,
+      "i2_puentes": 0,
+      "i3": 0,
+      "i4": 9.26,
+      "i5": 110,
+      "i7": 0,
+      "i8": 0,
+      "i9": 89,
+      "i10": 0,
+      "i11": 0,
+      "i12": 0,
+      "i13": 1206,
+      "i14": 4
+    },
+    {
+      "tile": "6_42",
+      "i2": 0,
+      "i2_puentes": 0,
+      "i3": 0,
+      "i4": 0,
+      "i5": 105,
+      "i7": 0,
+      "i8": 0,
+      "i9": 57,
+      "i10": 0,
+      "i11": 0,
+      "i12": 0,
+      "i13": 241,
+      "i14": 1
+    },
+    {
+      "tile": "8_21",
+      "i2": 0,
+      "i2_puentes": 0,
+      "i3": 0,
+      "i4": 3.45,
+      "i5": 121,
+      "i7": 0,
+      "i8": 1,
+      "i9": 68,
+      "i10": 3,
+      "i11": 0,
+      "i12": 0,
+      "i13": 476,
+      "i14": 5
+    },
+    {
+      "tile": "9_35",
+      "i2": 0,
+      "i2_puentes": 0,
+      "i3": 0.03,
+      "i4": 0,
+      "i5": 101,
+      "i7": 0,
+      "i8": 0,
+      "i9": 81,
+      "i10": 0,
+      "i11": 0,
+      "i12": 0,
+      "i13": 287,
+      "i14": 5
+    },
+    {
+      "tile": "9_67",
+      "i2": 0,
+      "i2_puentes": 0,
+      "i3": 0,
+      "i4": 0.89,
+      "i5": 127,
+      "i7": 0,
+      "i8": 0,
+      "i9": 45,
+      "i10": 0,
+      "i11": 0,
+      "i12": 0,
+      "i13": 710,
+      "i14": 4
+    }
+  ]
+}

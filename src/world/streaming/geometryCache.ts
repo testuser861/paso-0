@@ -17,7 +17,7 @@ import { TileRoadSurfaceIndex } from './roadSurfaceIndex';
  * Increment whenever `aburraGeometry.ts`, `roadJunctions.ts`, or prop placement
  * changes in a way that alters generated tile geometry or props.
  */
-export const GEOMETRY_GENERATOR_VERSION = 110;
+export const GEOMETRY_GENERATOR_VERSION = 116;
 
 export const GEOMETRY_CACHE_DB_NAME = 'aburra-geometry-cache';
 export const GEOMETRY_CACHE_STORE_NAME = 'bundles';
@@ -722,6 +722,7 @@ interface EnvelopeHeader {
     quadCount: number;
     extraTriCount: number;
     sameGraded: boolean;
+    allowPinchedRoadSlivers?: boolean;
   };
   hasJunctionDebug?: boolean;
   plantaUnificadaMeta?: {
@@ -998,6 +999,7 @@ export async function encodeGeometryBundleForCache(
       quadCount: si.quadCount,
       extraTriCount: si.extraTriCount,
       sameGraded,
+      allowPinchedRoadSlivers: Boolean(si.allowPinchedRoadSlivers),
     };
     arrays.siRawHeightsY = pushView(si.rawHeightsY, 'f32');
     if (!sameGraded) {
@@ -1193,6 +1195,7 @@ export async function decodeGeometryBundleFromCache(
         extraTriCount: sm.extraTriCount,
         triCellStarts: readChunk(header.arrays.siTriCellStarts) as Int32Array,
         triCellIndices: readChunk(header.arrays.siTriCellIndices) as Int32Array,
+        allowPinchedRoadSlivers: Boolean(sm.allowPinchedRoadSlivers),
       },
       junctionDebug: header.hasJunctionDebug
         ? {

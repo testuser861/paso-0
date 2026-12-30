@@ -269,6 +269,11 @@ import { pointInPolyXZ, segmentsIntersect2D } from './terrainGrading';
 
 export const SKIRT_MIN_CLEARANCE_M = 0.05;
 
+/** Narrow streets (< 5.5 m carriageway, e.g. 4 m service lanes or 3.6 m alleys) render as plain unmarked asphalt without painted lines. */
+export function isPlainAsphaltRoad(road: { roadClass: number; widthM: number }): boolean {
+  return road.widthM < 5.5;
+}
+
 export function appendConformedRoadRibbon(
   buf: FastLayerBuffer,
   prof: ConformedRoadProfile,
@@ -286,11 +291,30 @@ export function appendConformedRoadRibbon(
   bridgeMarkingsBuf?: FastLayerBuffer | null,
   bridgeJoinedStart = false,
   bridgeJoinedEnd = false,
-  smoothSkirts = false
+  smoothSkirts = false,
+  shoulderTrisOut?: number[],
+  shoulderMetaOut?: number[]
 ): void {
   const { road, isBridge, halfW, count, xs, zs, lOffX, lOffZ, rOffX, rOffZ, perpX, perpZ, leftYs, rightYs, dists, nxs, nys, nzs } = prof;
   const tint = road.roadClass <= 1 ? 0.94 : road.roadClass === 5 ? 1.18 : 1.0;
   const skirtTint = tint * 0.76;
+  const shoulderMetaByte = (0 & 3) | ((Math.max(0, Math.min(7, road.roadClass)) & 7) << 2);
+  const pushShoulderCollisionTri = (
+    ax: number, ay: number, az: number,
+    bx: number, by: number, bz: number,
+    cx: number, cy: number, cz: number
+  ) => {
+    if (!shoulderTrisOut || !shoulderMetaOut) return;
+    const e1x = bx - ax, e1y = by - ay, e1z = bz - az;
+    const e2x = cx - ax, e2y = cy - ay, e2z = cz - az;
+    const ny = e1z * e2x - e1x * e2z;
+    if (ny >= 0) {
+      shoulderTrisOut.push(ax, ay, az, bx, by, bz, cx, cy, cz);
+    } else {
+      shoulderTrisOut.push(ax, ay, az, cx, cy, cz, bx, by, bz);
+    }
+    shoulderMetaOut.push(shoulderMetaByte);
+  };
   const terrainGrid = gradedGrid ?? grid;
   const hasStartJ = Boolean(binding?.startJunction && binding?.startLeg);
   const hasEndJ = Boolean(binding?.endJunction && binding?.endLeg);
@@ -389,8 +413,8 @@ export function appendConformedRoadRibbon(
       const rpOutX1 = rswX1 - perpX[i + 1] * parapetThick;
       const rpOutZ1 = rswZ1 - perpZ[i + 1] * parapetThick;
 
-      // Painted lane markings on bridge deck (white edge lines + yellow dashed centerline)
-      if (bridgeMarkingsBuf && road.roadClass <= MAX_VEHICULAR_ROAD_CLASS && halfW >= 2.2) {
+      // Painted lane markings on bridge deck (white edge lines + yellow dashed centerline) — skipped on narrow unmarked roads
+      if (bridgeMarkingsBuf && !isPlainAsphaltRoad(road) && road.roadClass <= MAX_VEHICULAR_ROAD_CLASS && halfW >= 2.2) {
         const edgeInset = Math.min(0.28, halfW * 0.08);
         const lineW = 0.14;
         const mLift = 0.025;
@@ -609,25 +633,49 @@ export function appendConformedRoadRibbon(
         !skipTouchJ && !rightNearWall && !rightInt && (ry0 - tR0 > SKIRT_MIN_CLEARANCE_M || ry1 - tR1 > SKIRT_MIN_CLEARANCE_M);
 
       if (emitLeftSkirt) {
-        const lsx0 = lx0 + perpX[i] * ROAD_SKIRT_WIDTH_M;
-        const lsz0 = lz0 + perpZ[i] * ROAD_SKIRT_WIDTH_M;
-        const lsx1 = lx1 + perpX[i + 1] * ROAD_SKIRT_WIDTH_M;
-        const lsz1 = lz1 + perpZ[i + 1] * ROAD_SKIRT_WIDTH_M;
         const lsy0 = Math.max(ly0 - skirtDropM, Math.min(ly0 - 0.05, tL0 - 0.15));
         const lsy1 = Math.max(ly1 - skirtDropM, Math.min(ly1 - 0.05, tL1 - 0.15));
-        pushTri(buf, lsx0, lsy0, lsz0, lsx1, lsy1, lsz1, lx1, ly1, lz1, perpX[i] * 0.85, 0.52, perpZ[i] * 0.85, 0, v0, 0, v1, 0.12, v1, skirtTint, skirtTint, skirtTint);
-        pushTri(buf, lsx0, lsy0, lsz0, lx1, ly1, lz1, lx0, ly0, lz0, perpX[i] * 0.85, 0.52, perpZ[i] * 0.85, 0, v0, 0.12, v1, 0.12, v0, skirtTint, skirtTint, skirtTint);
+        if (swPad === 0) {
+          const lsx0 = lx0 + perpX[i] * ROAD_SKIRT_WIDTH_M;
+          const lsz0 = lz0 + perpZ[i] * ROAD_SKIRT_WIDTH_M;
+          const lsx1 = lx1 + perpX[i + 1] * ROAD_SKIRT_WIDTH_M;
+          const lsz1 = lz1 + perpZ[i + 1] * ROAD_SKIRT_WIDTH_M;
+          // Flat drivable asphalt shoulder (unmarked UV region outside left white edge line at u≈0.039)
+          pushTriSmooth(buf, lsx0, ly0, lsz0, n0x, n0y, n0z, 0.005, v0, lsx1, ly1, lsz1, n1x, n1y, n1z, 0.005, v1, lx1, ly1, lz1, n1x, n1y, n1z, 0.022, v1, tint, tint, tint);
+          pushTriSmooth(buf, lsx0, ly0, lsz0, n0x, n0y, n0z, 0.005, v0, lx1, ly1, lz1, n1x, n1y, n1z, 0.022, v1, lx0, ly0, lz0, n0x, n0y, n0z, 0.022, v0, tint, tint, tint);
+          pushShoulderCollisionTri(lsx0, ly0, lsz0, lsx1, ly1, lsz1, lx1, ly1, lz1);
+          pushShoulderCollisionTri(lsx0, ly0, lsz0, lx1, ly1, lz1, lx0, ly0, lz0);
+          // Vertical outer drop lip into terrain (prevents floating edges without creating a diagonal bevel)
+          pushTri(buf, lsx0, lsy0, lsz0, lsx1, lsy1, lsz1, lsx1, ly1, lsz1, perpX[i], 0, perpZ[i], 0.005, v0, 0.005, v1, 0.022, v1, skirtTint, skirtTint, skirtTint);
+          pushTri(buf, lsx0, lsy0, lsz0, lsx1, ly1, lsz1, lsx0, ly0, lsz0, perpX[i], 0, perpZ[i], 0.005, v0, 0.022, v1, 0.022, v0, skirtTint, skirtTint, skirtTint);
+        } else {
+          // Road has a raised sidewalk flush at the curb: drop straight down at (lx, lz) so zero asphalt clips through the sidewalk.
+          pushTri(buf, lx0, lsy0, lz0, lx1, lsy1, lz1, lx1, ly1, lz1, perpX[i], 0, perpZ[i], 0.005, v0, 0.005, v1, 0.022, v1, skirtTint, skirtTint, skirtTint);
+          pushTri(buf, lx0, lsy0, lz0, lx1, ly1, lz1, lx0, ly0, lz0, perpX[i], 0, perpZ[i], 0.005, v0, 0.022, v1, 0.022, v0, skirtTint, skirtTint, skirtTint);
+        }
       }
 
       if (emitRightSkirt) {
-        const rsx0 = rx0 - perpX[i] * ROAD_SKIRT_WIDTH_M;
-        const rsz0 = rz0 - perpZ[i] * ROAD_SKIRT_WIDTH_M;
-        const rsx1 = rx1 - perpX[i + 1] * ROAD_SKIRT_WIDTH_M;
-        const rsz1 = rz1 - perpZ[i + 1] * ROAD_SKIRT_WIDTH_M;
         const rsy0 = Math.max(ry0 - skirtDropM, Math.min(ry0 - 0.05, tR0 - 0.15));
         const rsy1 = Math.max(ry1 - skirtDropM, Math.min(ry1 - 0.05, tR1 - 0.15));
-        pushTri(buf, rx0, ry0, rz0, rx1, ry1, rz1, rsx1, rsy1, rsz1, -perpX[i] * 0.85, 0.52, -perpZ[i] * 0.85, 0.88, v0, 0.88, v1, 1, v1, skirtTint, skirtTint, skirtTint);
-        pushTri(buf, rx0, ry0, rz0, rsx1, rsy1, rsz1, rsx0, rsy0, rsz0, -perpX[i] * 0.85, 0.52, -perpZ[i] * 0.85, 0.88, v0, 1, v1, 1, v0, skirtTint, skirtTint, skirtTint);
+        if (swPad === 0) {
+          const rsx0 = rx0 - perpX[i] * ROAD_SKIRT_WIDTH_M;
+          const rsz0 = rz0 - perpZ[i] * ROAD_SKIRT_WIDTH_M;
+          const rsx1 = rx1 - perpX[i + 1] * ROAD_SKIRT_WIDTH_M;
+          const rsz1 = rz1 - perpZ[i + 1] * ROAD_SKIRT_WIDTH_M;
+          // Flat drivable asphalt shoulder (unmarked UV region outside right white edge line at u≈0.947)
+          pushTriSmooth(buf, rx0, ry0, rz0, n0x, n0y, n0z, 0.978, v0, rx1, ry1, rz1, n1x, n1y, n1z, 0.978, v1, rsx1, ry1, rsz1, n1x, n1y, n1z, 0.995, v1, tint, tint, tint);
+          pushTriSmooth(buf, rx0, ry0, rz0, n0x, n0y, n0z, 0.978, v0, rsx1, ry1, rsz1, n1x, n1y, n1z, 0.995, v1, rsx0, ry0, rsz0, n0x, n0y, n0z, 0.995, v0, tint, tint, tint);
+          pushShoulderCollisionTri(rx0, ry0, rz0, rx1, ry1, rz1, rsx1, ry1, rsz1);
+          pushShoulderCollisionTri(rx0, ry0, rz0, rsx1, ry1, rsz1, rsx0, ry0, rsz0);
+          // Vertical outer drop lip into terrain (prevents floating edges without creating a diagonal bevel)
+          pushTri(buf, rsx0, ry0, rsz0, rsx1, ry1, rsz1, rsx1, rsy1, rsz1, -perpX[i], 0, -perpZ[i], 0.978, v0, 0.978, v1, 0.995, v1, skirtTint, skirtTint, skirtTint);
+          pushTri(buf, rsx0, ry0, rsz0, rsx1, rsy1, rsz1, rsx0, rsy0, rsz0, -perpX[i], 0, -perpZ[i], 0.978, v0, 0.995, v1, 0.995, v0, skirtTint, skirtTint, skirtTint);
+        } else {
+          // Road has a raised sidewalk flush at the curb: drop straight down at (rx, rz) so zero asphalt clips through the sidewalk.
+          pushTri(buf, rx0, ry0, rz0, rx1, ry1, rz1, rx1, rsy1, rz1, -perpX[i], 0, -perpZ[i], 0.978, v0, 0.978, v1, 0.995, v1, skirtTint, skirtTint, skirtTint);
+          pushTri(buf, rx0, ry0, rz0, rx1, rsy1, rz1, rx0, rsy0, rz0, -perpX[i], 0, -perpZ[i], 0.978, v0, 0.995, v1, 0.995, v0, skirtTint, skirtTint, skirtTint);
+        }
       }
     }
   }
@@ -1411,18 +1459,25 @@ export function buildRoadAndTunnelData(
   skipExpTunnelPortals?: ReadonlyArray<{ lx: number; lz: number }> | null
 ): {
   roads: RawNonIndexedGeometryData | null;
+  plainRoads: RawNonIndexedGeometryData | null;
   footpaths: RawNonIndexedGeometryData | null;
   bridges: RawNonIndexedGeometryData | null;
   tunnelPortals: RawNonIndexedGeometryData | null;
   bridgeSidewalks: RawNonIndexedGeometryData | null;
   bridgeMarkings: RawNonIndexedGeometryData | null;
+  shoulderCollisionTris: Float32Array;
+  shoulderCollisionMeta: Uint8Array;
+  shoulderTriCount: number;
 } {
   const roadBuf = makeFastLayerBuf(2048);
+  const plainRoadBuf = makeFastLayerBuf(1024);
   const footpathBuf = makeFastLayerBuf(512);
   const bridgeBuf = makeFastLayerBuf(256);
   const portalBuf = makeFastLayerBuf(256);
   const bridgeSidewalkBuf = makeFastLayerBuf(256);
   const bridgeMarkingsBuf = makeFastLayerBuf(256);
+  const shoulderTris: number[] = [];
+  const shoulderMeta: number[] = [];
 
   for (let i = 0; i < roads.length; i++) {
     const r = roads[i];
@@ -1905,7 +1960,7 @@ export function buildRoadAndTunnelData(
       appendFootpathRibbon(footpathBuf, prof, terrainForFootpaths, tileSizeM, pedClipFn, plazaClipFn, dupSidewalkFn);
     } else {
       appendConformedRoadRibbon(
-        roadBuf,
+        isPlainAsphaltRoad(prof.road) ? plainRoadBuf : roadBuf,
         prof,
         grid,
         tileSizeM,
@@ -1921,18 +1976,24 @@ export function buildRoadAndTunnelData(
         null,
         false,
         false,
-        smoothSkirts
+        smoothSkirts,
+        shoulderTris,
+        shoulderMeta
       );
     }
   }
 
   return {
     roads: finalizeFastLayerBuf(roadBuf),
+    plainRoads: finalizeFastLayerBuf(plainRoadBuf),
     footpaths: finalizeFastLayerBuf(footpathBuf),
     bridges: finalizeFastLayerBuf(bridgeBuf),
     tunnelPortals: finalizeFastLayerBuf(portalBuf),
     bridgeSidewalks: finalizeFastLayerBuf(bridgeSidewalkBuf),
     bridgeMarkings: finalizeFastLayerBuf(bridgeMarkingsBuf),
+    shoulderCollisionTris: new Float32Array(shoulderTris),
+    shoulderCollisionMeta: new Uint8Array(shoulderMeta),
+    shoulderTriCount: shoulderMeta.length,
   };
 }
 
@@ -2311,29 +2372,32 @@ export function buildJunctionGeometryAndMarkings(
         ) {
           continue;
         }
-        const saX = ax + nx * ROAD_SKIRT_WIDTH_M;
-        const saZ = az + nz * ROAD_SKIRT_WIDTH_M;
-        const sbX = bx + nx * ROAD_SKIRT_WIDTH_M;
-        const sbZ = bz + nz * ROAD_SKIRT_WIDTH_M;
         const skirtDropM = fixWinding ? Math.max(ROAD_SKIRT_DROP_M, 2.5) : ROAD_SKIRT_DROP_M;
         const syA = Math.max(yA - skirtDropM, Math.min(yA - 0.05, tA - 0.15));
         const syB = Math.max(yB - skirtDropM, Math.min(yB - 0.05, tB - 0.15));
-        if (fixWinding) {
-          const ux = sbX - ax, uy = syB - yA, uz = sbZ - az;
-          const vx = bx - ax, vy = yB - yA, vz = bz - az;
-          const fnx = uy * vz - uz * vy;
-          const fny = uz * vx - ux * vz;
-          const fnz = ux * vy - uy * vx;
-          if (fnx * nx + fny * 0.52 + fnz * nz < 0) {
-            pushTri(juncBuf, ax, yA, az, bx, yB, bz, sbX, syB, sbZ, nx * 0.85, 0.52, nz * 0.85, 0, 0, 0.12, 0, 0.12, 1, skirtTint, skirtTint, skirtTint);
-            pushTri(juncBuf, ax, yA, az, sbX, syB, sbZ, saX, syA, saZ, nx * 0.85, 0.52, nz * 0.85, 0, 0, 0.12, 1, 0, 1, skirtTint, skirtTint, skirtTint);
+        if (!jHasSw) {
+          const saX = ax + nx * ROAD_SKIRT_WIDTH_M;
+          const saZ = az + nz * ROAD_SKIRT_WIDTH_M;
+          const sbX = bx + nx * ROAD_SKIRT_WIDTH_M;
+          const sbZ = bz + nz * ROAD_SKIRT_WIDTH_M;
+          // Flat drivable junction shoulder extending outward at exact junction deck elevation (yA, yB)
+          const topCrossY = (sbZ - az) * (bx - ax) - (sbX - ax) * (bz - az);
+          if (topCrossY >= 0) {
+            pushTri(juncBuf, ax, yA, az, sbX, yB, sbZ, bx, yB, bz, pnx, pny, pnz, ax * 0.1, az * 0.1, sbX * 0.1, sbZ * 0.1, bx * 0.1, bz * 0.1, tint, tint, tint);
+            pushTri(juncBuf, ax, yA, az, saX, yA, saZ, sbX, yB, sbZ, pnx, pny, pnz, ax * 0.1, az * 0.1, saX * 0.1, saZ * 0.1, sbX * 0.1, sbZ * 0.1, tint, tint, tint);
+            triCoords.push(ax, yA, az, sbX, yB, sbZ, bx, yB, bz, ax, yA, az, saX, yA, saZ, sbX, yB, sbZ);
+            triMeta.push(metaByte, metaByte);
           } else {
-            pushTri(juncBuf, ax, yA, az, sbX, syB, sbZ, bx, yB, bz, nx * 0.85, 0.52, nz * 0.85, 0, 0, 0.12, 1, 0.12, 0, skirtTint, skirtTint, skirtTint);
-            pushTri(juncBuf, ax, yA, az, saX, syA, saZ, sbX, syB, sbZ, nx * 0.85, 0.52, nz * 0.85, 0, 0, 0, 1, 0.12, 1, skirtTint, skirtTint, skirtTint);
+            pushTri(juncBuf, ax, yA, az, bx, yB, bz, sbX, yB, sbZ, pnx, pny, pnz, ax * 0.1, az * 0.1, bx * 0.1, bz * 0.1, sbX * 0.1, sbZ * 0.1, tint, tint, tint);
+            pushTri(juncBuf, ax, yA, az, sbX, yB, sbZ, saX, yA, saZ, pnx, pny, pnz, ax * 0.1, az * 0.1, sbX * 0.1, sbZ * 0.1, saX * 0.1, saZ * 0.1, tint, tint, tint);
+            triCoords.push(ax, yA, az, bx, yB, bz, sbX, yB, sbZ, ax, yA, az, sbX, yB, sbZ, saX, yA, saZ);
+            triMeta.push(metaByte, metaByte);
           }
+          // Vertical outer drop lip into terrain
+          pushOrientedQuad(juncBuf, saX, syA, saZ, sbX, syB, sbZ, sbX, yB, sbZ, saX, yA, saZ, nx, 0, nz, 0, 0, 0.12, 1, skirtTint, skirtTint, skirtTint);
         } else {
-          pushTri(juncBuf, ax, yA, az, sbX, syB, sbZ, bx, yB, bz, nx * 0.85, 0.52, nz * 0.85, 0, 0, 0.12, 1, 0.12, 0, skirtTint, skirtTint, skirtTint);
-          pushTri(juncBuf, ax, yA, az, saX, syA, saZ, sbX, syB, sbZ, nx * 0.85, 0.52, nz * 0.85, 0, 0, 0, 1, 0.12, 1, skirtTint, skirtTint, skirtTint);
+          // Junction has raised sidewalks flush at its outer edge: drop straight down at (ax, az)-(bx, bz) to prevent sidewalk clipping.
+          pushOrientedQuad(juncBuf, ax, syA, az, bx, syB, bz, bx, yB, bz, ax, yA, az, nx, 0, nz, 0, 0, 0.12, 1, skirtTint, skirtTint, skirtTint);
         }
       }
 
@@ -2394,6 +2458,7 @@ export function buildJunctionGeometryAndMarkings(
     for (let li = 0; li < j.legs.length; li++) {
       const leg = j.legs[li];
       if (!leg.hasStopLine && !leg.hasCrosswalk) continue;
+      if (isPlainAsphaltRoad(leg)) continue;
       const attached = legRoadMap?.get(`${j.id}:${leg.cutX.toFixed(2)}:${leg.cutZ.toFixed(2)}`) ?? null;
       if (fixWinding && !attached) continue;
       const dirX = leg.dirX;

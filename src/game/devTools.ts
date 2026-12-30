@@ -264,6 +264,7 @@ export function spawnDevVehicleInFront(
     player.lat = veh.lat;
     player.lng = veh.lng;
     player.heading = veh.heading;
+    player.bodyY = veh.bodyY;
     player.verticalY = 0;
     player.verticalVel = 0;
     player.swimming = false;
@@ -447,8 +448,10 @@ export function stepNoclipMovement(
     activeVehicle.inWater = false;
     activeVehicle.waterSubmergeTime = 0;
     player.verticalY = 0;
+    player.bodyY = nextWorldY;
   } else {
     player.verticalY = nextWorldY - nextSurfY;
+    player.bodyY = nextWorldY;
   }
 }
 
@@ -467,7 +470,10 @@ export function exitNoclipSafely(
     }
     activeVehicle.verticalVel = 0;
     player.verticalY = 0;
-  } else if ((player.verticalY ?? 0) < 0) {
-    player.verticalY = 0;
+  } else {
+    if ((player.verticalY ?? 0) < 0) {
+      player.verticalY = 0;
+    }
+    player.bodyY = undefined;
   }
 }

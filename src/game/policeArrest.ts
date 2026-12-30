@@ -566,6 +566,7 @@ export function stepPoliceArrestSequence(
     // Make sure driver is fully outside door before cuffing
     if (player.vehicleId === veh.id) {
       player.vehicleId = null;
+      player.bodyY = veh.bodyY;
       veh.occupiedBy = 'none';
       if ((veh.kind === 'police' || veh.kind === 'police_moto')) {
         veh.maxSpeed = 47;
@@ -658,6 +659,7 @@ export function stepPoliceArrestSequence(
 
   if (player.vehicleId === veh.id) {
     player.vehicleId = null;
+    player.bodyY = veh.bodyY;
     veh.occupiedBy = 'none';
     if ((veh.kind === 'police' || veh.kind === 'police_moto')) {
       veh.maxSpeed = 47;

@@ -202,6 +202,7 @@ export function startVehicleExit(
     vehicle.turnRate = 3.1;
   }
   player.vehicleId = null;
+  player.bodyY = vehicle.bodyY;
 
   const totalSpeed = Math.hypot(vehicle.speed, vehicle.lateralSpeed);
   const isMovingFast = totalSpeed >= MOVING_EXIT_MIN_SPEED;
