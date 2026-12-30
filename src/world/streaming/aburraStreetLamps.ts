@@ -108,14 +108,14 @@ export const ABURRA_LAMP_VARIANT_SPECS: Record<AburraLampVariant, AburraLampVari
   },
   ornamental: {
     armReachM: 0.0,
-    lensHeightM: 3.45,
+    lensHeightM: 4.15,
     targetReachM: 0.0,
-    coneBottomRadiusM: 2.1,
+    coneBottomRadiusM: 0.0,
     poolCX: 0.0,
-    poolRX: 4.1,
-    poolRZ: 4.1,
-    poolXMin: -4.1,
-    poolXMax: 4.1,
+    poolRX: 8.2,
+    poolRZ: 8.2,
+    poolXMin: -8.2,
+    poolXMax: 8.2,
   },
 };
 

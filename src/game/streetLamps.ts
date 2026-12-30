@@ -338,3 +338,19 @@ export function computeStreetSpotLightFade(
   const t = 1 - (dist - fadeStartM) / (fadeEndM - fadeStartM);
   return t * t * (3 - 2 * t);
 }
+
+/**
+ * Smoothly fades a pooled dynamic SpotLight down to 0 as its distance approaches the
+ * closest excluded competitor lamp (`competitorDistSq`), preventing 1-frame brightness
+ * pop-in when lights swap inside dense clusters such as plazas and parks.
+ */
+export function computeStreetSpotLightCompetitionFade(
+  distSq: number,
+  competitorDistSq: number,
+  bandM = 4.5
+): number {
+  if (!Number.isFinite(competitorDistSq)) return 1;
+  const competitorDist = Math.sqrt(Math.max(0, competitorDistSq));
+  if (distSq >= competitorDistSq) return 0;
+  return computeStreetSpotLightFade(distSq, Math.max(0, competitorDist - bandM), competitorDist);
+}

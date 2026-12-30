@@ -46,6 +46,28 @@ export const PARQUE_MONUMENTS: ReadonlyArray<{
 ];
 
 /**
+ * Curated cast-iron lantern posts (`faroles`) lining the gazebo ring and all 4 axial walkways
+ * of Parque Principal de Caldas, injected as real functional `ornamental` streetlamps.
+ */
+export const PARQUE_PRINCIPAL_LAMPS: ReadonlyArray<ParkPointUW> = [
+  // Inner gazebo ring diagonals
+  { u: -6.2, w: -10.2 },
+  { u: 6.2, w: -10.2 },
+  { u: -6.2, w: 10.2 },
+  { u: 6.2, w: 10.2 },
+  // East/West inner walkway flanks
+  { u: -11.2, w: -4.6 },
+  { u: 11.2, w: -4.6 },
+  { u: -11.2, w: 4.6 },
+  { u: 11.2, w: 4.6 },
+  // Outer cardinal walkway entrances
+  { u: -20.8, w: 0.0 },
+  { u: 20.8, w: 0.0 },
+  { u: 0.0, w: -21.2 },
+  { u: 0.0, w: 21.0 },
+];
+
+/**
  * Curated lush shade trees, araucarias, bearded Washingtonia fan palms, royal palms & shrubs
  * planted inside the raised planter beds and tree rings (matching the 3 real photos of Parque
  * Principal de Caldas), keeping all 4 axial walkways straight to the central gazebo unobstructed.

@@ -10,6 +10,7 @@ import {
   type BuildingLightingUniforms,
 } from './worldShaderEnhancer';
 import { createAburraPropGeometries, type AburraPropGeometries } from './aburraPropModels';
+import { createLampPoolLightmap, type LampPoolLightmap } from './lampPoolLightmap';
 
 /**
  * Shared material bundle consumed by AburraStreamingWorld across all tiles and supertiles.
@@ -44,6 +45,7 @@ export interface AburraMaterialBundle {
   lampBulbCool?: THREE.Material;
   lampCone?: THREE.Material;
   lampPool?: THREE.Material;
+  lampPoolLightmap?: LampPoolLightmap;
   signalTrim?: THREE.Material;
   signalLens?: THREE.Material;
   // Lightweight Lambert/opaque materials for distant `mid` tiles (>= 750m away)
@@ -106,6 +108,8 @@ export function createAburraWorldMaterials(
     nightBlendUniform,
     rainWetnessUniform
   );
+  const lampPoolLightmap = track(createLampPoolLightmap());
+  const lampLightmapUniforms = lampPoolLightmap.uniforms;
 
   // Terrain & coarse base terrain share the exact world shader variant and grass textures
   const terrain = track(
@@ -122,7 +126,7 @@ export function createAburraWorldMaterials(
         polygonOffsetFactor: 4,
         polygonOffsetUnits: 4,
       }),
-      { cavityAo: 0.24, vertexAoIndirectBoost: 0.28, nightBlendUniform }
+      { cavityAo: 0.24, vertexAoIndirectBoost: 0.28, nightBlendUniform, lampLightmap: lampLightmapUniforms }
     )
   );
 
@@ -163,6 +167,7 @@ export function createAburraWorldMaterials(
         asphaltWetFresnel: true,
         wetnessUniform: rainWetnessUniform,
         nightBlendUniform,
+        lampLightmap: lampLightmapUniforms,
       }
     )
   );
@@ -191,6 +196,7 @@ export function createAburraWorldMaterials(
         asphaltWetFresnel: true,
         wetnessUniform: rainWetnessUniform,
         nightBlendUniform,
+        lampLightmap: lampLightmapUniforms,
       }
     )
   );
@@ -211,6 +217,7 @@ export function createAburraWorldMaterials(
         cavityAo: 0.08,
         vertexAoIndirectBoost: 0.12,
         nightBlendUniform,
+        lampLightmap: lampLightmapUniforms,
       }
     )
   );
@@ -236,6 +243,7 @@ export function createAburraWorldMaterials(
         asphaltWetFresnel: true,
         wetnessUniform: rainWetnessUniform,
         nightBlendUniform,
+        lampLightmap: lampLightmapUniforms,
       }
     )
   );
@@ -252,7 +260,13 @@ export function createAburraWorldMaterials(
         roughness: 0.86,
         metalness: 0.02,
       }),
-      { cavityAo: 0.34, vertexAoIndirectBoost: 0.42, nightBlendUniform }
+      {
+        cavityAo: 0.34,
+        vertexAoIndirectBoost: 0.42,
+        nightBlendUniform,
+        lampLightmap: lampLightmapUniforms,
+        lampLightmapMode: 'volume',
+      }
     )
   );
 
@@ -342,7 +356,13 @@ export function createAburraWorldMaterials(
         roughness: 0.88,
         metalness: 0.02,
       }),
-      { cavityAo: 0.34, vertexAoIndirectBoost: 0.42, nightBlendUniform }
+      {
+        cavityAo: 0.34,
+        vertexAoIndirectBoost: 0.42,
+        nightBlendUniform,
+        lampLightmap: lampLightmapUniforms,
+        lampLightmapMode: 'volume',
+      }
     )
   );
 
@@ -360,7 +380,7 @@ export function createAburraWorldMaterials(
         polygonOffsetFactor: 2,
         polygonOffsetUnits: 2,
       }),
-      { cavityAo: 0.20, vertexAoIndirectBoost: 0.24, nightBlendUniform }
+      { cavityAo: 0.20, vertexAoIndirectBoost: 0.24, nightBlendUniform, lampLightmap: lampLightmapUniforms }
     )
   );
 
@@ -380,7 +400,7 @@ export function createAburraWorldMaterials(
         polygonOffsetFactor: -1,
         polygonOffsetUnits: -1,
       }),
-      { cavityAo: 0.24, vertexAoIndirectBoost: 0.3, nightBlendUniform }
+      { cavityAo: 0.24, vertexAoIndirectBoost: 0.3, nightBlendUniform, lampLightmap: lampLightmapUniforms }
     )
   );
 
@@ -401,7 +421,7 @@ export function createAburraWorldMaterials(
         polygonOffsetFactor: -3,
         polygonOffsetUnits: -3,
       }),
-      { cavityAo: 0.30, vertexAoIndirectBoost: 0.45, nightBlendUniform }
+      { cavityAo: 0.30, vertexAoIndirectBoost: 0.45, nightBlendUniform, lampLightmap: lampLightmapUniforms }
     )
   );
 
@@ -409,13 +429,25 @@ export function createAburraWorldMaterials(
   const treeTrunk = track(
     enhanceWorldStandardMaterial(
       new THREE.MeshStandardMaterial({ color: 0x5c3a21, vertexColors: true, roughness: 0.9 }),
-      { cavityAo: 0.3, vertexAoIndirectBoost: 0.35, nightBlendUniform }
+      {
+        cavityAo: 0.3,
+        vertexAoIndirectBoost: 0.35,
+        nightBlendUniform,
+        lampLightmap: lampLightmapUniforms,
+        lampLightmapMode: 'volume',
+      }
     )
   );
   const treeCrown = track(
     enhanceWorldStandardMaterial(
       new THREE.MeshStandardMaterial({ color: 0xffffff, vertexColors: true, roughness: 0.84 }),
-      { cavityAo: 0.42, vertexAoIndirectBoost: 0.48, nightBlendUniform }
+      {
+        cavityAo: 0.42,
+        vertexAoIndirectBoost: 0.48,
+        nightBlendUniform,
+        lampLightmap: lampLightmapUniforms,
+        lampLightmapMode: 'volume',
+      }
     )
   );
   const iron = track(
@@ -696,6 +728,7 @@ export function createAburraWorldMaterials(
         useStyleAttribute: true,
         weathering: true,
         lighting: buildingLighting,
+        lampLightmap: lampLightmapUniforms,
       }
     )
   );
@@ -720,6 +753,7 @@ export function createAburraWorldMaterials(
         useStyleAttribute: false,
         weathering: false,
         lighting: buildingLighting,
+        lampLightmap: lampLightmapUniforms,
       }
     )
   );
@@ -744,6 +778,7 @@ export function createAburraWorldMaterials(
         useStyleAttribute: false,
         weathering: false,
         lighting: buildingLighting,
+        lampLightmap: lampLightmapUniforms,
       }
     )
   );
@@ -914,6 +949,7 @@ export function createAburraWorldMaterials(
     lampBulbCool,
     lampCone,
     lampPool,
+    lampPoolLightmap,
     signalTrim,
     signalLens,
     midTerrain,
@@ -934,31 +970,34 @@ export function createAburraWorldMaterials(
       let lastRainBucket = -1;
       return (timeSec: number, nightAmount: number, rainAmount: number) => {
         waterTimeUniform.value = timeSec;
-        const nightBucket = Math.round(nightAmount * 50);
-        const rainBucket = Math.round(rainAmount * 50);
+        const nightBucket = Math.round(nightAmount * 250);
+        const rainBucket = Math.round(rainAmount * 250);
         const nightChanged = nightBucket !== lastNightBucket;
         const rainChanged = rainBucket !== lastRainBucket;
         if (nightChanged || rainChanged) {
           lastNightBucket = nightBucket;
           nightBlendUniform.value = nightAmount;
-          const bulbEmissive = 0.35 + nightAmount * 3.65 + rainAmount * 0.7;
+          const nightEase = nightAmount * nightAmount * (3 - 2 * nightAmount);
+          const rainEase = rainAmount * rainAmount * (3 - 2 * rainAmount);
+          const bulbEmissive = 0.35 + nightEase * 3.65 + rainEase * 0.7;
           lampBulb.emissiveIntensity = bulbEmissive;
           lampBulbCool.emissiveIntensity = bulbEmissive * 1.05;
-          const coneOpacity = Math.min(0.24, nightAmount * 0.19 + rainAmount * 0.065);
+          const coneOpacity = Math.min(0.24, nightEase * 0.19 + rainEase * 0.065);
           lampConeOpacityUniform.value = coneOpacity;
           lampCone.visible = coneOpacity > 0.005;
-          const poolOpacity = Math.min(0.42, nightAmount * 0.34 + rainAmount * 0.11);
+          const poolOpacity = Math.min(0.46, nightEase * 0.38 + rainEase * 0.12);
           lampPoolOpacityUniform.value = poolOpacity;
-          lampPool.visible = poolOpacity > 0.005;
+          lampPool.visible = false;
+          lampPoolLightmap.setOpacity(poolOpacity);
 
-          const dryRoadEnv = 0.20 * (1 - nightAmount * 0.55);
-          const roadEnv = dryRoadEnv + rainAmount * (0.46 - dryRoadEnv);
+          const dryRoadEnv = 0.20 * (1 - nightEase * 0.55);
+          const roadEnv = dryRoadEnv + rainEase * (0.46 - dryRoadEnv);
           roads.envMapIntensity = roadEnv;
           intersections.envMapIntensity = roadEnv;
           bridges.envMapIntensity = roadEnv;
 
-          const dryWalkEnv = 0.16 * (1 - nightAmount * 0.55);
-          const walkEnv = dryWalkEnv + rainAmount * (0.95 - dryWalkEnv);
+          const dryWalkEnv = 0.16 * (1 - nightEase * 0.55);
+          const walkEnv = dryWalkEnv + rainEase * (0.95 - dryWalkEnv);
           sidewalks.envMapIntensity = walkEnv;
           plazas.envMapIntensity = walkEnv;
         }
@@ -987,6 +1026,7 @@ export function createAburraWorldMaterials(
       if (Math.abs(lampPoolFadeEndUniform.value - poolEnd) >= 0.5) {
         lampPoolFadeEndUniform.value = poolEnd;
       }
+      lampPoolLightmap.setFadeRange(poolStart, poolEnd);
     },
     setAnisotropy(anisotropy: number) {
       textures.setAnisotropy(anisotropy);

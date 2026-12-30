@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { getSharedCarBodyMirrorUniforms } from './carBodyMirror3d';
+import type { LampPoolLightmapUniforms } from './lampPoolLightmap';
 
 export interface WorldMaterialEnhancerOptions {
   /** Strength of sky-hemisphere indirect cavity AO on vertical/recessed faces (0..0.55) */
@@ -12,6 +13,10 @@ export interface WorldMaterialEnhancerOptions {
   wetnessUniform?: { value: number };
   /** Shared night blend uniform (0..1) that relaxes indirect AO at night so dark facades remain legible */
   nightBlendUniform?: { value: number };
+  /** Optional shared ground-projected streetlamp lightmap (eliminates floating pool overlays & clipping) */
+  lampLightmap?: LampPoolLightmapUniforms;
+  /** Sampling mode: 'ground' restricts to upward decks (roads/plazas); 'volume' bathes vertical/low 3D surfaces (walls/benches/trunks) */
+  lampLightmapMode?: 'ground' | 'volume';
 }
 
 /**
@@ -60,6 +65,119 @@ export interface BuildingMaterialEnhancerOptions {
   weathering?: boolean;
   /** Shared live GI uniforms */
   lighting: BuildingLightingUniforms;
+  /** Optional shared streetlamp lightmap sampled in 3D volume mode for walls, trim, benches, gazebo, and low roofs */
+  lampLightmap?: LampPoolLightmapUniforms;
+}
+
+function attachLampLightmapUniforms(
+  uniforms: Record<string, THREE.IUniform>,
+  lampLightmap: LampPoolLightmapUniforms
+): void {
+  uniforms.tLampPool = lampLightmap.tLampPool;
+  uniforms.tLampHeight = lampLightmap.tLampHeight;
+  uniforms.uLampMapOrigin = lampLightmap.uLampMapOrigin;
+  uniforms.uLampMapInvSize = lampLightmap.uLampMapInvSize;
+  uniforms.uLampMapRes = lampLightmap.uLampMapRes;
+  uniforms.uLampMapBaseY = lampLightmap.uLampMapBaseY;
+  uniforms.uLampMapOpacity = lampLightmap.uLampMapOpacity;
+  uniforms.uLampMapFadeStart = lampLightmap.uLampMapFadeStart;
+  uniforms.uLampMapFadeEnd = lampLightmap.uLampMapFadeEnd;
+  uniforms.uLampMapColor = lampLightmap.uLampMapColor;
+  uniforms.uLampMapCoreColor = lampLightmap.uLampMapCoreColor;
+}
+
+function buildLampLightmapDeclarations(): string {
+  return (
+    'uniform sampler2D tLampPool;\n' +
+    'uniform sampler2D tLampHeight;\n' +
+    'uniform vec2 uLampMapOrigin;\n' +
+    'uniform float uLampMapInvSize;\n' +
+    'uniform float uLampMapRes;\n' +
+    'uniform float uLampMapBaseY;\n' +
+    'uniform float uLampMapOpacity;\n' +
+    'uniform float uLampMapFadeStart;\n' +
+    'uniform float uLampMapFadeEnd;\n' +
+    'uniform vec3 uLampMapColor;\n' +
+    'uniform vec3 uLampMapCoreColor;\n' +
+    'float caldasDecodeLampY(vec2 rg) {\n' +
+    '  float hi = floor(rg.r * 255.0 + 0.5);\n' +
+    '  float lo = floor(rg.g * 255.0 + 0.5);\n' +
+    '  float raw = hi * 256.0 + lo;\n' +
+    '  return raw < 0.5 ? -99999.0 : (uLampMapBaseY + (raw - 1.0) * 0.03125);\n' +
+    '}\n'
+  );
+}
+
+function buildLampLightmapSampleBlock(
+  worldPosExpr: string,
+  worldNormExpr: string,
+  mode: 'ground' | 'volume'
+): string {
+  const isVolume = mode === 'volume';
+  const gateCode = isVolume
+    ? 'float lmDirGate = mix(0.58, 1.0, clamp(lmWorldN.y * 0.5 + 0.5, 0.0, 1.0));'
+    : 'float lmDirGate = smoothstep(0.32, 0.72, lmWorldN.y);';
+  const bandCode = isVolume
+    ? `float b0 = y0 < -9000.0 ? 0.0 : (dy0 >= 0.0 ? (1.0 - smoothstep(3.8, 8.2, dy0)) : (1.0 - smoothstep(0.60, 1.0, -dy0 / 1.85)));
+       float b1 = y1 < -9000.0 ? 0.0 : (dy1 >= 0.0 ? (1.0 - smoothstep(3.8, 8.2, dy1)) : (1.0 - smoothstep(0.60, 1.0, -dy1 / 1.85)));`
+    : `float b0 = y0 < -9000.0 ? 0.0 : (1.0 - smoothstep(0.60, 1.0, dy0 >= 0.0 ? dy0 / 1.55 : -dy0 / 1.85));
+       float b1 = y1 < -9000.0 ? 0.0 : (1.0 - smoothstep(0.60, 1.0, dy1 >= 0.0 ? dy1 / 1.55 : -dy1 / 1.85));`;
+  const surfCode = isVolume
+    ? `vec3 lmSurf = diffuseColor.rgb * 1.65 + vec3(0.10);
+       reflectedLight.directDiffuse += lmCol * lmSurf * lmAmt * 1.24;
+       if (uWetness > 0.01) {
+         reflectedLight.indirectSpecular += lmCol * lmAmt * uWetness * 0.10;
+       }`
+    : `vec3 lmSurf = mix(vec3(0.45), diffuseColor.rgb * 2.25 + vec3(0.18), 0.56);
+       reflectedLight.directDiffuse += lmCol * lmSurf * lmAmt * 1.45;
+       if (uWetness > 0.01) {
+         reflectedLight.indirectSpecular += lmCol * lmAmt * uWetness * 0.18;
+       }`;
+
+  return `
+    if (uLampMapOpacity > 0.005) {
+      vec3 lmWorldN = normalize(${worldNormExpr});
+      ${gateCode}
+      if (lmDirGate > 0.01) {
+        vec3 lmToCam = cameraPosition - ${worldPosExpr};
+        float lmDistSq = dot(lmToCam, lmToCam);
+        float lmFadeEndSq = uLampMapFadeEnd * uLampMapFadeEnd;
+        if (lmDistSq < lmFadeEndSq) {
+          vec2 lmUv = (${worldPosExpr}.xz - uLampMapOrigin) * uLampMapInvSize;
+          if (lmUv.x > 0.0 && lmUv.x < 1.0 && lmUv.y > 0.0 && lmUv.y < 1.0) {
+            vec2 lmFc = lmUv * uLampMapRes - 0.5;
+            vec2 lmBase = floor(lmFc);
+            vec2 lmF = lmFc - lmBase;
+            float lmInvRes = 1.0 / uLampMapRes;
+            float lmGlow = 0.0;
+            float lmCore = 0.0;
+            for (int j = 0; j < 2; j++) {
+              float wj = j == 0 ? (1.0 - lmF.y) : lmF.y;
+              for (int i = 0; i < 2; i++) {
+                float bw = (i == 0 ? (1.0 - lmF.x) : lmF.x) * wj;
+                vec2 tuv = clamp((lmBase + vec2(float(i), float(j)) + 0.5) * lmInvRes, 0.0, 1.0);
+                vec4 tp = texture2D(tLampPool, tuv);
+                vec4 th = texture2D(tLampHeight, tuv);
+                float y0 = caldasDecodeLampY(th.rg);
+                float y1 = caldasDecodeLampY(th.ba);
+                float dy0 = ${worldPosExpr}.y - y0;
+                float dy1 = ${worldPosExpr}.y - y1;
+                ${bandCode}
+                lmGlow += (tp.r * b0 + tp.b * b1) * bw;
+                lmCore += max(tp.g * b0, tp.a * b1) * bw;
+              }
+            }
+            if (lmGlow > 0.004) {
+              float lmCamFade = 1.0 - smoothstep(uLampMapFadeStart, uLampMapFadeEnd, sqrt(lmDistSq));
+              float lmAmt = min(lmGlow, 1.0) * uLampMapOpacity * lmCamFade * lmDirGate;
+              vec3 lmCol = mix(uLampMapColor, uLampMapCoreColor, clamp(lmCore * 0.60, 0.0, 1.0));
+              ${surfCode}
+            }
+          }
+        }
+      }
+    }
+  `;
 }
 
 /**
@@ -80,9 +198,14 @@ export function enhanceWorldStandardMaterial(
   const asphaltWet = opts.asphaltWetFresnel ?? false;
   const wetnessUniform = opts.wetnessUniform ?? { value: 0 };
   const nightBlendUniform = opts.nightBlendUniform ?? { value: 0 };
+  const lampLightmap = opts.lampLightmap ?? null;
+  const lampLightmapMode = opts.lampLightmapMode ?? 'ground';
+  const hasLampMap = lampLightmap !== null;
+  const needsWorldVarying = asphaltWet || hasLampMap;
 
   const sharedMirror = asphaltWet ? getSharedCarBodyMirrorUniforms() : null;
-  const cacheKey = `caldas-world-ao-v5:${cavityAo.toFixed(2)}:${vertexAoBoost.toFixed(2)}:${asphaltWet ? 1 : 0}`;
+  const lampCacheTag = hasLampMap ? (lampLightmapMode === 'volume' ? 2 : 1) : 0;
+  const cacheKey = `caldas-world-ao-v7:${cavityAo.toFixed(2)}:${vertexAoBoost.toFixed(2)}:${asphaltWet ? 1 : 0}:${lampCacheTag}`;
   mat.customProgramCacheKey = () => cacheKey;
 
   mat.onBeforeCompile = (shader) => {
@@ -98,14 +221,17 @@ export function enhanceWorldStandardMaterial(
       shader.uniforms.uCarMirrorSkyTop = sharedMirror.uCarMirrorSkyTop;
       shader.uniforms.uCarMirrorSkyHorizon = sharedMirror.uCarMirrorSkyHorizon;
     }
+    if (lampLightmap) {
+      attachLampLightmapUniforms(shader.uniforms, lampLightmap);
+    }
 
     const vertHeader =
       'varying vec3 vCaldasSkyUpView;\n' +
-      (asphaltWet
+      (needsWorldVarying
         ? 'varying vec3 vCaldasRoadWorldPos;\nvarying vec3 vCaldasRoadWorldNorm;\n'
         : '');
 
-    const vertBody = asphaltWet
+    const vertBody = needsWorldVarying
       ? `#include <begin_vertex>
         vCaldasSkyUpView = normalize((viewMatrix * vec4(0.0, 1.0, 0.0, 0.0)).xyz);
         vec4 caldasRoadWp = vec4(transformed, 1.0);
@@ -128,16 +254,18 @@ export function enhanceWorldStandardMaterial(
       'uniform float uVertexAoBoost;\n' +
       'uniform float uWetness;\n' +
       'uniform float uNightBlend;\n' +
+      (needsWorldVarying
+        ? 'varying vec3 vCaldasRoadWorldPos;\nvarying vec3 vCaldasRoadWorldNorm;\n'
+        : '') +
       (asphaltWet
-        ? 'varying vec3 vCaldasRoadWorldPos;\n' +
-          'varying vec3 vCaldasRoadWorldNorm;\n' +
-          'uniform sampler2D tCarMirror;\n' +
+        ? 'uniform sampler2D tCarMirror;\n' +
           'uniform mat4 uCarMirrorViewProj;\n' +
           'uniform float uCarMirrorStrength;\n' +
           'uniform vec2 uCarMirrorTexel;\n' +
           'uniform vec3 uCarMirrorSkyTop;\n' +
           'uniform vec3 uCarMirrorSkyHorizon;\n'
-        : '');
+        : '') +
+      (hasLampMap ? buildLampLightmapDeclarations() : '');
 
     const fragHook = `
       #include <lights_fragment_end>
@@ -269,6 +397,15 @@ export function enhanceWorldStandardMaterial(
         `
             : ''
         }
+        ${
+          hasLampMap
+            ? buildLampLightmapSampleBlock(
+                'vCaldasRoadWorldPos',
+                'vCaldasRoadWorldNorm',
+                lampLightmapMode
+              )
+            : ''
+        }
       }
     `;
 
@@ -317,8 +454,10 @@ export function enhanceBuildingMaterial(
   const useStyleAttr = opts.useStyleAttribute ?? false;
   const weathering = opts.weathering ?? true;
   const L = opts.lighting;
+  const lampLightmap = opts.lampLightmap ?? null;
+  const hasLampMap = lampLightmap !== null;
 
-  const cacheKey = `caldas-bldg-gi-v3:${cavityAo.toFixed(2)}:${vertexAoBoost.toFixed(2)}:${groundBounce.toFixed(2)}:${microBump.toFixed(2)}:${useStyleAttr ? 1 : 0}:${weathering ? 1 : 0}`;
+  const cacheKey = `caldas-bldg-gi-v4:${cavityAo.toFixed(2)}:${vertexAoBoost.toFixed(2)}:${groundBounce.toFixed(2)}:${microBump.toFixed(2)}:${useStyleAttr ? 1 : 0}:${weathering ? 1 : 0}:${hasLampMap ? 1 : 0}`;
   mat.customProgramCacheKey = () => cacheKey;
 
   const needsProceduralHelpers = microBump > 0.001 || weathering;
@@ -336,6 +475,9 @@ export function enhanceBuildingMaterial(
     shader.uniforms.uNightBlend = L.uNightBlend;
     shader.uniforms.uWetness = L.uWetness;
     shader.uniforms.uTwilight = L.uTwilight;
+    if (lampLightmap) {
+      attachLampLightmapUniforms(shader.uniforms, lampLightmap);
+    }
 
     const vertDecl =
       (useStyleAttr ? 'attribute vec2 aMatParams;\n' : '') +
@@ -439,6 +581,7 @@ export function enhanceBuildingMaterial(
       uniform float uNightBlend;
       uniform float uWetness;
       uniform float uTwilight;
+      ${hasLampMap ? buildLampLightmapDeclarations() : ''}
       ${proceduralHelpers}
       ${archHeightHelper}
     `;
@@ -611,6 +754,11 @@ export function enhanceBuildingMaterial(
         reflectedLight.indirectSpecular *= mix(0.62, 1.12 - cNight * 0.40, skyUp);
         if (cFresnel > 0.002) {
           reflectedLight.indirectSpecular += skyIrradiance * cFresnel * dampGlint * (0.55 + cDay * 0.45);
+        }
+        ${
+          hasLampMap
+            ? buildLampLightmapSampleBlock('vCaldasBldgWorldPos', 'vCaldasBldgWorldNormal', 'volume')
+            : ''
         }
       }`
     );

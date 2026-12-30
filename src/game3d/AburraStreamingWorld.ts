@@ -14,6 +14,7 @@ import {
   shouldShowTileStreetFurniture,
 } from './aburraPerf';
 import {
+  computeStreetSpotLightCompetitionFade,
   computeStreetSpotLightFade,
   selectClosestStreetLampsInPlace,
   type StreetLampPlacement,
@@ -559,8 +560,9 @@ export class AburraStreamingWorld {
   private readonly lampSpotPool: THREE.SpotLight[] = [];
   private readonly lampSpotTargets: THREE.Object3D[] = [];
   private readonly activeStreetLampsCache: StreetLampPlacement[] = [];
-  private readonly bestLampIdx = new Int32Array(6);
-  private readonly bestLampDistSq = new Float64Array(6);
+  private readonly bestLampIdx = new Int32Array(7);
+  private readonly bestLampDistSq = new Float64Array(7);
+  private lastLampFound = 0;
   private streetLampCacheDirty = false;
   private lastLampActive = false;
   private lastLampAllZero = true;
@@ -777,9 +779,9 @@ export class AburraStreamingWorld {
     this.rootGroup.updateMatrix();
     this.scene.add(this.rootGroup);
 
-    // Pool of unshadowed downward-aimed SpotLights attached to closest streetlamps at night/rain
+    // Pool of unshadowed soft wide SpotLights providing subtle accent highlights over the universal 3D lamp lightmap
     for (let i = 0; i < 6; i++) {
-      const spot = new THREE.SpotLight(0xffd691, 0, 32, 1.02, 0.82, 1.5);
+      const spot = new THREE.SpotLight(0xffd691, 0, 38, 1.18, 0.90, 1.5);
       spot.castShadow = false;
       spot.matrixAutoUpdate = false;
       const tgt = new THREE.Object3D();
@@ -1908,9 +1910,14 @@ export class AburraStreamingWorld {
           bucketOrigIdx[v].push(i);
         }
 
-        // Prefer road-mesh-conformed pools (1 merged draw call per tile) draped onto the actual
-        // rendered roads, intersections, bridges, sidewalks, plazas, footpaths, green & terrain.
-        if (poolMat && lampPoolSurfaces) {
+        const lampLightmap = this.materials.lampPoolLightmap ?? null;
+        const usingLightmapPools = lampLightmap !== null;
+        if (lampLightmap) {
+          lampLightmap.setTileLamps(key, tile.centerX, tile.centerZ, props.streetLamps);
+        }
+
+        // Legacy fallback overlay pools are only built when no ground-projected lightmap is provided
+        if (!usingLightmapPools && poolMat && lampPoolSurfaces) {
           const conformed = buildConformedLampPoolGeometryData(
             props.streetLamps,
             lampPoolSurfaces,
@@ -1945,7 +1952,7 @@ export class AburraStreamingWorld {
           items: ReadonlyArray<TileOrientedPropInstance>,
           meshName: string
         ): THREE.InstancedMesh | null => {
-          if (usingConformedPools || !poolMat || items.length === 0) return null;
+          if (usingLightmapPools || usingConformedPools || !poolMat || items.length === 0) return null;
           if (!geo.getAttribute('aPoolOn')) {
             const vCount = geo.attributes.position.count;
             geo.setAttribute('aPoolOn', new THREE.BufferAttribute(new Float32Array(vCount).fill(1), 1));
@@ -1983,7 +1990,7 @@ export class AburraStreamingWorld {
           poleMat: THREE.Material,
           bulbGeo: THREE.BufferGeometry,
           bulbMat: THREE.Material,
-          coneGeo: THREE.BufferGeometry,
+          coneGeo: THREE.BufferGeometry | null,
           poolSwGeo: THREE.BufferGeometry | null,
           poolFlatGeo: THREE.BufferGeometry,
           extraArmGeo?: THREE.BufferGeometry
@@ -2001,7 +2008,7 @@ export class AburraStreamingWorld {
           const armInst = extraArmGeo ? new THREE.InstancedMesh(extraArmGeo, ironMat, count) : null;
           if (armInst) armInst.name = `street-lamps-${variant}-arm`;
 
-          const conesInst = coneMat ? new THREE.InstancedMesh(coneGeo, coneMat, count) : null;
+          const conesInst = coneMat && coneGeo ? new THREE.InstancedMesh(coneGeo, coneMat, count) : null;
           if (conesInst) {
             conesInst.name = `street-lamp-cones-${variant}`;
             conesInst.renderOrder = 2;
@@ -2030,9 +2037,11 @@ export class AburraStreamingWorld {
               txMatrices.push(_propDummy.matrix.clone());
             }
 
-            const poolIsSidewalk = Boolean(!usingConformedPools && poolSwGeo && lp.hasSidewalk);
+            const poolIsSidewalk = Boolean(
+              !usingLightmapPools && !usingConformedPools && poolSwGeo && lp.hasSidewalk
+            );
             let poolIndex = -1;
-            if (usingConformedPools) {
+            if (usingLightmapPools || usingConformedPools) {
               poolIndex = bucketOrigIdx[variant][i];
             } else if (poolIsSidewalk) {
               poolIndex = swItems.length;
@@ -2209,7 +2218,7 @@ export class AburraStreamingWorld {
           ironMat,
           pGeos.lampOrnamentalBulbGeo,
           warmBulbMat,
-          pGeos.lampOrnamentalConeGeo,
+          null,
           null,
           pGeos.lampOrnamentalPoolGeo
         );
@@ -2632,6 +2641,7 @@ export class AburraStreamingWorld {
     rig.furnitureMeshes.length = 0;
     rig.lampConeMeshes.length = 0;
     this.lampSpatialIndex.removeTile(key);
+    this.materials.lampPoolLightmap?.removeTileLamps(key);
     rig.knockableLamps.length = 0;
     rig.lampPoolMesh = null;
     rig.lampPoolRanges.length = 0;
@@ -4465,6 +4475,7 @@ export class AburraStreamingWorld {
     maxStreetLights = 6
   ): void {
     const lampStrength = Math.max(nightAmount, rainAmount * 0.45);
+    this.materials.lampPoolLightmap?.updateCenter(refX, refZ);
     const activeLightBudget = Math.max(0, Math.min(this.lampSpotPool.length, maxStreetLights));
     if (this.streetLampCacheDirty) {
       this.activeStreetLampsCache.length = 0;
@@ -4483,7 +4494,7 @@ export class AburraStreamingWorld {
     }
 
     const lamps = this.activeStreetLampsCache;
-    const lampsActive = activeLightBudget > 0 && lampStrength > 0.1 && lamps.length > 0;
+    const lampsActive = activeLightBudget > 0 && lampStrength > 0.08 && lamps.length > 0;
     if (lampsActive) {
       const movedSq =
         (refX - this.lastLampRefX) * (refX - this.lastLampRefX) +
@@ -4491,18 +4502,19 @@ export class AburraStreamingWorld {
       const selectionChanged =
         !this.lastLampActive ||
         activeLightBudget !== this.lastLampBudget ||
-        movedSq > 4.0 ||
+        movedSq > 0.0225 ||
         Number.isNaN(movedSq);
 
       if (selectionChanged) {
         this.lastLampRefX = refX;
         this.lastLampRefZ = refZ;
         this.lastLampBudget = activeLightBudget;
-        selectClosestStreetLampsInPlace(
+        const maxSelect = Math.min(this.bestLampIdx.length, activeLightBudget + 1);
+        this.lastLampFound = selectClosestStreetLampsInPlace(
           lamps,
           refX,
           refZ,
-          activeLightBudget,
+          maxSelect,
           this.bestLampIdx,
           this.bestLampDistSq
         );
@@ -4536,12 +4548,17 @@ export class AburraStreamingWorld {
       const intMovedSq =
         (refX - this.lastLampIntensityRefX) * (refX - this.lastLampIntensityRefX) +
         (refZ - this.lastLampIntensityRefZ) * (refZ - this.lastLampIntensityRefZ);
-      const strengthChanged = Math.abs(lampStrength - this.lastLampStrength) > 0.005;
+      const strengthChanged = Math.abs(lampStrength - this.lastLampStrength) > 0.002;
       if (selectionChanged || strengthChanged || intMovedSq > 0.0225 || Number.isNaN(intMovedSq)) {
         this.lastLampIntensityRefX = refX;
         this.lastLampIntensityRefZ = refZ;
         this.lastLampStrength = lampStrength;
-        const baseSpotIntensity = lampStrength * 48.0;
+        const onsetT = Math.max(0, Math.min(1, (lampStrength - 0.08) / 0.26));
+        const onsetSmooth = onsetT * onsetT * (3 - 2 * onsetT);
+        const baseSpotIntensity = lampStrength * onsetSmooth * 28.0;
+        const hasCompetitor =
+          this.lastLampFound > activeLightBudget && this.bestLampIdx[activeLightBudget] >= 0;
+        const competitorDistSq = hasCompetitor ? this.bestLampDistSq[activeLightBudget] : Infinity;
         for (let k = 0; k < this.lampSpotPool.length; k++) {
           let nextInt = 0;
           if (k < activeLightBudget) {
@@ -4550,10 +4567,13 @@ export class AburraStreamingWorld {
               const lp = lamps[idx];
               const dx = lp.headX - refX;
               const dz = lp.headZ - refZ;
-              nextInt = baseSpotIntensity * computeStreetSpotLightFade(dx * dx + dz * dz, 20, 58);
+              const distSq = dx * dx + dz * dz;
+              const distFade = computeStreetSpotLightFade(distSq, 16, 52);
+              const compFade = computeStreetSpotLightCompetitionFade(distSq, competitorDistSq, 9.0);
+              nextInt = baseSpotIntensity * distFade * compFade;
             }
           }
-          if (Math.abs(this.lampSpotPool[k].intensity - nextInt) > 0.05) {
+          if (Math.abs(this.lampSpotPool[k].intensity - nextInt) > 0.01) {
             this.lampSpotPool[k].intensity = nextInt;
           }
         }
@@ -4637,7 +4657,9 @@ export class AburraStreamingWorld {
           meshes.coneInst.setMatrixAt(lamp.variantIndex, _lampHiddenMat);
           meshes.coneInst.instanceMatrix.needsUpdate = true;
         }
-        if (rig.lampPoolMesh && lamp.poolIndex >= 0 && lamp.poolIndex < rig.lampPoolRanges.length) {
+        if (this.materials.lampPoolLightmap && lamp.poolIndex >= 0) {
+          this.materials.lampPoolLightmap.markLampBroken(lamp.tileKey, lamp.poolIndex);
+        } else if (rig.lampPoolMesh && lamp.poolIndex >= 0 && lamp.poolIndex < rig.lampPoolRanges.length) {
           const range = rig.lampPoolRanges[lamp.poolIndex];
           if (range && range.vertCount > 0) {
             const onAttr = rig.lampPoolMesh.geometry.getAttribute('aPoolOn') as THREE.BufferAttribute;
@@ -4905,6 +4927,7 @@ export class AburraStreamingWorld {
     this.lampSpotPool.length = 0;
     this.lampSpotTargets.length = 0;
     this.activeStreetLampsCache.length = 0;
+    this.materials.lampPoolLightmap?.clear();
 
     this.scene.remove(this.rootGroup);
     if (this.ownsMaterials) {

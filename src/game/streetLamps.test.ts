@@ -8,6 +8,7 @@ import {
 } from './geo';
 import {
   buildCaldasStreetLamps,
+  computeStreetSpotLightCompetitionFade,
   computeStreetSpotLightFade,
   generateStreetLampPlacements,
   selectClosestStreetLampsInPlace,
@@ -194,4 +195,13 @@ test('computeStreetSpotLightFade smoothly transitions from 1 near to 0 far with 
   const closer = computeStreetSpotLightFade(28 * 28, 20, 58);
   const farther = computeStreetSpotLightFade(50 * 50, 20, 58);
   assert.ok(closer > mid && mid > farther && farther > 0);
+});
+
+test('computeStreetSpotLightCompetitionFade eliminates popping at the pool cutoff boundary', () => {
+  assert.equal(computeStreetSpotLightCompetitionFade(10 * 10, Infinity, 4.5), 1);
+  assert.equal(computeStreetSpotLightCompetitionFade(18 * 18, 18 * 18, 4.5), 0);
+  assert.equal(computeStreetSpotLightCompetitionFade(19 * 19, 18 * 18, 4.5), 0);
+  assert.equal(computeStreetSpotLightCompetitionFade(13 * 13, 18 * 18, 4.5), 1);
+  const mid = computeStreetSpotLightCompetitionFade(15.75 * 15.75, 18 * 18, 4.5);
+  assert.ok(Math.abs(mid - 0.5) < 0.01, `expected smooth midpoint ~0.5, got ${mid}`);
 });

@@ -290,6 +290,7 @@ import {
   emitParquePrincipalNear,
 } from './landmarks/parquePrincipalCaldas';
 import {
+  PARQUE_PRINCIPAL_LAMPS,
   PARQUE_PRINCIPAL_TREES,
   resolveParquePrincipalCenterFromPts,
 } from '../../../game/parquePrincipalLayout';
@@ -520,16 +521,17 @@ export function buildTilePropPlacements(
 
   // Curated lush shade trees & royal palms for remodeled Parque Principal de Caldas (tile 9_63),
   // reusing the instanced tree renderer (zero extra draw calls).
+  let parqueCenter: { cx: number; cz: number } | null = null;
   const parqueAnchor = tile.buildings.find((b) => b.osmId === PARQUE_PRINCIPAL_ANCHOR_OSM_ID);
   if (parqueAnchor) {
     const pts: Array<[number, number]> = [];
     for (let i = 0; i + 1 < parqueAnchor.polyDm.length; i += 2) {
       pts.push([parqueAnchor.polyDm[i] * 0.1, parqueAnchor.polyDm[i + 1] * 0.1]);
     }
-    const { cx, cz } = resolveParquePrincipalCenterFromPts(pts);
+    parqueCenter = resolveParquePrincipalCenterFromPts(pts);
     for (const pt of PARQUE_PRINCIPAL_TREES) {
-      const tx = cx + pt.u;
-      const tz = cz + pt.w;
+      const tx = parqueCenter.cx + pt.u;
+      const tz = parqueCenter.cz + pt.w;
       trees.push({
         x: tx,
         y: sampleLocalTileHeightY(grid, tileSizeM, tx, tz) + 0.36,
@@ -566,6 +568,43 @@ export function buildTilePropPlacements(
         y: sampleLocalTileHeightY(grid, tileSizeM, x, z),
         z,
         rotY: findNearestRoadOrientation(x, z, tile.renderRoads, 'toward'),
+      });
+    }
+  }
+
+  // Inject curated cast-iron park lanterns for Parque Principal de Caldas so they receive
+  // real emissive glass lanterns, volumetric cones, SpotLights, and projected ground pools.
+  if (parqueCenter) {
+    const cx = parqueCenter.cx;
+    const cz = parqueCenter.cz;
+    streetLamps = streetLamps.filter((existing) => {
+      if (existing.lampVariant !== 'ornamental') return true;
+      for (let i = 0; i < PARQUE_PRINCIPAL_LAMPS.length; i++) {
+        const pl = PARQUE_PRINCIPAL_LAMPS[i];
+        const dx = existing.x - (cx + pl.u);
+        const dz = existing.z - (cz + pl.w);
+        if (dx * dx + dz * dz < 10.24) return false;
+      }
+      return true;
+    });
+    for (let i = 0; i < PARQUE_PRINCIPAL_LAMPS.length; i++) {
+      const pl = PARQUE_PRINCIPAL_LAMPS[i];
+      const lx = cx + pl.u;
+      const lz = cz + pl.w;
+      const ly = sampleLocalTileHeightY(grid, tileSizeM, lx, lz);
+      const yPx = sampleLocalTileHeightY(grid, tileSizeM, lx + 1.0, lz);
+      const yNx = sampleLocalTileHeightY(grid, tileSizeM, lx - 1.0, lz);
+      const yPz = sampleLocalTileHeightY(grid, tileSizeM, lx, lz + 1.0);
+      const yNz = sampleLocalTileHeightY(grid, tileSizeM, lx, lz - 1.0);
+      streetLamps.push({
+        x: lx,
+        y: ly,
+        z: lz,
+        rotY: Math.atan2(pl.w, -pl.u),
+        hasSidewalk: false,
+        lampVariant: 'ornamental',
+        slopeX: (yPx - yNx) * 0.5,
+        slopeZ: (yPz - yNz) * 0.5,
       });
     }
   }

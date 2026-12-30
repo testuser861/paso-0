@@ -18,6 +18,19 @@ import {
   hasUtilityTransformer,
 } from './aburraStreetLamps';
 import { createAburraPropGeometries } from '../../game3d/aburraPropModels';
+import {
+  createLampPoolLightmap,
+  LAMP_LIGHTMAP_TEX_SIZE,
+  LAMP_LIGHTMAP_WORLD_SIZE_M,
+  sampleLampLightmapCPU,
+} from '../../game3d/lampPoolLightmap';
+import {
+  PARQUE_MONUMENTS,
+  PARQUE_PRINCIPAL_ANCHOR_OSM_ID,
+  PARQUE_PRINCIPAL_LAMPS,
+  PARQUE_SIDE_KIOSKS,
+} from '../../game/parquePrincipalLayout';
+import { buildTilePropPlacements } from './geometry/propsAndBuildings';
 import { SIDEWALK_CURB_HEIGHT_M, type ConformedRoadProfile } from './geometry/common';
 import type { ComputedJunction } from './roadJunctions';
 import type { DecodedHeightGrid, RenderRoad, TileData } from './types';
@@ -591,5 +604,108 @@ test('variant geometries and shared specs stay aligned, non-empty, low-poly, and
     }
   } finally {
     geos.dispose();
+  }
+});
+
+test('Parque Principal de Caldas lanterns are clear of park obstacles, injected as ornamental streetlamps, and emit ground light', () => {
+  assert.equal(PARQUE_PRINCIPAL_LAMPS.length, 12);
+  for (const lamp of PARQUE_PRINCIPAL_LAMPS) {
+    // Must sit outside the central gazebo octagonal podium (~4.6m radius)
+    assert.ok(Math.hypot(lamp.u, lamp.w) > 6.0, `lamp (${lamp.u}, ${lamp.w}) too close to central gazebo`);
+    for (const k of PARQUE_SIDE_KIOSKS) {
+      assert.ok(
+        Math.hypot(lamp.u - k.u, lamp.w - k.w) > k.radius + 1.0,
+        `lamp (${lamp.u}, ${lamp.w}) overlaps kiosk ${k.id}`
+      );
+    }
+    for (const m of PARQUE_MONUMENTS) {
+      assert.ok(
+        Math.hypot(lamp.u - m.u, lamp.w - m.w) > m.radius + 1.0,
+        `lamp (${lamp.u}, ${lamp.w}) overlaps monument ${m.id}`
+      );
+    }
+  }
+
+  const cx = 154.6;
+  const cz = 113.4;
+  const anchorPolyDm = [
+    Math.round((cx - 4) * 10), Math.round((cz - 4) * 10),
+    Math.round((cx + 4) * 10), Math.round((cz - 4) * 10),
+    Math.round((cx + 4) * 10), Math.round((cz + 4) * 10),
+    Math.round((cx - 4) * 10), Math.round((cz + 4) * 10),
+  ];
+  const tile = makeBaseTile({
+    buildings: [
+      {
+        osmId: PARQUE_PRINCIPAL_ANCHOR_OSM_ID,
+        polyDm: anchorPolyDm,
+        baseYdm: 100,
+        heightDm: 60,
+        styleCode: 0,
+        floors: 1,
+        name: 'Parque Principal',
+      },
+    ],
+  });
+  const side = 11;
+  const grid: DecodedHeightGrid = {
+    heightsDm: new Int16Array(side * side).fill(100),
+    heightsY: new Float32Array(side * side).fill(10),
+    samplesPerSide: side,
+    heightBase: 0,
+    minGameY: 10,
+    maxGameY: 10,
+  };
+  const props = buildTilePropPlacements(tile, grid, 500);
+  const ornamental = props.streetLamps.filter((lp) => lp.lampVariant === 'ornamental');
+  assert.equal(ornamental.length, PARQUE_PRINCIPAL_LAMPS.length);
+  for (const lp of ornamental) {
+    assert.ok(Number.isFinite(lp.y) && Math.abs(lp.y - 10) < 0.01);
+    assert.ok(Number.isFinite(lp.slopeX ?? NaN) && Number.isFinite(lp.slopeZ ?? NaN));
+  }
+
+  const lm = createLampPoolLightmap();
+  try {
+    lm.setOpacity(0.34);
+    lm.setTileLamps('9_63', 0, 0, props.streetLamps);
+    lm.updateCenter(cx, cz);
+    lm.flushIfDirty();
+    assert.ok(lm.getBakeCount() >= 1, 'expected lightmap bake after updateCenter');
+    const origin = lm.getOriginXZ();
+    const poolData = lm.poolTexture.image.data as Uint8Array;
+    const heightData = lm.heightTexture.image.data as Uint8Array;
+    for (const lp of ornamental) {
+      const sample = sampleLampLightmapCPU(
+        poolData,
+        heightData,
+        LAMP_LIGHTMAP_TEX_SIZE,
+        origin.x,
+        origin.z,
+        LAMP_LIGHTMAP_WORLD_SIZE_M,
+        lm.getBaseY(),
+        lp.x,
+        lp.y,
+        lp.z
+      );
+      assert.ok(sample.glow > 0.65, `expected strong glow beneath park lamp (${lp.x}, ${lp.z}), got ${sample.glow}`);
+    }
+    // Verify expanded omnidirectional reach around outer cardinal entrance lamp (0, +21)
+    assert.equal(ABURRA_LAMP_VARIANT_SPECS.ornamental.coneBottomRadiusM, 0);
+    assert.ok(ABURRA_LAMP_VARIANT_SPECS.ornamental.poolRX >= 8.0);
+    const farSample = sampleLampLightmapCPU(
+      poolData,
+      heightData,
+      LAMP_LIGHTMAP_TEX_SIZE,
+      origin.x,
+      origin.z,
+      LAMP_LIGHTMAP_WORLD_SIZE_M,
+      lm.getBaseY(),
+      cx,
+      10,
+      cz + 21.0 + 5.5
+    );
+    assert.ok(farSample.glow > 0.12, `expected extended park lamp glow at 5.5m radius, got ${farSample.glow}`);
+  } finally {
+    lm.dispose();
   }
 });

@@ -82,7 +82,6 @@ const C_BRASS_GOLD: RGB = [0.84, 0.67, 0.24]; // gazebo finial spire, fence spea
 const C_FLAG_YELLOW: RGB = [0.92, 0.76, 0.14];
 const C_FLAG_BLUE: RGB = [0.10, 0.24, 0.62];
 const C_FLAG_RED: RGB = [0.78, 0.16, 0.18];
-const C_LAMP_GLOW: RGB = [0.96, 0.92, 0.78];
 const C_KIOSK_ACCENT: RGB = [0.78, 0.24, 0.18];
 const C_FLOWER_RED: RGB = [0.82, 0.22, 0.20];
 const C_FLOWER_YELLOW: RGB = [0.95, 0.80, 0.14];
@@ -1053,20 +1052,6 @@ function emitTreeRing(
   emitVariegatedCintaClump(trimBuf, f, cu + radius * 0.42, cw - radius * 0.30, 0.88, baseY + 0.44);
 }
 
-/** Sleek slender dark-charcoal modern park lamp post (`luminaria`). */
-function emitParkLamp(
-  f: ParqueFrame,
-  trimBuf: ArchLayerBuffer,
-  cu: number,
-  cw: number
-): void {
-  const baseY = f.sampleY(cu, cw);
-  emitBox(trimBuf, f, cu - 0.08, cu + 0.08, -0.35, 0.32, cw - 0.08, cw + 0.08, C_IRON_BLACK, { baseY, top: false });
-  emitBox(trimBuf, f, cu - 0.045, cu + 0.045, 0.32, 4.35, cw - 0.045, cw + 0.045, C_IRON_BLACK, { baseY, top: false });
-  emitBox(trimBuf, f, cu - 0.24, cu + 0.24, 4.32, 4.46, cw - 0.24, cw + 0.24, C_LAMP_GLOW, { baseY, top: false });
-  emitBox(trimBuf, f, cu - 0.36, cu + 0.36, 4.46, 4.62, cw - 0.36, cw + 0.36, C_IRON_BLACK, { baseY });
-}
-
 /** Corner monuments with sculpted dark-bronze busts. */
 function emitMonument(
   f: ParqueFrame,
@@ -1215,23 +1200,8 @@ export function emitParquePrincipalNear(
   // 7) Raised east-corner terraces with black wrought-iron fencing
   emitEastCornerTerraces(f, wallsBuf, trimBuf);
 
-  // 8) Sleek dark modern park lamps along the walkways & central ring
-  for (const [lu, lw] of [
-    [-6.2, -10.2],
-    [6.2, -10.2],
-    [-6.2, 10.2],
-    [6.2, 10.2],
-    [-11.2, -4.6],
-    [11.2, -4.6],
-    [-11.2, 4.6],
-    [11.2, 4.6],
-    [-20.8, 0.0],
-    [20.8, 0.0],
-    [0.0, -21.2],
-    [0.0, 21.0],
-  ] as const) {
-    emitParkLamp(f, trimBuf, lu, lw);
-  }
+  // Park lanterns (`PARQUE_PRINCIPAL_LAMPS`) are emitted as functional `ornamental` streetlamps
+  // in `propsAndBuildings.ts` so they get real emissive glass, light cones, SpotLights & lightmaps.
 
   return true;
 }

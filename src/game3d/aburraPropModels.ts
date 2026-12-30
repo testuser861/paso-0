@@ -314,33 +314,80 @@ export function createAburraPropGeometries(): AburraPropGeometries {
   const lampUtilityPoolSidewalkGeo = utilPools.sidewalk;
   const lampUtilityPoolFlatGeo = utilPools.flat;
 
-  // 4) Ornamental pedestrian lamp (plazas / parks, symmetric globe lantern)
+  // 4) Ornamental pedestrian lamp (plazas / parks, heritage cast-iron hexagonal lantern)
+  const lensY = ornamentalSpec.lensHeightM;
   const ornParts: THREE.BufferGeometry[] = [];
-  const oBase = new THREE.CylinderGeometry(0.18, 0.24, 0.22, 6);
-  oBase.translate(0, 0.11, 0);
+  // Stepped octagonal base pad
+  const oBase = new THREE.CylinderGeometry(0.24, 0.28, 0.14, 8);
+  oBase.translate(0, 0.07, 0);
   ornParts.push(normalizeForMerge(oBase));
-  const oPlinth = new THREE.CylinderGeometry(0.11, 0.17, 0.64, 6);
-  oPlinth.translate(0, 0.54, 0);
+  // Molded pedestal plinth
+  const oPlinth = new THREE.CylinderGeometry(0.155, 0.22, 0.62, 8);
+  oPlinth.translate(0, 0.45, 0);
   ornParts.push(normalizeForMerge(oPlinth));
-  const oShaft = new THREE.CylinderGeometry(0.068, 0.095, 2.26, 6);
-  oShaft.translate(0, 1.98, 0);
+  // Lower decorative collar ring
+  const oLowerRing = new THREE.CylinderGeometry(0.195, 0.195, 0.08, 8);
+  oLowerRing.translate(0, 0.80, 0);
+  ornParts.push(normalizeForMerge(oLowerRing));
+  // Tapered cast-iron main shaft (open-ended to keep vertex budget lean)
+  const shaftBottom = 0.84;
+  const shaftTop = lensY - 0.50;
+  const shaftH = shaftTop - shaftBottom;
+  const oShaft = new THREE.CylinderGeometry(0.068, 0.108, shaftH, 8, 1, true);
+  oShaft.translate(0, shaftBottom + shaftH * 0.5, 0);
   ornParts.push(normalizeForMerge(oShaft));
-  const oCollar = new THREE.CylinderGeometry(0.19, 0.1, 0.14, 6);
-  oCollar.translate(0, 3.16, 0);
+  // Mid-shaft astragal ring
+  const oMidRing = new THREE.CylinderGeometry(0.104, 0.104, 0.075, 8);
+  oMidRing.translate(0, shaftBottom + shaftH * 0.44, 0);
+  ornParts.push(normalizeForMerge(oMidRing));
+  // Flared capital collar beneath lantern head
+  const oCollar = new THREE.CylinderGeometry(0.175, 0.082, 0.16, 8);
+  oCollar.translate(0, shaftTop + 0.08, 0);
   ornParts.push(normalizeForMerge(oCollar));
-  const oRoof = new THREE.ConeGeometry(0.32, 0.26, 6);
-  oRoof.translate(0, ornamentalSpec.lensHeightM + 0.3, 0);
+  // Hexagonal lantern gallery tray
+  const galleryY = shaftTop + 0.21;
+  const oGallery = new THREE.CylinderGeometry(0.24, 0.155, 0.10, 6);
+  oGallery.translate(0, galleryY, 0);
+  ornParts.push(normalizeForMerge(oGallery));
+  // 6 slender corner wrought-iron mullions framing the glowing tapered glass diffuser
+  const cageBottomY = galleryY + 0.04;
+  const cageH = 0.48;
+  const cageCenterY = cageBottomY + cageH * 0.5;
+  const cageR = 0.205;
+  const cageTilt = 0.16;
+  for (let i = 0; i < 6; i++) {
+    const a = (i * Math.PI) / 3 + Math.PI / 6;
+    const strut = new THREE.BoxGeometry(0.024, cageH, 0.024);
+    strut.rotateZ(-cageTilt);
+    strut.translate(cageR, cageCenterY, 0);
+    strut.rotateY(a);
+    ornParts.push(normalizeForMerge(strut));
+  }
+  // Hexagonal overhanging roof eave
+  const eaveY = cageBottomY + cageH;
+  const oEave = new THREE.CylinderGeometry(0.35, 0.38, 0.055, 6);
+  oEave.translate(0, eaveY + 0.025, 0);
+  ornParts.push(normalizeForMerge(oEave));
+  // Pagoda/bell cupola roof
+  const oRoof = new THREE.ConeGeometry(0.36, 0.26, 6);
+  oRoof.translate(0, eaveY + 0.18, 0);
   ornParts.push(normalizeForMerge(oRoof));
-  const oFinial = new THREE.CylinderGeometry(0.025, 0.055, 0.14, 5);
-  oFinial.translate(0, ornamentalSpec.lensHeightM + 0.48, 0);
+  // Upper lantern vent crown
+  const oCrown = new THREE.CylinderGeometry(0.09, 0.135, 0.09, 6);
+  oCrown.translate(0, eaveY + 0.34, 0);
+  ornParts.push(normalizeForMerge(oCrown));
+  // Classic finial spire
+  const oFinial = new THREE.ConeGeometry(0.058, 0.20, 6);
+  oFinial.translate(0, eaveY + 0.48, 0);
   ornParts.push(normalizeForMerge(oFinial));
   const lampOrnamentalPoleGeo = mergeGeometries(ornParts, false);
   ornParts.forEach((g) => g.dispose());
 
-  const lampOrnamentalBulbGeo = new THREE.CylinderGeometry(0.16, 0.13, 0.36, 6);
-  lampOrnamentalBulbGeo.translate(0, ornamentalSpec.lensHeightM - 0.02, 0);
+  // Tapered hexagonal emissive glass diffuser nested cleanly inside the 6 corner mullions
+  const lampOrnamentalBulbGeo = new THREE.CylinderGeometry(0.22, 0.145, 0.44, 6);
+  lampOrnamentalBulbGeo.translate(0, cageCenterY, 0);
 
-  const lampOrnamentalConeGeo = buildConeGeoForSpec(ornamentalSpec, 0, 0.2);
+  const lampOrnamentalConeGeo = buildConeGeoForSpec(ornamentalSpec, 0, 0.22);
   const ornPools = buildPoolGeosForSpec(ornamentalSpec, 0);
   ornPools.sidewalk.dispose();
   const lampOrnamentalPoolGeo = ornPools.flat;
