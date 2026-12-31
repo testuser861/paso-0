@@ -14,9 +14,9 @@ export const IMPOSTOR_HORIZ_VIEWS = 8;
 export const IMPOSTOR_TOP_VIEW_INDEX = 8;
 export const IMPOSTOR_VIEWS_PER_MODEL = 9; // 8 horizontal azimuths + 1 zenith (top-down)
 export const IMPOSTOR_ATLAS_COLS = 18;
-export const IMPOSTOR_ATLAS_ROWS = 15; // 18 * 15 = 270 == 30 models * 9 views
+export const IMPOSTOR_ATLAS_ROWS = 18; // 18 * 18 = 324 >= 324 == 36 models * 9 views
 export const IMPOSTOR_NORMAL_COLS = 36;
-export const IMPOSTOR_NORMAL_ROWS = 8; // 36 * 8 = 288 >= 270 == 30 models * 9 views at half tile resolution
+export const IMPOSTOR_NORMAL_ROWS = 9; // 36 * 9 = 324 >= 324 == 36 models * 9 views at half tile resolution
 
 export interface ImpostorModelMetric {
   width: number;

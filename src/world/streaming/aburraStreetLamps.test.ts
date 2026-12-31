@@ -608,10 +608,16 @@ test('variant geometries and shared specs stay aligned, non-empty, low-poly, and
 });
 
 test('Parque Principal de Caldas lanterns are clear of park obstacles, injected as ornamental streetlamps, and emit ground light', () => {
-  assert.equal(PARQUE_PRINCIPAL_LAMPS.length, 12);
-  for (const lamp of PARQUE_PRINCIPAL_LAMPS) {
+  assert.equal(PARQUE_PRINCIPAL_LAMPS.length, 16);
+  for (let i = 0; i < PARQUE_PRINCIPAL_LAMPS.length; i++) {
+    const lamp = PARQUE_PRINCIPAL_LAMPS[i];
     // Must sit outside the central gazebo octagonal podium (~4.6m radius)
     assert.ok(Math.hypot(lamp.u, lamp.w) > 6.0, `lamp (${lamp.u}, ${lamp.w}) too close to central gazebo`);
+    for (let j = i + 1; j < PARQUE_PRINCIPAL_LAMPS.length; j++) {
+      const other = PARQUE_PRINCIPAL_LAMPS[j];
+      const d = Math.hypot(lamp.u - other.u, lamp.w - other.w);
+      assert.ok(d >= 8.5, `lamps #${i} and #${j} unnecessarily close (${d.toFixed(2)}m)`);
+    }
     for (const k of PARQUE_SIDE_KIOSKS) {
       assert.ok(
         Math.hypot(lamp.u - k.u, lamp.w - k.w) > k.radius + 1.0,
@@ -624,6 +630,11 @@ test('Parque Principal de Caldas lanterns are clear of park obstacles, injected 
         `lamp (${lamp.u}, ${lamp.w}) overlaps monument ${m.id}`
       );
     }
+  }
+  // All four outer corners must sit within an ornamental lamp pool (~8.2m radius)
+  for (const [cu, cw] of [[-22, -18], [20, -18], [-22, 18], [20, 18]] as const) {
+    const minD = Math.min(...PARQUE_PRINCIPAL_LAMPS.map((l) => Math.hypot(cu - l.u, cw - l.w)));
+    assert.ok(minD <= 8.5, `park corner (${cu}, ${cw}) too dark (nearest lamp ${minD.toFixed(2)}m)`);
   }
 
   const cx = 154.6;

@@ -1059,23 +1059,30 @@ export function generateAburraTileStreetLamps(
       if (a.isPlaza !== b.isPlaza) return a.isPlaza ? -1 : 1;
       return b.areaM2 - a.areaM2;
     });
-    const ornSpacingM = 22.0;
     for (let ai = 0; ai < orderedAreas.length && placedOrn < maxOrnamental && out.length < maxLamps; ai++) {
       const poly = orderedAreas[ai];
       const n = poly.xs.length;
       if (n < 3) continue;
-      // Compute rough polygon centroid to nudge edge poles slightly inward onto walkways
+      // Compute rough polygon centroid and full perimeter so lamps divide the loop evenly
       let cx = 0;
       let cz = 0;
+      let totalPerim = 0;
       for (let k = 0; k < n; k++) {
+        const nk = (k + 1) % n;
         cx += poly.xs[k];
         cz += poly.zs[k];
+        totalPerim += Math.hypot(poly.xs[nk] - poly.xs[k], poly.zs[nk] - poly.zs[k]);
       }
       cx /= n;
       cz /= n;
+      if (totalPerim < 12.0) continue;
+
+      const targetCount = Math.max(1, Math.round(totalPerim / 20.0));
+      const loopSpacingM = clamp(totalPerim / targetCount, 16.0, 24.0);
+      const maxLoopDist = totalPerim - loopSpacingM * 0.35;
 
       let accum = 0;
-      let nextDist = 6.0;
+      let nextDist = loopSpacingM * 0.5;
       for (let k = 0; k < n && placedOrn < maxOrnamental && out.length < maxLamps; k++) {
         const nk = (k + 1) % n;
         const ax = poly.xs[k];
@@ -1083,9 +1090,12 @@ export function generateAburraTileStreetLamps(
         const bx = poly.xs[nk];
         const bz = poly.zs[nk];
         const segLen = Math.hypot(bx - ax, bz - az);
-        if (segLen < 4.0) continue;
         const segEnd = accum + segLen;
-        while (nextDist <= segEnd && placedOrn < maxOrnamental && out.length < maxLamps) {
+        if (segLen < 0.25) {
+          accum = segEnd;
+          continue;
+        }
+        while (nextDist <= segEnd && nextDist <= maxLoopDist && placedOrn < maxOrnamental && out.length < maxLamps) {
           const frac = clamp((nextDist - accum) / segLen, 0, 1);
           const ex = ax + (bx - ax) * frac;
           const ez = az + (bz - az) * frac;
@@ -1128,7 +1138,7 @@ export function generateAburraTileStreetLamps(
               placedOrn++;
             }
           }
-          nextDist += ornSpacingM;
+          nextDist += loopSpacingM;
         }
         accum = segEnd;
       }
@@ -1136,7 +1146,7 @@ export function generateAburraTileStreetLamps(
   };
 
   if (areaPolys.length > 0 && out.length < maxLamps) {
-    placeOrnamentalPlazaAndParkLamps(Math.min(10, Math.floor(maxLamps * 0.14)));
+    placeOrnamentalPlazaAndParkLamps(Math.min(14, Math.floor(maxLamps * 0.18)));
   }
 
   if (out.length >= maxLamps || roadProfiles.length === 0) {

@@ -8,7 +8,9 @@ export type TreeSpeciesId =
   | 'guadua'
   | 'arbusto'
   | 'araucaria'
-  | 'palma_abanico';
+  | 'palma_abanico'
+  | 'veranera'
+  | 'duranta';
 
 export type CrownShape = 'round' | 'umbrella' | 'conical' | 'columnar';
 
@@ -370,6 +372,62 @@ export const TREE_SPECIES_LIST: ReadonlyArray<TreeSpeciesParams> = [
     lod1MaxTris: 500,
     collision: { trunkRadiusM: 0.26, colliderHeightM: 12.4, blocksMovement: true },
   },
+  {
+    id: 'veranera',
+    displayName: 'Veranera',
+    baseSeed: 11213,
+    kind: 'shrub',
+    trunkHeightM: 0.44,
+    trunkRadiusM: 0.085,
+    levels: 3,
+    branchesPerLevel: 3,
+    branchAngleRad: 0.88,
+    curvature: 0.34,
+    gravity: 0.22,
+    radiusDecay: 0.62,
+    lengthDecay: 0.74,
+    crownShape: 'round',
+    leafDensity: 124,
+    leafCardSizeM: 1.02,
+    minHeightM: 1.0,
+    maxHeightM: 3.4,
+    barkColor: [0.31, 0.22, 0.16],
+    leafColor: [0.18, 0.40, 0.16],
+    flowerColor: [1.0, 0.44, 0.82],
+    leafSlot: 6,
+    flowerSlot: 5,
+    flowerRatio: 0.48,
+    lod0MaxTris: 3000,
+    lod1MaxTris: 500,
+    collision: { trunkRadiusM: 0.28, colliderHeightM: 1.15, blocksMovement: false },
+  },
+  {
+    id: 'duranta',
+    displayName: 'Duranta Dorada Podada',
+    baseSeed: 12323,
+    kind: 'shrub',
+    trunkHeightM: 0.30,
+    trunkRadiusM: 0.075,
+    levels: 2,
+    branchesPerLevel: 4,
+    branchAngleRad: 0.72,
+    curvature: 0.12,
+    gravity: 0.02,
+    radiusDecay: 0.65,
+    lengthDecay: 0.65,
+    crownShape: 'round',
+    leafDensity: 260,
+    leafCardSizeM: 0.34,
+    minHeightM: 0.75,
+    maxHeightM: 1.55,
+    barkColor: [0.30, 0.23, 0.16],
+    leafColor: [0.30, 0.54, 0.13],
+    flowerColor: [0.56, 0.74, 0.17],
+    leafSlot: 6,
+    lod0MaxTris: 3000,
+    lod1MaxTris: 500,
+    collision: { trunkRadiusM: 0.28, colliderHeightM: 0.95, blocksMovement: false },
+  },
 ];
 
 export const TREE_MODEL_COUNT = TREE_SPECIES_LIST.length * TREE_VARIANTS_PER_SPECIES;
@@ -398,9 +456,11 @@ const PARK_SPECIES_WEIGHTS: ReadonlyArray<WeightedSpeciesEntry> = [
   { speciesIndex: 4, weight: 14.5 }, // urapán (14.5%)
   { speciesIndex: 5, weight: 11 }, // palma (11%)
   { speciesIndex: 6, weight: 9 }, // guadua (9%)
-  { speciesIndex: 7, weight: 10 }, // arbusto (10%)
+  { speciesIndex: 7, weight: 4 }, // arbusto (4%)
   { speciesIndex: 8, weight: 8.5 }, // araucaria (8.5%)
   { speciesIndex: 9, weight: 7 }, // palma de abanico (7%)
+  { speciesIndex: 10, weight: 3 }, // veranera (3%)
+  { speciesIndex: 11, weight: 3 }, // duranta dorada podada (3%)
 ];
 
 const PALM_SPECIES_INDEX = 5;
@@ -416,6 +476,8 @@ const SPECIES_INDEX_BY_ID: Readonly<Record<TreeSpeciesId, number>> = {
   arbusto: 7,
   araucaria: 8,
   palma_abanico: 9,
+  veranera: 10,
+  duranta: 11,
 };
 
 function sumWeights(pool: ReadonlyArray<WeightedSpeciesEntry>): number {

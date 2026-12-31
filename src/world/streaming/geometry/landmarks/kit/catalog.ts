@@ -181,11 +181,11 @@ export const PLAZA_ASSET_SPECS = {
   },
   sideKiosk: {
     collisionPadM: 0.08,
-    heightM: 3.4,
+    heightM: 2.5,
     grounding: { mode: 'slope_skirt', buryDepthM: 0.95 } satisfies AssetGroundingSpec,
     collision: {
       kind: 'auto_from_bounds',
-      heightM: 3.4,
+      heightM: 2.5,
     } satisfies AssetCollisionSpec,
   },
   monument: {

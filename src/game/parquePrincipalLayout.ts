@@ -68,7 +68,7 @@ export interface ParkTreeSpec extends ParkPointUW {
   rotY: number;
   colorIdx: number;
   speciesId?: string;
-  /** Optional vertical seating offset in meters above local ground (defaults to 0.36 for raised planters). */
+  /** Optional explicit vertical seating offset override in meters (otherwise resolved from its planter, island, or tree ring). */
   yOffset?: number;
 }
 
@@ -98,17 +98,18 @@ export interface ParkTerraceSpec {
   fenceW: number;
 }
 
-/** Three cobalt-blue tiled planter islands inside the central reflecting pool. */
+/** Four cobalt-blue tiled planter islands symmetrically placed inside the central reflecting pool. */
 export const PARQUE_POOL_ISLANDS: ReadonlyArray<{
   id: string;
   u: number;
   w: number;
   r: number;
-  kind: 'yellow_flower' | 'lime' | 'red_flower';
+  kind: 'yellow_flower' | 'lime' | 'red_flower' | 'magenta_flower';
 }> = [
-  { id: 'sw', u: -4.15, w: 3.95, r: 0.96, kind: 'yellow_flower' },
-  { id: 'se', u: 4.35, w: 3.65, r: 0.92, kind: 'lime' },
-  { id: 'nw', u: -4.05, w: -3.95, r: 0.94, kind: 'red_flower' },
+  { id: 'sw', u: -4.15, w: 3.95, r: 0.96, kind: 'magenta_flower' },
+  { id: 'se', u: 4.35, w: 3.65, r: 0.92, kind: 'magenta_flower' },
+  { id: 'nw', u: -4.05, w: -3.95, r: 0.94, kind: 'magenta_flower' },
+  { id: 'ne', u: 4.15, w: -3.85, r: 0.94, kind: 'magenta_flower' },
 ];
 
 /** Four symmetrical quadrants of raised concrete planter beds (`materas`). */
@@ -123,12 +124,40 @@ export const PARQUE_RAISED_PLANTERS: ReadonlyArray<ParkRectPlanterSpec> = [
   { id: 'se-inner', u0: 8.8, u1: 16.8, w0: 9.2, w1: 15.6, wallHeightM: PLAZA_ASSET_SPECS.raisedPlanter.defaultHeightM },
 ];
 
-/** Four concrete `alcorques` surrounding the reflecting pool ring. */
+/** Height of the green turf disc inside each pool island relative to `gazeboBaseY`. */
+export const PARQUE_POOL_ISLAND_BED_REL_Y = PARQUE_CENTRAL_POOL_CURB_TOP_Y + 0.095;
+/** Rendered plaza paver vertical offset above raw terrain grid (matches `waterAndGreen.ts`). */
+export const PARQUE_PLAZA_PAVER_OFFSET_M = PLAZA_ASSET_SPECS.approachStairs.surfaceOffsetM;
+/** Small downward trunk embed so root flares never float above turf/pavers on slopes. */
+export const PARQUE_TREE_EMBED_M = 0.08;
+
+/** Concrete circular `alcorques` for the 4 pool-ring palms and all 8 tall trees standing on plaza pavement. */
 export const PARQUE_TREE_RINGS: ReadonlyArray<{ id: string; u: number; w: number; radius: number }> = [
   { id: 'nw', u: -8.1, w: -7.8, radius: PLAZA_ASSET_SPECS.treeRing.defaultRadiusM },
   { id: 'ne', u: 8.1, w: -7.8, radius: PLAZA_ASSET_SPECS.treeRing.defaultRadiusM },
   { id: 'sw', u: -8.1, w: 7.8, radius: PLAZA_ASSET_SPECS.treeRing.defaultRadiusM },
   { id: 'se', u: 8.1, w: 7.8, radius: PLAZA_ASSET_SPECS.treeRing.defaultRadiusM },
+  // Circular green tree rings for the 8 tall trees standing on paved plaza tiles outside raised planters
+  { id: 'w-nw', u: -20.2, w: -6.0, radius: 1.24 },
+  { id: 'e-nw', u: 20.5, w: -9.5, radius: 1.24 },
+  { id: 'w-sw', u: -20.2, w: 5.8, radius: 1.24 },
+  { id: 'e-sw', u: 20.2, w: 9.2, radius: 1.24 },
+  { id: 'nw-corner', u: -19.6, w: -20.0, radius: 1.24 },
+  { id: 'ne-east', u: 19.8, w: -13.2, radius: 1.24 },
+  { id: 'sw-corner', u: -19.8, w: 20.2, radius: 1.24 },
+  { id: 'se-east', u: 19.8, w: 13.0, radius: 1.24 },
+];
+
+/** Low flush circular green beds (`alcorques bajos`) hugging the reflecting pool retaining wall so walkways stay unobstructed. */
+export const PARQUE_SHRUB_RINGS: ReadonlyArray<{ id: string; u: number; w: number; radius: number; heightM: number }> = [
+  { id: 'pool-wnw', u: -7.37, w: -3.05, radius: 0.54, heightM: 0.14 },
+  { id: 'pool-nnw', u: -3.05, w: -7.37, radius: 0.54, heightM: 0.14 },
+  { id: 'pool-nne', u: 3.05, w: -7.37, radius: 0.54, heightM: 0.14 },
+  { id: 'pool-ene', u: 7.37, w: -3.05, radius: 0.54, heightM: 0.14 },
+  { id: 'pool-ese', u: 7.37, w: 3.05, radius: 0.54, heightM: 0.14 },
+  { id: 'pool-sse', u: 3.05, w: 7.37, radius: 0.54, heightM: 0.14 },
+  { id: 'pool-ssw', u: -3.05, w: 7.37, radius: 0.54, heightM: 0.14 },
+  { id: 'pool-wsw', u: -7.37, w: 3.05, radius: 0.54, heightM: 0.14 },
 ];
 
 /** Twenty modern minimalist concrete park benches lining axial walkways & perimeter. */
@@ -156,10 +185,10 @@ export const PARQUE_EAST_TERRACES: ReadonlyArray<ParkTerraceSpec> = [
   { id: 'ne', u0: 21.4, u1: 24.4, w0: -21.8, w1: -12.2, sampleU: 22.2, sampleW: -19.2, heightM: 0.68, fenceW: -21.65 },
 ];
 
-/** Two iconic octagonal dark-green-roofed coffee/tinto kiosks along the west side (Cra. 50). */
+/** Two iconic octagonal dark-green-roofed coffee/tinto kiosks along the west side (Cra. 50), sized for 1 vendor inside + 1 buyer outside. */
 export const PARQUE_SIDE_KIOSKS: ReadonlyArray<{ id: string; u: number; w: number; radius: number }> = [
-  { id: 'sw', u: -19.2, w: 12.2, radius: 1.75 },
-  { id: 'nw', u: -19.2, w: -11.2, radius: 1.75 },
+  { id: 'sw', u: -19.2, w: 12.2, radius: 1.05 },
+  { id: 'nw', u: -19.2, w: -11.2, radius: 1.05 },
 ];
 
 /** Two bronze bust monuments on stone pedestals (SE & NE corners from Street View photos 3 & 4). */
@@ -176,16 +205,17 @@ export const PARQUE_MONUMENTS: ReadonlyArray<{
 ];
 
 /**
- * Curated cast-iron lantern posts (`faroles`) lining the gazebo ring and all 4 axial walkways
- * of Parque Principal de Caldas, injected as real functional `ornamental` streetlamps.
+ * Curated cast-iron lantern posts (`faroles`) evenly distributed across the gazebo ring,
+ * axial walkways, cardinal entrances, and all four outer corners of Parque Principal de Caldas
+ * (minimum inter-lamp spacing ~8.8 m, matching the 8.2 m ornamental light pool radius).
  */
 export const PARQUE_PRINCIPAL_LAMPS: ReadonlyArray<ParkPointUW> = [
-  // Inner gazebo ring diagonals
-  { u: -6.2, w: -10.2 },
-  { u: 6.2, w: -10.2 },
-  { u: -6.2, w: 10.2 },
-  { u: 6.2, w: 10.2 },
-  // East/West inner walkway flanks
+  // Inner gazebo ring (lights central kiosk, reflecting pool & N/S bridge stairs)
+  { u: -5.2, w: -11.0 },
+  { u: 5.2, w: -11.0 },
+  { u: -5.2, w: 11.0 },
+  { u: 5.2, w: 11.0 },
+  // East/West mid walkway flanks
   { u: -11.2, w: -4.6 },
   { u: 11.2, w: -4.6 },
   { u: -11.2, w: 4.6 },
@@ -193,8 +223,13 @@ export const PARQUE_PRINCIPAL_LAMPS: ReadonlyArray<ParkPointUW> = [
   // Outer cardinal walkway entrances
   { u: -20.8, w: 0.0 },
   { u: 20.8, w: 0.0 },
-  { u: 0.0, w: -21.2 },
-  { u: 0.0, w: 21.0 },
+  { u: 0.0, w: -20.8 },
+  { u: 0.0, w: 20.8 },
+  // Outer corner plaza accents (illuminates side coffee kiosks, corner benches, monuments & alcorques)
+  { u: -20.6, w: -16.8 },
+  { u: 19.8, w: -21.2 },
+  { u: -20.6, w: 16.8 },
+  { u: 19.8, w: 21.2 },
 ];
 
 /**
@@ -209,7 +244,7 @@ export const PARQUE_PRINCIPAL_TREES: ReadonlyArray<ParkTreeSpec> = [
   { u: -8.2, w: -20.5, scale: 1.25, isPalm: false, rotY: 2.3, colorIdx: 1, speciesId: 'saman' },
   { u: -15.4, w: -11.0, scale: 1.14, isPalm: false, rotY: 1.2, colorIdx: 2, speciesId: 'mango' },
   { u: -11.4, w: -19.0, scale: 1.05, isPalm: false, rotY: 3.1, colorIdx: 0, speciesId: 'urapan' },
-  { u: -22.0, w: -6.2, scale: 1.10, isPalm: false, rotY: 0.9, colorIdx: 3, speciesId: 'mango' },
+  { u: -20.2, w: -6.0, scale: 1.10, isPalm: false, rotY: 0.9, colorIdx: 3, speciesId: 'mango' },
   { u: -6.4, w: -17.6, scale: 0.94, isPalm: false, rotY: 4.0, colorIdx: 1, speciesId: 'arbusto' },
 
   // NE Quadrant (Cra. 49 / Cll. 129 Sur) — tall bearded Washingtonia fan palms behind kiosk (Photos 2 & 3)
@@ -227,7 +262,7 @@ export const PARQUE_PRINCIPAL_TREES: ReadonlyArray<ParkTreeSpec> = [
   { u: -7.8, w: 19.2, scale: 1.18, isPalm: false, rotY: 4.1, colorIdx: 3, speciesId: 'mango' },
   { u: -14.8, w: 10.8, scale: 1.08, isPalm: false, rotY: 2.6, colorIdx: 1, speciesId: 'guadua' },
   { u: -11.4, w: 18.8, scale: 1.12, isPalm: true, rotY: 0.4, colorIdx: 2, speciesId: 'palma_abanico' },
-  { u: -22.4, w: 5.8, scale: 1.14, isPalm: false, rotY: 1.4, colorIdx: 2, speciesId: 'mango' },
+  { u: -20.2, w: 5.8, scale: 1.14, isPalm: false, rotY: 1.4, colorIdx: 2, speciesId: 'mango' },
   { u: -6.4, w: 17.6, scale: 0.95, isPalm: false, rotY: 3.4, colorIdx: 0, speciesId: 'arbusto' },
 
   // SE Quadrant (Cra. 49 / Cll. 130 Sur)
@@ -257,24 +292,21 @@ export const PARQUE_PRINCIPAL_TREES: ReadonlyArray<ParkTreeSpec> = [
   { u: -8.1, w: 7.8, scale: 0.92, isPalm: true, rotY: 2.1, colorIdx: 2, speciesId: 'palma', yOffset: 0.40 },
   { u: 8.1, w: 7.8, scale: 0.90, isPalm: true, rotY: 0.8, colorIdx: 3, speciesId: 'palma', yOffset: 0.40 },
 
-  // Compact real foliage accents beside the lanterns (replaces static bare dracaena sticks)
-  { u: -9.4, w: -5.8, scale: 0.96, isPalm: false, rotY: 0.5, colorIdx: 0, speciesId: 'arbusto', yOffset: 0.0 },
-  { u: 9.4, w: -5.8, scale: 0.92, isPalm: false, rotY: 2.2, colorIdx: 1, speciesId: 'arbusto', yOffset: 0.0 },
-  { u: 9.6, w: 5.6, scale: 0.90, isPalm: false, rotY: 1.1, colorIdx: 2, speciesId: 'arbusto', yOffset: 0.0 },
-  { u: -9.6, w: 5.6, scale: 0.94, isPalm: false, rotY: 3.0, colorIdx: 3, speciesId: 'arbusto', yOffset: 0.0 },
-
-  // Pool-perimeter real shrubs (replaces static flat-shaded octagonal domes)
-  { u: 5.8, w: -8.2, scale: 0.92, isPalm: false, rotY: 0.7, colorIdx: 0, speciesId: 'arbusto', yOffset: 0.0 },
-  { u: -5.8, w: -8.2, scale: 0.88, isPalm: false, rotY: 2.4, colorIdx: 2, speciesId: 'arbusto', yOffset: 0.0 },
-  { u: 5.8, w: 8.2, scale: 0.90, isPalm: false, rotY: 1.6, colorIdx: 1, speciesId: 'arbusto', yOffset: 0.0 },
-  { u: -5.8, w: 8.2, scale: 0.88, isPalm: false, rotY: 3.5, colorIdx: 3, speciesId: 'arbusto', yOffset: 0.0 },
-  { u: -8.9, w: -2.8, scale: 0.86, isPalm: false, rotY: 4.1, colorIdx: 1, speciesId: 'arbusto', yOffset: 0.0 },
-  { u: 8.9, w: 2.8, scale: 0.88, isPalm: false, rotY: 0.9, colorIdx: 0, speciesId: 'arbusto', yOffset: 0.0 },
+  // Manicured Duranta Dorada shrubs hugging the 16-gon reflecting pool retaining wall facets (clears walkways)
+  { u: -7.37, w: -3.05, scale: 0.90, isPalm: false, rotY: 0.4, colorIdx: 0, speciesId: 'duranta', yOffset: 0.0 },
+  { u: -3.05, w: -7.37, scale: 0.88, isPalm: false, rotY: 1.9, colorIdx: 1, speciesId: 'duranta', yOffset: 0.0 },
+  { u: 3.05, w: -7.37, scale: 0.90, isPalm: false, rotY: 3.1, colorIdx: 2, speciesId: 'duranta', yOffset: 0.0 },
+  { u: 7.37, w: -3.05, scale: 0.88, isPalm: false, rotY: 0.9, colorIdx: 3, speciesId: 'duranta', yOffset: 0.0 },
+  { u: 7.37, w: 3.05, scale: 0.90, isPalm: false, rotY: 2.4, colorIdx: 0, speciesId: 'duranta', yOffset: 0.0 },
+  { u: 3.05, w: 7.37, scale: 0.88, isPalm: false, rotY: 4.0, colorIdx: 1, speciesId: 'duranta', yOffset: 0.0 },
+  { u: -3.05, w: 7.37, scale: 0.90, isPalm: false, rotY: 1.3, colorIdx: 2, speciesId: 'duranta', yOffset: 0.0 },
+  { u: -7.37, w: 3.05, scale: 0.88, isPalm: false, rotY: 3.7, colorIdx: 3, speciesId: 'duranta', yOffset: 0.0 },
 
   // Cobalt reflecting-pool island shrubs
-  { u: -4.15, w: 3.95, scale: 0.82, isPalm: false, rotY: 1.2, colorIdx: 0, speciesId: 'arbusto', yOffset: 0.56 },
-  { u: 4.35, w: 3.65, scale: 0.80, isPalm: false, rotY: 2.9, colorIdx: 2, speciesId: 'arbusto', yOffset: 0.56 },
-  { u: -4.05, w: -3.95, scale: 0.82, isPalm: false, rotY: 0.4, colorIdx: 1, speciesId: 'arbusto', yOffset: 0.56 },
+  { u: -4.15, w: 3.95, scale: 0.82, isPalm: false, rotY: 1.2, colorIdx: 0, speciesId: 'veranera', yOffset: 0.56 },
+  { u: 4.35, w: 3.65, scale: 0.80, isPalm: false, rotY: 2.9, colorIdx: 2, speciesId: 'veranera', yOffset: 0.56 },
+  { u: -4.05, w: -3.95, scale: 0.82, isPalm: false, rotY: 0.4, colorIdx: 1, speciesId: 'veranera', yOffset: 0.56 },
+  { u: 4.15, w: -3.85, scale: 0.82, isPalm: false, rotY: 2.1, colorIdx: 3, speciesId: 'veranera', yOffset: 0.56 },
 
   // Understory real shrubs inside the 8 raised planter beds (`materas`)
   { u: -14.8, w: -19.5, scale: 0.90, isPalm: false, rotY: 0.6, colorIdx: 0, speciesId: 'arbusto', yOffset: 0.48 },
@@ -307,6 +339,103 @@ export function resolveParquePrincipalCenterFromPts(
     sz += pts[i][1];
   }
   return { cx: sx / pts.length, cz: sz / pts.length };
+}
+
+/**
+ * Resolves the exact base and turf-top elevations for a raised concrete planter (`matera`)
+ * matching `emitRaisedPlanter` in `parquePrincipalCaldas.ts`.
+ */
+export function resolveParquePlanterElevation(
+  sampleGroundY: (u: number, w: number) => number,
+  planter: Pick<ParkRectPlanterSpec, 'u0' | 'u1' | 'w0' | 'w1' | 'wallHeightM'>
+): { yMin: number; yMax: number; bedY: number } {
+  const y00 = sampleGroundY(planter.u0, planter.w0);
+  const y10 = sampleGroundY(planter.u1, planter.w0);
+  const y01 = sampleGroundY(planter.u0, planter.w1);
+  const y11 = sampleGroundY(planter.u1, planter.w1);
+  const yMin = Math.min(y00, y10, y01, y11);
+  const yMax = Math.max(y00, y10, y01, y11);
+  return { yMin, yMax, bedY: yMax + planter.wallHeightM - 0.04 };
+}
+
+/**
+ * Resolves the exact base, green-bed top, and slope envelope for a circular concrete tree ring
+ * (`alcorque`) or flush shrub ring so the uphill curb never buries and the downhill skirt never floats.
+ */
+export function resolveParqueTreeRingElevation(
+  sampleGroundY: (u: number, w: number) => number,
+  cu: number,
+  cw: number,
+  radius: number,
+  heightM: number = PLAZA_ASSET_SPECS.treeRing.heightM,
+  minUphillShowM = 0.14
+): { baseY: number; topY: number; minGroundY: number; maxGroundY: number } {
+  const cY = sampleGroundY(cu, cw);
+  let minGroundY = cY;
+  let maxGroundY = cY;
+  for (let i = 0; i < 8; i++) {
+    const a = (i / 8) * Math.PI * 2;
+    const sy = sampleGroundY(cu + Math.cos(a) * radius, cw + Math.sin(a) * radius);
+    if (sy < minGroundY) minGroundY = sy;
+    if (sy > maxGroundY) maxGroundY = sy;
+  }
+  const topY = Math.max(cY + heightM, maxGroundY + PARQUE_PLAZA_PAVER_OFFSET_M + minUphillShowM);
+  return { baseY: topY - heightM, topY, minGroundY, maxGroundY };
+}
+
+/**
+ * Resolves the world-Y seating elevation for any tree or shrub in `PARQUE_PRINCIPAL_TREES`
+ * directly against its actual supporting surface (pool island, raised planter turf bed,
+ * concrete `alcorque`, flush circular shrub ring, or raw plaza pavement), eliminating both
+ * floating trunks on pavement and deeply buried trees on sloped planters.
+ */
+export function resolveParqueTreeBaseY(
+  pt: ParkTreeSpec,
+  sampleGroundY: (u: number, w: number) => number,
+  gazeboBaseY: number
+): number {
+  const inIsland = PARQUE_POOL_ISLANDS.find(
+    (isl) => Math.hypot(pt.u - isl.u, pt.w - isl.w) <= isl.r + 0.1
+  );
+  if (inIsland) {
+    return gazeboBaseY + PARQUE_POOL_ISLAND_BED_REL_Y - PARQUE_TREE_EMBED_M;
+  }
+
+  const inPlanter = PARQUE_RAISED_PLANTERS.find(
+    (p) => pt.u >= p.u0 && pt.u <= p.u1 && pt.w >= p.w0 && pt.w <= p.w1
+  );
+  if (inPlanter) {
+    return resolveParquePlanterElevation(sampleGroundY, inPlanter).bedY - PARQUE_TREE_EMBED_M;
+  }
+
+  const inTreeRing = PARQUE_TREE_RINGS.find(
+    (r) => Math.hypot(pt.u - r.u, pt.w - r.w) <= r.radius + 0.1
+  );
+  if (inTreeRing) {
+    return (
+      resolveParqueTreeRingElevation(sampleGroundY, inTreeRing.u, inTreeRing.w, inTreeRing.radius).topY -
+      PARQUE_TREE_EMBED_M
+    );
+  }
+
+  const inShrubRing = PARQUE_SHRUB_RINGS.find(
+    (r) => Math.hypot(pt.u - r.u, pt.w - r.w) <= r.radius + 0.1
+  );
+  if (inShrubRing) {
+    return (
+      resolveParqueTreeRingElevation(
+        sampleGroundY,
+        inShrubRing.u,
+        inShrubRing.w,
+        inShrubRing.radius,
+        inShrubRing.heightM,
+        0.06
+      ).topY - 0.06
+    );
+  }
+
+  // Direct pavement fallback: seat slightly below local terrain/paver surface (never float).
+  return sampleGroundY(pt.u, pt.w) - 0.04;
 }
 
 /** Solves both South (`+w`) and North (`-w`) slope-adapted approach stair flights against terrain. */

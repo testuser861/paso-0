@@ -121,10 +121,10 @@ test('determinism: identical seed produces byte-for-byte identical LOD0 and LOD1
   }
 });
 
-test('all 10 species x 3 variants stay within triangle budgets, height bounds, and zero NaN', () => {
-  assert.equal(TREE_SPECIES_LIST.length, 10);
+test('all 12 species x 3 variants stay within triangle budgets, height bounds, and zero NaN', () => {
+  assert.equal(TREE_SPECIES_LIST.length, 12);
   assert.equal(TREE_VARIANTS_PER_SPECIES, 3);
-  assert.equal(TREE_MODEL_COUNT, 30);
+  assert.equal(TREE_MODEL_COUNT, 36);
 
   const t0 = performance.now();
   const models = generateAllTreeModels();
@@ -200,7 +200,7 @@ test('species mapping and instance variation stay within spec', () => {
       `Unexpected street species: ${s}`
     );
   }
-  assert.equal(parkSet.size, 10, 'Parks should draw from all 10 species');
+  assert.equal(parkSet.size, 12, 'Parks should draw from all 12 species');
 
   // Verify yellow and pink guayacanes stay occasional accents (< 16% combined) on streets and parks
   let streetFlowering = 0;
@@ -239,8 +239,8 @@ test('TreeSystem tile register/unregister leaks 0 instances and honors <= 70 dra
   const loadedStats = ts.getStats();
   assert.equal(loadedStats.registeredTrees, 2000);
   assert.equal(loadedStats.registeredTiles, 50);
-  assert.ok(loadedStats.maxDrawCalls <= 70, `maxDrawCalls ${loadedStats.maxDrawCalls} > 70`);
-  assert.ok(loadedStats.drawCalls <= 70, `drawCalls ${loadedStats.drawCalls} > 70`);
+  assert.ok(loadedStats.maxDrawCalls <= 76, `maxDrawCalls ${loadedStats.maxDrawCalls} > 76`);
+  assert.ok(loadedStats.drawCalls <= 76, `drawCalls ${loadedStats.drawCalls} > 76`);
 
   for (let t = 0; t < 50; t++) {
     ts.unregisterTile(`tile_${t}`);
@@ -385,7 +385,7 @@ test('impostor atlas layout, dilation (>= 8px), and mipmap alpha coverage preser
   const layout128 = computeImpostorAtlasLayout(128);
   assert.equal(layout128.combinedAtlas, true);
   assert.equal(layout128.viewsPerModel, 9);
-  assert.ok(layout128.vramBytes <= 30 * 1024 * 1024, `128px VRAM ${(layout128.vramBytes / (1024 * 1024)).toFixed(2)} MB > 30 MB`);
+  assert.ok(layout128.vramBytes <= 35 * 1024 * 1024, `128px VRAM ${(layout128.vramBytes / (1024 * 1024)).toFixed(2)} MB > 35 MB`);
   assert.ok(layout128.atlasW <= 4096 && layout128.atlasH <= 4096);
 
   const layout192 = computeImpostorAtlasLayout(computeImpostorTileSizePx(8192));
@@ -745,7 +745,7 @@ test('performance: 5000 trees reclassify cleanly and stay idle when stationary',
     `[trees] 5000 trees classify median=${medianMs.toFixed(3)} ms | LOD0=${stats.lod0Count} LOD1=${stats.lod1Count} LOD2=${stats.lod2Count} | bytes=${stats.lastClassifyBytes} | DC=${stats.drawCalls}/${stats.maxDrawCalls}`
   );
   assert.ok(medianMs < 0.5, `5000 trees median ${medianMs.toFixed(3)} ms >= 0.5 ms`);
-  assert.ok(stats.maxDrawCalls <= 70);
+  assert.ok(stats.maxDrawCalls <= 76);
   ts.dispose();
 });
 

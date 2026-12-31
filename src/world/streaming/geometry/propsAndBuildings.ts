@@ -293,8 +293,10 @@ import {
 } from './landmarks/parquePrincipalCaldas';
 import {
   PARQUE_PRINCIPAL_LAMPS,
+  PARQUE_PRINCIPAL_PLAZA_OSM_ID,
   PARQUE_PRINCIPAL_TREES,
   resolveParquePrincipalCenterFromPts,
+  resolveParqueTreeBaseY,
 } from '../../../game/parquePrincipalLayout';
 import { centroFlattenWeight } from '../centroTerrain';
 
@@ -531,18 +533,14 @@ export function buildTilePropPlacements(
       pts.push([parqueAnchor.polyDm[i] * 0.1, parqueAnchor.polyDm[i + 1] * 0.1]);
     }
     parqueCenter = resolveParquePrincipalCenterFromPts(pts);
-    const gazeboBaseY = resolveCentralGazeboBaseY(
-      resolveParquePrincipalFrame(parqueAnchor, grid, tileSizeM)
-    );
+    const parqueFrame = resolveParquePrincipalFrame(parqueAnchor, grid, tileSizeM);
+    const gazeboBaseY = resolveCentralGazeboBaseY(parqueFrame);
     for (const pt of PARQUE_PRINCIPAL_TREES) {
       const tx = parqueCenter.cx + pt.u;
       const tz = parqueCenter.cz + pt.w;
-      const isPoolIsland = Math.hypot(pt.u, pt.w) < 7.0;
       trees.push({
         x: tx,
-        y: isPoolIsland
-          ? gazeboBaseY + (pt.yOffset ?? 0.56)
-          : sampleLocalTileHeightY(grid, tileSizeM, tx, tz) + (pt.yOffset ?? 0.36),
+        y: resolveParqueTreeBaseY(pt, parqueFrame.sampleY, gazeboBaseY),
         z: tz,
         scale: pt.scale,
         isPalm: pt.isPalm,
@@ -585,13 +583,27 @@ export function buildTilePropPlacements(
   if (parqueCenter) {
     const cx = parqueCenter.cx;
     const cz = parqueCenter.cz;
+    const parquePlaza = (tile.plazas ?? []).find((p) => p.osmId === PARQUE_PRINCIPAL_PLAZA_OSM_ID);
+    const parquePlazaPoly = parquePlaza ? parquePlaza.ptsDm : null;
+    let plazaXs: number[] | null = null;
+    let plazaZs: number[] | null = null;
+    if (parquePlazaPoly && parquePlazaPoly.length >= 6) {
+      plazaXs = [];
+      plazaZs = [];
+      for (let i = 0; i + 1 < parquePlazaPoly.length; i += 2) {
+        plazaXs.push(parquePlazaPoly[i] * 0.1);
+        plazaZs.push(parquePlazaPoly[i + 1] * 0.1);
+      }
+    }
+    const dedupDistSq = 11.5 * 11.5;
     streetLamps = streetLamps.filter((existing) => {
       if (existing.lampVariant !== 'ornamental') return true;
+      if (plazaXs && plazaZs && pointInPolyXZ(existing.x, existing.z, plazaXs, plazaZs)) return false;
       for (let i = 0; i < PARQUE_PRINCIPAL_LAMPS.length; i++) {
         const pl = PARQUE_PRINCIPAL_LAMPS[i];
         const dx = existing.x - (cx + pl.u);
         const dz = existing.z - (cz + pl.w);
-        if (dx * dx + dz * dz < 10.24) return false;
+        if (dx * dx + dz * dz < dedupDistSq) return false;
       }
       return true;
     });

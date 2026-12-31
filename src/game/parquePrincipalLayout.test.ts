@@ -18,10 +18,15 @@ import {
   PARQUE_PRINCIPAL_ANCHOR_OSM_ID,
   PARQUE_PRINCIPAL_LAMPS,
   PARQUE_PRINCIPAL_TREES,
+  PARQUE_POOL_ISLAND_BED_REL_Y,
   PARQUE_RAISED_PLANTERS,
+  PARQUE_SHRUB_RINGS,
   PARQUE_SIDE_KIOSKS,
   PARQUE_TREE_RINGS,
   buildParquePrincipalExtraColliders,
+  resolveParquePlanterElevation,
+  resolveParqueTreeBaseY,
+  resolveParqueTreeRingElevation,
   sampleParquePrincipalWalkableSurfaceY,
   solveParquePrincipalOuterStairs,
   type ParquePrincipalLayoutFrame,
@@ -103,10 +108,10 @@ describe('Parque Principal asset metadata', () => {
     assert.equal(parqueRegistry.collisionMode, 'custom_walkable');
   });
 
-  it('attaches trunk collision specs to all tree species (excluding groundcover arbusto)', () => {
+  it('attaches trunk collision specs to all tree species (excluding groundcover shrubs)', () => {
     for (const sp of TREE_SPECIES_LIST) {
       assert.ok(sp.collision, `Species ${sp.id} missing collision spec`);
-      if (sp.id === 'arbusto') {
+      if (sp.kind === 'shrub') {
         assert.equal(sp.collision.blocksMovement, false);
         assert.equal(getTreeColliderSpec(sp.id, 1.0, false), null);
       } else {
@@ -383,5 +388,75 @@ describe('Parque Principal colliders and tile physics adapter', () => {
       true,
       'Parque Principal pool fence colliders must be emitted'
     );
+  });
+
+  it('seats every Parque Principal tree and shrub inside a planter, island, or green ring with zero floating', () => {
+    const sampleY = (u: number, w: number) => 0.08 * u - 0.06 * w;
+    const gazeboBaseY = 1.6;
+
+    for (let i = 0; i < PARQUE_PRINCIPAL_TREES.length; i++) {
+      const pt = PARQUE_PRINCIPAL_TREES[i];
+      const inIsland = PARQUE_POOL_ISLANDS.find(
+        (isl) => Math.hypot(pt.u - isl.u, pt.w - isl.w) <= isl.r + 0.1
+      );
+      const inPlanter = PARQUE_RAISED_PLANTERS.find(
+        (p) => pt.u >= p.u0 && pt.u <= p.u1 && pt.w >= p.w0 && pt.w <= p.w1
+      );
+      const inTreeRing = PARQUE_TREE_RINGS.find(
+        (r) => Math.hypot(pt.u - r.u, pt.w - r.w) <= r.radius + 0.1
+      );
+      const inShrubRing = PARQUE_SHRUB_RINGS.find(
+        (r) => Math.hypot(pt.u - r.u, pt.w - r.w) <= r.radius + 0.1
+      );
+
+      assert.ok(
+        inIsland || inPlanter || inTreeRing || inShrubRing,
+        `PARQUE_PRINCIPAL_TREES[${i}] (${pt.speciesId} at ${pt.u}, ${pt.w}) must sit in a planter, island, or circular green ring`
+      );
+
+      const y = resolveParqueTreeBaseY(pt, sampleY, gazeboBaseY);
+      const expectedTopY = inIsland
+        ? gazeboBaseY + PARQUE_POOL_ISLAND_BED_REL_Y
+        : inPlanter
+          ? resolveParquePlanterElevation(sampleY, inPlanter).bedY
+          : inTreeRing
+            ? resolveParqueTreeRingElevation(sampleY, inTreeRing.u, inTreeRing.w, inTreeRing.radius).topY
+            : resolveParqueTreeRingElevation(
+                sampleY,
+                inShrubRing!.u,
+                inShrubRing!.w,
+                inShrubRing!.radius,
+                inShrubRing!.heightM,
+                0.06
+              ).topY;
+
+      const delta = y - expectedTopY;
+      assert.ok(
+        delta <= -0.02 && delta >= -0.15,
+        `PARQUE_PRINCIPAL_TREES[${i}] (${pt.speciesId}) must sit embedded in its bed (delta=${delta.toFixed(3)}m)`
+      );
+    }
+
+    // All new tall-tree alcorques must clear benches, kiosks, monuments, terraces, and lamps
+    for (const tr of PARQUE_TREE_RINGS) {
+      for (const b of PARQUE_BENCHES) {
+        const hw = b.alongU ? PLAZA_ASSET_SPECS.concreteBench.halfLenM : PLAZA_ASSET_SPECS.concreteBench.halfDepM;
+        const hd = b.alongU ? PLAZA_ASSET_SPECS.concreteBench.halfDepM : PLAZA_ASSET_SPECS.concreteBench.halfLenM;
+        const d = Math.hypot(Math.max(0, Math.abs(tr.u - b.u) - hw), Math.max(0, Math.abs(tr.w - b.w) - hd));
+        assert.ok(d >= tr.radius, `Tree ring ${tr.id} overlaps bench ${b.id} (dist=${d.toFixed(2)}m)`);
+      }
+      for (const k of PARQUE_SIDE_KIOSKS) {
+        const d = Math.hypot(tr.u - k.u, tr.w - k.w) - k.radius;
+        assert.ok(d >= tr.radius, `Tree ring ${tr.id} overlaps kiosk ${k.id} (dist=${d.toFixed(2)}m)`);
+      }
+      for (const m of PARQUE_MONUMENTS) {
+        const d = Math.hypot(tr.u - m.u, tr.w - m.w) - m.radius;
+        assert.ok(d >= tr.radius, `Tree ring ${tr.id} overlaps monument ${m.id} (dist=${d.toFixed(2)}m)`);
+      }
+      for (const t of PARQUE_EAST_TERRACES) {
+        const d = Math.hypot(Math.max(0, t.u0 - tr.u, tr.u - t.u1), Math.max(0, t.w0 - tr.w, tr.w - t.w1));
+        assert.ok(d >= tr.radius, `Tree ring ${tr.id} overlaps terrace ${t.id} (dist=${d.toFixed(2)}m)`);
+      }
+    }
   });
 });

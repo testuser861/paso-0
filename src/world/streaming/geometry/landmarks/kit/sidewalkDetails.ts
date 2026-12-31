@@ -57,10 +57,17 @@ export function emitPlanterBox(
   soilCol: RGB = C_SOIL_DARK,
   baseY = f.floorY
 ): void {
-  const wallT = 0.12;
+  const wallT = Math.min(0.12, (u1 - u0) * 0.4, (w1 - w0) * 0.4);
   const lipH = 0.09;
-  emitBox(buf, f, u0, u1, yBot, yBot + height - lipH, w0, w1, wallCol, { baseY, top: false });
-  emitBox(buf, f, u0 - 0.03, u1 + 0.03, yBot + height - lipH, yBot + height, w0 - 0.03, w1 + 0.03, wallCol, { baseY });
+  const lip = 0.03;
+  const rimBot = yBot + height - lipH;
+  const rimTop = yBot + height;
+  emitBox(buf, f, u0, u1, yBot, rimBot, w0, w1, wallCol, { baseY, top: false });
+  // 4-sided hollow coping rim leaving the central soil bed open and visible
+  emitBox(buf, f, u0 - lip, u1 + lip, rimBot, rimTop, w0 - lip, w0 + wallT, wallCol, { baseY });
+  emitBox(buf, f, u0 - lip, u1 + lip, rimBot, rimTop, w1 - wallT, w1 + lip, wallCol, { baseY });
+  emitBox(buf, f, u0 - lip, u0 + wallT, rimBot, rimTop, w0 + wallT, w1 - wallT, wallCol, { baseY });
+  emitBox(buf, f, u1 - wallT, u1 + lip, rimBot, rimTop, w0 + wallT, w1 - wallT, wallCol, { baseY });
   // Soil plane recessed slightly below outer coping rim
   const nUp: Vec3 = { x: 0, y: 1, z: 0 };
   const s0 = toWorld(f, u0 + wallT, yBot + height - 0.05, w1 - wallT, baseY);

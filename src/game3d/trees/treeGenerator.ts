@@ -893,14 +893,41 @@ function addRandomLeafCardsAroundTip(
 
     const isFlower = flowerUv !== null && rng() < flowerRatio;
     const uv = isFlower ? flowerUv! : leafUv;
+    const isShrubFlower = isFlower && species.kind === 'shrub';
+    // Push flowering shrub bracts slightly outward and upward so blooms sit vividly on top of the foliage
+    const flowerOutScale = isShrubFlower ? 1.18 : 1.0;
+    const flowerLiftY = isShrubFlower ? 0.08 : 0.0;
+    const adjCx = tip.pos.x + ox * flowerOutScale;
+    let adjCy = Math.max(minSafeY, tip.pos.y + oy * flowerOutScale + flowerLiftY);
+    const adjCz = tip.pos.z + oz * flowerOutScale;
+    if (adjCy < minSafeY) adjCy = minSafeY;
+
     const shade = 0.88 + rng() * 0.20;
-    const baseR = isFlower ? 0.98 * shade : species.leafColor[0] * shade;
-    const baseG = isFlower ? 0.98 * shade : species.leafColor[1] * shade;
-    const baseB = isFlower ? 0.96 * shade : species.leafColor[2] * shade;
+    const fc = isShrubFlower && species.flowerColor ? species.flowerColor : null;
+    const baseR = isFlower ? (fc ? fc[0] : 0.98) * shade : species.leafColor[0] * shade;
+    const baseG = isFlower ? (fc ? fc[1] : 0.98) * shade : species.leafColor[1] * shade;
+    const baseB = isFlower ? (fc ? fc[2] : 0.96) * shade : species.leafColor[2] * shade;
 
     const windWeight = Math.min(1.0, 0.68 + 0.10 * tip.level + rng() * 0.14);
 
-    builder.addLeafQuad(cx, cy, cz, ux, uy, uz, vx, vy, vz, halfW, halfH, uv, baseR, baseG, baseB, windWeight);
+    builder.addLeafQuad(
+      adjCx,
+      adjCy,
+      adjCz,
+      ux,
+      uy,
+      uz,
+      vx,
+      vy,
+      vz,
+      isShrubFlower ? halfW * 0.96 : halfW,
+      isShrubFlower ? halfH * 0.96 : halfH,
+      uv,
+      baseR,
+      baseG,
+      baseB,
+      windWeight
+    );
   }
 }
 
@@ -1291,7 +1318,7 @@ function getBroadleafBarkStyle(id: TreeSpeciesId): BarkStyleId {
   if (id === 'saman') return 'saman';
   if (id === 'mango') return 'mango';
   if (id === 'urapan') return 'urapan';
-  if (id === 'arbusto') return 'shrub';
+  if (id === 'arbusto' || id === 'veranera' || id === 'duranta') return 'shrub';
   return 'guayacan';
 }
 
@@ -1382,6 +1409,7 @@ function getBroadleafTrunkProfile(species: TreeSpeciesParams): TrunkProfile {
         hasStaggeredFork: true,
       };
     case 'arbusto':
+    case 'veranera':
       return {
         sides: 5,
         segs: 3,
@@ -1394,8 +1422,8 @@ function getBroadleafTrunkProfile(species: TreeSpeciesParams): TrunkProfile {
         fluteTwist: 0,
         ridgeAmp: 0,
         ridgeFreq: 5,
-        leanRange: 0.22,
-        curveScale: 0.62,
+        leanRange: species.id === 'veranera' ? 0.30 : 0.22,
+        curveScale: species.id === 'veranera' ? 0.72 : 0.62,
         buttressCount: 0,
         buttressReachMin: 1.0,
         buttressReachMax: 1.0,
@@ -1581,22 +1609,32 @@ function generateRecursiveTreePair(
 
   if (isShrub) {
     // Multi-stemmed woody shrub clump radiating symmetrically around (0, 0) (no mini-palm pole!)
-    const stemCount = 4;
-    const baseBranchLen = 0.94 * variantHeightScale;
+    const isVeranera = species.id === 'veranera';
+    const stemCount = isVeranera ? 5 : 4;
+    const baseBranchLen = (isVeranera ? 1.02 : 0.94) * variantHeightScale;
     const azStart = rng() * Math.PI * 2;
     const baseOff = 0.045;
     const stemRBase = trunkR * 0.72;
     for (let st = 0; st < stemCount; st++) {
       const az = azStart + (st / stemCount) * Math.PI * 2;
       const stemOrigin: Vec3 = { x: Math.cos(az) * baseOff, y: 0, z: Math.sin(az) * baseOff };
+      const spreadMin = isVeranera ? 0.42 : 0.34;
       const stemDir = normalizeVec3({
-        x: Math.cos(az) * (0.34 + rng() * 0.14),
+        x: Math.cos(az) * (spreadMin + rng() * 0.14),
         y: 1.0,
-        z: Math.sin(az) * (0.34 + rng() * 0.14),
+        z: Math.sin(az) * (spreadMin + rng() * 0.14),
       });
       const stemH = trunkH * (1.05 + rng() * 0.40);
       const stemR = stemRBase * (st % 2 === 0 ? 1.04 : 0.96);
-      const stemPath = makeCurvedBranchPoints(stemOrigin, stemDir, stemH, profile.segs, species.curvature * 0.72, 0.04, rng);
+      const stemPath = makeCurvedBranchPoints(
+        stemOrigin,
+        stemDir,
+        stemH,
+        profile.segs,
+        species.curvature * (isVeranera ? 0.80 : 0.72),
+        isVeranera ? 0.08 : 0.04,
+        rng
+      );
       const stemRadii: number[] = [];
       for (let i = 0; i <= profile.segs; i++) {
         const t = i / profile.segs;
@@ -1621,6 +1659,10 @@ function generateRecursiveTreePair(
       growBranch(stemTop, stemPath.endDir, baseBranchLen * 0.92, stemRadii[stemRadii.length - 1], 1, 0.12, 2, az - 0.7);
     }
     tips.push({ pos: { x: 0, y: trunkH * 1.4, z: 0 }, dir: { x: 0, y: 1, z: 0 }, level: 2, radius: 0.05 });
+    if (isVeranera) {
+      // Upper crown tip fills the blooming dome silhouette when viewed from above
+      tips.push({ pos: { x: 0, y: trunkH * 2.0, z: 0 }, dir: { x: 0, y: 1, z: 0 }, level: 2, radius: 0.05 });
+    }
   } else {
     // Broadleaf trunk with smooth exponential root flare, subtle natural crook, and fluted buttresses
     const leanX = (rng() - 0.5) * profile.leanRange;
@@ -2423,6 +2465,217 @@ function generateAraucariaTreePair(
   return { lod0, lod1 };
 }
 
+/**
+ * Generates a manicured Medellín *Duranta erecta* ("duranta dorada") park shrub:
+ * - Centered grounded woody stem (`y = 0`, `windWeight = 0`) with 4 internal scaffold twigs
+ * - Crisp pruned rounded-cushion dome silhouette (flat-trimmed base, smooth oblate crown)
+ * - Dense two-tone foliage: deep emerald shaded interior & sunlit golden-lime sheared outer shell
+ */
+function generateDurantaShrubPair(
+  species: TreeSpeciesParams,
+  seed: number
+): { lod0: RawTreeGeometryData; lod1: RawTreeGeometryData } {
+  const rng = createSeededRng(seed);
+  const builder = new TreeMeshBuilder(true);
+  const barkSeed = rng() * Math.PI * 2;
+  const leafUv = getFoliageAtlasUvRect(species.leafSlot);
+
+  // Subtle deterministic variation across the 3 catalog variants while staying tightly pruned
+  const sizeScale = 0.94 + rng() * 0.12;
+  const domeR = 0.46 * sizeScale;
+  const domeBaseY = 0.22 * sizeScale;
+  const domeH = 0.64 * sizeScale; // crown top ~0.85..0.96 m, width ~1.05..1.18 m at scale 1.0
+  const domeCenterY = domeBaseY + domeH * 0.44;
+  const domeRy = domeH * 0.56;
+
+  // 1) Centered woody main stem anchored squarely at y = 0 for clean grounding & impostor centering
+  const stemH = domeCenterY - 0.04;
+  const stemR = species.trunkRadiusM * (0.94 + rng() * 0.10);
+  const stemPts: Vec3[] = [
+    { x: 0, y: 0, z: 0 },
+    { x: 0, y: stemH * 0.45, z: 0 },
+    { x: 0, y: stemH * 0.80, z: 0 },
+    { x: 0, y: stemH, z: 0 },
+  ];
+  const stemRadii = [stemR * 1.18, stemR * 0.96, stemR * 0.80, stemR * 0.64];
+  builder.addTube(
+    stemPts,
+    stemRadii,
+    6,
+    species.barkColor,
+    0.50,
+    0.72,
+    0.0,
+    0.06,
+    true,
+    undefined,
+    0,
+    { uvMode: 'broadleaf', uvSeam: false, barkSeed, barkStyle: 'shrub', rootContactAo: true }
+  );
+
+  // 4 short internal woody ribs hidden inside the foliage cushion
+  const twigAzBase = rng() * Math.PI * 2;
+  for (let i = 0; i < 4; i++) {
+    const az = twigAzBase + (i / 4) * Math.PI * 2;
+    const dx = Math.cos(az);
+    const dz = Math.sin(az);
+    const p0: Vec3 = { x: 0, y: stemH * 0.68, z: 0 };
+    const p1: Vec3 = { x: dx * domeR * 0.42, y: domeCenterY + domeRy * 0.18, z: dz * domeR * 0.42 };
+    builder.addTube(
+      [p0, p1],
+      [stemR * 0.46, stemR * 0.24],
+      3,
+      species.barkColor,
+      0.56,
+      0.70,
+      0.04,
+      0.10,
+      true,
+      undefined,
+      -1
+    );
+  }
+
+  // Helper to orient a tangent leaf card against a local outward surface normal with mild organic roll
+  const goldenAngle = Math.PI * (3 - Math.sqrt(5));
+  const innerCol: [number, number, number] = [0.13, 0.34, 0.10];
+  const midCol: [number, number, number] = species.leafColor as [number, number, number];
+  const tipCol: [number, number, number] = (species.flowerColor ?? [0.56, 0.74, 0.17]) as [number, number, number];
+
+  const emitShellCard = (
+    target: TreeMeshBuilder,
+    nx: number,
+    ny: number,
+    nz: number,
+    rFrac: number,
+    halfW: number,
+    halfH: number,
+    colR: number,
+    colG: number,
+    colB: number,
+    windW: number,
+    tiltJitter: number
+  ): void => {
+    // Map unit direction onto pruned oblate cushion (slightly flat base skirt, smooth domed crown)
+    const squashY = ny < 0 ? 0.52 : 1.0;
+    const horizBoost = 1.0 + 0.08 * (1 - ny * ny);
+    const px = nx * domeR * rFrac * horizBoost;
+    const py = Math.max(domeBaseY * 0.86, domeCenterY + ny * domeRy * rFrac * squashY);
+    const pz = nz * domeR * rFrac * horizBoost;
+
+    // Slight organic tilt so sheared foliage reads leafy rather than faceted
+    const dir = normalizeVec3({
+      x: nx + (rng() - 0.5) * tiltJitter,
+      y: ny + (rng() - 0.5) * tiltJitter,
+      z: nz + (rng() - 0.5) * tiltJitter,
+    });
+    const basis = buildOrthonormalBasis(dir);
+    const roll = rng() * Math.PI * 2;
+    const cr = Math.cos(roll);
+    const sr = Math.sin(roll);
+    const ux = basis.right.x * cr + basis.forward.x * sr;
+    const uy = basis.right.y * cr + basis.forward.y * sr;
+    const uz = basis.right.z * cr + basis.forward.z * sr;
+    const vx = -basis.right.x * sr + basis.forward.x * cr;
+    const vy = -basis.right.y * sr + basis.forward.y * cr;
+    const vz = -basis.right.z * sr + basis.forward.z * cr;
+
+    const shade = 0.91 + rng() * 0.16;
+    const vertReach = Math.abs(uy) * halfW + Math.abs(vy) * halfH;
+    const safeY = Math.max(vertReach + 0.08, py);
+    target.addLeafQuad(
+      px,
+      safeY,
+      pz,
+      ux,
+      uy,
+      uz,
+      vx,
+      vy,
+      vz,
+      halfW,
+      halfH,
+      leafUv,
+      colR * shade,
+      colG * shade,
+      colB * shade,
+      windW
+    );
+  };
+
+  const populateDomeFoliage = (
+    target: TreeMeshBuilder,
+    innerCount: number,
+    outerCount: number,
+    cardScale: number
+  ): void => {
+    for (let i = 0; i < innerCount; i++) {
+      const t = (i + 0.5) / innerCount;
+      const ny = 1 - 2 * t;
+      const ringR = Math.sqrt(Math.max(0, 1 - ny * ny));
+      const theta = goldenAngle * i + 0.5;
+      const nx = Math.cos(theta) * ringR;
+      const nz = Math.sin(theta) * ringR;
+      const rFrac = 0.58 + rng() * 0.18;
+      const cardHalf = species.leafCardSizeM * cardScale * (0.58 + rng() * 0.12);
+      emitShellCard(target, nx, ny, nz, rFrac, cardHalf, cardHalf * 0.94, innerCol[0], innerCol[1], innerCol[2], 0.42, 0.42);
+    }
+
+    for (let i = 0; i < outerCount; i++) {
+      const t = (i + 0.5) / outerCount;
+      const ny = 1 - 2 * t;
+      const ringR = Math.sqrt(Math.max(0, 1 - ny * ny));
+      const theta = goldenAngle * i;
+      const nx = Math.cos(theta) * ringR;
+      const nz = Math.sin(theta) * ringR;
+      // Tight manicured radius envelope (±3%)
+      const rFrac = 0.94 + rng() * 0.06;
+      const cardHalf = species.leafCardSizeM * cardScale * (0.50 + rng() * 0.10);
+
+      // Classic Duranta Dorada gradient: emerald shaded skirt -> golden-lime sunlit clipped crown
+      const sunLift = Math.max(0, Math.min(1, (ny + 0.55) / 1.45 + (rng() - 0.5) * 0.16));
+      const mixA = Math.max(0, Math.min(1, sunLift * 1.15));
+      const cr = innerCol[0] * (1 - mixA) + (midCol[0] * 0.45 + tipCol[0] * 0.55) * mixA;
+      const cg = innerCol[1] * (1 - mixA) + (midCol[1] * 0.45 + tipCol[1] * 0.55) * mixA;
+      const cb = innerCol[2] * (1 - mixA) + (midCol[2] * 0.45 + tipCol[2] * 0.55) * mixA;
+      // Sunlit tip accent on upper-most clipped shoots
+      const tipBoost = Math.max(0, (ny - 0.15) * 0.42);
+      const windW = 0.44 + Math.max(0, ny) * 0.08;
+      emitShellCard(
+        target,
+        nx,
+        ny,
+        nz,
+        rFrac,
+        cardHalf,
+        cardHalf * 0.92,
+        Math.min(1, cr * (1 - tipBoost) + tipCol[0] * tipBoost),
+        Math.min(1, cg * (1 - tipBoost) + tipCol[1] * tipBoost),
+        Math.min(1, cb * (1 - tipBoost) + tipCol[2] * tipBoost),
+        windW,
+        0.24
+      );
+    }
+  };
+
+  // 2) Dense LOD0 manicured foliage (solid inner core + silky golden-lime outer shell)
+  populateDomeFoliage(builder, 64, 210, 1.0);
+
+  const lod0 = builder.finalize();
+  const lod0Meta = builder.lastFinalizeMeta!;
+
+  // 3) Derived LOD1 keeping the exact crisp pruned dome silhouette strictly under 500 tris
+  const lod1Builder = new TreeMeshBuilder(false);
+  emitDerivedSkeleton(lod1Builder, builder.recordedTubes, species.lod1MaxTris, 64, 5, 3, 1);
+  const maxLod1Cards = Math.max(1, Math.floor((species.lod1MaxTris - lod1Builder.triCount) / 2));
+  const lod1Inner = Math.min(28, Math.floor(maxLod1Cards * 0.15));
+  const lod1Outer = Math.max(1, maxLod1Cards - lod1Inner);
+  populateDomeFoliage(lod1Builder, lod1Inner, lod1Outer, 1.04);
+  const lod1 = lod1Builder.finalize(lod0Meta);
+
+  return { lod0, lod1 };
+}
+
 export function generateTreeModel(modelIndex: number): GeneratedTreeModel {
   const { species, variantIndex, seed } = getTreeModelMeta(modelIndex);
   const pair =
@@ -2434,7 +2687,9 @@ export function generateTreeModel(modelIndex: number): GeneratedTreeModel {
           ? generateAraucariaTreePair(species, seed)
           : species.kind === 'guadua'
             ? generateGuaduaClumpPair(species, seed)
-            : generateRecursiveTreePair(species, seed);
+            : species.id === 'duranta'
+              ? generateDurantaShrubPair(species, seed)
+              : generateRecursiveTreePair(species, seed);
 
   return {
     modelIndex,

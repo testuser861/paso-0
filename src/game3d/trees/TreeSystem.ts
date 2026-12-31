@@ -2034,7 +2034,7 @@ export class TreeSystem {
       lod2BufferSlots: this.lod2HighWater,
       lod2FreeSlots: this.lod2FreeSlotTotal,
       drawCalls: activeDrawCalls,
-      maxDrawCalls: TREE_MODEL_COUNT * 2 + 1, // 49 main-pass draw calls (<= 70)
+      maxDrawCalls: TREE_MODEL_COUNT * 2 + 1, // 73 main-pass draw calls (<= 76)
       shadowOnlyDrawCalls,
       lastClassifyMs: this.lastClassifyMs,
       lastClassifyBytes: this.lastClassifyBytes,

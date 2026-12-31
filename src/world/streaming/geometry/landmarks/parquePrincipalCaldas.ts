@@ -26,11 +26,14 @@ import {
   PARQUE_POOL_SEGS,
   PARQUE_PRINCIPAL_ANCHOR_OSM_ID,
   PARQUE_RAISED_PLANTERS,
+  PARQUE_SHRUB_RINGS,
   PARQUE_SIDE_KIOSKS,
   PARQUE_TREE_RINGS,
   isParqueGazeboStairBay,
   isParquePoolBridgeOpening,
+  resolveParquePlanterElevation,
   resolveParquePrincipalCenterFromPts,
+  resolveParqueTreeRingElevation,
   solveParquePrincipalOuterStairs,
   type ParquePrincipalLayoutFrame,
 } from '../../../../game/parquePrincipalLayout';
@@ -360,10 +363,67 @@ function emitOctagonalTimberSoffit(
       buf,
       toWorld(f, cu + cos0 * (rOuter - 0.14) - tx, yOuter - 0.06, cw + sin0 * (rOuter - 0.14) - tz, baseY),
       toWorld(f, cu + cos0 * (rOuter - 0.14) + tx, yOuter - 0.06, cw + sin0 * (rOuter - 0.14) + tz, baseY),
-      toWorld(f, cu + cos0 * (rInner - 0.04) + tx, yInner - 0.08, cw + sin0 * (rInner - 0.04) + tz, baseY),
-      toWorld(f, cu + cos0 * (rInner - 0.04) - tx, yInner - 0.08, cw + sin0 * (rInner - 0.04) - tz, baseY),
+      toWorld(f, cu + cos0 * rInner + tx, yInner - 0.08, cw + sin0 * rInner + tz, baseY),
+      toWorld(f, cu + cos0 * rInner - tx, yInner - 0.08, cw + sin0 * rInner - tz, baseY),
       nDown, 0, 0, 1, 1, rafterCol, 0.82, 0.90
     );
+  }
+
+  // Close the inner apex beneath the cupola so no sky hole is visible from inside the kiosk
+  if (rInner > 0.01) {
+    const yApex = yInner + 0.08;
+    const bossR = Math.min(0.24, rInner * 0.35);
+    const bossBotY = yApex - 0.14;
+    const bossTopY = yApex + 0.02;
+    const centerApex = toWorld(f, cu, yApex, cw, baseY);
+    const bossCenterBot = toWorld(f, cu, bossBotY, cw, baseY);
+    for (let i = 0; i < segs; i++) {
+      const a0 = (i / segs) * Math.PI * 2 + Math.PI / segs;
+      const a1 = ((i + 1) / segs) * Math.PI * 2 + Math.PI / segs;
+      const am = (a0 + a1) * 0.5;
+      const cos0 = Math.cos(a0), sin0 = Math.sin(a0);
+      const cos1 = Math.cos(a1), sin1 = Math.sin(a1);
+      pushArchTri(
+        buf,
+        toWorld(f, cu + cos0 * rInner, yInner, cw + sin0 * rInner, baseY),
+        toWorld(f, cu + cos1 * rInner, yInner, cw + sin1 * rInner, baseY),
+        centerApex,
+        nDown, 0, 0, 1, 0, 0.5, 1,
+        plankCol, 0.94, 0.94, 0.90
+      );
+
+      // Continue radial hip rafter smoothly from the collar ring into the central timber boss
+      const tx = -sin0 * 0.085;
+      const tz = cos0 * 0.085;
+      const rafterEndR = Math.max(0, bossR * 0.7);
+      pushArchQuad(
+        buf,
+        toWorld(f, cu + cos0 * rInner - tx, yInner - 0.08, cw + sin0 * rInner - tz, baseY),
+        toWorld(f, cu + cos0 * rInner + tx, yInner - 0.08, cw + sin0 * rInner + tz, baseY),
+        toWorld(f, cu + cos0 * rafterEndR + tx, yApex - 0.08, cw + sin0 * rafterEndR + tz, baseY),
+        toWorld(f, cu + cos0 * rafterEndR - tx, yApex - 0.08, cw + sin0 * rafterEndR - tz, baseY),
+        nDown, 0, 0, 1, 1, rafterCol, 0.90, 0.86
+      );
+
+      // Central octagonal wooden boss medallion where all 8 rafters converge
+      const nSide = toWorldDir(f, Math.cos(am), 0, Math.sin(am));
+      pushArchQuad(
+        buf,
+        toWorld(f, cu + cos0 * bossR, bossBotY, cw + sin0 * bossR, baseY),
+        toWorld(f, cu + cos1 * bossR, bossBotY, cw + sin1 * bossR, baseY),
+        toWorld(f, cu + cos1 * bossR, bossTopY, cw + sin1 * bossR, baseY),
+        toWorld(f, cu + cos0 * bossR, bossTopY, cw + sin0 * bossR, baseY),
+        nSide, 0, 0, 1, 1, rafterCol, 0.82, 0.88
+      );
+      pushArchTri(
+        buf,
+        toWorld(f, cu + cos0 * bossR, bossBotY, cw + sin0 * bossR, baseY),
+        toWorld(f, cu + cos1 * bossR, bossBotY, cw + sin1 * bossR, baseY),
+        bossCenterBot,
+        nDown, 0, 0, 1, 0, 0.5, 1,
+        rafterCol, 0.84, 0.84, 0.80
+      );
+    }
   }
 }
 
@@ -724,11 +784,13 @@ function emitCentralGazebo(
     }
   }
 
-  // 3 raised cobalt-blue tiled planter islands inside the blue basin (Photos 1, 2, 3)
+  // 4 raised cobalt-blue tiled planter islands inside the blue basin
   for (const isl of PARQUE_POOL_ISLANDS) {
     emitPolygonDrum(wallsBuf, f, isl.u, isl.w, 10, isl.r, isl.r, floorTileY, curbTopY + 0.02, C_POOL_BLUE_TILE, C_POOL_BLUE_ALT, false, baseY);
     emitPolygonDrum(trimBuf, f, isl.u, isl.w, 10, isl.r + 0.05, isl.r + 0.05, curbTopY, curbTopY + 0.08, C_STONE_WARM, C_STONE_LIGHT, true, baseY);
-    // Textured river boulders inside the island (real TreeSystem shrubs planted via PARQUE_PRINCIPAL_TREES)
+    // Lush green soil/turf bed framed inside the stone coping rim so the veraneras grow out of greenery
+    emitPolygonDrum(wallsBuf, f, isl.u, isl.w, 10, isl.r - 0.06, isl.r - 0.06, curbTopY + 0.075, curbTopY + 0.095, C_SOIL_DARK, C_GRASS_RICH, true, baseY);
+    // Textured river boulders inside the island (real TreeSystem veranera shrubs planted via PARQUE_PRINCIPAL_TREES)
     emitPolygonDrum(trimBuf, f, isl.u - 0.24, isl.w + 0.18, 6, 0.42, 0.24, curbTopY + 0.06, curbTopY + 0.56, C_BOULDER_WARM, C_STONE_DARK, true, baseY, 0.4);
     emitPolygonDrum(trimBuf, f, isl.u + 0.28, isl.w - 0.16, 6, 0.36, 0.18, curbTopY + 0.06, curbTopY + 0.44, C_STONE_DARK, C_BOULDER_WARM, true, baseY, 1.1);
   }
@@ -846,16 +908,20 @@ function emitSideOctagonalKiosk(
 ): void {
   const { baseY, minY } = resolveSideKioskBaseY(f, cu, cw, radius);
   const buryRel = Math.min(-0.95, minY - baseY - 0.45);
-  const counterTop = 1.05;
-  const eaveY = 2.45;
+  // Sized relative to character scale (ENTITY_SCALE=0.85 -> ~1.38 m tall, ~0.80 m elbow, ~1.00 m shoulders)
+  const counterTop = 0.76;
+  const eaveY = 1.66;
+  const roofPeakY = eaveY + 0.72;
+  const cabinR = radius * 0.80;
+  const faceHalfW = Math.max(0.22, cabinR * 0.36);
 
-  emitOctagonalDrum(wallsBuf, f, cu, cw, radius * 0.84, radius * 0.82, buryRel, counterTop - 0.08, C_STONE_LIGHT, C_STONE_DARK, false, baseY);
-  emitOctagonalDrum(trimBuf, f, cu, cw, radius * 0.90, radius * 0.90, counterTop - 0.08, counterTop + 0.04, C_STONE_WARM, C_STONE_LIGHT, true, baseY);
-  emitOctagonalDrum(trimBuf, f, cu, cw, radius * 0.78, radius * 0.78, counterTop + 0.04, eaveY, C_GLASS_DARK, C_WOOD_DARK, false, baseY);
-  emitBox(trimBuf, f, cu - 0.55, cu + 0.55, counterTop + 0.35, counterTop + 1.05, cw - radius * 0.80, cw - radius * 0.74, C_KIOSK_ACCENT, { baseY });
-  emitFastOctagonalDrum(roofBuf, f, cu, cw, radius * 1.18, 0.08, eaveY - 0.06, eaveY + 1.12, C_ROOF_GREEN, C_ROOF_GREEN_ALT, true, baseY);
-  emitOctagonalScallopedValance(trimBuf, f, cu, cw, radius * 1.18, eaveY - 0.04, 0.24, 3, C_ROOF_TRIM_GREEN, baseY);
-  emitBox(trimBuf, f, cu - 0.08, cu + 0.08, eaveY + 1.10, eaveY + 1.32, cw - 0.08, cw + 0.08, C_ROOF_TRIM_GREEN, { baseY });
+  emitOctagonalDrum(wallsBuf, f, cu, cw, radius * 0.84, radius * 0.82, buryRel, counterTop - 0.06, C_STONE_LIGHT, C_STONE_DARK, false, baseY);
+  emitOctagonalDrum(trimBuf, f, cu, cw, radius * 0.94, radius * 0.94, counterTop - 0.06, counterTop + 0.04, C_STONE_WARM, C_STONE_LIGHT, true, baseY);
+  emitOctagonalDrum(trimBuf, f, cu, cw, cabinR, cabinR, counterTop + 0.04, eaveY, C_GLASS_DARK, C_WOOD_DARK, false, baseY);
+  emitBox(trimBuf, f, cu - faceHalfW, cu + faceHalfW, counterTop + 0.38, eaveY - 0.08, cw - cabinR + 0.03, cw - cabinR + 0.07, C_KIOSK_ACCENT, { baseY });
+  emitFastOctagonalDrum(roofBuf, f, cu, cw, radius * 1.20, 0.06, eaveY - 0.04, roofPeakY, C_ROOF_GREEN, C_ROOF_GREEN_ALT, true, baseY);
+  emitOctagonalScallopedValance(trimBuf, f, cu, cw, radius * 1.20, eaveY - 0.02, 0.14, 3, C_ROOF_TRIM_GREEN, baseY);
+  emitBox(trimBuf, f, cu - 0.05, cu + 0.05, roofPeakY - 0.02, roofPeakY + 0.14, cw - 0.05, cw + 0.05, C_ROOF_TRIM_GREEN, { baseY });
 }
 
 /**
@@ -872,36 +938,40 @@ function emitRaisedPlanter(
   w1: number,
   wallHeightAboveHigh = 0.54
 ): void {
-  const yMax = Math.max(
-    f.sampleY(u0, w0),
-    f.sampleY(u1, w0),
-    f.sampleY(u0, w1),
-    f.sampleY(u1, w1)
-  );
-  const yMin = Math.min(
-    f.sampleY(u0, w0),
-    f.sampleY(u1, w0),
-    f.sampleY(u0, w1),
-    f.sampleY(u1, w1)
-  );
+  const { yMin, yMax, bedY } = resolveParquePlanterElevation(f.sampleY, {
+    u0,
+    u1,
+    w0,
+    w1,
+    wallHeightM: wallHeightAboveHigh,
+  });
   const baseY = yMax;
   const buryRel = yMin - yMax - PLAZA_ASSET_SPECS.raisedPlanter.grounding.buryDepthM;
   const rimT = PLAZA_ASSET_SPECS.raisedPlanter.rimThicknessM;
 
   emitBox(wallsBuf, f, u0, u1, buryRel, wallHeightAboveHigh - 0.09, w0, w1, C_STONE_LIGHT, { baseY, top: false });
-  emitBox(trimBuf, f, u0 - 0.04, u1 + 0.04, wallHeightAboveHigh - 0.09, wallHeightAboveHigh, w0 - 0.04, w1 + 0.04, C_STONE_WARM, { baseY });
+  // 4-sided hollow concrete coping rim (`bordillo`) leaving the central green bed open and recessed
+  const innerRim = Math.min(rimT, (u1 - u0) * 0.4, (w1 - w0) * 0.4);
+  const rimBot = wallHeightAboveHigh - 0.09;
+  const rimTop = wallHeightAboveHigh;
+  const lip = 0.04;
+  emitBox(trimBuf, f, u0 - lip, u1 + lip, rimBot, rimTop, w0 - lip, w0 + innerRim, C_STONE_WARM, { baseY });
+  emitBox(trimBuf, f, u0 - lip, u1 + lip, rimBot, rimTop, w1 - innerRim, w1 + lip, C_STONE_WARM, { baseY });
+  emitBox(trimBuf, f, u0 - lip, u0 + innerRim, rimBot, rimTop, w0 + innerRim, w1 - innerRim, C_STONE_WARM, { baseY });
+  emitBox(trimBuf, f, u1 - innerRim, u1 + lip, rimBot, rimTop, w0 + innerRim, w1 - innerRim, C_STONE_WARM, { baseY });
+
   const nUp: Vec3 = { x: 0, y: 1, z: 0 };
   pushArchQuad(
     wallsBuf,
-    toWorld(f, u0 + rimT, wallHeightAboveHigh - 0.04, w1 - rimT, baseY),
-    toWorld(f, u1 - rimT, wallHeightAboveHigh - 0.04, w1 - rimT, baseY),
-    toWorld(f, u1 - rimT, wallHeightAboveHigh - 0.04, w0 + rimT, baseY),
-    toWorld(f, u0 + rimT, wallHeightAboveHigh - 0.04, w0 + rimT, baseY),
+    toWorld(f, u0 + innerRim, wallHeightAboveHigh - 0.04, w1 - innerRim, baseY),
+    toWorld(f, u1 - innerRim, wallHeightAboveHigh - 0.04, w1 - innerRim, baseY),
+    toWorld(f, u1 - innerRim, wallHeightAboveHigh - 0.04, w0 + innerRim, baseY),
+    toWorld(f, u0 + innerRim, wallHeightAboveHigh - 0.04, w0 + innerRim, baseY),
     nUp, 0, 0, 1, 1, C_GRASS_RICH, 0.94, 1.0, STYLE_STUCCO
   );
 
   // Variegated cinta groundcover border tufts (real shrubs planted via TreeSystem in PARQUE_PRINCIPAL_TREES)
-  const bedBaseY = baseY + wallHeightAboveHigh - 0.04;
+  const bedBaseY = bedY;
   const cx = (u0 + u1) * 0.5;
   const cz = (w0 + w1) * 0.5;
   const spanU = u1 - u0;
@@ -940,22 +1010,35 @@ function emitConcreteBench(
   }
 }
 
-/** Circular/octagonal concrete tree ring (`alcorque`) seated flush on the sloping plaza. */
+/** Circular concrete tree ring (`alcorque`) with a lush green turf disc seated flush on the sloping plaza. */
 function emitTreeRing(
   f: ParqueFrame,
   trimBuf: ArchLayerBuffer,
   cu: number,
   cw: number,
-  radius: number = PLAZA_ASSET_SPECS.treeRing.defaultRadiusM
+  radius: number = PLAZA_ASSET_SPECS.treeRing.defaultRadiusM,
+  heightM: number = PLAZA_ASSET_SPECS.treeRing.heightM,
+  minUphillShowM = 0.14,
+  withCinta = radius >= 1.32
 ): void {
-  const baseY = f.sampleY(cu, cw);
-  const bury = -PLAZA_ASSET_SPECS.treeRing.grounding.buryDepthM;
-  const h = PLAZA_ASSET_SPECS.treeRing.heightM;
-  emitOctagonalDrum(trimBuf, f, cu, cw, radius, radius, bury, h - 0.02, C_STONE_LIGHT, C_STONE_WARM, true, baseY);
-  emitOctagonalDrum(trimBuf, f, cu, cw, radius * 0.78, radius * 0.78, h - 0.08, h, C_SOIL_DARK, C_GRASS_RICH, true, baseY);
-  // Subtle variegated cinta grass skirt around the base of each signature palm
-  emitVariegatedCintaClump(trimBuf, f, cu - radius * 0.45, cw + radius * 0.32, 0.92, baseY + h);
-  emitVariegatedCintaClump(trimBuf, f, cu + radius * 0.42, cw - radius * 0.30, 0.88, baseY + h);
+  const { baseY, topY, minGroundY } = resolveParqueTreeRingElevation(
+    f.sampleY,
+    cu,
+    cw,
+    radius,
+    heightM,
+    minUphillShowM
+  );
+  const buryRel = minGroundY - baseY - PLAZA_ASSET_SPECS.treeRing.grounding.buryDepthM;
+  const segs = 16;
+  const innerR = Math.max(0.28, radius * 0.80);
+  emitPolygonDrum(trimBuf, f, cu, cw, segs, radius, radius, buryRel, heightM - 0.02, C_STONE_LIGHT, C_STONE_WARM, true, baseY, 0, C_STONE_WARM);
+  emitPolygonDrum(trimBuf, f, cu, cw, segs, innerR, innerR, heightM - 0.06, heightM, C_SOIL_DARK, C_GRASS_RICH, true, baseY, 0, C_GRASS_RICH);
+  if (withCinta) {
+    // Subtle variegated cinta grass skirt around the base of each signature pool-ring palm
+    emitVariegatedCintaClump(trimBuf, f, cu - radius * 0.45, cw + radius * 0.32, 0.92, topY);
+    emitVariegatedCintaClump(trimBuf, f, cu + radius * 0.42, cw - radius * 0.30, 0.88, topY);
+  }
 }
 
 /** Corner monuments with sculpted dark-bronze busts. */
@@ -1033,9 +1116,14 @@ export function emitParquePrincipalNear(
     emitRaisedPlanter(f, wallsBuf, trimBuf, p.u0, p.u1, p.w0, p.w1, p.wallHeightM);
   }
 
-  // 4) Concrete alcorques around the blue pool ring (planted with real TreeSystem palms via PARQUE_PRINCIPAL_TREES)
+  // 4) Circular green alcorques for pool-ring palms and all tall trees standing on pavement
   for (const tr of PARQUE_TREE_RINGS) {
     emitTreeRing(f, trimBuf, tr.u, tr.w, tr.radius);
+  }
+
+  // 4b) Low circular green beds for non-blocking perimeter shrubs standing on pavement
+  for (const sr of PARQUE_SHRUB_RINGS) {
+    emitTreeRing(f, trimBuf, sr.u, sr.w, sr.radius, sr.heightM, 0.06, false);
   }
 
   // (Perimeter & planter shrubs now rendered via real TreeSystem `arbusto` instances in PARQUE_PRINCIPAL_TREES)
@@ -1084,8 +1172,8 @@ export function emitParquePrincipalMid(
   for (const k of PARQUE_SIDE_KIOSKS) {
     const { baseY: ky, minY } = resolveSideKioskBaseY(f, k.u, k.w, k.radius);
     const kBury = Math.min(-0.8, minY - ky - 0.45);
-    emitFastOctagonalDrum(buf, f, k.u, k.w, k.radius * 0.86, k.radius * 0.86, kBury, 1.05, C_STONE_LIGHT, C_STONE_DARK, true, ky);
-    emitFastOctagonalDrum(buf, f, k.u, k.w, k.radius * 1.18, 0.08, 2.40, 3.55, C_ROOF_GREEN, C_ROOF_GREEN_ALT, true, ky);
+    emitFastOctagonalDrum(buf, f, k.u, k.w, k.radius * 0.86, k.radius * 0.86, kBury, 0.76, C_STONE_LIGHT, C_STONE_DARK, true, ky);
+    emitFastOctagonalDrum(buf, f, k.u, k.w, k.radius * 1.20, 0.06, 1.62, 2.38, C_ROOF_GREEN, C_ROOF_GREEN_ALT, true, ky);
   }
 
   // Four raised green quadrant beds
