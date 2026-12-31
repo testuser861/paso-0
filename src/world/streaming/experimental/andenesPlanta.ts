@@ -25,10 +25,16 @@ const SW_DEFAULT_BRIDGE_PARAPET_THICKNESS_M = 0.26;
 const SW_OFFSET_MARGIN_M = 24;
 const SW_MIN_HALF_WIDTH_M = 1.5;
 const SW_CLEAN_TOLERANCE_MM = 15; // 1.5 cm cleanup (keeps curb flush for zero I3 overlap)
-// Morphological close radius for the asphalt subtraction mask: heals sub-mm to ~9 cm
-// road/junction quantization cracks and razor-thin parallel seam slits without eroding sidewalks.
-const SW_ASPHALT_CLOSE_MM = 45;
+// Morphological close radius for the asphalt subtraction mask: heals sub-mm to ~20 cm
+// road/junction quantization cracks and narrow converging seam slits without eroding sidewalks.
+const SW_ASPHALT_CLOSE_MM = 100;
 const SW_ASPHALT_CLOSE_MITER_LIMIT = 4.0;
+// Tiny sidewalk islands pinched completely between converging roads with no wide core
+// (max width < 1.60 m, below the 2.0 m sidewalk width) are unusable wedge scraps.
+const SW_TRAPPED_ISLAND_MAX_AREA_MM2 = 6_000_000; // 6.0 m²
+const SW_TRAPPED_ISLAND_ERODE_MM = 800; // 1.60 m diameter threshold
+const SW_TRAPPED_ISLAND_CURB_DIST_MM = 250; // 25 cm from asphalt mask counts as curb-bordered
+const SW_TRAPPED_ISLAND_CURB_FRAC = 0.85;
 const SW_MAX_EDGE_SUBDIV_M = 4.0;
 const SW_CELL_SIZE_M = 16; // World-aligned grid cell size (fast clipping; Lawson flip keeps diagonals short)
 const SW_SEAM_GRID_M = 4.0; // Fixed world grid station spacing along cell borders (prevents T-junctions)
@@ -2231,8 +2237,9 @@ export function computeAndenesPlantaPolygonsMm(input: BuildAndenesPlantaInput): 
       : bandUnion;
     if (diffPaths.length === 0) continue;
 
-    // 6. Intersect with exact tile bounds in integer mm to form clean tile seams.
-    const cleanedDiff = ClipperLib.Clipper.CleanPolygons(diffPaths, SW_CLEAN_TOLERANCE_MM);
+    // 6. Drop tiny narrow wedge islands trapped between converging roads BEFORE clipping to tile bounds.
+    const cleanedDiffRaw = ClipperLib.Clipper.CleanPolygons(diffPaths, SW_CLEAN_TOLERANCE_MM);
+    const cleanedDiff = filterNarrowTrappedSidewalkIslands(cleanedDiffRaw, subtractAll, maxBoundM);
     const bandNested: NestedPolyMm[] = clipperIntersectPolyTree(
       cleanedDiff,
       [tileRect],
@@ -2245,6 +2252,109 @@ export function computeAndenesPlantaPolygonsMm(input: BuildAndenesPlantaInput): 
     }
   }
   return nested;
+}
+
+/**
+ * Drops tiny isolated sidewalk outer rings (area < 6 m², not touching the buffered domain edge,
+ * nowhere >= 1.60 m wide) whose perimeter is overwhelmingly bordered by asphalt. These are acute
+ * wedge scraps trapped between converging roads rather than usable pedestrian sidewalks.
+ */
+function filterNarrowTrappedSidewalkIslands(
+  paths: IntPath[],
+  asphaltMask: IntPath[],
+  maxBoundM: number
+): IntPath[] {
+  if (paths.length === 0 || asphaltMask.length === 0) return paths;
+  const boundMm = toMm(maxBoundM - 2.0);
+  const candidates: number[] = [];
+  for (let i = 0; i < paths.length; i++) {
+    const p = paths[i];
+    if (p.length < 3) continue;
+    const area = ClipperLib.Clipper.Area(p);
+    if (area <= 0 || area >= SW_TRAPPED_ISLAND_MAX_AREA_MM2) continue;
+    let touchesBound = false;
+    for (let k = 0; k < p.length; k++) {
+      if (Math.abs(p[k].X) >= boundMm || Math.abs(p[k].Y) >= boundMm) {
+        touchesBound = true;
+        break;
+      }
+    }
+    if (touchesBound) continue;
+    candidates.push(i);
+  }
+  if (candidates.length === 0) return paths;
+
+  const maskBboxes = asphaltMask.map((m) => {
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+    for (let k = 0; k < m.length; k++) {
+      const pt = m[k];
+      if (pt.X < minX) minX = pt.X;
+      if (pt.X > maxX) maxX = pt.X;
+      if (pt.Y < minY) minY = pt.Y;
+      if (pt.Y > maxY) maxY = pt.Y;
+    }
+    return { path: m, minX, maxX, minY, maxY };
+  });
+
+  const distSqToMask = (px: number, py: number, maxD: number): number => {
+    let bestSq = maxD * maxD + 1;
+    for (let mi = 0; mi < maskBboxes.length; mi++) {
+      const mb = maskBboxes[mi];
+      if (px < mb.minX - maxD || px > mb.maxX + maxD || py < mb.minY - maxD || py > mb.maxY + maxD) continue;
+      const ring = mb.path;
+      const n = ring.length;
+      for (let e = 0, j = n - 1; e < n; j = e++) {
+        const ax = ring[j].X, ay = ring[j].Y;
+        const vx = ring[e].X - ax, vy = ring[e].Y - ay;
+        const lenSq = vx * vx + vy * vy;
+        let t = lenSq > 1e-6 ? ((px - ax) * vx + (py - ay) * vy) / lenSq : 0;
+        if (t < 0) t = 0;
+        else if (t > 1) t = 1;
+        const dx = px - (ax + vx * t);
+        const dy = py - (ay + vy * t);
+        const dSq = dx * dx + dy * dy;
+        if (dSq < bestSq) bestSq = dSq;
+      }
+    }
+    return bestSq;
+  };
+
+  const dropIndices = new Set<number>();
+  const curbDistSq = SW_TRAPPED_ISLAND_CURB_DIST_MM * SW_TRAPPED_ISLAND_CURB_DIST_MM;
+  for (let ci = 0; ci < candidates.length; ci++) {
+    const idx = candidates[ci];
+    const p = paths[idx];
+    // Keep any island that has a core at least 1.60 m wide anywhere (real 2.0 m sidewalk stub).
+    if (clipperInflatePaths([p], -SW_TRAPPED_ISLAND_ERODE_MM, 2.0, 80).length > 0) continue;
+    // Check fraction of perimeter bordered by asphalt (within 25 cm).
+    let totalLen = 0;
+    let curbLen = 0;
+    const n = p.length;
+    for (let e = 0, j = n - 1; e < n; j = e++) {
+      const ax = p[j].X, ay = p[j].Y;
+      const bx = p[e].X, by = p[e].Y;
+      const len = Math.hypot(bx - ax, by - ay);
+      if (len < 1) continue;
+      const steps = Math.max(1, Math.min(8, Math.ceil(len / 750)));
+      const segStep = len / steps;
+      for (let s = 0; s < steps; s++) {
+        const t = (s + 0.5) / steps;
+        const sx = ax + (bx - ax) * t;
+        const sy = ay + (by - ay) * t;
+        totalLen += segStep;
+        if (distSqToMask(sx, sy, SW_TRAPPED_ISLAND_CURB_DIST_MM) <= curbDistSq) {
+          curbLen += segStep;
+        }
+      }
+    }
+    if (totalLen > 0 && curbLen / totalLen >= SW_TRAPPED_ISLAND_CURB_FRAC) {
+      dropIndices.add(idx);
+    }
+  }
+  if (dropIndices.size === 0) return paths;
+
+  // Also drop any hole rings that happen to be fully nested inside a dropped outer? (Trapped <6m² wedges have none.)
+  return paths.filter((_, i) => !dropIndices.has(i));
 }
 
 /**

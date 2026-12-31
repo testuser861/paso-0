@@ -1187,3 +1187,56 @@ test('F5 near ring renders elevated metro station platform and label next to rai
     await fs.rm(fx.tmpDir, { recursive: true, force: true });
   }
 });
+
+test('F5 mid ring batches opaque layers into one mid-opaque mesh and toggles buildings via drawRange', async () => {
+  const fx = await bakeFixtureIntoTemp();
+  try {
+    const streamer = new TileStreamer({
+      baseUrl: '/maps/aburra',
+      preset: 'medium',
+      disableWorker: true,
+      fetchBytes: makeDiskFetchBytes(fx.outDir),
+    });
+    await streamer.init();
+    streamer.update(fx.southCenter.x, fx.southCenter.z, 0, 0, false);
+    await streamer.waitForIdle();
+
+    const scene = new THREE.Scene();
+    const { bundle, materialDisposes } = makeHeadlessMaterials();
+    const midOpaqueMat = new THREE.MeshLambertMaterial({ vertexColors: true });
+    bundle.midOpaque = midOpaqueMat;
+    const world = new AburraStreamingWorld({ scene, streamer, materials: bundle });
+
+    assert.equal(world.mountTile(fx.southKey, 'mid'), true);
+    const midGrp = world.rootGroup.children.find((c) => c.name === `aburra-tile-${fx.southKey}-mid`)!;
+    assert.ok(midGrp, 'Expected mid tile group');
+    assert.ok(midGrp.children.find((c) => c.name === 'terrain'), 'terrain must stay separate');
+    const midOpaque = midGrp.children.find((c) => c.name === 'mid-opaque') as THREE.Mesh | undefined;
+    assert.ok(midOpaque, 'Expected batched mid-opaque mesh');
+    assert.equal(midOpaque.material, midOpaqueMat);
+    assert.equal(midGrp.children.find((c) => c.name === 'green'), undefined);
+    assert.equal(midGrp.children.find((c) => c.name === 'roads'), undefined);
+    assert.equal(midGrp.children.find((c) => c.name === 'buildings-simple'), undefined);
+
+    const totalVerts = midOpaque.geometry.getAttribute('position').count;
+    assert.ok(totalVerts > 0);
+    assert.equal(midOpaque.geometry.drawRange.count, totalVerts);
+
+    world.setBuildingsVisible(false);
+    const hiddenCount = midOpaque.geometry.drawRange.count;
+    assert.ok(hiddenCount >= 0 && hiddenCount <= totalVerts);
+    assert.ok(hiddenCount < totalVerts, 'Hiding buildings must trim drawRange below total vertices');
+
+    world.setBuildingsVisible(true);
+    assert.equal(midOpaque.geometry.drawRange.count, totalVerts);
+
+    world.dispose();
+    assert.equal(world.getStats().activeGeometries, 0);
+    assert.equal(materialDisposes(), 0);
+    midOpaqueMat.dispose();
+    bundle.dispose();
+    streamer.dispose();
+  } finally {
+    await fs.rm(fx.tmpDir, { recursive: true, force: true });
+  }
+});

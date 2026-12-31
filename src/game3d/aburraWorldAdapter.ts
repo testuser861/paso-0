@@ -235,6 +235,7 @@ function createDummyPrecompileGroup(materials: AburraMaterialBundle): {
     materials.midWater,
     materials.midRail,
     materials.midBuildingsSimple,
+    materials.midOpaque,
     materials.lampCone,
     materials.lampPool,
   ];

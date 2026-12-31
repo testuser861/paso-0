@@ -1374,6 +1374,107 @@ function evalEdgeSurfaceAtPoint(
   return bestY;
 }
 
+const PARALLEL_LOWER_BRIDGE_SIN_MIN = Math.sin((20 * Math.PI) / 180);
+
+/**
+ * Evaluates the surface Y of a lower-layer bridge deck at probe (px, pz), skipping
+ * parallel side-by-side companion bridges (e.g. an adjacent pedestrian footbridge
+ * mapped as a separate OSM way next to a vehicular river bridge) unless the lower
+ * bridge actually runs directly underneath the upper bridge centerline (double-decker).
+ */
+function evalLowerBridgeSurfaceAtPoint(
+  px: number,
+  pz: number,
+  edges: ReadonlyArray<SolvedGroupEdge>,
+  pad: number,
+  bridgeCenterX: number,
+  bridgeCenterZ: number,
+  bridgeSegDirX: number,
+  bridgeSegDirZ: number,
+  selfHalfW: number,
+  distToNearestAbutment: number,
+  abutmentOsmIds: ReadonlySet<number>,
+  abutX?: number,
+  abutZ?: number,
+  abutOutX?: number,
+  abutOutZ?: number
+): number | null {
+  let bestY: number | null = null;
+  for (let ei = 0; ei < edges.length; ei++) {
+    const e = edges[ei];
+    const thresh = e.halfW + pad;
+    const threshSq = thresh * thresh;
+    const minPx = px - thresh;
+    const maxPx = px + thresh;
+    const minPz = pz - thresh;
+    const maxPz = pz + thresh;
+    const xs = e.xs;
+    const zs = e.zs;
+    const ys = e.ys;
+    const isAbutOsm = abutmentOsmIds.has(e.osmId);
+    for (let k = 0; k < xs.length - 1; k++) {
+      const ax = xs[k];
+      const bx = xs[k + 1];
+      if ((ax < minPx && bx < minPx) || (ax > maxPx && bx > maxPx)) continue;
+      const az = zs[k];
+      const bz = zs[k + 1];
+      if ((az < minPz && bz < minPz) || (az > maxPz && bz > maxPz)) continue;
+      const vx = bx - ax;
+      const vz = bz - az;
+      const l2 = vx * vx + vz * vz;
+      if (l2 < 0.0025) continue;
+      const invLen = 1 / Math.sqrt(l2);
+      const rdx = vx * invLen;
+      const rdz = vz * invLen;
+      const crossMag = Math.abs(bridgeSegDirX * rdz - bridgeSegDirZ * rdx);
+      if (crossMag < PARALLEL_LOWER_BRIDGE_SIN_MIN) {
+        // Parallel bridge beside us: only treat as an underpass if stacked under our centerline.
+        if (distToNearestAbutment <= 2.5) continue;
+        let ct = ((bridgeCenterX - ax) * vx + (bridgeCenterZ - az) * vz) / l2;
+        if (ct < 0) ct = 0;
+        else if (ct > 1) ct = 1;
+        const cdx = bridgeCenterX - (ax + vx * ct);
+        const cdz = bridgeCenterZ - (az + vz * ct);
+        const cThr = e.halfW + 0.05;
+        if (cdx * cdx + cdz * cdz > cThr * cThr) continue;
+      } else if (
+        !isRealRoadCrossingUnderBridge(
+          bridgeSegDirX,
+          bridgeSegDirZ,
+          bridgeCenterX,
+          bridgeCenterZ,
+          selfHalfW,
+          ax,
+          az,
+          bx,
+          bz,
+          e.halfW,
+          distToNearestAbutment,
+          isAbutOsm,
+          px,
+          pz,
+          abutX,
+          abutZ,
+          abutOutX,
+          abutOutZ
+        )
+      ) {
+        continue;
+      }
+      let t = ((px - ax) * vx + (pz - az) * vz) / l2;
+      if (t < 0) t = 0;
+      else if (t > 1) t = 1;
+      const dx = px - (ax + vx * t);
+      const dz = pz - (az + vz * t);
+      if (dx * dx + dz * dz <= threshSq) {
+        const y = ys[k] * (1 - t) + ys[k + 1] * t;
+        if (bestY === null || y > bestY) bestY = y;
+      }
+    }
+  }
+  return bestY;
+}
+
 interface ObstacleClearanceResult {
   minY: number;
   hasObstacle: boolean;
@@ -1682,7 +1783,23 @@ function sampleObstacleClearanceAtPoint(
         pz < lg.bboxMinZ - selfHalfW - 2 || pz > lg.bboxMaxZ + selfHalfW + 2) {
       continue;
     }
-    const lowerY = evalEdgeSurfaceAtPoint(px, pz, lg.bridgeEdges, 0.35);
+    const lowerY = evalLowerBridgeSurfaceAtPoint(
+      px,
+      pz,
+      lg.bridgeEdges,
+      0.35,
+      bridgeCenterX,
+      bridgeCenterZ,
+      bridgeSegDirX,
+      bridgeSegDirZ,
+      selfHalfW,
+      distToNearestAbutment,
+      abutmentOsmIds,
+      abutX,
+      abutZ,
+      abutOutX,
+      abutOutZ
+    );
     if (lowerY !== null) {
       update(
         lowerY + layerClearanceM + BRIDGE_DECK_THICKNESS_M + 0.15,

@@ -6,6 +6,7 @@ import {
   enhanceBuildingLodMaterial,
   enhanceBuildingMaterial,
   enhanceBuildingWindowMaterial,
+  enhanceWorldLambertMaterial,
   enhanceWorldStandardMaterial,
   type BuildingLightingUniforms,
 } from './worldShaderEnhancer';
@@ -61,6 +62,8 @@ export interface AburraMaterialBundle {
   midSidewalks?: THREE.Material;
   midRail?: THREE.Material;
   midBuildingsSimple?: THREE.Material;
+  /** Single shared untextured vertex-colored Lambert material for batched opaque mid-ring layers. */
+  midOpaque?: THREE.Material;
   props?: AburraPropGeometries;
   /** Optional environment uniform updater (no-op for headless test bundles). */
   updateEnvironment?: (timeSec: number, nightAmount: number, rainAmount: number) => void;
@@ -111,22 +114,26 @@ export function createAburraWorldMaterials(
   const lampPoolLightmap = track(createLampPoolLightmap());
   const lampLightmapUniforms = lampPoolLightmap.uniforms;
 
-  // Terrain & coarse base terrain share the exact world shader variant and grass textures
+  // Matte terrain uses Lambert shading (zero GGX/IBL/bumpMap cost) while keeping grass texture,
+  // cavity/vertex AO, night relaxation, and ground-projected streetlamp pools.
   const terrain = track(
-    enhanceWorldStandardMaterial(
-      new THREE.MeshStandardMaterial({
+    enhanceWorldLambertMaterial(
+      new THREE.MeshLambertMaterial({
         color: 0xffffff,
         vertexColors: true,
         map: textures.grassMap,
-        bumpMap: textures.grassBump,
-        bumpScale: 0.24,
-        roughness: 0.92,
-        metalness: 0.0,
         polygonOffset: true,
         polygonOffsetFactor: 9,
         polygonOffsetUnits: 9,
       }),
-      { cavityAo: 0.24, vertexAoIndirectBoost: 0.28, nightBlendUniform, lampLightmap: lampLightmapUniforms }
+      {
+        cavityAo: 0.24,
+        vertexAoIndirectBoost: 0.28,
+        rainDarkenStrength: 0.08,
+        wetnessUniform: rainWetnessUniform,
+        nightBlendUniform,
+        lampLightmap: lampLightmapUniforms,
+      }
     )
   );
 
@@ -219,13 +226,12 @@ export function createAburraWorldMaterials(
   );
 
   // White painted road markings (stop lines & zebra crosswalks) sorted above asphalt via polygonOffset.
+  // Flat matte paint uses Lambert shading with lamp lightmap (zero PBR/IBL overhead).
   const roadMarkings = track(
-    enhanceWorldStandardMaterial(
-      new THREE.MeshStandardMaterial({
+    enhanceWorldLambertMaterial(
+      new THREE.MeshLambertMaterial({
         color: 0xffffff,
         vertexColors: true,
-        roughness: 0.72,
-        metalness: 0.0,
         polygonOffset: true,
         polygonOffsetFactor: 0.5,
         polygonOffsetUnits: 1,
@@ -233,6 +239,8 @@ export function createAburraWorldMaterials(
       {
         cavityAo: 0.08,
         vertexAoIndirectBoost: 0.12,
+        rainDarkenStrength: 0.10,
+        wetnessUniform: rainWetnessUniform,
         nightBlendUniform,
         lampLightmap: lampLightmapUniforms,
       }
@@ -384,61 +392,67 @@ export function createAburraWorldMaterials(
   );
 
   const green = track(
-    enhanceWorldStandardMaterial(
-      new THREE.MeshStandardMaterial({
+    enhanceWorldLambertMaterial(
+      new THREE.MeshLambertMaterial({
         color: 0xffffff,
         vertexColors: true,
         map: textures.grassMap,
-        bumpMap: textures.grassBump,
-        bumpScale: 0.16,
-        roughness: 0.95,
-        metalness: 0.0,
         polygonOffset: true,
         polygonOffsetFactor: 7,
         polygonOffsetUnits: 7,
       }),
-      { cavityAo: 0.20, vertexAoIndirectBoost: 0.24, nightBlendUniform, lampLightmap: lampLightmapUniforms }
+      {
+        cavityAo: 0.20,
+        vertexAoIndirectBoost: 0.24,
+        rainDarkenStrength: 0.08,
+        wetnessUniform: rainWetnessUniform,
+        nightBlendUniform,
+        lampLightmap: lampLightmapUniforms,
+      }
     )
   );
 
-  // Plaza cobble floor matching stoneMat in worldProps3d.ts
+  // Plaza cobble floor matching stoneMat in worldProps3d.ts (matte Lambert without bump/roughness/IBL)
   const plazas = track(
-    enhanceWorldStandardMaterial(
-      new THREE.MeshStandardMaterial({
+    enhanceWorldLambertMaterial(
+      new THREE.MeshLambertMaterial({
         color: 0xf2ebe0,
         vertexColors: true,
         map: textures.cobbleMap,
-        bumpMap: textures.cobbleBump,
-        bumpScale: 0.2,
-        roughnessMap: textures.cobbleRoughness,
-        roughness: 0.93,
-        envMapIntensity: 0.16,
         polygonOffset: true,
         polygonOffsetFactor: 5,
         polygonOffsetUnits: 5,
       }),
-      { cavityAo: 0.24, vertexAoIndirectBoost: 0.3, nightBlendUniform, lampLightmap: lampLightmapUniforms }
+      {
+        cavityAo: 0.24,
+        vertexAoIndirectBoost: 0.30,
+        rainDarkenStrength: 0.20,
+        wetnessUniform: rainWetnessUniform,
+        nightBlendUniform,
+        lampLightmap: lampLightmapUniforms,
+      }
     )
   );
 
-  // Sidewalk cobble matching sidewalkMat in worldProps3d.ts
+  // Sidewalk cobble matching sidewalkMat in worldProps3d.ts (matte Lambert without bump/roughness/IBL)
   const sidewalks = track(
-    enhanceWorldStandardMaterial(
-      new THREE.MeshStandardMaterial({
+    enhanceWorldLambertMaterial(
+      new THREE.MeshLambertMaterial({
         color: 0xe6dfd3,
         vertexColors: true,
         map: textures.cobbleMap,
-        bumpMap: textures.cobbleBump,
-        bumpScale: 0.16,
-        roughnessMap: textures.cobbleRoughness,
-        roughness: 0.94,
-        metalness: 0.0,
-        envMapIntensity: 0.16,
         polygonOffset: true,
         polygonOffsetFactor: 3,
         polygonOffsetUnits: 3,
       }),
-      { cavityAo: 0.30, vertexAoIndirectBoost: 0.45, nightBlendUniform, lampLightmap: lampLightmapUniforms }
+      {
+        cavityAo: 0.30,
+        vertexAoIndirectBoost: 0.45,
+        rainDarkenStrength: 0.20,
+        wetnessUniform: rainWetnessUniform,
+        nightBlendUniform,
+        lampLightmap: lampLightmapUniforms,
+      }
     )
   );
 
@@ -959,6 +973,19 @@ export function createAburraWorldMaterials(
       })
     )
   );
+  // Single shared untextured vertex-colored Lambert material for merged mid-ring opaque layers
+  // (collapses green, plazas, roads, intersections, bridges, water, rail & buildingsSimple into 1 draw call/tile).
+  const midOpaque = track(
+    stripLocalLights(
+      new THREE.MeshLambertMaterial({
+        color: 0xffffff,
+        vertexColors: true,
+        polygonOffset: true,
+        polygonOffsetFactor: 2,
+        polygonOffsetUnits: 2,
+      })
+    )
+  );
 
   return {
     terrain,
@@ -1003,6 +1030,7 @@ export function createAburraWorldMaterials(
     midSidewalks,
     midRail,
     midBuildingsSimple,
+    midOpaque,
     props,
     updateEnvironment: (() => {
       let lastNightBucket = -1;
@@ -1034,11 +1062,6 @@ export function createAburraWorldMaterials(
           roads.envMapIntensity = roadEnv;
           intersections.envMapIntensity = roadEnv;
           bridges.envMapIntensity = roadEnv;
-
-          const dryWalkEnv = 0.16 * (1 - nightEase * 0.55);
-          const walkEnv = dryWalkEnv + rainEase * (0.95 - dryWalkEnv);
-          sidewalks.envMapIntensity = walkEnv;
-          plazas.envMapIntensity = walkEnv;
         }
         if (rainChanged) {
           lastRainBucket = rainBucket;
@@ -1047,8 +1070,6 @@ export function createAburraWorldMaterials(
           roads.roughness = roadRough;
           intersections.roughness = roadRough;
           bridges.roughness = Math.max(0.60, 0.88 - rainAmount * 0.28);
-          sidewalks.roughness = Math.max(0.28, 0.94 - rainAmount * 0.62);
-          plazas.roughness = Math.max(0.28, 0.93 - rainAmount * 0.60);
         }
       };
     })(),

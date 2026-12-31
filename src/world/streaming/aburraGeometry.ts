@@ -374,6 +374,7 @@ import {
 import {
   buildRoadAndTunnelData,
   buildJunctionGeometryAndMarkings,
+  fillAsphaltSeamCracks,
   redrapeNonIndexedLayerToTerrain,
   FOOTPATH_LIFT_M,
 } from './geometry/roadsAndJunctions';
@@ -2335,11 +2336,15 @@ function buildTileNearGeometryBundleInternal(
     });
   }
 
+  const rawIntersections = mergeRawNonIndexedGeometry(junctionBuilt.geometry, plainRoads);
+  const asphaltSeamCracks = fillAsphaltSeamCracks(rawIntersections, finalRoads, 100);
+  const finalIntersections = mergeRawNonIndexedGeometry(rawIntersections, asphaltSeamCracks);
+
   return {
     terrain,
     roads: finalRoads,
     footpaths,
-    intersections: mergeRawNonIndexedGeometry(junctionBuilt.geometry, plainRoads),
+    intersections: finalIntersections,
     roadMarkings: mergeRawNonIndexedGeometry(junctionBuilt.markings, bridgeMarkings),
     sidewalks,
     bridges,

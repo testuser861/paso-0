@@ -201,6 +201,93 @@ const NEIGHBOR_NW = 16;
 const NEIGHBOR_NE = 32;
 const NEIGHBOR_SW = 64;
 const NEIGHBOR_SE = 128;
+const NEIGHBOR_CARDINAL_MASK = NEIGHBOR_N | NEIGHBOR_S | NEIGHBOR_W | NEIGHBOR_E;
+
+interface MidMergeLayer {
+  data: RawNonIndexedGeometryData | null | undefined;
+  /** Linear RGB multiplier (already converted from sRGB hex via THREE.Color) */
+  tintR: number;
+  tintG: number;
+  tintB: number;
+  /** When false, ignores source colors and writes flat tint (e.g., water). */
+  useSourceColors?: boolean;
+}
+
+function makeLinearTint(hexA: number, hexB?: number): [number, number, number] {
+  const c = new THREE.Color(hexA);
+  if (hexB !== undefined) {
+    c.multiply(new THREE.Color(hexB));
+  }
+  return [c.r, c.g, c.b];
+}
+
+const MID_TINT_GREEN = makeLinearTint(0x578041);
+const MID_TINT_PLAZAS = makeLinearTint(0x8c8176, 0xf2ebe0);
+const MID_TINT_SIDEWALKS = makeLinearTint(0x8c8176, 0xe6dfd3);
+const MID_TINT_ROADS = makeLinearTint(0x31353c);
+const MID_TINT_ASPHALT_PLAIN = makeLinearTint(0x33373f);
+const MID_TINT_WATER = makeLinearTint(0x117e9c);
+const MID_TINT_RAIL = makeLinearTint(0xd4d4d8);
+const MID_TINT_BUILDINGS = makeLinearTint(0xece2d6);
+const MID_TINT_MARKINGS = makeLinearTint(0xffffff);
+const MID_TINT_RETAINING = makeLinearTint(0xaba69e);
+
+/**
+ * Merges multiple non-indexed mid-ring layers into a single minimal BufferGeometry
+ * (position + normal + linear vertex color, no UVs) to cut per-tile draw calls drastically.
+ */
+function buildMergedMidGeometry(layers: ReadonlyArray<MidMergeLayer>): {
+  geometry: THREE.BufferGeometry;
+  totalVerts: number;
+} | null {
+  let totalVerts = 0;
+  for (let i = 0; i < layers.length; i++) {
+    const d = layers[i].data;
+    if (!d || d.positions.length === 0) continue;
+    totalVerts += Math.floor(d.positions.length / 3);
+  }
+  if (totalVerts === 0) return null;
+
+  const positions = new Float32Array(totalVerts * 3);
+  const normals = new Float32Array(totalVerts * 3);
+  const colors = new Float32Array(totalVerts * 3);
+  let writeVert = 0;
+
+  for (let i = 0; i < layers.length; i++) {
+    const layer = layers[i];
+    const d = layer.data;
+    if (!d || d.positions.length === 0) continue;
+    const vertCount = Math.floor(d.positions.length / 3);
+    const len = vertCount * 3;
+    const base = writeVert * 3;
+    positions.set(d.positions.subarray(0, len), base);
+    normals.set(d.normals.subarray(0, len), base);
+    const { tintR, tintG, tintB } = layer;
+    const useSrc = layer.useSourceColors !== false && d.colors && d.colors.length >= len;
+    if (useSrc) {
+      const src = d.colors;
+      for (let k = 0; k < len; k += 3) {
+        colors[base + k] = src[k] * tintR;
+        colors[base + k + 1] = src[k + 1] * tintG;
+        colors[base + k + 2] = src[k + 2] * tintB;
+      }
+    } else {
+      for (let k = 0; k < len; k += 3) {
+        colors[base + k] = tintR;
+        colors[base + k + 1] = tintG;
+        colors[base + k + 2] = tintB;
+      }
+    }
+    writeVert += vertCount;
+  }
+
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geometry.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+  geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  geometry.computeBoundingSphere();
+  return { geometry, totalVerts };
+}
 
 interface TileRig {
   key: string;
@@ -232,6 +319,9 @@ interface TileRig {
   buildingDetailMeshes: THREE.Object3D[];
   furnitureMeshes: THREE.Object3D[];
   lampConeMeshes: THREE.Object3D[];
+  midOpaqueMesh: THREE.Mesh | null;
+  midOpaqueSurfaceVertCount: number;
+  midOpaqueTotalVertCount: number;
   detailVisible: boolean;
   buildingDetailVisible: boolean;
   furnitureVisible: boolean;
@@ -731,6 +821,7 @@ export class AburraStreamingWorld {
   private activeStagedUpload: {
     key: string;
     ring: 'near' | 'mid';
+    neighborMask: number;
     forceReplace: boolean;
     steps: Array<() => void>;
     stepIdx: number;
@@ -1360,6 +1451,65 @@ export class AburraStreamingWorld {
     };
   }
 
+  private computeNeighborHeightMask(ix: number, iz: number): number {
+    let mask = 0;
+    if (this.streamer.getHeightGrid(`${ix}_${iz - 1}`)) mask |= NEIGHBOR_N;
+    if (this.streamer.getHeightGrid(`${ix}_${iz + 1}`)) mask |= NEIGHBOR_S;
+    if (this.streamer.getHeightGrid(`${ix - 1}_${iz}`)) mask |= NEIGHBOR_W;
+    if (this.streamer.getHeightGrid(`${ix + 1}_${iz}`)) mask |= NEIGHBOR_E;
+    if (this.streamer.getHeightGrid(`${ix - 1}_${iz - 1}`)) mask |= NEIGHBOR_NW;
+    if (this.streamer.getHeightGrid(`${ix + 1}_${iz - 1}`)) mask |= NEIGHBOR_NE;
+    if (this.streamer.getHeightGrid(`${ix - 1}_${iz + 1}`)) mask |= NEIGHBOR_SW;
+    if (this.streamer.getHeightGrid(`${ix + 1}_${iz + 1}`)) mask |= NEIGHBOR_SE;
+    return mask;
+  }
+
+  private ensureNearTileCardinalNeighbors(
+    key: string,
+    ix: number,
+    iz: number,
+    knownMask?: number
+  ): void {
+    if (this.desiredTileRings.get(key) !== 'near') return;
+    const mask = knownMask ?? this.computeNeighborHeightMask(ix, iz);
+    const rig = this.tileRigs.get(key);
+    const pending = this.pendingAsyncBuilds.get(key);
+    const readyIdx = this.readyToUploadKeys.has(key)
+      ? this.readyToUploadQueue.findIndex((item) => item.key === key)
+      : -1;
+    const ready = readyIdx >= 0 ? this.readyToUploadQueue[readyIdx] : null;
+    const staged =
+      this.activeStagedUpload && this.activeStagedUpload.key === key
+        ? this.activeStagedUpload
+        : null;
+
+    const missingFrom = (prevMask: number): boolean =>
+      ((mask & ~prevMask) & NEIGHBOR_CARDINAL_MASK) !== 0;
+
+    if (
+      (pending && pending.ring === 'near' && !missingFrom(pending.neighborMask)) ||
+      (ready && ready.ring === 'near' && !missingFrom(ready.neighborMask)) ||
+      (staged && staged.ring === 'near' && !missingFrom(staged.neighborMask))
+    ) {
+      return;
+    }
+
+    const rigNeedsRebuild = Boolean(rig && rig.ring === 'near' && missingFrom(rig.neighborMask));
+    const pendingStale = Boolean(pending && pending.ring === 'near' && missingFrom(pending.neighborMask));
+    const readyStale = Boolean(ready && ready.ring === 'near' && missingFrom(ready.neighborMask));
+    const stagedStale = Boolean(staged && staged.ring === 'near' && missingFrom(staged.neighborMask));
+    if (!rigNeedsRebuild && !pendingStale && !readyStale && !stagedStale) return;
+
+    if (!this.streamer.getTile(key) || !this.streamer.getHeightGrid(key)) return;
+
+    const prio = this.computeTilePriority(key, 'near');
+    if (this.useAsyncTileBuilds && this.geometryPool) {
+      this.scheduleAsyncTileBuild(key, 'near', prio, true, true);
+    } else {
+      this.enqueueJob({ kind: 'tile', key, targetRing: 'near', priority: Math.min(4, prio) });
+    }
+  }
+
   private notifyNeighborsOfHeight(ix: number, iz: number): void {
     const dirs: ReadonlyArray<readonly [number, number]> = [
       [ix, iz - 1],
@@ -1372,12 +1522,22 @@ export class AburraStreamingWorld {
       [ix + 1, iz + 1],
     ];
     for (let i = 0; i < dirs.length; i++) {
-      const nKey = `${dirs[i][0]}_${dirs[i][1]}`;
+      const [nx, nz] = dirs[i];
+      const nKey = `${nx}_${nz}`;
       const rig = this.tileRigs.get(nKey);
-      if (!rig) continue;
-      const { mask } = this.computeNeighborGrids(rig.ix, rig.iz);
-      if (mask !== rig.neighborMask) {
-        this.enqueueJob({ kind: 'terrainNormals', key: nKey, priority: 4 });
+      if (rig) {
+        const mask = this.computeNeighborHeightMask(rig.ix, rig.iz);
+        if (rig.ring === 'near' && ((mask & ~rig.neighborMask) & NEIGHBOR_CARDINAL_MASK) !== 0) {
+          this.ensureNearTileCardinalNeighbors(nKey, rig.ix, rig.iz, mask);
+          continue;
+        }
+        if (mask !== rig.neighborMask) {
+          this.enqueueJob({ kind: 'terrainNormals', key: nKey, priority: 4 });
+        }
+        continue;
+      }
+      if (this.desiredTileRings.get(nKey) === 'near') {
+        this.ensureNearTileCardinalNeighbors(nKey, nx, nz);
       }
     }
   }
@@ -1484,7 +1644,7 @@ export class AburraStreamingWorld {
     }
     if (this.readyToUploadKeys.has(key)) {
       const idx = this.readyToUploadQueue.findIndex((item) => item.key === key);
-      if (idx >= 0 && this.readyToUploadQueue[idx].ring === ring) {
+      if (idx >= 0 && this.readyToUploadQueue[idx].ring === ring && !bypassCache) {
         if (priority < this.readyToUploadQueue[idx].priority) {
           this.readyToUploadQueue[idx].priority = priority;
         }
@@ -1728,7 +1888,12 @@ export class AburraStreamingWorld {
     this.desiredTileRings.forEach((ring, key) => {
       if (ring === 'none') return;
       const existing = this.tileRigs.get(key);
-      if (existing && existing.ring === ring) return;
+      if (existing && existing.ring === ring) {
+        if (ring === 'near') {
+          this.ensureNearTileCardinalNeighbors(key, existing.ix, existing.iz);
+        }
+        return;
+      }
 
       // Immediately remove colliders & exact surface index if downgrading from near -> mid
       if (existing && existing.ring === 'near' && ring === 'mid') {
@@ -1747,6 +1912,9 @@ export class AburraStreamingWorld {
       if (this.streamer.getTile(key) && this.streamer.getHeightGrid(key)) {
         const prio = this.computeTilePriority(key, ring);
         if (this.useAsyncTileBuilds) {
+          if (ring === 'near') {
+            this.ensureNearTileCardinalNeighbors(key, ...parseGridKey(key));
+          }
           toScheduleAsync.push({ key, ring, priority: prio });
         } else {
           this.enqueueJob({
@@ -2018,6 +2186,7 @@ export class AburraStreamingWorld {
   ): {
     key: string;
     ring: 'near' | 'mid';
+    neighborMask: number;
     forceReplace: boolean;
     steps: Array<() => void>;
     stepIdx: number;
@@ -2547,6 +2716,9 @@ export class AburraStreamingWorld {
 
     let terrainGeom: THREE.BufferGeometry | null = null;
     let terrainMesh: THREE.Mesh | null = null;
+    let midOpaqueMesh: THREE.Mesh | null = null;
+    let midOpaqueSurfaceVertCount = 0;
+    let midOpaqueTotalVertCount = 0;
     steps.push(() => {
       terrainGeom = this.trackGeometry(createIndexedBufferGeometry(bundle.terrain));
       geometries.push(terrainGeom);
@@ -2654,75 +2826,176 @@ export class AburraStreamingWorld {
       );
     } else if (bundle.ring === 'mid') {
       const midBundle = bundle;
-      const midGreenMat = this.materials.midGreen ?? this.materials.green;
-      const midPlazaMat = this.materials.midPlazas ?? plazaMat;
-      const midSidewalkMat = this.materials.midSidewalks ?? sidewalkMat;
-      const midRoadsMat = this.materials.midRoads ?? this.materials.roads;
-      const midIntersectionsMat =
-        this.materials.midIntersections ?? this.materials.intersections ?? this.materials.bridges;
-      const midRoadMarkingsMat =
-        this.materials.midRoadMarkings ?? this.materials.roadMarkings ?? this.materials.tunnelPortals;
-      const midBridgesMat = this.materials.midBridges ?? this.materials.bridges;
-      const midRetainingWallsMat =
-        this.materials.midRetainingWalls ?? this.materials.retainingWalls ?? this.materials.tunnelPortals;
-      const midWaterMat = this.materials.midWater ?? this.materials.water;
-      const midRailMat = this.materials.midRail ?? this.materials.rail;
-      const midBuildingsSimpleMat = this.materials.midBuildingsSimple ?? this.materials.buildingsSimple;
+      const midOpaqueMat = this.materials.midOpaque;
+      if (midOpaqueMat) {
+        steps.push(() => {
+          const surfaceLayers: MidMergeLayer[] = [
+            { data: midBundle.green, tintR: MID_TINT_GREEN[0], tintG: MID_TINT_GREEN[1], tintB: MID_TINT_GREEN[2] },
+            { data: midBundle.plazas, tintR: MID_TINT_PLAZAS[0], tintG: MID_TINT_PLAZAS[1], tintB: MID_TINT_PLAZAS[2] },
+            { data: midBundle.roads, tintR: MID_TINT_ROADS[0], tintG: MID_TINT_ROADS[1], tintB: MID_TINT_ROADS[2] },
+            {
+              data: midBundle.intersections,
+              tintR: MID_TINT_ASPHALT_PLAIN[0],
+              tintG: MID_TINT_ASPHALT_PLAIN[1],
+              tintB: MID_TINT_ASPHALT_PLAIN[2],
+            },
+            {
+              data: midBundle.bridges,
+              tintR: MID_TINT_ASPHALT_PLAIN[0],
+              tintG: MID_TINT_ASPHALT_PLAIN[1],
+              tintB: MID_TINT_ASPHALT_PLAIN[2],
+            },
+            {
+              data: midBundle.water,
+              tintR: MID_TINT_WATER[0],
+              tintG: MID_TINT_WATER[1],
+              tintB: MID_TINT_WATER[2],
+              useSourceColors: false,
+            },
+            { data: midBundle.rail, tintR: MID_TINT_RAIL[0], tintG: MID_TINT_RAIL[1], tintB: MID_TINT_RAIL[2] },
+          ];
+          let surfaceVerts = 0;
+          for (let i = 0; i < surfaceLayers.length; i++) {
+            const d = surfaceLayers[i].data;
+            if (d && d.positions.length > 0) {
+              surfaceVerts += Math.floor(d.positions.length / 3);
+            }
+          }
+          const merged = buildMergedMidGeometry([
+            ...surfaceLayers,
+            {
+              data: midBundle.buildingsSimple,
+              tintR: MID_TINT_BUILDINGS[0],
+              tintG: MID_TINT_BUILDINGS[1],
+              tintB: MID_TINT_BUILDINGS[2],
+            },
+          ]);
+          if (merged) {
+            const geom = this.trackGeometry(merged.geometry);
+            geometries.push(geom);
+            midOpaqueSurfaceVertCount = surfaceVerts;
+            midOpaqueTotalVertCount = merged.totalVerts;
+            if (!this.labBuildingsVisible) {
+              geom.setDrawRange(0, surfaceVerts);
+            }
+            const mesh = new THREE.Mesh(geom, midOpaqueMat);
+            mesh.name = 'mid-opaque';
+            mesh.renderOrder = 2;
+            mesh.castShadow = false;
+            mesh.receiveShadow = false;
+            mesh.matrixAutoUpdate = false;
+            mesh.updateMatrix();
+            group.add(mesh);
+            midOpaqueMesh = mesh;
+          }
+        });
+        steps.push(() => {
+          const detailMerged = buildMergedMidGeometry([
+            { data: midBundle.footpaths, tintR: MID_TINT_PLAZAS[0], tintG: MID_TINT_PLAZAS[1], tintB: MID_TINT_PLAZAS[2] },
+            {
+              data: midBundle.roadMarkings,
+              tintR: MID_TINT_MARKINGS[0],
+              tintG: MID_TINT_MARKINGS[1],
+              tintB: MID_TINT_MARKINGS[2],
+            },
+            {
+              data: midBundle.sidewalks,
+              tintR: MID_TINT_SIDEWALKS[0],
+              tintG: MID_TINT_SIDEWALKS[1],
+              tintB: MID_TINT_SIDEWALKS[2],
+            },
+            {
+              data: midBundle.retainingWalls,
+              tintR: MID_TINT_RETAINING[0],
+              tintG: MID_TINT_RETAINING[1],
+              tintB: MID_TINT_RETAINING[2],
+            },
+          ]);
+          if (detailMerged) {
+            const geom = this.trackGeometry(detailMerged.geometry);
+            geometries.push(geom);
+            const mesh = new THREE.Mesh(geom, midOpaqueMat);
+            mesh.name = 'mid-detail';
+            mesh.renderOrder = 3;
+            mesh.castShadow = false;
+            mesh.receiveShadow = false;
+            mesh.matrixAutoUpdate = false;
+            mesh.updateMatrix();
+            group.add(mesh);
+            detailMeshes.push(mesh);
+          }
+        });
+      } else {
+        const midGreenMat = this.materials.midGreen ?? this.materials.green;
+        const midPlazaMat = this.materials.midPlazas ?? plazaMat;
+        const midSidewalkMat = this.materials.midSidewalks ?? sidewalkMat;
+        const midRoadsMat = this.materials.midRoads ?? this.materials.roads;
+        const midIntersectionsMat =
+          this.materials.midIntersections ?? this.materials.intersections ?? this.materials.bridges;
+        const midRoadMarkingsMat =
+          this.materials.midRoadMarkings ?? this.materials.roadMarkings ?? this.materials.tunnelPortals;
+        const midBridgesMat = this.materials.midBridges ?? this.materials.bridges;
+        const midRetainingWallsMat =
+          this.materials.midRetainingWalls ?? this.materials.retainingWalls ?? this.materials.tunnelPortals;
+        const midWaterMat = this.materials.midWater ?? this.materials.water;
+        const midRailMat = this.materials.midRail ?? this.materials.rail;
+        const midBuildingsSimpleMat = this.materials.midBuildingsSimple ?? this.materials.buildingsSimple;
 
-      steps.push(() => addMesh(midBundle.green, midGreenMat, 'green', false, 0, false, false));
-      steps.push(() => addMesh(midBundle.plazas, midPlazaMat, 'plazas', false, 1, false, false));
-      steps.push(() => addMesh(midBundle.footpaths ?? null, midPlazaMat, 'footpaths', false, 1, false, false, detailMeshes));
-      steps.push(() => addMesh(midBundle.roads, midRoadsMat, 'roads', false, 2, false, false));
-      steps.push(() =>
-        addMesh(
-          midBundle.intersections ?? null,
-          midIntersectionsMat,
-          'intersections',
-          false,
-          2,
-          false,
-          false
-        )
-      );
-      steps.push(() =>
-        addMesh(
-          midBundle.roadMarkings ?? null,
-          midRoadMarkingsMat,
-          'road-markings',
-          false,
-          3,
-          false,
-          false,
-          detailMeshes
-        )
-      );
-      steps.push(() => addMesh(midBundle.sidewalks, midSidewalkMat, 'sidewalks', false, 3, false, false, detailMeshes));
-      steps.push(() => addMesh(midBundle.bridges, midBridgesMat, 'bridges', false, 3, false, false));
-      steps.push(() =>
-        addMesh(
-          midBundle.retainingWalls ?? null,
-          midRetainingWallsMat,
-          'retaining-walls',
-          false,
-          4,
-          false,
-          false,
-          detailMeshes
-        )
-      );
-      steps.push(() => addMesh(midBundle.water, midWaterMat, 'water', false, 1, false, false));
-      steps.push(() => addMesh(midBundle.rail, midRailMat, 'rail', false, 2, false, false));
-      steps.push(() =>
-        addMesh(
-          midBundle.buildingsSimple,
-          midBuildingsSimpleMat,
-          'buildings-simple',
-          !this.materials.midBuildingsSimple,
-          0,
-          false,
-          false
-        )
-      );
+        steps.push(() => addMesh(midBundle.green, midGreenMat, 'green', false, 0, false, false));
+        steps.push(() => addMesh(midBundle.plazas, midPlazaMat, 'plazas', false, 1, false, false));
+        steps.push(() => addMesh(midBundle.footpaths ?? null, midPlazaMat, 'footpaths', false, 1, false, false, detailMeshes));
+        steps.push(() => addMesh(midBundle.roads, midRoadsMat, 'roads', false, 2, false, false));
+        steps.push(() =>
+          addMesh(
+            midBundle.intersections ?? null,
+            midIntersectionsMat,
+            'intersections',
+            false,
+            2,
+            false,
+            false
+          )
+        );
+        steps.push(() =>
+          addMesh(
+            midBundle.roadMarkings ?? null,
+            midRoadMarkingsMat,
+            'road-markings',
+            false,
+            3,
+            false,
+            false,
+            detailMeshes
+          )
+        );
+        steps.push(() => addMesh(midBundle.sidewalks, midSidewalkMat, 'sidewalks', false, 3, false, false, detailMeshes));
+        steps.push(() => addMesh(midBundle.bridges, midBridgesMat, 'bridges', false, 3, false, false));
+        steps.push(() =>
+          addMesh(
+            midBundle.retainingWalls ?? null,
+            midRetainingWallsMat,
+            'retaining-walls',
+            false,
+            4,
+            false,
+            false,
+            detailMeshes
+          )
+        );
+        steps.push(() => addMesh(midBundle.water, midWaterMat, 'water', false, 1, false, false));
+        steps.push(() => addMesh(midBundle.rail, midRailMat, 'rail', false, 2, false, false));
+        steps.push(() =>
+          addMesh(
+            midBundle.buildingsSimple,
+            midBuildingsSimpleMat,
+            'buildings-simple',
+            !this.materials.midBuildingsSimple,
+            0,
+            false,
+            false
+          )
+        );
+      }
       steps.push(() => mountTileProps(midBundle.props, false));
     }
 
@@ -2933,6 +3206,9 @@ export class AburraStreamingWorld {
         buildingDetailMeshes,
         furnitureMeshes,
         lampConeMeshes,
+        midOpaqueMesh,
+        midOpaqueSurfaceVertCount,
+        midOpaqueTotalVertCount,
         detailVisible: true,
         buildingDetailVisible: true,
         furnitureVisible: true,
@@ -2979,6 +3255,7 @@ export class AburraStreamingWorld {
     return {
       key,
       ring,
+      neighborMask,
       forceReplace,
       steps,
       stepIdx: 0,
@@ -3078,6 +3355,9 @@ export class AburraStreamingWorld {
 
     const { grids: neighbors, mask } = this.computeNeighborGrids(rig.ix, rig.iz);
     if (mask === rig.neighborMask) return false;
+    if (rig.ring === 'near' && ((mask & ~rig.neighborMask) & NEIGHBOR_CARDINAL_MASK) !== 0) {
+      return false;
+    }
 
     const nextData = buildTileTerrainGeometryDataCore(
       grid,
@@ -3684,6 +3964,12 @@ export class AburraStreamingWorld {
   }
 
   private applyLabVisibilityToRig(rig: TileRig): void {
+    if (rig.midOpaqueMesh) {
+      rig.midOpaqueMesh.geometry.setDrawRange(
+        0,
+        this.labBuildingsVisible ? rig.midOpaqueTotalVertCount : rig.midOpaqueSurfaceVertCount
+      );
+    }
     rig.group.traverse((obj) => {
       if (
         obj.name === 'buildings-walls' ||

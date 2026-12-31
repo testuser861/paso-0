@@ -657,6 +657,31 @@ export function computeBloomPassParams(
   };
 }
 
+/**
+ * Decides whether to attach a full WebGL2 DepthTexture to the main scene render target.
+ * Always required for TAA reprojection; for god rays, only attached at high quality/resolution
+ * so lower presets/scales use the existing no-depth occlusion fallback without extra VRAM/bandwidth.
+ */
+export function shouldAttachSceneDepthTexture(
+  settings: Pick<GraphicsSettings, 'antiAliasing' | 'godRays' | 'resolutionScale' | 'lodBias'>,
+  canDepthTexture: boolean
+): boolean {
+  if (!canDepthTexture) return false;
+  if (settings.antiAliasing === 'taa') return true;
+  if (!settings.godRays) return false;
+  return settings.resolutionScale >= 0.85 || settings.lodBias === 'high';
+}
+
+/**
+ * Uses the 2-pass cascaded radial scatter only at higher internal resolution/quality.
+ * At lower scales, collapses into a single radial march (2 passes total instead of 3).
+ */
+export function shouldUseCascadedGodRayBlur(
+  settings: Pick<GraphicsSettings, 'resolutionScale' | 'lodBias'>
+): boolean {
+  return settings.resolutionScale >= 0.85 || settings.lodBias === 'high';
+}
+
 export function createPostProcessPipeline(
   renderer: THREE.WebGLRenderer,
   isSoftwareGl: boolean
@@ -1044,9 +1069,10 @@ export function createPostProcessPipeline(
     const renderH = Math.max(64, Math.round(outH * settings.resolutionScale));
     const useTaa = settings.antiAliasing === 'taa';
     const wantGodRaysRt = Boolean(settings.godRays);
+    const wantDepthTex = shouldAttachSceneDepthTexture(settings, canDepthTexture);
     const wantHalfFloat = shouldUseHalfFloatSceneTarget(supportsHalfFloat, settings);
     const sceneRtType = wantHalfFloat ? THREE.HalfFloatType : THREE.UnsignedByteType;
-    ensureTargets(renderW, renderH, useTaa, useTaa || wantGodRaysRt, wantGodRaysRt, sceneRtType);
+    ensureTargets(renderW, renderH, useTaa, wantDepthTex, wantGodRaysRt, sceneRtType);
 
     // Reset temporal history & mirror buffer on large camera teleport/cut
     if (!Number.isNaN(prevCamPos.x) && prevCamPos.distanceToSquared(camera.position) > 12 * 12) {
@@ -1264,9 +1290,10 @@ export function createPostProcessPipeline(
       renderer.render(quadScene, quadCam);
     }
 
-    // True occlusion-based screen-space God Rays (quarter-res mask + 2-pass cascaded radial blur).
+    // True occlusion-based screen-space God Rays (quarter-res mask + 1- or 2-pass radial blur).
     // Automatically skipped with zero GPU cost when disabled or when sun/moon is behind/outside camera.
     let godRayStrength = 0;
+    let godRayOutTex: THREE.Texture = godRayA ? godRayA.texture : resolvedTex;
     const gEnabled =
       wantGodRaysRt &&
       godRayA &&
@@ -1299,27 +1326,42 @@ export function createPostProcessPipeline(
           renderer.setRenderTarget(godRayA);
           renderer.render(quadScene, quadCam);
 
-          // Cascaded pass 1: short tight radial march softens thin gaps around clouds/trees/roofs
           const baseDecay = atmosphere.godRayDecay ?? 0.948;
-          godRayScatterMat.uniforms.tInput.value = godRayA.texture;
-          godRayScatterMat.uniforms.uSunUv.value.set(godRayProj.u, godRayProj.v);
-          godRayScatterMat.uniforms.uDensity.value = 0.34;
-          godRayScatterMat.uniforms.uDecay.value = baseDecay;
-          godRayScatterMat.uniforms.uWeight.value = 0.15;
-          godRayScatterMat.uniforms.uOuterFade.value = 0.0;
-          quadMesh.material = godRayScatterMat;
-          renderer.setRenderTarget(godRayB);
-          renderer.render(quadScene, quadCam);
+          if (shouldUseCascadedGodRayBlur(settings)) {
+            // Cascaded pass 1: short tight radial march softens thin gaps around clouds/trees/roofs
+            godRayScatterMat.uniforms.tInput.value = godRayA.texture;
+            godRayScatterMat.uniforms.uSunUv.value.set(godRayProj.u, godRayProj.v);
+            godRayScatterMat.uniforms.uDensity.value = 0.34;
+            godRayScatterMat.uniforms.uDecay.value = baseDecay;
+            godRayScatterMat.uniforms.uWeight.value = 0.15;
+            godRayScatterMat.uniforms.uOuterFade.value = 0.0;
+            quadMesh.material = godRayScatterMat;
+            renderer.setRenderTarget(godRayB);
+            renderer.render(quadScene, quadCam);
 
-          // Cascaded pass 2: long volumetric march fans crisp shafts across the screen
-          godRayScatterMat.uniforms.tInput.value = godRayB.texture;
-          godRayScatterMat.uniforms.uDensity.value = 0.90;
-          godRayScatterMat.uniforms.uDecay.value = baseDecay * 0.985;
-          godRayScatterMat.uniforms.uWeight.value = 0.145;
-          godRayScatterMat.uniforms.uOuterFade.value = 1.0;
-          quadMesh.material = godRayScatterMat;
-          renderer.setRenderTarget(godRayA);
-          renderer.render(quadScene, quadCam);
+            // Cascaded pass 2: long volumetric march fans crisp shafts across the screen
+            godRayScatterMat.uniforms.tInput.value = godRayB.texture;
+            godRayScatterMat.uniforms.uDensity.value = 0.90;
+            godRayScatterMat.uniforms.uDecay.value = baseDecay * 0.985;
+            godRayScatterMat.uniforms.uWeight.value = 0.145;
+            godRayScatterMat.uniforms.uOuterFade.value = 1.0;
+            quadMesh.material = godRayScatterMat;
+            renderer.setRenderTarget(godRayA);
+            renderer.render(quadScene, quadCam);
+            godRayOutTex = godRayA.texture;
+          } else {
+            // Single-pass radial march for lower internal resolutions (saves 1 fullscreen pass)
+            godRayScatterMat.uniforms.tInput.value = godRayA.texture;
+            godRayScatterMat.uniforms.uSunUv.value.set(godRayProj.u, godRayProj.v);
+            godRayScatterMat.uniforms.uDensity.value = 0.92;
+            godRayScatterMat.uniforms.uDecay.value = baseDecay;
+            godRayScatterMat.uniforms.uWeight.value = 0.18;
+            godRayScatterMat.uniforms.uOuterFade.value = 1.0;
+            quadMesh.material = godRayScatterMat;
+            renderer.setRenderTarget(godRayB);
+            renderer.render(quadScene, quadCam);
+            godRayOutTex = godRayB.texture;
+          }
 
           outputMat.uniforms.uGodRayColor.value.setRGB(
             atmosphere.godRayColorR ?? 1,
@@ -1337,7 +1379,7 @@ export function createPostProcessPipeline(
       settings.upscaler === 'fsr' ? 2 : settings.upscaler === 'cas' ? 1 : 0;
     outputMat.uniforms.tColor.value = resolvedTex;
     outputMat.uniforms.tBloom.value = bloomA ? bloomA.texture : resolvedTex;
-    outputMat.uniforms.tGodRays.value = godRayA ? godRayA.texture : resolvedTex;
+    outputMat.uniforms.tGodRays.value = godRayOutTex;
     outputMat.uniforms.uInputSize.value.set(renderW, renderH);
     outputMat.uniforms.uInputTexel.value.set(1 / renderW, 1 / renderH);
     outputMat.uniforms.uOutputSize.value.set(outW, outH);

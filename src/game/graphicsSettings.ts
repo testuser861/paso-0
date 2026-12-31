@@ -221,7 +221,7 @@ export function getPresetSettings(
         showFpsCounter: false,
         ps1Pixelation: DEFAULT_PS1_PIXELATION,
         carReflections: DEFAULT_CAR_REFLECTIONS,
-        godRays: true,
+        godRays: false,
       };
     case 'ultra':
       return {

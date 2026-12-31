@@ -111,7 +111,8 @@ function buildLampLightmapDeclarations(): string {
 function buildLampLightmapSampleBlock(
   worldPosExpr: string,
   worldNormExpr: string,
-  mode: 'ground' | 'volume' | 'foliage'
+  mode: 'ground' | 'volume' | 'foliage',
+  includeSpecular = true
 ): string {
   const isFoliage = mode === 'foliage';
   const isVolume = mode === 'volume';
@@ -138,14 +139,16 @@ function buildLampLightmapSampleBlock(
        reflectedLight.directDiffuse += lmCol * lmSurf * lmSoftAmt * 1.32;`
     : isVolume
       ? `vec3 lmSurf = diffuseColor.rgb * 1.65 + vec3(0.10);
-         reflectedLight.directDiffuse += lmCol * lmSurf * lmAmt * 1.24;
-         if (uWetness > 0.01) {
-           reflectedLight.indirectSpecular += lmCol * lmAmt * uWetness * 0.10;
+         reflectedLight.directDiffuse += lmCol * lmSurf * lmAmt * 1.24;${
+           includeSpecular
+             ? `\n         if (uWetness > 0.01) {\n           reflectedLight.indirectSpecular += lmCol * lmAmt * uWetness * 0.10;\n         }`
+             : ''
          }`
       : `vec3 lmSurf = mix(vec3(0.45), diffuseColor.rgb * 2.25 + vec3(0.18), 0.56);
-         reflectedLight.directDiffuse += lmCol * lmSurf * lmAmt * 1.45;
-         if (uWetness > 0.01) {
-           reflectedLight.indirectSpecular += lmCol * lmAmt * uWetness * 0.18;
+         reflectedLight.directDiffuse += lmCol * lmSurf * lmAmt * 1.45;${
+           includeSpecular
+             ? `\n         if (uWetness > 0.01) {\n           reflectedLight.indirectSpecular += lmCol * lmAmt * uWetness * 0.18;\n         }`
+             : ''
          }`;
 
   return `
@@ -453,6 +456,122 @@ export function enhanceWorldStandardMaterial(
       );
     }
     shader.fragmentShader = patchedFrag;
+  };
+
+  return mat;
+}
+
+export interface WorldLambertEnhancerOptions {
+  cavityAo?: number;
+  vertexAoIndirectBoost?: number;
+  rainDarkenStrength?: number;
+  wetnessUniform?: { value: number };
+  nightBlendUniform?: { value: number };
+  lampLightmap?: LampPoolLightmapUniforms;
+  lampLightmapMode?: 'ground' | 'volume' | 'foliage';
+}
+
+/**
+ * Lightweight shader enhancement for matte near-ring surfaces (`MeshLambertMaterial`):
+ * preserves cavity AO, vertex AO, night legibility, cheap rain darkening, and ground-projected
+ * streetlamp pools while completely skipping GGX specular, bump derivatives, roughness fetches,
+ * and PMREM/envMap IBL lookups.
+ */
+export function enhanceWorldLambertMaterial(
+  mat: THREE.MeshLambertMaterial,
+  opts: WorldLambertEnhancerOptions
+): THREE.MeshLambertMaterial {
+  const cavityAo = opts.cavityAo ?? 0.24;
+  const vertexAoBoost = opts.vertexAoIndirectBoost ?? 0.28;
+  const rainDarken = opts.rainDarkenStrength ?? 0;
+  const wetnessUniform = opts.wetnessUniform ?? { value: 0 };
+  const nightBlendUniform = opts.nightBlendUniform ?? { value: 0 };
+  const lampLightmap = opts.lampLightmap ?? null;
+  const lampLightmapMode = opts.lampLightmapMode ?? 'ground';
+  const hasLampMap = lampLightmap !== null;
+
+  const lampCacheTag = hasLampMap
+    ? (lampLightmapMode === 'foliage' ? 3 : lampLightmapMode === 'volume' ? 2 : 1)
+    : 0;
+  const cacheKey = `caldas-world-lambert-v1:${cavityAo.toFixed(2)}:${vertexAoBoost.toFixed(2)}:${rainDarken.toFixed(2)}:${lampCacheTag}`;
+  mat.customProgramCacheKey = () => cacheKey;
+
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uCavityAo = { value: cavityAo };
+    shader.uniforms.uVertexAoBoost = { value: vertexAoBoost };
+    shader.uniforms.uRainDarken = { value: rainDarken };
+    shader.uniforms.uWetness = wetnessUniform;
+    shader.uniforms.uNightBlend = nightBlendUniform;
+    if (lampLightmap) {
+      attachLampLightmapUniforms(shader.uniforms, lampLightmap);
+    }
+
+    const vertHeader =
+      'varying vec3 vCaldasSkyUpView;\n' +
+      (hasLampMap
+        ? 'varying vec3 vCaldasLampWorldPos;\nvarying vec3 vCaldasLampWorldNorm;\n'
+        : '');
+
+    const vertBody = hasLampMap
+      ? `#include <begin_vertex>
+        vCaldasSkyUpView = normalize((viewMatrix * vec4(0.0, 1.0, 0.0, 0.0)).xyz);
+        vec4 caldasLampWp = vec4(transformed, 1.0);
+        vec3 caldasLampWn = objectNormal;
+        #ifdef USE_INSTANCING
+          caldasLampWp = instanceMatrix * caldasLampWp;
+          caldasLampWn = mat3(instanceMatrix) * caldasLampWn;
+        #endif
+        vCaldasLampWorldPos = (modelMatrix * caldasLampWp).xyz;
+        vCaldasLampWorldNorm = normalize(mat3(modelMatrix) * caldasLampWn);`
+      : `#include <begin_vertex>
+        vCaldasSkyUpView = normalize((viewMatrix * vec4(0.0, 1.0, 0.0, 0.0)).xyz);`;
+
+    shader.vertexShader =
+      vertHeader + shader.vertexShader.replace('#include <begin_vertex>', vertBody);
+
+    const fragUniforms =
+      'varying vec3 vCaldasSkyUpView;\n' +
+      'uniform float uCavityAo;\n' +
+      'uniform float uVertexAoBoost;\n' +
+      'uniform float uRainDarken;\n' +
+      'uniform float uWetness;\n' +
+      'uniform float uNightBlend;\n' +
+      (hasLampMap
+        ? 'varying vec3 vCaldasLampWorldPos;\nvarying vec3 vCaldasLampWorldNorm;\n' +
+          buildLampLightmapDeclarations()
+        : '');
+
+    const fragHook = `
+      #include <lights_fragment_end>
+      {
+        float caldasNightRelax = clamp(uNightBlend, 0.0, 1.0);
+        float caldasEffCavity = uCavityAo * (1.0 - caldasNightRelax * 0.65);
+        float caldasEffVertBoost = uVertexAoBoost * (1.0 - caldasNightRelax * 0.60);
+        float caldasSkyUp = dot(normal, vCaldasSkyUpView) * 0.5 + 0.5;
+        float caldasSkyAo = mix(1.0 - caldasEffCavity, 1.06, smoothstep(0.18, 0.94, caldasSkyUp));
+        #ifdef USE_COLOR
+          float caldasVertLum = clamp(dot(vColor.rgb, vec3(0.299, 0.587, 0.114)), 0.15, 1.1);
+          caldasSkyAo *= mix(1.0, clamp(caldasVertLum, 0.45, 1.05), caldasEffVertBoost);
+        #endif
+        float caldasWetDark = 1.0 - clamp(uWetness, 0.0, 1.0) * uRainDarken;
+        reflectedLight.directDiffuse *= 1.14 * caldasWetDark;
+        reflectedLight.indirectDiffuse *= caldasSkyAo * caldasWetDark;
+        reflectedLight.indirectDiffuse += diffuseColor.rgb * vec3(0.008, 0.012, 0.022) * caldasNightRelax;
+        ${
+          hasLampMap
+            ? buildLampLightmapSampleBlock(
+                'vCaldasLampWorldPos',
+                'vCaldasLampWorldNorm',
+                lampLightmapMode,
+                false
+              )
+            : ''
+        }
+      }
+    `;
+
+    shader.fragmentShader =
+      fragUniforms + shader.fragmentShader.replace('#include <lights_fragment_end>', fragHook);
   };
 
   return mat;

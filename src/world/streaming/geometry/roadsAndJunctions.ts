@@ -1,6 +1,11 @@
 import * as THREE from 'three';
 import ClipperLib from 'clipper-lib';
-import { clipperDifferencePolyTree } from '../experimental/clipperWasm';
+import {
+  clipperDifferencePaths,
+  clipperDifferencePolyTree,
+  clipperInflatePaths,
+  clipperUnionPaths,
+} from '../experimental/clipperWasm';
 import {
   computeBuildingArchSpec,
   emitEdgeArchitecturalDetails,
@@ -600,12 +605,34 @@ export function emitRoadTopTriClippedAgainstJunctions(
     hits.push(j);
   }
 
+  const snapYToCoLevelJunctions = (vx: number, vy: number, vz: number, list: ReadonlyArray<ComputedJunction>): number => {
+    let bestEdgeD = ROAD_CLIP_SEAM_SNAP_M;
+    let outY = vy;
+    for (let hi = 0; hi < list.length; hi++) {
+      const j = list[hi];
+      if (j.isBridgeDeck || j.polyX.length < 3) continue;
+      if (vx < j.minX - ROAD_CLIP_SEAM_SNAP_M || vx > j.maxX + ROAD_CLIP_SEAM_SNAP_M || vz < j.minZ - ROAD_CLIP_SEAM_SNAP_M || vz > j.maxZ + ROAD_CLIP_SEAM_SNAP_M) continue;
+      const d = minDistToPolyEdgesXZ(vx, vz, j.polyX, j.polyZ);
+      if (d < bestEdgeD) {
+        const jY = evalJunctionSurfaceY(j, vx, vz);
+        if (Math.abs(vy - jY) < ROAD_CLIP_MAX_DY_M) {
+          bestEdgeD = d;
+          outY = jY;
+        }
+      }
+    }
+    return outY;
+  };
+
   if (!hits) {
+    const say = snapYToCoLevelJunctions(ax, ay, az, clipJunctions);
+    const sby = snapYToCoLevelJunctions(bx, by, bz, clipJunctions);
+    const scy = snapYToCoLevelJunctions(cx, cy, cz, clipJunctions);
     pushTriSmooth(
       buf,
-      ax, ay, az, anx, any, anz, au, av,
-      bx, by, bz, bnx, bny, bnz, bu, bv,
-      cx, cy, cz, cnx, cny, cnz, cu, cv,
+      ax, say, az, anx, any, anz, au, av,
+      bx, sby, bz, bnx, bny, bnz, bu, bv,
+      cx, scy, cz, cnx, cny, cnz, cu, cv,
       rTint, gTint, bTint
     );
     return;
@@ -647,19 +674,8 @@ export function emitRoadTopTriClippedAgainstJunctions(
     nx /= nLen; ny /= nLen; nz /= nLen;
     const u = w0 * au + w1 * bu + w2 * cu;
     const v = w0 * av + w1 * bv + w2 * cv;
-    // Snap clipped seam vertices sitting on a subtracted junction boundary onto its exact plane
-    let bestEdgeD = ROAD_CLIP_SEAM_SNAP_M;
-    for (let hi = 0; hi < hits!.length; hi++) {
-      const j = hits![hi];
-      const d = minDistToPolyEdgesXZ(vx, vz, j.polyX, j.polyZ);
-      if (d < bestEdgeD) {
-        const jY = evalJunctionSurfaceY(j, vx, vz);
-        if (Math.abs(y - jY) < ROAD_CLIP_MAX_DY_M) {
-          bestEdgeD = d;
-          y = jY;
-        }
-      }
-    }
+    // Snap seam vertices sitting on ANY co-level junction boundary (both subtracted hits and abutting mouths)
+    y = snapYToCoLevelJunctions(vx, y, vz, clipJunctions);
     return { x: vx, y, z: vz, nx, ny, nz, u, v };
   };
 
@@ -3389,3 +3405,193 @@ export function appendPolygonFlat(
     }
   }
 }
+
+/**
+ * Closes narrow co-level asphalt seam slits (<= 2 * closeRadiusMm wide) between adjacent
+ * road and junction polygons using a Clipper morphological closing (closed(U) - U).
+ * Only tiny gap-fill polygons whose boundary stays within a single elevation level
+ * (maxY - minY <= 0.6 m) are emitted into plain unmarked asphalt.
+ */
+export function fillAsphaltSeamCracks(
+  intersections: RawNonIndexedGeometryData | null,
+  roads: RawNonIndexedGeometryData | null,
+  closeRadiusMm = 100
+): RawNonIndexedGeometryData | null {
+  if (!intersections && !roads) return null;
+  if (closeRadiusMm <= 0) return null;
+
+  const SCALE = 1000;
+  const MIN_GAP_AREA_MM2 = 3000; // 0.003 m²
+  const MAX_GAP_AREA_MM2 = 2_500_000; // 2.5 m²
+  const MAX_GAP_DY_M = 0.6;
+  const CELL_M = 16;
+  const INV_CELL = 1 / CELL_M;
+
+  interface EdgeSample {
+    ax: number; az: number; ay: number;
+    bx: number; bz: number; by: number;
+    nx: number; ny: number; nz: number;
+  }
+
+  const trisMm: Array<Array<{ X: number; Y: number }>> = [];
+  const edges: EdgeSample[] = [];
+  const buckets = new Map<number, number[]>();
+  const bucketKey = (cx: number, cz: number) => ((cx + 512) << 12) | (cz + 512);
+  const insertEdge = (eIdx: number, minX: number, maxX: number, minZ: number, maxZ: number) => {
+    const c0 = Math.floor(minX * INV_CELL);
+    const c1 = Math.floor(maxX * INV_CELL);
+    const r0 = Math.floor(minZ * INV_CELL);
+    const r1 = Math.floor(maxZ * INV_CELL);
+    for (let r = r0; r <= r1; r++) {
+      for (let c = c0; c <= c1; c++) {
+        const k = bucketKey(c, r);
+        let list = buckets.get(k);
+        if (!list) { list = []; buckets.set(k, list); }
+        list.push(eIdx);
+      }
+    }
+  };
+
+  const ingest = (geom: RawNonIndexedGeometryData | null) => {
+    if (!geom) return;
+    const pos = geom.positions;
+    const norm = geom.normals;
+    for (let i = 0; i < pos.length; i += 9) {
+      const y0 = pos[i + 1], y1 = pos[i + 4], y2 = pos[i + 7];
+      if (Math.max(y0, y1, y2) - Math.min(y0, y1, y2) > 1.0) continue; // skip vertical skirts
+      const nyAvg = norm ? (norm[i + 1] + norm[i + 4] + norm[i + 7]) / 3 : 1;
+      if (nyAvg < 0.5) continue;
+      const x0 = pos[i], z0 = pos[i + 2];
+      const x1 = pos[i + 3], z1 = pos[i + 5];
+      const x2 = pos[i + 6], z2 = pos[i + 8];
+      const path = [
+        { X: Math.round(x0 * SCALE), Y: Math.round(z0 * SCALE) },
+        { X: Math.round(x1 * SCALE), Y: Math.round(z1 * SCALE) },
+        { X: Math.round(x2 * SCALE), Y: Math.round(z2 * SCALE) },
+      ];
+      const area = ClipperLib.Clipper.Area(path);
+      if (Math.abs(area) < 1000) continue;
+      if (area < 0) path.reverse();
+      trisMm.push(path);
+
+      const n0x = norm ? norm[i] : 0, n0y = norm ? norm[i + 1] : 1, n0z = norm ? norm[i + 2] : 0;
+      const n1x = norm ? norm[i + 3] : 0, n1y = norm ? norm[i + 4] : 1, n1z = norm ? norm[i + 5] : 0;
+      const n2x = norm ? norm[i + 6] : 0, n2y = norm ? norm[i + 7] : 1, n2z = norm ? norm[i + 8] : 0;
+      const addE = (ax: number, ay: number, az: number, bx: number, by: number, bz: number, anx: number, any: number, anz: number, bnx: number, bny: number, bnz: number) => {
+        let nx = 0.5 * (anx + bnx), ny = 0.5 * (any + bny), nz = 0.5 * (anz + bnz);
+        const nl = Math.hypot(nx, ny, nz) || 1;
+        nx /= nl; ny /= nl; nz /= nl;
+        const ei = edges.length;
+        edges.push({ ax, ay, az, bx, by, bz, nx, ny, nz });
+        insertEdge(ei, Math.min(ax, bx), Math.max(ax, bx), Math.min(az, bz), Math.max(az, bz));
+      };
+      addE(x0, y0, z0, x1, y1, z1, n0x, n0y, n0z, n1x, n1y, n1z);
+      addE(x1, y1, z1, x2, y2, z2, n1x, n1y, n1z, n2x, n2y, n2z);
+      addE(x2, y2, z2, x0, y0, z0, n2x, n2y, n2z, n0x, n0y, n0z);
+    }
+  };
+
+  ingest(intersections);
+  ingest(roads);
+  if (trisMm.length < 2) return null;
+
+  const union = clipperUnionPaths(trisMm);
+  if (union.length === 0) return null;
+  const expanded = clipperInflatePaths(union, closeRadiusMm, 4.0, 80);
+  if (expanded.length === 0) return null;
+  const closed = clipperInflatePaths(expanded, -closeRadiusMm, 4.0, 80);
+  if (closed.length === 0) return null;
+  const gapsRaw = clipperDifferencePaths(closed, union);
+  if (gapsRaw.length === 0) return null;
+
+  const sampleNearestEdge = (px: number, pz: number) => {
+    const cx = Math.floor(px * INV_CELL);
+    const cz = Math.floor(pz * INV_CELL);
+    let bestD2 = Infinity;
+    let bestY = NaN;
+    let bestNx = 0, bestNy = 1, bestNz = 0;
+    for (let dr = -1; dr <= 1; dr++) {
+      for (let dc = -1; dc <= 1; dc++) {
+        const list = buckets.get(bucketKey(cx + dc, cz + dr));
+        if (!list) continue;
+        for (let k = 0; k < list.length; k++) {
+          const e = edges[list[k]];
+          const vx = e.bx - e.ax, vz = e.bz - e.az;
+          const lenSq = vx * vx + vz * vz;
+          let t = lenSq > 1e-10 ? ((px - e.ax) * vx + (pz - e.az) * vz) / lenSq : 0;
+          if (t < 0) t = 0;
+          else if (t > 1) t = 1;
+          const qx = e.ax + vx * t;
+          const qz = e.az + vz * t;
+          const dx = px - qx, dz = pz - qz;
+          const d2 = dx * dx + dz * dz;
+          if (d2 < bestD2) {
+            bestD2 = d2;
+            bestY = e.ay + (e.by - e.ay) * t;
+            bestNx = e.nx; bestNy = e.ny; bestNz = e.nz;
+          }
+        }
+      }
+    }
+    return { d2: bestD2, y: bestY, nx: bestNx, ny: bestNy, nz: bestNz };
+  };
+
+  const buf = makeFastLayerBuf(256);
+  const maxVertSnapDistSq = ((closeRadiusMm * 2.5) / SCALE) ** 2;
+
+  for (let gi = 0; gi < gapsRaw.length; gi++) {
+    const raw = gapsRaw[gi];
+    if (raw.length < 3) continue;
+    const area = ClipperLib.Clipper.Area(raw);
+    if (area <= MIN_GAP_AREA_MM2 || area > MAX_GAP_AREA_MM2) continue;
+    const clean = ClipperLib.Clipper.CleanPolygon(raw, 5);
+    if (clean.length < 3) continue;
+
+    const contour: THREE.Vector2[] = [];
+    const verts: Array<{ x: number; y: number; z: number; nx: number; ny: number; nz: number }> = [];
+    let minY = Infinity, maxY = -Infinity;
+    let valid = true;
+    for (let k = 0; k < clean.length; k++) {
+      const vx = clean[k].X / SCALE;
+      const vz = clean[k].Y / SCALE;
+      const s = sampleNearestEdge(vx, vz);
+      if (!Number.isFinite(s.y) || s.d2 > maxVertSnapDistSq) {
+        valid = false;
+        break;
+      }
+      if (s.y < minY) minY = s.y;
+      if (s.y > maxY) maxY = s.y;
+      contour.push(new THREE.Vector2(vx, vz));
+      verts.push({ x: vx, y: s.y, z: vz, nx: s.nx, ny: s.ny, nz: s.nz });
+    }
+    if (!valid || maxY - minY > MAX_GAP_DY_M) continue;
+
+    const tris = THREE.ShapeUtils.triangulateShape(contour, []);
+    for (let ti = 0; ti < tris.length; ti++) {
+      const [i0, i1, i2] = tris[ti];
+      const v0 = verts[i0], v1 = verts[i1], v2 = verts[i2];
+      const crossY = (v1.z - v0.z) * (v2.x - v0.x) - (v1.x - v0.x) * (v2.z - v0.z);
+      if (Math.abs(crossY) < 1e-5) continue;
+      if (crossY >= 0) {
+        pushTriSmooth(
+          buf,
+          v0.x, v0.y, v0.z, v0.nx, v0.ny, v0.nz, v0.x / 16, v0.z / 16,
+          v1.x, v1.y, v1.z, v1.nx, v1.ny, v1.nz, v1.x / 16, v1.z / 16,
+          v2.x, v2.y, v2.z, v2.nx, v2.ny, v2.nz, v2.x / 16, v2.z / 16,
+          1, 1, 1
+        );
+      } else {
+        pushTriSmooth(
+          buf,
+          v0.x, v0.y, v0.z, v0.nx, v0.ny, v0.nz, v0.x / 16, v0.z / 16,
+          v2.x, v2.y, v2.z, v2.nx, v2.ny, v2.nz, v2.x / 16, v2.z / 16,
+          v1.x, v1.y, v1.z, v1.nx, v1.ny, v1.nz, v1.x / 16, v1.z / 16,
+          1, 1, 1
+        );
+      }
+    }
+  }
+
+  return buf.vCount > 0 ? finalizeFastLayerBuf(buf) : null;
+}
+

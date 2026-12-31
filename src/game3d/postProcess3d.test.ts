@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { computeBloomPassParams, shouldUseHalfFloatSceneTarget } from './postProcess3d';
+import {
+  computeBloomPassParams,
+  shouldAttachSceneDepthTexture,
+  shouldUseCascadedGodRayBlur,
+  shouldUseHalfFloatSceneTarget,
+} from './postProcess3d';
 import { getPresetSettings } from '../game/graphicsSettings';
 
 test('shouldUseHalfFloatSceneTarget reserves HalfFloatType exclusively for TAA', () => {
@@ -17,6 +22,31 @@ test('shouldUseHalfFloatSceneTarget reserves HalfFloatType exclusively for TAA',
   // TAA uses HalfFloatType only when the GPU supports half-float color buffers
   assert.equal(shouldUseHalfFloatSceneTarget(true, { antiAliasing: 'taa' }), true);
   assert.equal(shouldUseHalfFloatSceneTarget(false, { antiAliasing: 'taa' }), false);
+});
+
+test('shouldAttachSceneDepthTexture avoids forcing DepthTexture on medium/low and keeps it for TAA and high/ultra god rays', () => {
+  const low = getPresetSettings('low');
+  const med = getPresetSettings('medium');
+  const high = getPresetSettings('high');
+  const ultra = getPresetSettings('ultra');
+
+  assert.equal(med.godRays, false);
+  assert.equal(shouldAttachSceneDepthTexture(low, true), false);
+  assert.equal(shouldAttachSceneDepthTexture(med, true), false);
+  assert.equal(shouldAttachSceneDepthTexture({ ...med, godRays: true }, true), false);
+  assert.equal(shouldAttachSceneDepthTexture(high, true), true);
+  assert.equal(shouldAttachSceneDepthTexture(ultra, true), true);
+  assert.equal(shouldAttachSceneDepthTexture(high, false), false);
+  assert.equal(shouldAttachSceneDepthTexture({ ...med, antiAliasing: 'taa' }, true), true);
+});
+
+test('shouldUseCascadedGodRayBlur runs 2-pass cascade at high resolution/quality and 1 pass at lower scales', () => {
+  assert.equal(shouldUseCascadedGodRayBlur(getPresetSettings('low')), false);
+  assert.equal(shouldUseCascadedGodRayBlur(getPresetSettings('medium')), false);
+  assert.equal(shouldUseCascadedGodRayBlur(getPresetSettings('high')), true);
+  assert.equal(shouldUseCascadedGodRayBlur(getPresetSettings('ultra')), true);
+  assert.equal(shouldUseCascadedGodRayBlur({ resolutionScale: 0.75, lodBias: 'balanced' }), false);
+  assert.equal(shouldUseCascadedGodRayBlur({ resolutionScale: 0.75, lodBias: 'high' }), true);
 });
 
 test('computeBloomPassParams skips bloom in bright clear daylight and ramps cleanly into twilight, rain, and night', () => {
