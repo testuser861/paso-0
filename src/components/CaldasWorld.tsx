@@ -555,9 +555,6 @@ export const CaldasWorld: React.FC<CaldasWorldProps> = ({
   const [roadInspectorHit, setRoadInspectorHit] = useState<RoadInspectorHit | null>(null);
   const [showInvariantColors, setShowInvariantColors] = useState(false);
   const [useDtm, setUseDtm] = useState(true);
-  const [experimentalRoads, setExperimentalRoads] = useState(false);
-  const experimentalRoadsRef = useRef(false);
-  experimentalRoadsRef.current = experimentalRoads;
   const [labModeOpen, setLabModeOpen] = useState(false);
   const [labUiSnapshot, setLabUiSnapshot] = useState<LabUiSnapshot | null>(null);
   const labControllerRef = useRef<LabModeController | null>(null);
@@ -1640,19 +1637,6 @@ export const CaldasWorld: React.FC<CaldasWorldProps> = ({
       return next;
     });
   }, []);
-
-  const handleDevToggleExperimentalRoads = useCallback(() => {
-    const next = !experimentalRoadsRef.current;
-    experimentalRoadsRef.current = next;
-    setExperimentalRoads(next);
-    const adapter = engineRef.current?.getValleAdapter();
-    adapter?.setExperimentalRoadsGlobal(next);
-    showToast(
-      next
-        ? 'Bandera experimental (cambios nuevos) activada'
-        : 'Bandera experimental desactivada (generador actual por defecto)'
-    );
-  }, [showToast]);
 
   const handleOpenLabMode = useCallback(() => {
     try {
@@ -3325,8 +3309,6 @@ export const CaldasWorld: React.FC<CaldasWorldProps> = ({
               useDtm={useDtm}
               hasDtmAvailable={engineRef.current?.getValleAdapter()?.hasDtmAvailable() ?? false}
               onToggleUseDtm={handleDevToggleUseDtm}
-              experimentalRoads={experimentalRoads}
-              onToggleExperimentalRoads={handleDevToggleExperimentalRoads}
               onOpenLabMode={handleOpenLabMode}
               onClearTreeCache={handleDevClearTreeCache}
               onClearGeometryCache={handleDevClearGeometryCache}

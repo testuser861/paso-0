@@ -109,8 +109,6 @@ interface DeveloperMenuModalProps {
   useDtm?: boolean;
   hasDtmAvailable?: boolean;
   onToggleUseDtm?: () => void;
-  experimentalRoads?: boolean;
-  onToggleExperimentalRoads?: () => void;
   onOpenLabMode?: () => void;
   onClearTreeCache?: () => void;
   onClearGeometryCache?: () => void;
@@ -207,8 +205,6 @@ export const DeveloperMenuModal: React.FC<DeveloperMenuModalProps> = ({
   useDtm = true,
   hasDtmAvailable = false,
   onToggleUseDtm,
-  experimentalRoads = false,
-  onToggleExperimentalRoads,
   onOpenLabMode,
   onClearTreeCache,
   onClearGeometryCache,
@@ -1032,24 +1028,6 @@ export const DeveloperMenuModal: React.FC<DeveloperMenuModalProps> = ({
                 }`}
               >
                 {`Usar DTM (Fase 1): ${useDtm ? (hasDtmAvailable ? 'ON' : 'ON (sin net/)') : 'OFF'}`}
-              </button>
-            )}
-
-            {isValleMap && onToggleExperimentalRoads && (
-              <button
-                type="button"
-                data-testid="dev-toggle-experimental-roads"
-                aria-pressed={experimentalRoads}
-                onClick={onToggleExperimentalRoads}
-                className={`w-full px-2 py-1.5 rounded border text-[11px] font-bold transition-colors cursor-pointer ${
-                  experimentalRoads
-                    ? 'border-amber-400/80 bg-amber-500/25 text-amber-200'
-                    : 'border-white/15 bg-white/5 hover:bg-white/12 text-[#f4f1ea]/85'
-                }`}
-              >
-                {experimentalRoads
-                  ? 'Experimental (cambios nuevos): ON'
-                  : 'Experimental (cambios nuevos): OFF'}
               </button>
             )}
 

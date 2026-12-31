@@ -159,13 +159,7 @@ export interface LabUiSnapshot {
   editFiles: TileEditFile[];
   undownloadedTiles: string[];
   auditSummary: { tileKey: string; counts: Partial<Record<InvariantId, number>>; total: number } | null;
-  experimentalRoads: boolean;
   showPlantaUnificada: boolean;
-  experimentalComparison: {
-    tileKey: string;
-    classic: { junctions: number; conflicts: number; auditTotal: number; auditCounts: Partial<Record<InvariantId, number>> };
-    experimental: { junctions: number; conflicts: number; auditTotal: number; auditCounts: Partial<Record<InvariantId, number>> };
-  } | null;
   terrainBrushMode: LabTerrainBrushMode;
   terrainBrushRadiusM: number;
   terrainBrushStrength: number;
@@ -203,9 +197,7 @@ export class LabModeController {
   private treesVisible = true;
   private showTileBorders = true;
   private showSlopeColors = false;
-  private experimentalRoads = false;
   private showPlantaUnificada = false;
-  private experimentalComparison: LabUiSnapshot['experimentalComparison'] = null;
   private loadingTile = false;
 
   // Active tool & options
@@ -835,13 +827,10 @@ export class LabModeController {
     this.pendingAsyncTileKeys.clear();
     this.brushRingMesh.visible = false;
     this.snapRingMesh.visible = false;
-    // Restore visibility and guarantee experimental road algorithm turns OFF on exit
-    if (this.experimentalRoads || this.adapter.world.getExperimentalRoads()) {
-      this.experimentalRoads = false;
+    // Restore visibility and turn off debug overlays on exit
+    if (this.showPlantaUnificada) {
       this.showPlantaUnificada = false;
-      this.experimentalComparison = null;
       this.adapter.world.setShowPlantaUnificada(false);
-      this.adapter.world.setExperimentalRoads(false);
     }
     if (this.savedCameraNear !== null) {
       const cam = this.adapter.getActiveCamera();
@@ -966,9 +955,7 @@ export class LabModeController {
         centerLatLng: targetLatLng,
         googleMapsUrl,
         tileBoundsXZ: perspTileBoundsXZ,
-        experimentalRoads: this.experimentalRoads,
         loadedNearTiles: diag.loadedNearTiles,
-        experimentalActiveTiles: diag.experimentalActiveTiles,
         dtmAvailable: diag.dtmAvailable,
         seamSummaryNearTarget,
         captureMode: mode,
@@ -1085,9 +1072,7 @@ export class LabModeController {
         googleMapsUrl,
         tileBoundsXZ,
         maxFullLabels: 28,
-        experimentalRoads: this.experimentalRoads,
         loadedNearTiles: diag.loadedNearTiles,
-        experimentalActiveTiles: diag.experimentalActiveTiles,
         dtmAvailable: diag.dtmAvailable,
       });
       this.setStatus(
@@ -1217,12 +1202,6 @@ export class LabModeController {
     const nextKey = worldToTileCoords(this.targetX, this.targetZ, manifest).key;
     if (nextKey !== this.activeTileKey) {
       this.activeTileKey = nextKey;
-      if (this.experimentalRoads) {
-        this.adapter.world.ensureExperimentalForActiveTile(nextKey);
-        if (this.experimentalComparison && this.experimentalComparison.tileKey !== nextKey) {
-          this.experimentalComparison = null;
-        }
-      }
       this.rebuildTileBorders();
       if (this.showSlopeColors) this.rebuildSlopeOverlay();
       this.emitSnapshot(false);
@@ -1561,12 +1540,6 @@ export class LabModeController {
       this.activeTileKey = tileKey;
       this.selectedRoadOsmId = null;
       this.selectedNodeIndex = null;
-      if (this.experimentalRoads) {
-        this.adapter.world.ensureExperimentalForActiveTile(tileKey);
-        if (this.experimentalComparison && this.experimentalComparison.tileKey !== tileKey) {
-          this.experimentalComparison = null;
-        }
-      }
       this.rebuildTileBorders();
       this.refreshSceneCache(true);
       this.rebuildHighlightsAndHandles();
@@ -1623,34 +1596,11 @@ export class LabModeController {
     this.emitSnapshot(true);
   }
 
-  toggleExperimentalRoads(): void {
-    const next = !this.experimentalRoads;
-    this.experimentalRoads = next;
-    this.adapter.world.setExperimentalRoads(next, this.activeTileKey);
-    if (next) {
-      this.experimentalComparison = null;
-      this.setStatus(`Bandera experimental (cambios nuevos) activada en ${this.activeTileKey} y sus 8 vecinos.`);
-    } else {
-      this.experimentalComparison = null;
-      this.setStatus('Bandera experimental desactivada (generador actual por defecto).');
-    }
-    this.emitSnapshot(true);
-  }
-
   toggleShowPlantaUnificada(): void {
     const next = !this.showPlantaUnificada;
     this.showPlantaUnificada = next;
     this.adapter.world.setShowPlantaUnificada(next);
     this.setStatus(next ? 'Contorno de planta unificada visible por capa.' : 'Contorno de planta unificada oculto.');
-    this.emitSnapshot(true);
-  }
-
-  refreshExperimentalComparison(): void {
-    try {
-      this.experimentalComparison = this.adapter.world.compareClassicVsExperimentalForTile(this.activeTileKey);
-    } catch {
-      this.experimentalComparison = null;
-    }
     this.emitSnapshot(true);
   }
 
@@ -3281,9 +3231,7 @@ export class LabModeController {
       editFiles: this.cachedEditFiles,
       undownloadedTiles: this.cachedUndownloadedTiles,
       auditSummary: this.auditSummary,
-      experimentalRoads: this.experimentalRoads,
       showPlantaUnificada: this.showPlantaUnificada,
-      experimentalComparison: this.experimentalComparison,
       terrainBrushMode: this.terrainBrushMode,
       terrainBrushRadiusM: this.terrainBrushRadiusM,
       terrainBrushStrength: this.terrainBrushStrength,
@@ -3294,12 +3242,9 @@ export class LabModeController {
 
   dispose(): void {
     this.disposed = true;
-    if (this.experimentalRoads || this.adapter.world.getExperimentalRoads()) {
-      this.experimentalRoads = false;
+    if (this.showPlantaUnificada) {
       this.showPlantaUnificada = false;
-      this.experimentalComparison = null;
       this.adapter.world.setShowPlantaUnificada(false);
-      this.adapter.world.setExperimentalRoads(false);
     }
     this.adapter.world.setUse25DBuildingHeights(true, undefined, false);
     this.adapter.world.setBuildingHeights25dDataset(null);

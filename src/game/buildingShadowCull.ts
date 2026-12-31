@@ -58,6 +58,53 @@ export function shouldBuildingChunkCastShadow(
   return perp <= halfWidth;
 }
 
+/**
+ * Returns true when an axis-aligned tile's low street furniture (street-lamps,
+ * traffic-signals) overlaps the active directional shadow frustum. Unlike tall
+ * buildings in the sunward corridor, furniture outside the effective shadow box
+ * never casts meaningful shadows into the visible area.
+ */
+export function shouldFurnitureCastShadow(
+  centerX: number,
+  centerZ: number,
+  tileHalfExtentM: number,
+  focusX: number,
+  focusZ: number,
+  shadowFrustumM: number,
+  shadowsEnabled: boolean,
+  allowFurnitureShadows: boolean
+): boolean {
+  if (!shadowsEnabled || !allowFurnitureShadows) return false;
+  if (!Number.isFinite(focusX) || !Number.isFinite(focusZ) || shadowFrustumM <= 0) {
+    return false;
+  }
+  const bound = shadowFrustumM + tileHalfExtentM + 16;
+  return Math.abs(centerX - focusX) <= bound && Math.abs(centerZ - focusZ) <= bound;
+}
+
+/**
+ * Returns true when an axis-aligned tile overlaps the active directional shadow
+ * frustum and therefore needs to execute fragment-shader shadow-map lookups
+ * (`receiveShadow = true`). Outer `near` tiles beyond the shadow box sample 1.0
+ * everywhere and can skip shadow reads with zero visual difference.
+ */
+export function shouldTileReceiveShadow(
+  centerX: number,
+  centerZ: number,
+  tileHalfExtentM: number,
+  focusX: number,
+  focusZ: number,
+  shadowFrustumM: number,
+  shadowsEnabled: boolean
+): boolean {
+  if (!shadowsEnabled) return false;
+  if (!Number.isFinite(focusX) || !Number.isFinite(focusZ) || shadowFrustumM <= 0) {
+    return false;
+  }
+  const bound = shadowFrustumM + tileHalfExtentM + 8;
+  return Math.abs(centerX - focusX) <= bound && Math.abs(centerZ - focusZ) <= bound;
+}
+
 export interface ShadowRefreshCheckInput {
   settingsChanged: boolean;
   hasPreviousRefresh: boolean;
@@ -74,13 +121,20 @@ export interface ShadowRefreshCheckInput {
   inVehicle: boolean;
   /** True when the player's active vehicle is translating, steering, pitching, or rolling */
   vehicleMoving: boolean;
+  /**
+   * True when another dynamic shadow caster (moving vehicle, walking/fleeing NPC,
+   * ragdoll, or active player animation) lies inside the effective shadow frustum.
+   * When explicitly false and player/sun are stationary, periodic refreshes are skipped.
+   */
+  hasMovingNearbyCaster?: boolean;
 }
 
 /**
  * Decides whether the directional shadow map must re-render this frame.
  * Prevents low-angle elongated shadows from freezing behind a vehicle/player moving
  * parallel to the light ray (where texel-snapped U/V barely change and depth hysteresis holds),
- * which otherwise projects stale car shadows onto the sunlit rear panels for short bursts.
+ * which otherwise projects stale car shadows onto the sunlit rear panels for short bursts,
+ * while skipping redundant periodic updates when the scene inside the shadow frustum is idle.
  */
 export function shouldRefreshDynamicShadowMap(input: ShadowRefreshCheckInput): boolean {
   if (input.settingsChanged || !input.hasPreviousRefresh || input.shadowLightMoved) {
@@ -100,6 +154,10 @@ export function shouldRefreshDynamicShadowMap(input: ShadowRefreshCheckInput): b
   if (dx * dx + dy * dy + dz * dz >= moveThresholdSq) {
     return true;
   }
+  if (input.hasMovingNearbyCaster === false) {
+    return false;
+  }
   return input.simTimeSec - input.lastRefreshTimeSec >= input.minIntervalSec;
 }
+
 

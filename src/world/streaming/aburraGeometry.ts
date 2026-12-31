@@ -393,8 +393,6 @@ import {
 
 
 const sharedBridgeGroupCache = new Map<string, SolvedBridgeGroup>();
-const sharedExperimentalBridgeGroupCache = new Map<string, SolvedBridgeGroup>();
-const sharedLegacyClassicBridgeGroupCache = new Map<string, SolvedBridgeGroup>();
 
 function buildBridgeWorldContextForTile(
   tile: TileData,
@@ -406,9 +404,7 @@ function buildBridgeWorldContextForTile(
   waterProfiles: TileWaterProfiles | null,
   roadFields: RoadHeightFields,
   globalGraph: DecodedGraphBin | null | undefined,
-  extraContext?: BridgeWorldContext | null,
-  experimental = false,
-  useLegacyClassic = false
+  extraContext?: BridgeWorldContext | null
 ): BridgeWorldContext {
   const tilesMap = new Map<string, BridgeWorldTileEntry>();
   if (extraContext) {
@@ -466,12 +462,7 @@ function buildBridgeWorldContextForTile(
       addEntry(neighborTiles[d], neighbors[d]);
     }
   }
-  const fallbackCache = useLegacyClassic
-    ? sharedLegacyClassicBridgeGroupCache
-    : experimental
-      ? sharedExperimentalBridgeGroupCache
-      : sharedBridgeGroupCache;
-  const groupCache = extraContext?.groupCache ?? fallbackCache;
+  const groupCache = extraContext?.groupCache ?? sharedBridgeGroupCache;
   while (groupCache.size > BRIDGE_GROUP_CACHE_MAX_ENTRIES) {
     const oldest = groupCache.keys().next().value;
     if (oldest === undefined) break;
@@ -525,9 +516,7 @@ export function buildTileNearGeometryBundle(
   extraBridgeContext?: BridgeWorldContext | null,
   roadMode: RoadNetworkMode = 'clasico',
   hasLabEdits = false,
-  experimental = false,
-  skipNeighborTunnelAnchor = false,
-  useLegacyClassic = false
+  skipNeighborTunnelAnchor = false
 ): TileNearGeometryBundle {
   return buildTileNearGeometryBundleInternal(
     tile,
@@ -540,10 +529,8 @@ export function buildTileNearGeometryBundle(
     extraBridgeContext,
     roadMode,
     hasLabEdits,
-    experimental,
     skipNeighborTunnelAnchor,
-    false,
-    useLegacyClassic
+    false
   );
 }
 
@@ -558,10 +545,8 @@ function buildTileNearGeometryBundleInternal(
   extraBridgeContext: BridgeWorldContext | null | undefined,
   roadMode: RoadNetworkMode,
   hasLabEdits: boolean,
-  experimental: boolean,
   skipNeighborTunnelAnchor: boolean,
-  profilesOnly: false,
-  useLegacyClassic?: boolean
+  profilesOnly: false
 ): TileNearGeometryBundle;
 function buildTileNearGeometryBundleInternal(
   tile: TileData,
@@ -574,10 +559,8 @@ function buildTileNearGeometryBundleInternal(
   extraBridgeContext: BridgeWorldContext | null | undefined,
   roadMode: RoadNetworkMode,
   hasLabEdits: boolean,
-  experimental: boolean,
   skipNeighborTunnelAnchor: boolean,
-  profilesOnly: true,
-  useLegacyClassic?: boolean
+  profilesOnly: true
 ): SolvedRoadProfilesOnlyResult;
 function buildTileNearGeometryBundleInternal(
   tile: TileData,
@@ -588,19 +571,14 @@ function buildTileNearGeometryBundleInternal(
   globalGraph: DecodedGraphBin | null | undefined,
   neighborTiles: NeighborTileData | undefined,
   extraBridgeContext: BridgeWorldContext | null | undefined,
-  roadMode: RoadNetworkMode = 'clasico',
+  _roadMode: RoadNetworkMode = 'clasico',
   hasLabEdits = false,
-  experimental = false,
   skipNeighborTunnelAnchor = false,
-  profilesOnly = false,
-  useLegacyClassic = false
+  profilesOnly = false
 ): TileNearGeometryBundle | SolvedRoadProfilesOnlyResult {
   const hasUrban = tile.buildings.length > 0 || tile.renderRoads.length > 0;
-  // Current promoted baseline (everything built through gen=88) runs by default.
-  // Any NEW change (gen>=89) MUST gate on `useNewExp` (`experimental = true`).
-  const useExp = roadMode === 'clasico' && !useLegacyClassic;
-  const useNewExp = experimental && roadMode === 'clasico' && !useLegacyClassic;
-  void useNewExp;
+  // All road algorithm improvements are now unconditionally enabled as the single default pipeline.
+  const useExp = true;
   const hasGlobalGraph = !hasLabEdits && Boolean(globalGraph && globalGraph.nodeCount > 0);
   const snappedFreeEnds = extendFreeVehicularEnds(
     tile.renderRoads,
@@ -848,9 +826,7 @@ function buildTileNearGeometryBundleInternal(
     waterProfiles,
     roadFields,
     globalGraph,
-    extraBridgeContext,
-    useNewExp,
-    useLegacyClassic
+    extraBridgeContext
   );
   let bridgeSolve = solveBridgeProfilesFromApproaches(
     roadProfiles,
@@ -1847,12 +1823,10 @@ function buildTileNearGeometryBundleInternal(
             globalGraph,
             subTiles,
             extraBridgeContext,
-            roadMode,
+            _roadMode,
             false,
-            experimental,
             true,
-            true,
-            useLegacyClassic
+            true
           );
           hostBundleCache.set(nt.id, hostBundle);
         }
@@ -2414,17 +2388,12 @@ export function buildTileMidGeometryBundle(
   globalGraph?: DecodedGraphBin | null,
   neighborTiles?: NeighborTileData,
   extraBridgeContext?: BridgeWorldContext | null,
-  roadMode: RoadNetworkMode = 'clasico',
-  hasLabEdits = false,
-  experimental = false,
-  useLegacyClassic = false
+  _roadMode: RoadNetworkMode = 'clasico',
+  hasLabEdits = false
 ): TileMidGeometryBundle {
   const hasUrban = tile.buildings.length > 0 || tile.renderRoads.length > 0;
-  // Current promoted baseline (everything built through gen=88) runs by default.
-  // Any NEW change (gen>=89) MUST gate on `useNewExp` (`experimental = true`).
-  const useExp = roadMode === 'clasico' && !useLegacyClassic;
-  const useNewExp = experimental && roadMode === 'clasico' && !useLegacyClassic;
-  void useNewExp;
+  // All road algorithm improvements are now unconditionally enabled as the single default pipeline.
+  const useExp = true;
   const hasGlobalGraph = !hasLabEdits && Boolean(globalGraph && globalGraph.nodeCount > 0);
   const snappedFreeEnds = extendFreeVehicularEnds(
     tile.renderRoads,
@@ -2579,9 +2548,7 @@ export function buildTileMidGeometryBundle(
     waterProfiles,
     roadFields,
     globalGraph,
-    extraBridgeContext,
-    useNewExp,
-    useLegacyClassic
+    extraBridgeContext
   );
   let bridgeSolve = solveBridgeProfilesFromApproaches(
     roadProfiles,

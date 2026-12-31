@@ -2,7 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   shouldBuildingChunkCastShadow,
+  shouldFurnitureCastShadow,
   shouldRefreshDynamicShadowMap,
+  shouldTileReceiveShadow,
 } from './buildingShadowCull';
 import { sampleOutdoorEnvHdr } from './outdoorEnvMath';
 import { computeSolarArc } from './solarLighting';
@@ -187,4 +189,77 @@ test('shadow map refreshes on foot displacement and throttles when standing stil
     false
   );
 });
+
+test('shadow map skips periodic refresh when player, sun, and nearby casters are all idle', () => {
+  assert.equal(
+    shouldRefreshDynamicShadowMap({
+      settingsChanged: false,
+      hasPreviousRefresh: true,
+      shadowLightMoved: false,
+      simTimeSec: 15.0,
+      lastRefreshTimeSec: 10.0,
+      minIntervalSec: 0.12,
+      focusX: 0,
+      focusY: 0,
+      focusZ: 0,
+      lastFocusX: 0,
+      lastFocusY: 0,
+      lastFocusZ: 0,
+      inVehicle: false,
+      vehicleMoving: false,
+      hasMovingNearbyCaster: false,
+    }),
+    false
+  );
+
+  // When a nearby vehicle or NPC moves inside the shadow frustum, periodic refresh resumes
+  assert.equal(
+    shouldRefreshDynamicShadowMap({
+      settingsChanged: false,
+      hasPreviousRefresh: true,
+      shadowLightMoved: false,
+      simTimeSec: 10.2,
+      lastRefreshTimeSec: 10.0,
+      minIntervalSec: 0.12,
+      focusX: 0,
+      focusY: 0,
+      focusZ: 0,
+      lastFocusX: 0,
+      lastFocusY: 0,
+      lastFocusZ: 0,
+      inVehicle: false,
+      vehicleMoving: false,
+      hasMovingNearbyCaster: true,
+    }),
+    true
+  );
+});
+
+test('street furniture casts shadows only when tile overlaps active shadow frustum', () => {
+  // Tile overlapping 62m frustum (500m tile -> 250m half-extent; center at 280m <= 62 + 250 + 16 = 328)
+  assert.equal(shouldFurnitureCastShadow(280, 0, 250, 0, 0, 62, true, true), true);
+
+  // Distant tile inside the tall-building sunward corridor (400m away) is excluded for low furniture
+  assert.equal(shouldFurnitureCastShadow(400, 0, 250, 0, 0, 62, true, true), false);
+
+  // Disabled shadows or disabled furniture shadows immediately return false
+  assert.equal(shouldFurnitureCastShadow(0, 0, 250, 0, 0, 62, false, true), false);
+  assert.equal(shouldFurnitureCastShadow(0, 0, 250, 0, 0, 62, true, false), false);
+
+  // Uninitialized shadow focus does not optimistically enable furniture shadows
+  assert.equal(shouldFurnitureCastShadow(0, 0, 250, NaN, 0, 62, true, true), false);
+});
+
+test('near tiles receive shadows only while overlapping the active shadow frustum', () => {
+  // 500m tile centered at 280m overlaps 62m frustum (280 <= 62 + 250 + 8 = 320)
+  assert.equal(shouldTileReceiveShadow(280, 0, 250, 0, 0, 62, true), true);
+
+  // Outer near tile centered at 500m lies completely outside the 62m shadow frustum
+  assert.equal(shouldTileReceiveShadow(500, 0, 250, 0, 0, 62, true), false);
+
+  // Disabled shadows or uninitialized focus skip shadow-map fragment reads
+  assert.equal(shouldTileReceiveShadow(0, 0, 250, 0, 0, 62, false), false);
+  assert.equal(shouldTileReceiveShadow(0, 0, 250, NaN, 0, 62, true), false);
+});
+
 

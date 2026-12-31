@@ -78,7 +78,6 @@ interface ControlPointReport {
 const args = process.argv.slice(2);
 const mode: 'muestra' | 'completo' = args.includes('--completo') ? 'completo' : 'muestra';
 const roadMode: RoadNetworkMode = 'clasico';
-const experimentalFlag = args.includes('--experimental');
 const soloArgIdx = args.findIndex((a) => a === '--solo' || a.startsWith('--solo='));
 const rawSolo =
   soloArgIdx >= 0
@@ -178,11 +177,7 @@ const MAPS_ROOT = path.join(ROOT, 'public/maps/aburra');
 const UMBRALES_PATH = path.join(ROOT, 'tools/red-vial/umbrales.json');
 const PUNTOS_PATH = path.join(ROOT, 'tools/red-vial/puntos-control.json');
 const TOLERANCIAS_PATH = path.join(ROOT, 'tools/red-vial/tolerancias-comparacion.json');
-const BASE_PATH = path.join(
-  ROOT,
-  'tools/red-vial',
-  experimentalFlag ? 'base-experimental.json' : 'base-clasico.json'
-);
+const BASE_PATH = path.join(ROOT, 'tools/red-vial', 'base-clasico.json');
 const OUT_DIR = path.join(ROOT, 'docs/aburra/auditoria');
 
 const umbrales = JSON.parse(fs.readFileSync(UMBRALES_PATH, 'utf8')) as ThresholdsFile;
@@ -213,7 +208,6 @@ const packAwareDiskFetch = createPackAwareFetchBytes(async (url) => {
 });
 const offRingTileCache = new Map<string, { tile: TileData; grid: DecodedHeightGrid }>();
 const auditBridgeGroupCache = new Map<string, SolvedBridgeGroup>();
-const auditExperimentalBridgeGroupCache = new Map<string, SolvedBridgeGroup>();
 
 async function loadRawTileAndGrid(
   streamer: TileStreamer,
@@ -311,18 +305,17 @@ async function buildAuditBridgeContext(
       });
     }
   }
-  const activeBridgeCache = experimentalFlag ? auditExperimentalBridgeGroupCache : auditBridgeGroupCache;
-  while (activeBridgeCache.size > BRIDGE_GROUP_CACHE_MAX_ENTRIES) {
-    const oldest = activeBridgeCache.keys().next().value;
+  while (auditBridgeGroupCache.size > BRIDGE_GROUP_CACHE_MAX_ENTRIES) {
+    const oldest = auditBridgeGroupCache.keys().next().value;
     if (oldest === undefined) break;
-    activeBridgeCache.delete(oldest);
+    auditBridgeGroupCache.delete(oldest);
   }
   return {
     tiles: tilesMap,
     tileSizeM: ts,
     heightSpacingM: m.heightSpacing,
     globalGraph: streamer.getGraph(),
-    groupCache: activeBridgeCache,
+    groupCache: auditBridgeGroupCache,
   };
 }
 
@@ -370,8 +363,7 @@ async function loadBundleForKey(
     neighborTiles,
     extraBridgeCtx,
     roadMode,
-    false,
-    experimentalFlag
+    false
   );
   return { tile, grid, neighbors, bundle };
 }
@@ -1143,7 +1135,7 @@ async function main() {
     fecha: today,
     modo: mode,
     modo_vias: roadMode,
-    experimental: experimentalFlag,
+    experimental: true,
     tiles_auditados: selectedKeys.length,
     invariantes: (Object.keys(metrics) as InvariantId[]).reduce(
       (acc, id) => {
@@ -1180,7 +1172,7 @@ async function main() {
     fecha: today,
     modo: mode,
     modo_vias: roadMode,
-    experimental: experimentalFlag,
+    experimental: true,
     tiles_auditados: selectedKeys.length,
     tiles_muestra_extra_puntos_control: Array.from(cpTileSet).filter((k) => !selectedSet.has(k)),
     duracion_s: Number(((Date.now() - tStart) / 1000).toFixed(1)),
@@ -1193,13 +1185,12 @@ async function main() {
   };
 
   fs.mkdirSync(OUT_DIR, { recursive: true });
-  const suffix = experimentalFlag ? '-experimental' : '';
-  const outPath = path.join(OUT_DIR, `${today}${suffix}.json`);
+  const outPath = path.join(OUT_DIR, `${today}.json`);
   if (!soloMetricSet) {
     fs.writeFileSync(outPath, JSON.stringify(outReport, null, 2) + '\n', 'utf8');
   }
 
-  console.log(`\n=== RESUMEN INVARIANTES (--${mode}, modo_vias=${roadMode}${experimentalFlag ? ', experimental=true' : ''}, gen=${GEOMETRY_GENERATOR_VERSION}, recorte=${getClipperEngineName()}, ${selectedKeys.length} tiles, ${outReport.duracion_s} s) ===`);
+  console.log(`\n=== RESUMEN INVARIANTES (--${mode}, modo_vias=${roadMode}, gen=${GEOMETRY_GENERATOR_VERSION}, recorte=${getClipperEngineName()}, ${selectedKeys.length} tiles, ${outReport.duracion_s} s) ===`);
   for (const id of Object.keys(metrics) as InvariantId[]) {
     if (!wantInv(id)) continue;
     const mm = metrics[id];
@@ -1256,7 +1247,7 @@ async function main() {
         baseFecha: baseToCompare.fecha,
         baseVersion: baseToCompare.version_generador,
         actualVersion: GEOMETRY_GENERATOR_VERSION,
-        modoLabel: `${roadMode}${experimentalFlag ? ' experimental' : ''}, --${mode}`,
+        modoLabel: `${roadMode}, --${mode}`,
       })
     );
     compareExitCode = comp.exitCode;
@@ -1265,7 +1256,7 @@ async function main() {
   if (printHuella) {
     const sortedKeys = Array.from(huellasPorTile.keys()).sort();
     const globalHash = crypto.createHash('sha256');
-    console.log(`\n=== HUELLAS GEOMETRIA (${sortedKeys.length} tiles, modo_vias=${roadMode}${experimentalFlag ? ', experimental=true' : ''}) ===`);
+    console.log(`\n=== HUELLAS GEOMETRIA (${sortedKeys.length} tiles, modo_vias=${roadMode}) ===`);
     for (const tk of sortedKeys) {
       const hh = huellasPorTile.get(tk)!;
       globalHash.update(`${tk}:${hh.total}\n`);

@@ -124,8 +124,6 @@ export interface ValleWorldProps3D extends WorldProps3D {
   getUseDtm: () => boolean;
   setRoadMode: (mode: 'clasico') => void;
   getRoadMode: () => 'clasico';
-  setExperimentalRoadsGlobal: (enabled: boolean) => void;
-  getExperimentalRoadsGlobal: () => boolean;
   hasDtmAvailable: () => boolean;
   getInvariantOverlaySummary: () => { tileKey: string | null; counts: Partial<Record<InvariantId, number>> };
   inspectAtNdc: (ndcX: number, ndcY: number) => RoadInspectorHit | null;
@@ -721,7 +719,7 @@ export function createValleWorldProps3D(
           );
         }
         const statsNow = world.getStats();
-        const built = world.flushBuildQueue(1, DEFAULT_UPLOAD_BUDGET_MS);
+        const built = world.flushBuildQueue(1, 12);
         if (readyCounts.total > 0 && readyCounts.ready >= readyCounts.total) {
           break;
         }
@@ -1007,6 +1005,7 @@ export function createValleWorldProps3D(
         activeShadows,
         allowFurnitureShadows
       );
+      world.updateTileFrustumCulling(cameraOrPos);
       world.updateTrees(cameraOrPos, nowMs);
       world.updateInvariantOverlayFocus(lastFocusX, lastFocusZ);
       lastWorldStats = world.getStats();
@@ -1221,12 +1220,6 @@ export function createValleWorldProps3D(
     },
     getRoadMode() {
       return world.getRoadMode();
-    },
-    setExperimentalRoadsGlobal(enabled: boolean) {
-      world.setExperimentalRoadsGlobal(enabled, lastFocusX, lastFocusZ);
-    },
-    getExperimentalRoadsGlobal() {
-      return world.getExperimentalRoadsGlobal();
     },
     hasDtmAvailable() {
       return world.hasDtmAvailable();

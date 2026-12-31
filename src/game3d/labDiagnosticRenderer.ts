@@ -101,9 +101,7 @@ export interface LabDiagnosticCaptureParams {
   centerLatLng?: { lat: number; lng: number } | null;
   tileBoundsXZ?: { minX: number; maxX: number; minZ: number; maxZ: number } | null;
   maxFullLabels?: number;
-  experimentalRoads?: boolean;
   loadedNearTiles?: ReadonlyArray<string>;
-  experimentalActiveTiles?: ReadonlyArray<string>;
   dtmAvailable?: boolean;
   seamSummaryNearTarget?: SidewalkSeamSummary | null;
   captureMode?: LabCaptureMode;
@@ -254,9 +252,7 @@ export function renderLabDiagnosticCapture(params: LabDiagnosticCaptureParams): 
     centerLatLng = null,
     tileBoundsXZ = null,
     maxFullLabels,
-    experimentalRoads = false,
     loadedNearTiles,
-    experimentalActiveTiles,
     dtmAvailable,
     seamSummaryNearTarget = null,
     captureMode = 'all',
@@ -576,21 +572,16 @@ export function renderLabDiagnosticCapture(params: LabDiagnosticCaptureParams): 
     : viewKind === 'zenital'
       ? 'CENITAL(N↑)'
       : 'PERSPECTIVA';
-  const expFlag = experimentalRoads ? 1 : 0;
   const dtmFlag = dtmAvailable === undefined ? '?' : dtmAvailable ? 1 : 0;
   const headerLine1 = isTunnelMode && mergedTunnelDiag
-    ? `LAB DIAG [${viewTag}] | ${isoStamp} | tile=${activeTileKey} mode=${roadMode} exp=${expFlag} gen=${GEOMETRY_GENERATOR_VERSION} dtm=${dtmFlag} | ` +
+    ? `LAB DIAG [${viewTag}] | ${isoStamp} | tile=${activeTileKey} mode=${roadMode} gen=${GEOMETRY_GENERATOR_VERSION} dtm=${dtmFlag} | ` +
       `tunRoads=${visibleEntries.length} surfaceIgnored=${omittedSurfaceRoadCount} chains=${mergedTunnelDiag.chains.length} portals=${mergedTunnelDiag.portals.length} ` +
       `secondary=${mergedTunnelDiag.secondaryChains.length} trenchWalls=${mergedTunnelDiag.trenchWalls.length} floorQuads=${mergedTunnelDiag.totalFloorQuads} conflicts=${analysis.overlaps.length}`
-    : `LAB DIAG [${viewTag}] | ${isoStamp} | tile=${activeTileKey} mode=${roadMode} exp=${expFlag} gen=${GEOMETRY_GENERATOR_VERSION} dtm=${dtmFlag} | ` +
+    : `LAB DIAG [${viewTag}] | ${isoStamp} | tile=${activeTileKey} mode=${roadMode} gen=${GEOMETRY_GENERATOR_VERSION} dtm=${dtmFlag} | ` +
       `visRoads=${visibleEntries.length} junctions=${analysis.junctions.length} conflicts=${analysis.overlaps.length}`;
   const nearStr =
     loadedNearTiles && loadedNearTiles.length > 0
       ? ` near(${loadedNearTiles.length})=[${loadedNearTiles.slice(0, 12).join(',')}${loadedNearTiles.length > 12 ? ',..' : ''}]`
-      : '';
-  const expTilesStr =
-    experimentalRoads && experimentalActiveTiles && experimentalActiveTiles.length > 0
-      ? ` expTiles=[${experimentalActiveTiles.join(',')}]`
       : '';
   const distStr = cameraDistance < 20 ? `${cameraDistance.toFixed(1)}m` : `${cameraDistance.toFixed(0)}m`;
   const opticsStr =
@@ -600,10 +591,10 @@ export function renderLabDiagnosticCapture(params: LabDiagnosticCaptureParams): 
   const headerLine2 =
     viewKind === 'zenital'
       ? `orthoTop tgt=(${cameraTarget.x.toFixed(2)},${cameraTarget.y.toFixed(2)},${cameraTarget.z.toFixed(2)}) ` +
-        `northUp=1${opticsStr} | ${editSummaryLine}${expTilesStr}${nearStr}`
+        `northUp=1${opticsStr} | ${editSummaryLine}${nearStr}`
       : `cam=(${camera.position.x.toFixed(2)},${camera.position.y.toFixed(2)},${camera.position.z.toFixed(2)}) ` +
         `tgt=(${cameraTarget.x.toFixed(2)},${cameraTarget.y.toFixed(2)},${cameraTarget.z.toFixed(2)}) ` +
-        `dist=${distStr} yaw=${cameraYaw.toFixed(2)} pitch=${cameraPitch.toFixed(2)}${opticsStr} | ${editSummaryLine}${expTilesStr}${nearStr}`;
+        `dist=${distStr} yaw=${cameraYaw.toFixed(2)} pitch=${cameraPitch.toFixed(2)}${opticsStr} | ${editSummaryLine}${nearStr}`;
   const localParts: string[] = [];
   if (tileBoundsXZ) {
     const tcx = (tileBoundsXZ.minX + tileBoundsXZ.maxX) * 0.5;

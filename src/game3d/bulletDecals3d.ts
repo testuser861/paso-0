@@ -131,13 +131,15 @@ export function createBulletDecalPool3D(scene: THREE.Scene): BulletDecalPool3D {
   });
 
   const worldInst = new THREE.InstancedMesh(quadGeo, decalMat, MAX_WORLD_DECALS);
-  worldInst.frustumCulled = false;
+  worldInst.frustumCulled = true;
   worldInst.count = 0;
+  worldInst.visible = false;
   scene.add(worldInst);
 
   const vehInst = new THREE.InstancedMesh(quadGeo, decalMat, MAX_VEH_DECALS);
-  vehInst.frustumCulled = false;
+  vehInst.frustumCulled = true;
   vehInst.count = 0;
+  vehInst.visible = false;
   scene.add(vehInst);
 
   const tracerGeo = new THREE.BoxGeometry(0.025, 0.025, 1);
@@ -150,6 +152,7 @@ export function createBulletDecalPool3D(scene: THREE.Scene): BulletDecalPool3D {
   const tracerInst = new THREE.InstancedMesh(tracerGeo, tracerMat, MAX_TRACERS);
   tracerInst.frustumCulled = false;
   tracerInst.count = 0;
+  tracerInst.visible = false;
   scene.add(tracerInst);
 
   const worldDecals: StaticDecalEntry[] = [];
@@ -286,7 +289,11 @@ export function createBulletDecalPool3D(scene: THREE.Scene): BulletDecalPool3D {
         worldInst.setMatrixAt(i, _matScratch);
       }
       worldInst.count = worldDecals.length;
+      worldInst.visible = worldDecals.length > 0;
       worldInst.instanceMatrix.needsUpdate = true;
+      if (worldDecals.length > 0) {
+        worldInst.computeBoundingSphere();
+      }
     }
 
     if (vehDecals.length > 0) {
@@ -365,10 +372,15 @@ export function createBulletDecalPool3D(scene: THREE.Scene): BulletDecalPool3D {
           vehInst.setMatrixAt(activeVehCount++, _matScratch);
         }
         vehInst.count = activeVehCount;
+        vehInst.visible = activeVehCount > 0;
         vehInst.instanceMatrix.needsUpdate = true;
+        if (activeVehCount > 0) {
+          vehInst.computeBoundingSphere();
+        }
       }
-    } else if (vehInst.count !== 0) {
+    } else if (vehInst.count !== 0 || vehInst.visible) {
       vehInst.count = 0;
+      vehInst.visible = false;
       lastVehPoseMap.clear();
     }
 
@@ -399,6 +411,7 @@ export function createBulletDecalPool3D(scene: THREE.Scene): BulletDecalPool3D {
         tracerInst.setMatrixAt(activeTracerCount++, _matScratch);
       }
       tracerInst.count = activeTracerCount;
+      tracerInst.visible = activeTracerCount > 0;
       if (activeTracerCount > 0) {
         tracerInst.instanceMatrix.needsUpdate = true;
       }
@@ -409,13 +422,16 @@ export function createBulletDecalPool3D(scene: THREE.Scene): BulletDecalPool3D {
     worldDecals.length = 0;
     worldHead = 0;
     worldInst.count = 0;
+    worldInst.visible = false;
     worldDirty = false;
     vehDecals.length = 0;
     vehHead = 0;
     vehInst.count = 0;
+    vehInst.visible = false;
     for (const tr of tracers) tr.active = false;
     activeTracerSlots = 0;
     tracerInst.count = 0;
+    tracerInst.visible = false;
   };
 
   const dispose = () => {

@@ -882,7 +882,7 @@ function traceAccessChainsForComponent(
   sampleTerrainY: (wx: number, wz: number) => number,
   maxChainM: number,
   coverage?: LoadedTileCoverage,
-  experimental = false
+  experimental = true
 ): {
   accessSegs: WorldRoadSeg[];
   anchorKeys: Set<string>;
@@ -1171,7 +1171,7 @@ function buildBridgeGroups(
   sampleFieldY: (wx: number, wz: number, roadClass: number) => number,
   sampleTerrainY: (wx: number, wz: number) => number,
   coverage?: LoadedTileCoverage,
-  experimental = false
+  experimental = true
 ): RawBridgeGroup[] {
   const n = bridgeRoads.length;
   if (n === 0) return [];
@@ -1409,7 +1409,7 @@ function sampleObstacleClearanceAtPoint(
   waterScratch: WorldWaterObstacle[],
   accessRoadHeightLookup?: Map<number, Array<{ groupKey: string; edge: SolvedGroupEdge }>>,
   roadDepressMap?: ReadonlyMap<number, number>,
-  experimental = false,
+  experimental = true,
   bridgeCenterX = px,
   bridgeCenterZ = pz,
   bridgeSegDirX = 1,
@@ -1711,7 +1711,7 @@ function solveGroupNetworkHeights(
   edgeRefs: SampledEdgeRef[],
   maxSlope: number,
   fixedIters: number,
-  experimental = false
+  experimental = true
 ): { feasible: boolean; worstViolationM: number; worstCause: string; clearanceShortfallNodes: number[] } {
   const n = nodes.length;
   if (n === 0) return { feasible: true, worstViolationM: 0, worstCause: '', clearanceShortfallNodes: [] };
@@ -2266,7 +2266,7 @@ function solveSingleBridgeGroup(
   sampleTerrainY: (wx: number, wz: number) => number,
   accessRoadHeightLookup?: Map<number, Array<{ groupKey: string; edge: SolvedGroupEdge }>>,
   coverage?: LoadedTileCoverage,
-  experimental = false,
+  experimental = true,
   desnivelOpts?: {
     role: 'a_nivel' | 'sube' | 'hunde';
     offsetM: number;
@@ -3983,7 +3983,7 @@ export function classifyPedestrianOverTrenchOrANivel(
  */
 export function solveBridgeGroupsInWorld(
   ctx: BridgeWorldContext,
-  experimental = false
+  experimental = true
 ): Map<string, SolvedBridgeGroup> {
   return solveBridgeGroupsAndDepressedInternal(ctx, experimental).solvedGroups;
 }
@@ -4005,7 +4005,7 @@ const MAX_WORLD_SOLVE_CACHE = 16;
 
 function solveBridgeGroupsAndDepressedInternal(
   ctx: BridgeWorldContext,
-  experimental = false
+  experimental = true
 ): {
   solvedGroups: Map<string, SolvedBridgeGroup>;
   depressedRes: ReturnType<typeof solveDepressedRoadsFromDecisions> | null;
@@ -4853,7 +4853,7 @@ export function relockBridgeAbutmentSeams(
   recomputeNormals: (prof: ConformedRoadProfile) => void,
   tileSizeM?: number,
   skipProfiles?: ReadonlySet<number>,
-  experimental = false
+  experimental = true
 ): void {
   const half = tileSizeM ? tileSizeM * 0.5 : Infinity;
   const findLocalAccess = (lx: number, lz: number, bridgeIdx: number) => {
@@ -5064,7 +5064,7 @@ export function solveBridgeProfilesFromApproaches(
   tileCenterX = 0,
   tileCenterZ = 0,
   currentTile?: TileData | null,
-  experimental = false
+  experimental = true
 ): BridgeSolveResult {
   // Junctions directly at bridge/ramp abutments are synced after solving below.
 

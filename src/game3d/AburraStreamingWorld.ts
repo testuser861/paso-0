@@ -15,7 +15,11 @@ import {
 } from '../world/streaming/geometry/landmarks/parquePrincipalCaldas';
 import { setDynamicDrivableSegments } from '../game/populationStreaming';
 import { StaticColliderIndex } from '../game/staticColliderIndex';
-import { shouldBuildingChunkCastShadow } from '../game/buildingShadowCull';
+import {
+  shouldBuildingChunkCastShadow,
+  shouldFurnitureCastShadow,
+  shouldTileReceiveShadow,
+} from '../game/buildingShadowCull';
 import {
   shouldShowTileBuildingDetail,
   shouldShowTileLampCones,
@@ -117,10 +121,8 @@ import {
   resolveColtejerFlagAnchors,
 } from '../world/streaming/geometry/landmarks/edificioColtejer';
 import {
-  detectVisibleJunctionsAndOverlaps,
   type DiagnosticRoadInput,
 } from '../world/streaming/labDiagnosticCapture';
-import { filterDiagnosticJunctionsExperimental } from '../world/streaming/experimentalRoads';
 import type { PlantaUnificadaDebugData } from '../world/streaming/experimental/plantaUnificada';
 import type { TileTunnelDiagnostics } from '../world/streaming/tunnelDiagnostics';
 import { sampleHeightGridBilinear } from '../world/streaming/aburraReaders';
@@ -135,7 +137,7 @@ import type { TileTreeInput, TreeNurseryModelInfo, TreeSystem, TreeSystemStats }
 
 export const DEFAULT_MAX_TILES_PER_FRAME = 1;
 export const DEFAULT_BUILD_BUDGET_MS = 2.0;
-export const DEFAULT_UPLOAD_BUDGET_MS = 4.0;
+export const DEFAULT_UPLOAD_BUDGET_MS = 1.8;
 export const CACHE_GET_RACE_TIMEOUT_MS = 40;
 export const CACHE_WRITE_MIN_INTERVAL_MS = 1000;
 export const CACHE_WRITE_FALLBACK_DELAY_MS = 2000;
@@ -219,6 +221,7 @@ interface TileRig {
   isParkMask: Uint8Array | null;
   shadowCasters: THREE.Object3D[];
   furnitureShadowCasters: THREE.Object3D[];
+  shadowReceivers: THREE.Object3D[];
   detailMeshes: THREE.Object3D[];
   buildingDetailMeshes: THREE.Object3D[];
   furnitureMeshes: THREE.Object3D[];
@@ -228,6 +231,9 @@ interface TileRig {
   furnitureVisible: boolean;
   lampConesVisible: boolean;
   shadowsActive: boolean;
+  furnitureShadowsActive: boolean;
+  shadowsReceivedActive: boolean;
+  boundingSphere: THREE.Sphere;
   streetLamps: StreetLampPlacement[];
   knockableLamps: AburraKnockableLamp[];
   lampPoolMesh: THREE.Mesh | null;
@@ -290,6 +296,7 @@ interface BaseSupertileRig {
   geometry: THREE.BufferGeometry;
   hiddenMask16: number;
   activeIndexCount: number;
+  boundingSphere: THREE.Sphere;
 }
 
 interface LodSupertileRig {
@@ -475,6 +482,94 @@ const _sigLensColors = [
   new THREE.Color(0x3a2a10), // amber off
   new THREE.Color(0x22c55e), // green
 ];
+const _childSphereScratch = new THREE.Sphere();
+const _childCenterScratch = new THREE.Vector3();
+const _childScaleScratch = new THREE.Vector3();
+const _boundsVecScratch = new THREE.Vector3();
+
+function computeGroupWorldBoundingSphere(
+  group: THREE.Group,
+  target: THREE.Sphere,
+  paddingM = 0
+): THREE.Sphere {
+  let hasSphere = false;
+  let minX = Infinity;
+  let minY = Infinity;
+  let minZ = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  let maxZ = -Infinity;
+
+  const children = group.children;
+  for (let i = 0; i < children.length; i++) {
+    const child = children[i];
+    if (child instanceof THREE.InstancedMesh) {
+      if (!child.boundingSphere) child.computeBoundingSphere();
+      if (!child.boundingSphere || !Number.isFinite(child.boundingSphere.radius)) continue;
+      _childSphereScratch.copy(child.boundingSphere).applyMatrix4(child.matrixWorld);
+    } else if (child instanceof THREE.Mesh) {
+      const geom = child.geometry;
+      if (!geom.boundingSphere) geom.computeBoundingSphere();
+      if (!geom.boundingSphere || !Number.isFinite(geom.boundingSphere.radius)) continue;
+      _childSphereScratch.copy(geom.boundingSphere).applyMatrix4(child.matrixWorld);
+    } else if (child instanceof THREE.Sprite) {
+      _childCenterScratch.setFromMatrixPosition(child.matrixWorld);
+      _childScaleScratch.setFromMatrixScale(child.matrixWorld);
+      const r = Math.max(Math.abs(_childScaleScratch.x), Math.abs(_childScaleScratch.y)) * 0.5;
+      _childSphereScratch.set(_childCenterScratch, r);
+    } else {
+      continue;
+    }
+
+    const r = _childSphereScratch.radius;
+    if (!Number.isFinite(r) || r <= 0) continue;
+    const cx = _childSphereScratch.center.x;
+    const cy = _childSphereScratch.center.y;
+    const cz = _childSphereScratch.center.z;
+    if (cx - r < minX) minX = cx - r;
+    if (cy - r < minY) minY = cy - r;
+    if (cz - r < minZ) minZ = cz - r;
+    if (cx + r > maxX) maxX = cx + r;
+    if (cy + r > maxY) maxY = cy + r;
+    if (cz + r > maxZ) maxZ = cz + r;
+    hasSphere = true;
+  }
+
+  if (!hasSphere) {
+    target.center.setFromMatrixPosition(group.matrixWorld);
+    target.radius = 0;
+    return target;
+  }
+
+  const midX = (minX + maxX) * 0.5;
+  const midY = (minY + maxY) * 0.5;
+  const midZ = (minZ + maxZ) * 0.5;
+  target.center.set(midX, midY, midZ);
+  let maxRadius = 0;
+  for (let i = 0; i < children.length; i++) {
+    const child = children[i];
+    if (child instanceof THREE.InstancedMesh) {
+      if (!child.boundingSphere || !Number.isFinite(child.boundingSphere.radius)) continue;
+      _childSphereScratch.copy(child.boundingSphere).applyMatrix4(child.matrixWorld);
+    } else if (child instanceof THREE.Mesh) {
+      const geom = child.geometry;
+      if (!geom.boundingSphere || !Number.isFinite(geom.boundingSphere.radius)) continue;
+      _childSphereScratch.copy(geom.boundingSphere).applyMatrix4(child.matrixWorld);
+    } else if (child instanceof THREE.Sprite) {
+      _childCenterScratch.setFromMatrixPosition(child.matrixWorld);
+      _childScaleScratch.setFromMatrixScale(child.matrixWorld);
+      const r = Math.max(Math.abs(_childScaleScratch.x), Math.abs(_childScaleScratch.y)) * 0.5;
+      _childSphereScratch.set(_childCenterScratch, r);
+    } else {
+      continue;
+    }
+    const dist = _boundsVecScratch.copy(_childSphereScratch.center).distanceTo(target.center);
+    const totalR = dist + _childSphereScratch.radius;
+    if (totalR > maxRadius) maxRadius = totalR;
+  }
+  target.radius = maxRadius + paddingM;
+  return target;
+}
 
 function mountMetroStationLabels(
   stations: ReadonlyArray<MetroStationPlacement>,
@@ -622,6 +717,15 @@ export class AburraStreamingWorld {
     forceReplace: boolean;
   }> = [];
   private readonly readyToUploadKeys = new Set<string>();
+  private activeStagedUpload: {
+    key: string;
+    ring: 'near' | 'mid';
+    forceReplace: boolean;
+    steps: Array<() => void>;
+    stepIdx: number;
+    finalize: () => boolean;
+    disposePartial: () => void;
+  } | null = null;
   private readonly deferredCacheWriteQueue: Array<{
     key: string;
     cacheKey: string;
@@ -663,9 +767,6 @@ export class AburraStreamingWorld {
   private showPlantaUnificada = false;
   private showInvariantColors = false;
   private roadMode: RoadNetworkMode = 'clasico';
-  private experimentalRoads = false;
-  private experimentalRoadsGlobal = false;
-  private experimentalActiveTileKeys = new Set<string>();
   private editStore: TileEditStore | null = null;
   private readonly tileMountedListeners = new Set<(tileKey: string) => void>();
   private cachedPickTargets: THREE.Object3D[] | null = null;
@@ -676,6 +777,8 @@ export class AburraStreamingWorld {
   private invariantOverlayTileKey: string | null = null;
   private invariantOverlayCounts: Partial<Record<InvariantId, number>> = {};
   private readonly raycastScratch = new THREE.Raycaster();
+  private readonly _tileFrustum = new THREE.Frustum();
+  private readonly _tileProjScreen = new THREE.Matrix4();
   private treeSystem: TreeSystem | null = null;
   private ownsTreeSystem = false;
   private coltejerFlagMaterial: THREE.MeshStandardMaterial | null = null;
@@ -833,9 +936,8 @@ export class AburraStreamingWorld {
     this.scheduleDeferredCacheDrain();
   }
 
-  private isCacheEligible(key: string, isExp = false): boolean {
+  private isCacheEligible(key: string): boolean {
     if (!this.geometryCache) return false;
-    if (isExp) return true;
     if (this.spawnCacheKeys !== null) {
       return this.spawnCacheKeys.has(key);
     }
@@ -861,10 +963,9 @@ export class AburraStreamingWorld {
   private enqueueDeferredCacheWrite(
     key: string,
     cacheKey: string,
-    bundle: SerializableTileBundle,
-    isExp = false
+    bundle: SerializableTileBundle
   ): void {
-    if (!this.geometryCache || !this.isCacheEligible(key, isExp)) return;
+    if (!this.geometryCache || !this.isCacheEligible(key)) return;
     if (this.deferredCacheWriteKeys.has(cacheKey)) return;
     this.deferredCacheWriteKeys.add(cacheKey);
     this.deferredCacheWriteQueue.push({ key, cacheKey, bundle });
@@ -875,6 +976,7 @@ export class AburraStreamingWorld {
     return (
       this.pendingAsyncBuilds.size > 0 ||
       this.readyToUploadQueue.length > 0 ||
+      this.activeStagedUpload !== null ||
       this.buildQueue.length > 0
     );
   }
@@ -937,7 +1039,7 @@ export class AburraStreamingWorld {
 
     const item = this.deferredCacheWriteQueue.shift()!;
     this.deferredCacheWriteKeys.delete(item.cacheKey);
-    if (!this.isCacheEligible(item.key, item.cacheKey.endsWith(':exp'))) {
+    if (!this.isCacheEligible(item.key)) {
       this.scheduleDeferredCacheDrain();
       return false;
     }
@@ -1315,6 +1417,15 @@ export class AburraStreamingWorld {
       const idx = this.readyToUploadQueue.findIndex((item) => item.key === key);
       if (idx >= 0) this.readyToUploadQueue.splice(idx, 1);
     }
+    this.cancelActiveStagedUpload(key);
+  }
+
+  private cancelActiveStagedUpload(onlyKey?: string): void {
+    const staged = this.activeStagedUpload;
+    if (!staged) return;
+    if (onlyKey !== undefined && staged.key !== onlyKey) return;
+    this.activeStagedUpload = null;
+    staged.disposePartial();
   }
 
   private scheduleAsyncTileBuild(
@@ -1340,6 +1451,10 @@ export class AburraStreamingWorld {
       }
       this.cancelPendingAsyncBuild(key);
     }
+    if (this.activeStagedUpload && this.activeStagedUpload.key === key) {
+      if (this.activeStagedUpload.ring === ring && !bypassCache) return;
+      this.cancelActiveStagedUpload(key);
+    }
 
     const manifest = this.streamer.getManifest();
     const rawTile = this.streamer.getTile(key);
@@ -1362,7 +1477,6 @@ export class AburraStreamingWorld {
       typeof this.streamer.getTileSourceHash === 'function'
         ? this.streamer.getTileSourceHash(key)
         : '';
-    const isExp = this.isTileExperimental(key);
     const heightsTag = with25d.cacheTag;
     const cacheKey = computeGeometryCacheKey(
       ring,
@@ -1372,7 +1486,7 @@ export class AburraStreamingWorld {
       neighborMask,
       this.roadMode,
       editHash,
-      isExp,
+      false,
       heightsTag
     );
     const useCache =
@@ -1380,7 +1494,7 @@ export class AburraStreamingWorld {
       !patched.hasEdits &&
       !with25d.applied &&
       Boolean(sourceHash) &&
-      this.isCacheEligible(key, isExp);
+      this.isCacheEligible(key);
 
     const record = {
       ring,
@@ -1438,7 +1552,6 @@ export class AburraStreamingWorld {
       priority,
       roadMode: this.roadMode,
       hasLabEdits: patched.hasEdits,
-      experimental: isExp,
     });
     record.requestId = job.requestId;
 
@@ -1456,7 +1569,7 @@ export class AburraStreamingWorld {
         });
         if (useCache) {
           this.geometryCacheMisses++;
-          this.enqueueDeferredCacheWrite(key, cacheKey, result.bundle, isExp);
+          this.enqueueDeferredCacheWrite(key, cacheKey, result.bundle);
         }
         pushReady(result.bundle);
       })
@@ -1646,7 +1759,7 @@ export class AburraStreamingWorld {
 
   /**
    * Uploads worker-built bundles and builds queued geometry rigs within the frame budget
-   * (max 4 ms/frame for async mesh uploads by default; max 1 tile / 2 ms in sync fallback).
+   * (~1.8 ms/frame time-sliced across intra-tile upload steps by default; max 1 tile / 2 ms in sync fallback).
    */
   flushBuildQueue(
     maxTiles: number = DEFAULT_MAX_TILES_PER_FRAME,
@@ -1654,7 +1767,9 @@ export class AburraStreamingWorld {
   ): number {
     if (
       this.disposed ||
-      (this.buildQueue.length === 0 && this.readyToUploadQueue.length === 0)
+      (this.buildQueue.length === 0 &&
+        this.readyToUploadQueue.length === 0 &&
+        this.activeStagedUpload === null)
     ) {
       this.lastBuildMs = 0;
       this.buildsThisFlush = 0;
@@ -1664,32 +1779,64 @@ export class AburraStreamingWorld {
     const t0 = this.nowMs();
     let tilesBuilt = 0;
     let totalBuilt = 0;
+    let stepsExecuted = 0;
 
-    // 1. Upload ready async tile bundles first (zero geometry computation on main thread)
-    if (this.readyToUploadQueue.length > 0) {
-      this.readyToUploadQueue.sort((a, b) => a.priority - b.priority);
-      while (this.readyToUploadQueue.length > 0) {
-        if (tilesBuilt >= maxTiles) break;
-        if (totalBuilt > 0 && this.nowMs() - t0 >= maxMs) break;
-
+    // 1. Advance time-sliced staged async tile uploads within maxMs budget
+    while (tilesBuilt < maxTiles) {
+      if (!this.activeStagedUpload) {
+        if (this.readyToUploadQueue.length === 0) break;
+        if (stepsExecuted > 0 && this.nowMs() - t0 >= maxMs) break;
+        this.readyToUploadQueue.sort((a, b) => a.priority - b.priority);
         const ready = this.readyToUploadQueue.shift()!;
         this.readyToUploadKeys.delete(ready.key);
         const desired = this.desiredTileRings.get(ready.key);
         if (desired !== ready.ring) continue;
         if (!ready.forceReplace && this.tileRigs.get(ready.key)?.ring === ready.ring) continue;
 
-        const upT0 = this.nowMs();
-        const mounted = this.mountTileFromBundle(
+        const staged = this.createStagedTileUpload(
           ready.key,
           ready.ring,
           ready.bundle,
-          ready.neighborMask
+          ready.neighborMask,
+          ready.forceReplace
         );
+        if (!staged) continue;
+        this.activeStagedUpload = staged;
+      }
+
+      const staged = this.activeStagedUpload;
+      if (this.desiredTileRings.get(staged.key) !== staged.ring) {
+        this.cancelActiveStagedUpload();
+        continue;
+      }
+      if (!staged.forceReplace && this.tileRigs.get(staged.key)?.ring === staged.ring) {
+        this.cancelActiveStagedUpload();
+        continue;
+      }
+
+      const upT0 = this.nowMs();
+      while (staged.stepIdx < staged.steps.length) {
+        if (stepsExecuted > 0 && this.nowMs() - t0 >= maxMs) break;
+        staged.steps[staged.stepIdx++]();
+        stepsExecuted++;
+      }
+
+      if (staged.stepIdx >= staged.steps.length) {
+        if (stepsExecuted > 0 && this.nowMs() - t0 >= maxMs) {
+          this.meshUploadMsTotal += this.nowMs() - upT0;
+          break;
+        }
+        this.activeStagedUpload = null;
+        const mounted = staged.finalize();
+        stepsExecuted++;
         this.meshUploadMsTotal += this.nowMs() - upT0;
         if (mounted) {
           tilesBuilt++;
           totalBuilt++;
         }
+      } else {
+        this.meshUploadMsTotal += this.nowMs() - upT0;
+        break;
       }
     }
 
@@ -1701,7 +1848,7 @@ export class AburraStreamingWorld {
       while (this.buildQueue.length > 0) {
         const next = this.buildQueue[0];
         if (next.kind === 'tile' && tilesBuilt >= maxTiles) break;
-        if (totalBuilt > 0 && this.nowMs() - t0 >= maxMs) break;
+        if (stepsExecuted > 0 && this.nowMs() - t0 >= maxMs) break;
 
         const job = this.buildQueue.shift()!;
         this.queuedJobsByKey.delete(`${job.kind}:${job.key}`);
@@ -1763,7 +1910,6 @@ export class AburraStreamingWorld {
       ? this.applyEditsToNeighborTiles(tile.ix, tile.iz, rawNeighborTiles, manifest.tileSize)
       : rawNeighborTiles;
     const globalGraph = this.streamer.getGraph();
-    const isExp = this.isTileExperimental(key);
     const bundle: SerializableTileBundle =
       ring === 'near'
         ? toSerializableNearBundle(
@@ -1777,8 +1923,7 @@ export class AburraStreamingWorld {
               neighborTiles,
               undefined,
               this.roadMode,
-              patched.hasEdits,
-              isExp
+              patched.hasEdits
             )
           )
         : toSerializableMidBundle(
@@ -1792,8 +1937,7 @@ export class AburraStreamingWorld {
               neighborTiles,
               undefined,
               this.roadMode,
-              patched.hasEdits,
-              isExp
+              patched.hasEdits
             )
           );
     return this.mountTileFromBundle(key, ring, bundle, neighborMask);
@@ -1809,15 +1953,39 @@ export class AburraStreamingWorld {
     bundle: SerializableTileBundle,
     neighborMask: number
   ): boolean {
+    const staged = this.createStagedTileUpload(key, ring, bundle, neighborMask, true);
+    if (!staged) return false;
+    while (staged.stepIdx < staged.steps.length) {
+      staged.steps[staged.stepIdx++]();
+    }
+    return staged.finalize();
+  }
+
+  /**
+   * Splits tile bundle upload into small independent CPU/GPU setup steps so
+   * `flushBuildQueue` can spread uploads smoothly across frames within a 1-2 ms budget
+   * and commit the finished tile atomically (no flickering or partial meshes).
+   */
+  private createStagedTileUpload(
+    key: string,
+    ring: 'near' | 'mid',
+    bundle: SerializableTileBundle,
+    neighborMask: number,
+    forceReplace: boolean
+  ): {
+    key: string;
+    ring: 'near' | 'mid';
+    forceReplace: boolean;
+    steps: Array<() => void>;
+    stepIdx: number;
+    finalize: () => boolean;
+    disposePartial: () => void;
+  } | null {
     const manifest = this.streamer.getManifest();
     const tile = this.streamer.getTile(key);
-    if (!manifest || !tile) return false;
+    if (!manifest || !tile) return null;
 
-    // Cleanly dispose any previous rig for this key before mounting the replacement
-    if (this.tileRigs.has(key)) {
-      this.unloadTile(key);
-    }
-
+    const steps: Array<() => void> = [];
     const group = new THREE.Group();
     group.name = `aburra-tile-${key}-${ring}`;
     // Local vertices centered at tile origin avoid float precision jitter across the Valley
@@ -1829,6 +1997,29 @@ export class AburraStreamingWorld {
     const instancedMeshes: THREE.InstancedMesh[] = [];
     const shadowCasters: THREE.Object3D[] = [];
     const furnitureShadowCasters: THREE.Object3D[] = [];
+    const shadowReceivers: THREE.Object3D[] = [];
+    const tileHalfExtentM = (this.streamer.getManifest()?.tileSize ?? 500) * 0.5;
+    const initialFurnitureShadowsActive = shouldFurnitureCastShadow(
+      tile.centerX,
+      tile.centerZ,
+      tileHalfExtentM,
+      this.lastShadowFocusX,
+      this.lastShadowFocusZ,
+      this.lastShadowFrustumM,
+      this.lastShadowsEnabled,
+      this.lastAllowFurnitureShadows
+    );
+    const initialTileShadowsReceived =
+      ring === 'near' &&
+      shouldTileReceiveShadow(
+        tile.centerX,
+        tile.centerZ,
+        tileHalfExtentM,
+        this.lastShadowFocusX,
+        this.lastShadowFocusZ,
+        this.lastShadowFrustumM,
+        this.lastShadowsEnabled
+      );
     const detailMeshes: THREE.Object3D[] = [];
     const buildingDetailMeshes: THREE.Object3D[] = [];
     const furnitureMeshes: THREE.Object3D[] = [];
@@ -1860,12 +2051,15 @@ export class AburraStreamingWorld {
       mesh.name = name;
       mesh.renderOrder = renderOrder;
       mesh.castShadow = castShadow && this.lastShadowsEnabled;
-      mesh.receiveShadow = receiveShadow;
+      mesh.receiveShadow = receiveShadow && initialTileShadowsReceived;
       mesh.matrixAutoUpdate = false;
       mesh.updateMatrix();
       group.add(mesh);
       if (castShadow) {
         shadowCasters.push(mesh);
+      }
+      if (receiveShadow && ring === 'near') {
+        shadowReceivers.push(mesh);
       }
       if (targetList) {
         targetList.push(mesh);
@@ -1898,7 +2092,7 @@ export class AburraStreamingWorld {
         const coolBulbMat = this.materials.lampBulbCool ?? warmBulbMat;
         const coneMat = this.materials.lampCone ?? null;
         const poolMat = this.materials.lampPool ?? null;
-        const castFurnitureShadows = this.lastShadowsEnabled && this.lastAllowFurnitureShadows;
+        const castFurnitureShadows = initialFurnitureShadowsActive;
 
         const buckets: Record<AburraLampVariant, TileOrientedPropInstance[]> = {
           avenue: [],
@@ -1921,9 +2115,6 @@ export class AburraStreamingWorld {
 
         const lampLightmap = this.materials.lampPoolLightmap ?? null;
         const usingLightmapPools = lampLightmap !== null;
-        if (lampLightmap) {
-          lampLightmap.setTileLamps(key, tile.centerX, tile.centerZ, props.streetLamps);
-        }
 
         // Legacy fallback overlay pools are only built when no ground-projected lightmap is provided
         if (!usingLightmapPools && poolMat && lampPoolSurfaces) {
@@ -2122,7 +2313,8 @@ export class AburraStreamingWorld {
           bulbsInst.matrixAutoUpdate = false;
           bulbsInst.updateMatrix();
           lampsInst.castShadow = castFurnitureShadows;
-          lampsInst.receiveShadow = true;
+          // Thin cylindrical street-lamp poles gain no visible detail from PCF self-shadow reads
+          lampsInst.receiveShadow = false;
           group.add(lampsInst, bulbsInst);
           instancedMeshes.push(lampsInst, bulbsInst);
           furnitureMeshes.push(lampsInst, bulbsInst);
@@ -2135,7 +2327,7 @@ export class AburraStreamingWorld {
             armInst.updateMatrix();
             // Thin overhead crossarm skips shadow pass to preserve GPU budget on 360p/720p
             armInst.castShadow = false;
-            armInst.receiveShadow = true;
+            armInst.receiveShadow = false;
             group.add(armInst);
             instancedMeshes.push(armInst);
             furnitureMeshes.push(armInst);
@@ -2154,7 +2346,7 @@ export class AburraStreamingWorld {
             txInst.updateMatrix();
             // Overhead cylindrical transformer never casts shadows (keeps shadow budget tight)
             txInst.castShadow = false;
-            txInst.receiveShadow = true;
+            txInst.receiveShadow = false;
             group.add(txInst);
             instancedMeshes.push(txInst);
             furnitureMeshes.push(txInst);
@@ -2285,10 +2477,11 @@ export class AburraStreamingWorld {
         trimsInst.updateMatrix();
         lensesInst.matrixAutoUpdate = false;
         lensesInst.updateMatrix();
-        postsInst.castShadow = this.lastShadowsEnabled && this.lastAllowFurnitureShadows;
-        postsInst.receiveShadow = true;
-        trimsInst.castShadow = this.lastShadowsEnabled && this.lastAllowFurnitureShadows;
-        trimsInst.receiveShadow = true;
+        postsInst.castShadow = initialFurnitureShadowsActive;
+        // Thin traffic-signal poles & trims skip PCF shadow reads with no noticeable difference
+        postsInst.receiveShadow = false;
+        trimsInst.castShadow = initialFurnitureShadowsActive;
+        trimsInst.receiveShadow = false;
         group.add(postsInst, trimsInst, lensesInst);
         instancedMeshes.push(postsInst, trimsInst, lensesInst);
         furnitureMeshes.push(postsInst, trimsInst, lensesInst);
@@ -2309,26 +2502,34 @@ export class AburraStreamingWorld {
     let solvedRoadProfilesByOsmId: Record<number, number[][]> | undefined;
     let tunnelDiagnostics: TileTunnelDiagnostics | undefined;
 
-    const terrainGeom = this.trackGeometry(createIndexedBufferGeometry(bundle.terrain));
-    geometries.push(terrainGeom);
-    const terrainMat =
-      ring === 'mid'
-        ? (this.materials.midTerrain ?? this.materials.baseTerrain)
-        : this.materials.terrain;
-    const terrainMesh = new THREE.Mesh(terrainGeom, terrainMat);
-    terrainMesh.name = 'terrain';
-    terrainMesh.renderOrder = -1;
-    terrainMesh.receiveShadow = ring === 'near';
-    terrainMesh.castShadow = false;
-    terrainMesh.matrixAutoUpdate = false;
-    terrainMesh.updateMatrix();
-    group.add(terrainMesh);
+    let terrainGeom: THREE.BufferGeometry | null = null;
+    let terrainMesh: THREE.Mesh | null = null;
+    steps.push(() => {
+      terrainGeom = this.trackGeometry(createIndexedBufferGeometry(bundle.terrain));
+      geometries.push(terrainGeom);
+      const terrainMat =
+        ring === 'mid'
+          ? (this.materials.midTerrain ?? this.materials.baseTerrain)
+          : this.materials.terrain;
+      terrainMesh = new THREE.Mesh(terrainGeom, terrainMat);
+      terrainMesh.name = 'terrain';
+      terrainMesh.renderOrder = -1;
+      terrainMesh.receiveShadow = initialTileShadowsReceived;
+      terrainMesh.castShadow = false;
+      terrainMesh.matrixAutoUpdate = false;
+      terrainMesh.updateMatrix();
+      group.add(terrainMesh);
+      if (ring === 'near') {
+        shadowReceivers.push(terrainMesh);
+      }
+    });
 
     if (ring === 'near' && bundle.ring === 'near') {
-      junctionDebug = bundle.junctionDebug ?? undefined;
-      plantaUnificadaDebug = bundle.plantaUnificadaDebug ?? undefined;
-      if (bundle.junctionSummaries && bundle.junctionSummaries.length > 0) {
-        junctionSummaries = bundle.junctionSummaries.map((j) => ({
+      const nearBundle = bundle;
+      junctionDebug = nearBundle.junctionDebug ?? undefined;
+      plantaUnificadaDebug = nearBundle.plantaUnificadaDebug ?? undefined;
+      if (nearBundle.junctionSummaries && nearBundle.junctionSummaries.length > 0) {
+        junctionSummaries = nearBundle.junctionSummaries.map((j) => ({
           id: j.id,
           tileKey: key,
           centerX: tile.centerX + j.centerX,
@@ -2342,65 +2543,74 @@ export class AburraStreamingWorld {
           })),
         }));
       }
-      bridgeGroupInfoByOsmId = bundle.bridgeGroupInfoByOsmId ?? undefined;
-      solvedRoadProfilesByOsmId = bundle.solvedRoadProfilesByOsmId ?? undefined;
-      tunnelDiagnostics = bundle.tunnelDiagnostics ?? undefined;
-      this.roadSurfaceManager.insertTile(deserializeSurfaceIndex(bundle.surfaceIndex));
-      hasSurfaceIndex = true;
+      bridgeGroupInfoByOsmId = nearBundle.bridgeGroupInfoByOsmId ?? undefined;
+      solvedRoadProfilesByOsmId = nearBundle.solvedRoadProfilesByOsmId ?? undefined;
+      tunnelDiagnostics = nearBundle.tunnelDiagnostics ?? undefined;
 
-      addMesh(bundle.green, this.materials.green, 'green', false, 0, false, true);
-      addMesh(bundle.plazas, plazaMat, 'plazas', false, 1, false, true);
-      addMesh(bundle.footpaths ?? null, plazaMat, 'footpaths', false, 1, false, true);
-      addMesh(bundle.roads, this.materials.roads, 'roads', false, 2, false, true);
-      addMesh(
-        bundle.intersections ?? null,
-        this.materials.intersections ?? this.materials.bridges,
-        'intersections',
-        false,
-        2,
-        false,
-        true
+      steps.push(() => addMesh(nearBundle.green, this.materials.green, 'green', false, 0, false, true));
+      steps.push(() => addMesh(nearBundle.plazas, plazaMat, 'plazas', false, 1, false, true));
+      steps.push(() => addMesh(nearBundle.footpaths ?? null, plazaMat, 'footpaths', false, 1, false, true));
+      steps.push(() => addMesh(nearBundle.roads, this.materials.roads, 'roads', false, 2, false, true));
+      steps.push(() =>
+        addMesh(
+          nearBundle.intersections ?? null,
+          this.materials.intersections ?? this.materials.bridges,
+          'intersections',
+          false,
+          2,
+          false,
+          true
+        )
       );
-      addMesh(
-        bundle.roadMarkings ?? null,
-        this.materials.roadMarkings ?? this.materials.tunnelPortals,
-        'road-markings',
-        false,
-        3,
-        false,
-        true
+      steps.push(() =>
+        addMesh(
+          nearBundle.roadMarkings ?? null,
+          this.materials.roadMarkings ?? this.materials.tunnelPortals,
+          'road-markings',
+          false,
+          3,
+          false,
+          true
+        )
       );
-      addMesh(bundle.sidewalks, sidewalkMat, 'sidewalks', false, 3, false, true);
-      addMesh(bundle.bridges, this.materials.bridges, 'bridges', false, 3, true, true);
-      addMesh(bundle.tunnelPortals, this.materials.tunnelPortals, 'tunnel-portals', false, 4, true, true);
-      addMesh(
-        bundle.retainingWalls ?? null,
-        this.materials.retainingWalls ?? this.materials.tunnelPortals,
-        'retaining-walls',
-        false,
-        4,
-        true,
-        true
+      steps.push(() => addMesh(nearBundle.sidewalks, sidewalkMat, 'sidewalks', false, 3, false, true));
+      steps.push(() => addMesh(nearBundle.bridges, this.materials.bridges, 'bridges', false, 3, true, true));
+      steps.push(() => addMesh(nearBundle.tunnelPortals, this.materials.tunnelPortals, 'tunnel-portals', false, 4, true, true));
+      steps.push(() =>
+        addMesh(
+          nearBundle.retainingWalls ?? null,
+          this.materials.retainingWalls ?? this.materials.tunnelPortals,
+          'retaining-walls',
+          false,
+          4,
+          true,
+          true
+        )
       );
-      addMesh(bundle.water, this.materials.water, 'water', false, 1, false, false);
-      addMesh(bundle.rail, this.materials.rail, 'rail', false, 2, true, true);
-      addMesh(bundle.metroStationPlatforms, this.materials.rail, 'metro-stations', false, 3, true, true);
-      mountMetroStationLabels(bundle.metroStations, group, spriteMaterials, textures);
-      addMesh(bundle.walls, this.materials.walls, 'buildings-walls', false, 0, true, true);
-      addMesh(bundle.trim, this.materials.trim, 'buildings-trim', false, 0, false, true, buildingDetailMeshes);
-      addMesh(bundle.roofs, this.materials.roofs, 'buildings-roofs', false, 0, true, true);
-      addMesh(bundle.windows, this.materials.windows, 'buildings-windows', false, 0, false, false, buildingDetailMeshes);
-      mountTileProps(bundle.props, true, {
-        roads: bundle.roads,
-        intersections: bundle.intersections,
-        bridges: bundle.bridges,
-        sidewalks: bundle.sidewalks,
-        plazas: bundle.plazas,
-        footpaths: bundle.footpaths,
-        green: bundle.green,
-        terrain: bundle.terrain,
-      });
+      steps.push(() => addMesh(nearBundle.water, this.materials.water, 'water', false, 1, false, false));
+      steps.push(() => addMesh(nearBundle.rail, this.materials.rail, 'rail', false, 2, true, true));
+      steps.push(() => addMesh(nearBundle.metroStationPlatforms, this.materials.rail, 'metro-stations', false, 3, true, true));
+      if (nearBundle.metroStations.length > 0) {
+        steps.push(() => mountMetroStationLabels(nearBundle.metroStations, group, spriteMaterials, textures));
+      }
+      steps.push(() => addMesh(nearBundle.walls, this.materials.walls, 'buildings-walls', false, 0, true, true));
+      steps.push(() => addMesh(nearBundle.trim, this.materials.trim, 'buildings-trim', false, 0, false, false, buildingDetailMeshes));
+      steps.push(() => addMesh(nearBundle.roofs, this.materials.roofs, 'buildings-roofs', false, 0, true, true));
+      steps.push(() => addMesh(nearBundle.windows, this.materials.windows, 'buildings-windows', false, 0, false, false, buildingDetailMeshes));
+      steps.push(() =>
+        mountTileProps(nearBundle.props, true, {
+          roads: nearBundle.roads,
+          intersections: nearBundle.intersections,
+          bridges: nearBundle.bridges,
+          sidewalks: nearBundle.sidewalks,
+          plazas: nearBundle.plazas,
+          footpaths: nearBundle.footpaths,
+          green: nearBundle.green,
+          terrain: nearBundle.terrain,
+        })
+      );
     } else if (bundle.ring === 'mid') {
+      const midBundle = bundle;
       const midGreenMat = this.materials.midGreen ?? this.materials.green;
       const midPlazaMat = this.materials.midPlazas ?? plazaMat;
       const midSidewalkMat = this.materials.midSidewalks ?? sidewalkMat;
@@ -2414,219 +2624,324 @@ export class AburraStreamingWorld {
         this.materials.midRetainingWalls ?? this.materials.retainingWalls ?? this.materials.tunnelPortals;
       const midWaterMat = this.materials.midWater ?? this.materials.water;
       const midRailMat = this.materials.midRail ?? this.materials.rail;
-
-      addMesh(bundle.green, midGreenMat, 'green', false, 0, false, false);
-      addMesh(bundle.plazas, midPlazaMat, 'plazas', false, 1, false, false);
-      addMesh(bundle.footpaths ?? null, midPlazaMat, 'footpaths', false, 1, false, false, detailMeshes);
-      addMesh(bundle.roads, midRoadsMat, 'roads', false, 2, false, false);
-      addMesh(
-        bundle.intersections ?? null,
-        midIntersectionsMat,
-        'intersections',
-        false,
-        2,
-        false,
-        false
-      );
-      addMesh(
-        bundle.roadMarkings ?? null,
-        midRoadMarkingsMat,
-        'road-markings',
-        false,
-        3,
-        false,
-        false,
-        detailMeshes
-      );
-      addMesh(bundle.sidewalks, midSidewalkMat, 'sidewalks', false, 3, false, false, detailMeshes);
-      addMesh(bundle.bridges, midBridgesMat, 'bridges', false, 3, false, false);
-      addMesh(
-        bundle.retainingWalls ?? null,
-        midRetainingWallsMat,
-        'retaining-walls',
-        false,
-        4,
-        false,
-        false,
-        detailMeshes
-      );
-      addMesh(bundle.water, midWaterMat, 'water', false, 1, false, false);
-      addMesh(bundle.rail, midRailMat, 'rail', false, 2, false, false);
       const midBuildingsSimpleMat = this.materials.midBuildingsSimple ?? this.materials.buildingsSimple;
-      addMesh(
-        bundle.buildingsSimple,
-        midBuildingsSimpleMat,
-        'buildings-simple',
-        !this.materials.midBuildingsSimple,
-        0,
-        false,
-        false
+
+      steps.push(() => addMesh(midBundle.green, midGreenMat, 'green', false, 0, false, false));
+      steps.push(() => addMesh(midBundle.plazas, midPlazaMat, 'plazas', false, 1, false, false));
+      steps.push(() => addMesh(midBundle.footpaths ?? null, midPlazaMat, 'footpaths', false, 1, false, false, detailMeshes));
+      steps.push(() => addMesh(midBundle.roads, midRoadsMat, 'roads', false, 2, false, false));
+      steps.push(() =>
+        addMesh(
+          midBundle.intersections ?? null,
+          midIntersectionsMat,
+          'intersections',
+          false,
+          2,
+          false,
+          false
+        )
       );
-      mountTileProps(bundle.props, false);
+      steps.push(() =>
+        addMesh(
+          midBundle.roadMarkings ?? null,
+          midRoadMarkingsMat,
+          'road-markings',
+          false,
+          3,
+          false,
+          false,
+          detailMeshes
+        )
+      );
+      steps.push(() => addMesh(midBundle.sidewalks, midSidewalkMat, 'sidewalks', false, 3, false, false, detailMeshes));
+      steps.push(() => addMesh(midBundle.bridges, midBridgesMat, 'bridges', false, 3, false, false));
+      steps.push(() =>
+        addMesh(
+          midBundle.retainingWalls ?? null,
+          midRetainingWallsMat,
+          'retaining-walls',
+          false,
+          4,
+          false,
+          false,
+          detailMeshes
+        )
+      );
+      steps.push(() => addMesh(midBundle.water, midWaterMat, 'water', false, 1, false, false));
+      steps.push(() => addMesh(midBundle.rail, midRailMat, 'rail', false, 2, false, false));
+      steps.push(() =>
+        addMesh(
+          midBundle.buildingsSimple,
+          midBuildingsSimpleMat,
+          'buildings-simple',
+          !this.materials.midBuildingsSimple,
+          0,
+          false,
+          false
+        )
+      );
+      steps.push(() => mountTileProps(midBundle.props, false));
     }
 
     // Mount continuously waving rooftop flags on Edificio Coltejer (active in both near & mid rings)
-    for (let i = 0; i < tile.buildings.length; i++) {
-      const b = tile.buildings[i];
-      if (b.osmId !== EDIFICIO_COLTEJER_OSM_ID) continue;
-      const samplesPerSide = Math.round(Math.sqrt(gradedHeightsY.length));
-      const flagGrid =
-        samplesPerSide * samplesPerSide === gradedHeightsY.length && samplesPerSide >= 2
-          ? {
-              heightsDm: new Int16Array(0),
-              heightsY: gradedHeightsY,
-              samplesPerSide,
-              heightBase: manifest.heightBase,
-              minGameY: 0,
-              maxGameY: 0,
-            }
-          : undefined;
-      const flagAnchors = resolveColtejerFlagAnchors(b, flagGrid, manifest.tileSize);
-      if (flagAnchors.length > 0) {
-        if (!this.coltejerFlagMaterial) {
-          this.coltejerFlagMaterial = new THREE.MeshStandardMaterial({
-            vertexColors: true,
-            roughness: 0.72,
-            metalness: 0.04,
-            flatShading: true,
-          });
+    let hasColtejerFlags = false;
+    steps.push(() => {
+      for (let i = 0; i < tile.buildings.length; i++) {
+        const b = tile.buildings[i];
+        if (b.osmId !== EDIFICIO_COLTEJER_OSM_ID) continue;
+        const samplesPerSide = Math.round(Math.sqrt(gradedHeightsY.length));
+        const flagGrid =
+          samplesPerSide * samplesPerSide === gradedHeightsY.length && samplesPerSide >= 2
+            ? {
+                heightsDm: new Int16Array(0),
+                heightsY: gradedHeightsY,
+                samplesPerSide,
+                heightBase: manifest.heightBase,
+                minGameY: 0,
+                maxGameY: 0,
+              }
+            : undefined;
+        const flagAnchors = resolveColtejerFlagAnchors(b, flagGrid, manifest.tileSize);
+        if (flagAnchors.length > 0) {
+          if (!this.coltejerFlagMaterial) {
+            this.coltejerFlagMaterial = new THREE.MeshStandardMaterial({
+              vertexColors: true,
+              roughness: 0.72,
+              metalness: 0.04,
+              flatShading: true,
+            });
+          }
+          const { mesh: flagMesh, geometry: flagGeom } = createAnimatedColtejerFlagsMesh(
+            flagAnchors,
+            this.coltejerFlagMaterial
+          );
+          geometries.push(flagGeom);
+          group.add(flagMesh);
+          hasColtejerFlags = true;
         }
-        const { mesh: flagMesh, geometry: flagGeom } = createAnimatedColtejerFlagsMesh(
-          flagAnchors,
-          this.coltejerFlagMaterial
-        );
-        geometries.push(flagGeom);
-        group.add(flagMesh);
+        break;
       }
-      break;
-    }
+    });
 
-    this.rootGroup.add(group);
-    // Static tile subtree: freeze matrixWorld traversal (instanced lamp updates only edit instanceMatrix).
-    group.updateMatrixWorld(true);
-    group.matrixWorldAutoUpdate = false;
-
-    let hasColliders = false;
-    let roadChunk: TileRoadGraphChunk | null = null;
+    // Precompute near-ring CPU physics & routing tables off the commit frame
+    let precomputedSurfaceIndex: ReturnType<typeof deserializeSurfaceIndex> | null = null;
+    let precomputedColliders: ReturnType<typeof buildTileStaticColliders> | null = null;
+    let precomputedRoadChunk: TileRoadGraphChunk | null = null;
+    let precomputedCatedralFrame: ReturnType<typeof resolveCatedralLasMercedesFrame> | null = null;
+    let precomputedParqueFrame: ReturnType<typeof resolveParquePrincipalWalkableFrame> | null = null;
     if (ring === 'near') {
-      const retainingWallSegments =
-        bundle.ring === 'near' ? bundle.retainingWallSegments : undefined;
-      const samplesPerSide = Math.round(Math.sqrt(gradedHeightsY.length));
-      const gradedGrid =
-        samplesPerSide * samplesPerSide === gradedHeightsY.length && samplesPerSide >= 2
-          ? {
-              heightsDm: new Int16Array(0),
-              heightsY: gradedHeightsY,
-              samplesPerSide,
-              heightBase: manifest.heightBase,
-              minGameY: 0,
-              maxGameY: 0,
-            }
-          : this.streamer.getHeightGrid(key) ?? undefined;
-      this.colliderIndex.insertTile(
-        key,
-        buildTileStaticColliders(tile, retainingWallSegments, gradedGrid, manifest.tileSize)
-      );
-      hasColliders = true;
-      const catBldg = tile.buildings.find((b) => b.osmId === CATEDRAL_LAS_MERCEDES_OSM_ID);
-      if (catBldg) {
-        const localFrame = resolveCatedralLasMercedesFrame(
-          catBldg,
-          this.streamer.getHeightGrid(key) ?? undefined,
+      steps.push(() => {
+        if (bundle.ring === 'near') {
+          precomputedSurfaceIndex = deserializeSurfaceIndex(bundle.surfaceIndex);
+        }
+        const retainingWallSegments =
+          bundle.ring === 'near' ? bundle.retainingWallSegments : undefined;
+        const samplesPerSide = Math.round(Math.sqrt(gradedHeightsY.length));
+        const gradedGrid =
+          samplesPerSide * samplesPerSide === gradedHeightsY.length && samplesPerSide >= 2
+            ? {
+                heightsDm: new Int16Array(0),
+                heightsY: gradedHeightsY,
+                samplesPerSide,
+                heightBase: manifest.heightBase,
+                minGameY: 0,
+                maxGameY: 0,
+              }
+            : this.streamer.getHeightGrid(key) ?? undefined;
+        precomputedColliders = buildTileStaticColliders(
+          tile,
+          retainingWallSegments,
+          gradedGrid,
           manifest.tileSize
         );
-        setAburraCatedralLayoutFrame({
-          ...localFrame,
-          ox: tile.centerX + localFrame.ox,
-          oz: tile.centerZ + localFrame.oz,
-        });
-      }
-      const parqueBldg = tile.buildings.find((b) => b.osmId === PARQUE_PRINCIPAL_ANCHOR_OSM_ID);
-      if (parqueBldg) {
-        setAburraParquePrincipalFrame(
-          resolveParquePrincipalWalkableFrame(
+        const catBldg = tile.buildings.find((b) => b.osmId === CATEDRAL_LAS_MERCEDES_OSM_ID);
+        if (catBldg) {
+          precomputedCatedralFrame = resolveCatedralLasMercedesFrame(
+            catBldg,
+            this.streamer.getHeightGrid(key) ?? undefined,
+            manifest.tileSize
+          );
+        }
+        const parqueBldg = tile.buildings.find((b) => b.osmId === PARQUE_PRINCIPAL_ANCHOR_OSM_ID);
+        if (parqueBldg) {
+          precomputedParqueFrame = resolveParquePrincipalWalkableFrame(
             parqueBldg,
             gradedGrid,
             manifest.tileSize,
             tile.centerX,
             tile.centerZ
-          )
-        );
+          );
+        }
+        precomputedRoadChunk = buildTileRoadSegments(tile, manifest.origin);
+      });
+    }
+
+    const disposePartial = (): void => {
+      group.clear();
+      for (let i = 0; i < geometries.length; i++) {
+        this.disposeGeometry(geometries[i]);
       }
-      roadChunk = buildTileRoadSegments(tile, manifest.origin);
-      this.populationDirty = true;
-    }
-
-    const terrainSampleStep =
-      ring === 'near' ? TERRAIN_NEAR_SAMPLE_STEP : TERRAIN_MID_SAMPLE_STEP;
-
-    const rig: TileRig = {
-      key,
-      ix: tile.ix,
-      iz: tile.iz,
-      ring,
-      terrainSampleStep,
-      group,
-      terrainMesh,
-      terrainGeom,
-      geometries,
-      instancedMeshes,
-      spriteMaterials,
-      textures,
-      neighborMask,
-      hasUrban,
-      hasColliders,
-      hasSurfaceIndex,
-      gradedHeightsY,
-      roadChunk,
-      centerX: tile.centerX,
-      centerZ: tile.centerZ,
-      trees: tileTrees,
-      isParkMask: tileIsParkMask,
-      shadowCasters,
-      furnitureShadowCasters,
-      detailMeshes,
-      buildingDetailMeshes,
-      furnitureMeshes,
-      lampConeMeshes,
-      detailVisible: true,
-      buildingDetailVisible: true,
-      furnitureVisible: true,
-      lampConesVisible: true,
-      shadowsActive: this.lastShadowsEnabled,
-      streetLamps: tileStreetLamps,
-      knockableLamps,
-      lampPoolMesh,
-      lampPoolRanges,
-      lampMeshesByVariant,
-      junctionDebug,
-      plantaUnificadaDebug,
-      junctionSummaries,
-      bridgeGroupInfoByOsmId,
-      solvedRoadProfilesByOsmId,
-      tunnelDiagnostics,
+      geometries.length = 0;
+      for (let i = 0; i < instancedMeshes.length; i++) {
+        instancedMeshes[i].dispose();
+      }
+      instancedMeshes.length = 0;
+      for (let i = 0; i < spriteMaterials.length; i++) {
+        spriteMaterials[i].dispose();
+      }
+      spriteMaterials.length = 0;
+      for (let i = 0; i < textures.length; i++) {
+        textures[i].dispose();
+      }
+      textures.length = 0;
+      shadowCasters.length = 0;
+      furnitureShadowCasters.length = 0;
+      shadowReceivers.length = 0;
+      detailMeshes.length = 0;
+      buildingDetailMeshes.length = 0;
+      furnitureMeshes.length = 0;
+      lampConeMeshes.length = 0;
+      knockableLamps.length = 0;
+      tileStreetLamps.length = 0;
     };
-    if (this.showJunctions && junctionDebug) {
-      this.attachJunctionDebug(rig);
-    }
-    if (this.showPlantaUnificada && plantaUnificadaDebug) {
-      this.attachPlantaUnificadaDebug(rig);
-    }
-    this.tileRigs.set(key, rig);
-    if (tileStreetLamps.length > 0) {
-      this.streetLampCacheDirty = true;
-      this.lampSpatialIndex.registerTile(key, knockableLamps);
-    }
-    this.shadowStateDirty = true;
-    this.detailCullDirty = true;
-    this.cachedPickTargets = null;
-    this.applyLabVisibilityToRig(rig);
-    this.tileDesiredSinceMs.delete(key);
 
-    this.refreshBaseCutoutForTile(tile.ix, tile.iz);
-    this.notifyNeighborsOfHeight(tile.ix, tile.iz);
-    this.tileMountedListeners.forEach((cb) => cb(key));
-    return true;
+    const finalize = (): boolean => {
+      if (this.disposed || !terrainMesh || !terrainGeom) {
+        disposePartial();
+        return false;
+      }
+
+      // Swap out any previous live rig atomically only once every staged mesh is ready
+      if (this.tileRigs.has(key)) {
+        this.unloadTile(key);
+      }
+
+      this.rootGroup.add(group);
+      // Static tile subtree: freeze matrixWorld traversal (instanced lamp updates only edit instanceMatrix).
+      group.updateMatrixWorld(true);
+      group.matrixWorldAutoUpdate = false;
+      const boundingSphere = computeGroupWorldBoundingSphere(
+        group,
+        new THREE.Sphere(),
+        hasColtejerFlags ? 12 : knockableLamps.length > 0 ? 8 : 0
+      );
+
+      let hasColliders = false;
+      let roadChunk: TileRoadGraphChunk | null = null;
+      if (ring === 'near') {
+        if (precomputedSurfaceIndex) {
+          this.roadSurfaceManager.insertTile(precomputedSurfaceIndex);
+          hasSurfaceIndex = true;
+        }
+        if (precomputedColliders) {
+          this.colliderIndex.insertTile(key, precomputedColliders);
+          hasColliders = true;
+        }
+        if (precomputedCatedralFrame) {
+          setAburraCatedralLayoutFrame({
+            ...precomputedCatedralFrame,
+            ox: tile.centerX + precomputedCatedralFrame.ox,
+            oz: tile.centerZ + precomputedCatedralFrame.oz,
+          });
+        }
+        if (precomputedParqueFrame) {
+          setAburraParquePrincipalFrame(precomputedParqueFrame);
+        }
+        if (precomputedRoadChunk) {
+          roadChunk = precomputedRoadChunk;
+          this.populationDirty = true;
+        }
+      }
+
+      if (ring === 'near' && this.materials.lampPoolLightmap && tileStreetLamps.length > 0) {
+        this.materials.lampPoolLightmap.setTileLamps(key, tile.centerX, tile.centerZ, bundle.props.streetLamps);
+      }
+
+      const terrainSampleStep =
+        ring === 'near' ? TERRAIN_NEAR_SAMPLE_STEP : TERRAIN_MID_SAMPLE_STEP;
+
+      const rig: TileRig = {
+        key,
+        ix: tile.ix,
+        iz: tile.iz,
+        ring,
+        terrainSampleStep,
+        group,
+        terrainMesh,
+        terrainGeom,
+        geometries,
+        instancedMeshes,
+        spriteMaterials,
+        textures,
+        neighborMask,
+        hasUrban,
+        hasColliders,
+        hasSurfaceIndex,
+        gradedHeightsY,
+        roadChunk,
+        centerX: tile.centerX,
+        centerZ: tile.centerZ,
+        trees: tileTrees,
+        isParkMask: tileIsParkMask,
+        shadowCasters,
+        furnitureShadowCasters,
+        shadowReceivers,
+        detailMeshes,
+        buildingDetailMeshes,
+        furnitureMeshes,
+        lampConeMeshes,
+        detailVisible: true,
+        buildingDetailVisible: true,
+        furnitureVisible: true,
+        lampConesVisible: true,
+        shadowsActive: this.lastShadowsEnabled,
+        furnitureShadowsActive: initialFurnitureShadowsActive,
+        shadowsReceivedActive: initialTileShadowsReceived,
+        boundingSphere,
+        streetLamps: tileStreetLamps,
+        knockableLamps,
+        lampPoolMesh,
+        lampPoolRanges,
+        lampMeshesByVariant,
+        junctionDebug,
+        plantaUnificadaDebug,
+        junctionSummaries,
+        bridgeGroupInfoByOsmId,
+        solvedRoadProfilesByOsmId,
+        tunnelDiagnostics,
+      };
+      if (this.showJunctions && junctionDebug) {
+        this.attachJunctionDebug(rig);
+      }
+      if (this.showPlantaUnificada && plantaUnificadaDebug) {
+        this.attachPlantaUnificadaDebug(rig);
+      }
+      this.tileRigs.set(key, rig);
+      if (tileStreetLamps.length > 0) {
+        this.streetLampCacheDirty = true;
+        this.lampSpatialIndex.registerTile(key, knockableLamps);
+      }
+      this.shadowStateDirty = true;
+      this.detailCullDirty = true;
+      this.cachedPickTargets = null;
+      this.applyLabVisibilityToRig(rig);
+      this.tileDesiredSinceMs.delete(key);
+
+      this.refreshBaseCutoutForTile(tile.ix, tile.iz);
+      this.notifyNeighborsOfHeight(tile.ix, tile.iz);
+      this.tileMountedListeners.forEach((cb) => cb(key));
+      return true;
+    };
+
+    return {
+      key,
+      ring,
+      forceReplace,
+      steps,
+      stepIdx: 0,
+      finalize,
+      disposePartial,
+    };
   }
 
   /**
@@ -2673,6 +2988,7 @@ export class AburraStreamingWorld {
     }
     rig.shadowCasters.length = 0;
     rig.furnitureShadowCasters.length = 0;
+    rig.shadowReceivers.length = 0;
     rig.detailMeshes.length = 0;
     rig.furnitureMeshes.length = 0;
     rig.lampConeMeshes.length = 0;
@@ -2778,6 +3094,7 @@ export class AburraStreamingWorld {
     this.rootGroup.add(group);
     group.updateMatrixWorld(true);
     group.matrixWorldAutoUpdate = false;
+    const boundingSphere = computeGroupWorldBoundingSphere(group, new THREE.Sphere());
 
     this.baseRigs.set(key, {
       key,
@@ -2789,6 +3106,7 @@ export class AburraStreamingWorld {
       geometry,
       hiddenMask16: 0,
       activeIndexCount: data.fullIndices.length,
+      boundingSphere,
     });
 
     this.refreshBaseCutoutForSupertile(key);
@@ -3066,8 +3384,7 @@ export class AburraStreamingWorld {
       neighborTiles,
       undefined,
       this.roadMode,
-      patched.hasEdits,
-      this.isTileExperimental(key)
+      patched.hasEdits
     );
     const result = auditTileBundle(tile, grid, bundle, manifest.tileSize, manifest.heightSpacing, neighbors, {
       maxMarkers: 6000,
@@ -3143,6 +3460,8 @@ export class AburraStreamingWorld {
     });
     this.pendingAsyncBuilds.clear();
     this.readyToUploadQueue.length = 0;
+    this.readyToUploadKeys.clear();
+    this.cancelActiveStagedUpload();
 
     for (let i = this.buildQueue.length - 1; i >= 0; i--) {
       const job = this.buildQueue[i];
@@ -3181,6 +3500,8 @@ export class AburraStreamingWorld {
     });
     this.pendingAsyncBuilds.clear();
     this.readyToUploadQueue.length = 0;
+    this.readyToUploadKeys.clear();
+    this.cancelActiveStagedUpload();
 
     for (let i = this.buildQueue.length - 1; i >= 0; i--) {
       const job = this.buildQueue[i];
@@ -3206,248 +3527,11 @@ export class AburraStreamingWorld {
   setRoadMode(mode: RoadNetworkMode, focusX?: number, focusZ?: number): void {
     if (this.roadMode === mode) return;
     this.roadMode = mode;
-    if (mode !== 'clasico' && this.experimentalRoadsGlobal) {
-      this.experimentalRoadsGlobal = false;
-    }
     this.resetAndRebuildAllTiles(focusX, focusZ);
   }
 
   getRoadMode(): RoadNetworkMode {
     return this.roadMode;
-  }
-
-  /**
-   * In-game Dev Menu switch: applies NEW experimental road changes (post-gen=88) globally
-   * across all streamed tiles. The promoted gen=88 algorithm already runs by default.
-   */
-  setExperimentalRoadsGlobal(enabled: boolean, focusX?: number, focusZ?: number): void {
-    const needsClassic = enabled && this.roadMode !== 'clasico';
-    if (this.experimentalRoadsGlobal === enabled && !needsClassic) return;
-    this.experimentalRoadsGlobal = enabled;
-    if (needsClassic) {
-      this.roadMode = 'clasico';
-    }
-    this.resetAndRebuildAllTiles(focusX, focusZ);
-  }
-
-  getExperimentalRoadsGlobal(): boolean {
-    return this.experimentalRoadsGlobal;
-  }
-
-  private isTileExperimental(key: string): boolean {
-    if (this.roadMode !== 'clasico') return false;
-    if (this.experimentalRoadsGlobal) return true;
-    return this.experimentalRoads && this.experimentalActiveTileKeys.has(key);
-  }
-
-  private computeTileAndNeighbors(tileKey: string): string[] {
-    const parsed = parseTileKey(tileKey);
-    if (!parsed) return [tileKey];
-    const manifest = this.streamer.getManifest();
-    const out: string[] = [];
-    for (let dz = -1; dz <= 1; dz++) {
-      for (let dx = -1; dx <= 1; dx++) {
-        const k = `${parsed.ix + dx}_${parsed.iz + dz}`;
-        if (!manifest || manifest.tiles[k]) {
-          out.push(k);
-        }
-      }
-    }
-    return out;
-  }
-
-  getExperimentalRoads(): boolean {
-    return this.experimentalRoads;
-  }
-
-  /**
-   * Temporary Lab Mode switch: applies NEW experimental road changes (post-gen=88) ONLY to
-   * `activeTileKey` and its 8 neighbors. The promoted gen=88 algorithm already runs by default.
-   */
-  setExperimentalRoads(enabled: boolean, activeTileKey?: string): void {
-    const prevKeys = new Set(this.experimentalActiveTileKeys);
-    this.experimentalRoads = enabled;
-    this.experimentalActiveTileKeys.clear();
-
-    if (enabled && activeTileKey) {
-      const next = this.computeTileAndNeighbors(activeTileKey);
-      for (let i = 0; i < next.length; i++) {
-        this.experimentalActiveTileKeys.add(next[i]);
-      }
-    }
-
-    const affected = new Set<string>(prevKeys);
-    this.experimentalActiveTileKeys.forEach((k) => affected.add(k));
-    const affectedArr = Array.from(affected);
-    if (affectedArr.length > 0) {
-      this.rebuildAffectedTiles(affectedArr, {
-        priorityKey: activeTileKey,
-        useCache: true,
-      });
-    }
-  }
-
-  /**
-   * Moves the temporary 3x3 experimental neighborhood when panning to another tile while ON.
-   */
-  ensureExperimentalForActiveTile(activeTileKey: string): boolean {
-    if (!this.experimentalRoads) return false;
-    const nextArr = this.computeTileAndNeighbors(activeTileKey);
-    const nextSet = new Set(nextArr);
-    const changed = new Set<string>();
-    this.experimentalActiveTileKeys.forEach((k) => {
-      if (!nextSet.has(k)) changed.add(k);
-    });
-    nextSet.forEach((k) => {
-      if (!this.experimentalActiveTileKeys.has(k)) changed.add(k);
-    });
-    if (changed.size === 0) return false;
-    this.experimentalActiveTileKeys = nextSet;
-    this.rebuildAffectedTiles(Array.from(changed), {
-      priorityKey: activeTileKey,
-      useCache: true,
-    });
-    return true;
-  }
-
-  /**
-   * Read-only side-by-side comparison for Lab Mode diagnostic panel: runs classic vs experimental
-   * on the active tile (with current edits/ applied) without mutating live mounted rigs.
-   */
-  compareClassicVsExperimentalForTile(tileKey: string): {
-    tileKey: string;
-    classic: { junctions: number; conflicts: number; auditTotal: number; auditCounts: Partial<Record<InvariantId, number>> };
-    experimental: { junctions: number; conflicts: number; auditTotal: number; auditCounts: Partial<Record<InvariantId, number>> };
-  } | null {
-    const manifest = this.streamer.getManifest();
-    const rawTile = this.streamer.getTile(tileKey);
-    const rawGrid = this.streamer.getHeightGrid(tileKey);
-    if (!manifest || !rawTile || !rawGrid) return null;
-
-    const editMap = this.editStore ? this.editStore.files : null;
-    const patched = editMap
-      ? applyEditsToTileData(rawTile, rawGrid, manifest.tileSize, editMap)
-      : { tile: rawTile, grid: rawGrid, hasEdits: false, sidewalkOverrides: new Map(), editedOsmIds: new Set<number>() };
-    const tile = this.applyActiveBuildingHeights25d(patched.tile, tileKey).tile;
-    const grid = patched.grid;
-    const { grids: rawNeighbors } = this.computeNeighborGrids(tile.ix, tile.iz);
-    const neighbors = editMap ? this.applyEditsToNeighborGrids(tile.ix, tile.iz, rawNeighbors, manifest.tileSize) : rawNeighbors;
-    const rawNeighborTiles = this.computeNeighborTiles(tile.ix, tile.iz);
-    const neighborTiles = editMap
-      ? this.applyEditsToNeighborTiles(tile.ix, tile.iz, rawNeighborTiles, manifest.tileSize)
-      : rawNeighborTiles;
-    const globalGraph = this.streamer.getGraph();
-
-    const measure = (exp: boolean) => {
-      const bundle = buildTileNearGeometryBundle(
-        tile,
-        grid,
-        manifest.tileSize,
-        manifest.heightSpacing,
-        neighbors,
-        globalGraph,
-        neighborTiles,
-        undefined,
-        'clasico',
-        patched.hasEdits,
-        exp ? this.experimentalRoadsGlobal || this.experimentalRoads : false,
-        false,
-        !exp
-      );
-      const audit = auditTileBundle(tile, grid, bundle, manifest.tileSize, manifest.heightSpacing, neighbors, {
-        maxMarkers: 2000,
-        captureTriangles: false,
-      });
-      const overlay = buildInvariantOverlayData(audit);
-      const auditCounts = { ...overlay.countsByInvariant };
-      const auditTotal = Object.values(auditCounts).reduce((acc, v) => acc + (v ?? 0), 0);
-
-      const solvedMap = bundle.solvedRoadProfilesByOsmId;
-      const diagRoads: DiagnosticRoadInput[] = [];
-      const refTags: string[] = [];
-      for (let i = 0; i < tile.renderRoads.length; i++) {
-        const rr = tile.renderRoads[i];
-        if (rr.tunnel || rr.roadClass > 3) continue;
-        const nPts = rr.ptsDm.length >> 1;
-        if (nPts < 2) continue;
-        const pts: Array<{ x: number; z: number; y?: number }> = [];
-        for (let j = 0; j < nPts; j++) {
-          pts.push({
-            x: tile.centerX + rr.ptsDm[j * 2] * 0.1,
-            z: tile.centerZ + rr.ptsDm[j * 2 + 1] * 0.1,
-            y: rr.yDm && rr.yDm[j] !== undefined ? rr.yDm[j] * 0.1 : undefined,
-          });
-        }
-        const sw = patched.sidewalkOverrides.get(rr.osmId);
-        const solvedRaw = solvedMap?.[rr.osmId];
-        let solvedPolylines: Array<Array<{ x: number; y: number; z: number }>> | undefined;
-        if (solvedRaw && solvedRaw.length > 0) {
-          const out: Array<Array<{ x: number; y: number; z: number }>> = [];
-          for (let pi = 0; pi < solvedRaw.length; pi++) {
-            const packed = solvedRaw[pi];
-            const n = Math.floor(packed.length / 3);
-            if (n < 2) continue;
-            const line: Array<{ x: number; y: number; z: number }> = [];
-            for (let k = 0; k < n; k++) {
-              line.push({
-                x: tile.centerX + packed[k * 3],
-                y: packed[k * 3 + 1],
-                z: tile.centerZ + packed[k * 3 + 2],
-              });
-            }
-            out.push(line);
-          }
-          if (out.length > 0) solvedPolylines = out;
-        }
-        diagRoads.push({
-          osmId: rr.osmId,
-          label: rr.osmId < 0 ? `lab_${Math.abs(rr.osmId)}` : String(rr.osmId),
-          tileKey,
-          isLabNew: rr.osmId < 0,
-          roadClass: Math.max(0, Math.min(5, rr.roadClass)) as 0 | 1 | 2 | 3 | 4 | 5,
-          widthM: rr.widthM,
-          oneway: rr.oneway,
-          name: rr.name,
-          bridge: rr.bridge,
-          tunnel: rr.tunnel,
-          layer: rr.layer,
-          sidewalkLeft: sw?.left ?? rr.roadClass <= 3,
-          sidewalkRight: sw?.right ?? rr.roadClass <= 3,
-          points: pts,
-          solvedPolylines,
-        });
-        refTags.push(`V${i + 1}`);
-      }
-
-      const detected = detectVisibleJunctionsAndOverlaps(
-        diagRoads,
-        refTags,
-        (wx, wz) => this.sampleRawTerrainHeightAt(wx, wz) ?? 0,
-        exp ? { experimental: true } : undefined
-      );
-      const junctions = exp
-        ? filterDiagnosticJunctionsExperimental(
-            detected.junctions,
-            diagRoads,
-            manifest.tileSize,
-            tile.centerX - manifest.tileSize * 0.5,
-            tile.centerZ - manifest.tileSize * 0.5
-          )
-        : detected.junctions;
-
-      return {
-        junctions: junctions.length,
-        conflicts: detected.overlaps.length,
-        auditTotal,
-        auditCounts,
-      };
-    };
-
-    return {
-      tileKey,
-      classic: measure(false),
-      experimental: measure(true),
-    };
   }
 
   // ---------------------------------------------------------------------------
@@ -3765,7 +3849,6 @@ export class AburraStreamingWorld {
     junctionSummaries: DiagnosticJunctionSummary[];
     bridgeInfosByOsmId: Map<number, BridgeGroupInfo>;
     loadedNearTiles: string[];
-    experimentalActiveTiles: string[];
     dtmAvailable: boolean;
     tunnelDiagnostics: TileTunnelDiagnostics[];
     depressedRoadOsmIds: Set<number>;
@@ -3778,11 +3861,6 @@ export class AburraStreamingWorld {
     const tunnelDiagnostics: TileTunnelDiagnostics[] = [];
     const depressedRoadOsmIds = new Set<number>();
     const loadedNearTiles: string[] = [];
-    const experimentalActiveTiles = this.experimentalRoadsGlobal
-      ? Array.from(this.tileRigs.keys()).sort()
-      : this.experimentalRoads
-        ? Array.from(this.experimentalActiveTileKeys).sort()
-        : [];
     const dtmAvailable = this.hasDtmAvailable();
     if (!manifest) {
       return {
@@ -3791,7 +3869,6 @@ export class AburraStreamingWorld {
         junctionSummaries,
         bridgeInfosByOsmId,
         loadedNearTiles,
-        experimentalActiveTiles,
         dtmAvailable,
         tunnelDiagnostics,
         depressedRoadOsmIds,
@@ -3947,7 +4024,6 @@ export class AburraStreamingWorld {
       junctionSummaries,
       bridgeInfosByOsmId,
       loadedNearTiles,
-      experimentalActiveTiles,
       dtmAvailable,
       tunnelDiagnostics,
       depressedRoadOsmIds,
@@ -4376,6 +4452,7 @@ export class AburraStreamingWorld {
     this.lastShadowCastDistM = shadowCastDistM;
 
     const tileSize = this.streamer.getManifest()?.tileSize ?? 500;
+    const tileHalf = tileSize * 0.5;
     const tileRadius = tileSize * Math.SQRT1_2;
 
     this.tileRigs.forEach((rig) => {
@@ -4391,7 +4468,18 @@ export class AburraStreamingWorld {
         shadowCastDistM,
         shadowsEnabled
       );
-      const castFurnSh = castSh && allowFurnitureShadows && rig.furnitureVisible;
+      const castFurnSh =
+        rig.furnitureVisible &&
+        shouldFurnitureCastShadow(
+          rig.centerX,
+          rig.centerZ,
+          tileHalf,
+          focusX,
+          focusZ,
+          shadowFrustumM,
+          shadowsEnabled,
+          allowFurnitureShadows
+        );
       if (rig.shadowsActive !== castSh) {
         rig.shadowsActive = castSh;
         const casters = rig.shadowCasters;
@@ -4399,11 +4487,66 @@ export class AburraStreamingWorld {
           casters[i].castShadow = castSh;
         }
       }
-      const furnCasters = rig.furnitureShadowCasters;
-      for (let i = 0; i < furnCasters.length; i++) {
-        if (furnCasters[i].castShadow !== castFurnSh) {
+      if (rig.furnitureShadowsActive !== castFurnSh) {
+        rig.furnitureShadowsActive = castFurnSh;
+        const furnCasters = rig.furnitureShadowCasters;
+        for (let i = 0; i < furnCasters.length; i++) {
           furnCasters[i].castShadow = castFurnSh;
         }
+      }
+      if (rig.ring === 'near') {
+        const recvSh = shouldTileReceiveShadow(
+          rig.centerX,
+          rig.centerZ,
+          tileHalf,
+          focusX,
+          focusZ,
+          shadowFrustumM,
+          shadowsEnabled
+        );
+        if (rig.shadowsReceivedActive !== recvSh) {
+          rig.shadowsReceivedActive = recvSh;
+          const receivers = rig.shadowReceivers;
+          for (let i = 0; i < receivers.length; i++) {
+            receivers[i].receiveShadow = recvSh;
+          }
+        }
+      }
+    });
+  }
+
+  /**
+   * Culls entire static tile & base-supertile groups using their tight world-space
+   * bounding spheres so Three.js skips traversing all child meshes behind the camera.
+   * Tiles currently allowed to cast directional shadows stay visible so off-camera
+   * buildings in the sunward corridor keep projecting shadows into view.
+   */
+  updateTileFrustumCulling(cameraOrPos: THREE.Camera | THREE.Vector3): void {
+    const cam = cameraOrPos as THREE.Camera;
+    if (!cam || !cam.isCamera) {
+      this.tileRigs.forEach((rig) => {
+        if (!rig.group.visible) rig.group.visible = true;
+      });
+      this.baseRigs.forEach((rig) => {
+        if (!rig.group.visible) rig.group.visible = true;
+      });
+      return;
+    }
+
+    this._tileProjScreen.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse);
+    this._tileFrustum.setFromProjectionMatrix(this._tileProjScreen);
+
+    this.tileRigs.forEach((rig) => {
+      const visible =
+        rig.shadowsActive || this._tileFrustum.intersectsSphere(rig.boundingSphere);
+      if (rig.group.visible !== visible) {
+        rig.group.visible = visible;
+      }
+    });
+    this.baseRigs.forEach((rig) => {
+      const visible = this._tileFrustum.intersectsSphere(rig.boundingSphere);
+      if (rig.group.visible !== visible) {
+        rig.group.visible = visible;
       }
     });
   }
@@ -4853,7 +4996,7 @@ export class AburraStreamingWorld {
       workerCount: poolStats?.workerCount ?? 0,
       usingWorkers: poolStats?.usingWorkers ?? false,
       pendingAsyncBuilds: this.pendingAsyncBuilds.size,
-      queuedUploads: this.readyToUploadQueue.length,
+      queuedUploads: this.readyToUploadQueue.length + (this.activeStagedUpload ? 1 : 0),
       pendingCacheWrites: this.deferredCacheWriteQueue.length,
       avgCachedBundleBytes:
         this.cachedBundleCount > 0 ? this.cachedBundleBytesSum / this.cachedBundleCount : 0,
@@ -4878,7 +5021,10 @@ export class AburraStreamingWorld {
       baseRigs: this.baseRigs.size,
       lodRigs: this.lodRigs.size,
       queuedBuilds:
-        this.buildQueue.length + this.readyToUploadQueue.length + this.pendingAsyncBuilds.size,
+        this.buildQueue.length +
+        this.readyToUploadQueue.length +
+        (this.activeStagedUpload ? 1 : 0) +
+        this.pendingAsyncBuilds.size,
       geometriesCreated: this.geometriesCreated,
       geometriesDisposed: this.geometriesDisposed,
       activeGeometries: this.geometriesCreated - this.geometriesDisposed,
@@ -4912,6 +5058,7 @@ export class AburraStreamingWorld {
     this.pendingAsyncBuilds.clear();
     this.readyToUploadQueue.length = 0;
     this.readyToUploadKeys.clear();
+    this.cancelActiveStagedUpload();
     if (this.ownsGeometryPool && this.geometryPool) {
       this.geometryPool.dispose();
     }

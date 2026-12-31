@@ -1607,7 +1607,7 @@ test('GeometryWorkerPool shares solved bridge groups across workers without echo
   }
 });
 
-test('GeometryWorkerPool isolates experimental bridge group broadcasts from classic cache', () => {
+test('GeometryWorkerPool broadcasts solved bridge groups to peer workers using unified cache', () => {
   const workers: FakeGeometryWorker[] = [];
   const pool = new GeometryWorkerPool({
     workerCount: 2,
@@ -1618,7 +1618,7 @@ test('GeometryWorkerPool isolates experimental bridge group broadcasts from clas
     },
   });
   try {
-    const expGroup: SolvedBridgeGroup = {
+    const group: SolvedBridgeGroup = {
       groupKey: 'bg_exp_1',
       fingerprint: 'fp_exp_1',
       primaryLayer: 1,
@@ -1635,19 +1635,17 @@ test('GeometryWorkerPool isolates experimental bridge group broadcasts from clas
 
     workers[0].emitMessage({
       type: 'bridgeGroupsSolved',
-      groups: [expGroup],
-      experimental: true,
+      groups: [group],
     });
 
-    assert.equal(pool.getStats().sharedBridgeGroupCount, 0);
+    assert.equal(pool.getStats().sharedBridgeGroupCount, 1);
     assert.equal(
       workers[0].received.some((m) => m.type === 'injectBridgeGroups'),
       false,
-      'Source worker must NOT receive its own echoed experimental group'
+      'Source worker must NOT receive its own echoed group'
     );
     const injected = workers[1].received.find((m) => m.type === 'injectBridgeGroups');
-    assert.ok(injected, 'Peer worker 1 must receive experimental bridge group');
-    assert.equal(injected.experimental, true);
+    assert.ok(injected, 'Peer worker 1 must receive bridge group');
     assert.equal((injected.groups as SolvedBridgeGroup[])[0].groupKey, 'bg_exp_1');
   } finally {
     pool.dispose();

@@ -14,8 +14,10 @@ import {
   computeCarMirrorTopMask,
   computeCarMirrorUniformStrength,
   computeDamagedMirrorGloss,
+  CAR_MIRROR_UPDATE_INTERVAL_FRAMES,
   computeMirrorTargetSize,
   getVehicleMirrorGloss,
+  shouldUpdateCarMirrorBuffer,
 } from './carBodyMirror3d';
 import { computeSolarLightingState } from '../game/solarLighting';
 
@@ -242,4 +244,80 @@ test('clearcoat Fresnel stays visibly glossy broadside and ramps strongly toward
   assert.ok(grazingNight > 0.78, `grazing night angle should shine strongly, got ${grazingNight}`);
   assert.ok(grazingDay > 0.78, `grazing day angle should shine strongly, got ${grazingDay}`);
   assert.equal(computeCarMirrorClearcoatFresnel(NaN, 1, 1, 0), 0);
+});
+
+test('shouldUpdateCarMirrorBuffer skips unused passes, refreshes immediately on appearance or camera jumps, and throttles steady frames', () => {
+  assert.equal(CAR_MIRROR_UPDATE_INTERVAL_FRAMES, 2);
+
+  // Skips completely when no vehicle/wet road needs the mirror
+  assert.equal(
+    shouldUpdateCarMirrorBuffer({
+      mirrorNeeded: false,
+      mirrorValid: false,
+      framesSinceCapture: 100,
+      cameraMovedDistSq: 100,
+      cameraForwardDot: -1,
+    }),
+    false
+  );
+
+  // Captures immediately on first appearance (mirrorValid = false)
+  assert.equal(
+    shouldUpdateCarMirrorBuffer({
+      mirrorNeeded: true,
+      mirrorValid: false,
+      framesSinceCapture: 0,
+      cameraMovedDistSq: 0,
+      cameraForwardDot: 1,
+    }),
+    true
+  );
+
+  // Skips alternate steady frame (framesSinceCapture = 1, small camera delta)
+  assert.equal(
+    shouldUpdateCarMirrorBuffer({
+      mirrorNeeded: true,
+      mirrorValid: true,
+      framesSinceCapture: 1,
+      cameraMovedDistSq: 0.4,
+      cameraForwardDot: 0.999,
+    }),
+    false
+  );
+
+  // Refreshes on interval frame (framesSinceCapture = 2)
+  assert.equal(
+    shouldUpdateCarMirrorBuffer({
+      mirrorNeeded: true,
+      mirrorValid: true,
+      framesSinceCapture: 2,
+      cameraMovedDistSq: 0,
+      cameraForwardDot: 1,
+    }),
+    true
+  );
+
+  // Refreshes immediately on large camera move (> 2.5 m)
+  assert.equal(
+    shouldUpdateCarMirrorBuffer({
+      mirrorNeeded: true,
+      mirrorValid: true,
+      framesSinceCapture: 1,
+      cameraMovedDistSq: 3.0 * 3.0,
+      cameraForwardDot: 1,
+    }),
+    true
+  );
+
+  // Refreshes immediately on sharp camera turn (dot < 0.985)
+  assert.equal(
+    shouldUpdateCarMirrorBuffer({
+      mirrorNeeded: true,
+      mirrorValid: true,
+      framesSinceCapture: 1,
+      cameraMovedDistSq: 0,
+      cameraForwardDot: 0.95,
+    }),
+    true
+  );
 });

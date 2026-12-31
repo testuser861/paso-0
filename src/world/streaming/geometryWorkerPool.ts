@@ -33,7 +33,6 @@ export interface GeometryBuildTaskInput {
   priority: number;
   roadMode?: RoadNetworkMode;
   hasLabEdits?: boolean;
-  experimental?: boolean;
 }
 
 export interface GeometryBuildTaskResult {
@@ -257,7 +256,6 @@ export class GeometryWorkerPool {
   private readonly nowMs: () => number;
   private readonly workerFactory: () => Worker | null;
   private readonly sharedBridgeGroupCache = new Map<string, SolvedBridgeGroup>();
-  private readonly sharedExperimentalBridgeGroupCache = new Map<string, SolvedBridgeGroup>();
 
   private graph: DecodedGraphBin | null = null;
   private graphUrl: string | null = null;
@@ -338,22 +336,14 @@ export class GeometryWorkerPool {
         groups: Array.from(this.sharedBridgeGroupCache.values()),
       } satisfies GeometryWorkerRequest);
     }
-    if (this.sharedExperimentalBridgeGroupCache.size > 0) {
-      slot.worker.postMessage({
-        type: 'injectBridgeGroups',
-        groups: Array.from(this.sharedExperimentalBridgeGroupCache.values()),
-        experimental: true,
-      } satisfies GeometryWorkerRequest);
-    }
   }
 
   private recordAndBroadcastBridgeGroups(
     sourceSlot: WorkerSlot,
-    groups: SolvedBridgeGroup[],
-    experimental = false
+    groups: SolvedBridgeGroup[]
   ): void {
     if (!groups || groups.length === 0) return;
-    const cache = experimental ? this.sharedExperimentalBridgeGroupCache : this.sharedBridgeGroupCache;
+    const cache = this.sharedBridgeGroupCache;
     const novel: SolvedBridgeGroup[] = [];
     for (let i = 0; i < groups.length; i++) {
       const sg = groups[i];
@@ -374,9 +364,7 @@ export class GeometryWorkerPool {
       novel.push(sg);
     }
     if (novel.length === 0) return;
-    const msg: GeometryWorkerRequest = experimental
-      ? { type: 'injectBridgeGroups', groups: novel, experimental: true }
-      : { type: 'injectBridgeGroups', groups: novel };
+    const msg: GeometryWorkerRequest = { type: 'injectBridgeGroups', groups: novel };
     for (let i = 0; i < this.slots.length; i++) {
       const other = this.slots[i];
       if (other === sourceSlot) continue;
@@ -406,7 +394,6 @@ export class GeometryWorkerPool {
   setManifest(baseUrl: string, manifest: AburraManifest | null): void {
     if (this.manifest !== manifest) {
       this.sharedBridgeGroupCache.clear();
-      this.sharedExperimentalBridgeGroupCache.clear();
     }
     this.manifestBaseUrl = baseUrl;
     this.manifest = manifest;
@@ -676,7 +663,7 @@ export class GeometryWorkerPool {
     if (!msg || msg.type === 'graphReady') return;
 
     if (msg.type === 'bridgeGroupsSolved') {
-      this.recordAndBroadcastBridgeGroups(slot, msg.groups, Boolean(msg.experimental));
+      this.recordAndBroadcastBridgeGroups(slot, msg.groups);
       return;
     }
 
@@ -787,7 +774,6 @@ export class GeometryWorkerPool {
             heightSpacing: task.input.heightSpacing,
             roadMode: task.input.roadMode,
             hasLabEdits: task.input.hasLabEdits,
-            experimental: task.input.experimental,
           } satisfies GeometryWorkerRequest,
           transfer
         );
@@ -822,7 +808,6 @@ export class GeometryWorkerPool {
       heightSpacing: task.input.heightSpacing,
       roadMode: task.input.roadMode,
       hasLabEdits: task.input.hasLabEdits,
-      experimental: task.input.experimental,
     };
 
     const run = async () => {

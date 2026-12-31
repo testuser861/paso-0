@@ -302,6 +302,42 @@ export function computeCarMirrorClearcoatFresnel(
   return floor + (1.0 - floor) * Math.pow(f1, exponent);
 }
 
+export const CAR_MIRROR_UPDATE_INTERVAL_FRAMES = 2;
+export const CAR_MIRROR_REFRESH_MOVE_DIST_M = 2.5;
+export const CAR_MIRROR_REFRESH_ROT_DOT = 0.985; // ~10 deg turn triggers immediate refresh
+
+export interface CarMirrorUpdateDecisionInput {
+  mirrorNeeded: boolean;
+  mirrorValid: boolean;
+  framesSinceCapture: number;
+  cameraMovedDistSq: number;
+  cameraForwardDot: number;
+  updateIntervalFrames?: number;
+}
+
+/**
+ * Decides whether the 3-pass low-resolution mirror capture + separable blur should run on the
+ * current frame. Skips completely when no glossy vehicle or wet asphalt needs it, refreshes
+ * immediately on first appearance / teleport / fast turn, and otherwise updates every 2 frames
+ * (reusing the previous smoothed buffer and its matching view-projection matrix).
+ */
+export function shouldUpdateCarMirrorBuffer(input: CarMirrorUpdateDecisionInput): boolean {
+  if (!input.mirrorNeeded) return false;
+  if (!input.mirrorValid) return true;
+  const interval = Math.max(1, Math.floor(input.updateIntervalFrames ?? CAR_MIRROR_UPDATE_INTERVAL_FRAMES));
+  if (!Number.isFinite(input.framesSinceCapture) || input.framesSinceCapture >= interval) {
+    return true;
+  }
+  const moveThreshSq = CAR_MIRROR_REFRESH_MOVE_DIST_M * CAR_MIRROR_REFRESH_MOVE_DIST_M;
+  if (!Number.isFinite(input.cameraMovedDistSq) || input.cameraMovedDistSq > moveThreshSq) {
+    return true;
+  }
+  if (!Number.isFinite(input.cameraForwardDot) || input.cameraForwardDot < CAR_MIRROR_REFRESH_ROT_DOT) {
+    return true;
+  }
+  return false;
+}
+
 // 1x1 black fallback DataTexture shared by all car materials when mirror capture is inactive
 const _fallbackData = new Uint8Array([0, 0, 0, 255]);
 const _fallbackBlackTex = new THREE.DataTexture(_fallbackData, 1, 1, THREE.RGBAFormat);

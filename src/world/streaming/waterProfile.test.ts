@@ -535,7 +535,7 @@ test('real 22_29/22_30/22_31: Río Medellín border dams are removed in experime
     cache.set(k, res);
     return res;
   };
-  const build = async (tx: number, tz: number, exp: boolean) => {
+  const build = async (tx: number, tz: number) => {
     const c = (await load(`${tx}_${tz}`))!;
     const loaded = await Promise.all([
       load(`${tx}_${tz - 1}`), load(`${tx}_${tz + 1}`), load(`${tx - 1}_${tz}`), load(`${tx + 1}_${tz}`),
@@ -555,24 +555,20 @@ test('real 22_29/22_30/22_31: Río Medellín border dams are removed in experime
     };
     return buildTileNearGeometryBundle(
       c.tile, c.grid, manifest.tileSize, manifest.heightSpacing,
-      neighbors, graph, neighborTiles, null, 'clasico', false, exp, false, !exp
+      neighbors, graph, neighborTiles, null, 'clasico', false
     );
   };
 
-  const b29Exp = await build(22, 29, true);
-  const b30Exp = await build(22, 30, true);
-  const b31Exp = await build(22, 31, true);
-  const b29Cls = await build(22, 29, false);
+  const b29Exp = await build(22, 29);
+  const b30Exp = await build(22, 30);
+  const b31Exp = await build(22, 31);
   const n = b29Exp.surfaceIndex.srcN;
   const sp = b29Exp.surfaceIndex.spacingM;
   const half = manifest.tileSize * 0.5;
   const col29 = Math.round((-86 + half) / sp);
   const col30 = Math.round((90 + half) / sp);
 
-  // Classic keeps the raw mound locked at the tile border (180.70 m)
-  assert.equal(b29Cls.surfaceIndex.gradedHeightsY[(n - 1) * n + col29], b29Cls.surfaceIndex.rawHeightsY[(n - 1) * n + col29]);
-
-  // Experimental removes both Río Medellín border dams and keeps both sides byte-for-byte identical
+  // Unified default removes both Río Medellín border dams and keeps both sides byte-for-byte identical
   const y29S = b29Exp.surfaceIndex.gradedHeightsY[(n - 1) * n + col29];
   const y30N = b30Exp.surfaceIndex.gradedHeightsY[col29];
   assert.equal(y29S, y30N);

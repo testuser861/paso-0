@@ -6779,6 +6779,61 @@ export class GameEngine {
             Math.abs(seatedVeh.pitchImpulse) > 0.004 ||
             Math.abs(seatedVeh.rollAngle ?? 0) > 0.004);
         const treeShadowDirty = this.valleAdapter?.consumeShadowRefreshNeeded() ?? false;
+        const frustumBoundVeh = budgets.shadowFrustumM + 12;
+        const frustumBoundPed = budgets.shadowFrustumM + 8;
+        let hasMovingNearbyCaster =
+          !f.inVehicleNow &&
+          (Math.abs(player.speed) > 0.05 ||
+            Math.abs(player.verticalVel ?? 0) > 0.05 ||
+            (player.ragdoll !== undefined && player.ragdoll.phase !== 'none') ||
+            (player.euphoria !== undefined && player.euphoria.phase !== 'none'));
+        if (!hasMovingNearbyCaster) {
+          const focusX = _targetWorld.x;
+          const focusZ = _targetWorld.z;
+          for (let i = 0; i < vehicles.length; i++) {
+            const v = vehicles[i];
+            if (
+              Math.abs(v.speed) <= 0.05 &&
+              Math.abs(v.yawVel ?? 0) <= 0.02 &&
+              Math.abs(v.pitchVel ?? 0) <= 0.02 &&
+              Math.abs(v.rollVel ?? 0) <= 0.02 &&
+              Math.abs(v.suspVel ?? 0) <= 0.02
+            ) {
+              continue;
+            }
+            const vx = lngToX(v.lng);
+            const vz = latToZ(v.lat);
+            if (
+              Math.abs(vx - focusX) <= frustumBoundVeh &&
+              Math.abs(vz - focusZ) <= frustumBoundVeh
+            ) {
+              hasMovingNearbyCaster = true;
+              break;
+            }
+          }
+        }
+        if (!hasMovingNearbyCaster) {
+          const focusX = _targetWorld.x;
+          const focusZ = _targetWorld.z;
+          for (let i = 0; i < peds.length; i++) {
+            const p = peds[i];
+            const isMovingPed =
+              (p.state !== 'ko' && Math.abs(p.speed) > 0.05) ||
+              Math.abs(p.verticalVel ?? 0) > 0.05 ||
+              (p.ragdoll !== undefined && p.ragdoll.phase !== 'none') ||
+              (p.euphoria !== undefined && p.euphoria.phase !== 'none');
+            if (!isMovingPed) continue;
+            const px = lngToX(p.lng);
+            const pz = latToZ(p.lat);
+            if (
+              Math.abs(px - focusX) <= frustumBoundPed &&
+              Math.abs(pz - focusZ) <= frustumBoundPed
+            ) {
+              hasMovingNearbyCaster = true;
+              break;
+            }
+          }
+        }
         const needShadowRefresh = shouldRefreshDynamicShadowMap({
           settingsChanged: st.settingsChangedThisFrame || treeShadowDirty,
           hasPreviousRefresh: !Number.isNaN(st.lastShadowRefreshTime),
@@ -6794,6 +6849,7 @@ export class GameEngine {
           lastFocusZ: st.lastShadowFocusZ,
           inVehicle: f.inVehicleNow,
           vehicleMoving,
+          hasMovingNearbyCaster,
         });
         if (needShadowRefresh) {
           st.lastShadowRefreshTime = st.simTimeSec;
@@ -6855,7 +6911,29 @@ export class GameEngine {
     godRayColorB: 0.74,
     godRayDiscRadius: 0.14,
     godRayDecay: 0.955,
+    hasVisibleVehicles: true,
   };
+  private readonly _mirrorFrustum = new THREE.Frustum();
+  private readonly _mirrorProjScreen = new THREE.Matrix4();
+  private readonly _mirrorSphere = new THREE.Sphere(new THREE.Vector3(), 6.5);
+
+  private hasVisibleReflectiveVehicle(): boolean {
+    if (this.vehicleRigs.size === 0) return false;
+    const cam = this.camera;
+    cam.updateMatrixWorld();
+    this._mirrorProjScreen.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse);
+    this._mirrorFrustum.setFromProjectionMatrix(this._mirrorProjScreen);
+    for (const rig of this.vehicleRigs.values()) {
+      if (!rig.root.visible) continue;
+      if (!rig.lod0Group.visible && !rig.lod1Group.visible) continue;
+      const p = rig.root.position;
+      this._mirrorSphere.center.set(p.x, p.y + 1.2, p.z);
+      if (this._mirrorFrustum.intersectsSphere(this._mirrorSphere)) {
+        return true;
+      }
+    }
+    return false;
+  }
 
   private renderFrame(): void {
     const gl = this.renderer.getContext();
@@ -6883,6 +6961,10 @@ export class GameEngine {
       this.lastAtmosphere.nightAmount,
       this.lastAtmosphere.rainAmount
     );
+    this.lastAtmosphere.hasVisibleVehicles =
+      gSettings.carReflections > 0 && this.lastAtmosphere.rainAmount <= 0.01
+        ? this.hasVisibleReflectiveVehicle()
+        : true;
     f.ppOut = postProcess.render(
       scene,
       camera,

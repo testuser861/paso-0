@@ -17,7 +17,7 @@ import { TileRoadSurfaceIndex } from './roadSurfaceIndex';
  * Increment whenever `aburraGeometry.ts`, `roadJunctions.ts`, or prop placement
  * changes in a way that alters generated tile geometry or props.
  */
-export const GEOMETRY_GENERATOR_VERSION = 124;
+export const GEOMETRY_GENERATOR_VERSION = 125;
 
 export const GEOMETRY_CACHE_DB_NAME = 'aburra-geometry-cache';
 export const GEOMETRY_CACHE_STORE_NAME = 'bundles';
@@ -182,16 +182,16 @@ export function computeGeometryCacheKey(
   sourcePackHash: string,
   generatorVersion = GEOMETRY_GENERATOR_VERSION,
   neighborMask = 0,
-  roadMode: 'clasico' = 'clasico',
+  _roadMode: 'clasico' = 'clasico',
   editHash = '',
-  experimental = false,
+  _deprecatedFlag = false,
   heightsTag = ''
 ): string {
+  void _deprecatedFlag;
   const safeHash = sourcePackHash || 'nohash';
   const editSuffix = editHash ? `:e${editHash}` : '';
-  const expSuffix = experimental && roadMode === 'clasico' ? ':exp' : '';
   const heightsSuffix = heightsTag ? `:h${heightsTag}` : '';
-  return `${ring}:${tileKey}:${safeHash}:g${generatorVersion}:n${neighborMask}${editSuffix}${expSuffix}${heightsSuffix}`;
+  return `${ring}:${tileKey}:${safeHash}:g${generatorVersion}:n${neighborMask}${editSuffix}${heightsSuffix}`;
 }
 
 export function serializeSurfaceIndex(idx: TileRoadSurfaceIndex): SerializableSurfaceIndex {

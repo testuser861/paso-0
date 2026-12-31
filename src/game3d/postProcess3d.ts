@@ -11,6 +11,7 @@ import {
   computeMirrorTargetSize,
   getSharedCarBodyMirrorUniforms,
   resetCarBodyMirrorUniforms,
+  shouldUpdateCarMirrorBuffer,
 } from './carBodyMirror3d';
 import { projectLightToScreenUv } from '../game/godRays';
 
@@ -44,6 +45,7 @@ export interface PostProcessAtmosphere {
   godRayColorB?: number;
   godRayDiscRadius?: number;
   godRayDecay?: number;
+  hasVisibleVehicles?: boolean;
 }
 
 export interface PostProcessPipeline {
@@ -562,9 +564,9 @@ const OUTPUT_FRAG = /* glsl */ `
       vec2 cell = floor(outputPx / uPs1BlockPx);
       vec2 snappedUv = clamp((cell * uPs1BlockPx + uPs1BlockPx * 0.5) / uOutputSize, vec2(0.0), vec2(1.0));
       color = texture2D(tColor, snappedUv).rgb;
-      vec3 bloom = texture2D(tBloom, snappedUv).rgb;
+      vec3 bloom = uBloomStrength > 0.001 ? texture2D(tBloom, snappedUv).rgb * uBloomStrength : vec3(0.0);
       vec3 godRays = sampleGodRaysSmooth(vUv);
-      color = max(color, vec3(0.0)) + bloom * uBloomStrength + godRays;
+      color = max(color, vec3(0.0)) + bloom + godRays;
       color = caldasAcesToneMap(color);
       color = linearToSrgb(color);
       color = applyCinematicGradeAndVignette(color, vUv);
@@ -595,15 +597,65 @@ const OUTPUT_FRAG = /* glsl */ `
       color = applyCasSharpen(color, vUv, sharpAmt);
     }
 
-    vec3 bloom = texture2D(tBloom, vUv).rgb;
+    vec3 bloom = uBloomStrength > 0.001 ? texture2D(tBloom, vUv).rgb * uBloomStrength : vec3(0.0);
     vec3 godRays = sampleGodRaysSmooth(vUv);
-    color = max(color, vec3(0.0)) + bloom * uBloomStrength + godRays;
+    color = max(color, vec3(0.0)) + bloom + godRays;
     color = caldasAcesToneMap(color);
     color = linearToSrgb(color);
     color = applyCinematicGradeAndVignette(color, vUv);
     gl_FragColor = vec4(color, 1.0);
   }
 `;
+
+/**
+ * Selects HalfFloatType only when temporal accumulation (TAA) benefits from >8-bit HDR precision.
+ * Bloom, god rays, car mirror capture, upscalers, and PS1 output all have tuned UnsignedByteType
+ * paths, so using 32-bit RGBA8 elsewhere halves scene-target VRAM and memory bandwidth.
+ */
+export function shouldUseHalfFloatSceneTarget(
+  supportsHalfFloat: boolean,
+  settings: Pick<GraphicsSettings, 'antiAliasing'>
+): boolean {
+  return supportsHalfFloat && settings.antiAliasing === 'taa';
+}
+
+export interface BloomPassParams {
+  enabled: boolean;
+  threshold: number;
+  softKnee: number;
+  strength: number;
+}
+
+/**
+ * Computes bloom pass activation and lighting-adaptive parameters.
+ * In bright clear daytime (no twilight, rain, or night lighting) bloom adds negligible glow
+ * while costing 3 fullscreen passes per frame, so it smoothly fades to 0 and skips entirely.
+ * Full existing strength & lower thresholds engage seamlessly during twilight, rain, and night.
+ */
+export function computeBloomPassParams(
+  isHalfFloat: boolean,
+  nightAmt: number,
+  twilightAmt: number,
+  rainAmt: number
+): BloomPassParams {
+  const n = Math.max(0, Math.min(1, Number.isFinite(nightAmt) ? nightAmt : 0));
+  const t = Math.max(0, Math.min(1, Number.isFinite(twilightAmt) ? twilightAmt : 0));
+  const r = Math.max(0, Math.min(1, Number.isFinite(rainAmt) ? rainAmt : 0));
+  const baseThreshold = isHalfFloat
+    ? 0.90 - n * 0.22 - r * 0.08
+    : 0.78 - n * 0.14 - r * 0.06;
+  const baseStrength =
+    (isHalfFloat ? 0.24 : 0.20) + n * 0.34 + t * 0.16 + r * 0.14;
+  const atmosNeed = Math.max(n, t, r);
+  const atmosFactor = Math.min(1, atmosNeed / 0.18);
+  const strength = baseStrength * atmosFactor;
+  return {
+    enabled: strength > 0.015,
+    threshold: Math.max(0.45, baseThreshold),
+    softKnee: isHalfFloat ? 0.36 : 0.24,
+    strength,
+  };
+}
 
 export function createPostProcessPipeline(
   renderer: THREE.WebGLRenderer,
@@ -760,6 +812,10 @@ export function createPostProcessPipeline(
   let mirrorW = 0;
   let mirrorH = 0;
   let mirrorValid = false;
+  let lastMirrorCaptureFrame = -1000;
+  const lastMirrorCamPos = new THREE.Vector3(NaN, NaN, NaN);
+  const lastMirrorCamFwd = new THREE.Vector3(0, 0, -1);
+  const curCamFwd = new THREE.Vector3(0, 0, -1);
   let targetW = 0;
   let targetH = 0;
   let activeSceneRtType: THREE.TextureDataType = THREE.UnsignedByteType;
@@ -790,6 +846,8 @@ export function createPostProcessPipeline(
     mirrorW = 0;
     mirrorH = 0;
     mirrorValid = false;
+    lastMirrorCaptureFrame = -1000;
+    lastMirrorCamPos.set(NaN, NaN, NaN);
   };
 
   const disposeTargets = () => {
@@ -927,6 +985,8 @@ export function createPostProcessPipeline(
   const resetHistory = () => {
     hasHistory = false;
     mirrorValid = false;
+    lastMirrorCaptureFrame = -1000;
+    lastMirrorCamPos.set(NaN, NaN, NaN);
     sharedMirrorUniforms.uCarMirrorStrength.value = 0;
     prevCamPos.set(NaN, NaN, NaN);
   };
@@ -984,9 +1044,7 @@ export function createPostProcessPipeline(
     const renderH = Math.max(64, Math.round(outH * settings.resolutionScale));
     const useTaa = settings.antiAliasing === 'taa';
     const wantGodRaysRt = Boolean(settings.godRays);
-    const wantHalfFloat =
-      supportsHalfFloat &&
-      (useTaa || settings.upscaler !== 'off' || settings.ps1Pixelation <= 0 || wantGodRaysRt);
+    const wantHalfFloat = shouldUseHalfFloatSceneTarget(supportsHalfFloat, settings);
     const sceneRtType = wantHalfFloat ? THREE.HalfFloatType : THREE.UnsignedByteType;
     ensureTargets(renderW, renderH, useTaa, useTaa || wantGodRaysRt, wantGodRaysRt, sceneRtType);
 
@@ -998,12 +1056,6 @@ export function createPostProcessPipeline(
 
     const carReflSetting = settings.carReflections ?? 0;
     const wantCarMirror = carReflSetting > 0;
-    if (wantCarMirror) {
-      ensureMirrorTarget(renderW, renderH);
-    } else if (mirrorRT) {
-      disposeMirrorTarget();
-    }
-
     const nightAmt = Math.max(0, Math.min(1, atmosphere?.nightAmount ?? 0));
     const twilightAmt = Math.max(0, Math.min(1, atmosphere?.twilight01 ?? 0));
     const rainAmt = Math.max(0, Math.min(1, atmosphere?.rainAmount ?? 0));
@@ -1011,11 +1063,22 @@ export function createPostProcessPipeline(
       0,
       Math.min(1, atmosphere?.clearSkyFactor ?? Math.max(0.2, 1 - rainAmt * 0.72))
     );
+    // Both glossy vehicles and wet asphalt sample tCarMirror; keep targets allocated while
+    // reflections are enabled to avoid churn, but skip all 3 capture passes when unused.
+    const hasMirrorConsumer = (atmosphere?.hasVisibleVehicles ?? true) || rainAmt > 0.01;
+    const mirrorNeeded = wantCarMirror && hasMirrorConsumer;
+    if (mirrorNeeded) {
+      ensureMirrorTarget(renderW, renderH);
+    } else if (!wantCarMirror && mirrorRT) {
+      disposeMirrorTarget();
+    } else if (wantCarMirror && !hasMirrorConsumer) {
+      mirrorValid = false;
+    }
 
     // Bind previous frame's softened screen mirror before rendering current frame (zero feedback loop)
     sharedMirrorUniforms.uCarMirrorStrength.value = computeCarMirrorUniformStrength(
       carReflSetting,
-      wantCarMirror && mirrorValid && mirrorRT !== null
+      mirrorNeeded && mirrorValid && mirrorRT !== null
     );
     sharedMirrorUniforms.uCarMirrorNight.value = nightAmt;
     sharedMirrorUniforms.uCarMirrorWetness.value = rainAmt;
@@ -1128,48 +1191,63 @@ export function createPostProcessPipeline(
     prevCamPos.copy(camera.position);
     frameIndex++;
 
-    // Capture anti-aliased low-resolution linear scene radiance for next frame's vehicle mirroring
-    // (192x108 GPU / 160x90 software — full-footprint 4x4 Karis downsample + tight 0.65-texel separable
-    // Gaussian prefilter stops shimmer/flicker while keeping glowing night building lights unmistakable)
-    if (wantCarMirror && mirrorRT && mirrorBlurRT && sceneTarget) {
-      mirrorCaptureMat.uniforms.tColor.value = resolvedTex;
-      mirrorCaptureMat.uniforms.uCellSize.value.set(1 / mirrorW, 1 / mirrorH);
-      quadMesh.material = mirrorCaptureMat;
-      renderer.setRenderTarget(mirrorRT);
-      renderer.render(quadScene, quadCam);
+    // Capture anti-aliased low-resolution linear scene radiance for vehicle & wet-asphalt mirroring
+    // (192x108 GPU / 160x90 software). Skipped when no glossy vehicles or wet roads are active, and
+    // updated every 2 frames during steady motion (or immediately on first appearance / fast camera turns).
+    if (mirrorNeeded && mirrorRT && mirrorBlurRT && sceneTarget) {
+      camera.getWorldDirection(curCamFwd);
+      const camMovedDistSq = Number.isNaN(lastMirrorCamPos.x)
+        ? Infinity
+        : lastMirrorCamPos.distanceToSquared(camera.position);
+      const camFwdDot = mirrorValid ? lastMirrorCamFwd.dot(curCamFwd) : -1;
+      const shouldCapture = shouldUpdateCarMirrorBuffer({
+        mirrorNeeded,
+        mirrorValid,
+        framesSinceCapture: frameIndex - lastMirrorCaptureFrame,
+        cameraMovedDistSq: camMovedDistSq,
+        cameraForwardDot: camFwdDot,
+      });
+      if (shouldCapture) {
+        mirrorCaptureMat.uniforms.tColor.value = resolvedTex;
+        mirrorCaptureMat.uniforms.uCellSize.value.set(1 / mirrorW, 1 / mirrorH);
+        quadMesh.material = mirrorCaptureMat;
+        renderer.setRenderTarget(mirrorRT);
+        renderer.render(quadScene, quadCam);
 
-      // Tight anti-shimmer separable prefilter (much tighter than broad blur wash so windows stay clear)
-      bloomBlurMat.uniforms.tInput.value = mirrorRT.texture;
-      bloomBlurMat.uniforms.uDirection.value.set(0.65 / mirrorW, 0);
-      quadMesh.material = bloomBlurMat;
-      renderer.setRenderTarget(mirrorBlurRT);
-      renderer.render(quadScene, quadCam);
+        // Tight anti-shimmer separable prefilter (much tighter than broad blur wash so windows stay clear)
+        bloomBlurMat.uniforms.tInput.value = mirrorRT.texture;
+        bloomBlurMat.uniforms.uDirection.value.set(0.65 / mirrorW, 0);
+        quadMesh.material = bloomBlurMat;
+        renderer.setRenderTarget(mirrorBlurRT);
+        renderer.render(quadScene, quadCam);
 
-      bloomBlurMat.uniforms.tInput.value = mirrorBlurRT.texture;
-      bloomBlurMat.uniforms.uDirection.value.set(0, 0.65 / mirrorH);
-      quadMesh.material = bloomBlurMat;
-      renderer.setRenderTarget(mirrorRT);
-      renderer.render(quadScene, quadCam);
+        bloomBlurMat.uniforms.tInput.value = mirrorBlurRT.texture;
+        bloomBlurMat.uniforms.uDirection.value.set(0, 0.65 / mirrorH);
+        quadMesh.material = bloomBlurMat;
+        renderer.setRenderTarget(mirrorRT);
+        renderer.render(quadScene, quadCam);
 
-      sharedMirrorUniforms.tCarMirror.value = mirrorRT.texture;
-      sharedMirrorUniforms.uCarMirrorViewProj.value.copy(curViewProj);
-      sharedMirrorUniforms.uCarMirrorTexel.value.set(1 / mirrorW, 1 / mirrorH);
-      mirrorValid = true;
+        sharedMirrorUniforms.tCarMirror.value = mirrorRT.texture;
+        sharedMirrorUniforms.uCarMirrorViewProj.value.copy(curViewProj);
+        sharedMirrorUniforms.uCarMirrorTexel.value.set(1 / mirrorW, 1 / mirrorH);
+        mirrorValid = true;
+        lastMirrorCaptureFrame = frameIndex;
+        lastMirrorCamPos.copy(camera.position);
+        lastMirrorCamFwd.copy(curCamFwd);
+      }
     }
 
-    // Lightweight half-res separable Gaussian bloom pass (adds halos around lamps, headlights, sirens & sun glints)
+    // Lightweight quarter-res separable Gaussian bloom pass (adds halos around lamps, headlights, sirens & wet glints).
+    // Automatically skipped with zero GPU cost during bright clear daylight when its contribution is negligible.
     const isHalfFloat = activeSceneRtType === THREE.HalfFloatType;
-    const baseThreshold = isHalfFloat
-      ? 0.90 - nightAmt * 0.22 - rainAmt * 0.08
-      : 0.78 - nightAmt * 0.14 - rainAmt * 0.06;
-    const bloomStrength =
-      (isHalfFloat ? 0.24 : 0.20) + nightAmt * 0.34 + twilightAmt * 0.16 + rainAmt * 0.14;
+    const bloomParams = computeBloomPassParams(isHalfFloat, nightAmt, twilightAmt, rainAmt);
+    const bloomStrength = bloomA && bloomB && bloomParams.enabled ? bloomParams.strength : 0;
 
-    if (bloomA && bloomB) {
+    if (bloomA && bloomB && bloomParams.enabled) {
       bloomPrefilterMat.uniforms.tColor.value = resolvedTex;
       bloomPrefilterMat.uniforms.uTexelSize.value.set(1 / renderW, 1 / renderH);
-      bloomPrefilterMat.uniforms.uThreshold.value = Math.max(0.45, baseThreshold);
-      bloomPrefilterMat.uniforms.uSoftKnee.value = isHalfFloat ? 0.36 : 0.24;
+      bloomPrefilterMat.uniforms.uThreshold.value = bloomParams.threshold;
+      bloomPrefilterMat.uniforms.uSoftKnee.value = bloomParams.softKnee;
       quadMesh.material = bloomPrefilterMat;
       renderer.setRenderTarget(bloomA);
       renderer.render(quadScene, quadCam);
@@ -1267,7 +1345,7 @@ export function createPostProcessPipeline(
     outputMat.uniforms.uUseFxaa.value = settings.antiAliasing === 'fxaa' ? 1 : 0;
     outputMat.uniforms.uSharpness.value = Math.max(0, Math.min(1, settings.sharpness / 100));
     outputMat.uniforms.uExposure.value = renderer.toneMappingExposure;
-    outputMat.uniforms.uBloomStrength.value = bloomA ? bloomStrength : 0;
+    outputMat.uniforms.uBloomStrength.value = bloomStrength;
     outputMat.uniforms.uGodRayStrength.value = godRayStrength;
     outputMat.uniforms.uGodRayTexel.value.set(1 / bloomW, 1 / bloomH);
     outputMat.uniforms.uNightAmount.value = nightAmt;

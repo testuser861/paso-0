@@ -763,7 +763,7 @@ export function detectVisibleJunctionsAndOverlaps(
                   // running beside a vehicular road (cls <= 3) is a distinct sidewalk/path way, not a
                   // vehicular roadway overlap conflict.
                   if (
-                    options?.experimental &&
+                    (options?.experimental ?? true) &&
                     isStackedShort &&
                     Math.min(rA.roadClass, rB.roadClass) <= 3 &&
                     Math.max(rA.roadClass, rB.roadClass) >= 5

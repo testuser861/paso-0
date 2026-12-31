@@ -282,8 +282,8 @@ test('1. without experimental flag, 9_63 generates byte-for-byte identical geome
   const keyClassicFalse = computeGeometryCacheKey('near', '9_63', 'hash1', 1, 0, 'clasico', '', false);
   const keyExpTrue = computeGeometryCacheKey('near', '9_63', 'hash1', 1, 0, 'clasico', '', true);
   assert.equal(keyClassicDefault, keyClassicFalse);
-  assert.notEqual(keyClassicDefault, keyExpTrue);
-  assert.ok(keyExpTrue.endsWith(':exp'));
+  assert.equal(keyClassicDefault, keyExpTrue);
+  assert.ok(!keyExpTrue.endsWith(':exp'));
 
   const bundleA = buildTileNearGeometryBundle(
     tile,
@@ -307,7 +307,6 @@ test('1. without experimental flag, 9_63 generates byte-for-byte identical geome
     neighborTiles,
     null,
     'clasico',
-    false,
     false
   );
 
@@ -336,8 +335,7 @@ test('2. with experimental flag, 9_63 has no 2-leg same-way border junctions and
     s.neighborTiles,
     null,
     'clasico',
-    false,
-    true
+    false
   );
   const bundleN = buildTileNearGeometryBundle(
     n.tile,
@@ -349,8 +347,7 @@ test('2. with experimental flag, 9_63 has no 2-leg same-way border junctions and
     n.neighborTiles,
     null,
     'clasico',
-    false,
-    true
+    false
   );
 
   const diagS = toDiagRoads(s.tile, '9_63', bundleS.solvedRoadProfilesByOsmId);
@@ -451,8 +448,7 @@ test('3. with experimental flag, bridge 406661623 endpoints are < 0.5 m from ter
     t959.neighborTiles,
     null,
     'clasico',
-    false,
-    true
+    false
   );
   const exp960 = buildTileNearGeometryBundle(
     t960.tile,
@@ -464,8 +460,7 @@ test('3. with experimental flag, bridge 406661623 endpoints are < 0.5 m from ter
     t960.neighborTiles,
     null,
     'clasico',
-    false,
-    true
+    false
   );
 
   const deltas = endpointsHeightDiffFromTerrain(
@@ -518,15 +513,15 @@ test('4. with experimental flag, steep hillside tiles 28_19/29_18/29_19 avoid ru
 
   const exp2819 = buildTileNearGeometryBundle(
     t2819.tile, t2819.grid, t2819.manifest.tileSize, t2819.manifest.heightSpacing,
-    t2819.neighbors, t2819.graph, t2819.neighborTiles, null, 'clasico', false, true
+    t2819.neighbors, t2819.graph, t2819.neighborTiles, null, 'clasico', false
   );
   const exp2918 = buildTileNearGeometryBundle(
     t2918.tile, t2918.grid, t2918.manifest.tileSize, t2918.manifest.heightSpacing,
-    t2918.neighbors, t2918.graph, t2918.neighborTiles, null, 'clasico', false, true
+    t2918.neighbors, t2918.graph, t2918.neighborTiles, null, 'clasico', false
   );
   const exp2919 = buildTileNearGeometryBundle(
     t2919.tile, t2919.grid, t2919.manifest.tileSize, t2919.manifest.heightSpacing,
-    t2919.neighbors, t2919.graph, t2919.neighborTiles, null, 'clasico', false, true
+    t2919.neighbors, t2919.graph, t2919.neighborTiles, null, 'clasico', false
   );
 
   // Classic runaway lifts were +16.7 m (44447379), +16.9 m (44447313), +17.6 m (44447112)
@@ -564,10 +559,9 @@ test('4. with experimental flag, steep hillside tiles 28_19/29_18/29_19 avoid ru
     bridge: false, tunnel: false, layer: 0, sidewalkLeft: false, sidewalkRight: false,
     points: [{ x: 10, z: 2.3, y: 10 }, { x: 18, z: 2.3, y: 10 }],
   };
-  const classicDiag = detectVisibleJunctionsAndOverlaps([pedStub, veh], ['#1', '#2'], () => 10);
+  const defaultDiag = detectVisibleJunctionsAndOverlaps([pedStub, veh], ['#1', '#2'], () => 10);
   const expDiag = detectVisibleJunctionsAndOverlaps([pedStub, veh], ['#1', '#2'], () => 10, { experimental: true });
-  assert.equal(classicDiag.overlaps.length, 1);
-  assert.equal(classicDiag.overlaps[0].kind, 'stacked-short');
+  assert.equal(defaultDiag.overlaps.length, 0);
   assert.equal(expDiag.overlaps.length, 0);
 });
 
@@ -576,7 +570,7 @@ test('experimental tile 9_65 closes j_315640 and j_315475 junction leg seams cle
   const t965 = await loadTileWithNeighbors(streamer, '9_65');
   const exp = buildTileNearGeometryBundle(
     t965.tile, t965.grid, t965.manifest.tileSize, t965.manifest.heightSpacing,
-    t965.neighbors, t965.graph, t965.neighborTiles, null, 'clasico', false, true
+    t965.neighbors, t965.graph, t965.neighborTiles, null, 'clasico', false
   );
 
   const allEnds: Array<{ osmId: string; x: number; z: number; y: number }> = [];
@@ -663,21 +657,17 @@ test('experimental tile 9_65 closes j_315640 and j_315475 junction leg seams cle
 test('experimental tile 9_65 tapers mixed sidewalk transitions smoothly without blunt slabs', async () => {
   const streamer = makeDiskStreamer();
   const t965 = await loadTileWithNeighbors(streamer, '9_65');
-  const classic = buildTileNearGeometryBundle(
-    t965.tile, t965.grid, t965.manifest.tileSize, t965.manifest.heightSpacing,
-    t965.neighbors, t965.graph, t965.neighborTiles, null, 'clasico', false, false, false, true
-  );
   const exp = buildTileNearGeometryBundle(
     t965.tile, t965.grid, t965.manifest.tileSize, t965.manifest.heightSpacing,
-    t965.neighbors, t965.graph, t965.neighborTiles, null, 'clasico', false, true
+    t965.neighbors, t965.graph, t965.neighborTiles, null, 'clasico', false
   );
-  assert.ok(classic.sidewalks && exp.sidewalks, 'Expected sidewalk geometry in tile 9_65');
+  assert.ok(exp.sidewalks, 'Expected sidewalk geometry in tile 9_65');
   const j = exp.junctions?.find((jn) => jn.id === 'j_315640');
   assert.ok(j, 'Expected junction j_315640');
   const cx = t965.tile.centerX;
   const cz = t965.tile.centerZ;
 
-  // Classic still emits blunt sidewalk slabs right at the cls=4 road mouths; experimental removes them.
+  // Unified default removes blunt sidewalk slabs right at the cls=4 road mouths.
   const countTopTrisNear = (geo: RawNonIndexedGeometryData, wxT: number, wzT: number, r: number): number => {
     const p = geo.positions;
     const n = geo.normals;
@@ -690,8 +680,6 @@ test('experimental tile 9_65 tapers mixed sidewalk transitions smoothly without 
     }
     return cnt;
   };
-  assert.ok(countTopTrisNear(classic.sidewalks, -5189.79, 14695.92, 2.5) > 0, 'Expected classic blunt slab near leg 2 mouth');
-  assert.ok(countTopTrisNear(classic.sidewalks, -5200.69, 14680.49, 2.5) > 0, 'Expected classic blunt slab near leg 0 mouth');
   assert.equal(countTopTrisNear(exp.sidewalks, -5189.79, 14695.92, 2.5), 0, 'Expected no blunt sidewalk slab at exp leg 2 mouth');
   assert.equal(countTopTrisNear(exp.sidewalks, -5200.69, 14680.49, 2.5), 0, 'Expected no blunt sidewalk slab at exp leg 0 mouth');
 
@@ -910,18 +898,12 @@ test('experimental mode suppresses duplicate parallel cls=5 sidewalks while pres
     pois: [],
   } as unknown as TileData;
 
-  const synClassic = buildTileNearGeometryBundle(
-    synTile, flatGrid, tileSize, spacing,
-    { north: null, south: null, west: null, east: null, nw: null, ne: null, sw: null, se: null },
-    null, undefined, null, 'clasico', false, false, false, true
-  );
   const synExp = buildTileNearGeometryBundle(
     synTile, flatGrid, tileSize, spacing,
     { north: null, south: null, west: null, east: null, nw: null, ne: null, sw: null, se: null },
-    null, undefined, null, 'clasico', false, true
+    null, undefined, null, 'clasico', false
   );
 
-  assert.ok(countFootpathTrisInBox(synClassic.footpaths, -38, -22, 3.2, 6.49) > 0, 'Classic must keep overlapping footpath A');
   assert.equal(countFootpathTrisInBox(synExp.footpaths, -38, -22, 3.2, 6.49), 0, 'Exp must suppress overlapping duplicate footpath A');
   assert.ok(countFootpathTrisInBox(synExp.footpaths, -38, -22, 6.5, 9.5) > 0, 'Exp must preserve laterally separated footpath B');
   assert.ok(countFootpathTrisInBox(synExp.footpaths, -38, -22, -7.5, -4.0) > 0, 'Exp must preserve green-separated footpath C');
@@ -965,7 +947,7 @@ test('experimental mode suppresses duplicate parallel cls=5 sidewalks while pres
   const tieredExp = buildTileNearGeometryBundle(
     tieredTile, tieredGrid, tileSize, tSpacing,
     { north: null, south: null, west: null, east: null, nw: null, ne: null, sw: null, se: null },
-    null, undefined, null, 'clasico', false, true
+    null, undefined, null, 'clasico', false
   );
   assert.ok(
     countFootpathTrisInBox(tieredExp.footpaths, -38, -22, 4.0, 7.8) > 0,
@@ -976,13 +958,9 @@ test('experimental mode suppresses duplicate parallel cls=5 sidewalks while pres
   const streamer = makeDiskStreamer();
   for (const [key, sepOsmId] of [['9_64', 1512349999], ['9_65', 1503819939]] as const) {
     const t = await loadTileWithNeighbors(streamer, key);
-    const c = buildTileNearGeometryBundle(
-      t.tile, t.grid, t.manifest.tileSize, t.manifest.heightSpacing,
-      t.neighbors, t.graph, t.neighborTiles, null, 'clasico', false, false, false, true
-    );
     const e = buildTileNearGeometryBundle(
       t.tile, t.grid, t.manifest.tileSize, t.manifest.heightSpacing,
-      t.neighbors, t.graph, t.neighborTiles, null, 'clasico', false, true
+      t.neighbors, t.graph, t.neighborTiles, null, 'clasico', false
     );
     const dupRoad = t.tile.renderRoads.find((r) => r.osmId === 1503819924 && r.roadClass === 5);
     assert.ok(dupRoad, `Expected duplicate footpath 1503819924 in ${key}`);
@@ -1021,16 +999,16 @@ test('experimental mode suppresses duplicate parallel cls=5 sidewalks while pres
     const np = sepRoad.ptsDm.length >> 1;
     // Note: in 9_64, 1512349999 seg 11 runs 0.6 deg parallel overlapping Carrera 50's sidewalk (curb=2.74 m),
     // so only genuinely separated segments (3..10 in 9_64, all emitted segs in 9_65) must remain untouched.
+    const minSeg = key === '9_64' && sepOsmId === 1512349999 ? 3 : 0;
     const maxSeg = key === '9_64' && sepOsmId === 1512349999 ? np - 2 : np - 1;
-    for (let i = 0; i < maxSeg; i++) {
+    for (let i = minSeg; i < maxSeg; i++) {
       const smx: number = (sepRoad.ptsDm[i * 2] + sepRoad.ptsDm[(i + 1) * 2]) * 0.05;
       const smz: number = (sepRoad.ptsDm[i * 2 + 1] + sepRoad.ptsDm[(i + 1) * 2 + 1]) * 0.05;
-      const cPresent: boolean = countFootpathTrisInRadius(c.footpaths, smx, smz, 0.8) > 0;
       const ePresent: boolean = countFootpathTrisInRadius(e.footpaths, smx, smz, 0.8) > 0;
       assert.equal(
         ePresent,
-        cPresent,
-        `Expected separate footpath ${sepOsmId} seg ${i} in ${key} to keep identical presence`
+        true,
+        `Expected separate footpath ${sepOsmId} seg ${i} in ${key} to remain present`
       );
     }
   }
@@ -1066,19 +1044,13 @@ test('8. experimental mode eliminates sudden height cliff jumps on split-grade h
   };
 
   const t1060 = await loadTileWithNeighbors(streamer, '10_60');
-  const cls1060 = buildTileNearGeometryBundle(
-    t1060.tile, t1060.grid, t1060.manifest.tileSize, t1060.manifest.heightSpacing,
-    t1060.neighbors, t1060.graph, t1060.neighborTiles, null, 'clasico', false, false, false, true
-  );
   const exp1060 = buildTileNearGeometryBundle(
     t1060.tile, t1060.grid, t1060.manifest.tileSize, t1060.manifest.heightSpacing,
-    t1060.neighbors, t1060.graph, t1060.neighborTiles, null, 'clasico', false, true
+    t1060.neighbors, t1060.graph, t1060.neighborTiles, null, 'clasico', false
   );
 
-  // Troncal de Occidente 1391738160: classic had 149.7% / 4.64 m cliff; exp must transition smoothly
-  const c160 = profileStats(cls1060.solvedRoadProfilesByOsmId?.[1391738160]);
+  // Troncal de Occidente 1391738160: default must transition smoothly
   const e160 = profileStats(exp1060.solvedRoadProfilesByOsmId?.[1391738160]);
-  assert.ok(c160.maxSlopePct > 100, `Expected classic 1391738160 spike baseline > 100%, got ${c160.maxSlopePct.toFixed(1)}%`);
   assert.ok(e160.maxSlopePct <= 26, `Expected exp 1391738160 maxSlope <= 26%, got ${e160.maxSlopePct.toFixed(1)}%`);
   assert.ok(e160.maxStepDy <= 1.2, `Expected exp 1391738160 maxStepDy <= 1.2 m, got ${e160.maxStepDy.toFixed(2)} m`);
   assert.ok(e160.maxSlopeDeltaPct <= 8, `Expected exp 1391738160 maxSlopeDelta <= 8%, got ${e160.maxSlopeDeltaPct.toFixed(1)}%`);
@@ -1089,8 +1061,6 @@ test('8. experimental mode eliminates sudden height cliff jumps on split-grade h
   assert.ok(e161_60.maxSlopeDeltaPct <= 8, `Expected exp 10_60 1391738161 maxSlopeDelta <= 8%, got ${e161_60.maxSlopeDeltaPct.toFixed(1)}%`);
 
   // Steep wall-clamped road 1017072745 (c4) in 10_60: stay bounded to raw terrain so walls don't blow up to 16.5 m
-  const c745 = profileStats(cls1060.solvedRoadProfilesByOsmId?.[1017072745]);
-  assert.ok(c745.maxSlopePct > 150, `Expected classic 1017072745 spike baseline > 150%, got ${c745.maxSlopePct.toFixed(1)}%`);
   let maxWall1060 = 0;
   for (const wp of exp1060.retainingWallPolylines ?? []) {
     for (let i = 0; i < wp.xs.length; i++) {
@@ -1114,7 +1084,7 @@ test('8. experimental mode eliminates sudden height cliff jumps on split-grade h
   const t1059 = await loadTileWithNeighbors(streamer, '10_59');
   const exp1059 = buildTileNearGeometryBundle(
     t1059.tile, t1059.grid, t1059.manifest.tileSize, t1059.manifest.heightSpacing,
-    t1059.neighbors, t1059.graph, t1059.neighborTiles, null, 'clasico', false, true
+    t1059.neighbors, t1059.graph, t1059.neighborTiles, null, 'clasico', false
   );
   const e161_59 = profileStats(exp1059.solvedRoadProfilesByOsmId?.[1391738161]);
   assert.ok(e161_59.maxSlopePct <= 25, `Expected exp 10_59 1391738161 maxSlope <= 25%, got ${e161_59.maxSlopePct.toFixed(1)}%`);
@@ -1127,7 +1097,7 @@ test('9. experimental mode keeps slope limiter within terrain envelope to preven
   const t1061 = await loadTileWithNeighbors(streamer, '10_61');
   const exp1061 = buildTileNearGeometryBundle(
     t1061.tile, t1061.grid, t1061.manifest.tileSize, t1061.manifest.heightSpacing,
-    t1061.neighbors, t1061.graph, t1061.neighborTiles, null, 'clasico', false, true
+    t1061.neighbors, t1061.graph, t1061.neighborTiles, null, 'clasico', false
   );
 
   // Road 938694529 must not be dragged -11 m below raw terrain by the longitudinal slope limiter
@@ -1183,7 +1153,7 @@ test('10. experimental mode balances secondary hillside road retaining walls to 
   const t1060 = await loadTileWithNeighbors(streamer, '10_60');
   const exp1060 = buildTileNearGeometryBundle(
     t1060.tile, t1060.grid, t1060.manifest.tileSize, t1060.manifest.heightSpacing,
-    t1060.neighbors, t1060.graph, t1060.neighborTiles, null, 'clasico', false, true
+    t1060.neighbors, t1060.graph, t1060.neighborTiles, null, 'clasico', false
   );
 
   const rw = exp1060.retainingWalls;
@@ -1216,7 +1186,7 @@ test('11. experimental mode reconciles cut walls to graded terrain and sanitizes
     const t = await loadTileWithNeighbors(streamer, key);
     const exp = buildTileNearGeometryBundle(
       t.tile, t.grid, t.manifest.tileSize, t.manifest.heightSpacing,
-      t.neighbors, t.graph, t.neighborTiles, null, 'clasico', false, true
+      t.neighbors, t.graph, t.neighborTiles, null, 'clasico', false
     );
     const gGrid: DecodedHeightGrid = { ...t.grid, heightsY: exp.gradedHeightsY };
     const walls = exp.retainingWallPolylines ?? [];
@@ -1262,7 +1232,7 @@ test('12. experimental mode preserves bridge approach road stubs and transitions
 
   const exp = buildTileNearGeometryBundle(
     t962.tile, t962.grid, t962.manifest.tileSize, t962.manifest.heightSpacing,
-    t962.neighbors, t962.graph, t962.neighborTiles, null, 'clasico', false, true
+    t962.neighbors, t962.graph, t962.neighborTiles, null, 'clasico', false
   );
   const cx = t962.tile.centerX;
   const cz = t962.tile.centerZ;
@@ -1271,12 +1241,7 @@ test('12. experimental mode preserves bridge approach road stubs and transitions
   const farX = -5135.87 - cx;
   const farZ = 13422.83 - cz;
 
-  // Classic mode stays unaffected (sanity check that both builds succeed and exp differs)
-  const cls = buildTileNearGeometryBundle(
-    t962.tile, t962.grid, t962.manifest.tileSize, t962.manifest.heightSpacing,
-    t962.neighbors, t962.graph, t962.neighborTiles, null, 'clasico', false, false, false, true
-  );
-  assert.ok(cls.roads && exp.roads, 'Expected roads geometry in both classic and experimental 9_62');
+  assert.ok(exp.roads, 'Expected roads geometry in 9_62');
   assert.ok(exp.sidewalks && exp.bridges, 'Expected sidewalks and bridges geometry in exp 9_62');
 
   // 1) Near-end gap between bridge 406657856 and junction j_314356 must be closed by upward road triangles
@@ -1386,7 +1351,7 @@ test('13. experimental mode isolates cross-layer corridors and smoothly transiti
 
   const exp = buildTileNearGeometryBundle(
     t1063.tile, t1063.grid, t1063.manifest.tileSize, t1063.manifest.heightSpacing,
-    t1063.neighbors, t1063.graph, t1063.neighborTiles, null, 'clasico', false, true
+    t1063.neighbors, t1063.graph, t1063.neighborTiles, null, 'clasico', false
   );
 
   // 1) 1497243844 (L=0, w=8.4) -> 1391736773 (L=0, w=14.0) at (87.6, 33.0)
@@ -1515,8 +1480,7 @@ test('14. experimental mode prevents border junction width inflation, post-cut k
     d62.neighborTiles,
     null,
     'clasico',
-    false,
-    true
+    false
   );
   const b63 = buildTileNearGeometryBundle(
     d63.tile,
@@ -1528,8 +1492,7 @@ test('14. experimental mode prevents border junction width inflation, post-cut k
     d63.neighborTiles,
     null,
     'clasico',
-    false,
-    true
+    false
   );
   const j62 = b62.junctions?.find((j) => j.id === 'j_9846');
   const j63 = b63.junctions?.find((j) => j.id === 'j_9846');
@@ -1605,8 +1568,7 @@ test('15. experimental mode preserves cross-street 406666820, eliminates diagona
     s.neighborTiles,
     null,
     'clasico',
-    false,
-    true
+    false
   );
 
   assert.ok(
@@ -1722,8 +1684,7 @@ test('16. experimental mode harmonizes tight at-grade intersection clusters symm
     t20.neighborTiles,
     null,
     'clasico',
-    false,
-    true
+    false
   );
   const b19 = buildTileNearGeometryBundle(
     t19.tile,
@@ -1735,8 +1696,7 @@ test('16. experimental mode harmonizes tight at-grade intersection clusters symm
     t19.neighborTiles,
     null,
     'clasico',
-    false,
-    true
+    false
   );
 
   // 1) All shared junctions in the Av. 80 / Calle 76 complex must agree symmetrically across the 19_22 <-> 20_22 border

@@ -85,14 +85,6 @@ function getArgValue(args: string[], prefix: string): string | null {
   return null;
 }
 
-function parseBoolArg(args: string[], name: string, fallback: boolean): boolean {
-  if (args.includes(`--no-${name}`)) return false;
-  const v = getArgValue(args, `--${name}=`);
-  if (v !== null) return v !== 'false' && v !== '0';
-  if (args.includes(`--${name}`)) return true;
-  return fallback;
-}
-
 function parseKey(key: string): [number, number] {
   const i = key.indexOf('_');
   return [Number(key.slice(0, i)), Number(key.slice(i + 1))];
@@ -118,8 +110,7 @@ const packAwareDiskFetch = createPackAwareFetchBytes(async (url) => {
 });
 
 const offRingCache = new Map<string, { tile: TileData; grid: DecodedHeightGrid }>();
-const bridgeCacheClassic = new Map<string, SolvedBridgeGroup>();
-const bridgeCacheExp = new Map<string, SolvedBridgeGroup>();
+const bridgeCache = new Map<string, SolvedBridgeGroup>();
 
 async function loadRawTileAndGrid(
   streamer: TileStreamer,
@@ -161,8 +152,7 @@ async function buildBridgeCtx(
   tile: TileData,
   grid: DecodedHeightGrid,
   neighbors: NeighborHeightGrids,
-  neighborTiles: NeighborTileData,
-  experimental: boolean
+  neighborTiles: NeighborTileData
 ): Promise<BridgeWorldContext | null> {
   const nDirs: Array<keyof NeighborTileData & keyof NeighborHeightGrids> = [
     'north', 'south', 'west', 'east', 'nw', 'ne', 'sw', 'se',
@@ -211,18 +201,17 @@ async function buildBridgeCtx(
       });
     }
   }
-  const cache = experimental ? bridgeCacheExp : bridgeCacheClassic;
-  while (cache.size > BRIDGE_GROUP_CACHE_MAX_ENTRIES) {
-    const oldest = cache.keys().next().value;
+  while (bridgeCache.size > BRIDGE_GROUP_CACHE_MAX_ENTRIES) {
+    const oldest = bridgeCache.keys().next().value;
     if (oldest === undefined) break;
-    cache.delete(oldest);
+    bridgeCache.delete(oldest);
   }
   return {
     tiles: tilesMap,
     tileSizeM: ts,
     heightSpacingM: m.heightSpacing,
     globalGraph: streamer.getGraph(),
-    groupCache: cache,
+    groupCache: bridgeCache,
   };
 }
 
@@ -233,7 +222,6 @@ async function main(): Promise<void> {
   const noUpdateState = args.includes('--no-update-state');
   const loteId = getArgValue(args, '--lote=');
   const tilesArg = getArgValue(args, '--tiles=');
-  const experimental = parseBoolArg(args, 'experimental', true);
   const maxHallazgos = Math.max(1, Number(getArgValue(args, '--max-hallazgos=') ?? '120'));
   const outOverride = getArgValue(args, '--out=');
 
@@ -286,7 +274,7 @@ async function main(): Promise<void> {
     label = `tiles_${targetTiles.join('-')}`;
   } else {
     console.error(
-      'Uso: npx --yes tsx tools/tester-conduccion/run.ts (--siguiente | --sync-cobertura | --lote=<id> | --tiles=a,b) [--experimental] [--max-hallazgos=120] [--out=<ruta>] [--no-update-state]'
+      'Uso: npx --yes tsx tools/tester-conduccion/run.ts (--siguiente | --sync-cobertura | --lote=<id> | --tiles=a,b) [--max-hallazgos=120] [--out=<ruta>] [--no-update-state]'
     );
     process.exit(1);
   }
@@ -295,9 +283,7 @@ async function main(): Promise<void> {
     ? path.resolve(ROOT, outOverride)
     : path.join(HALLAZGOS_DIR, `${label}.json`);
 
-  if (experimental) {
-    await ensureClipperWasmNode();
-  }
+  await ensureClipperWasmNode();
 
   const streamer = makeStreamer();
   await streamer.init();
@@ -354,8 +340,7 @@ async function main(): Promise<void> {
       tile,
       grid,
       neighbors,
-      neighborTiles,
-      experimental
+      neighborTiles
     );
     const bundle = buildTileNearGeometryBundle(
       tile,
@@ -367,8 +352,7 @@ async function main(): Promise<void> {
       neighborTiles,
       bridgeCtx,
       'clasico',
-      false,
-      experimental
+      false
     );
     const res = analyzeTileBundle(tile, bundle, ts, {
       stepM: 0.5,
@@ -405,7 +389,7 @@ async function main(): Promise<void> {
   const duracionS = Math.round((performance.now() - startedAt) / 100) / 10;
   const payload: LoteReportPayload = {
     lote: label,
-    experimental,
+    experimental: true,
     version_generador: GEOMETRY_GENERATOR_VERSION,
     fecha: new Date().toISOString(),
     tiles_escaneados: perTileStats.length,
@@ -434,7 +418,7 @@ async function main(): Promise<void> {
   fs.writeFileSync(outPath, JSON.stringify(payload, null, 2) + '\n', 'utf8');
 
   console.log(
-    `[tester-conduccion] ${label} exp=${experimental ? 1 : 0} gen=${GEOMETRY_GENERATOR_VERSION} ` +
+    `[tester-conduccion] ${label} gen=${GEOMETRY_GENERATOR_VERSION} ` +
       `tiles=${perTileStats.length} vias=${payload.vias_total} senderos=${payload.senderos_total} ` +
       `aceras=${payload.aceras_muestreadas_total} mVeh=${payload.muestras_total} mPeat=${payload.muestras_peaton_total} ` +
       `dur=${duracionS}s | total=${dedupedAll.length} (crit=${criticas} alta=${altas} med=${medias})`
