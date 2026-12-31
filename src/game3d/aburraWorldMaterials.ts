@@ -123,8 +123,8 @@ export function createAburraWorldMaterials(
         roughness: 0.92,
         metalness: 0.0,
         polygonOffset: true,
-        polygonOffsetFactor: 4,
-        polygonOffsetUnits: 4,
+        polygonOffsetFactor: 9,
+        polygonOffsetUnits: 9,
       }),
       { cavityAo: 0.24, vertexAoIndirectBoost: 0.28, nightBlendUniform, lampLightmap: lampLightmapUniforms }
     )
@@ -140,8 +140,8 @@ export function createAburraWorldMaterials(
       roughness: 0.92,
       metalness: 0.0,
       polygonOffset: true,
-      polygonOffsetFactor: 4,
-      polygonOffsetUnits: 4,
+      polygonOffsetFactor: 9,
+      polygonOffsetUnits: 9,
     })
   );
 
@@ -158,8 +158,8 @@ export function createAburraWorldMaterials(
         metalness: 0.02,
         envMapIntensity: 0.20,
         polygonOffset: true,
-        polygonOffsetFactor: -4,
-        polygonOffsetUnits: -4,
+        polygonOffsetFactor: 2,
+        polygonOffsetUnits: 2,
       }),
       {
         cavityAo: 0.20,
@@ -187,8 +187,8 @@ export function createAburraWorldMaterials(
         metalness: 0.02,
         envMapIntensity: 0.20,
         polygonOffset: true,
-        polygonOffsetFactor: -6,
-        polygonOffsetUnits: -6,
+        polygonOffsetFactor: 1,
+        polygonOffsetUnits: 1,
       }),
       {
         cavityAo: 0.20,
@@ -210,8 +210,8 @@ export function createAburraWorldMaterials(
         roughness: 0.72,
         metalness: 0.0,
         polygonOffset: true,
-        polygonOffsetFactor: -8,
-        polygonOffsetUnits: -8,
+        polygonOffsetFactor: 0.5,
+        polygonOffsetUnits: 1,
       }),
       {
         cavityAo: 0.08,
@@ -234,8 +234,8 @@ export function createAburraWorldMaterials(
         roughness: 0.88,
         metalness: 0.04,
         polygonOffset: true,
-        polygonOffsetFactor: -2,
-        polygonOffsetUnits: -2,
+        polygonOffsetFactor: 4,
+        polygonOffsetUnits: 4,
       }),
       {
         cavityAo: 0.28,
@@ -377,8 +377,8 @@ export function createAburraWorldMaterials(
         roughness: 0.95,
         metalness: 0.0,
         polygonOffset: true,
-        polygonOffsetFactor: 2,
-        polygonOffsetUnits: 2,
+        polygonOffsetFactor: 7,
+        polygonOffsetUnits: 7,
       }),
       { cavityAo: 0.20, vertexAoIndirectBoost: 0.24, nightBlendUniform, lampLightmap: lampLightmapUniforms }
     )
@@ -397,8 +397,8 @@ export function createAburraWorldMaterials(
         roughness: 0.93,
         envMapIntensity: 0.16,
         polygonOffset: true,
-        polygonOffsetFactor: -1,
-        polygonOffsetUnits: -1,
+        polygonOffsetFactor: 5,
+        polygonOffsetUnits: 5,
       }),
       { cavityAo: 0.24, vertexAoIndirectBoost: 0.3, nightBlendUniform, lampLightmap: lampLightmapUniforms }
     )
@@ -418,8 +418,8 @@ export function createAburraWorldMaterials(
         metalness: 0.0,
         envMapIntensity: 0.16,
         polygonOffset: true,
-        polygonOffsetFactor: -3,
-        polygonOffsetUnits: -3,
+        polygonOffsetFactor: 3,
+        polygonOffsetUnits: 3,
       }),
       { cavityAo: 0.30, vertexAoIndirectBoost: 0.45, nightBlendUniform, lampLightmap: lampLightmapUniforms }
     )
@@ -674,8 +674,8 @@ export function createAburraWorldMaterials(
       opacity: 0.80,
       depthWrite: false,
       polygonOffset: true,
-      polygonOffsetFactor: -1,
-      polygonOffsetUnits: -1,
+      polygonOffsetFactor: 5,
+      polygonOffsetUnits: 5,
     })
   );
   water.onBeforeCompile = (shader) => {
@@ -827,8 +827,8 @@ export function createAburraWorldMaterials(
       vertexColors: true,
       map: textures.grassMap,
       polygonOffset: true,
-      polygonOffsetFactor: 2,
-      polygonOffsetUnits: 2,
+      polygonOffsetFactor: 7,
+      polygonOffsetUnits: 7,
     })
   );
   const midPlazas = track(
@@ -837,8 +837,8 @@ export function createAburraWorldMaterials(
       vertexColors: true,
       map: textures.cobbleMap,
       polygonOffset: true,
-      polygonOffsetFactor: -1,
-      polygonOffsetUnits: -1,
+      polygonOffsetFactor: 5,
+      polygonOffsetUnits: 5,
     })
   );
   const midSidewalks = track(
@@ -847,8 +847,8 @@ export function createAburraWorldMaterials(
       vertexColors: true,
       map: textures.cobbleMap,
       polygonOffset: true,
-      polygonOffsetFactor: -3,
-      polygonOffsetUnits: -3,
+      polygonOffsetFactor: 3,
+      polygonOffsetUnits: 3,
     })
   );
   const midRoads = track(
@@ -857,8 +857,8 @@ export function createAburraWorldMaterials(
       vertexColors: true,
       map: textures.asphaltMap,
       polygonOffset: true,
-      polygonOffsetFactor: -4,
-      polygonOffsetUnits: -4,
+      polygonOffsetFactor: 2,
+      polygonOffsetUnits: 2,
     })
   );
   const midIntersections = track(
@@ -867,8 +867,8 @@ export function createAburraWorldMaterials(
       vertexColors: true,
       map: textures.asphaltPlainMap,
       polygonOffset: true,
-      polygonOffsetFactor: -6,
-      polygonOffsetUnits: -6,
+      polygonOffsetFactor: 1,
+      polygonOffsetUnits: 1,
     })
   );
   const midRoadMarkings = track(
@@ -876,8 +876,8 @@ export function createAburraWorldMaterials(
       color: 0xffffff,
       vertexColors: true,
       polygonOffset: true,
-      polygonOffsetFactor: -8,
-      polygonOffsetUnits: -8,
+      polygonOffsetFactor: 0.5,
+      polygonOffsetUnits: 1,
     })
   );
   const midBridges = track(
@@ -886,8 +886,8 @@ export function createAburraWorldMaterials(
       vertexColors: true,
       map: textures.asphaltPlainMap,
       polygonOffset: true,
-      polygonOffsetFactor: -2,
-      polygonOffsetUnits: -2,
+      polygonOffsetFactor: 4,
+      polygonOffsetUnits: 4,
     })
   );
   const midRetainingWalls = track(
@@ -916,8 +916,8 @@ export function createAburraWorldMaterials(
       emissive: 0x062d38,
       emissiveIntensity: 0.2,
       polygonOffset: true,
-      polygonOffsetFactor: -1,
-      polygonOffsetUnits: -1,
+      polygonOffsetFactor: 5,
+      polygonOffsetUnits: 5,
     })
   );
 

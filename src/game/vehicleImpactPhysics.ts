@@ -2980,6 +2980,7 @@ export function stepPlayerKnockdown(
         player.swimming = true;
         player.waterDepth = wSample.depth;
         player.verticalY = Math.max(0, wSample.depth - 1.08);
+        player.bodyY = undefined;
         player.verticalVel = -1.0;
         return false;
       }
@@ -2997,6 +2998,7 @@ export function stepPlayerKnockdown(
     const active = stepEuphoriaBody(player, dt, bounds, pushPointOutOfWorld, player.hp > 0);
     if (!active) {
       player.knockTimer = 0;
+      player.bodyY = undefined;
       return false;
     }
     if (player.euphoria.phase === 'tumble' || player.euphoria.phase === 'airborne') {

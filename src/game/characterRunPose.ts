@@ -1,5 +1,6 @@
 import { clamp01 } from './mathUtils';
 export interface CharacterRunPoseOutput {
+  bodyPosX?: number;
   bodyPosY: number;
   bodyRotX: number;
   bodyRotY: number;

@@ -126,6 +126,8 @@ export interface JumpPoseScratch {
   landImpact: number;
   mode: 'standing' | 'moving';
   windup01: number;
+  landRoll: boolean;
+  landRollSide: 1 | -1 | undefined;
 }
 
 export interface SceneSyncContext {
@@ -216,7 +218,9 @@ export interface SceneSyncContext {
     charZ: number,
     heading: number,
     speedHint?: number,
-    walkPhase?: number
+    walkPhase?: number,
+    allowStairArms?: boolean,
+    flatSupportY?: number
   ) => void;
   getOrCreatePedFootIK: (ped: Pedestrian) => ProceduralFootIKState;
   sampleGroundSlopeAlongHeading: (x: number, z: number, heading: number) => number;
@@ -1998,6 +2002,9 @@ export function syncEntitiesToScene(
       _playerJumpPoseScratch.landImpact = player.jumpLandImpact ?? 0;
       _playerJumpPoseScratch.mode = player.jumpMode ?? 'standing';
       _playerJumpPoseScratch.windup01 = windup01;
+      const rollingNow = Boolean(player.jumpLandRoll) && (player.jumpLandTimer ?? 0) > 0.01 && airJumpY <= 0.05;
+      _playerJumpPoseScratch.landRoll = rollingNow;
+      _playerJumpPoseScratch.landRollSide = rollingNow ? (player.jumpLandRollSide ?? player.jumpLeadSide ?? 1) : undefined;
       const inAirNow =
         airJumpY > 0.05 || (_playerJumpPoseScratch.verticalVel > 0.6 && airJumpY > 0.01);
       stepJumpDynamics(_playerJumpDyn, {
@@ -2011,13 +2018,17 @@ export function syncEntitiesToScene(
         landImpact: _playerJumpPoseScratch.landImpact,
         mode: _playerJumpPoseScratch.mode,
         windup01: _playerJumpPoseScratch.windup01,
+        landRoll: rollingNow,
       });
       stepLocomotionDynamics(_playerLocoDyn, {
         dt,
         speed: player.speed,
         heading: player.heading,
         walkPhase: player.walkPhase,
-        groundSlope: sampleGroundSlopeAlongHeading(px, pz, player.heading),
+        groundSlope:
+          player.supportTopY !== undefined
+            ? 0
+            : sampleGroundSlopeAlongHeading(px, pz, player.heading),
         stamina01: Math.max(0, Math.min(1, (player.stamina ?? 100) / 100)),
         airborne: airJumpY > 0.05,
         anticipation01: _playerPaceTransition.anticipation01,
@@ -2194,7 +2205,7 @@ export function syncEntitiesToScene(
         playerZ: pz,
         target: zLookTarget,
       });
-      if (_playerZHeadLookState.weight > 0.002) {
+      if (_playerZHeadLookState.weight > 0.002 && !rollingNow) {
         const w = _playerZHeadLookState.weight;
         playerRig.headPivot.rotation.y =
           playerRig.headPivot.rotation.y * (1 - w) + _playerZHeadLookState.headYaw * w;
@@ -2206,17 +2217,27 @@ export function syncEntitiesToScene(
       // Skip IK override during dynamic lateral strafe/backpedal while aiming so directional leg motion stays vivid.
       const dynamicAimLegsActive =
         aimStrafing && (pMoveFwd < 0.82 || Math.abs(pMoveRight) > 0.25);
-      if (jumpY <= 0.05 && !dynamicAimLegsActive) {
+      if (airJumpY <= 0.05 && !dynamicAimLegsActive && !rollingNow) {
+        const allowStairArms =
+          !playerHasPistol &&
+          !playerThrowableKind &&
+          !_meleeCombatState.isGuarding &&
+          !_meleeCombatState.inCombat &&
+          _meleeCombatState.swingTimer <= 0;
+        const footSupportY = player.supportTopY;
+        const footBaseY = footSupportY !== undefined ? footSupportY : pSurfY;
         updateCharacterFootIK(
           playerRig,
           _playerFootIK,
           dt,
           px,
-          pSurfY,
+          footBaseY,
           pz,
           player.moveHeading ?? player.heading,
           player.speed,
-          player.walkPhase
+          player.walkPhase,
+          allowStairArms,
+          footSupportY
         );
       } else {
         resetProceduralFootIKState(_playerFootIK);

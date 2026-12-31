@@ -787,6 +787,45 @@ test('camera: walking toward camera on foot (S / stick down) never spins or flip
     );
   }
   assert.ok(Math.abs(orbitFwd) < 0.25, `Expected stale orbit offset to decay, got ${orbitFwd}`);
+
+  // Case 4: ±PI seam (state.yaw=0, userOrbitOffset=+3.08, heading=-3.10) must NEVER double-spin or whip
+  for (let yi = -6; yi <= 6; yi++) {
+    const yaw0 = (yi / 6) * Math.PI;
+    for (let oi = -12; oi <= 12; oi++) {
+      const orbit0 = (oi / 12) * Math.PI;
+      const eff0 = normalizeAngle(yaw0 + orbit0);
+      for (const rel of [-0.9, -0.1, 0, 0.1, 0.9]) {
+        const camSeam = createChaseCameraState(yaw0);
+        camSeam.initialized = true;
+        const out = stepChaseCamera(camSeam, {
+          targetX: 0,
+          targetY: 0,
+          targetZ: 0,
+          heading: normalizeAngle(eff0 + rel),
+          speed: 3.0,
+          lateralSpeed: 0,
+          inVehicle: false,
+          isMoto: false,
+          preset: 'chase',
+          userOrbitOffset: orbit0,
+          cameraPitch: 0.2,
+          orbitIdleTime: 2.5,
+          onFootMoveFwd: 1,
+          draggingLook: false,
+          trauma: 0,
+          timeSec: 0,
+          dt: 1 / 60,
+          groundHeightFn: () => 0,
+          disableWallCollision: true,
+        });
+        const dEff = Math.abs(normalizeAngle(out.effectiveYaw - eff0));
+        assert.ok(
+          dEff < 0.04,
+          `Camera whipped across ±PI seam: yaw0=${yaw0.toFixed(2)} orbit0=${orbit0.toFixed(2)} rel=${rel} dEff=${(dEff * 180 / Math.PI).toFixed(2)}deg/frame`
+        );
+      }
+    }
+  }
 });
 
 function makeMockGamepad(overrides: Partial<GamepadLike> = {}): GamepadLike {

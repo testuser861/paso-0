@@ -10,7 +10,7 @@ import {
 } from './characterJumpPose';
 import { createCharacterRunPoseScratch } from './characterRunPose';
 import { createInitialPlayer } from './worldInit.ts';
-import { stepPlayerOnFoot } from './physics.ts';
+import { computePlayerFallDamage, stepPlayerOnFoot } from './physics.ts';
 import { CALDAS_URBAN_BOUNDS, latLngToMetersXZ, surfaceHeightAtXZ, xToLng, zToLat } from './geo.ts';
 import type { InputSnapshot } from './types.ts';
 
@@ -485,3 +485,281 @@ test('sloped terrain rounding noise never cancels jumps or triggers false landin
   assert.ok(maxSpeed > 6.5, `player must still reach sprint speed on slopes, got ${maxSpeed}`);
 });
 
+test('parkour landing roll triggers cleanly on high drops, preserves momentum, cuts fall damage, and spins COM-centered above ground', () => {
+  // 1) Low step/hop (~1.3m, 7.8 m/s) uses clean cushion instead of an awkward full somersault
+  const lowDrop = createInitialPlayer();
+  lowDrop.heading = 0;
+  lowDrop.speed = 5.0;
+  lowDrop.verticalY = 0.08;
+  lowDrop.verticalVel = -7.8;
+  lowDrop.jumpMode = 'moving';
+  stepPlayerOnFoot(lowDrop, makeInput({ up: true }), 1 / 60, CALDAS_URBAN_BOUNDS, 0);
+  assert.equal(Boolean(lowDrop.jumpLandRoll), false, 'low hop/step drop should not force a full 360° roll');
+
+  // 2) Moving high fall (above 9.0 m/s) triggers readable agile roll without ragdolling & preserves forward speed
+  const mover = createInitialPlayer();
+  mover.heading = 0;
+  mover.speed = 6.2;
+  mover.verticalY = 0.08;
+  mover.verticalVel = -10.8;
+  mover.jumpMode = 'moving';
+  mover.jumpLeadSide = 1;
+  mover.hp = 100;
+  stepPlayerOnFoot(mover, makeInput({ up: true, sprint: true }), 1 / 60, CALDAS_URBAN_BOUNDS, 0);
+  assert.equal(mover.jumpLandRoll, true, 'moving high drop should trigger parkour shoulder roll');
+  assert.equal(mover.jumpLandRollSide, 1);
+  assert.ok(
+    (mover.jumpLandDuration ?? 0) >= 0.50 && (mover.jumpLandDuration ?? 0) <= 0.66,
+    `parkour roll should be snappy yet clearly readable (got ${mover.jumpLandDuration})`
+  );
+  assert.ok(
+    mover.speed >= 5.0,
+    `parkour roll should preserve brisk forward momentum (got ${mover.speed})`
+  );
+
+  // 3) Rolling into a damaging drop halves fall damage vs raw computePlayerFallDamage
+  const rawDmg = computePlayerFallDamage(12.6, false, 0);
+  const rolled = createInitialPlayer();
+  rolled.heading = 0;
+  rolled.speed = 5.5;
+  rolled.verticalY = 0.08;
+  rolled.verticalVel = -12.6;
+  rolled.jumpMode = 'moving';
+  rolled.hp = 100;
+  stepPlayerOnFoot(rolled, makeInput({ up: true }), 1 / 60, CALDAS_URBAN_BOUNDS, 0);
+  const actualDmg = 100 - rolled.hp;
+  assert.equal(rolled.jumpLandRoll, true);
+  assert.ok(actualDmg > 0 && actualDmg < rawDmg * 0.65, `expected ~50% roll mitigation (raw=${rawDmg}, actual=${actualDmg})`);
+
+  // 4) Moving parkour roll survives 15.2 m/s without ragdoll (whereas straight standing 15.2 m/s ragdolls)
+  const hardRoll = createInitialPlayer();
+  hardRoll.heading = 0;
+  hardRoll.speed = 6.0;
+  hardRoll.verticalY = 0.08;
+  hardRoll.verticalVel = -15.2;
+  hardRoll.jumpMode = 'moving';
+  hardRoll.hp = 120;
+  stepPlayerOnFoot(hardRoll, makeInput({ up: true }), 1 / 60, CALDAS_URBAN_BOUNDS, 0);
+  assert.equal(hardRoll.jumpLandRoll, true, 'moving roll should absorb 15.2 m/s drop without ragdolling');
+  assert.equal(Boolean(hardRoll.ragdoll), false);
+
+  const hardStand = createInitialPlayer();
+  hardStand.heading = 0;
+  hardStand.speed = 0;
+  hardStand.verticalY = 0.08;
+  hardStand.verticalVel = -15.2;
+  hardStand.jumpMode = 'standing';
+  hardStand.hp = 120;
+  stepPlayerOnFoot(hardStand, makeInput(), 1 / 60, CALDAS_URBAN_BOUNDS, 0);
+  assert.ok(hardStand.ragdoll, 'standing unprepared 15.2 m/s drop should still trigger ragdoll');
+
+  // 5) Standing high drop (>= 10.6 m/s) also rolls forward to shed vertical shock & clears cleanly when finished
+  const standRoll = createInitialPlayer();
+  standRoll.heading = 0;
+  standRoll.speed = 0;
+  standRoll.verticalY = 0.08;
+  standRoll.verticalVel = -11.0;
+  standRoll.jumpMode = 'standing';
+  standRoll.hp = 100;
+  stepPlayerOnFoot(standRoll, makeInput(), 1 / 60, CALDAS_URBAN_BOUNDS, 0);
+  assert.equal(standRoll.jumpLandRoll, true);
+  assert.ok(standRoll.speed >= 3.8, `standing dive-roll should carry forward (got ${standRoll.speed})`);
+  for (let i = 0; i < 80 && (standRoll.jumpLandTimer ?? 0) > 0; i++) {
+    stepPlayerOnFoot(standRoll, makeInput(), 1 / 60, CALDAS_URBAN_BOUNDS, 0);
+  }
+  assert.equal(standRoll.jumpLandRoll, false, 'roll flag must clear cleanly once recovery completes');
+
+  // 6) Verify exact COM-centered geometry across ALL 60 angles (zero skull/shoulder/hip ground clipping!)
+  const pose = createCharacterRunPoseScratch();
+  const dyn = createJumpDynamicsState();
+  stepJumpDynamics(dyn, {
+    dt: 1 / 60,
+    inAir: true,
+    verticalVel: -9.5,
+    verticalY: 0.3,
+    speed: 6.0,
+    leadSide: 1,
+    landRecover01: 0,
+    landImpact: 0,
+    mode: 'moving',
+  });
+  stepJumpDynamics(dyn, {
+    dt: 1 / 60,
+    inAir: false,
+    verticalVel: 0,
+    verticalY: 0,
+    speed: 5.5,
+    leadSide: 1,
+    landRecover01: 0.54,
+    landImpact: 0.9,
+    mode: 'moving',
+    landRoll: true,
+  });
+
+  let minSkullWorldY = Infinity;
+  let minShoulderWorldY = Infinity;
+  let minBodyPosX = Infinity;
+  let maxBodyPosX = -Infinity;
+  let maxBodyPosY = -Infinity;
+
+  for (let i = 0; i <= 60; i++) {
+    const rec = Math.max(0.01, 1 - i / 60);
+    computeCharacterJumpPoseInPlace(
+      {
+        verticalVel: 0,
+        verticalY: 0,
+        speed: 5.5,
+        leadSide: 1,
+        landRecover01: rec,
+        landImpact: 0.9,
+        mode: 'moving',
+        landRoll: true,
+        landRollSide: 1,
+      },
+      pose
+    );
+    applyJumpDynamicsToPose(pose, dyn);
+    const th = pose.bodyRotZ;
+    const bx = pose.bodyPosX ?? 0;
+    minBodyPosX = Math.min(minBodyPosX, bx);
+    maxBodyPosX = Math.max(maxBodyPosX, bx);
+    maxBodyPosY = Math.max(maxBodyPosY, pose.bodyPosY);
+
+    // Actual rig head crown in bodyPivot local space (headPivot=1.24 + crown offset rotated by headRotZ)
+    const crownX = 0.365 * -Math.sin(pose.headRotZ);
+    const crownY = 1.24 + 0.365 * Math.cos(pose.headRotZ);
+    const skullWorldY = pose.bodyPosY + crownX * Math.sin(th) + crownY * Math.cos(th);
+    const shoulderWorldY = pose.bodyPosY + 1.18 * Math.cos(th);
+    minSkullWorldY = Math.min(minSkullWorldY, skullWorldY);
+    minShoulderWorldY = Math.min(minShoulderWorldY, shoulderWorldY);
+  }
+
+  assert.ok(
+    minSkullWorldY >= 0.0,
+    `tucked skull crown must NEVER clip underground during roll (minY=${minSkullWorldY.toFixed(3)})`
+  );
+  assert.ok(
+    minShoulderWorldY >= 0.25,
+    `shoulders must stay cleanly above concrete across the roll (minY=${minShoulderWorldY.toFixed(3)})`
+  );
+  assert.ok(
+    minBodyPosX < -0.75 && maxBodyPosX > 0.75,
+    `COM-centering bodyPosX must cancel feet-pivot whip (range=[${minBodyPosX.toFixed(2)}, ${maxBodyPosX.toFixed(2)}])`
+  );
+  assert.ok(maxBodyPosY > 1.35, `inverted roll pivot must clear full tucked height (maxY=${maxBodyPosY.toFixed(2)})`);
+
+  // At end of roll, torso completes full -2*PI forward rotation and returns centered on ground
+  computeCharacterJumpPoseInPlace(
+    {
+      verticalVel: 0,
+      verticalY: 0,
+      speed: 5.5,
+      leadSide: 1,
+      landRecover01: 0.02,
+      landImpact: 0.9,
+      mode: 'moving',
+      landRoll: true,
+      landRollSide: 1,
+    },
+    pose
+  );
+  assert.ok(Math.abs(pose.bodyRotZ + Math.PI * 2) < 0.02, `roll should finish cleanly at -2*PI (got ${pose.bodyRotZ.toFixed(3)})`);
+  assert.ok(Math.abs(pose.bodyPosX ?? 0) < 0.02, `roll should exit centered at x=0 (got ${pose.bodyPosX})`);
+  assert.ok(Math.abs(pose.bodyPosY) < 0.08, `roll should exit back flush near ground height (got ${pose.bodyPosY.toFixed(3)})`);
+});
+
+test('parkour roll preserves momentum and redirects heading smoothly while rolling', () => {
+  // 1) Redirecting 90° mid-roll without holding sprint steers heading & preserves nearly full speed
+  const p = createInitialPlayer();
+  p.heading = 0; // facing +X
+  p.speed = 7.4;
+  p.verticalY = 0.08;
+  p.verticalVel = -10.8;
+  p.jumpMode = 'moving';
+  p.jumpLeadSide = 1;
+  p.hp = 100;
+  // Touchdown heading +X
+  stepPlayerOnFoot(p, makeInput({ up: true }), 1 / 60, CALDAS_URBAN_BOUNDS, 0);
+  assert.equal(p.jumpLandRoll, true);
+  assert.ok(p.speed >= 7.39, `touchdown must keep full incoming momentum (got ${p.speed.toFixed(2)})`);
+
+  // Steer 90° sideways (right = +Z / +X relative? Use world right input with heading 0) for ~0.25s while rolling
+  for (let i = 0; i < 15; i++) {
+    stepPlayerOnFoot(p, makeInput({ right: true }), 1 / 60, CALDAS_URBAN_BOUNDS, 0);
+  }
+  assert.equal(p.jumpLandRoll, true, 'should still be mid-roll after 0.25s');
+  assert.ok(
+    Math.abs(p.heading) > 1.2,
+    `player should redirect briskly toward held direction mid-roll (heading=${p.heading.toFixed(2)} rad)`
+  );
+  assert.ok(
+    p.speed >= 6.9,
+    `redirecting mid-roll must NOT trigger pivot braking (speed=${p.speed.toFixed(2)})`
+  );
+
+  // 2) Releasing all keys mid-roll still carries momentum smoothly through the roll
+  const coaster = createInitialPlayer();
+  coaster.heading = 0;
+  coaster.speed = 7.0;
+  coaster.verticalY = 0.08;
+  coaster.verticalVel = -10.8;
+  coaster.jumpMode = 'moving';
+  coaster.hp = 100;
+  stepPlayerOnFoot(coaster, makeInput({ up: true }), 1 / 60, CALDAS_URBAN_BOUNDS, 0);
+  assert.equal(coaster.jumpLandRoll, true);
+  for (let i = 0; i < 18; i++) {
+    stepPlayerOnFoot(coaster, makeInput(), 1 / 60, CALDAS_URBAN_BOUNDS, 0);
+  }
+  assert.equal(coaster.jumpLandRoll, true, 'coaster should still be rolling at 0.30s');
+  assert.ok(
+    coaster.speed >= 6.6,
+    `releasing input during roll should preserve kinetic momentum (speed=${coaster.speed.toFixed(2)})`
+  );
+
+  // 3) Instantaneous entry: frame 0 engages 100% blend and t=0.06 is already clearly pitching forward
+  const dyn = createJumpDynamicsState();
+  stepJumpDynamics(dyn, {
+    dt: 1 / 60,
+    inAir: true,
+    verticalVel: -10.5,
+    verticalY: 0.25,
+    speed: 6.5,
+    leadSide: 1,
+    landRecover01: 0,
+    landImpact: 0,
+    mode: 'moving',
+  });
+  stepJumpDynamics(dyn, {
+    dt: 1 / 60,
+    inAir: false,
+    verticalVel: 0,
+    verticalY: 0,
+    speed: 6.5,
+    leadSide: 1,
+    landRecover01: 0.98,
+    landImpact: 0.9,
+    mode: 'moving',
+    landRoll: true,
+  });
+  assert.equal(dyn.landBlend01, 1, 'roll blend must snap to 1 on the exact touchdown frame');
+  assert.equal(dyn.airBlend01, 0, 'air blend must clear immediately on roll entry');
+  const pose = createCharacterRunPoseScratch();
+  computeCharacterJumpPoseInPlace(
+    {
+      verticalVel: 0,
+      verticalY: 0,
+      speed: 6.5,
+      leadSide: 1,
+      landRecover01: 0.94,
+      landImpact: 0.9,
+      mode: 'moving',
+      landRoll: true,
+      landRollSide: 1,
+    },
+    pose
+  );
+  assert.ok(
+    pose.bodyRotZ < -0.5,
+    `roll must already be pitching clearly forward at t=0.06 (got ${(pose.bodyRotZ * 180 / Math.PI).toFixed(1)}°)`
+  );
+});

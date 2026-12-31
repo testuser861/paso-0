@@ -625,6 +625,9 @@ export function triggerRagdoll(
     entity.euphoria.phase = 'none';
   }
   entity.verticalY = r.pelvisHeightAboveGround;
+  if (!isPedestrianEntity(entity)) {
+    entity.bodyY = baseY;
+  }
   entity.verticalVel = opts.vy;
   entity.knockVx = opts.vx;
   entity.knockVz = opts.vz;
@@ -986,6 +989,9 @@ export function stepRagdoll(
     entity.lng = clamp(xToLng(curX), bounds.west, bounds.east);
     entity.heading = r.getupHeading;
     entity.verticalY = Math.max(0, r.pos[RN_PELVIS * 3 + 1] - (curSurfY + RAGDOLL_NODE_RADIUS[RN_PELVIS]));
+    if (!isPedestrianEntity(entity)) {
+      entity.bodyY = curSurfY + entity.verticalY;
+    }
     entity.verticalVel = 0;
     entity.speed = 0;
     r.pelvisGroundY = curSurfY;
@@ -995,6 +1001,9 @@ export function stepRagdoll(
       resetRagdollState(r);
       entity.speed = isPedestrianEntity(entity) ? resolvePedWalkSpeed(entity) : 0;
       entity.verticalY = 0;
+      if (!isPedestrianEntity(entity)) {
+        entity.bodyY = curSurfY;
+      }
       entity.knockVx = 0;
       entity.knockVz = 0;
       entity.knockPitch = 0;
@@ -1494,6 +1503,9 @@ export function stepRagdoll(
   const pelVz = (pelZ - prev[RN_PELVIS * 3 + 2]) * invDt;
 
   entity.verticalY = pelAlt;
+  if (!isPedestrianEntity(entity)) {
+    entity.bodyY = pelSurfY + pelAlt;
+  }
   entity.verticalVel = pelVy;
   entity.knockVx = pelVx;
   entity.knockVz = pelVz;

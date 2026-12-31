@@ -298,6 +298,8 @@ test('computeCharacterClimbPoseInPlace scales arm reach and knee lift with heigh
   const highClimb: ClimbState = {
     ...baseClimb,
     kind: 'climb_high',
+    ledgeY: 2.25 * ENTITY_SCALE,
+    endY: 2.25 * ENTITY_SCALE,
     heightDeltaM: 2.25,
     worldHeightDeltaM: 2.25 * ENTITY_SCALE,
     elapsed: 0.16,
@@ -347,7 +349,10 @@ test('stepPlayerOnFoot climbs onto a parked car, stays supported on top, and wal
   stepPlayerOnFoot(player, makeInput({ jumpJustPressed: true }), 1 / 60, TEST_BOUNDS, Math.PI, undefined, [sedan]);
   assert.ok(player.climb, 'player should initiate climb onto car hood');
   assert.equal(player.climb.targetVehicleId, sedan.id);
-  assert.ok(player.climb.duration > 1.0, `expected unhurried climb duration > 1.0s, got ${player.climb.duration}`);
+  assert.ok(
+    player.climb.duration > 0.4 && player.climb.duration < 0.95,
+    `expected snappy mechanical climb duration (0.4..0.95s), got ${player.climb.duration}`
+  );
 
   // Advance until climb completes
   for (let i = 0; i < 240 && player.climb; i++) {
@@ -585,4 +590,136 @@ test('wall climbs stay strictly outside the obstacle face until vertical height 
   }
 });
 
+test('hand-anchored vault/climbs aim palms directly at the rim and step_up stays leg-driven', () => {
+  const pose = createCharacterRunPoseScratch();
+  const wallX = 1.0;
+
+  // step_up: legs lead and plant, arms stay low for balance (not overhead grabbing)
+  const stepClimb: ClimbState = {
+    kind: 'step_up',
+    targetType: 'collider',
+    startX: wallX - 0.50,
+    startY: 0,
+    startZ: 0,
+    approachX: wallX - 0.48,
+    approachY: 0,
+    approachZ: 0,
+    approachEndT: 0,
+    ledgeX: wallX,
+    ledgeY: 0.55,
+    ledgeZ: 0,
+    endX: wallX + 0.40,
+    endY: 0.55,
+    endZ: 0,
+    heading: 0,
+    heightDeltaM: 0.55 / ENTITY_SCALE,
+    worldHeightDeltaM: 0.55,
+    leadSide: 1,
+    elapsed: 0.14,
+    duration: 0.44,
+  };
+  const stepTraj = sampleClimbTrajectoryInPlace(stepClimb, _climbTrajScratch);
+  assert.ok(stepTraj.y <= 0.08, `step_up must keep body grounded while planting lead leg (y=${stepTraj.y})`);
+  computeCharacterClimbPoseInPlace(stepClimb, pose);
+  assert.ok(
+    pose.legRRotZ > 0.35 && pose.kneeRRotZ < -0.5,
+    `step_up lead leg should actively bend up toward the top surface (leg=${pose.legRRotZ}, knee=${pose.kneeRRotZ})`
+  );
+  assert.ok(
+    Math.max(pose.armLRotZ, pose.armRRotZ) < 0.85,
+    'step_up should use legs as base rather than grabbing overhead'
+  );
+
+  // vault_low: hands stay planted toward the ledge rim while feet remain grounded initially
+  const vaultClimb: ClimbState = {
+    ...stepClimb,
+    kind: 'vault_low',
+    approachX: wallX - 0.58,
+    ledgeY: 0.96,
+    endY: 0.96,
+    heightDeltaM: 0.96 / ENTITY_SCALE,
+    worldHeightDeltaM: 0.96,
+    elapsed: 0.12,
+    duration: 0.62,
+  };
+  const vaultTraj = sampleClimbTrajectoryInPlace(vaultClimb, _climbTrajScratch);
+  assert.ok(vaultTraj.y <= 0.04, `vault_low should keep feet grounded during hand plant (y=${vaultTraj.y})`);
+  computeCharacterClimbPoseInPlace(vaultClimb, pose);
+  assert.ok(
+    pose.armRRotZ > 0.7 && pose.armLRotZ > 0.7,
+    `vault_low palms should reach forward/up to plant on the rim (L=${pose.armLRotZ}, R=${pose.armRRotZ})`
+  );
+});
+
+test('climb realism adds asymmetric hand catch, torso counter-rotation, catch dip, and accurate gaze tracking', () => {
+  const pose = createCharacterRunPoseScratch();
+  const wallX = 1.0;
+
+  // High climb (leadSide = 1 -> right hand leads)
+  const highClimb: ClimbState = {
+    kind: 'climb_high',
+    targetType: 'collider',
+    startX: wallX - 0.62,
+    startY: 0,
+    startZ: 0,
+    approachX: wallX - 0.62,
+    approachY: 0,
+    approachZ: 0,
+    approachEndT: 0,
+    ledgeNormalX: -1,
+    ledgeNormalZ: 0,
+    ledgeX: wallX,
+    ledgeY: 1.9,
+    ledgeZ: 0,
+    endX: wallX + 0.44,
+    endY: 1.9,
+    endZ: 0,
+    heading: 0,
+    heightDeltaM: 1.9 / ENTITY_SCALE,
+    worldHeightDeltaM: 1.9,
+    leadSide: 1,
+    elapsed: 0.08,
+    duration: 1.15,
+  };
+
+  // Asymmetric catch: leading right arm reaches/plants noticeably ahead of trailing left arm
+  computeCharacterClimbPoseInPlace(highClimb, pose);
+  assert.ok(
+    pose.armRRotZ > pose.armLRotZ + 0.12,
+    `lead right arm should reach ahead of trailing left arm on catch (R=${pose.armRRotZ.toFixed(3)}, L=${pose.armLRotZ.toFixed(3)})`
+  );
+
+  // Dead-hang catch deceleration: vertical velocity slows around c ≈ 0.22 relative to initial jump impulse
+  const dt = 0.02;
+  const y0 = sampleClimbTrajectoryInPlace({ ...highClimb, elapsed: highClimb.duration * 0.08 }, _climbTrajScratch).y;
+  const y1 = sampleClimbTrajectoryInPlace({ ...highClimb, elapsed: highClimb.duration * 0.08 + dt }, _climbTrajScratch).y;
+  const y2 = sampleClimbTrajectoryInPlace({ ...highClimb, elapsed: highClimb.duration * 0.21 }, _climbTrajScratch).y;
+  const y3 = sampleClimbTrajectoryInPlace({ ...highClimb, elapsed: highClimb.duration * 0.21 + dt }, _climbTrajScratch).y;
+  const jumpVel = (y1 - y0) / dt;
+  const catchVel = (y3 - y2) / dt;
+  assert.ok(
+    catchVel < jumpVel,
+    `climb_high should absorb body weight with catch deceleration (jumpVel=${jumpVel.toFixed(2)}, catchVel=${catchVel.toFixed(2)})`
+  );
+
+  // Gaze tracking: look UP (+Z) at the high rim on jump-catch, then DOWN toward landing surface on mantle
+  computeCharacterClimbPoseInPlace({ ...highClimb, elapsed: highClimb.duration * 0.14 }, pose);
+  const catchHeadZ = pose.headRotZ;
+  assert.ok(catchHeadZ > 0.15, `expected head pitched UP toward high rim on catch (got ${catchHeadZ.toFixed(3)})`);
+
+  // Mid-climb torso counter-rotation makes the ascent fluid & human
+  computeCharacterClimbPoseInPlace({ ...highClimb, elapsed: highClimb.duration * 0.36 }, pose);
+  assert.ok(Math.abs(pose.bodyRotY) > 0.08, `expected natural torso counter-rotation mid-climb (got ${pose.bodyRotY.toFixed(3)})`);
+
+  computeCharacterClimbPoseInPlace({ ...highClimb, elapsed: highClimb.duration * 0.72 }, pose);
+  const mantleHeadZ = pose.headRotZ;
+  assert.ok(
+    mantleHeadZ < catchHeadZ - 0.25 && mantleHeadZ < 0.02,
+    `expected gaze to shift DOWN toward landing surface during mantle (catch=${catchHeadZ.toFixed(3)}, mantle=${mantleHeadZ.toFixed(3)})`
+  );
+
+  // Counter-rotation settles cleanly to 0 at completion
+  computeCharacterClimbPoseInPlace({ ...highClimb, elapsed: highClimb.duration }, pose);
+  assert.ok(Math.abs(pose.bodyRotY) < 0.01 && Math.abs(pose.headRotZ) < 0.02);
+});
 

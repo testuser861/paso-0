@@ -746,25 +746,57 @@ const PED_FOOT_IK_DIST_SQ = 42 * 42;
 const _ikBodyInvQuat = new THREE.Quaternion();
 const _ikLegQuat = new THREE.Quaternion();
 const _ikLegEuler = new THREE.Euler();
+const _ikFootQuat = new THREE.Quaternion();
+const _ikFootEuler = new THREE.Euler();
 
-function applyLegIKToRig(rig: CharacterRig, ik: ProceduralFootIKState): void {
-  rig.bodyPivot.position.y += ik.pelvisOffsetY;
-  rig.bodyPivot.rotation.x += ik.pelvisTiltX;
+function applyLegIKToRig(
+  rig: CharacterRig,
+  ik: ProceduralFootIKState,
+  allowStairArms = true
+): void {
+  rig.bodyPivot.position.y += ik.pelvisOffsetY + ik.stairBodyPosY;
+  rig.bodyPivot.rotation.x += ik.pelvisTiltX + ik.stairBodyRotX;
+  rig.bodyPivot.rotation.z += ik.stairBodyRotZ;
+  if (ik.stairStepBlend01 > 0.004) {
+    rig.headPivot.rotation.z += ik.stairHeadRotZ;
+    if (allowStairArms) {
+      rig.armL.rotation.z += ik.stairArmLBoostZ;
+      rig.armR.rotation.z += ik.stairArmRBoostZ;
+      rig.elbowL.rotation.z = Math.min(1.65, rig.elbowL.rotation.z + ik.stairElbowBoostZ);
+      rig.elbowR.rotation.z = Math.min(1.65, rig.elbowR.rotation.z + ik.stairElbowBoostZ);
+    }
+  }
   _ikBodyInvQuat.setFromEuler(rig.bodyPivot.rotation).invert();
 
   _ikLegEuler.set(ik.legL.hipRotX, 0, ik.legL.hipRotZ, 'XYZ');
   _ikLegQuat.setFromEuler(_ikLegEuler);
   rig.legL.quaternion.copy(_ikBodyInvQuat).multiply(_ikLegQuat);
   rig.kneeL.rotation.set(0, 0, ik.legL.kneeRotZ);
+  if (rig.ankleL) {
+    _ikLegEuler.set(ik.legL.hipRotX, 0, ik.legL.hipRotZ + ik.legL.kneeRotZ, 'XYZ');
+    _ikLegQuat.setFromEuler(_ikLegEuler).invert();
+    _ikFootEuler.set(ik.legL.footRotX, 0, ik.legL.footRotZ, 'XYZ');
+    _ikFootQuat.setFromEuler(_ikFootEuler);
+    rig.ankleL.quaternion.copy(_ikLegQuat).multiply(_ikFootQuat);
+  }
 
   _ikLegEuler.set(ik.legR.hipRotX, 0, ik.legR.hipRotZ, 'XYZ');
   _ikLegQuat.setFromEuler(_ikLegEuler);
   rig.legR.quaternion.copy(_ikBodyInvQuat).multiply(_ikLegQuat);
   rig.kneeR.rotation.set(0, 0, ik.legR.kneeRotZ);
+  if (rig.ankleR) {
+    _ikLegEuler.set(ik.legR.hipRotX, 0, ik.legR.hipRotZ + ik.legR.kneeRotZ, 'XYZ');
+    _ikLegQuat.setFromEuler(_ikLegEuler).invert();
+    _ikFootEuler.set(ik.legR.footRotX, 0, ik.legR.footRotZ, 'XYZ');
+    _ikFootQuat.setFromEuler(_ikFootEuler);
+    rig.ankleR.quaternion.copy(_ikLegQuat).multiply(_ikFootQuat);
+  }
 }
 
 let _footIKRefY = 0;
+let _footIKFlatSupportY: number | undefined = undefined;
 function sampleFootIKGroundY(fx: number, fz: number): number {
+  if (_footIKFlatSupportY !== undefined) return _footIKFlatSupportY;
   return surfaceHeightAtXZ(fx, fz, _footIKRefY);
 }
 
@@ -777,9 +809,12 @@ function updateCharacterFootIK(
   charZ: number,
   heading: number,
   speedHint?: number,
-  walkPhase?: number
+  walkPhase?: number,
+  allowStairArms = true,
+  flatSupportY?: number
 ): void {
   _footIKRefY = charY;
+  _footIKFlatSupportY = flatSupportY;
   stepProceduralFootIK(ik, {
     dt,
     charX,
@@ -794,7 +829,8 @@ function updateCharacterFootIK(
     speedHint,
     walkPhase,
   });
-  applyLegIKToRig(rig, ik);
+  _footIKFlatSupportY = undefined;
+  applyLegIKToRig(rig, ik, allowStairArms);
 }
 
 function getOrCreatePedFootIK(ped: Pedestrian): ProceduralFootIKState {
@@ -815,6 +851,8 @@ const _playerJumpPoseScratch = {
   landImpact: 0,
   mode: 'standing' as 'standing' | 'moving',
   windup01: 0,
+  landRoll: false,
+  landRollSide: undefined as 1 | -1 | undefined,
 };
 
 function sampleGroundSlopeAlongHeading(x: number, z: number, heading: number): number {
@@ -6038,15 +6076,24 @@ export class GameEngine {
         const focusLat = activeVeh ? activeVeh.lat : player.lat;
         const focusLng = activeVeh ? activeVeh.lng : player.lng;
         const pxz = latLngToMetersXZ(focusLat, focusLng);
-        const pgy = surfaceHeightAtXZ(pxz.x, pxz.z, activeVeh?.bodyY);
+        const pgy = surfaceHeightAtXZ(pxz.x, pxz.z, activeVeh ? activeVeh.bodyY : player.bodyY);
         const noclipActiveNow = noclipRef.current;
+        const playerBodyY =
+          player.bodyY !== undefined && Number.isFinite(player.bodyY)
+            ? player.bodyY
+            : pgy + (player.verticalY ?? 0);
+        const inRagdollNow = Boolean(!activeVeh && player.ragdoll && player.ragdoll.phase !== 'none');
+        const ragdollBaseY =
+          inRagdollNow && player.ragdoll && Number.isFinite(player.ragdoll.pos[1])
+            ? player.ragdoll.pos[1] - 0.66
+            : playerBodyY;
         const targetWorldY = noclipActiveNow
           ? activeVeh
             ? activeVeh.bodyY ?? pgy
-            : pgy + (player.verticalY ?? 0)
+            : playerBodyY
           : activeVeh
             ? Math.max(pgy, activeVeh.bodyY ?? pgy)
-            : pgy + (player.verticalY ?? 0) * 0.45;
+            : ragdollBaseY;
         _targetWorld.set(pxz.x, targetWorldY, pxz.z);
 
         let terrainSlopePitch = 0;

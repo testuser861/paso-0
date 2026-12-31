@@ -437,9 +437,11 @@ export function stepChaseCamera(
       const alignDot = Math.cos(relDiff);
       if (alignDot > 0.35) {
         const alignWeight = (alignDot - 0.35) / 0.65;
-        const headingDiff = normalizeAngle(heading - state.yaw);
-        state.yaw = normalizeAngle(state.yaw + headingDiff * (1 - Math.exp(-1.9 * alignWeight * dt)));
-        nextUserOrbitOffset = normalizeAngle(nextUserOrbitOffset * Math.exp(-2.0 * alignWeight * dt));
+        const effAlpha = 1 - Math.exp(-1.9 * alignWeight * dt);
+        // Re-base yaw directly onto the continuous shortest-arc effectiveYaw so
+        // state.yaw and userOrbitOffset can never fight or double-spin across ±PI.
+        state.yaw = normalizeAngle(effBefore + relDiff * effAlpha);
+        nextUserOrbitOffset = 0;
       }
     }
   }
@@ -596,10 +598,13 @@ export function stepChaseCamera(
     isAiming && !activeBinoculars && inVehicle && !lookBehind && preset !== 'hood' ? 1 : 0;
   state.aimBlend = expDamp(state.aimBlend, targetAimBlend, 9.0, dt);
 
-  // Gentle vertical terrain smoothing bounded within 0.75m of ground
-  state.smoothTargetY = expDamp(state.smoothTargetY, targetY, 14.0, dt);
-  if (Math.abs(state.smoothTargetY - targetY) > 0.75) {
-    state.smoothTargetY = targetY + Math.sign(state.smoothTargetY - targetY) * 0.75;
+  // Keep subtle curb micro-smoothing on foot, but never let the camera lag far behind
+  // the player vertically during jumps or fast falls so they stay centered in frame.
+  const targetYLambda = inVehicle ? 14.0 : 18.0;
+  state.smoothTargetY = expDamp(state.smoothTargetY, targetY, targetYLambda, dt);
+  const maxLagY = inVehicle ? 0.75 : 0.06;
+  if (Math.abs(state.smoothTargetY - targetY) > maxLagY) {
+    state.smoothTargetY = targetY + Math.sign(state.smoothTargetY - targetY) * maxLagY;
   }
 
   // Subtle lateral drift lag so the car slides slightly inside the frame during corners

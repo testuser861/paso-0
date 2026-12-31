@@ -466,12 +466,18 @@ function pushVehicleOutOfWorldForPassive(
 export const PLAYER_FALL_DAMAGE_MIN_SPEED_MPS = 11.0;
 export const PLAYER_FALL_RAGDOLL_AIR_TIME_SEC = 0.68;
 export const PLAYER_FALL_RAGDOLL_LAND_SPEED_MPS = 14.5;
+/** Vertical impact speed triggering a fast parkour shoulder roll when moving forward (~1.9m+ drop) */
+export const PLAYER_FALL_ROLL_MOVING_MIN_SPEED_MPS = 9.0;
+/** Vertical impact speed triggering a parkour shoulder roll even from a standing drop (~2.6m+ drop) */
+export const PLAYER_FALL_ROLL_STANDING_MIN_SPEED_MPS = 10.6;
+/** Higher forced-ragdoll impact threshold rewarded for rolling into a drop while moving */
+export const PLAYER_FALL_ROLL_RAGDOLL_SPEED_MPS = 16.2;
 /** Matches default pedestrian walk speed (`resolvePedWalkSpeed`). */
 export const PLAYER_NPC_WALK_SPEED_MPS = 1.65;
 /** Brisk walk engaged by tapping Cross/A/B once. */
 export const PLAYER_BRISK_WALK_SPEED_MPS = 3.0;
 /** Full sprint engaged by holding Cross/A/B (or L3). */
-export const PLAYER_SPRINT_SPEED_MPS = 7.8;
+export const PLAYER_SPRINT_SPEED_MPS = 8.6;
 
 export interface PlayerTurnResult {
   heading: number;
@@ -666,6 +672,8 @@ export function stepPlayerOnFoot(
     player.jumpLandTimer = 0;
     player.jumpLandDuration = 0;
     player.jumpLandImpact = 0;
+    player.jumpLandRoll = false;
+    player.jumpLandRollSide = undefined;
     player.airVx = undefined;
     player.airVz = undefined;
     player.fallTime = 0;
@@ -768,6 +776,8 @@ export function stepPlayerOnFoot(
         player.jumpLandDuration = 0;
         player.jumpLandTimer = 0;
         player.jumpLandImpact = 0;
+        player.jumpLandRoll = false;
+        player.jumpLandRollSide = undefined;
         callbacks?.onLand?.();
       }
       return;
@@ -924,6 +934,8 @@ export function stepPlayerOnFoot(
     player.jumpLandTimer = 0;
     player.jumpLandDuration = 0;
     player.jumpLandImpact = 0;
+    player.jumpLandRoll = false;
+    player.jumpLandRollSide = undefined;
     if (
       input.jumpJustPressed &&
       grounded &&
@@ -934,7 +946,7 @@ export function stepPlayerOnFoot(
       vertVel = 5.4;
       vertY = Math.max(vertY, floatVertY + 0.18);
       player.fallTime = 0;
-      player.stamina = Math.max(0, player.stamina - 5);
+      player.stamina = Math.max(0, player.stamina - 3);
       callbacks?.onJump?.();
       callbacks?.onWaterSplash?.(player.lat, player.lng, 0.68);
     } else if (vertY > floatVertY + 0.12 || vertVel > 0.5) {
@@ -1005,10 +1017,12 @@ export function stepPlayerOnFoot(
         player.jumpLandTimer = 0;
         player.jumpLandDuration = 0;
         player.jumpLandImpact = 0;
+        player.jumpLandRoll = false;
+        player.jumpLandRollSide = undefined;
         player.airVx = undefined;
         player.airVz = undefined;
         player.fallTime = 0;
-        player.stamina = Math.max(0, player.stamina - 4);
+        player.stamina = Math.max(0, player.stamina - 3);
         callbacks?.onJump?.();
         return;
       }
@@ -1040,6 +1054,8 @@ export function stepPlayerOnFoot(
       player.jumpLandTimer = 0;
       player.jumpLandDuration = 0;
       player.jumpLandImpact = 0;
+      player.jumpLandRoll = false;
+      player.jumpLandRollSide = undefined;
     }
 
     // 2) Progress grounded wind-up and fire liftoff the moment the knees extend
@@ -1083,9 +1099,11 @@ export function stepPlayerOnFoot(
           player.jumpLandTimer = 0;
           player.jumpLandDuration = 0;
           player.jumpLandImpact = 0;
+          player.jumpLandRoll = false;
+          player.jumpLandRollSide = undefined;
           vertY = 0.025;
           player.fallTime = 0;
-          player.stamina = Math.max(0, player.stamina - 6);
+          player.stamina = Math.max(0, player.stamina - 4);
           callbacks?.onJump?.();
           if (inWaterNow) {
             callbacks?.onWaterSplash?.(player.lat, player.lng, 0.55);
@@ -1105,12 +1123,25 @@ export function stepPlayerOnFoot(
         player.jumpWindupTimer = 0;
         player.jumpWindupDuration = 0;
         player.fallTime = 0;
-        const fallDmg = computePlayerFallDamage(impactSpeed, inWaterNow, waterDepth);
+        const rawFallDmg = computePlayerFallDamage(impactSpeed, inWaterNow, waterDepth);
+        const movingIntoDrop = hasMove || player.speed >= 1.8;
+        const shouldParkourRoll =
+          !inWaterNow &&
+          ((movingIntoDrop && impactSpeed >= PLAYER_FALL_ROLL_MOVING_MIN_SPEED_MPS) ||
+            (!movingIntoDrop && impactSpeed >= PLAYER_FALL_ROLL_STANDING_MIN_SPEED_MPS));
+        const ragdollThreshold =
+          shouldParkourRoll && movingIntoDrop
+            ? PLAYER_FALL_ROLL_RAGDOLL_SPEED_MPS
+            : PLAYER_FALL_RAGDOLL_LAND_SPEED_MPS;
+        const fallDmg =
+          rawFallDmg > 0 && shouldParkourRoll
+            ? Math.max(1, Math.round(rawFallDmg * (movingIntoDrop ? 0.5 : 0.65)))
+            : rawFallDmg;
         if (fallDmg > 0) {
           player.hp = Math.max(0, player.hp - fallDmg);
           player.hitFlash = 1;
           callbacks?.onFallDamage?.(impactSpeed, fallDmg);
-          if (impactSpeed >= PLAYER_FALL_RAGDOLL_LAND_SPEED_MPS || player.hp <= 0) {
+          if (impactSpeed >= ragdollThreshold || player.hp <= 0) {
             vertY = 0;
             vertVel = 0;
             player.verticalY = 0;
@@ -1118,6 +1149,8 @@ export function stepPlayerOnFoot(
             player.jumpLandTimer = 0;
             player.jumpLandDuration = 0;
             player.jumpLandImpact = 0;
+            player.jumpLandRoll = false;
+            player.jumpLandRollSide = undefined;
             player.inWater = inWaterNow;
             player.swimming = false;
             player.waterDepth = waterDepth;
@@ -1141,13 +1174,28 @@ export function stepPlayerOnFoot(
           }
         }
         const landSev = Math.min(1, Math.max(0.24, (impactSpeed - 1.2) / 7.2));
-        const isStandingLand = player.jumpMode === 'standing' && !hasMove;
-        const landDur = isStandingLand ? 0.22 + landSev * 0.16 : 0.44 + landSev * 0.20;
+        const isStandingLand = !shouldParkourRoll && player.jumpMode === 'standing' && !hasMove;
+        const landDur = shouldParkourRoll
+          ? movingIntoDrop
+            ? 0.54 + Math.min(0.10, (impactSpeed - PLAYER_FALL_ROLL_MOVING_MIN_SPEED_MPS) * 0.014)
+            : 0.58 + Math.min(0.08, (impactSpeed - PLAYER_FALL_ROLL_STANDING_MIN_SPEED_MPS) * 0.014)
+          : isStandingLand
+            ? 0.22 + landSev * 0.16
+            : 0.44 + landSev * 0.20;
         player.jumpLandImpact = landSev;
         player.jumpLandDuration = landDur;
         player.jumpLandTimer = landDur;
-        // Standing jumps absorb cleanly in place; moving jumps preserve momentum for a short run-out
-        player.speed *= hasMove ? 0.90 : isStandingLand ? 0.15 : 0.72;
+        player.jumpLandRoll = shouldParkourRoll;
+        player.jumpLandRollSide = shouldParkourRoll ? (player.jumpLeadSide ?? 1) : undefined;
+        // Standing jumps absorb cleanly in place; moving jumps keep run-out momentum;
+        // parkour rolls redirect vertical shock smoothly into agile forward travel across the pavement.
+        if (shouldParkourRoll) {
+          player.speed = movingIntoDrop
+            ? Math.max(5.4, Math.min(10.0, player.speed))
+            : 4.4;
+        } else {
+          player.speed *= hasMove ? 0.90 : isStandingLand ? 0.15 : 0.72;
+        }
         vertY = 0;
         vertVel = 0;
       } else if (vertY > 0.15 && vertVel < -1.5) {
@@ -1166,16 +1214,20 @@ export function stepPlayerOnFoot(
         if (player.jumpLandTimer === 0) {
           player.jumpLandDuration = 0;
           player.jumpLandImpact = 0;
+          player.jumpLandRoll = false;
+          player.jumpLandRollSide = undefined;
         }
       }
     }
   }
 
   const airborneOnFoot = !swimmingNow && (vertY > 0.02 || vertVel > 0);
+  const isRollingOnGround =
+    !swimmingNow && !airborneOnFoot && Boolean(player.jumpLandRoll) && (player.jumpLandTimer ?? 0) > 0;
   if (sprinting && (grounded || swimmingNow)) {
-    player.stamina = Math.max(0, player.stamina - dt * (swimmingNow ? 14 : 22));
+    player.stamina = Math.max(0, player.stamina - dt * (swimmingNow ? 7.5 : 9.5));
   } else if (!sprinting) {
-    player.stamina = Math.min(100, player.stamina + dt * 18);
+    player.stamina = Math.min(100, player.stamina + dt * 28);
   }
 
   const wadingScale = inWaterNow && !swimmingNow ? Math.max(0.54, 1 - waterDepth * 0.58) : 1.0;
@@ -1196,7 +1248,7 @@ export function stepPlayerOnFoot(
       airVz += moveZ * steerAccel * dt;
     }
     const airSpd = Math.hypot(airVx, airVz);
-    const maxAirSpd = 9.8;
+    const maxAirSpd = 10.6;
     if (airSpd > maxAirSpd) {
       const sc = maxAirSpd / airSpd;
       airVx *= sc;
@@ -1251,21 +1303,36 @@ export function stepPlayerOnFoot(
         pivotSpeedFactor = Math.max(0.84, 1 - backBlend * 0.14 - sideBlend * 0.08);
       } else {
         const desiredHeading = Math.atan2(moveZ, moveX);
-        const turnMode = swimmingNow ? 'swimming' : grounded ? 'grounded' : 'airborne';
-        const turnRes = stepPlayerHeadingTurn(
-          player.heading,
-          player.turnVel ?? 0,
-          desiredHeading,
-          player.speed,
-          dt,
-          turnMode
-        );
-        player.heading = turnRes.heading;
-        player.turnVel = turnRes.turnVel;
-        player.turnAngleDiff = turnRes.angleDiff;
-        moveAlign01 = turnRes.forwardAlign01;
-        const minPivotScale = swimmingNow ? 0.42 : 0.24;
-        pivotSpeedFactor = minPivotScale + (1 - minPivotScale) * moveAlign01;
+        if (isRollingOnGround) {
+          let diff = normalizeAngle(desiredHeading - player.heading);
+          if (Math.abs(Math.abs(diff) - Math.PI) < 0.025) {
+            diff = (player.turnVel ?? 0) < -0.05 ? -Math.abs(diff) : Math.abs(diff);
+          }
+          const maxRollTurnRate = 9.0;
+          const maxStep = maxRollTurnRate * dt;
+          const stepAng = Math.max(-maxStep, Math.min(maxStep, diff));
+          player.heading = normalizeAngle(player.heading + stepAng);
+          player.turnVel = dt > 1e-4 ? stepAng / dt : 0;
+          player.turnAngleDiff = normalizeAngle(desiredHeading - player.heading);
+          moveAlign01 = 1;
+          pivotSpeedFactor = 1;
+        } else {
+          const turnMode = swimmingNow ? 'swimming' : grounded ? 'grounded' : 'airborne';
+          const turnRes = stepPlayerHeadingTurn(
+            player.heading,
+            player.turnVel ?? 0,
+            desiredHeading,
+            player.speed,
+            dt,
+            turnMode
+          );
+          player.heading = turnRes.heading;
+          player.turnVel = turnRes.turnVel;
+          player.turnAngleDiff = turnRes.angleDiff;
+          moveAlign01 = turnRes.forwardAlign01;
+          const minPivotScale = swimmingNow ? 0.42 : 0.24;
+          pivotSpeedFactor = minPivotScale + (1 - minPivotScale) * moveAlign01;
+        }
         player.moveLocalFwd = 1;
         player.moveLocalRight = 0;
         player.moveHeading = player.heading;
@@ -1296,11 +1363,12 @@ export function stepPlayerOnFoot(
         // Skip extra damping on the exact touchdown frame because impact scaling already ran.
         if (!justLandedThisStep) {
           const isLandingCushion = (player.jumpLandTimer ?? 0) > 0;
+          const isRollCarry = isLandingCushion && Boolean(player.jumpLandRoll) && player.speed > 0.2;
           const isMovingRunout = isLandingCushion && player.jumpMode === 'moving' && player.speed > 0.2;
           const isStoppingFromRun = !isLandingCushion && player.speed > PLAYER_BRISK_WALK_SPEED_MPS + 0.35;
-          const stopDamp = isMovingRunout ? 4.2 : isStoppingFromRun ? 7.8 : landingCushionDamp;
+          const stopDamp = isRollCarry ? 0.18 : isMovingRunout ? 4.2 : isStoppingFromRun ? 7.8 : landingCushionDamp;
           const rawDelta = (targetSpeed - player.speed) * Math.min(1, dt * stopDamp);
-          const maxStopDecel = (isMovingRunout ? 12.5 : isLandingCushion ? 28.0 : isStoppingFromRun ? 19.0 : 22.0) * dt;
+          const maxStopDecel = (isRollCarry ? 0.75 : isMovingRunout ? 12.5 : isLandingCushion ? 28.0 : isStoppingFromRun ? 19.0 : 22.0) * dt;
           player.speed += Math.max(rawDelta, -maxStopDecel);
         }
       } else if (targetSpeed >= player.speed) {
@@ -1309,15 +1377,19 @@ export function stepPlayerOnFoot(
         //  - Capped longitudinal acceleration prevents instantaneous velocity spikes
         const isAcceleratingToRun = targetSpeed > PLAYER_BRISK_WALK_SPEED_MPS + 0.15;
         const accelRate = hasSprintRamp && isAcceleratingToRun
-          ? 7.4
+          ? 7.8
           : isAcceleratingToRun
-          ? 4.6
+          ? 5.4
           : fastWalkWanted
           ? 7.6
           : 9.2;
         const rawDelta = (targetSpeed - player.speed) * Math.min(1, dt * accelRate);
         const maxAccelStep = (isAcceleratingToRun ? 11.2 : 9.0) * dt;
         player.speed += Math.min(rawDelta, maxAccelStep);
+      } else if (isRollingOnGround) {
+        // Preserve full kinetic momentum throughout the roll even when redirecting or not holding sprint
+        const rawDelta = (targetSpeed - player.speed) * Math.min(1, dt * 0.25);
+        player.speed += Math.max(rawDelta, -0.9 * dt);
       } else {
         // Natural run -> jog -> walk rundown (or crisp plant-and-pivot braking during sharp reversals)
         const isSharpPivotBrake = moveAlign01 < 0.45 && player.speed > 1.2;
@@ -1327,7 +1399,7 @@ export function stepPlayerOnFoot(
         const maxDecelStep = (isSharpPivotBrake ? 16.5 : isRunningDown ? 8.8 : 9.5) * dt;
         player.speed += Math.max(rawDelta, -maxDecelStep);
       }
-    } else {
+    } else if (!justLandedThisStep) {
       player.speed += (targetSpeed - player.speed) * Math.min(1, dt * 5.5);
     }
 
@@ -1342,7 +1414,9 @@ export function stepPlayerOnFoot(
         const headX = Math.cos(player.heading);
         const headZ = Math.sin(player.heading);
         const absDiff = Math.abs(player.turnAngleDiff ?? 0);
-        const steerBlend = Math.max(0, 1 - absDiff / 0.78) * 0.38;
+        const steerBlend = isRollingOnGround
+          ? 0.55
+          : Math.max(0, 1 - absDiff / 0.78) * 0.38;
         let travelX = headX + (moveX - headX) * steerBlend;
         let travelZ = headZ + (moveZ - headZ) * steerBlend;
         const tLen = Math.hypot(travelX, travelZ) || 1;
@@ -1352,11 +1426,11 @@ export function stepPlayerOnFoot(
         stepZ = travelZ * player.speed + _playerWaterScratch.flowZ * flowSpeed;
       }
     } else if (
-      player.jumpMode === 'moving' &&
+      (player.jumpMode === 'moving' || player.jumpLandRoll) &&
       (player.jumpLandTimer ?? 0) > 0 &&
       player.speed > 0.15
     ) {
-      // Carry forward momentum along heading during the brief landing run-out steps
+      // Carry forward momentum along heading during the brief landing run-out or parkour roll
       stepX = Math.cos(player.heading) * player.speed + _playerWaterScratch.flowX * flowSpeed;
       stepZ = Math.sin(player.heading) * player.speed + _playerWaterScratch.flowZ * flowSpeed;
     } else {
@@ -1475,17 +1549,17 @@ export function stepPlayerOnFoot(
   } else {
     player.swimPhase = 0;
     if (hasMove && grounded) {
-      // Calm relaxed strolling cadence rising smoothly to athletic sprint (~11.6 rad/s ≈ 3.7 steps/s)
+      // Calm relaxed strolling cadence rising smoothly to athletic sprint (~12.4 rad/s ≈ 3.9 steps/s)
       // plus pivot stepping cadence so standing/slow 180° turns visibly step around instead of sliding
       const spdFreq =
         player.speed > 0.25
-          ? (2.9 + player.speed * 1.18) * Math.min(1, player.speed / 0.85)
+          ? (2.9 + player.speed * 1.10) * Math.min(1, player.speed / 0.85)
           : 2.2;
       const pivotStepFreq = Math.min(1, Math.abs(player.turnVel ?? 0) / 4.2) * 5.6;
-      player.walkPhase += dt * Math.min(11.6, Math.max(2.2, spdFreq, pivotStepFreq)) * wadingScale;
+      player.walkPhase += dt * Math.min(12.4, Math.max(2.2, spdFreq, pivotStepFreq)) * wadingScale;
     } else if (grounded && player.speed > 0.22) {
       // Brief decelerating catch-step keeps feet matched to stopping momentum
-      player.walkPhase += dt * Math.min(11.2, (3.2 + player.speed * 1.05) * Math.min(1, player.speed / 0.85)) * wadingScale;
+      player.walkPhase += dt * Math.min(12.0, (3.2 + player.speed * 1.00) * Math.min(1, player.speed / 0.85)) * wadingScale;
     } else {
       player.walkPhase = relaxWalkPhaseTowardNeutral(player.walkPhase, dt);
     }

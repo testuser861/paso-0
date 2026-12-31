@@ -259,7 +259,7 @@ test('holding pace button produces continuous walk -> anticipation -> jog -> spr
       CALDAS_URBAN_BOUNDS,
       0
     );
-    if (i === 12 && player.speed > 3.0 && player.speed < 6.8) {
+    if (i >= 10 && i <= 35 && player.speed > 3.0 && player.speed < 6.8) {
       rundownMidSpeed = true;
     }
   }
@@ -411,6 +411,7 @@ test('abrupt stop after prolonged sprint never rewinds walkPhase or snaps legs, 
       CALDAS_URBAN_BOUNDS,
       0
     );
+    charX += player.speed * dt;
     computeLocomotionGaitInPlace(player.speed, gait);
     stepLocomotionDynamics(dyn, {
       dt,

@@ -15,8 +15,10 @@ import {
   stepDevMenuTab,
   stepNoclipMovement,
 } from './devTools';
-import { latToZ, lngToX, surfaceHeightAtXZ } from './geo';
-import type { Pedestrian, Vehicle } from './types';
+import { createChaseCameraState, stepChaseCamera } from './camera';
+import { CALDAS_URBAN_BOUNDS, latToZ, lngToX, surfaceHeightAtXZ } from './geo';
+import { stepPlayerOnFoot } from './physics';
+import type { InputSnapshot, Pedestrian, Vehicle } from './types';
 import { createInitialPlayer } from './worldInit';
 
 test('developer menu lists all 10 game vehicles and key ñ/Ñ detection works', () => {
@@ -165,3 +167,141 @@ test('stepNoclipMovement flies freely through 3D space and exitNoclipSafely prev
   assert.equal(player.fallTime, 0);
   assert.ok(Number.isFinite(surfaceHeightAtXZ(gx, gz)));
 });
+
+test('exiting noclip from high altitude syncs player.bodyY during ragdoll fall and never teleports back up', () => {
+  const player = createInitialPlayer();
+  player.hp = 1000;
+  player.maxHp = 1000;
+  const idleInput: InputSnapshot = {
+    up: false,
+    down: false,
+    left: false,
+    right: false,
+    sprintOrBrake: false,
+    interactJustPressed: false,
+    honkJustPressed: false,
+  };
+
+  // Start high in the air as if noclip was disabled above the street
+  const startGroundY = surfaceHeightAtXZ(lngToX(player.lng), latToZ(player.lat));
+  player.verticalY = 25;
+  player.bodyY = startGroundY + 25;
+  exitNoclipSafely(player, null);
+
+  let enteredRagdoll = false;
+  let ragdollExited = false;
+  let sawLowBodyYInRagdoll = false;
+  let minBodyY = Infinity;
+  let prevBodyYAfterGround = Infinity;
+  const dt = 1 / 60;
+
+  for (let i = 0; i < 60 * 8; i++) {
+    stepPlayerOnFoot(player, idleInput, dt, CALDAS_URBAN_BOUNDS, 0);
+    const curGroundY = surfaceHeightAtXZ(lngToX(player.lng), latToZ(player.lat));
+    const effBodyY = player.bodyY ?? curGroundY + (player.verticalY ?? 0);
+    const inRagdoll = Boolean(player.ragdoll && player.ragdoll.phase !== 'none');
+
+    if (inRagdoll) {
+      enteredRagdoll = true;
+      if (effBodyY < curGroundY + 2) {
+        sawLowBodyYInRagdoll = true;
+      }
+      assert.ok(
+        effBodyY < startGroundY + 27,
+        `player.bodyY must track downward during ragdoll (got ${effBodyY.toFixed(2)})`
+      );
+      const pelvisY = player.ragdoll!.pos[1];
+      assert.ok(
+        Math.abs(effBodyY - pelvisY) < 1.5,
+        `player.bodyY (${effBodyY.toFixed(2)}) must stay close to falling ragdoll pelvisY (${pelvisY.toFixed(2)})`
+      );
+    } else if (enteredRagdoll && !ragdollExited) {
+      ragdollExited = true;
+      prevBodyYAfterGround = effBodyY;
+      assert.ok(
+        effBodyY < curGroundY + 0.5,
+        `player must remain grounded after ragdoll exit, not respawn at ${effBodyY.toFixed(2)}`
+      );
+    } else if (ragdollExited) {
+      assert.ok(
+        effBodyY < curGroundY + 0.5 && effBodyY - prevBodyYAfterGround < 0.5,
+        `player must never teleport back into the sky after ragdoll recovery (got ${effBodyY.toFixed(2)})`
+      );
+      prevBodyYAfterGround = effBodyY;
+    }
+
+    if (effBodyY < minBodyY) {
+      minBodyY = effBodyY;
+    }
+  }
+
+  assert.equal(enteredRagdoll, true, 'expected high fall after noclip exit to enter ragdoll');
+  assert.equal(sawLowBodyYInRagdoll, true, 'expected player.bodyY to follow ragdoll all the way down near ground');
+  assert.equal(ragdollExited, true, 'expected living player to recover cleanly from ragdoll');
+  const finalGroundY = surfaceHeightAtXZ(lngToX(player.lng), latToZ(player.lat));
+  assert.ok(Math.abs((player.bodyY ?? 0) - finalGroundY) < 0.2, 'expected final bodyY flush with ground');
+  assert.ok((player.verticalY ?? 0) < 0.05, 'expected final verticalY grounded');
+});
+
+test('on-foot chase camera stays vertically centered during fast freefall', () => {
+  const cam = createChaseCameraState(0);
+  const dt = 1 / 60;
+  let targetY = 30;
+  let maxVerticalLag = 0;
+
+  // Prime camera at starting height
+  stepChaseCamera(cam, {
+    targetX: 0,
+    targetY,
+    targetZ: 0,
+    heading: 0,
+    speed: 0,
+    lateralSpeed: 0,
+    inVehicle: false,
+    isMoto: false,
+    preset: 'chase',
+    userOrbitOffset: 0,
+    cameraPitch: 0.15,
+    lookBehind: false,
+    orbitIdleTime: 0,
+    draggingLook: false,
+    trauma: 0,
+    timeSec: 0,
+    dt,
+    groundHeightFn: () => 0,
+  });
+
+  // Simulate fast freefall at 24 m/s downward
+  for (let i = 1; i <= 60; i++) {
+    targetY -= 24 * dt;
+    stepChaseCamera(cam, {
+      targetX: 0,
+      targetY,
+      targetZ: 0,
+      heading: 0,
+      speed: 0,
+      lateralSpeed: 0,
+      inVehicle: false,
+      isMoto: false,
+      preset: 'chase',
+      userOrbitOffset: 0,
+      cameraPitch: 0.15,
+      lookBehind: false,
+      orbitIdleTime: 0,
+      draggingLook: false,
+      trauma: 0,
+      timeSec: i * dt,
+      dt,
+      groundHeightFn: () => 0,
+    });
+    const lag = Math.abs(cam.smoothTargetY - targetY);
+    if (lag > maxVerticalLag) maxVerticalLag = lag;
+  }
+
+  assert.ok(
+    maxVerticalLag <= 0.061,
+    `expected camera vertical lag <= 0.06m during fast fall, got ${maxVerticalLag.toFixed(3)}m`
+  );
+});
+
+

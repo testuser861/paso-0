@@ -28,6 +28,10 @@ export interface LegIKSolution {
   hipRotX: number;
   hipRotZ: number;
   kneeRotZ: number;
+  /** Desired world-aligned foot roll around +X (rad) so sole tracks side-slopes flush */
+  footRotX: number;
+  /** Desired world-aligned foot pitch around +Z (rad; + lifts toe uphill, - dips toe downhill) */
+  footRotZ: number;
   reachDist: number;
 }
 
@@ -60,6 +64,20 @@ export interface ProceduralFootIKState {
   outRX: number;
   outRY: number;
   outRZ: number;
+  /** Smooth 0..1 blend for the stair/curb/sidewalk step-up animation */
+  stairStepBlend01: number;
+  /** Smoothed step/riser height delta (m) detected under/ahead of feet */
+  stairStepHeightM: number;
+  /** +1 ascending curb/stairs, -1 descending curb/stairs, 0 flat */
+  stairAscentDir: number;
+  /** Subtle stair-climbing upper-body posture offsets (applied in applyLegIKToRig) */
+  stairBodyPosY: number;
+  stairBodyRotX: number;
+  stairBodyRotZ: number;
+  stairHeadRotZ: number;
+  stairArmLBoostZ: number;
+  stairArmRBoostZ: number;
+  stairElbowBoostZ: number;
 }
 
 function makeFoot(): FootWorldState {
@@ -90,8 +108,8 @@ export function createProceduralFootIKState(): ProceduralFootIKState {
     velZ: 0,
     left: makeFoot(),
     right: makeFoot(),
-    legL: { hipRotX: 0, hipRotZ: 0, kneeRotZ: 0, reachDist: FOOT_IK_THIGH_LEN + FOOT_IK_SHIN_LEN },
-    legR: { hipRotX: 0, hipRotZ: 0, kneeRotZ: 0, reachDist: FOOT_IK_THIGH_LEN + FOOT_IK_SHIN_LEN },
+    legL: { hipRotX: 0, hipRotZ: 0, kneeRotZ: 0, footRotX: 0, footRotZ: 0, reachDist: FOOT_IK_THIGH_LEN + FOOT_IK_SHIN_LEN },
+    legR: { hipRotX: 0, hipRotZ: 0, kneeRotZ: 0, footRotX: 0, footRotZ: 0, reachDist: FOOT_IK_THIGH_LEN + FOOT_IK_SHIN_LEN },
     pelvisOffsetY: 0,
     pelvisTiltX: 0,
     lastSteppedSide: 'right',
@@ -103,6 +121,16 @@ export function createProceduralFootIKState(): ProceduralFootIKState {
     outRX: 0,
     outRY: 0,
     outRZ: 0,
+    stairStepBlend01: 0,
+    stairStepHeightM: 0,
+    stairAscentDir: 0,
+    stairBodyPosY: 0,
+    stairBodyRotX: 0,
+    stairBodyRotZ: 0,
+    stairHeadRotZ: 0,
+    stairArmLBoostZ: 0,
+    stairArmRBoostZ: 0,
+    stairElbowBoostZ: 0,
   };
 }
 
@@ -112,11 +140,25 @@ export function resetProceduralFootIKState(state: ProceduralFootIKState): void {
   state.velZ = 0;
   state.pelvisOffsetY = 0;
   state.pelvisTiltX = 0;
+  state.legL.footRotX = 0;
+  state.legL.footRotZ = 0;
+  state.legR.footRotX = 0;
+  state.legR.footRotZ = 0;
   state.strideBlend01 = 0;
   state.left.stepping = false;
   state.left.stepProgress = 0;
   state.right.stepping = false;
   state.right.stepProgress = 0;
+  state.stairStepBlend01 = 0;
+  state.stairStepHeightM = 0;
+  state.stairAscentDir = 0;
+  state.stairBodyPosY = 0;
+  state.stairBodyRotX = 0;
+  state.stairBodyRotZ = 0;
+  state.stairHeadRotZ = 0;
+  state.stairArmLBoostZ = 0;
+  state.stairArmRBoostZ = 0;
+  state.stairElbowBoostZ = 0;
 }
 
 function smoothstep01(t: number): number {
@@ -403,7 +445,7 @@ export function stepProceduralFootIK(
   // --- Branch B: Calm arm-synced walking -> unchanged zero-moonwalk athletic running ---
   // Always locks 1:1 to walkPhase when provided so legs move at the exact same calm rhythm as the arms!
   const walk01 = clamp01(measSpeed / 3.0);
-  const gaitRadPerSec = lerp(lerp(4.0, 6.2, walk01), 11.2, runBlend);
+  const gaitRadPerSec = lerp(lerp(4.0, 6.2, walk01), 12.4, runBlend);
   if (sb > 0.01) {
     state.gaitPhase =
       params.walkPhase !== undefined
@@ -411,19 +453,55 @@ export function stepProceduralFootIK(
         : (state.gaitPhase + gaitRadPerSec * safeDt) % (Math.PI * 200);
   }
 
-  // Calm relaxed walk stride & low clearance blended smoothly into unchanged running stride/lift
+  // --- Stair / curb / sidewalk riser detection along movement direction ---
+  let targetStairBlend = 0;
+  let targetStairHeight = 0;
+  let targetAscentDir = 0;
+  if (sb > 0.05 && isMoving) {
+    const gHere = params.groundHeightFn(params.charX, params.charZ);
+    const probeNear = 0.22 + 0.14 * walk01;
+    const probeFar = 0.46 + 0.20 * walk01;
+    const gAhead1 = params.groundHeightFn(params.charX + moveDirX * probeNear, params.charZ + moveDirZ * probeNear);
+    const gAhead2 = params.groundHeightFn(params.charX + moveDirX * probeFar, params.charZ + moveDirZ * probeFar);
+    const gBehind = params.groundHeightFn(params.charX - moveDirX * 0.26, params.charZ - moveDirZ * 0.26);
+    const rawRise = Math.max(gAhead1, gAhead2) - Math.min(gHere, gBehind);
+    const rawDrop = Math.max(gHere, gBehind) - Math.min(gAhead1, gAhead2);
+    if (rawRise >= 0.055 && rawRise <= 0.48) {
+      targetStairBlend = clamp01((rawRise - 0.045) / 0.14);
+      targetStairHeight = Math.min(0.42, rawRise);
+      targetAscentDir = 1;
+    } else if (rawDrop >= 0.065 && rawDrop <= 0.48) {
+      targetStairBlend = clamp01((rawDrop - 0.055) / 0.16) * 0.72;
+      targetStairHeight = Math.min(0.42, rawDrop);
+      targetAscentDir = -1;
+    }
+  }
+  const stairRate = targetStairBlend > state.stairStepBlend01 ? 14 : 7;
+  state.stairStepBlend01 += (targetStairBlend - state.stairStepBlend01) * (1 - Math.exp(-stairRate * safeDt));
+  state.stairStepHeightM += (targetStairHeight - state.stairStepHeightM) * (1 - Math.exp(-10 * safeDt));
+  state.stairAscentDir = state.stairStepBlend01 > 0.02 ? targetAscentDir || state.stairAscentDir : 0;
+
+  const stairW = state.stairStepBlend01 * sb;
+  const isAscending = state.stairAscentDir >= 0;
+  const stairHNorm = clamp01(state.stairStepHeightM / 0.26);
+
+  // Calm relaxed walk stride & low clearance blended smoothly into unchanged running stride/lift,
+  // with crisp high-knee riser clearance when ascending curbs, sidewalks, or stairs.
   const walkStrideHalf = lerp(0.16, 0.215, walk01) * strideRamp01;
   const runStrideHalf = lerp(0.185, 0.275, speed01) * strideRamp01;
-  const strideHalfLen = lerp(walkStrideHalf, runStrideHalf, runBlend);
+  const strideHalfLen =
+    lerp(walkStrideHalf, runStrideHalf, runBlend) * (1 - (isAscending ? 0.16 : 0.22) * stairW);
 
   const walkLiftH = lerp(0.044, 0.062, walk01) * strideRamp01;
   const runLiftH = lerp(0.058, 0.135, speed01) * strideRamp01;
-  const liftHeight = lerp(walkLiftH, runLiftH, runBlend);
-  const liftCurvePow = lerp(0.95, 0.85, runBlend);
+  const stairLiftBonus = isAscending ? (0.06 + 0.14 * stairHNorm) * stairW : 0.025 * stairW;
+  const liftHeight = lerp(walkLiftH, runLiftH, runBlend) + stairLiftBonus;
+  // Earlier high-knee lift curve when stepping up onto a riser so the toe never clips the curb face
+  const liftCurvePow = lerp(lerp(0.95, 0.85, runBlend), isAscending ? 0.42 : 0.72, stairW);
 
   // Left foot phase = gaitPhase; Right foot phase = gaitPhase + PI (opposite arm & leg match characterRunPose)
   // Stance (cos <= 0): foot sweeps 100% BACKWARD (+front -> 0 -> -rear) flush on real terrain (zero moonwalk!)
-  // Swing  (cos > 0):  foot lifts gently forward (-rear -> 0 -> +front) at the exact calm rhythm of the arms!
+  // Swing  (cos > 0):  foot lifts cleanly over curbs/stairs (-rear -> 0 -> +front) synced to walkPhase!
   const pL = state.gaitPhase;
   const pR = state.gaitPhase + Math.PI;
   const sL = Math.sin(pL);
@@ -438,11 +516,22 @@ export function stepProceduralFootIK(
 
   const runLX = hipBaseLX + moveDirX * runRelXL;
   const runLZ = hipBaseLZ + moveDirZ * runRelXL;
-  const runLY = params.groundHeightFn(runLX, runLZ) + runLiftL;
+  const groundAtL = params.groundHeightFn(runLX, runLZ);
+  const aheadProbe = 0.14 + 0.06 * walk01;
+  const aheadLiftL =
+    cL > 0 && stairW > 0.02 && isAscending
+      ? Math.max(groundAtL, params.groundHeightFn(runLX + moveDirX * aheadProbe, runLZ + moveDirZ * aheadProbe))
+      : groundAtL;
+  const runLY = lerp(groundAtL, aheadLiftL, stairW * clamp01(cL * 1.4)) + runLiftL;
 
   const runRX = hipBaseRX + moveDirX * runRelXR;
   const runRZ = hipBaseRZ + moveDirZ * runRelXR;
-  const runRY = params.groundHeightFn(runRX, runRZ) + runLiftR;
+  const groundAtR = params.groundHeightFn(runRX, runRZ);
+  const aheadLiftR =
+    cR > 0 && stairW > 0.02 && isAscending
+      ? Math.max(groundAtR, params.groundHeightFn(runRX + moveDirX * aheadProbe, runRZ + moveDirZ * aheadProbe))
+      : groundAtR;
+  const runRY = lerp(groundAtR, aheadLiftR, stairW * clamp01(cR * 1.4)) + runLiftR;
 
   // Seamless blend between pure world-locked standing/turning feet and arm-synced walking/running stride
   const flx = lerp(state.left.x, runLX, sb);
@@ -459,12 +548,35 @@ export function stepProceduralFootIK(
   state.outRY = fry;
   state.outRZ = frz;
 
+  // Compute subtle upper-body stair/curb-climbing posture (zero effect on flat ground!)
+  if (stairW > 0.004) {
+    const driveEnv = stairW * (0.45 + 0.55 * stairHNorm);
+    // Loading dip at foot strike (|sL| ≈ 1), rising cleanly through mid-stance push-through (|sL| ≈ 0)
+    const loadDip = -Math.abs(sL) * 0.024 * driveEnv;
+    state.stairBodyPosY = isAscending ? loadDip : -0.010 * driveEnv - Math.abs(sL) * 0.018 * driveEnv;
+    state.stairBodyRotZ = isAscending ? -0.15 * driveEnv : 0.065 * driveEnv;
+    state.stairBodyRotX = sL * (isAscending ? 0.038 : 0.024) * driveEnv;
+    // Ascent looks slightly up-ahead along the steps (+Z); descent glances down to track risers (-Z)
+    state.stairHeadRotZ = isAscending ? 0.10 * driveEnv : -0.11 * driveEnv;
+    state.stairArmLBoostZ = isAscending ? -sL * 0.30 * driveEnv : -sL * 0.06 * driveEnv;
+    state.stairArmRBoostZ = isAscending ? sL * 0.30 * driveEnv : sL * 0.06 * driveEnv;
+    state.stairElbowBoostZ = isAscending ? 0.36 * driveEnv : 0.10 * driveEnv;
+  } else {
+    state.stairBodyPosY = 0;
+    state.stairBodyRotX = 0;
+    state.stairBodyRotZ = 0;
+    state.stairHeadRotZ = 0;
+    state.stairArmLBoostZ = 0;
+    state.stairArmRBoostZ = 0;
+    state.stairElbowBoostZ = 0;
+  }
+
   const leftGrounded = sb > 0.5 ? cL <= 0 : !state.left.stepping;
   const rightGrounded = sb > 0.5 ? cR <= 0 : !state.right.stepping;
 
   // Exact geometric pelvis drop: ZERO crouch when standing still (~3-4 deg relaxed knees),
-  // drops just enough so EVERY grounded stance foot sits flush on the exact terrain!
-  const hipBaseYOffset = params.baseBodyPosY ?? 0;
+  // drops just enough so EVERY grounded stance foot sits flush on the exact terrain/curb/stair!
+  const hipBaseYOffset = (params.baseBodyPosY ?? 0) + state.stairBodyPosY;
   const safeLegLen = 0.559;
   const clampedHorizL = Math.min(0.42, Math.hypot(flx - hipBaseLX, flz - hipBaseLZ));
   const clampedHorizR = Math.min(0.42, Math.hypot(frx - hipBaseRX, frz - hipBaseRZ));
@@ -475,18 +587,18 @@ export function stepProceduralFootIK(
   const nomHipY = params.charY + hipBaseYOffset + FOOT_IK_HIP_Y;
   const dropL = leftGrounded ? maxHipYL - nomHipY : 0;
   const dropR = rightGrounded ? maxHipYR - nomHipY : 0;
-  const lowerGroundDrop = clamp(Math.min(fly, fry) - params.charY, -0.14, 0.03);
-  const targetPelvisOffsetY = clamp(Math.min(lowerGroundDrop, Math.min(dropL, dropR)), -0.15, 0.03);
-  const targetPelvisTiltX = clamp((fly - fry) * 0.42, -0.13, 0.13);
+  const lowerGroundDrop = clamp(Math.min(fly, fry) - params.charY, -0.18, 0.03);
+  const targetPelvisOffsetY = clamp(Math.min(lowerGroundDrop, Math.min(dropL, dropR)), -0.18, 0.03);
+  const targetPelvisTiltX = clamp((fly - fry) * 0.42, -0.14, 0.14);
 
   const pelvisRate = targetPelvisOffsetY < state.pelvisOffsetY ? 28 : 14;
   state.pelvisOffsetY += (targetPelvisOffsetY - state.pelvisOffsetY) * (1 - Math.exp(-pelvisRate * safeDt));
   state.pelvisTiltX += (targetPelvisTiltX - state.pelvisTiltX) * (1 - Math.exp(-15 * safeDt));
 
   const baseBodyY = hipBaseYOffset + state.pelvisOffsetY;
-  const effBx = rawBx + state.pelvisTiltX;
+  const effBx = rawBx + state.pelvisTiltX + state.stairBodyRotX;
   const effBy = rawBy;
-  const effBz = rawBz;
+  const effBz = rawBz + state.stairBodyRotZ;
   const cX = Math.cos(effBx);
   const sX = Math.sin(effBx);
   const cY = Math.cos(effBy);
@@ -527,6 +639,40 @@ export function stepProceduralFootIK(
 
   solveLegIK2BoneInPlace(lx, ly, lz, state.legL);
   solveLegIK2BoneInPlace(rx, ry, rz, state.legR);
+
+  // Compute exact terrain slope orientation under each foot so ankles stay flush
+  // on both uphill and downhill slopes (instead of inheriting negative knee bend!)
+  const footAlpha = 1 - Math.exp(-16 * safeDt);
+  const pitchProbe = 0.14;
+  const rollProbe = 0.08;
+  const sampleFootTilt = (
+    fx: number,
+    fz: number,
+    grounded: boolean,
+    out: LegIKSolution
+  ): void => {
+    let targetPitch = 0;
+    let targetRoll = 0;
+    if (grounded) {
+      const gFwd = params.groundHeightFn(fx + cosH * pitchProbe, fz + sinH * pitchProbe);
+      const gBack = params.groundHeightFn(fx - cosH * pitchProbe, fz - sinH * pitchProbe);
+      const dPitch = gFwd - gBack;
+      // Ignore sharp vertical curb/wall steps (> 0.14m over 0.28m) while tracking real hills up to ~50% grade
+      if (Math.abs(dPitch) <= 0.14) {
+        targetPitch = clamp(Math.atan2(dPitch, pitchProbe * 2), -0.48, 0.48);
+      }
+      const gRight = params.groundHeightFn(fx + rightX * rollProbe, fz + rightZ * rollProbe);
+      const gLeft = params.groundHeightFn(fx - rightX * rollProbe, fz - rightZ * rollProbe);
+      const dRoll = gRight - gLeft;
+      if (Math.abs(dRoll) <= 0.09) {
+        targetRoll = clamp(-Math.atan2(dRoll, rollProbe * 2), -0.32, 0.32);
+      }
+    }
+    out.footRotZ += (targetPitch - out.footRotZ) * footAlpha;
+    out.footRotX += (targetRoll - out.footRotX) * footAlpha;
+  };
+  sampleFootTilt(flx, flz, leftGrounded, state.legL);
+  sampleFootTilt(frx, frz, rightGrounded, state.legR);
 
   return state;
 }

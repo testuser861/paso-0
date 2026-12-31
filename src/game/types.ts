@@ -385,6 +385,10 @@ export interface PlayerState {
   jumpLandTimer?: number;
   jumpLandDuration?: number;
   jumpLandImpact?: number;
+  /** True when the current landing recovery executes an agile parkour shoulder roll */
+  jumpLandRoll?: boolean;
+  /** Leading shoulder side (+1 right, -1 left) for the diagonal parkour roll */
+  jumpLandRollSide?: 1 | -1;
   /** Active mantle/vault/climb animation state when climbing vehicles, walls, or ledges */
   climb?: ClimbState;
   /** World-space Y of elevated standable surface directly under feet (vehicle roof/hood, planter, bench, wall) */

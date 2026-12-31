@@ -23,6 +23,10 @@ export interface CharacterJumpPoseInput {
   mode?: JumpMode;
   /** Grounded knee-bend anticipation progress in [0..1] before leaving the ground */
   windup01?: number;
+  /** True when the current landing recovery executes an agile parkour shoulder roll */
+  landRoll?: boolean;
+  /** Leading shoulder side (+1 right, -1 left) for the diagonal parkour roll */
+  landRollSide?: 1 | -1;
 }
 
 /**
@@ -55,6 +59,8 @@ export interface JumpDynamicsState {
   takeoffDrive01: number;
   /** High-speed fall defensive tuck envelope (0 normal jump, 1 deep drop from roof/ledge). */
   fallTuck01: number;
+  /** True while an active parkour shoulder roll drives bodyPivot height and full 360° spin. */
+  isRolling: boolean;
 
   // Secondary spring-damper offsets layered on top of base jump pose
   hipDrop: number;
@@ -81,6 +87,7 @@ export interface JumpDynamicsInput {
   landImpact: number;
   mode?: JumpMode;
   windup01?: number;
+  landRoll?: boolean;
 }
 
 const THIGH_LEN_M = 0.31;
@@ -114,6 +121,7 @@ export function createJumpDynamicsState(): JumpDynamicsState {
     flightU: 0,
     takeoffDrive01: 0,
     fallTuck01: 0,
+    isRolling: false,
 
     hipDrop: 0,
     hipDropVel: 0,
@@ -143,6 +151,7 @@ export function resetJumpDynamicsState(state: JumpDynamicsState): void {
   state.flightU = 0;
   state.takeoffDrive01 = 0;
   state.fallTuck01 = 0;
+  state.isRolling = false;
 
   state.hipDrop = 0;
   state.hipDropVel = 0;
@@ -202,6 +211,8 @@ export function stepJumpDynamics(
   const speed = Number.isFinite(input.speed) && input.speed > 0 ? input.speed : 0;
   const landRecover = Number.isFinite(input.landRecover01) ? clamp01(input.landRecover01) : 0;
   const landImpact = Number.isFinite(input.landImpact) ? clamp01(input.landImpact) : 0;
+  const isRolling = !inAir && !inWindup && Boolean(input.landRoll) && landRecover > 0.005;
+  state.isRolling = isRolling;
 
   if (!state.initialized) {
     state.initialized = true;
@@ -253,13 +264,21 @@ export function stepJumpDynamics(
 
   if (justLanded) {
     const impactSev = clamp(Math.max(landImpact, Math.abs(state.prevVerticalVel) / 9.5), 0.2, 1.0);
-    // Weighted downward impact compression + torso pitch & head nod follow-through
-    state.hipDropVel -= 0.72 + 1.25 * impactSev;
-    state.torsoPitchVel -= mode === 'moving' ? 0.95 + 1.25 * impactSev : 0.62 + 0.85 * impactSev;
-    state.headLagPitchVel -= mode === 'moving' ? 0.55 + 0.72 * impactSev : 0.40 + 0.56 * impactSev;
-    state.armLagVel += 0.48 + 0.58 * impactSev;
-    state.armFlareVel += 0.28 * impactSev;
-    state.landBlend01 = Math.max(state.landBlend01, clamp01(landRecover * 0.92 + impactSev * 0.2));
+    // Parkour rolls redirect vertical shock cleanly into forward spin instead of downward hip slam
+    const rollDamp = isRolling ? 0.15 : 1.0;
+    state.hipDropVel -= (0.72 + 1.25 * impactSev) * rollDamp;
+    state.torsoPitchVel -= (mode === 'moving' ? 0.95 + 1.25 * impactSev : 0.62 + 0.85 * impactSev) * rollDamp;
+    state.headLagPitchVel -= (mode === 'moving' ? 0.55 + 0.72 * impactSev : 0.40 + 0.56 * impactSev) * rollDamp;
+    state.armLagVel += (0.48 + 0.58 * impactSev) * rollDamp;
+    state.armFlareVel += 0.28 * impactSev * rollDamp;
+    state.landBlend01 = Math.max(
+      state.landBlend01,
+      isRolling ? 1 : clamp01(landRecover * 0.92 + impactSev * 0.2)
+    );
+    if (isRolling) {
+      state.airBlend01 = 0;
+      state.windupBlend01 = 0;
+    }
     state.takeoffDrive01 = 0;
     state.airTimeSec = 0;
   }
@@ -296,13 +315,27 @@ export function stepJumpDynamics(
       // moving landing absorbs the initial catch then smoothly hands off into forward run-out strides.
       const landTarget =
         landRecover > 0.01
-          ? mode === 'moving'
-            ? smoothstep01((landRecover - 0.16) / 0.56)
-            : smoothstep01(landRecover)
+          ? isRolling
+            ? smoothstep01(landRecover / 0.16)
+            : mode === 'moving'
+              ? smoothstep01((landRecover - 0.16) / 0.56)
+              : smoothstep01(landRecover)
           : 0;
-      const landRate = landTarget > state.landBlend01 ? 26.0 : mode === 'moving' ? 9.5 : 12.0;
-      state.landBlend01 += (landTarget - state.landBlend01) * (1 - Math.exp(-landRate * dt));
-      if (landTarget === 0 && state.landBlend01 < 0.004) state.landBlend01 = 0;
+      if (isRolling && landRecover > 0.16) {
+        // Engage roll blend on the exact touchdown frame with zero lag
+        state.landBlend01 = 1;
+        state.airBlend01 = 0;
+      } else {
+        const landRate = isRolling
+          ? 18.0
+          : landTarget > state.landBlend01
+            ? 26.0
+            : mode === 'moving'
+              ? 9.5
+              : 12.0;
+        state.landBlend01 += (landTarget - state.landBlend01) * (1 - Math.exp(-landRate * dt));
+        if (landTarget === 0 && state.landBlend01 < 0.004) state.landBlend01 = 0;
+      }
     }
   }
 
@@ -327,16 +360,18 @@ export function stepJumpDynamics(
     !inAir && landRecover > 0.01
       ? Math.sin(clamp01(landRecover) * Math.PI * 0.75) * clamp(landImpact, 0.22, 1.0)
       : 0;
-  const targetTorsoPitch = inAir
-    ? -(state.takeoffDrive01 * (mode === 'moving' ? 0.06 * (0.45 + 0.55 * speedNorm) : 0.022)) +
-      state.fallTuck01 * 0.06
-    : -(mode === 'moving' ? 0.14 : 0.07) * landPitchEnv;
+  const targetTorsoPitch = isRolling
+    ? 0
+    : inAir
+      ? -(state.takeoffDrive01 * (mode === 'moving' ? 0.06 * (0.45 + 0.55 * speedNorm) : 0.022)) +
+        state.fallTuck01 * 0.06
+      : -(mode === 'moving' ? 0.14 : 0.07) * landPitchEnv;
   const [nextPitch, nextPitchVel] = stepSpring(
     state.torsoPitch,
     state.torsoPitchVel,
     targetTorsoPitch,
-    68,
-    10.8,
+    isRolling ? 140 : 68,
+    isRolling ? 19.0 : 10.8,
     dt
   );
   state.torsoPitch = clamp(nextPitch, -0.22, 0.12);
@@ -386,7 +421,7 @@ export function applyJumpDynamicsToPose(
   pose: CharacterRunPoseOutput,
   state: JumpDynamicsState | undefined
 ): CharacterRunPoseOutput {
-  if (!state || !state.initialized) return pose;
+  if (!state || !state.initialized || state.isRolling) return pose;
 
   const active =
     state.windupBlend01 > 1e-4 ||
@@ -448,10 +483,84 @@ export function computeCharacterJumpPoseInPlace(
   const windup01 = input.windup01 !== undefined ? clamp01(input.windup01) : 0;
   const spdFactor = clamp(input.speed / 7.5, 0.35, 1.15);
   const rightLeads = input.leadSide > 0;
+  out.bodyPosX = 0;
   const landCrouch =
     input.landRecover01 > 0
       ? Math.pow(clamp01(input.landRecover01), 0.65) * clamp(input.landImpact, 0.18, 1.0)
       : 0;
+
+  // =========================================================================
+  // 0) AGILE PARKOUR DIAGONAL SHOULDER ROLL (high falls & moving drops)
+  // =========================================================================
+  if (input.landRoll && input.landRecover01 > 0.001 && input.verticalY <= 0.05) {
+    const t = 1 - clamp01(input.landRecover01); // 0 touchdown -> 1 sprint exit
+    const rollSide = input.landRollSide ?? input.leadSide;
+    const rollRightLeads = rollSide > 0;
+
+    // Launch straight into the roll at touchdown (zero dead pause!) carrying fall momentum
+    // smoothly into the shoulder roll, then opening cleanly into sprint exit (0.78..1.0).
+    const spinU = clamp01(t / 0.80);
+    const spinEaseOut = 1 - (1 - spinU) * (1 - spinU);
+    const spinEase = 0.55 * spinU + 0.45 * spinEaseOut;
+    const theta = -spinEase * Math.PI * 2; // negative Z rotates torso cleanly forward
+
+    const tuckEnv = Math.sin(clamp01(t / 0.84) * Math.PI);
+    const exitStand = smoothstep01((t - 0.78) / 0.22);
+    const spinSin = Math.sin(spinU * Math.PI);
+    // Gentle diagonal lead kept small so Euler 'XYZ' never twists the inverted body crooked
+    const diagEnv = Math.sin(clamp01(t / 0.90) * Math.PI);
+
+    // Legs: bend low on catch -> pull knees tight against chest -> open into staggered sprint stride
+    const leadLeg = lerp(0.62, 1.62, tuckEnv) * (1 - exitStand) + 0.36 * exitStand * (1 - t);
+    const leadKnee = lerp(-1.22, -2.26, tuckEnv) * (1 - exitStand) - 0.44 * exitStand * (1 - t);
+    const trailLeg = lerp(-0.14, 1.54, tuckEnv) * (1 - exitStand) - 0.14 * exitStand * (1 - t);
+    const trailKnee = lerp(-0.48, -2.18, tuckEnv) * (1 - exitStand) - 0.34 * exitStand * (1 - t);
+
+    // Exact rigid-body center-of-mass pivot math (headPivot=1.24, skull top≈1.61, tucked chin top≈1.49):
+    // Rotating around local COM (0, cy, 0) cancels the feet-pivot whip via bodyPosX = cy*sin(theta)
+    // and keeps the skull crown strictly >= +0.06 m above pavement across ALL angles 0..-2*PI.
+    const cy = 0.88;
+    const entryDrop = exactHipDrop(Math.max(0, leadLeg), leadKnee) * (1 - spinSin);
+    const comY = cy + entryDrop - 0.16 * spinSin;
+    out.bodyPosX = cy * Math.sin(theta);
+    out.bodyPosY = comY - cy * Math.cos(theta);
+
+    // Subtle shoulder-first diagonal roll bias
+    out.bodyRotX = rollSide * 0.08 * diagEnv;
+    out.bodyRotY = rollSide * 0.16 * diagEnv;
+    out.bodyRotZ = theta;
+    out.headRotX = -rollSide * 0.08 * diagEnv;
+    out.headRotY = -rollSide * 0.14 * diagEnv;
+    // Immediate chin tuck on contact so head stays compact and never drags on concrete
+    out.headRotZ = -0.22 * (1 - exitStand) - 0.60 * tuckEnv;
+
+    // Arms: low forward reach to guide the shoulder in (never above ears!) -> compact chest tuck -> sprint drive
+    const reachDown = Math.sin(clamp01(t / 0.24) * Math.PI) * 0.30;
+    const leadArmZ = lerp(0.55 + reachDown, 1.04, tuckEnv) * (1 - exitStand * 0.80);
+    const trailArmZ = lerp(0.32 + reachDown * 0.5, 0.88, tuckEnv) * (1 - exitStand * 0.80);
+    const leadElbowZ = lerp(0.74, 1.66, tuckEnv) * (1 - exitStand * 0.65);
+    const trailElbowZ = lerp(0.68, 1.56, tuckEnv) * (1 - exitStand * 0.65);
+    const armFlare = 0.14 + 0.06 * diagEnv;
+
+    out.legLRotX = 0;
+    out.legRRotX = 0;
+    out.legLRotZ = rollRightLeads ? trailLeg : leadLeg;
+    out.legRRotZ = rollRightLeads ? leadLeg : trailLeg;
+    out.kneeLRotX = 0;
+    out.kneeRRotX = 0;
+    out.kneeLRotZ = rollRightLeads ? trailKnee : leadKnee;
+    out.kneeRRotZ = rollRightLeads ? leadKnee : trailKnee;
+
+    out.armLRotX = armFlare;
+    out.armRRotX = -armFlare;
+    out.armLRotZ = rollRightLeads ? trailArmZ : leadArmZ;
+    out.armRRotZ = rollRightLeads ? leadArmZ : trailArmZ;
+    out.elbowLRotY = -0.18 * tuckEnv;
+    out.elbowRRotY = 0.18 * tuckEnv;
+    out.elbowLRotZ = rollRightLeads ? trailElbowZ : leadElbowZ;
+    out.elbowRRotZ = rollRightLeads ? leadElbowZ : trailElbowZ;
+    return out;
+  }
 
   // =========================================================================
   // 1) STANDING TWO-FOOT VERTICAL JUMP

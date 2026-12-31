@@ -155,6 +155,8 @@ export interface CharacterRig {
   legR: THREE.Group;
   kneeL: THREE.Group;
   kneeR: THREE.Group;
+  ankleL?: THREE.Group;
+  ankleR?: THREE.Group;
   armL: THREE.Group;
   armR: THREE.Group;
   elbowL: THREE.Group;
@@ -5571,6 +5573,8 @@ export function createCharacterGroup(opts: {
     legR,
     kneeL,
     kneeR,
+    ankleL,
+    ankleR,
     armL,
     armR,
     elbowL,
@@ -5688,6 +5692,8 @@ export function createCharacterGroup(opts: {
     legR,
     kneeL,
     kneeR,
+    ankleL,
+    ankleR,
     armL,
     armR,
     elbowL,
@@ -5874,6 +5880,8 @@ export function resetCharacterStandingPose(rig: CharacterRig): void {
   rig.legR.rotation.set(0, 0, 0);
   rig.kneeL.rotation.set(0, 0, 0);
   rig.kneeR.rotation.set(0, 0, 0);
+  if (rig.ankleL) rig.ankleL.rotation.set(0, 0, 0);
+  if (rig.ankleR) rig.ankleR.rotation.set(0, 0, 0);
   rig.armL.position.set(0, 1.18, -0.29);
   rig.armR.position.set(0, 1.18, 0.29);
   rig.armL.rotation.set(0, 0, 0);
@@ -5902,6 +5910,8 @@ export function applyCharacterRunPose(
 ): void {
   rig.bodyPivot.position.x = 0;
   rig.bodyPivot.position.z = 0;
+  if (rig.ankleL) rig.ankleL.rotation.set(0, 0, 0);
+  if (rig.ankleR) rig.ankleR.rotation.set(0, 0, 0);
   const inAir = jumpY > 0.05 || (jumpPoseInput !== undefined && jumpPoseInput.verticalVel > 0.6 && jumpY > 0.01);
   const windup01 = jumpPoseInput?.windup01 ?? 0;
   const inWindup = !inAir && windup01 > 0.001;
@@ -5968,11 +5978,14 @@ export function applyCharacterRunPose(
     applyLocomotionDynamicsToPose(gp, dynamics);
     const w = jumpBlendW;
     const k = 1 - w;
+    const gpRotZ =
+      jumpPoseInput?.landRoll && jp.bodyRotZ < -Math.PI ? gp.bodyRotZ - Math.PI * 2 : gp.bodyRotZ;
+    rig.bodyPivot.position.x = (jp.bodyPosX ?? 0) * w;
     rig.bodyPivot.position.y = gp.bodyPosY * k + jp.bodyPosY * w;
     rig.bodyPivot.rotation.set(
       gp.bodyRotX * k + jp.bodyRotX * w,
       gp.bodyRotY * k + jp.bodyRotY * w,
-      gp.bodyRotZ * k + jp.bodyRotZ * w
+      gpRotZ * k + jp.bodyRotZ * w
     );
     rig.headPivot.rotation.set(
       gp.headRotX * k + jp.headRotX * w,
@@ -7140,6 +7153,8 @@ export function applyCharacterRagdollPose(rig: CharacterRig, r: RagdollState): v
   // Root sits directly at world PELVIS with identity rotation so all 3D bone vectors map 1:1
   rig.root.position.set(pelX, pelY, pelZ);
   rig.root.rotation.set(0, 0, 0);
+  if (rig.ankleL) rig.ankleL.rotation.set(0, 0, 0);
+  if (rig.ankleR) rig.ankleR.rotation.set(0, 0, 0);
   if (rig.pistolGroup) rig.pistolGroup.visible = false;
   if (rig.muzzleFlashMesh) rig.muzzleFlashMesh.visible = false;
   if (rig.molotovGroup) rig.molotovGroup.visible = false;

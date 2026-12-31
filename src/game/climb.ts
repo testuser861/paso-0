@@ -2,9 +2,24 @@ import type { CharacterRunPoseOutput } from './characterRunPose';
 import { ENTITY_SCALE } from './entityScale';
 import { latToZ, lngToX, queryStaticCollidersNear, surfaceHeightAtXZ } from './geo';
 import { clamp, clamp01 } from './mathUtils';
+import {
+  FOOT_IK_HIP_HALF_Z,
+  FOOT_IK_HIP_Y,
+  FOOT_IK_SOLE_OFFSET,
+  solveLegIK2BoneInPlace,
+  type LegIKSolution,
+} from './proceduralFootIK';
 import type { ClimbKind, ClimbState, StaticCollider, Vehicle } from './types';
 import { isMotoKind } from './types';
 import { getVehicleCabinBallisticSpec } from './vehicleBallistics';
+
+/** Exact CharacterRig arm segment dimensions (unscaled local meters, matches characterModel3d.ts). */
+const CLIMB_SHOULDER_Y = 1.18;
+const CLIMB_SHOULDER_HALF_Z = 0.29;
+const CLIMB_UPPER_ARM_LEN = 0.24;
+const CLIMB_FOREARM_LEN = 0.245;
+const CLIMB_ARM_MIN_REACH = 0.14;
+const CLIMB_ARM_MAX_REACH = CLIMB_UPPER_ARM_LEN + CLIMB_FOREARM_LEN - 0.002;
 
 /**
  * Height thresholds in CHARACTER-RELATIVE (human-scale) meters.
@@ -70,6 +85,19 @@ function smootherstep01(t: number): number {
   return c * c * c * (c * (c * 6 - 15) + 10);
 }
 
+/** Fast explosive launch that settles firmly into contact (real muscular drive / landing plant). */
+function easeOutCubic01(t: number): number {
+  const c = clamp01(t);
+  const inv = 1 - c;
+  return 1 - inv * inv * inv;
+}
+
+/** Deliberate acceleration into contact (gravity drop / trailing leg peel-off). */
+function easeInQuad01(t: number): number {
+  const c = clamp01(t);
+  return c * c;
+}
+
 function wrapAngleRad(a: number): number {
   let d = a;
   while (d > Math.PI) d -= Math.PI * 2;
@@ -96,8 +124,9 @@ function stepSpring(
 }
 
 /**
- * Classify a climb height (in character-relative meters) into a climb animation
- * tier and unhurried, weighty core duration, or return `null` when too low or too tall.
+ * Classify a climb height (in character-relative meters) into a snappy, athletic
+ * climb animation tier and fast mechanical core duration, or return `null` when
+ * too low (handled seamlessly by stair/curb foot IK) or too tall.
  */
 export function classifyClimbHeight(
   relHeightM: number,
@@ -112,18 +141,18 @@ export function classifyClimbHeight(
   }
   if (relHeightM <= CLIMB_STEP_UP_MAX_M) {
     const t = clamp01((relHeightM - CLIMB_MIN_HEIGHT_M) / (CLIMB_STEP_UP_MAX_M - CLIMB_MIN_HEIGHT_M));
-    return { kind: 'step_up', duration: lerp(0.88, 1.12, t) };
+    return { kind: 'step_up', duration: lerp(0.38, 0.52, t) };
   }
   if (relHeightM <= CLIMB_VAULT_LOW_MAX_M) {
     const t = clamp01((relHeightM - CLIMB_STEP_UP_MAX_M) / (CLIMB_VAULT_LOW_MAX_M - CLIMB_STEP_UP_MAX_M));
-    return { kind: 'vault_low', duration: lerp(1.32, 1.64, t) };
+    return { kind: 'vault_low', duration: lerp(0.56, 0.74, t) };
   }
   if (relHeightM <= CLIMB_MID_MAX_M) {
     const t = clamp01((relHeightM - CLIMB_VAULT_LOW_MAX_M) / (CLIMB_MID_MAX_M - CLIMB_VAULT_LOW_MAX_M));
-    return { kind: 'climb_mid', duration: lerp(1.78, 2.18, t) };
+    return { kind: 'climb_mid', duration: lerp(0.80, 1.04, t) };
   }
   const t = clamp01((relHeightM - CLIMB_MID_MAX_M) / (CLIMB_HIGH_MAX_M - CLIMB_MID_MAX_M));
-  return { kind: 'climb_high', duration: lerp(2.28, 2.75, t) };
+  return { kind: 'climb_high', duration: lerp(1.04, 1.34, t) };
 }
 
 /**
@@ -343,44 +372,45 @@ export function stepClimbDynamics(
   const targetFlare =
     phase === 'pull' ? 0.055 * (0.4 + 0.6 * heightNorm) : 0;
 
-  const [nd, ndv] = stepSpring(state.hipDrop, state.hipDropVel, targetHipDrop, 64, 13.5, dt);
-  state.hipDrop = clamp(nd, -0.045, 0.032);
+  const [nd, ndv] = stepSpring(state.hipDrop, state.hipDropVel, targetHipDrop, 118, 19.0, dt);
+  state.hipDrop = clamp(nd, -0.032, 0.022);
   state.hipDropVel = clamp(ndv, -1.6, 1.6);
 
-  const [np, npv] = stepSpring(state.torsoPitch, state.torsoPitchVel, targetTorsoPitch, 48, 12.2, dt);
-  state.torsoPitch = clamp(np, -0.09, 0.07);
+  const [np, npv] = stepSpring(state.torsoPitch, state.torsoPitchVel, targetTorsoPitch, 96, 17.5, dt);
+  state.torsoPitch = clamp(np, -0.075, 0.055);
   state.torsoPitchVel = clamp(npv, -2.0, 2.0);
 
-  const [nr, nrv] = stepSpring(state.weightRoll, state.weightRollVel, targetRoll, 44, 11.4, dt);
-  state.weightRoll = clamp(nr, -0.10, 0.10);
+  const [nr, nrv] = stepSpring(state.weightRoll, state.weightRollVel, targetRoll, 90, 16.5, dt);
+  state.weightRoll = clamp(nr, -0.08, 0.08);
   state.weightRollVel = clamp(nrv, -2.2, 2.2);
 
-  const [nhp, nhpv] = stepSpring(state.headLagPitch, state.headLagPitchVel, targetHeadPitch, 56, 12.0, dt);
-  state.headLagPitch = clamp(nhp, -0.20, 0.22);
+  const [nhp, nhpv] = stepSpring(state.headLagPitch, state.headLagPitchVel, targetHeadPitch, 108, 17.0, dt);
+  state.headLagPitch = clamp(nhp, -0.18, 0.20);
   state.headLagPitchVel = clamp(nhpv, -3.0, 3.0);
 
-  const [nhr, nhrv] = stepSpring(state.headLagRoll, state.headLagRollVel, targetHeadRoll, 52, 11.6, dt);
-  state.headLagRoll = clamp(nhr, -0.12, 0.12);
+  const [nhr, nhrv] = stepSpring(state.headLagRoll, state.headLagRollVel, targetHeadRoll, 100, 16.5, dt);
+  state.headLagRoll = clamp(nhr, -0.10, 0.10);
   state.headLagRollVel = clamp(nhrv, -2.6, 2.6);
 
-  const [nhy, nhyv] = stepSpring(state.headLagYaw, state.headLagYawVel, turnLookTarget, 52, 11.6, dt);
-  state.headLagYaw = clamp(nhy, -0.34, 0.34);
+  const [nhy, nhyv] = stepSpring(state.headLagYaw, state.headLagYawVel, turnLookTarget, 100, 16.5, dt);
+  state.headLagYaw = clamp(nhy, -0.32, 0.32);
   state.headLagYawVel = clamp(nhyv, -3.4, 3.4);
 
-  const [nal, nalv] = stepSpring(state.armLag, state.armLagVel, targetArmLag, 50, 11.8, dt);
-  state.armLag = clamp(nal, -0.10, 0.10);
-  state.armLagVel = clamp(nalv, -2.2, 2.2);
+  const [nal, nalv] = stepSpring(state.armLag, state.armLagVel, targetArmLag, 102, 17.2, dt);
+  state.armLag = clamp(nal, -0.06, 0.06);
+  state.armLagVel = clamp(nalv, -2.0, 2.0);
 
-  const [naf, nafv] = stepSpring(state.armFlare, state.armFlareVel, targetFlare, 42, 10.6, dt);
-  state.armFlare = clamp(naf, 0, 0.12);
-  state.armFlareVel = clamp(nafv, -2.0, 2.0);
+  const [naf, nafv] = stepSpring(state.armFlare, state.armFlareVel, targetFlare, 88, 16.0, dt);
+  state.armFlare = clamp(naf, 0, 0.08);
+  state.armFlareVel = clamp(nafv, -1.8, 1.8);
 
   return state;
 }
 
 /**
- * Layers secondary spring-damper climb physics (weight dips, lateral shift, horizon-stabilized
- * head lag, ledge look-ahead, breathing & subtle arm lag) smoothly onto a base climb pose.
+ * Layers snappy secondary spring-damper climb physics (weight dips, lateral shift, horizon-stabilized
+ * head lag, ledge look-ahead & subtle breathing) smoothly onto an IK-anchored climb pose.
+ * Arm lag is strongly damped for hand-anchored climbs so palms stay locked on the ledge edge.
  */
 export function applyClimbDynamicsToPose(
   pose: CharacterRunPoseOutput,
@@ -390,22 +420,37 @@ export function applyClimbDynamicsToPose(
   if (!state || !state.initialized) return pose;
   const pRaw = clamp01(climb.duration > 1e-4 ? climb.elapsed / climb.duration : 1);
   // Gently fade secondary offsets to zero in the final settle frames so handoff to idle/walk is seamless
-  const endFade = 1 - smootherstep01((pRaw - 0.84) / 0.16);
+  const endFade = 1 - smootherstep01((pRaw - 0.80) / 0.20);
   if (endFade <= 1e-4) return pose;
 
-  pose.bodyPosY = clamp(pose.bodyPosY + state.hipDrop * endFade, -0.16, 0.04);
-  pose.bodyRotZ += (state.torsoPitch - state.breathWave * 0.012) * endFade;
-  pose.bodyRotX += state.weightRoll * endFade;
-  pose.bodyRotY += state.microAsym * 0.018 * endFade;
+  const isHandAnchored = climb.kind !== 'step_up';
+  // Compute instantaneous limb-lock attenuation so spring torso/arm wobble never pulls
+  // planted palms or feet visibly off solid concrete/steel during peak weight-bearing phases.
+  const cNorm =
+    (climb.approachEndT ?? 0) < 0.999
+      ? clamp01((pRaw - (climb.approachEndT ?? 0)) / (1 - (climb.approachEndT ?? 0)))
+      : 1;
+  const peakHandLock =
+    isHandAnchored && cNorm > 0.14 && cNorm < 0.72
+      ? Math.sin(clamp01((cNorm - 0.14) / 0.58) * Math.PI)
+      : 0;
+  const torsoLockDamp = 1 - 0.55 * peakHandLock;
+  const armScale = isHandAnchored ? lerp(0.18, 0.03, peakHandLock) : 0.65;
+  const hipScale = isHandAnchored ? 0.58 : 0.80;
+
+  pose.bodyPosY = clamp(pose.bodyPosY + state.hipDrop * hipScale * endFade, -0.115, 0.04);
+  pose.bodyRotZ += (state.torsoPitch - state.breathWave * 0.007) * torsoLockDamp * endFade;
+  pose.bodyRotX += state.weightRoll * torsoLockDamp * endFade;
+  pose.bodyRotY += state.microAsym * 0.012 * torsoLockDamp * endFade;
 
   pose.headRotZ += state.headLagPitch * endFade;
   pose.headRotX += state.headLagRoll * endFade;
   pose.headRotY += state.headLagYaw * endFade;
 
-  pose.armLRotZ += (state.armLag + state.breathWave * 0.015) * endFade;
-  pose.armRRotZ += (state.armLag * 0.94 - state.breathWave * 0.013) * endFade;
-  pose.armLRotX += state.armFlare * endFade;
-  pose.armRRotX -= state.armFlare * endFade;
+  pose.armLRotZ += (state.armLag + state.breathWave * 0.010) * armScale * endFade;
+  pose.armRRotZ += (state.armLag * 0.94 - state.breathWave * 0.008) * armScale * endFade;
+  pose.armLRotX += state.armFlare * armScale * endFade;
+  pose.armRRotX -= state.armFlare * armScale * endFade;
   return pose;
 }
 
@@ -824,15 +869,15 @@ function buildClimbPathfinding(params: {
 
   const walkDist = Math.hypot(approachX - startX, approachZ - startZ);
   const turnAngle = Math.abs(wrapAngleRad(climbHeading - startHeading));
-  // Deliberate, readable approach & square-up pacing (~1.45–2.2 m/s + generous turn-in)
-  const walkSpeed = clamp(entrySpeed > 1.2 ? entrySpeed * 0.58 : 1.55, 1.4, 2.2);
+  // Crisp, athletic approach & square-up pacing (~3.0–5.2 m/s) so climbs feel immediately responsive
+  const walkSpeed = clamp(entrySpeed > 1.5 ? entrySpeed * 0.92 : 3.4, 3.0, 5.2);
   const walkTime = walkDist > 0.04 ? walkDist / walkSpeed : 0;
-  const turnTime = turnAngle > 0.08 ? (turnAngle / Math.PI) * 0.52 : 0;
-  const rawApproachDur = Math.max(walkTime, turnTime) + (walkDist > 0.05 || turnAngle > 0.12 ? 0.18 : 0);
-  const approachDur = rawApproachDur > 0.04 ? clamp(rawApproachDur, 0.26, 0.88) : 0;
+  const turnTime = turnAngle > 0.08 ? (turnAngle / Math.PI) * 0.24 : 0;
+  const rawApproachDur = Math.max(walkTime, turnTime) + (walkDist > 0.06 || turnAngle > 0.14 ? 0.04 : 0);
+  const approachDur = rawApproachDur > 0.03 ? clamp(rawApproachDur, 0.09, 0.28) : 0;
 
   const totalDuration = baseDuration + approachDur;
-  const approachEndT = approachDur > 0 ? clamp(approachDur / totalDuration, 0, 0.40) : 0;
+  const approachEndT = approachDur > 0 ? clamp(approachDur / totalDuration, 0, 0.34) : 0;
 
   return {
     approachX,
@@ -1282,50 +1327,76 @@ export function sampleClimbTrajectoryInPlace(
   let rimClearBoost = 0;
 
   if (climb.kind === 'step_up') {
-    const stepT = smootherstep01(clamp01((c - 0.34) / 0.58));
-    const liftT = smootherstep01(clamp01(c / 0.58));
-    const preX = lerp(appX, climb.ledgeX, 0.14);
-    const preZ = lerp(appZ, climb.ledgeZ, 0.14);
-    hX = c < 0.34 ? lerp(appX, preX, smootherstep01(c / 0.34)) : lerp(preX, climb.endX, stepT);
-    hZ = c < 0.34 ? lerp(appZ, preZ, smootherstep01(c / 0.34)) : lerp(preZ, climb.endZ, stepT);
-    vertT = liftT;
-    rimClearBoost = Math.sin(clamp01((c - 0.25) / 0.55) * Math.PI) * 0.03;
+    // LEG-BASED step-up: grounded load while lead foot plants onto the step rim (0..0.28),
+    // decisive upward push-through over the bent front leg, soft settle onto endY.
+    const loadX = lerp(appX, climb.ledgeX, 0.22);
+    const loadZ = lerp(appZ, climb.ledgeZ, 0.22);
+    const stepFwd = easeOutCubic01(clamp01((c - 0.24) / 0.56));
+    hX = c < 0.24 ? lerp(appX, loadX, smoothstep01(c / 0.24)) : lerp(loadX, climb.endX, stepFwd);
+    hZ = c < 0.24 ? lerp(appZ, loadZ, smoothstep01(c / 0.24)) : lerp(loadZ, climb.endZ, stepFwd);
+    // Grounded while lead foot lifts & plants, strong concentric push over the bent knee, soft top settle
+    if (c < 0.28) {
+      vertT = 0;
+    } else if (c < 0.64) {
+      vertT = lerp(0, 0.78, smoothstep01((c - 0.28) / 0.36));
+    } else {
+      vertT = lerp(0.78, 1.0, smootherstep01((c - 0.64) / 0.22));
+    }
+    rimClearBoost = 0;
   } else if (climb.kind === 'vault_low') {
-    // Hold completely outside while rising to rim height, then smoothly vault across onto end
-    const overT = smootherstep01(clamp01((c - 0.46) / 0.46));
+    // HAND-PLANT vault: grounded load into palms (0..0.19), explosive vault push over rim, crisp touchdown
+    const overT = smootherstep01(clamp01((c - 0.44) / 0.42));
     const braceX = lerp(appX, climb.ledgeX, 0.12);
     const braceZ = lerp(appZ, climb.ledgeZ, 0.12);
-    hX = c < 0.46 ? lerp(appX, braceX, smootherstep01(c / 0.46)) : lerp(braceX, climb.endX, overT);
-    hZ = c < 0.46 ? lerp(appZ, braceZ, smootherstep01(c / 0.46)) : lerp(braceZ, climb.endZ, overT);
-    vertT =
-      c < 0.16
-        ? lerp(0, 0.04, smootherstep01(c / 0.16))
-        : lerp(0.04, 1.0, smootherstep01((c - 0.14) / 0.44));
-    rimClearBoost = Math.sin(clamp01((c - 0.38) / 0.48) * Math.PI) * 0.045;
+    hX = c < 0.44 ? lerp(appX, braceX, smoothstep01(c / 0.44)) : lerp(braceX, climb.endX, overT);
+    hZ = c < 0.44 ? lerp(appZ, braceZ, smoothstep01(c / 0.44)) : lerp(braceZ, climb.endZ, overT);
+    if (c < 0.19) {
+      vertT = 0;
+    } else if (c < 0.48) {
+      // Smooth-accelerating upward vault impulse from shoulders & trailing leg push
+      vertT = lerp(0, 0.86, smoothstep01((c - 0.19) / 0.29));
+    } else {
+      vertT = lerp(0.86, 1.0, smootherstep01((c - 0.48) / 0.20));
+    }
+    rimClearBoost = Math.sin(clamp01((c - 0.40) / 0.34) * Math.PI) * 0.012;
   } else if (climb.kind === 'climb_mid') {
-    // Pure vertical pull-up OUTSIDE the wall until feet clear ~92% of wall height, then mantle cleanly over rim
-    const mantleT = smootherstep01(clamp01((c - 0.56) / 0.38));
-    const braceX = lerp(appX, climb.ledgeX, 0.10);
-    const braceZ = lerp(appZ, climb.ledgeZ, 0.10);
-    hX = c < 0.56 ? lerp(appX, braceX, smootherstep01(c / 0.56)) : lerp(braceX, climb.endX, mantleT);
-    hZ = c < 0.56 ? lerp(appZ, braceZ, smootherstep01(c / 0.56)) : lerp(braceZ, climb.endZ, mantleT);
-    vertT =
-      c < 0.18
-        ? lerp(0, 0.05, smootherstep01(c / 0.18))
-        : lerp(0.05, 1.0, smootherstep01((c - 0.16) / 0.46));
-    rimClearBoost = Math.sin(clamp01((c - 0.48) / 0.42) * Math.PI) * 0.055;
-  } else {
-    // climb_high: full vertical hoist outside wall face, then deliberate heave across the top edge
-    const heaveT = smootherstep01(clamp01((c - 0.62) / 0.32));
+    // HAND-GRAB + pull-up: catch dip -> muscular concentric hoist -> sticking point -> crisp mantle
+    const mantleT = smootherstep01(clamp01((c - 0.56) / 0.34));
     const braceX = lerp(appX, climb.ledgeX, 0.08);
     const braceZ = lerp(appZ, climb.ledgeZ, 0.08);
-    hX = c < 0.62 ? lerp(appX, braceX, smootherstep01(c / 0.62)) : lerp(braceX, climb.endX, heaveT);
-    hZ = c < 0.62 ? lerp(appZ, braceZ, smootherstep01(c / 0.62)) : lerp(braceZ, climb.endZ, heaveT);
-    vertT =
-      c < 0.22
-        ? lerp(0, 0.28, smootherstep01(c / 0.22))
-        : lerp(0.28, 1.0, smootherstep01((c - 0.20) / 0.46));
-    rimClearBoost = Math.sin(clamp01((c - 0.54) / 0.38) * Math.PI) * 0.06;
+    hX = c < 0.56 ? lerp(appX, braceX, smoothstep01(c / 0.56)) : lerp(braceX, climb.endX, mantleT);
+    hZ = c < 0.56 ? lerp(appZ, braceZ, smoothstep01(c / 0.56)) : lerp(braceZ, climb.endZ, mantleT);
+    if (c < 0.14) {
+      vertT = 0;
+    } else if (c < 0.44) {
+      // Concentric pull up past shoulder level (zero instant pop off the ground)
+      vertT = lerp(0, 0.72, smoothstep01((c - 0.14) / 0.30));
+    } else if (c < 0.60) {
+      // Sticking-point transition from pull into triceps press
+      vertT = lerp(0.72, 1.0, smootherstep01((c - 0.44) / 0.16));
+    } else {
+      vertT = 1;
+    }
+    rimClearBoost = 0;
+  } else {
+    // climb_high: explosive leap catch -> brief weight-bearing deceleration -> power hoist -> mantle
+    const heaveT = smootherstep01(clamp01((c - 0.62) / 0.30));
+    const braceX = lerp(appX, climb.ledgeX, 0.06);
+    const braceZ = lerp(appZ, climb.ledgeZ, 0.06);
+    hX = c < 0.62 ? lerp(appX, braceX, smoothstep01(c / 0.62)) : lerp(braceX, climb.endX, heaveT);
+    hZ = c < 0.62 ? lerp(appZ, braceZ, smoothstep01(c / 0.62)) : lerp(braceZ, climb.endZ, heaveT);
+    if (c < 0.16) {
+      // Explosive ballistic jump off the ground toward the overhead rim
+      vertT = lerp(0, 0.28, easeOutCubic01(c / 0.16));
+    } else if (c < 0.24) {
+      // Real body-weight catch deceleration right as palms absorb momentum!
+      vertT = lerp(0.28, 0.26, Math.sin(((c - 0.16) / 0.08) * Math.PI));
+    } else if (c < 0.50) {
+      vertT = lerp(0.28, 0.80, smoothstep01((c - 0.24) / 0.26));
+    } else {
+      vertT = lerp(0.80, 1.0, smootherstep01((c - 0.50) / 0.16));
+    }
+    rimClearBoost = 0;
   }
 
   out.x = hX;
@@ -1335,14 +1406,107 @@ export function sampleClimbTrajectoryInPlace(
   return out;
 }
 
+interface ArmIKSolution {
+  armRotX: number;
+  armRotZ: number;
+  elbowRotZ: number;
+}
+
+const _climbPoseTrajScratch: ClimbTrajectorySample = {
+  x: 0,
+  y: 0,
+  z: 0,
+  heading: 0,
+  progress01: 0,
+};
+const _climbLocalPt = { x: 0, y: 0, z: 0 };
+const _climbLegSolL: LegIKSolution = { hipRotX: 0, hipRotZ: 0, kneeRotZ: 0, footRotX: 0, footRotZ: 0, reachDist: 0.56 };
+const _climbLegSolR: LegIKSolution = { hipRotX: 0, hipRotZ: 0, kneeRotZ: 0, footRotX: 0, footRotZ: 0, reachDist: 0.56 };
+const _climbArmSolL: ArmIKSolution = { armRotX: 0, armRotZ: 0, elbowRotZ: 0 };
+const _climbArmSolR: ArmIKSolution = { armRotX: 0, armRotZ: 0, elbowRotZ: 0 };
+
 /**
- * Pure, height-aware procedural climb/mantle pose generator with C2 quintic transitions,
- * explicit grounded approach stride phase, and exact `CharacterRig` axes:
- *  - `+X` forward, `+Y` up, `+Z` right (`-Z` left)
- *  - `bodyRotZ < 0` leans forward; `bodyRotY > 0` twists right shoulder forward
- *  - `legZ > 0` thigh forward; `kneeZ < 0` knee bends backward
- *  - `armZ > 0` arm forward/up; `elbowZ > 0` elbow bends forward/up
- *  - `armLRotX > 0` opens left arm outward; `armRRotX < 0` opens right arm outward
+ * Analytical 2-bone arm IK in `bodyPivot` local frame (`+X` forward, `+Y` up, `+Z` right):
+ *  - `armRotZ = 0` straight down; `PI/2` forward; `PI` straight overhead
+ *  - `elbowRotZ >= 0` bends forearm forward/up toward the shoulder target
+ */
+function solveArmIK2BoneInPlace(
+  dxFwd: number,
+  dyUp: number,
+  dzLat: number,
+  out: ArmIKSolution
+): ArmIKSolution {
+  const L1 = CLIMB_UPPER_ARM_LEN;
+  const L2 = CLIMB_FOREARM_LEN;
+  const sagDist = Math.hypot(dxFwd, dyUp);
+  const fullDist = Math.hypot(sagDist, dzLat);
+  const d = clamp(fullDist, CLIMB_ARM_MIN_REACH, CLIMB_ARM_MAX_REACH);
+
+  const cosElbow = clamp((d * d - L1 * L1 - L2 * L2) / (2 * L1 * L2), -1, 1);
+  const elbowBend = Math.acos(cosElbow);
+  const alpha = Math.atan2(dxFwd, -dyUp);
+  const beta = Math.atan2(L2 * Math.sin(elbowBend), L1 + L2 * Math.cos(elbowBend));
+
+  out.armRotZ = clamp(alpha - beta, -0.95, Math.PI + 0.12);
+  out.elbowRotZ = clamp(elbowBend, 0.04, 2.25);
+  out.armRotX = clamp(-Math.atan2(dzLat, Math.max(0.14, sagDist)), -0.52, 0.52);
+  return out;
+}
+
+/**
+ * Transforms a world-space contact point `(wx, wy, wz)` into the character's unscaled
+ * `bodyPivot` local frame (undoing `root.position`, `root.rotation.y`, `ENTITY_SCALE`,
+ * `bodyPosY`, and `Euler('XYZ')` torso rotation).
+ */
+function worldPointToBodyPivotLocal(
+  wx: number,
+  wy: number,
+  wz: number,
+  traj: ClimbTrajectorySample,
+  bodyPosY: number,
+  bodyRotX: number,
+  bodyRotY: number,
+  bodyRotZ: number,
+  out: { x: number; y: number; z: number }
+): void {
+  const invScale = 1 / ENTITY_SCALE;
+  const cosH = Math.cos(traj.heading);
+  const sinH = Math.sin(traj.heading);
+  const dx = wx - traj.x;
+  const dz = wz - traj.z;
+
+  const rx = (dx * cosH + dz * sinH) * invScale;
+  const ry = (wy - traj.y) * invScale - bodyPosY;
+  const rz = (-dx * sinH + dz * cosH) * invScale;
+
+  // Inverse of Euler 'XYZ' (Rx * Ry * Rz) is Rz(-bz) * Ry(-by) * Rx(-bx)
+  const cX = Math.cos(bodyRotX);
+  const sX = Math.sin(bodyRotX);
+  const cY = Math.cos(bodyRotY);
+  const sY = Math.sin(bodyRotY);
+  const cZ = Math.cos(bodyRotZ);
+  const sZ = Math.sin(bodyRotZ);
+
+  const y1 = ry * cX + rz * sX;
+  const z1 = -ry * sX + rz * cX;
+
+  const x2 = rx * cY - z1 * sY;
+  const z2 = rx * sY + z1 * cY;
+
+  out.x = x2 * cZ + y1 * sZ;
+  out.y = -x2 * sZ + y1 * cZ;
+  out.z = z2;
+}
+
+/**
+ * Pure, height-aware, IK-anchored procedural climb/mantle pose generator with fast athletic timing.
+ * Anchors the real limbs to the physical ground, ledge rim, and landing surface depending on height:
+ *  - `step_up`: LEG-BASED — trailing foot anchored on ground, lead foot plants & drives upward on `endY`
+ *  - `vault_low`: HAND-PLANT — both palms lock onto `(ledgeX, ledgeY, ledgeZ)` and vault knees over
+ *  - `climb_mid`: HAND-GRAB + PULL + FOOT-DRIVE — hands pull from rim, lead foot plants on top edge
+ *  - `climb_high`: OVERHEAD HAND-GRAB + MANTLE — arms lock overhead on rim, pull & press upright
+ *
+ * CharacterRig axes: `+X` forward, `+Y` up, `+Z` right (`-Z` left).
  */
 export function computeCharacterClimbPoseInPlace(
   climb: ClimbState,
@@ -1353,6 +1517,8 @@ export function computeCharacterClimbPoseInPlace(
     (climb.heightDeltaM - CLIMB_MIN_HEIGHT_M) / (CLIMB_HIGH_MAX_M - CLIMB_MIN_HEIGHT_M)
   );
   const rightLeads = climb.leadSide > 0;
+  const leadSign = rightLeads ? 1 : -1;
+  const trailSign = -leadSign;
 
   // Grounded walk-up & turn-in pose driven by actual approach distance (zero foot sliding)
   if (approachEnd > 0.001 && pRaw < approachEnd) {
@@ -1361,30 +1527,30 @@ export function computeCharacterClimbPoseInPlace(
     const appZ = climb.approachZ ?? climb.startZ;
     const appDist = Math.hypot(appX - climb.startX, appZ - climb.startZ);
     const stepEnv = Math.sin(aP * Math.PI);
-    const walkAmt = clamp01(appDist / 0.25) * (0.35 + 0.65 * stepEnv);
-    const stridePhase = (climb.entryWalkPhase ?? 0) + aP * Math.max(1.2, appDist * 3.1) * Math.PI;
+    const walkAmt = clamp01(appDist / 0.22) * (0.40 + 0.60 * stepEnv);
+    const stridePhase = (climb.entryWalkPhase ?? 0) + aP * Math.max(1.0, appDist * 3.0) * Math.PI;
     const s = Math.sin(stridePhase);
     const cStride = Math.cos(stridePhase);
 
-    // Hands lift smoothly in anticipation during the final 35% of approach
-    const prep = smootherstep01((aP - 0.62) / 0.38);
+    // Hands lift briskly toward the contact height in the final 45% of approach
+    const prep = smootherstep01((aP - 0.55) / 0.45);
     const prepArmZ =
       climb.kind === 'step_up'
-        ? 0.28 * prep
+        ? 0.22 * prep
         : climb.kind === 'vault_low'
-          ? 0.72 * prep
-          : lerp(1.05, 1.48, hNorm) * prep;
+          ? 0.88 * prep
+          : lerp(1.18, 1.72, hNorm) * prep;
     const headingTurn =
       climb.startHeading !== undefined ? wrapAngleRad(climb.heading - climb.startHeading) : 0;
     const turnLean = clamp(headingTurn * 0.14 * (1 - aP), -0.14, 0.14);
 
-    out.bodyPosY = -0.025 * Math.abs(cStride) * walkAmt - 0.06 * prep;
+    out.bodyPosY = -0.022 * Math.abs(cStride) * walkAmt - 0.05 * prep;
     out.bodyRotX = turnLean * 0.45;
-    out.bodyRotY = (rightLeads ? -0.08 : 0.08) * s * walkAmt + turnLean * 0.6;
-    out.bodyRotZ = -0.10 * walkAmt - 0.14 * prep;
+    out.bodyRotY = (rightLeads ? -0.08 : 0.08) * s * walkAmt + turnLean * 0.55;
+    out.bodyRotZ = -0.10 * walkAmt - 0.12 * prep;
     out.headRotX = -turnLean * 0.3;
     out.headRotY = -turnLean * 0.8;
-    out.headRotZ = 0.10 * walkAmt + (climb.kind === 'climb_high' ? 0.22 : 0.12) * prep;
+    out.headRotZ = 0.08 * walkAmt + (climb.kind === 'climb_high' ? 0.24 : 0.12) * prep;
 
     out.legLRotX = 0;
     out.legRRotX = 0;
@@ -1393,21 +1559,39 @@ export function computeCharacterClimbPoseInPlace(
     out.elbowLRotY = 0;
     out.elbowRRotY = 0;
 
-    out.legLRotZ = s * 0.46 * walkAmt * (1 - 0.45 * prep);
-    out.legRRotZ = -s * 0.46 * walkAmt * (1 - 0.45 * prep);
+    out.legLRotZ = s * 0.46 * walkAmt * (1 - 0.4 * prep);
+    out.legRRotZ = -s * 0.46 * walkAmt * (1 - 0.4 * prep);
     out.kneeLRotZ = -(Math.max(0, cStride) * 0.56 * walkAmt + 0.22 * prep);
     out.kneeRRotZ = -(Math.max(0, -cStride) * 0.56 * walkAmt + 0.22 * prep);
 
     const gaitArmL = -s * 0.42 * walkAmt;
     const gaitArmR = s * 0.42 * walkAmt;
     out.armLRotZ = lerp(gaitArmL, prepArmZ, prep);
-    out.armRRotZ = lerp(gaitArmR, prepArmZ * 0.94, prep);
-    out.elbowLRotZ = lerp(0.28 + Math.max(0, -s) * 0.24, 0.48, prep);
-    out.elbowRRotZ = lerp(0.28 + Math.max(0, s) * 0.24, 0.48, prep);
-    out.armLRotX = 0.08 * prep;
-    out.armRRotX = -0.08 * prep;
+    out.armRRotZ = lerp(gaitArmR, prepArmZ * 0.96, prep);
+    out.elbowLRotZ = lerp(0.28 + Math.max(0, -s) * 0.24, 0.42, prep);
+    out.elbowRRotZ = lerp(0.28 + Math.max(0, s) * 0.24, 0.42, prep);
+    out.armLRotX = 0.06 * prep;
+    out.armRRotX = -0.06 * prep;
     return out;
   }
+
+  // Exact world-space trajectory sample at current elapsed time (used to anchor limbs!)
+  const traj = sampleClimbTrajectoryInPlace(climb, _climbPoseTrajScratch);
+  const appX = climb.approachX ?? climb.startX;
+  const appY = climb.approachY ?? climb.startY;
+  const appZ = climb.approachZ ?? climb.startZ;
+  const endX = climb.endX;
+  const endY = climb.endY;
+  const endZ = climb.endZ;
+  const ledgeX = climb.ledgeX;
+  const ledgeY = climb.ledgeY;
+  const ledgeZ = climb.ledgeZ;
+
+  // Rim lateral tangent & forward inward axes
+  const rimRightX = -Math.sin(climb.heading);
+  const rimRightZ = Math.cos(climb.heading);
+  const rimFwdX = Math.cos(climb.heading);
+  const rimFwdZ = Math.sin(climb.heading);
 
   let bodyPosY = 0;
   let bodyRotX = 0;
@@ -1417,8 +1601,10 @@ export function computeCharacterClimbPoseInPlace(
   let headRotY = 0;
   let headRotZ = 0;
 
+  let leadLegX = 0;
   let leadLegZ = 0;
   let leadKneeZ = 0;
+  let trailLegX = 0;
   let trailLegZ = 0;
   let trailKneeZ = 0;
   let leadArmZ = 0;
@@ -1428,141 +1614,387 @@ export function computeCharacterClimbPoseInPlace(
   let trailElbowZ = 0;
   let trailArmFlare = 0;
 
+  // Blend weights for exact world-anchored IK limbs
+  let anchorLeadArmW = 0;
+  let anchorTrailArmW = 0;
+  let anchorLeadFootW = 0;
+  let anchorTrailFootW = 0;
+
+  // Target world positions for anchored hands (palms rest FLUSH on top of the lip, slightly spread)
+  // Asymmetric slight forward shift during mantle press puts palms solidly on the top slab.
+  const handSpreadM = 0.23 * ENTITY_SCALE;
+  const footSpreadM = FOOT_IK_HIP_HALF_Z * ENTITY_SCALE;
+  const palmPadY = 0.022 * ENTITY_SCALE;
+  const handMantleShift =
+    climb.kind === 'climb_mid'
+      ? smootherstep01(clamp01((c - 0.48) / 0.22)) * 0.10 * ENTITY_SCALE
+      : climb.kind === 'climb_high'
+        ? smootherstep01(clamp01((c - 0.54) / 0.22)) * 0.11 * ENTITY_SCALE
+        : climb.kind === 'vault_low'
+          ? smootherstep01(clamp01((c - 0.34) / 0.26)) * 0.08 * ENTITY_SCALE
+          : 0;
+
+  const leadHandWX = ledgeX + rimFwdX * handMantleShift + rimRightX * handSpreadM * leadSign;
+  const leadHandWY = ledgeY + palmPadY;
+  const leadHandWZ = ledgeZ + rimFwdZ * handMantleShift + rimRightZ * handSpreadM * leadSign;
+  const trailHandWX = ledgeX + rimFwdX * handMantleShift + rimRightX * handSpreadM * trailSign;
+  const trailHandWY = ledgeY + palmPadY;
+  const trailHandWZ = ledgeZ + rimFwdZ * handMantleShift + rimRightZ * handSpreadM * trailSign;
+
+  let leadFootWX = appX + rimRightX * footSpreadM * leadSign;
+  let leadFootWY = appY;
+  let leadFootWZ = appZ + rimRightZ * footSpreadM * leadSign;
+  let trailFootWX = appX + rimRightX * footSpreadM * trailSign;
+  let trailFootWY = appY;
+  let trailFootWZ = appZ + rimRightZ * footSpreadM * trailSign;
+
   // Seamless entry blend from the final prepped approach posture into the active climb
   const entryEase = approachEnd > 0.001 ? smootherstep01(clamp01(c / 0.14)) : 1;
 
   if (climb.kind === 'step_up') {
-    const lift = Math.sin(clamp01(c / 0.76) * Math.PI);
-    const loadDip = Math.sin(clamp01(c / 0.26) * Math.PI) * 0.02;
-    const settle = smootherstep01(clamp01((c - 0.58) / 0.42));
-    const amt = lerp(0.76, 1.0, hNorm / 0.35);
-
-    bodyPosY = (-0.04 * lift * amt - loadDip) * (1 - settle * 0.94);
-    bodyRotZ = lerp(-0.14 * lift, 0, settle);
-    bodyRotY = (rightLeads ? -0.14 : 0.14) * lift;
-    bodyRotX = (rightLeads ? -0.04 : 0.04) * lift * (1 - settle);
-    headRotZ = -bodyRotZ * 0.68;
-
-    leadLegZ = lerp(1.12 * lift, 0, settle);
-    leadKneeZ = lerp(-1.24 * lift, 0, settle);
-    trailLegZ = lerp(-0.26 * lift, 0, settle);
-    trailKneeZ = lerp(-0.36 * lift, 0, settle);
-
-    leadArmZ = lerp(-0.22 * lift, 0, settle);
-    leadElbowZ = lerp(0.26 + 0.32 * lift, 0.08, settle);
-    trailArmZ = lerp(0.62 * lift, 0, settle);
-    trailElbowZ = lerp(0.26 + 0.48 * lift, 0.08, settle);
-    leadArmFlare = 0.10 * lift;
-    trailArmFlare = 0.08 * lift;
-  } else if (climb.kind === 'vault_low') {
-    // Upright hand-plant outside the lip, smooth knee tuck & crossover, flush standing exit
-    const gather = smootherstep01(clamp01(c / 0.26));
-    const over = smootherstep01(clamp01((c - 0.28) / 0.40));
+    // --- LEG-BASED STEP-UP (0.42..0.94 m) ---
+    // Lead foot snaps onto the step edge with natural bent knee; trailing foot stays solidly
+    // planted and pushes off; brief weight-absorption dip on top before standing upright.
+    const leadPlantT = easeOutCubic01(clamp01(c / 0.24));
+    const trailSwingT = smootherstep01(clamp01((c - 0.46) / 0.34));
     const stand = smootherstep01(clamp01((c - 0.68) / 0.32));
-    const mid = gather * (1 - stand);
+    const active = 1 - stand;
+    const stepAmt = lerp(0.75, 1.0, clamp01(hNorm / 0.35));
+    const plantDip = Math.sin(clamp01((c - 0.18) / 0.28) * Math.PI) * 0.045 * stepAmt;
+    const landCushion = Math.sin(clamp01((c - 0.72) / 0.24) * Math.PI) * 0.022;
 
-    bodyPosY = lerp(-0.07 * gather, -0.09, over) * (1 - stand);
-    // Keep torso lean modest so head/chest NEVER bury forward into the obstacle face
-    bodyRotZ = lerp(-0.18 * gather, -0.10, over) * (1 - stand);
-    bodyRotY = (rightLeads ? -0.16 : 0.16) * Math.sin(clamp01((c - 0.14) / 0.68) * Math.PI);
-    bodyRotX = (rightLeads ? 0.075 : -0.075) * over * (1 - stand);
-    headRotZ = 0.18 * mid;
+    bodyPosY = clamp((-0.03 * leadPlantT - plantDip - landCushion) * active, -0.095, 0.03);
+    bodyRotZ = lerp(-0.14 * leadPlantT, -0.06, trailSwingT) * active;
+    bodyRotY = (rightLeads ? -0.10 : 0.10) * Math.sin(clamp01(c / 0.82) * Math.PI);
+    bodyRotX = (rightLeads ? 0.05 : -0.05) * Math.sin(clamp01((c - 0.18) / 0.62) * Math.PI);
+    // Real gaze: glance briefly down toward the step edge during plant, then back to horizon
+    headRotZ = lerp(0.06 * leadPlantT, -0.10, Math.sin(clamp01((c - 0.10) / 0.48) * Math.PI)) * active;
+    headRotY = -bodyRotY * 0.65;
 
-    leadArmZ = lerp(1.18 * gather, 0.34, over) * (1 - stand);
-    leadElbowZ = lerp(0.28 * gather, 0.86, over) * (1 - stand);
-    trailArmZ = lerp(1.24 * gather, 0.42, over) * (1 - stand);
-    trailElbowZ = lerp(0.32 * gather, 0.80, over) * (1 - stand);
-    leadArmFlare = 0.18 * mid;
-    trailArmFlare = 0.20 * mid;
+    // Lead foot: plant briskly just past the ledge edge (natural bent knee!), then track under hips to endX
+    const plantEdgeX = lerp(ledgeX, endX, 0.22);
+    const plantEdgeZ = lerp(ledgeZ, endZ, 0.22);
+    const settleEdgeT = smootherstep01(clamp01((c - 0.42) / 0.40));
+    const leadTargetX = lerp(plantEdgeX, endX, settleEdgeT);
+    const leadTargetZ = lerp(plantEdgeZ, endZ, settleEdgeT);
+    const leadArc = Math.sin(leadPlantT * Math.PI) * 0.075 * ENTITY_SCALE;
+    leadFootWX = lerp(appX, leadTargetX, leadPlantT) + rimRightX * footSpreadM * leadSign;
+    leadFootWZ = lerp(appZ, leadTargetZ, leadPlantT) + rimRightZ * footSpreadM * leadSign;
+    leadFootWY = lerp(appY, endY, leadPlantT) + leadArc;
+    anchorLeadFootW = 1 - stand * 0.96;
 
-    const kneeTuck = Math.sin(clamp01((c - 0.10) / 0.68) * Math.PI);
-    const trailTuck = Math.sin(clamp01((c - 0.32) / 0.60) * Math.PI);
-    leadLegZ = lerp(1.36 * kneeTuck, 0, stand);
-    leadKneeZ = lerp(-1.58 * kneeTuck, 0, stand);
-    trailLegZ = lerp(-0.26 * gather, 0.88 * trailTuck, over) * (1 - stand);
-    trailKneeZ = lerp(-0.28 * gather, -1.14 * trailTuck, over) * (1 - stand);
+    // Trailing foot: stays LOCKED on lower ground appY while pushing off (with quick peel-off), then lands on endY
+    const trailArc = Math.sin(trailSwingT * Math.PI) * 0.07 * ENTITY_SCALE;
+    const trailLiftEase = easeInQuad01(trailSwingT);
+    trailFootWX = lerp(appX, endX, trailSwingT) + rimRightX * footSpreadM * trailSign;
+    trailFootWZ = lerp(appZ, endZ, trailSwingT) + rimRightZ * footSpreadM * trailSign;
+    trailFootWY = lerp(appY, endY, Math.max(trailSwingT, trailLiftEase)) + trailArc;
+    anchorTrailFootW = 1 - stand * 0.96;
+
+    // Opposite athletic balance arms (optional light single-hand rim tap on taller step_ups)
+    const swing = Math.sin(clamp01(c / 0.78) * Math.PI);
+    const braceW = climb.heightDeltaM > 0.70 ? smoothstep01((climb.heightDeltaM - 0.70) / 0.24) : 0;
+    leadArmZ = lerp(-0.26 * swing, 0.22 * swing, braceW) * active;
+    leadElbowZ = lerp(0.26 + 0.30 * swing, 0.54 * swing, braceW) * active;
+    trailArmZ = lerp(0.56 * swing, 0.62 * swing, braceW) * active;
+    trailElbowZ = lerp(0.26 + 0.44 * swing, 0.58 * swing, braceW) * active;
+    leadArmFlare = 0.08 * swing;
+    trailArmFlare = 0.07 * swing;
+    anchorLeadArmW = braceW * Math.sin(clamp01((c - 0.14) / 0.46) * Math.PI) * 0.42;
+  } else if (climb.kind === 'vault_low') {
+    // --- HAND-PLANT VAULT (0.94..1.40 m) ---
+    // Slight asymmetric palm catch (lead hand plants ~0.04s ahead of trail), spring-load dip,
+    // crisp vault over tucked knees, asymmetric release & knee cushion landing on endY.
+    const leadPlantIn = easeOutCubic01(clamp01(c / 0.16));
+    const trailPlantIn = easeOutCubic01(clamp01((c - 0.04) / 0.16));
+    const over = smootherstep01(clamp01((c - 0.25) / 0.40));
+    const stand = smootherstep01(clamp01((c - 0.68) / 0.32));
+    const active = 1 - stand;
+    const loadDip = Math.sin(clamp01((c - 0.10) / 0.18) * Math.PI) * 0.032;
+    const landCushion = Math.sin(clamp01((c - 0.66) / 0.26) * Math.PI) * 0.038;
+
+    bodyPosY = clamp((-0.05 * leadPlantIn - loadDip - landCushion) * active, -0.105, 0.03);
+    bodyRotZ = lerp(-0.18 * leadPlantIn, -0.10, over) * active;
+    // Lead-hand-first torso counter-rotation makes the vault feel fluid and human
+    bodyRotY = (rightLeads ? -0.18 : 0.18) * Math.sin(clamp01((c - 0.06) / 0.68) * Math.PI);
+    bodyRotX = (rightLeads ? 0.075 : -0.075) * over * active;
+    // Gaze tracks the rim on hand-plant, then dips onto the landing spot as knees clear the lip
+    headRotZ = lerp(0.14 * leadPlantIn, -0.08, Math.sin(clamp01((c - 0.34) / 0.42) * Math.PI)) * active;
+    headRotY = -bodyRotY * 0.62;
+
+    // Asymmetric hand lock & release (lead hand plants & lifts off slightly before trailing hand)
+    const leadHandRelease = 1 - smootherstep01(clamp01((c - 0.58) / 0.17));
+    const trailHandRelease = 1 - smootherstep01(clamp01((c - 0.63) / 0.17));
+    anchorLeadArmW = leadPlantIn * leadHandRelease;
+    anchorTrailArmW = trailPlantIn * trailHandRelease;
+
+    leadArmZ = lerp(0.42, 0, stand);
+    leadElbowZ = lerp(0.62, 0.08, stand);
+    trailArmZ = lerp(0.46, 0, stand);
+    trailElbowZ = lerp(0.66, 0.08, stand);
+    leadArmFlare = 0.14 * leadPlantIn * active;
+    trailArmFlare = 0.16 * trailPlantIn * active;
+
+    // Feet: anchored on ground during hand load, tight athletic crossover tuck, staggered landing
+    const leadLandT = easeOutCubic01(clamp01((c - 0.48) / 0.24));
+    const trailLandT = easeOutCubic01(clamp01((c - 0.56) / 0.26));
+    const groundHold = 1 - smootherstep01(clamp01((c - 0.13) / 0.15));
+
+    const tuckLead = Math.sin(clamp01((c - 0.16) / 0.42) * Math.PI);
+    const tuckTrail = Math.sin(clamp01((c - 0.25) / 0.42) * Math.PI);
+    leadLegZ = lerp(1.42 * tuckLead, 0, stand);
+    leadKneeZ = lerp(-1.62 * tuckLead, 0, stand);
+    trailLegZ = lerp(-0.18 * leadPlantIn, 1.08 * tuckTrail, over) * active;
+    trailKneeZ = lerp(-0.28 * leadPlantIn, -1.32 * tuckTrail, over) * active;
+
+    leadFootWX = lerp(appX, endX, leadLandT) + rimRightX * footSpreadM * leadSign;
+    leadFootWZ = lerp(appZ, endZ, leadLandT) + rimRightZ * footSpreadM * leadSign;
+    leadFootWY = lerp(appY, endY, leadLandT);
+    anchorLeadFootW = Math.max(groundHold, leadLandT * (1 - stand * 0.96));
+
+    trailFootWX = lerp(appX, endX, trailLandT) + rimRightX * footSpreadM * trailSign;
+    trailFootWZ = lerp(appZ, endZ, trailLandT) + rimRightZ * footSpreadM * trailSign;
+    trailFootWY = lerp(appY, endY, trailLandT);
+    anchorTrailFootW = Math.max(groundHold, trailLandT * (1 - stand * 0.96));
   } else if (climb.kind === 'climb_mid') {
-    // Wall-clear reach & vertical hoist with upright back, then smooth knee-plant top-out
-    const reach = smootherstep01(clamp01(c / 0.24));
-    const pull = smootherstep01(clamp01((c - 0.22) / 0.36));
-    const mantle = smootherstep01(clamp01((c - 0.54) / 0.26));
+    // --- HAND-GRAB + PULL + FOOT-DRIVE (1.40..1.98 m) ---
+    // Asymmetric reach-and-catch (lead hand hooks first), brief dead-hang weight dip,
+    // wall-smear foot brace outside the face, then knee-hook mantle & crisp triceps press!
+    const leadReach = easeOutCubic01(clamp01(c / 0.15));
+    const trailReach = easeOutCubic01(clamp01((c - 0.04) / 0.15));
+    const pull = smootherstep01(clamp01((c - 0.17) / 0.36));
+    const mantle = smootherstep01(clamp01((c - 0.50) / 0.26));
     const stand = smootherstep01(clamp01((c - 0.76) / 0.24));
     const active = 1 - stand;
+    const catchDip = Math.sin(clamp01((c - 0.13) / 0.16) * Math.PI) * 0.036;
+    const landCushion = Math.sin(clamp01((c - 0.72) / 0.24) * Math.PI) * 0.032;
 
-    const leanIn = lerp(-0.08 * reach, -0.20, pull);
-    bodyPosY = lerp(-0.06 * reach, -0.09, mantle) * active;
+    const leanIn = lerp(-0.06 * leadReach, -0.19, pull);
+    bodyPosY = clamp((-0.04 * leadReach - catchDip - landCushion) * active, -0.105, 0.03);
     bodyRotZ = lerp(leanIn, -0.11, mantle) * active;
-    bodyRotY = (rightLeads ? -0.18 : 0.18) * pull * active;
-    bodyRotX = (rightLeads ? 0.08 : -0.08) * mantle * active;
-    headRotZ = lerp(0.20 * reach, 0.12, mantle) * active;
+    bodyRotY = (rightLeads ? -0.19 : 0.19) * Math.sin(clamp01((c - 0.02) / 0.68) * Math.PI) * active;
+    bodyRotX = (rightLeads ? 0.075 : -0.075) * mantle * active;
+    // Gaze looks UP at the rim during catch (+Z tilts head up), then glances onto top landing edge
+    headRotZ = lerp(0.24 * leadReach, -0.06, pull) * (1 - stand * 0.9);
+    headRotY = -bodyRotY * 0.68;
 
-    const reachArm = lerp(1.76, 2.02, hNorm);
-    const armPhase1 = lerp(reachArm * reach, 1.04, pull);
-    leadArmZ = lerp(armPhase1, 0.32, mantle) * active;
-    leadElbowZ = lerp(lerp(0.26 * reach, 1.30, pull), 0.72, mantle) * active;
-    trailArmZ = lerp(lerp((reachArm - 0.10) * reach, 1.10, pull), 0.38, mantle) * active;
-    trailElbowZ = lerp(lerp(0.30 * reach, 1.24, pull), 0.76, mantle) * active;
-    leadArmFlare = (0.24 + 0.08 * pull) * active;
-    trailArmFlare = (0.24 + 0.07 * pull) * active;
+    const leadHandRelease = 1 - smootherstep01(clamp01((c - 0.67) / 0.17));
+    const trailHandRelease = 1 - smootherstep01(clamp01((c - 0.72) / 0.17));
+    anchorLeadArmW = leadReach * leadHandRelease;
+    anchorTrailArmW = trailReach * trailHandRelease;
 
-    const hookWave = smootherstep01(clamp01((c - 0.28) / 0.34)) * active;
-    const trailRise = smootherstep01(clamp01((c - 0.54) / 0.28)) * active;
-    leadLegZ = lerp(0.22 * reach, 1.48, hookWave) * active;
-    leadKneeZ = lerp(-0.46 * reach, -1.72, hookWave) * active;
-    trailLegZ = lerp(-0.28 * reach, 0.80, trailRise) * active;
-    trailKneeZ = lerp(-0.40 * reach, -1.08, trailRise) * active;
+    const reachArm = lerp(1.78, 2.08, hNorm);
+    leadArmZ = lerp(reachArm * leadReach, 0.30, mantle) * active;
+    leadElbowZ = lerp(0.22 * leadReach, 0.85, pull) * active;
+    trailArmZ = lerp((reachArm - 0.08) * trailReach, 0.36, mantle) * active;
+    trailElbowZ = lerp(0.26 * trailReach, 0.80, pull) * active;
+    leadArmFlare = 0.19 * active;
+    trailArmFlare = 0.19 * active;
+
+    // Lead leg hooks up onto exact endY edge during mantle; trailing foot braces against wall face first!
+    const hookWave = easeOutCubic01(clamp01((c - 0.28) / 0.30)) * active;
+    const trailRise = smootherstep01(clamp01((c - 0.54) / 0.26)) * active;
+    leadLegZ = lerp(0.22 * leadReach, 1.48, hookWave) * active;
+    leadKneeZ = lerp(-0.46 * leadReach, -1.72, hookWave) * active;
+    trailLegZ = lerp(-0.22 * leadReach, 0.84, trailRise) * active;
+    trailKneeZ = lerp(-0.36 * leadReach, -1.12, trailRise) * active;
+
+    const leadFootLockT = easeOutCubic01(clamp01((c - 0.52) / 0.22));
+    const trailFootLockT = smootherstep01(clamp01((c - 0.62) / 0.24));
+    const groundHold = 1 - smootherstep01(clamp01((c - 0.10) / 0.14));
+    // Wall-smear brace outside wall face during vertical pull (sells real friction & weight!)
+    const smearW = Math.sin(clamp01((c - 0.18) / 0.40) * Math.PI);
+    const wallBraceX = ledgeX - rimFwdX * (0.09 * ENTITY_SCALE);
+    const wallBraceZ = ledgeZ - rimFwdZ * (0.09 * ENTITY_SCALE);
+    const wallBraceY = lerp(appY + 0.18 * ENTITY_SCALE, ledgeY - 0.28 * ENTITY_SCALE, pull);
+
+    leadFootWX = lerp(appX, endX, leadFootLockT) + rimRightX * footSpreadM * leadSign;
+    leadFootWZ = lerp(appZ, endZ, leadFootLockT) + rimRightZ * footSpreadM * leadSign;
+    leadFootWY = lerp(appY, endY, leadFootLockT);
+    anchorLeadFootW = Math.max(groundHold, leadFootLockT * (1 - stand * 0.96));
+
+    trailFootWX = lerp(lerp(appX, wallBraceX, smearW * 0.7), endX, trailFootLockT) + rimRightX * footSpreadM * trailSign;
+    trailFootWZ = lerp(lerp(appZ, wallBraceZ, smearW * 0.7), endZ, trailFootLockT) + rimRightZ * footSpreadM * trailSign;
+    trailFootWY = lerp(lerp(appY, wallBraceY, smearW * 0.7), endY, trailFootLockT);
+    anchorTrailFootW = Math.max(groundHold, smearW * 0.52, trailFootLockT * (1 - stand * 0.96));
   } else {
-    // climb_high: overhead grab & proud vertical hoist outside wall face, then steady mantle
-    const jumpGrab = smootherstep01(clamp01(c / 0.22));
-    const pullUp = smootherstep01(clamp01((c - 0.22) / 0.40));
-    const heave = smootherstep01(clamp01((c - 0.58) / 0.24));
+    // --- OVERHEAD HAND-GRAB + POWER PULL + MANTLE (1.98..2.62 m) ---
+    // Asymmetric overhead catch, realistic dead-hang shoulder absorption, wall-smear foot brace,
+    // high knee hook over lip, then triceps press-out and solid standing recovery.
+    const leadJumpGrab = easeOutCubic01(clamp01(c / 0.15));
+    const trailJumpGrab = easeOutCubic01(clamp01((c - 0.04) / 0.16));
+    const pullUp = smootherstep01(clamp01((c - 0.18) / 0.38));
+    const heave = smootherstep01(clamp01((c - 0.54) / 0.24));
     const stand = smootherstep01(clamp01((c - 0.78) / 0.22));
     const active = 1 - stand;
+    const catchDip = Math.sin(clamp01((c - 0.14) / 0.16) * Math.PI) * 0.042;
+    const landCushion = Math.sin(clamp01((c - 0.74) / 0.22) * Math.PI) * 0.036;
 
-    const hangBack = lerp(0.10 * jumpGrab, -0.18, pullUp);
-    bodyPosY = lerp(-0.05 * jumpGrab, -0.10, heave) * active;
-    bodyRotZ = lerp(hangBack, -0.22, heave) * active;
-    bodyRotY = (rightLeads ? -0.20 : 0.20) * pullUp * active;
-    bodyRotX = (rightLeads ? 0.08 : -0.08) * heave * active;
-    headRotZ = lerp(-0.26 * jumpGrab, 0.16, heave) * active;
+    const hangBack = lerp(0.08 * leadJumpGrab, -0.18, pullUp);
+    bodyPosY = clamp((-0.03 * leadJumpGrab - catchDip - landCushion) * active, -0.11, 0.03);
+    bodyRotZ = lerp(hangBack, -0.20, heave) * active;
+    bodyRotY = (rightLeads ? -0.21 : 0.21) * Math.sin(clamp01((c - 0.02) / 0.66) * Math.PI) * active;
+    bodyRotX = (rightLeads ? 0.075 : -0.075) * heave * active;
+    // Gaze looks straight UP at the high rim on jump-catch (+Z tilts head up), then dips onto landing surface
+    headRotZ = lerp(0.38 * leadJumpGrab, -0.08, heave) * active;
+    headRotY = -bodyRotY * 0.70;
 
-    const overheadZ = lerp(2.38, 2.66, hNorm);
-    const armPull = lerp(overheadZ * jumpGrab, 1.12, pullUp);
-    leadArmZ = lerp(armPull, 0.32, heave) * active;
-    leadElbowZ = lerp(lerp(0.18 * jumpGrab, 1.54, pullUp), 0.76, heave) * active;
-    trailArmZ = lerp(lerp((overheadZ - 0.10) * jumpGrab, 1.18, pullUp), 0.38, heave) * active;
-    trailElbowZ = lerp(lerp(0.22 * jumpGrab, 1.46, pullUp), 0.80, heave) * active;
-    leadArmFlare = (0.30 + 0.10 * (1 - heave)) * active;
-    trailArmFlare = (0.30 + 0.08 * (1 - heave)) * active;
+    const leadHandRelease = 1 - smootherstep01(clamp01((c - 0.71) / 0.16));
+    const trailHandRelease = 1 - smootherstep01(clamp01((c - 0.76) / 0.16));
+    anchorLeadArmW = leadJumpGrab * leadHandRelease;
+    anchorTrailArmW = trailJumpGrab * trailHandRelease;
 
-    const kick = Math.sin(clamp01((c - 0.14) / 0.42) * Math.PI * 1.5);
-    const kneeHook = smootherstep01(clamp01((c - 0.42) / 0.26)) * active;
-    const trailFollow = smootherstep01(clamp01((c - 0.60) / 0.24)) * active;
-    leadLegZ = lerp(0.24 * jumpGrab + 0.22 * Math.max(0, kick), 1.58, kneeHook) * active;
-    leadKneeZ = lerp(-0.54 * jumpGrab - 0.28 * Math.max(0, kick), -1.84, kneeHook) * active;
-    trailLegZ = lerp(-0.20 * jumpGrab - 0.18 * Math.max(0, -kick), 0.86, trailFollow) * active;
-    trailKneeZ = lerp(-0.62 * jumpGrab, -1.16, trailFollow) * active;
+    const overheadZ = lerp(2.42, 2.72, hNorm);
+    leadArmZ = lerp(overheadZ * leadJumpGrab, 0.34, heave) * active;
+    leadElbowZ = lerp(0.18 * leadJumpGrab, 1.48, pullUp) * active;
+    trailArmZ = lerp((overheadZ - 0.08) * trailJumpGrab, 0.38, heave) * active;
+    trailElbowZ = lerp(0.22 * trailJumpGrab, 1.42, pullUp) * active;
+    leadArmFlare = 0.23 * active;
+    trailArmFlare = 0.23 * active;
+
+    // Athletic wall brace & knee hook onto top edge
+    const kick = Math.sin(clamp01((c - 0.14) / 0.36) * Math.PI * 1.4);
+    const kneeHook = easeOutCubic01(clamp01((c - 0.40) / 0.24)) * active;
+    const trailFollow = smootherstep01(clamp01((c - 0.60) / 0.22)) * active;
+    leadLegZ = lerp(0.24 * leadJumpGrab + 0.22 * Math.max(0, kick), 1.56, kneeHook) * active;
+    leadKneeZ = lerp(-0.54 * leadJumpGrab - 0.26 * Math.max(0, kick), -1.80, kneeHook) * active;
+    trailLegZ = lerp(-0.18 * leadJumpGrab - 0.16 * Math.max(0, -kick), 0.88, trailFollow) * active;
+    trailKneeZ = lerp(-0.58 * leadJumpGrab, -1.14, trailFollow) * active;
+
+    const leadFootLockT = easeOutCubic01(clamp01((c - 0.56) / 0.20));
+    const trailFootLockT = smootherstep01(clamp01((c - 0.66) / 0.22));
+    // Wall-smear brace outside the vertical wall during the explosive pull-up
+    const smearW = Math.sin(clamp01((c - 0.22) / 0.42) * Math.PI);
+    const wallBraceX = ledgeX - rimFwdX * (0.10 * ENTITY_SCALE);
+    const wallBraceZ = ledgeZ - rimFwdZ * (0.10 * ENTITY_SCALE);
+    const wallBraceY = lerp(appY + 0.35 * ENTITY_SCALE, ledgeY - 0.34 * ENTITY_SCALE, pullUp);
+
+    leadFootWX = lerp(appX, endX, leadFootLockT) + rimRightX * footSpreadM * leadSign;
+    leadFootWZ = lerp(appZ, endZ, leadFootLockT) + rimRightZ * footSpreadM * leadSign;
+    leadFootWY = lerp(appY, endY, leadFootLockT);
+    anchorLeadFootW = leadFootLockT * (1 - stand * 0.96);
+
+    trailFootWX = lerp(lerp(appX, wallBraceX, smearW * 0.72), endX, trailFootLockT) + rimRightX * footSpreadM * trailSign;
+    trailFootWZ = lerp(lerp(appZ, wallBraceZ, smearW * 0.72), endZ, trailFootLockT) + rimRightZ * footSpreadM * trailSign;
+    trailFootWY = lerp(lerp(appY, wallBraceY, smearW * 0.72), endY, trailFootLockT);
+    anchorTrailFootW = Math.max(smearW * 0.55, trailFootLockT * (1 - stand * 0.96));
+  }
+
+  // --- Analytical 2-bone ARM IK anchoring hands strictly onto the physical ledge rim ---
+  if (anchorLeadArmW > 0.002) {
+    worldPointToBodyPivotLocal(
+      leadHandWX,
+      leadHandWY,
+      leadHandWZ,
+      traj,
+      bodyPosY,
+      bodyRotX,
+      bodyRotY,
+      bodyRotZ,
+      _climbLocalPt
+    );
+    const shZ = CLIMB_SHOULDER_HALF_Z * leadSign;
+    solveArmIK2BoneInPlace(
+      _climbLocalPt.x,
+      _climbLocalPt.y - CLIMB_SHOULDER_Y,
+      _climbLocalPt.z - shZ,
+      _climbArmSolR
+    );
+    leadArmZ = lerp(leadArmZ, _climbArmSolR.armRotZ, anchorLeadArmW);
+    leadElbowZ = lerp(leadElbowZ, _climbArmSolR.elbowRotZ, anchorLeadArmW);
+    leadArmFlare = lerp(leadArmFlare, _climbArmSolR.armRotX * -leadSign, anchorLeadArmW);
+  }
+  if (anchorTrailArmW > 0.002) {
+    worldPointToBodyPivotLocal(
+      trailHandWX,
+      trailHandWY,
+      trailHandWZ,
+      traj,
+      bodyPosY,
+      bodyRotX,
+      bodyRotY,
+      bodyRotZ,
+      _climbLocalPt
+    );
+    const shZ = CLIMB_SHOULDER_HALF_Z * trailSign;
+    solveArmIK2BoneInPlace(
+      _climbLocalPt.x,
+      _climbLocalPt.y - CLIMB_SHOULDER_Y,
+      _climbLocalPt.z - shZ,
+      _climbArmSolL
+    );
+    trailArmZ = lerp(trailArmZ, _climbArmSolL.armRotZ, anchorTrailArmW);
+    trailElbowZ = lerp(trailElbowZ, _climbArmSolL.elbowRotZ, anchorTrailArmW);
+    trailArmFlare = lerp(trailArmFlare, _climbArmSolL.armRotX * -trailSign, anchorTrailArmW);
+  }
+
+  // --- Analytical 2-bone LEG IK anchoring planted feet strictly onto ground / top surface ---
+  if (anchorLeadFootW > 0.002) {
+    worldPointToBodyPivotLocal(
+      leadFootWX,
+      leadFootWY,
+      leadFootWZ,
+      traj,
+      bodyPosY,
+      bodyRotX,
+      bodyRotY,
+      bodyRotZ,
+      _climbLocalPt
+    );
+    const hipZ = FOOT_IK_HIP_HALF_Z * leadSign;
+    solveLegIK2BoneInPlace(
+      _climbLocalPt.x,
+      _climbLocalPt.y + FOOT_IK_SOLE_OFFSET - FOOT_IK_HIP_Y,
+      _climbLocalPt.z - hipZ,
+      _climbLegSolR
+    );
+    leadLegZ = lerp(leadLegZ, _climbLegSolR.hipRotZ, anchorLeadFootW);
+    leadKneeZ = lerp(leadKneeZ, _climbLegSolR.kneeRotZ, anchorLeadFootW);
+    leadLegX = lerp(leadLegX, _climbLegSolR.hipRotX, anchorLeadFootW);
+  }
+  if (anchorTrailFootW > 0.002) {
+    worldPointToBodyPivotLocal(
+      trailFootWX,
+      trailFootWY,
+      trailFootWZ,
+      traj,
+      bodyPosY,
+      bodyRotX,
+      bodyRotY,
+      bodyRotZ,
+      _climbLocalPt
+    );
+    const hipZ = FOOT_IK_HIP_HALF_Z * trailSign;
+    solveLegIK2BoneInPlace(
+      _climbLocalPt.x,
+      _climbLocalPt.y + FOOT_IK_SOLE_OFFSET - FOOT_IK_HIP_Y,
+      _climbLocalPt.z - hipZ,
+      _climbLegSolL
+    );
+    trailLegZ = lerp(trailLegZ, _climbLegSolL.hipRotZ, anchorTrailFootW);
+    trailKneeZ = lerp(trailKneeZ, _climbLegSolL.kneeRotZ, anchorTrailFootW);
+    trailLegX = lerp(trailLegX, _climbLegSolL.hipRotX, anchorTrailFootW);
   }
 
   // Smoothly blend out of the prepped approach posture into the climb launch (zero pop!)
   if (entryEase < 0.999) {
     const prepArmZ =
       climb.kind === 'step_up'
-        ? 0.28
+        ? 0.22
         : climb.kind === 'vault_low'
-          ? 0.72
-          : lerp(1.05, 1.48, hNorm);
+          ? 0.88
+          : lerp(1.18, 1.72, hNorm);
     bodyPosY = lerp(-0.04, bodyPosY, entryEase);
-    bodyRotZ = lerp(-0.09, bodyRotZ, entryEase);
+    bodyRotZ = lerp(-0.10, bodyRotZ, entryEase);
     leadArmZ = lerp(prepArmZ, leadArmZ, entryEase);
-    trailArmZ = lerp(prepArmZ * 0.94, trailArmZ, entryEase);
-    leadElbowZ = lerp(0.44, leadElbowZ, entryEase);
-    trailElbowZ = lerp(0.44, trailElbowZ, entryEase);
+    trailArmZ = lerp(prepArmZ * 0.96, trailArmZ, entryEase);
+    leadElbowZ = lerp(0.42, leadElbowZ, entryEase);
+    trailElbowZ = lerp(0.42, trailElbowZ, entryEase);
     leadKneeZ = lerp(-0.20, leadKneeZ, entryEase);
     trailKneeZ = lerp(-0.20, trailKneeZ, entryEase);
   }
 
-  out.bodyPosY = bodyPosY;
+  out.bodyPosY = clamp(bodyPosY, -0.11, 0.04);
   out.bodyRotX = bodyRotX;
   out.bodyRotY = bodyRotY;
   out.bodyRotZ = bodyRotZ;
@@ -1570,16 +2002,16 @@ export function computeCharacterClimbPoseInPlace(
   out.headRotY = headRotY;
   out.headRotZ = headRotZ;
 
-  out.legLRotX = 0;
-  out.legRRotX = 0;
   out.kneeLRotX = 0;
   out.kneeRRotX = 0;
   out.elbowLRotY = 0;
   out.elbowRRotY = 0;
 
   if (rightLeads) {
+    out.legRRotX = leadLegX;
     out.legRRotZ = leadLegZ;
     out.kneeRRotZ = leadKneeZ;
+    out.legLRotX = trailLegX;
     out.legLRotZ = trailLegZ;
     out.kneeLRotZ = trailKneeZ;
     out.armRRotZ = leadArmZ;
@@ -1589,8 +2021,10 @@ export function computeCharacterClimbPoseInPlace(
     out.elbowLRotZ = trailElbowZ;
     out.armLRotX = trailArmFlare;
   } else {
+    out.legLRotX = leadLegX;
     out.legLRotZ = leadLegZ;
     out.kneeLRotZ = leadKneeZ;
+    out.legRRotX = trailLegX;
     out.legRRotZ = trailLegZ;
     out.kneeRRotZ = trailKneeZ;
     out.armLRotZ = leadArmZ;

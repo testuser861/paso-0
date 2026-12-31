@@ -1320,6 +1320,8 @@ export interface RemodeledCharacterParts {
   legR: THREE.Group;
   kneeL: THREE.Group;
   kneeR: THREE.Group;
+  ankleL: THREE.Group;
+  ankleR: THREE.Group;
   armL: THREE.Group;
   armR: THREE.Group;
   elbowL: THREE.Group;
@@ -1394,18 +1396,24 @@ export function buildRemodeledCharacterParts(opts: {
     const sock = new THREE.Mesh(a.ankleSockGeo, a.beltMat);
     freezeObj(sock);
 
+    const ankle = new THREE.Group();
+    ankle.position.set(0, -CHAR_SHIN_LEN, 0);
+
     const shoeUpper = new THREE.Mesh(a.shoeUpperGeo, a.shoeMat);
+    shoeUpper.position.set(0, CHAR_SHIN_LEN, 0);
     shoeUpper.castShadow = opts.castShadow;
     freezeObj(shoeUpper);
     shadowCasts.push(shoeUpper);
 
     const shoeSole = new THREE.Mesh(a.shoeSoleGeo, soleMat);
+    shoeSole.position.set(0, CHAR_SHIN_LEN, 0);
     freezeObj(shoeSole);
 
-    knee.add(shin, sock, shoeUpper, shoeSole);
+    ankle.add(shoeUpper, shoeSole);
+    knee.add(shin, sock, ankle);
     piv.add(thigh, knee);
     bodyPivot.add(piv);
-    return { piv, knee };
+    return { piv, knee, ankle };
   };
 
   // --- Articulated Arms (shoulder cap -> sleeve -> skin elbow -> forearm -> wrist -> hand) ---
@@ -1583,6 +1591,8 @@ export function buildRemodeledCharacterParts(opts: {
     legR: legRPack.piv,
     kneeL: legLPack.knee,
     kneeR: legRPack.knee,
+    ankleL: legLPack.ankle,
+    ankleR: legRPack.ankle,
     armL: armLPack.piv,
     armR: armRPack.piv,
     elbowL: armLPack.elbow,
