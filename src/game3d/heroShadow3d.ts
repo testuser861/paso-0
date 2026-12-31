@@ -36,6 +36,40 @@ const HERO_CAM_DIST = 14;
 const HERO_CAM_NEAR = 2;
 const HERO_CAM_FAR = 30;
 const HERO_GROUND_EPS = 0.026;
+export const HERO_SHADOW_DIR_EPS = 0.002; // ~0.11° sun direction shift
+export const HERO_SHADOW_POS_EPS = 0.008; // 8 mm (< 1 texel of 3.3 m / 256 px RT)
+export const HERO_SHADOW_MAT_POS_EPS = 0.008;
+export const HERO_SHADOW_MAT_ROT_EPS = 0.015; // ~0.86° limb/root rotation shift
+
+/**
+ * Compares two column-major 4x4 world matrices for meaningful rotation/scale or translation
+ * change beyond sub-texel tolerances (ignoring the projective bottom row).
+ */
+export function heroShadowMatrixChanged(
+  a: ArrayLike<number>,
+  b: ArrayLike<number>,
+  rotEps = HERO_SHADOW_MAT_ROT_EPS,
+  posEps = HERO_SHADOW_MAT_POS_EPS
+): boolean {
+  if (
+    Math.abs(a[0] - b[0]) > rotEps ||
+    Math.abs(a[1] - b[1]) > rotEps ||
+    Math.abs(a[2] - b[2]) > rotEps ||
+    Math.abs(a[4] - b[4]) > rotEps ||
+    Math.abs(a[5] - b[5]) > rotEps ||
+    Math.abs(a[6] - b[6]) > rotEps ||
+    Math.abs(a[8] - b[8]) > rotEps ||
+    Math.abs(a[9] - b[9]) > rotEps ||
+    Math.abs(a[10] - b[10]) > rotEps
+  ) {
+    return true;
+  }
+  return (
+    Math.abs(a[12] - b[12]) > posEps ||
+    Math.abs(a[13] - b[13]) > posEps ||
+    Math.abs(a[14] - b[14]) > posEps
+  );
+}
 
 // Matches worldShaderEnhancer.ts multipliers on flat ground (N = +Y) plus calibrated ambient/IBL lift
 const WORLD_DIRECT_DIFFUSE_SCALE = 1.14;
@@ -294,10 +328,21 @@ export function createHeroShadowProjector(
   patchMesh.visible = false;
   scene.add(patchMesh);
 
-  // Pre-allocated scratch state for zero-GC updates
+  // Pre-allocated scratch state for zero-GC updates and RT/patch caching
   const _rootPos = new THREE.Vector3();
   const _savedClearColor = new THREE.Color();
   const _mulScratch = { r: 1, g: 1, b: 1 };
+  let hasRendered = false;
+  let lastCx = NaN;
+  let lastCy = NaN;
+  let lastCz = NaN;
+  let lastRotX = NaN;
+  let lastRotY = NaN;
+  let lastRotZ = NaN;
+  let lastFx = NaN;
+  let lastFy = NaN;
+  let lastFz = NaN;
+  let lastJumpY = 0;
 
   const updateAndRender = (
     renderer: THREE.WebGLRenderer,
@@ -357,89 +402,143 @@ export function createHeroShadowProjector(
       _mulScratch.b
     );
 
-    // Update silhouette proxy transforms directly from playerRig.shadowCasts
-    for (let i = 0; i < sources.length; i++) {
-      const src = sources[i];
-      const proxy = proxies[i];
-      const vis = isHierarchyVisible(src, playerRig.root);
-      proxy.visible = vis;
-      if (vis) {
-        proxy.matrixWorld.copy(src.matrixWorld);
-      }
-    }
-
-    // Aim tight hero orthographic camera strictly along the quantized world sun direction
     _rootPos.copy(playerRig.root.position);
     const cx = _rootPos.x;
     const cy = _rootPos.y + 0.9;
     const cz = _rootPos.z;
-    heroCam.up.set(0, Math.abs(fy) > 0.99 ? 0 : 1, Math.abs(fy) > 0.99 ? 1 : 0);
-    heroCam.position.set(cx + fx * HERO_CAM_DIST, cy + fy * HERO_CAM_DIST, cz + fz * HERO_CAM_DIST);
-    heroCam.lookAt(cx, cy, cz);
-    heroCam.updateMatrixWorld();
-    heroCam.matrixWorldInverse.copy(heroCam.matrixWorld).invert();
-    heroViewProj.multiplyMatrices(heroCam.projectionMatrix, heroCam.matrixWorldInverse);
+    const rotX = playerRig.root.rotation.x;
+    const rotY = playerRig.root.rotation.y;
+    const rotZ = playerRig.root.rotation.z;
 
-    // Render silhouette into compact 256x256 RT preserving renderer state
-    const prevRT = renderer.getRenderTarget();
-    const prevAutoClear = renderer.autoClear;
-    const prevClearAlpha = renderer.getClearAlpha();
-    const prevShadowAuto = renderer.shadowMap.autoUpdate;
-    const prevShadowNeeds = renderer.shadowMap.needsUpdate;
-    renderer.getClearColor(_savedClearColor);
+    const dirDirty =
+      !hasRendered ||
+      Math.abs(fx - lastFx) > HERO_SHADOW_DIR_EPS ||
+      Math.abs(fy - lastFy) > HERO_SHADOW_DIR_EPS ||
+      Math.abs(fz - lastFz) > HERO_SHADOW_DIR_EPS;
+    const rootPosDirty =
+      !hasRendered ||
+      Math.abs(cx - lastCx) > HERO_SHADOW_POS_EPS ||
+      Math.abs(cy - lastCy) > HERO_SHADOW_POS_EPS ||
+      Math.abs(cz - lastCz) > HERO_SHADOW_POS_EPS;
+    const rootRotDirty =
+      !hasRendered ||
+      Math.abs(rotX - lastRotX) > HERO_SHADOW_MAT_ROT_EPS ||
+      Math.abs(rotY - lastRotY) > HERO_SHADOW_MAT_ROT_EPS ||
+      Math.abs(rotZ - lastRotZ) > HERO_SHADOW_MAT_ROT_EPS;
 
-    renderer.autoClear = true;
-    renderer.shadowMap.autoUpdate = false;
-    renderer.shadowMap.needsUpdate = false;
-    renderer.setRenderTarget(heroRT);
-    renderer.setClearColor(0x000000, 0);
-    renderer.clear(true, false, false);
-    renderer.render(heroScene, heroCam);
-
-    renderer.setRenderTarget(prevRT);
-    renderer.setClearColor(_savedClearColor, prevClearAlpha);
-    renderer.autoClear = prevAutoClear;
-    renderer.shadowMap.autoUpdate = prevShadowAuto;
-    renderer.shadowMap.needsUpdate = prevShadowNeeds;
-
-    // Position and drape the ground patch along the projected shadow direction
-    const groundAtPlayer = surfaceHeightAtXZ(cx, cz);
-    const jumpY = Math.max(0, _rootPos.y - groundAtPlayer);
-    const safeFy = Math.max(0.28, fy);
-    const horizLen = Math.hypot(fx, fz);
-    // Ground shadow extends opposite the light vector
-    const shX = horizLen > 1e-4 ? -fx / horizLen : 0;
-    const shZ = horizLen > 1e-4 ? -fz / horizLen : 1;
-    // Right vector perpendicular to shadow axis in XZ
-    const rtX = -shZ;
-    const rtZ = shX;
-
-    const halfWidth = 1.45;
-    const shadowReach = Math.min(7.2, Math.max(3.0, 1.9 + (jumpY + 1.85) * (horizLen / safeFy)));
-    const centerDist = (jumpY + 0.85) * (horizLen / safeFy);
-    const halfLen = shadowReach * 0.5;
-    const patchCenterX = cx + shX * centerDist;
-    const patchCenterZ = cz + shZ * centerDist;
-
-    let ptr = 0;
-    for (let iz = 0; iz <= HERO_PATCH_SEGMENTS; iz++) {
-      const vl = (iz / HERO_PATCH_SEGMENTS - 0.5) * 2 * halfLen;
-      for (let ix = 0; ix <= HERO_PATCH_SEGMENTS; ix++) {
-        const vw = (ix / HERO_PATCH_SEGMENTS - 0.5) * 2 * halfWidth;
-        const wx = patchCenterX + shX * vl + rtX * vw;
-        const wz = patchCenterZ + shZ * vl + rtZ * vw;
-        const gy = surfaceHeightAtXZ(wx, wz);
-        positions[ptr * 3] = wx;
-        positions[ptr * 3 + 1] = gy + HERO_GROUND_EPS;
-        positions[ptr * 3 + 2] = wz;
-        groundYs[ptr] = gy;
-        ptr++;
+    let rtDirty = dirDirty || rootPosDirty || rootRotDirty;
+    if (!rtDirty) {
+      for (let i = 0; i < sources.length; i++) {
+        const src = sources[i];
+        const proxy = proxies[i];
+        const vis = isHierarchyVisible(src, playerRig.root);
+        if (proxy.visible !== vis) {
+          rtDirty = true;
+          break;
+        }
+        if (vis && heroShadowMatrixChanged(src.matrixWorld.elements, proxy.matrixWorld.elements)) {
+          rtDirty = true;
+          break;
+        }
       }
     }
-    posAttr.needsUpdate = true;
-    groundYAttr.needsUpdate = true;
 
-    const jumpFade = Math.max(0.35, 1.0 - jumpY * 0.16);
+    if (rtDirty) {
+      // Update silhouette proxy transforms directly from playerRig.shadowCasts
+      for (let i = 0; i < sources.length; i++) {
+        const src = sources[i];
+        const proxy = proxies[i];
+        const vis = isHierarchyVisible(src, playerRig.root);
+        proxy.visible = vis;
+        if (vis) {
+          proxy.matrixWorld.copy(src.matrixWorld);
+        }
+      }
+
+      // Aim tight hero orthographic camera strictly along the quantized world sun direction
+      heroCam.up.set(0, Math.abs(fy) > 0.99 ? 0 : 1, Math.abs(fy) > 0.99 ? 1 : 0);
+      heroCam.position.set(cx + fx * HERO_CAM_DIST, cy + fy * HERO_CAM_DIST, cz + fz * HERO_CAM_DIST);
+      heroCam.lookAt(cx, cy, cz);
+      heroCam.updateMatrixWorld();
+      heroCam.matrixWorldInverse.copy(heroCam.matrixWorld).invert();
+      heroViewProj.multiplyMatrices(heroCam.projectionMatrix, heroCam.matrixWorldInverse);
+
+      // Render silhouette into compact 256x256 RT preserving renderer state
+      const prevRT = renderer.getRenderTarget();
+      const prevAutoClear = renderer.autoClear;
+      const prevClearAlpha = renderer.getClearAlpha();
+      const prevShadowAuto = renderer.shadowMap.autoUpdate;
+      const prevShadowNeeds = renderer.shadowMap.needsUpdate;
+      renderer.getClearColor(_savedClearColor);
+
+      renderer.autoClear = true;
+      renderer.shadowMap.autoUpdate = false;
+      renderer.shadowMap.needsUpdate = false;
+      renderer.setRenderTarget(heroRT);
+      renderer.setClearColor(0x000000, 0);
+      renderer.clear(true, false, false);
+      renderer.render(heroScene, heroCam);
+
+      renderer.setRenderTarget(prevRT);
+      renderer.setClearColor(_savedClearColor, prevClearAlpha);
+      renderer.autoClear = prevAutoClear;
+      renderer.shadowMap.autoUpdate = prevShadowAuto;
+      renderer.shadowMap.needsUpdate = prevShadowNeeds;
+
+      hasRendered = true;
+      lastRotX = rotX;
+      lastRotY = rotY;
+      lastRotZ = rotZ;
+    }
+
+    if (dirDirty || rootPosDirty) {
+      // Position and drape the ground patch along the projected shadow direction
+      const groundAtPlayer = surfaceHeightAtXZ(cx, cz);
+      const jumpY = Math.max(0, _rootPos.y - groundAtPlayer);
+      const safeFy = Math.max(0.28, fy);
+      const horizLen = Math.hypot(fx, fz);
+      // Ground shadow extends opposite the light vector
+      const shX = horizLen > 1e-4 ? -fx / horizLen : 0;
+      const shZ = horizLen > 1e-4 ? -fz / horizLen : 1;
+      // Right vector perpendicular to shadow axis in XZ
+      const rtX = -shZ;
+      const rtZ = shX;
+
+      const halfWidth = 1.45;
+      const shadowReach = Math.min(7.2, Math.max(3.0, 1.9 + (jumpY + 1.85) * (horizLen / safeFy)));
+      const centerDist = (jumpY + 0.85) * (horizLen / safeFy);
+      const halfLen = shadowReach * 0.5;
+      const patchCenterX = cx + shX * centerDist;
+      const patchCenterZ = cz + shZ * centerDist;
+
+      let ptr = 0;
+      for (let iz = 0; iz <= HERO_PATCH_SEGMENTS; iz++) {
+        const vl = (iz / HERO_PATCH_SEGMENTS - 0.5) * 2 * halfLen;
+        for (let ix = 0; ix <= HERO_PATCH_SEGMENTS; ix++) {
+          const vw = (ix / HERO_PATCH_SEGMENTS - 0.5) * 2 * halfWidth;
+          const wx = patchCenterX + shX * vl + rtX * vw;
+          const wz = patchCenterZ + shZ * vl + rtZ * vw;
+          const gy = surfaceHeightAtXZ(wx, wz);
+          positions[ptr * 3] = wx;
+          positions[ptr * 3 + 1] = gy + HERO_GROUND_EPS;
+          positions[ptr * 3 + 2] = wz;
+          groundYs[ptr] = gy;
+          ptr++;
+        }
+      }
+      posAttr.needsUpdate = true;
+      groundYAttr.needsUpdate = true;
+
+      lastCx = cx;
+      lastCy = cy;
+      lastCz = cz;
+      lastFx = fx;
+      lastFy = fy;
+      lastFz = fz;
+      lastJumpY = jumpY;
+    }
+
+    const jumpFade = Math.max(0.35, 1.0 - lastJumpY * 0.16);
     const rainSoft = Math.max(0.45, 1 - rainAmount * 0.25);
     patchMat.uniforms.uOpacity.value = jumpFade * rainSoft;
 

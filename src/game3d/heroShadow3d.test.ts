@@ -1,6 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { computeHeroShadowMultiplier } from './heroShadow3d';
+import * as THREE from 'three';
+import {
+  computeHeroShadowMultiplier,
+  createHeroShadowProjector,
+  heroShadowMatrixChanged,
+} from './heroShadow3d';
+import type { CharacterRig } from './models3d';
 import { computeSolarLightingState } from '../game/solarLighting';
 
 function srgbToLinear(c: number): number {
@@ -96,4 +102,105 @@ test('computeHeroShadowMultiplier adapts cleanly across morning, sunset, and nig
   assert.ok(sunset.r > morning.r && sunset.g > morning.g);
   // IBL + ambient keeps daytime shadow multiplier meaningfully above the old hardcoded 0.012 blue
   assert.ok(morning.r > 0.06 && morning.g > 0.10);
+});
+
+test('heroShadowMatrixChanged ignores sub-texel jitter and catches rotation or translation', () => {
+  const a = new THREE.Matrix4().identity();
+  const b = new THREE.Matrix4().identity();
+  assert.equal(heroShadowMatrixChanged(a.elements, b.elements), false);
+
+  b.elements[12] = 0.004;
+  assert.equal(heroShadowMatrixChanged(a.elements, b.elements), false);
+
+  b.elements[12] = 0.02;
+  assert.equal(heroShadowMatrixChanged(a.elements, b.elements), true);
+
+  b.identity().makeRotationY(0.05);
+  assert.equal(heroShadowMatrixChanged(a.elements, b.elements), true);
+});
+
+test('createHeroShadowProjector caches RT render when idle and invalidates on move, rotate, limb pose, visibility, or sun change', () => {
+  const scene = new THREE.Scene();
+  const root = new THREE.Group();
+  const limb = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.8, 0.4));
+  root.add(limb);
+  scene.add(root);
+  root.updateMatrixWorld(true);
+
+  const rig = { root, shadowCasts: [limb] } as unknown as CharacterRig;
+  const projector = createHeroShadowProjector(scene, rig);
+
+  let renderCalls = 0;
+  let clearCalls = 0;
+  const fakeRenderer = {
+    autoClear: true,
+    shadowMap: { autoUpdate: true, needsUpdate: false },
+    getRenderTarget: () => null,
+    setRenderTarget: () => {},
+    getClearAlpha: () => 1,
+    getClearColor: (target: THREE.Color) => target.setHex(0x000000),
+    setClearColor: () => {},
+    clear: () => {
+      clearCalls++;
+    },
+    render: () => {
+      renderCalls++;
+    },
+  } as unknown as THREE.WebGLRenderer;
+
+  const sun = new THREE.DirectionalLight(0xffffff, 2.5);
+  const hemi = new THREE.HemisphereLight(0xffffff, 0x444444, 0.8);
+  const nightAmb = new THREE.AmbientLight(0x223344, 0.1);
+  const dir = new THREE.Vector3(0.4, 0.8, 0.4).normalize();
+
+  // First frame renders once
+  projector.updateAndRender(fakeRenderer, sun, hemi, nightAmb, dir, true, 0, 0);
+  assert.equal(renderCalls, 1);
+  assert.equal(clearCalls, 1);
+
+  // Stationary frames hit cache
+  projector.updateAndRender(fakeRenderer, sun, hemi, nightAmb, dir, true, 0, 0);
+  projector.updateAndRender(fakeRenderer, sun, hemi, nightAmb, dir, true, 0, 0);
+  assert.equal(renderCalls, 1);
+  assert.equal(clearCalls, 1);
+
+  // Sub-texel jitter stays cached
+  root.position.set(0.002, 0, 0.002);
+  root.updateMatrixWorld(true);
+  projector.updateAndRender(fakeRenderer, sun, hemi, nightAmb, dir, true, 0, 0);
+  assert.equal(renderCalls, 1);
+
+  // Root translation invalidates
+  root.position.set(0.25, 0, 0);
+  root.updateMatrixWorld(true);
+  projector.updateAndRender(fakeRenderer, sun, hemi, nightAmb, dir, true, 0, 0);
+  assert.equal(renderCalls, 2);
+
+  // Root rotation invalidates
+  root.rotation.y = 0.4;
+  root.updateMatrixWorld(true);
+  projector.updateAndRender(fakeRenderer, sun, hemi, nightAmb, dir, true, 0, 0);
+  assert.equal(renderCalls, 3);
+
+  // Limb pose change while root is stationary invalidates
+  limb.rotation.x = 0.5;
+  root.updateMatrixWorld(true);
+  projector.updateAndRender(fakeRenderer, sun, hemi, nightAmb, dir, true, 0, 0);
+  assert.equal(renderCalls, 4);
+
+  // Visibility toggle on a shadow-casting child invalidates
+  limb.visible = false;
+  projector.updateAndRender(fakeRenderer, sun, hemi, nightAmb, dir, true, 0, 0);
+  assert.equal(renderCalls, 5);
+
+  // Sun direction change invalidates
+  dir.set(-0.4, 0.8, 0.4).normalize();
+  projector.updateAndRender(fakeRenderer, sun, hemi, nightAmb, dir, true, 0, 0);
+  assert.equal(renderCalls, 6);
+
+  // Back to steady state hits cache again
+  projector.updateAndRender(fakeRenderer, sun, hemi, nightAmb, dir, true, 0, 0);
+  assert.equal(renderCalls, 6);
+
+  projector.dispose();
 });

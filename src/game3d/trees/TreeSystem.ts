@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { LampPoolLightmapUniforms } from '../lampPoolLightmap';
+import { isAabbInFrustumPlanes, ZOOM_LOD_LIMITS } from '../zoomAwareLod';
 import {
   buildTreeBufferGeometry,
   generateAllTreeModels,
@@ -1494,7 +1495,9 @@ export class TreeSystem {
     const lod0End = TREE_LOD0_DIST_M * ls + margin;
     const lod1Start = Math.max(0, TREE_LOD0_FADE_START_M * ls - margin);
     const lod1End = TREE_LOD1_DIST_M * ls + margin;
-    const shadowEnd = TREE_SHADOW_DIST_M * ls + margin;
+    // Cap shadow classification range so optical zoom never stretches shadow texels across the valley
+    const shadowScale = Math.min(ls, ZOOM_LOD_LIMITS.shadows);
+    const shadowEnd = TREE_SHADOW_DIST_M * shadowScale + margin;
 
     const lod0EndSq = lod0End * lod0End;
     const lod1StartSq = lod1Start * lod1Start;
@@ -1570,6 +1573,25 @@ export class TreeSystem {
           if (tile.lastVisitStamp === stamp) continue;
           tile.lastVisitStamp = stamp;
           if (!this.tileIntersectsClassifyCircle(tile, camX, camZ, classifyR)) continue;
+          // Reject entire tiles outside narrow optical frustums (big win during binocular zoom)
+          if (useFrustum) {
+            const tilePad = tile.maxTreeHeight + padM;
+            const inTileFrustum = isAabbInFrustumPlanes(
+              fp,
+              tile.minX,
+              tile.minY,
+              tile.minZ,
+              tile.maxX,
+              tile.maxY + tile.maxTreeHeight,
+              tile.maxZ,
+              tilePad
+            );
+            if (!inTileFrustum) {
+              if (!shadowsOn || !this.tileIntersectsClassifyCircle(tile, camX, camZ, shadowEnd)) {
+                continue;
+              }
+            }
+          }
           checkedTiles++;
 
           const mIds = tile.modelIds;
@@ -1591,6 +1613,9 @@ export class TreeSystem {
           const sMaxX = tile.subCellMaxX;
           const sMinZ = tile.subCellMinZ;
           const sMaxZ = tile.subCellMaxZ;
+          const tileShadowPad = shadowsOn ? tile.maxTreeHeight * 1.4 + padM : padM;
+          const tileCanBeInShadowRange =
+            shadowsOn && this.tileIntersectsClassifyCircle(tile, camX, camZ, shadowEnd);
 
           for (let sb = 0; sb < sCnt; sb++) {
             const x0 = sMinX[sb];
@@ -1601,7 +1626,25 @@ export class TreeSystem {
             const nz = camZ < z0 ? z0 : camZ > z1 ? z1 : camZ;
             const cdx = camX - nx;
             const cdz = camZ - nz;
-            if (cdx * cdx + cdz * cdz > classifyRSq) continue;
+            const subDistSq = cdx * cdx + cdz * cdz;
+            if (subDistSq > classifyRSq) continue;
+            // Reject sub-cells outside the narrow lens cone before iterating individual trees
+            if (useFrustum && (!tileCanBeInShadowRange || subDistSq > shadowEndSq)) {
+              if (
+                !isAabbInFrustumPlanes(
+                  fp,
+                  x0,
+                  tile.minY,
+                  z0,
+                  x1,
+                  tile.maxY + tile.maxTreeHeight,
+                  z1,
+                  tileShadowPad
+                )
+              ) {
+                continue;
+              }
+            }
 
             const startI = sStarts[sb];
             const endI = startI + sLens[sb];
@@ -1803,15 +1846,23 @@ export class TreeSystem {
     return this.shadowsEnabled;
   }
 
-  /** Dynamically scales LOD0/LOD1/shadow transition distances (shader + classifier in lockstep). */
-  setLodScale(scale: number): void {
-    const clamped = Math.max(0.65, Math.min(1.05, Number.isFinite(scale) ? scale : 1.0));
+  /**
+   * Dynamically scales LOD0/LOD1 transition distances (shader + classifier in lockstep).
+   * Normal play clamps to `[0.65, 1.05]`; optical zoom callers (e.g., binoculars) pass an
+   * explicit `maxScale` (such as `ZOOM_LOD_LIMITS.trees`).
+   */
+  setLodScale(scale: number, maxScale = 1.05): void {
+    const safeMax = Math.max(1.05, Number.isFinite(maxScale) ? maxScale : 1.05);
+    const clamped = Math.max(0.65, Math.min(safeMax, Number.isFinite(scale) ? scale : 1.0));
     if (Math.abs(clamped - this.lodScale) < 0.03) return;
     this.lodScale = clamped;
     this.materials.uniforms.uLod0FadeStart.value = TREE_LOD0_FADE_START_M * clamped;
     this.materials.uniforms.uLod0Dist.value = TREE_LOD0_DIST_M * clamped;
     this.materials.uniforms.uLod1FadeStart.value = TREE_LOD1_FADE_START_M * clamped;
     this.materials.uniforms.uLod1Dist.value = TREE_LOD1_DIST_M * clamped;
+    this.materials.uniforms.uImpostorFastDist.value = Math.max(450, 550 * clamped);
+    this.materials.uniforms.uImpostorThinStart.value = Math.max(550, 600 * clamped);
+    this.materials.uniforms.uImpostorThinEnd.value = Math.max(1200, 1450 * clamped);
     this.dirty = true;
   }
 

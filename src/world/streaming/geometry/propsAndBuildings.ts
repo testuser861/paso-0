@@ -1552,3 +1552,179 @@ export function buildLodSupertileGeometryData(lod: LodSupertileData): RawNonInde
   }
   return finalizeLayerBuf(buf);
 }
+
+export interface LodSupertileCutoutGeometryData {
+  positions: Float32Array;
+  normals: Float32Array;
+  uvs: Float32Array;
+  colors: Float32Array;
+  indices: Uint16Array | Uint32Array;
+  fullIndices: Uint16Array | Uint32Array;
+  /** 16-bit mask of every 500 m cell (sz*4 + sx) overlapped by each volume's footprint. */
+  volumeCellMasks: Uint16Array;
+  volumeCount: number;
+}
+
+const LOD_INDICES_PER_VOLUME = 30;
+const LOD_VERTS_PER_VOLUME = 20;
+
+function writeLodQuad(
+  pos: Float32Array,
+  nrm: Float32Array,
+  col: Float32Array,
+  vOff: number,
+  x0: number, y0: number, z0: number,
+  x1: number, y1: number, z1: number,
+  x2: number, y2: number, z2: number,
+  x3: number, y3: number, z3: number,
+  nx: number, ny: number, nz: number,
+  r: number, g: number, b: number
+): void {
+  const p = vOff * 3;
+  pos[p] = x0; pos[p + 1] = y0; pos[p + 2] = z0;
+  pos[p + 3] = x1; pos[p + 4] = y1; pos[p + 5] = z1;
+  pos[p + 6] = x2; pos[p + 7] = y2; pos[p + 8] = z2;
+  pos[p + 9] = x3; pos[p + 10] = y3; pos[p + 11] = z3;
+  for (let k = 0; k < 12; k += 3) {
+    nrm[p + k] = nx; nrm[p + k + 1] = ny; nrm[p + k + 2] = nz;
+    col[p + k] = r; col[p + k + 1] = g; col[p + k + 2] = b;
+  }
+}
+
+/**
+ * Builds an indexed 5-face box batch for a 2x2 km LOD supertile with terracotta/slab roof colors,
+ * directional face shading, subtle deterministic tone jitter, and a 16-bit per-volume cell mask
+ * so any 500 m cell covered by a loaded near/mid tile (including straddling boxes) is masked out.
+ */
+export function buildCutoutLodSupertileGeometryData(
+  lod: LodSupertileData,
+  supertileSizeM = 2000
+): LodSupertileCutoutGeometryData | null {
+  const volumeCount = lod.volumes.length;
+  if (volumeCount === 0) return null;
+
+  const vertCount = volumeCount * LOD_VERTS_PER_VOLUME;
+  const idxCount = volumeCount * LOD_INDICES_PER_VOLUME;
+  const useUint32 = vertCount > 65535;
+
+  const positions = new Float32Array(vertCount * 3);
+  const normals = new Float32Array(vertCount * 3);
+  const uvs = new Float32Array(vertCount * 2);
+  const colors = new Float32Array(vertCount * 3);
+  const fullIndices = useUint32 ? new Uint32Array(idxCount) : new Uint16Array(idxCount);
+  const volumeCellMasks = new Uint16Array(volumeCount);
+
+  const half = supertileSizeM * 0.5;
+  const cellSize = supertileSizeM / BASE_CELLS_PER_SIDE;
+  const maxCell = BASE_CELLS_PER_SIDE - 1;
+
+  for (let i = 0; i < volumeCount; i++) {
+    const v = lod.volumes[i];
+    const styleIdx = Math.max(0, Math.min(5, v.styleCode));
+    const [wr, wg, wb] = STYLE_WALL_COLORS[styleIdx];
+    const [rr, rg, rb] = STYLE_ROOF_COLORS[styleIdx];
+
+    const cx = v.cxDm * 0.1;
+    const cz = v.czDm * 0.1;
+    const hw = Math.max(1.0, v.widthDm * 0.05);
+    const hd = Math.max(1.0, v.depthDm * 0.05);
+    const x0 = cx - hw;
+    const x1 = cx + hw;
+    const z0 = cz - hd;
+    const z1 = cz + hd;
+    const y0 = dmToGameY(v.baseYdm) - BUILDING_BURY_DEPTH_M;
+    const h = Math.max(3.0, v.heightDm * 0.1) + BUILDING_BURY_DEPTH_M;
+    const y1 = y0 + h;
+
+    // 16-bit mask of all 500 m cells touched by this volume's bounding box
+    const minCx = Math.max(0, Math.min(maxCell, Math.floor((x0 + half) / cellSize)));
+    const maxCx = Math.max(0, Math.min(maxCell, Math.floor((x1 + half) / cellSize)));
+    const minCz = Math.max(0, Math.min(maxCell, Math.floor((z0 + half) / cellSize)));
+    const maxCz = Math.max(0, Math.min(maxCell, Math.floor((z1 + half) / cellSize)));
+    let mask = 0;
+    for (let czIdx = minCz; czIdx <= maxCz; czIdx++) {
+      for (let cxIdx = minCx; cxIdx <= maxCx; cxIdx++) {
+        mask |= 1 << (czIdx * BASE_CELLS_PER_SIDE + cxIdx);
+      }
+    }
+    volumeCellMasks[i] = mask;
+
+    // Deterministic integer hash for subtle per-volume variation (zero sin() hashes)
+    const hash = Math.imul((v.cxDm * 73856093) ^ (v.czDm * 19349663) ^ (styleIdx * 83492791), 2654435761) >>> 0;
+    const jitter = 0.89 + (hash / 4294967295) * 0.19; // [0.89 .. 1.08]
+    const nsShade = 0.90 * jitter;
+    const ewShade = 0.82 * jitter;
+    const roofShade = 0.96 * jitter;
+
+    const vb = i * LOD_VERTS_PER_VOLUME;
+    // Top (+Y)
+    writeLodQuad(positions, normals, colors, vb,
+      x0, y1, z0, x0, y1, z1, x1, y1, z1, x1, y1, z0,
+      0, 1, 0, rr * roofShade, rg * roofShade, rb * roofShade);
+    // North (-Z)
+    writeLodQuad(positions, normals, colors, vb + 4,
+      x1, y0, z0, x0, y1, z0, x1, y1, z0, x0, y0, z0,
+      0, 0, -1, wr * nsShade, wg * nsShade, wb * nsShade);
+    // South (+Z)
+    writeLodQuad(positions, normals, colors, vb + 8,
+      x0, y0, z1, x1, y1, z1, x0, y1, z1, x1, y0, z1,
+      0, 0, 1, wr * nsShade, wg * nsShade, wb * nsShade);
+    // West (-X)
+    writeLodQuad(positions, normals, colors, vb + 12,
+      x0, y0, z0, x0, y1, z1, x0, y1, z0, x0, y0, z1,
+      -1, 0, 0, wr * ewShade, wg * ewShade, wb * ewShade);
+    // East (+X)
+    writeLodQuad(positions, normals, colors, vb + 16,
+      x1, y0, z1, x1, y1, z0, x1, y1, z1, x1, y0, z0,
+      1, 0, 0, wr * ewShade, wg * ewShade, wb * ewShade);
+
+    const ib = i * LOD_INDICES_PER_VOLUME;
+    // Top: (0,1,2), (0,2,3)
+    fullIndices[ib] = vb; fullIndices[ib + 1] = vb + 1; fullIndices[ib + 2] = vb + 2;
+    fullIndices[ib + 3] = vb; fullIndices[ib + 4] = vb + 2; fullIndices[ib + 5] = vb + 3;
+    // 4 sides: (0,1,2), (0,3,1)
+    for (let f = 0; f < 4; f++) {
+      const fv = vb + 4 + f * 4;
+      const fi = ib + 6 + f * 6;
+      fullIndices[fi] = fv; fullIndices[fi + 1] = fv + 1; fullIndices[fi + 2] = fv + 2;
+      fullIndices[fi + 3] = fv; fullIndices[fi + 4] = fv + 3; fullIndices[fi + 5] = fv + 1;
+    }
+  }
+
+  return {
+    positions,
+    normals,
+    uvs,
+    colors,
+    indices: useUint32 ? new Uint32Array(fullIndices) : new Uint16Array(fullIndices),
+    fullIndices,
+    volumeCellMasks,
+    volumeCount,
+  };
+}
+
+/**
+ * Rewrites a LOD supertile's active index buffer in-place to exclude any volume overlapping
+ * a loaded fine-tile cell in `hiddenMask16` (zero allocations, single draw call).
+ */
+export function compactLodSupertileIndices(
+  data: LodSupertileCutoutGeometryData,
+  targetIndices: Uint16Array | Uint32Array,
+  hiddenMask16: number
+): number {
+  const full = data.fullIndices;
+  const masks = data.volumeCellMasks;
+  if (hiddenMask16 === 0) {
+    targetIndices.set(full);
+    return full.length;
+  }
+  let write = 0;
+  for (let i = 0; i < data.volumeCount; i++) {
+    if ((masks[i] & hiddenMask16) !== 0) continue;
+    const off = i * LOD_INDICES_PER_VOLUME;
+    for (let k = 0; k < LOD_INDICES_PER_VOLUME; k++) {
+      targetIndices[write++] = full[off + k];
+    }
+  }
+  return write;
+}

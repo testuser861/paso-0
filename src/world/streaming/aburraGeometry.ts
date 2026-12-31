@@ -285,6 +285,9 @@ export {
   resolveTrafficSignalElevationY,
   buildTilePropPlacements,
   buildLodSupertileGeometryData,
+  buildCutoutLodSupertileGeometryData,
+  compactLodSupertileIndices,
+  type LodSupertileCutoutGeometryData,
   type TrafficSignalElevationContext,
 } from './geometry/propsAndBuildings';
 

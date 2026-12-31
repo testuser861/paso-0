@@ -136,6 +136,8 @@ export const BINOCULARS_MAX_ZOOM_X = 12.0;
 export const BINOCULARS_BASE_FOV = 30;
 export const BINOCULARS_MIN_FOV = 5;
 export const BINOCULARS_ZOOM_RATE_PER_SEC = 1.1;
+export const BINOCULARS_STOW_DURATION_SEC = 0.95;
+export const BINOCULARS_HIDE_PROP_PROGRESS = 0.72;
 
 /**
  * Steps normalized binocular zoom (0 = 2x, 1 = 12x) from a signed axis in [-1, 1]

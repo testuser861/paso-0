@@ -78,6 +78,7 @@ import {
 import { computeVehiclePulloutSeatOffsetZ } from '../game/characterArrestPose';
 import {
   applyCharacterAimPose,
+  applyCharacterBinocularsPose,
   applyCharacterClimbPose,
   applyCharacterEuphoriaPose,
   applyCharacterExitPose,
@@ -107,6 +108,12 @@ import {
   syncFrozenLightFromVector,
   syncFrozenLightPosition,
 } from './lightTransform';
+import {
+  resolveZoomAwareDistance,
+  resolveZoomAwareLodScale,
+  ZOOM_LOD_LIMITS,
+  type ZoomAwareLodContext,
+} from './zoomAwareLod';
 
 export interface WeaponVisualState {
   isAiming: boolean;
@@ -115,6 +122,7 @@ export interface WeaponVisualState {
   recoil01: number;
   muzzleFlashActive: boolean;
   molotovThrow01: number;
+  binocularStow01: number;
 }
 
 export interface JumpPoseScratch {
@@ -280,7 +288,8 @@ export function syncEntitiesToScene(
   headlightsOn: boolean,
   prewarmAll = false,
   dynamicLodScale = 1.0,
-  cachedSeatedVeh: Vehicle | null = null
+  cachedSeatedVeh: Vehicle | null = null,
+  zoomLod?: ZoomAwareLodContext
 ): void {
   const {
     isSoftwareGl,
@@ -371,19 +380,41 @@ export function syncEntitiesToScene(
     _entityFrustum.setFromProjectionMatrix(_entityProjMat);
   }
 
-  const lodScale = Math.max(0.65, Math.min(1.05, dynamicLodScale));
-  const VEH_CULL_DIST_SQ = budgets.vehicleCullDistM * budgets.vehicleCullDistM;
-  const vehLod1Dist = budgets.vehicleLod1DistM * lodScale;
-  const vehLod2Dist = budgets.vehicleLod2DistM * lodScale;
+  const vehLodScale = resolveZoomAwareLodScale(
+    zoomLod,
+    dynamicLodScale,
+    ZOOM_LOD_LIMITS.vehicles
+  );
+  const vehCullDist = resolveZoomAwareDistance(
+    zoomLod,
+    budgets.vehicleCullDistM,
+    ZOOM_LOD_LIMITS.vehicles
+  );
+  const VEH_CULL_DIST_SQ = vehCullDist * vehCullDist;
+  const vehLod1Dist = budgets.vehicleLod1DistM * vehLodScale;
+  const vehLod2Dist = budgets.vehicleLod2DistM * vehLodScale;
   const VEH_LOD1_DIST_SQ = vehLod1Dist * vehLod1Dist;
   const VEH_LOD2_DIST_SQ = vehLod2Dist * vehLod2Dist;
   const VEH_SHADOW_DIST_SQ = 36 * 36;
-  const VEH_DETAIL_DIST_SQ = 70 * 70;
-  const PED_CULL_DIST_SQ = budgets.pedCullDistM * budgets.pedCullDistM;
-  const pedLod1Dist = budgets.pedLod1DistM * lodScale;
+  const vehDetailDist = resolveZoomAwareDistance(zoomLod, 70, ZOOM_LOD_LIMITS.vehicles);
+  const VEH_DETAIL_DIST_SQ = vehDetailDist * vehDetailDist;
+
+  const pedLodScale = resolveZoomAwareLodScale(
+    zoomLod,
+    dynamicLodScale,
+    ZOOM_LOD_LIMITS.pedestrians
+  );
+  const pedCullDist = resolveZoomAwareDistance(
+    zoomLod,
+    budgets.pedCullDistM,
+    ZOOM_LOD_LIMITS.pedestrians
+  );
+  const PED_CULL_DIST_SQ = pedCullDist * pedCullDist;
+  const pedLod1Dist = budgets.pedLod1DistM * pedLodScale;
   const PED_LOD1_DIST_SQ = pedLod1Dist * pedLod1Dist;
   const PED_SHADOW_DIST_SQ = 22 * 22;
-  const PED_ANIM_DIST_SQ = Math.min(78 * 78, PED_LOD1_DIST_SQ + 25 * 25);
+  const pedAnimBase = zoomLod?.active ? pedLod1Dist + 25 : Math.min(78, pedLod1Dist + 25);
+  const PED_ANIM_DIST_SQ = pedAnimBase * pedAnimBase;
 
   activeVehIds.clear();
   for (let i = 0; i < vehicles.length; i++) {
@@ -2056,7 +2087,18 @@ export function syncEntitiesToScene(
       document.body.dataset.locoMoveFwd = pMoveFwd.toFixed(2);
       document.body.dataset.locoMoveRight = pMoveRight.toFixed(2);
 
-      if (playerHasPistol) {
+      const playerUsingBinoculars =
+        (player.equippedWeapon ?? 'unarmed') === 'binoculars' && wVis.activelyAiming;
+      const playerStowingBinoculars = !playerUsingBinoculars && wVis.binocularStow01 > 0;
+
+      if (playerUsingBinoculars || playerStowingBinoculars) {
+        applyCharacterBinocularsPose(playerRig, {
+          mode: playerUsingBinoculars ? 'look' : 'stow',
+          stowProgress01: wVis.binocularStow01,
+          aimPitchRad: wVis.aimPitch,
+          timeSec,
+        });
+      } else if (playerHasPistol) {
         if (playerAimActive) {
           applySolvedStandingAimPose(
             playerRig,
@@ -2332,7 +2374,9 @@ export function syncEntitiesToScene(
         syncFrozenLightFromVector(headlightMainBeam, _hlSrcWorld);
         syncFrozenLightFromVector(headlightMainTarget, _hlMainWorld);
         headlightMainBeam.intensity = motoPower;
+        if (!headlightMainBeam.visible) headlightMainBeam.visible = true;
         if (headlightRightBeam.intensity !== 0) headlightRightBeam.intensity = 0;
+        if (headlightRightBeam.visible) headlightRightBeam.visible = false;
       } else {
         // Dual separate farola SpotLights emitting directly from the left and right headlight lenses
         if (headlightMainBeam.distance !== 27) headlightMainBeam.distance = 27;
@@ -2367,14 +2411,18 @@ export function syncEntitiesToScene(
         syncFrozenLightPosition(headlightMainBeam, leftHl.sourceX, leftHl.sourceY, leftHl.sourceZ);
         syncFrozenLightPosition(headlightMainTarget, leftHl.targetX, leftHl.targetY, leftHl.targetZ);
         headlightMainBeam.intensity = perFarolaPower;
+        if (!headlightMainBeam.visible) headlightMainBeam.visible = true;
 
         syncFrozenLightPosition(headlightRightBeam, rightHl.sourceX, rightHl.sourceY, rightHl.sourceZ);
         syncFrozenLightPosition(headlightRightTarget, rightHl.targetX, rightHl.targetY, rightHl.targetZ);
         headlightRightBeam.intensity = perFarolaPower;
+        if (!headlightRightBeam.visible) headlightRightBeam.visible = true;
       }
     } else {
       if (headlightMainBeam.intensity !== 0) headlightMainBeam.intensity = 0;
       if (headlightRightBeam.intensity !== 0) headlightRightBeam.intensity = 0;
+      if (headlightMainBeam.visible) headlightMainBeam.visible = false;
+      if (headlightRightBeam.visible) headlightRightBeam.visible = false;
     }
 
     // Rear taillights: ALWAYS strictly RED, dual separate tighter cones on 4-wheelers (1 centered on motos)
@@ -2390,7 +2438,8 @@ export function syncEntitiesToScene(
     tailSpotSmooth =
       dt > 0 ? THREE.MathUtils.damp(tailSpotSmooth, targetTailPower, 18, dt) : targetTailPower;
 
-    if (tailSpotSmooth > 0.05) {
+    const tailVisibleMacro = nightAmount > 0.08 || headlightsOn || headlightsManualRef.current;
+    if (tailSpotSmooth > 0.05 && tailVisibleMacro) {
       if (!seatedMatricesFresh) {
         activeSeatedRig.root.updateMatrixWorld();
       }
@@ -2422,7 +2471,9 @@ export function syncEntitiesToScene(
         syncFrozenLightFromVector(taillightLeft, _tlSrcWorld);
         syncFrozenLightFromVector(taillightLeftTarget, _tlTgtWorld);
         taillightLeft.intensity = tailSpotSmooth;
+        if (!taillightLeft.visible) taillightLeft.visible = true;
         if (taillightRight.intensity !== 0) taillightRight.intensity = 0;
+        if (taillightRight.visible) taillightRight.visible = false;
       } else {
         const perTailPower = tailSpotSmooth * 0.85;
         const leftZ = -tlSpec.taillightZ;
@@ -2436,6 +2487,7 @@ export function syncEntitiesToScene(
         syncFrozenLightFromVector(taillightLeft, _tlSrcWorld);
         syncFrozenLightFromVector(taillightLeftTarget, _tlTgtWorld);
         taillightLeft.intensity = perTailPower;
+        if (!taillightLeft.visible) taillightLeft.visible = true;
 
         _tlSrcWorld.set(lampLocalX, tlSpec.taillightY, rightZ);
         activeSeatedRig.chassisPivot.localToWorld(_tlSrcWorld);
@@ -2445,10 +2497,13 @@ export function syncEntitiesToScene(
         syncFrozenLightFromVector(taillightRight, _tlSrcWorld);
         syncFrozenLightFromVector(taillightRightTarget, _tlTgtWorld);
         taillightRight.intensity = perTailPower;
+        if (!taillightRight.visible) taillightRight.visible = true;
       }
     } else {
       if (taillightLeft.intensity !== 0) taillightLeft.intensity = 0;
       if (taillightRight.intensity !== 0) taillightRight.intensity = 0;
+      if (taillightLeft.visible) taillightLeft.visible = false;
+      if (taillightRight.visible) taillightRight.visible = false;
     }
   } else {
     tailSpotSmooth = 0;
@@ -2456,6 +2511,10 @@ export function syncEntitiesToScene(
     if (headlightRightBeam.intensity !== 0) headlightRightBeam.intensity = 0;
     if (taillightLeft.intensity !== 0) taillightLeft.intensity = 0;
     if (taillightRight.intensity !== 0) taillightRight.intensity = 0;
+    if (headlightMainBeam.visible) headlightMainBeam.visible = false;
+    if (headlightRightBeam.visible) headlightRightBeam.visible = false;
+    if (taillightLeft.visible) taillightLeft.visible = false;
+    if (taillightRight.visible) taillightRight.visible = false;
   }
 
   // Snap dynamic red/blue police strobe lights to the closest active siren patrol car
@@ -2495,8 +2554,10 @@ export function syncEntitiesToScene(
       sirenLightRed.color.setHex(sirenHex);
     }
     if (sirenLightRed.intensity !== strobePower) sirenLightRed.intensity = strobePower;
-  } else if (sirenLightRed.intensity !== 0) {
-    sirenLightRed.intensity = 0;
+    if (!sirenLightRed.visible) sirenLightRed.visible = true;
+  } else {
+    if (sirenLightRed.intensity !== 0) sirenLightRed.intensity = 0;
+    if (sirenLightRed.visible) sirenLightRed.visible = false;
   }
 
   ctx.heldMolotovFlamePos = heldMolotovFlamePos;

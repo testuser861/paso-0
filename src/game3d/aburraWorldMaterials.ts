@@ -130,19 +130,36 @@ export function createAburraWorldMaterials(
     )
   );
 
-  // Distant coarse base terrain (up to 8-10 km) skips bumpMap derivatives & custom cavity-AO ALU
-  // while keeping identical grass texture, vertex colors, roughness, and PBR lighting response.
+  // Distant & mid-ring Lambert materials sit outside local streetlamp, headlight, siren, and flash ranges.
+  // Compiling out PointLight & SpotLight loops eliminates all 14 local light evaluations per distant pixel
+  // while keeping exact sun DirectionalLight, HemisphereLight, AmbientLight, textures, vertex colors & fog.
+  const noLocalLightsBeginGlsl = THREE.ShaderChunk.lights_fragment_begin
+    .replace('#if ( NUM_POINT_LIGHTS > 0 ) && defined( RE_Direct )', '#if 0')
+    .replace('#if ( NUM_SPOT_LIGHTS > 0 ) && defined( RE_Direct )', '#if 0');
+  const stripLocalLights = <T extends THREE.MeshLambertMaterial>(mat: T): T => {
+    mat.customProgramCacheKey = () => 'aburra-far-no-local-lights-v1';
+    mat.onBeforeCompile = (shader) => {
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <lights_fragment_begin>',
+        noLocalLightsBeginGlsl
+      );
+    };
+    return mat;
+  };
+
+  // Distant coarse base terrain (up to 8-10 km) uses Lambert shading instead of PBR+IBL
+  // while keeping identical grass texture, vertex colors, and polygonOffset.
   const baseTerrain = track(
-    new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      vertexColors: true,
-      map: textures.grassMap,
-      roughness: 0.92,
-      metalness: 0.0,
-      polygonOffset: true,
-      polygonOffsetFactor: 9,
-      polygonOffsetUnits: 9,
-    })
+    stripLocalLights(
+      new THREE.MeshLambertMaterial({
+        color: 0xffffff,
+        vertexColors: true,
+        map: textures.grassMap,
+        polygonOffset: true,
+        polygonOffsetFactor: 9,
+        polygonOffsetUnits: 9,
+      })
+    )
   );
 
   const roads = track(
@@ -822,103 +839,125 @@ export function createAburraWorldMaterials(
   // Eliminates bump derivatives, roughness fetches, Fresnel, envMap lookups, and transparent river flow.
   const midTerrain = baseTerrain;
   const midGreen = track(
-    new THREE.MeshLambertMaterial({
-      color: 0xffffff,
-      vertexColors: true,
-      map: textures.grassMap,
-      polygonOffset: true,
-      polygonOffsetFactor: 7,
-      polygonOffsetUnits: 7,
-    })
+    stripLocalLights(
+      new THREE.MeshLambertMaterial({
+        color: 0xffffff,
+        vertexColors: true,
+        map: textures.grassMap,
+        polygonOffset: true,
+        polygonOffsetFactor: 7,
+        polygonOffsetUnits: 7,
+      })
+    )
   );
   const midPlazas = track(
-    new THREE.MeshLambertMaterial({
-      color: 0xf2ebe0,
-      vertexColors: true,
-      map: textures.cobbleMap,
-      polygonOffset: true,
-      polygonOffsetFactor: 5,
-      polygonOffsetUnits: 5,
-    })
+    stripLocalLights(
+      new THREE.MeshLambertMaterial({
+        color: 0xf2ebe0,
+        vertexColors: true,
+        map: textures.cobbleMap,
+        polygonOffset: true,
+        polygonOffsetFactor: 5,
+        polygonOffsetUnits: 5,
+      })
+    )
   );
   const midSidewalks = track(
-    new THREE.MeshLambertMaterial({
-      color: 0xe6dfd3,
-      vertexColors: true,
-      map: textures.cobbleMap,
-      polygonOffset: true,
-      polygonOffsetFactor: 3,
-      polygonOffsetUnits: 3,
-    })
+    stripLocalLights(
+      new THREE.MeshLambertMaterial({
+        color: 0xe6dfd3,
+        vertexColors: true,
+        map: textures.cobbleMap,
+        polygonOffset: true,
+        polygonOffsetFactor: 3,
+        polygonOffsetUnits: 3,
+      })
+    )
   );
   const midRoads = track(
-    new THREE.MeshLambertMaterial({
-      color: 0xffffff,
-      vertexColors: true,
-      map: textures.asphaltMap,
-      polygonOffset: true,
-      polygonOffsetFactor: 2,
-      polygonOffsetUnits: 2,
-    })
+    stripLocalLights(
+      new THREE.MeshLambertMaterial({
+        color: 0xffffff,
+        vertexColors: true,
+        map: textures.asphaltMap,
+        polygonOffset: true,
+        polygonOffsetFactor: 2,
+        polygonOffsetUnits: 2,
+      })
+    )
   );
   const midIntersections = track(
-    new THREE.MeshLambertMaterial({
-      color: 0xffffff,
-      vertexColors: true,
-      map: textures.asphaltPlainMap,
-      polygonOffset: true,
-      polygonOffsetFactor: 1,
-      polygonOffsetUnits: 1,
-    })
+    stripLocalLights(
+      new THREE.MeshLambertMaterial({
+        color: 0xffffff,
+        vertexColors: true,
+        map: textures.asphaltPlainMap,
+        polygonOffset: true,
+        polygonOffsetFactor: 1,
+        polygonOffsetUnits: 1,
+      })
+    )
   );
   const midRoadMarkings = track(
-    new THREE.MeshLambertMaterial({
-      color: 0xffffff,
-      vertexColors: true,
-      polygonOffset: true,
-      polygonOffsetFactor: 0.5,
-      polygonOffsetUnits: 1,
-    })
+    stripLocalLights(
+      new THREE.MeshLambertMaterial({
+        color: 0xffffff,
+        vertexColors: true,
+        polygonOffset: true,
+        polygonOffsetFactor: 0.5,
+        polygonOffsetUnits: 1,
+      })
+    )
   );
   const midBridges = track(
-    new THREE.MeshLambertMaterial({
-      color: 0xffffff,
-      vertexColors: true,
-      map: textures.asphaltPlainMap,
-      polygonOffset: true,
-      polygonOffsetFactor: 4,
-      polygonOffsetUnits: 4,
-    })
+    stripLocalLights(
+      new THREE.MeshLambertMaterial({
+        color: 0xffffff,
+        vertexColors: true,
+        map: textures.asphaltPlainMap,
+        polygonOffset: true,
+        polygonOffsetFactor: 4,
+        polygonOffsetUnits: 4,
+      })
+    )
   );
   const midRetainingWalls = track(
-    new THREE.MeshLambertMaterial({
-      color: 0xffffff,
-      vertexColors: true,
-      map: retainingWallMap,
-    })
+    stripLocalLights(
+      new THREE.MeshLambertMaterial({
+        color: 0xffffff,
+        vertexColors: true,
+        map: retainingWallMap,
+      })
+    )
   );
   const midRail = track(
-    new THREE.MeshLambertMaterial({
-      color: 0xd4d4d8,
-      vertexColors: true,
-    })
+    stripLocalLights(
+      new THREE.MeshLambertMaterial({
+        color: 0xd4d4d8,
+        vertexColors: true,
+      })
+    )
   );
-  // Plain Lambert material for mid-ring buildings (never receives aLodWin window ALU or casts shadows).
+  // Plain Lambert material for mid-ring and far-LOD buildings (never receives aLodWin window ALU, local lights, or casts shadows).
   const midBuildingsSimple = track(
-    new THREE.MeshLambertMaterial({
-      color: 0xece2d6,
-      vertexColors: true,
-    })
+    stripLocalLights(
+      new THREE.MeshLambertMaterial({
+        color: 0xece2d6,
+        vertexColors: true,
+      })
+    )
   );
   const midWater = track(
-    new THREE.MeshLambertMaterial({
-      color: 0x0e7490,
-      emissive: 0x062d38,
-      emissiveIntensity: 0.2,
-      polygonOffset: true,
-      polygonOffsetFactor: 5,
-      polygonOffsetUnits: 5,
-    })
+    stripLocalLights(
+      new THREE.MeshLambertMaterial({
+        color: 0x0e7490,
+        emissive: 0x062d38,
+        emissiveIntensity: 0.2,
+        polygonOffset: true,
+        polygonOffsetFactor: 5,
+        polygonOffsetUnits: 5,
+      })
+    )
   );
 
   return {
@@ -940,7 +979,7 @@ export function createAburraWorldMaterials(
     roofs,
     windows,
     buildingsSimple,
-    lodVolumes: buildingsSimple,
+    lodVolumes: midBuildingsSimple,
     treeTrunk,
     treeCrown,
     iron,

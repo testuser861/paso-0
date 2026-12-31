@@ -792,6 +792,7 @@ export const CaldasWorld: React.FC<CaldasWorldProps> = ({
     recoil01: number;
     muzzleFlashActive: boolean;
     molotovThrow01: number;
+    binocularStow01: number;
   }>({
     isAiming: false,
     activelyAiming: false,
@@ -799,6 +800,7 @@ export const CaldasWorld: React.FC<CaldasWorldProps> = ({
     recoil01: 0,
     muzzleFlashActive: false,
     molotovThrow01: 0,
+    binocularStow01: 0,
   });
 
   const traumaRef = useRef<number>(0);
@@ -929,6 +931,7 @@ export const CaldasWorld: React.FC<CaldasWorldProps> = ({
         recoil01: 0,
         muzzleFlashActive: false,
         molotovThrow01: 0,
+        binocularStow01: 0,
       };
       chaseCamStateRef.current = createChaseCameraState(playerRef.current.heading);
       userOrbitOffsetRef.current = 0;

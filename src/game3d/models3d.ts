@@ -18,6 +18,7 @@ import {
   type ClimbDynamicsState,
 } from '../game/climb';
 import { ENTITY_SCALE } from '../game/entityScale';
+import { BINOCULARS_HIDE_PROP_PROGRESS } from '../game/weapons';
 import type { PoliceArrestMode, PoliceArrestPhase } from '../game/policeArrest';
 import { solveMotoPickupPose, type MotoPickupKind, type MotoPickupSide } from '../game/motoPickupIK';
 import {
@@ -171,6 +172,7 @@ export interface CharacterRig {
   molotovGroup: THREE.Group | null;
   molotovFlameMesh: THREE.Mesh | null;
   grenadeGroup: THREE.Group | null;
+  binocularsGroup: THREE.Group | null;
   handcuffsGroup: THREE.Group | null;
   policeCapGroup: THREE.Group | null;
   policeHelmetGroup: THREE.Group | null;
@@ -5597,6 +5599,7 @@ export function createCharacterGroup(opts: {
   let molotovGroup: THREE.Group | null = null;
   let molotovFlameMesh: THREE.Mesh | null = null;
   let grenadeGroup: THREE.Group | null = null;
+  let binocularsGroup: THREE.Group | null = null;
   if (opts.isPlayer || opts.isPolice) {
     pistolGroup = new THREE.Group();
     // Attached to armR hand; armR rotated +PI/2 around Z aligns -Y -> forward (+X) and +X -> up (+Y)
@@ -5651,6 +5654,49 @@ export function createCharacterGroup(opts: {
     grenadeGroup.add(grenadeBodyMesh, grenadeFuseMesh);
     grenadeGroup.visible = false;
     elbowR.add(grenadeGroup);
+
+    binocularsGroup = new THREE.Group();
+    binocularsGroup.position.set(0.02, -0.24, -0.05);
+    const binoBodyMat = new THREE.MeshStandardMaterial({
+      color: 0x1e2530,
+      roughness: 0.72,
+      metalness: 0.2,
+    });
+    const binoLensMat = new THREE.MeshStandardMaterial({
+      color: 0x38bdf8,
+      emissive: 0x0c4a6e,
+      emissiveIntensity: 0.35,
+      roughness: 0.12,
+      metalness: 0.85,
+    });
+    const barrelGeo = new THREE.CylinderGeometry(0.031, 0.024, 0.135, 10);
+    barrelGeo.rotateZ(Math.PI * 0.5);
+    const barrelL = new THREE.Mesh(barrelGeo, binoBodyMat);
+    barrelL.position.set(0, 0, -0.048);
+    const barrelR = new THREE.Mesh(barrelGeo, binoBodyMat);
+    barrelR.position.set(0, 0, 0.048);
+    const bridgeGeo = new THREE.BoxGeometry(0.068, 0.026, 0.056);
+    const bridge = new THREE.Mesh(bridgeGeo, binoBodyMat);
+    bridge.position.set(-0.008, 0.004, 0);
+    const wheelGeo = new THREE.CylinderGeometry(0.015, 0.015, 0.026, 8);
+    wheelGeo.rotateZ(Math.PI * 0.5);
+    const focusWheel = new THREE.Mesh(wheelGeo, binoBodyMat);
+    focusWheel.position.set(-0.008, 0.022, 0);
+    const lensGeo = new THREE.CylinderGeometry(0.026, 0.026, 0.008, 10);
+    lensGeo.rotateZ(Math.PI * 0.5);
+    const lensL = new THREE.Mesh(lensGeo, binoLensMat);
+    lensL.position.set(0.066, 0, -0.048);
+    const lensR = new THREE.Mesh(lensGeo, binoLensMat);
+    lensR.position.set(0.066, 0, 0.048);
+    freezeStaticObject(barrelL);
+    freezeStaticObject(barrelR);
+    freezeStaticObject(bridge);
+    freezeStaticObject(focusWheel);
+    freezeStaticObject(lensL);
+    freezeStaticObject(lensR);
+    binocularsGroup.add(barrelL, barrelR, bridge, focusWheel, lensL, lensR);
+    binocularsGroup.visible = false;
+    elbowR.add(binocularsGroup);
   }
 
   // Brushed-steel handcuffs rendered behind the player's lower back during arrest cuffing
@@ -5708,6 +5754,7 @@ export function createCharacterGroup(opts: {
     molotovGroup,
     molotovFlameMesh,
     grenadeGroup,
+    binocularsGroup,
     handcuffsGroup,
     policeCapGroup,
     policeHelmetGroup,
@@ -5772,6 +5819,7 @@ export function applyCharacterSeatedPose(
   if (rig.pistolGroup) rig.pistolGroup.visible = showGun;
   if (rig.molotovGroup) rig.molotovGroup.visible = false;
   if (rig.grenadeGroup) rig.grenadeGroup.visible = false;
+  if (rig.binocularsGroup) rig.binocularsGroup.visible = false;
   if (rig.muzzleFlashMesh) {
     rig.muzzleFlashMesh.visible = showGun && Boolean(driveBy?.muzzleFlashActive);
     if (rig.muzzleFlashMesh.visible) {
@@ -5892,6 +5940,7 @@ export function resetCharacterStandingPose(rig: CharacterRig): void {
   if (rig.muzzleFlashMesh) rig.muzzleFlashMesh.visible = false;
   if (rig.molotovGroup) rig.molotovGroup.visible = false;
   if (rig.grenadeGroup) rig.grenadeGroup.visible = false;
+  if (rig.binocularsGroup) rig.binocularsGroup.visible = false;
 }
 
 export function applyCharacterRunPose(
@@ -6076,6 +6125,7 @@ export function applyCharacterAimPose(
   jumpDynamics?: JumpDynamicsState
 ): void {
   if (rig.pistolGroup) rig.pistolGroup.visible = true;
+  if (rig.binocularsGroup) rig.binocularsGroup.visible = false;
   if (rig.muzzleFlashMesh) {
     rig.muzzleFlashMesh.visible = muzzleFlashActive;
     if (muzzleFlashActive) {
@@ -6201,6 +6251,7 @@ export function applyCharacterMolotovPose(
   jumpDynamics?: JumpDynamicsState
 ): void {
   if (rig.pistolGroup) rig.pistolGroup.visible = false;
+  if (rig.binocularsGroup) rig.binocularsGroup.visible = false;
   if (rig.muzzleFlashMesh) rig.muzzleFlashMesh.visible = false;
   const showHeld = hasBottle && throwAnim01 < 0.2;
   if (rig.molotovGroup) {
@@ -6325,6 +6376,270 @@ export function applyCharacterMolotovPose(
     if (rig.molotovGroup) rig.molotovGroup.rotation.set(0, 0, -2.55 + pitchClamped * 0.35);
     if (rig.grenadeGroup) rig.grenadeGroup.rotation.set(0, 0, -2.55 + pitchClamped * 0.35);
   }
+}
+
+function smooth01(t: number): number {
+  const c = Math.max(0, Math.min(1, t));
+  return c * c * (3 - 2 * c);
+}
+
+function lerpNum(a: number, b: number, t: number): number {
+  return a + (b - a) * t;
+}
+
+/**
+ * Applies the binocular look-through-lenses pose or the stow-into-right-back-pocket animation.
+ * The binocular prop stays attached to the right forearm and disappears once tucked into the back pocket.
+ */
+export function applyCharacterBinocularsPose(
+  rig: CharacterRig,
+  opts: {
+    mode: 'look' | 'stow';
+    stowProgress01?: number;
+    aimPitchRad?: number;
+    timeSec?: number;
+  }
+): void {
+  if (rig.pistolGroup) rig.pistolGroup.visible = false;
+  if (rig.muzzleFlashMesh) rig.muzzleFlashMesh.visible = false;
+  if (rig.molotovGroup) rig.molotovGroup.visible = false;
+  if (rig.grenadeGroup) rig.grenadeGroup.visible = false;
+
+  const pitchClamped = Math.max(-0.55, Math.min(0.55, opts.aimPitchRad ?? 0));
+  const breath = Math.sin((opts.timeSec ?? 0) * 2.1) * 0.008;
+
+  // Eye-level two-handed hold (calibrated against CharacterRig anatomical pivots)
+  const lookArmR: [number, number, number] = [-0.40, 0.0, 1.70 - pitchClamped * 0.45];
+  const lookElR: [number, number, number] = [0.90, 0.0, 1.40];
+  const lookArmL: [number, number, number] = [0.40, 0.0, 1.70 - pitchClamped * 0.45];
+  const lookElL: [number, number, number] = [-0.90, 0.0, 1.40];
+  const lookBinoPos: [number, number, number] = [-0.073, -0.36, -0.085];
+  const lookBinoRot: [number, number, number] = [-0.762, 0.742, -2.595];
+
+  if (opts.mode === 'look') {
+    if (rig.binocularsGroup) {
+      rig.binocularsGroup.visible = true;
+      rig.binocularsGroup.position.set(lookBinoPos[0], lookBinoPos[1], lookBinoPos[2]);
+      rig.binocularsGroup.rotation.set(lookBinoRot[0], lookBinoRot[1], lookBinoRot[2]);
+    }
+    rig.bodyPivot.position.y = breath;
+    rig.bodyPivot.rotation.set(0, 0, -pitchClamped * 0.08);
+    rig.headPivot.rotation.set(0, 0, -pitchClamped * 0.55);
+    rig.armR.rotation.set(lookArmR[0], lookArmR[1], lookArmR[2]);
+    rig.elbowR.rotation.set(lookElR[0], lookElR[1], lookElR[2]);
+    rig.armL.rotation.set(lookArmL[0], lookArmL[1], lookArmL[2]);
+    rig.elbowL.rotation.set(lookElL[0], lookElL[1], lookElL[2]);
+    return;
+  }
+
+  // Stow mode (third-person readable): lower from eyes -> chest -> swing clear around right hip
+  // -> right back pocket -> tuck & disappear -> swing back out to neutral idle
+  const p = Math.max(0, Math.min(1, opts.stowProgress01 ?? 0));
+
+  const chestArmR: [number, number, number] = [-0.34, 0.70, 0.68];
+  const chestElR: [number, number, number] = [0.50, 0.0, 1.60];
+  const chestArmL: [number, number, number] = [0.34, -0.70, 0.68];
+  const chestElL: [number, number, number] = [-0.50, 0.0, 1.60];
+
+  // Clear-the-waist waypoint so the right forearm never clips the ribs while swinging behind
+  const sideClearArmR: [number, number, number] = [-0.26, 0.0, -0.06];
+  const sideClearElR: [number, number, number] = [0.22, 0.0, -0.08];
+
+  // Reach behind right hip to the right back pocket opening
+  const backPocketArmR: [number, number, number] = [-0.20, 0.0, -0.44];
+  const backPocketElR: [number, number, number] = [0.74, 0.0, -0.12];
+  // Push binoculars down/in into the right back pocket
+  const backPocketTuckArmR: [number, number, number] = [-0.08, 0.0, -0.34];
+  const backPocketTuckElR: [number, number, number] = [0.68, 0.0, -0.08];
+
+  const idleArmR: [number, number, number] = [0.04, 0.0, 0.04];
+  const idleElR: [number, number, number] = [0.0, 0.0, 0.12];
+  const idleArmL: [number, number, number] = [-0.04, 0.0, 0.04];
+  const idleElL: [number, number, number] = [0.0, 0.0, 0.12];
+
+  const holdBinoPos: [number, number, number] = [0.01, -0.25, -0.02];
+  const holdBinoRot: [number, number, number] = [0.0, 0.25, -0.95];
+  const backOpenBinoPos: [number, number, number] = [-0.03, -0.25, -0.03];
+  const backOpenBinoRot: [number, number, number] = [0.15, -0.45, -1.15];
+
+  let bRollX = 0;
+  let bYawY = 0;
+  let bPitchZ = 0;
+  let bDropY = 0;
+  let hYawY = 0;
+  let hPitchZ = 0;
+  let aRX = 0;
+  let aRY = 0;
+  let aRZ = 0;
+  let eRX = 0;
+  let eRY = 0;
+  let eRZ = 0;
+  let aLX = 0;
+  let aLY = 0;
+  let aLZ = 0;
+  let eLX = 0;
+  let eLY = 0;
+  let eLZ = 0;
+  let bpx = lookBinoPos[0];
+  let bpy = lookBinoPos[1];
+  let bpz = lookBinoPos[2];
+  let brx = lookBinoRot[0];
+  let bry = lookBinoRot[1];
+  let brz = lookBinoRot[2];
+
+  if (p < 0.22) {
+    // Lower from eyes down to chest with both hands
+    const t = smooth01(p / 0.22);
+    aRX = lerpNum(lookArmR[0], chestArmR[0], t);
+    aRY = lerpNum(lookArmR[1], chestArmR[1], t);
+    aRZ = lerpNum(lookArmR[2], chestArmR[2], t);
+    eRX = lerpNum(lookElR[0], chestElR[0], t);
+    eRY = lerpNum(lookElR[1], chestElR[1], t);
+    eRZ = lerpNum(lookElR[2], chestElR[2], t);
+    aLX = lerpNum(lookArmL[0], chestArmL[0], t);
+    aLY = lerpNum(lookArmL[1], chestArmL[1], t);
+    aLZ = lerpNum(lookArmL[2], chestArmL[2], t);
+    eLX = lerpNum(lookElL[0], chestElL[0], t);
+    eLY = lerpNum(lookElL[1], chestElL[1], t);
+    eLZ = lerpNum(lookElL[2], chestElL[2], t);
+    hPitchZ = lerpNum(-pitchClamped * 0.45, -0.20, t);
+    bpx = lerpNum(lookBinoPos[0], holdBinoPos[0], t);
+    bpy = lerpNum(lookBinoPos[1], holdBinoPos[1], t);
+    bpz = lerpNum(lookBinoPos[2], holdBinoPos[2], t);
+    brx = lerpNum(lookBinoRot[0], holdBinoRot[0], t);
+    bry = lerpNum(lookBinoRot[1], holdBinoRot[1], t);
+    brz = lerpNum(lookBinoRot[2], holdBinoRot[2], t);
+  } else if (p < 0.42) {
+    // Left arm relaxes down; right arm swings clear around the right side of the waist
+    const t = smooth01((p - 0.22) / 0.20);
+    aRX = lerpNum(chestArmR[0], sideClearArmR[0], t);
+    aRY = lerpNum(chestArmR[1], sideClearArmR[1], t);
+    aRZ = lerpNum(chestArmR[2], sideClearArmR[2], t);
+    eRX = lerpNum(chestElR[0], sideClearElR[0], t);
+    eRY = lerpNum(chestElR[1], sideClearElR[1], t);
+    eRZ = lerpNum(chestElR[2], sideClearElR[2], t);
+    aLX = lerpNum(chestArmL[0], idleArmL[0], t);
+    aLY = lerpNum(chestArmL[1], idleArmL[1], t);
+    aLZ = lerpNum(chestArmL[2], idleArmL[2], t);
+    eLX = lerpNum(chestElL[0], idleElL[0], t);
+    eLY = lerpNum(chestElL[1], idleElL[1], t);
+    eLZ = lerpNum(chestElL[2], idleElL[2], t);
+    bRollX = lerpNum(0, 0.025, t);
+    bYawY = lerpNum(0, -0.08, t);
+    bPitchZ = lerpNum(0, -0.02, t);
+    bDropY = lerpNum(0, -0.01, t);
+    hYawY = lerpNum(0, -0.14, t);
+    hPitchZ = lerpNum(-0.20, -0.24, t);
+    bpx = lerpNum(holdBinoPos[0], backOpenBinoPos[0], t);
+    bpy = lerpNum(holdBinoPos[1], backOpenBinoPos[1], t);
+    bpz = lerpNum(holdBinoPos[2], backOpenBinoPos[2], t);
+    brx = lerpNum(holdBinoRot[0], backOpenBinoRot[0], t);
+    bry = lerpNum(holdBinoRot[1], backOpenBinoRot[1], t);
+    brz = lerpNum(holdBinoRot[2], backOpenBinoRot[2], t);
+  } else if (p < 0.62) {
+    // Reach behind the right hip to the opening of the right back pocket
+    const t = smooth01((p - 0.42) / 0.20);
+    aRX = lerpNum(sideClearArmR[0], backPocketArmR[0], t);
+    aRY = lerpNum(sideClearArmR[1], backPocketArmR[1], t);
+    aRZ = lerpNum(sideClearArmR[2], backPocketArmR[2], t);
+    eRX = lerpNum(sideClearElR[0], backPocketElR[0], t);
+    eRY = lerpNum(sideClearElR[1], backPocketElR[1], t);
+    eRZ = lerpNum(sideClearElR[2], backPocketElR[2], t);
+    aLX = idleArmL[0];
+    aLY = idleArmL[1];
+    aLZ = idleArmL[2];
+    eLX = idleElL[0];
+    eLY = idleElL[1];
+    eLZ = idleElL[2];
+    bRollX = lerpNum(0.025, 0.05, t);
+    bYawY = lerpNum(-0.08, -0.18, t);
+    bPitchZ = lerpNum(-0.02, -0.05, t);
+    bDropY = lerpNum(-0.01, -0.024, t);
+    hYawY = lerpNum(-0.14, -0.32, t);
+    hPitchZ = lerpNum(-0.24, -0.30, t);
+    bpx = backOpenBinoPos[0];
+    bpy = backOpenBinoPos[1];
+    bpz = backOpenBinoPos[2];
+    brx = backOpenBinoRot[0];
+    bry = backOpenBinoRot[1];
+    brz = backOpenBinoRot[2];
+  } else if (p < 0.78) {
+    // Tuck binoculars inside the right back pocket (prop disappears at BINOCULARS_HIDE_PROP_PROGRESS)
+    const t = smooth01((p - 0.62) / 0.16);
+    aRX = lerpNum(backPocketArmR[0], backPocketTuckArmR[0], t);
+    aRY = lerpNum(backPocketArmR[1], backPocketTuckArmR[1], t);
+    aRZ = lerpNum(backPocketArmR[2], backPocketTuckArmR[2], t);
+    eRX = lerpNum(backPocketElR[0], backPocketTuckElR[0], t);
+    eRY = lerpNum(backPocketElR[1], backPocketTuckElR[1], t);
+    eRZ = lerpNum(backPocketElR[2], backPocketTuckElR[2], t);
+    aLX = idleArmL[0];
+    aLY = idleArmL[1];
+    aLZ = idleArmL[2];
+    eLX = idleElL[0];
+    eLY = idleElL[1];
+    eLZ = idleElL[2];
+    bRollX = lerpNum(0.05, 0.06, t);
+    bYawY = lerpNum(-0.18, -0.22, t);
+    bPitchZ = lerpNum(-0.05, -0.06, t);
+    bDropY = lerpNum(-0.024, -0.032, t);
+    hYawY = lerpNum(-0.32, -0.36, t);
+    hPitchZ = -0.30;
+    bpx = lerpNum(backOpenBinoPos[0], 0.01, t);
+    bpy = lerpNum(backOpenBinoPos[1], -0.20, t);
+    bpz = lerpNum(backOpenBinoPos[2], -0.04, t);
+    brx = backOpenBinoRot[0];
+    bry = backOpenBinoRot[1];
+    brz = backOpenBinoRot[2];
+  } else {
+    // Pull empty right hand smoothly around the side and return posture to neutral idle
+    const t = smooth01((p - 0.78) / 0.22);
+    if (t < 0.45) {
+      const u = smooth01(t / 0.45);
+      aRX = lerpNum(backPocketTuckArmR[0], sideClearArmR[0] * 0.65, u);
+      aRY = lerpNum(backPocketTuckArmR[1], sideClearArmR[1] * 0.65, u);
+      aRZ = lerpNum(backPocketTuckArmR[2], sideClearArmR[2] * 0.65, u);
+      eRX = lerpNum(backPocketTuckElR[0], sideClearElR[0] * 0.65, u);
+      eRY = lerpNum(backPocketTuckElR[1], sideClearElR[1] * 0.65, u);
+      eRZ = lerpNum(backPocketTuckElR[2], sideClearElR[2] * 0.65, u);
+    } else {
+      const u = smooth01((t - 0.45) / 0.55);
+      aRX = lerpNum(sideClearArmR[0] * 0.65, idleArmR[0], u);
+      aRY = lerpNum(sideClearArmR[1] * 0.65, idleArmR[1], u);
+      aRZ = lerpNum(sideClearArmR[2] * 0.65, idleArmR[2], u);
+      eRX = lerpNum(sideClearElR[0] * 0.65, idleElR[0], u);
+      eRY = lerpNum(sideClearElR[1] * 0.65, idleElR[1], u);
+      eRZ = lerpNum(sideClearElR[2] * 0.65, idleElR[2], u);
+    }
+    aLX = idleArmL[0];
+    aLY = idleArmL[1];
+    aLZ = idleArmL[2];
+    eLX = idleElL[0];
+    eLY = idleElL[1];
+    eLZ = idleElL[2];
+    bRollX = lerpNum(0.06, 0, t);
+    bYawY = lerpNum(-0.22, 0, t);
+    bPitchZ = lerpNum(-0.06, 0, t);
+    bDropY = lerpNum(-0.032, 0, t);
+    hYawY = lerpNum(-0.36, 0, t);
+    hPitchZ = lerpNum(-0.30, 0, t);
+  }
+
+  if (rig.binocularsGroup) {
+    const showProp = p < BINOCULARS_HIDE_PROP_PROGRESS;
+    rig.binocularsGroup.visible = showProp;
+    if (showProp) {
+      rig.binocularsGroup.position.set(bpx, bpy, bpz);
+      rig.binocularsGroup.rotation.set(brx, bry, brz);
+    }
+  }
+
+  rig.bodyPivot.position.y = breath * (1 - p) + bDropY;
+  rig.bodyPivot.rotation.set(bRollX, bYawY, bPitchZ);
+  rig.headPivot.rotation.set(0, hYawY, hPitchZ);
+  rig.armR.rotation.set(aRX, aRY, aRZ);
+  rig.elbowR.rotation.set(eRX, eRY, eRZ);
+  rig.armL.rotation.set(aLX, aLY, aLZ);
+  rig.elbowL.rotation.set(eLX, eLY, eLZ);
 }
 
 /**

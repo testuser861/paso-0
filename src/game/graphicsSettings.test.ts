@@ -80,7 +80,7 @@ test('Graphics presets scale coherently by real impact with experimental TAA and
     assert.equal(def.lodBias, 'balanced');
     assert.equal(def.viewDistanceM, 520);
     assert.equal(def.npcDensity, 'ultra');
-    assert.equal(def.anisotropy, 16);
+    assert.equal(def.anisotropy, 4);
     assert.equal(def.dynamicLights, true);
     assert.equal(def.particles, true);
     assert.equal(def.antiAliasing, 'off');

@@ -238,6 +238,22 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
   const zDialogueBtns = resolveZTargetDialogueButtons(activeInputDevice, gpProfile);
   const zCombatBtns = resolveZTargetCombatButtons(activeInputDevice, gpProfile);
 
+  const binocularsActive =
+    hud.phase === 'playing' &&
+    hud.equippedWeapon === 'binoculars' &&
+    Boolean(hud.isAiming);
+
+  if (binocularsActive) {
+    return (
+      <div className="fixed inset-0 z-20 pointer-events-none">
+        <BinocularsOverlay
+          zoom01={hud.binocularZoom01 ?? 0}
+          zoomHint={gpLabels ? 'Stick Izq ↑↓ Zoom' : 'W/S Zoom'}
+        />
+      </div>
+    );
+  }
+
   return (
     <div className="fixed inset-0 z-20 pointer-events-none">
       {showFpsCounter && (
@@ -261,15 +277,6 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
           }}
         />
       )}
-
-      {hud.phase === 'playing' &&
-        hud.equippedWeapon === 'binoculars' &&
-        Boolean(hud.isAiming) && (
-          <BinocularsOverlay
-            zoom01={hud.binocularZoom01 ?? 0}
-            zoomHint={gpLabels ? 'Stick Izq ↑↓ Zoom' : 'W/S Zoom'}
-          />
-        )}
 
       {/* CENTER: 3rd-Person Weapon Crosshair (Aiming Only) + Independent Hitmarker */}
       {showCrosshair && (

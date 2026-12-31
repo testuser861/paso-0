@@ -216,7 +216,7 @@ export function getPresetSettings(
         npcDensity: 'ultra',
         dynamicLights: true,
         particles: true,
-        anisotropy: 16,
+        anisotropy: 4,
         fpsCap: 0,
         showFpsCounter: false,
         ps1Pixelation: DEFAULT_PS1_PIXELATION,

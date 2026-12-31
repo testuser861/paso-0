@@ -32,6 +32,12 @@ import {
   resolveTreeLodScale,
   shouldRunStreamingSync,
 } from './aburraPerf';
+import {
+  resolveZoomAwareDistance,
+  resolveZoomAwareLodScale,
+  ZOOM_LOD_LIMITS,
+  type ZoomAwareLodContext,
+} from './zoomAwareLod';
 import { StartupProgressAggregator } from './startupProgress';
 import type { TextureCompressionCaps } from './textureCompression';
 import type { BuildingShadowContext } from '../game/buildingShadowCull';
@@ -883,7 +889,8 @@ export function createValleWorldProps3D(
       budgets?: EffectiveRenderBudgets,
       shadowsEnabled = true,
       dynamicLodScale = 1,
-      shadowCtx?: BuildingShadowContext
+      shadowCtx?: BuildingShadowContext,
+      zoomLod?: ZoomAwareLodContext
     ) {
       const t0 = performance.now();
       let camStill = false;
@@ -966,26 +973,52 @@ export function createValleWorldProps3D(
       const resScale =
         budgets?.resolutionScale ??
         (preset === 'low' ? 0.65 : preset === 'medium' ? 0.5 : 1.0);
-      const detailCullDistM = resolveMicroDetailCullDistM(preset, dynamicLodScale, resScale);
-      const furnitureCullDistM = Math.max(
+      const baseDetailCullDistM = resolveMicroDetailCullDistM(preset, dynamicLodScale, resScale);
+      const detailCullDistM = resolveZoomAwareDistance(
+        zoomLod,
+        baseDetailCullDistM,
+        ZOOM_LOD_LIMITS.microDetail
+      );
+      const baseFurnitureCullDistM = Math.max(
         (budgets?.lampCullDistM ?? 220) + tileHalfDiag,
         620
+      );
+      const furnitureCullDistM = resolveZoomAwareDistance(
+        zoomLod,
+        baseFurnitureCullDistM,
+        ZOOM_LOD_LIMITS.streetFurniture
       );
       const coneFade = resolveLampConeFadeRange(dynamicLodScale, resScale);
       const poolFade = resolveLampPoolFadeRange(dynamicLodScale, resScale);
       materials.setLampFadeRanges?.(coneFade.start, coneFade.end, poolFade.start, poolFade.end);
       const lampConeCullDistM = coneFade.end + tileHalfDiag;
-      const buildingDetailCullDistM =
+      const baseBuildingDetailCullDistM =
         resolveBuildingDetailCullDistM(preset, dynamicLodScale, resScale) + tileHalfDiag;
+      const buildingDetailCullDistM = resolveZoomAwareDistance(
+        zoomLod,
+        baseBuildingDetailCullDistM,
+        ZOOM_LOD_LIMITS.buildingDetail
+      );
       world.updateDetailCulling(
         focusX,
         focusZ,
         detailCullDistM,
         furnitureCullDistM,
         lampConeCullDistM,
-        buildingDetailCullDistM
+        buildingDetailCullDistM,
+        zoomLod
       );
-      world.setTreeLodScale(resolveTreeLodScale(dynamicLodScale, resScale));
+      const baseTreeLodScale = resolveTreeLodScale(dynamicLodScale, resScale);
+      if (zoomLod?.active) {
+        const zoomedTreeScale = resolveZoomAwareLodScale(
+          zoomLod,
+          baseTreeLodScale,
+          ZOOM_LOD_LIMITS.trees
+        );
+        world.setTreeLodScale(zoomedTreeScale, ZOOM_LOD_LIMITS.trees);
+      } else {
+        world.setTreeLodScale(baseTreeLodScale);
+      }
 
       const frustumM = budgets?.shadowFrustumM ?? 60;
       const castDistM = (budgets?.shadowCastChunkDistM ?? frustumM + 55) * Math.max(0.5, dynamicLodScale);

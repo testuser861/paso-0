@@ -27,6 +27,10 @@ import {
   shouldShowTileStreetFurniture,
 } from './aburraPerf';
 import {
+  isSphereInFrustumPlanes,
+  type ZoomAwareLodContext,
+} from './zoomAwareLod';
+import {
   computeStreetSpotLightCompetitionFade,
   computeStreetSpotLightFade,
   selectClosestStreetLampsInPlace,
@@ -59,14 +63,16 @@ import {
   TERRAIN_MID_SAMPLE_STEP,
   TERRAIN_NEAR_SAMPLE_STEP,
   buildBaseSupertileGeometryData,
-  buildLodSupertileGeometryData,
+  buildCutoutLodSupertileGeometryData,
   buildTileMidGeometryBundle,
   buildTileNearGeometryBundle,
   buildTileTerrainGeometryDataCore,
   compactBaseSupertileIndices,
+  compactLodSupertileIndices,
   createIndexedBufferGeometry,
   createNonIndexedBufferGeometry,
   type BaseSupertileGeometryData,
+  type LodSupertileCutoutGeometryData,
   type MetroStationPlacement,
   type NeighborHeightGrids,
   type RawNonIndexedGeometryData,
@@ -305,7 +311,11 @@ interface LodSupertileRig {
   sz: number;
   group: THREE.Group;
   mesh: THREE.Mesh;
+  data: LodSupertileCutoutGeometryData;
   geometry: THREE.BufferGeometry;
+  hiddenMask16: number;
+  activeIndexCount: number;
+  boundingSphere: THREE.Sphere;
 }
 
 interface BuildJob {
@@ -669,6 +679,7 @@ export class AburraStreamingWorld {
   private lastLampFound = 0;
   private streetLampCacheDirty = false;
   private lastLampActive = false;
+  private lampSpotsVisible = false;
   private lastLampAllZero = true;
   private lastLampRefX = Number.NaN;
   private lastLampRefZ = Number.NaN;
@@ -798,6 +809,10 @@ export class AburraStreamingWorld {
   private lastBuildingDetailCullDistM = NaN;
   private lastFurnitureCullDistM = NaN;
   private lastLampConeCullDistM = NaN;
+  private lastZoomDetailActive = false;
+  private lastZoomFwdX = 0;
+  private lastZoomFwdY = 0;
+  private lastZoomFwdZ = 0;
   private readonly debugPolyMat = new THREE.LineBasicMaterial({
     color: 0x22d3ee,
     depthTest: true,
@@ -895,6 +910,7 @@ export class AburraStreamingWorld {
     for (let i = 0; i < 6; i++) {
       const spot = new THREE.SpotLight(0xffd691, 0, 38, 1.18, 0.90, 1.5);
       spot.castShadow = false;
+      spot.visible = false;
       spot.matrixAutoUpdate = false;
       const tgt = new THREE.Object3D();
       tgt.matrixAutoUpdate = false;
@@ -1369,15 +1385,14 @@ export class AburraStreamingWorld {
   private refreshBaseCutoutForTile(ix: number, iz: number): void {
     const sx = Math.floor(ix / BASE_CELLS_PER_SIDE);
     const sz = Math.floor(iz / BASE_CELLS_PER_SIDE);
-    this.refreshBaseCutoutForSupertile(`${sx}_${sz}`);
+    const stKey = `${sx}_${sz}`;
+    this.refreshBaseCutoutForSupertile(stKey);
+    this.refreshLodCutoutForSupertile(stKey);
   }
 
-  private refreshBaseCutoutForSupertile(supertileKey: string): void {
-    const rig = this.baseRigs.get(supertileKey);
-    if (!rig) return;
-
-    const baseIx = rig.sx * BASE_CELLS_PER_SIDE;
-    const baseIz = rig.sz * BASE_CELLS_PER_SIDE;
+  private computeSupertileHiddenMask16(sx: number, sz: number): number {
+    const baseIx = sx * BASE_CELLS_PER_SIDE;
+    const baseIz = sz * BASE_CELLS_PER_SIDE;
     let mask = 0;
     for (let cz = 0; cz < BASE_CELLS_PER_SIDE; cz++) {
       for (let cx = 0; cx < BASE_CELLS_PER_SIDE; cx++) {
@@ -1386,6 +1401,14 @@ export class AburraStreamingWorld {
         }
       }
     }
+    return mask;
+  }
+
+  private refreshBaseCutoutForSupertile(supertileKey: string): void {
+    const rig = this.baseRigs.get(supertileKey);
+    if (!rig) return;
+
+    const mask = this.computeSupertileHiddenMask16(rig.sx, rig.sz);
     if (mask === rig.hiddenMask16) return;
 
     rig.hiddenMask16 = mask;
@@ -1396,6 +1419,24 @@ export class AburraStreamingWorld {
     rig.activeIndexCount = activeCount;
     idxAttr.needsUpdate = true;
     rig.geometry.setDrawRange(0, activeCount);
+  }
+
+  private refreshLodCutoutForSupertile(supertileKey: string): void {
+    const rig = this.lodRigs.get(supertileKey);
+    if (!rig) return;
+
+    const mask = this.computeSupertileHiddenMask16(rig.sx, rig.sz);
+    if (mask === rig.hiddenMask16 && rig.activeIndexCount >= 0) return;
+
+    rig.hiddenMask16 = mask;
+    const idxAttr = rig.geometry.getIndex();
+    if (!idxAttr) return;
+    const arr = idxAttr.array as Uint16Array | Uint32Array;
+    const activeCount = compactLodSupertileIndices(rig.data, arr, mask);
+    rig.activeIndexCount = activeCount;
+    idxAttr.needsUpdate = true;
+    rig.geometry.setDrawRange(0, activeCount);
+    rig.mesh.visible = activeCount > 0;
   }
 
   private cancelPendingAsyncBuild(key: string): void {
@@ -1742,11 +1783,13 @@ export class AburraStreamingWorld {
       this.unloadLodSupertile(lodToUnload[i]);
     }
 
-    // 4. Queue ready base supertiles (far lodVolumes are suppressed because they are
-    //    unmasked, oversized, collision-free block boxes that overlap streets and buildings).
+    // 4. Queue ready base and cutout-masked LOD supertiles
     this.desiredSupertileRings.forEach((_, key) => {
       if (!this.baseRigs.has(key) && this.streamer.getBaseGrid(key)) {
         this.enqueueJob({ kind: 'base', key, priority: 2 });
+      }
+      if (!this.lodRigs.has(key) && this.streamer.getLodSupertile(key)) {
+        this.enqueueJob({ kind: 'lod', key, priority: 3 });
       }
     });
 
@@ -3124,12 +3167,52 @@ export class AburraStreamingWorld {
   }
 
   mountLodSupertile(key: string): boolean {
+    const lod = this.streamer.getLodSupertile(key);
+    if (!lod) return false;
+
     if (this.lodRigs.has(key)) {
       this.unloadLodSupertile(key);
     }
-    // Intentionally disabled: far LOD volumes have no per-tile cutout mask and generate
-    // giant collision-free peach/cream boxes across active streets, hillsides, and buildings.
-    return false;
+
+    const baseIndex = this.streamer.getBaseIndex();
+    const supertileSizeM = baseIndex?.tileSize ?? 2000;
+    const data = buildCutoutLodSupertileGeometryData(lod, supertileSizeM);
+    if (!data) return false;
+
+    const geometry = this.trackGeometry(createIndexedBufferGeometry(data));
+    const mesh = new THREE.Mesh(geometry, this.materials.lodVolumes);
+    mesh.name = `aburra-lod-mesh-${key}`;
+    mesh.receiveShadow = false;
+    mesh.castShadow = false;
+    mesh.matrixAutoUpdate = false;
+    mesh.updateMatrix();
+
+    const group = new THREE.Group();
+    group.name = `aburra-lod-${key}`;
+    group.position.set(lod.centerX, 0, lod.centerZ);
+    group.matrixAutoUpdate = false;
+    group.updateMatrix();
+    group.add(mesh);
+    this.rootGroup.add(group);
+    group.updateMatrixWorld(true);
+    group.matrixWorldAutoUpdate = false;
+    const boundingSphere = computeGroupWorldBoundingSphere(group, new THREE.Sphere());
+
+    this.lodRigs.set(key, {
+      key,
+      sx: lod.sx,
+      sz: lod.sz,
+      group,
+      mesh,
+      data,
+      geometry,
+      hiddenMask16: -1,
+      activeIndexCount: data.fullIndices.length,
+      boundingSphere,
+    });
+
+    this.refreshLodCutoutForSupertile(key);
+    return true;
   }
 
   unloadLodSupertile(key: string): boolean {
@@ -4530,6 +4613,9 @@ export class AburraStreamingWorld {
       this.baseRigs.forEach((rig) => {
         if (!rig.group.visible) rig.group.visible = true;
       });
+      this.lodRigs.forEach((rig) => {
+        if (!rig.group.visible) rig.group.visible = true;
+      });
       return;
     }
 
@@ -4549,6 +4635,13 @@ export class AburraStreamingWorld {
         rig.group.visible = visible;
       }
     });
+    this.lodRigs.forEach((rig) => {
+      const visible =
+        rig.activeIndexCount > 0 && this._tileFrustum.intersectsSphere(rig.boundingSphere);
+      if (rig.group.visible !== visible) {
+        rig.group.visible = visible;
+      }
+    });
   }
 
   /**
@@ -4562,13 +4655,25 @@ export class AburraStreamingWorld {
     detailCullDistM: number,
     furnitureCullDistM: number,
     lampConeCullDistM = furnitureCullDistM,
-    buildingDetailCullDistM = detailCullDistM
+    buildingDetailCullDistM = detailCullDistM,
+    zoomLod?: ZoomAwareLodContext
   ): void {
+    const zoomActive = Boolean(zoomLod?.active && zoomLod.hasFrustum);
+    const zoomStateChanged = zoomActive !== this.lastZoomDetailActive;
+    const zoomPanChanged =
+      zoomActive &&
+      zoomLod !== undefined &&
+      zoomLod.fwdX * this.lastZoomFwdX +
+        zoomLod.fwdY * this.lastZoomFwdY +
+        zoomLod.fwdZ * this.lastZoomFwdZ <
+        0.9994; // ~2 deg pan re-evaluates which tiles are inside the narrow optical cone
     const focusDeltaSq =
       (focusX - this.lastDetailFocusX) * (focusX - this.lastDetailFocusX) +
       (focusZ - this.lastDetailFocusZ) * (focusZ - this.lastDetailFocusZ);
     if (
       !this.detailCullDirty &&
+      !zoomStateChanged &&
+      !zoomPanChanged &&
       focusDeltaSq < 144.0 &&
       Math.abs(detailCullDistM - this.lastDetailCullDistM) < 10 &&
       Math.abs(buildingDetailCullDistM - this.lastBuildingDetailCullDistM) < 10 &&
@@ -4585,14 +4690,34 @@ export class AburraStreamingWorld {
     this.lastBuildingDetailCullDistM = buildingDetailCullDistM;
     this.lastFurnitureCullDistM = furnitureCullDistM;
     this.lastLampConeCullDistM = lampConeCullDistM;
+    this.lastZoomDetailActive = zoomActive;
+    if (zoomActive && zoomLod) {
+      this.lastZoomFwdX = zoomLod.fwdX;
+      this.lastZoomFwdY = zoomLod.fwdY;
+      this.lastZoomFwdZ = zoomLod.fwdZ;
+    }
 
     this.tileRigs.forEach((rig) => {
+      // During optical zoom, strip micro-detail from any tile outside the narrow lens frustum
+      // (even shadow-casting tiles kept mounted) so GPU cost stays low while inspecting far details.
+      const inZoomFrustum =
+        !zoomActive ||
+        !zoomLod ||
+        isSphereInFrustumPlanes(
+          zoomLod.frustumPlanes,
+          rig.boundingSphere.center.x,
+          rig.boundingSphere.center.y,
+          rig.boundingSphere.center.z,
+          rig.boundingSphere.radius
+        );
+
       const dx = rig.centerX - focusX;
       const dz = rig.centerZ - focusZ;
       const distSq = dx * dx + dz * dz;
 
       if (rig.detailMeshes.length > 0) {
-        const showDetail = shouldShowTileMicroDetail(distSq, rig.detailVisible, detailCullDistM);
+        const showDetail =
+          inZoomFrustum && shouldShowTileMicroDetail(distSq, rig.detailVisible, detailCullDistM);
         if (showDetail !== rig.detailVisible) {
           rig.detailVisible = showDetail;
           for (let i = 0; i < rig.detailMeshes.length; i++) {
@@ -4602,11 +4727,13 @@ export class AburraStreamingWorld {
       }
 
       if (rig.buildingDetailMeshes.length > 0) {
-        const showBuildingDetail = shouldShowTileBuildingDetail(
-          distSq,
-          rig.buildingDetailVisible,
-          buildingDetailCullDistM
-        );
+        const showBuildingDetail =
+          inZoomFrustum &&
+          shouldShowTileBuildingDetail(
+            distSq,
+            rig.buildingDetailVisible,
+            buildingDetailCullDistM
+          );
         if (showBuildingDetail !== rig.buildingDetailVisible) {
           rig.buildingDetailVisible = showBuildingDetail;
           for (let i = 0; i < rig.buildingDetailMeshes.length; i++) {
@@ -4617,11 +4744,13 @@ export class AburraStreamingWorld {
 
       let showFurniture = rig.furnitureVisible;
       if (rig.furnitureMeshes.length > 0) {
-        showFurniture = shouldShowTileStreetFurniture(
-          distSq,
-          rig.furnitureVisible,
-          furnitureCullDistM
-        );
+        showFurniture =
+          inZoomFrustum &&
+          shouldShowTileStreetFurniture(
+            distSq,
+            rig.furnitureVisible,
+            furnitureCullDistM
+          );
         if (showFurniture !== rig.furnitureVisible) {
           rig.furnitureVisible = showFurniture;
           for (let i = 0; i < rig.furnitureMeshes.length; i++) {
@@ -4633,6 +4762,7 @@ export class AburraStreamingWorld {
 
       if (rig.lampConeMeshes.length > 0) {
         const showCones =
+          inZoomFrustum &&
           showFurniture &&
           shouldShowTileLampCones(distSq, rig.lampConesVisible, lampConeCullDistM);
         if (showCones !== rig.lampConesVisible) {
@@ -4678,6 +4808,20 @@ export class AburraStreamingWorld {
 
     const lamps = this.activeStreetLampsCache;
     const lampsActive = activeLightBudget > 0 && lampStrength > 0.08 && lamps.length > 0;
+    const shouldHideLamps =
+      activeLightBudget <= 0 || lamps.length === 0 || lampStrength < 0.04;
+    if (lampsActive && !this.lampSpotsVisible) {
+      for (let k = 0; k < this.lampSpotPool.length; k++) {
+        this.lampSpotPool[k].visible = true;
+      }
+      this.lampSpotsVisible = true;
+    } else if (!lampsActive && shouldHideLamps && this.lampSpotsVisible) {
+      for (let k = 0; k < this.lampSpotPool.length; k++) {
+        this.lampSpotPool[k].intensity = 0;
+        this.lampSpotPool[k].visible = false;
+      }
+      this.lampSpotsVisible = false;
+    }
     if (lampsActive) {
       const movedSq =
         (refX - this.lastLampRefX) * (refX - this.lastLampRefX) +
@@ -4871,8 +5015,8 @@ export class AburraStreamingWorld {
     return this.lampSpatialIndex;
   }
 
-  setTreeLodScale(scale: number): void {
-    this.treeSystem?.setLodScale(scale);
+  setTreeLodScale(scale: number, maxScale = 1.05): void {
+    this.treeSystem?.setLodScale(scale, maxScale);
   }
 
   getTreeSystem(): TreeSystem | null {

@@ -1,6 +1,11 @@
 import * as THREE from 'three';
 import { hudStore, INITIAL_HUD, hudSnapshotsEqual } from '../game/hudStore';
 import { syncEntitiesToScene as syncEntitiesToSceneImpl, type SceneSyncContext } from '../game3d/sceneSync';
+import {
+  createZoomAwareLodContext,
+  updateZoomAwareLodContext,
+  type ZoomAwareLodContext,
+} from '../game3d/zoomAwareLod';
 import { InputController } from './inputController';
 import { createOutdoorEnvironmentCubemaps } from '../game3d/environmentCubemap3d';
 import { GameAudio, computeSirenSpatialMix } from '../game/audio';
@@ -204,6 +209,7 @@ import {
   type ThrowableKind,
 } from '../game/molotov';
 import {
+  BINOCULARS_STOW_DURATION_SEC,
   PISTOL_COOLDOWN_SEC,
   PISTOL_MAG_SIZE,
   PISTOL_MAX_RANGE_M,
@@ -322,6 +328,7 @@ import {
   getDefaultGraphicsSettings,
   loadGraphicsSettings,
   saveGraphicsSettings,
+  shouldUsePostProcessPipeline,
   type EffectiveRenderBudgets,
   type GraphicsSettings,
   type PerformanceTelemetry,
@@ -647,6 +654,8 @@ interface EngineMutableState {
   hitMarkerKill: boolean;
   isAimingNow: boolean;
   binocularZoom01: number;
+  binocularStowTimer: number;
+  wasBinocularsAiming: boolean;
   unarmedZTargetNow: boolean;
   onFootMoveFwdNow: number;
   zTargetWorldX: number;
@@ -953,6 +962,7 @@ export class GameEngine {
   private readonly _meleeCombatState!: ReturnType<typeof createMeleeCombatState>;
   private readonly gpRadioHold!: ReturnType<typeof createRadioHoldState>;
   private readonly _substepInput!: InputSnapshot;
+  private readonly zoomLodCtx: ZoomAwareLodContext = createZoomAwareLodContext(58);
   private readonly syncEntitiesToScene!: (
     dt: number,
     timeSec: number,
@@ -960,7 +970,8 @@ export class GameEngine {
     headlightsOn: boolean,
     prewarmAll?: boolean,
     dynamicLodScale?: number,
-    cachedSeatedVeh?: Vehicle | null
+    cachedSeatedVeh?: Vehicle | null,
+    zoomLod?: ZoomAwareLodContext
   ) => void;
   private readonly computeLiveCrosshairTarget!: (
     pxWorld: number,
@@ -1044,6 +1055,8 @@ export class GameEngine {
       hitMarkerKill: false,
       isAimingNow: false,
       binocularZoom01: 0,
+      binocularStowTimer: 0,
+      wasBinocularsAiming: false,
       unarmedZTargetNow: false,
       onFootMoveFwdNow: 0,
       zTargetWorldX: 0,
@@ -1293,7 +1306,7 @@ export class GameEngine {
 
     const renderer = new THREE.WebGLRenderer({
       canvas,
-      antialias: !isSoftwareGl,
+      antialias: !isSoftwareGl && !shouldUsePostProcessPipeline(initSettings),
       powerPreference: 'high-performance',
       stencil: false,
     });
@@ -1379,9 +1392,11 @@ export class GameEngine {
 
     // Dual physical farola headlight SpotLights (left/main + right; moto uses main beam only)
     const headlightMainBeam = new THREE.SpotLight(0xfff4d6, 0, 27, 0.33, 0.74, 1.0);
+    headlightMainBeam.visible = false;
     const headlightMainTarget = new THREE.Object3D();
     headlightMainBeam.target = headlightMainTarget;
     const headlightRightBeam = new THREE.SpotLight(0xfff4d6, 0, 27, 0.33, 0.74, 1.0);
+    headlightRightBeam.visible = false;
     const headlightRightTarget = new THREE.Object3D();
     headlightRightBeam.target = headlightRightTarget;
     headlightMainBeam.matrixAutoUpdate = false;
@@ -1396,12 +1411,15 @@ export class GameEngine {
 
     // Dual rear red taillight SpotLights with tighter cones + single alternating red/blue police siren PointLight
     const taillightLeft = new THREE.SpotLight(0xff0000, 0, 4.6, 0.44, 0.80, 2.0);
+    taillightLeft.visible = false;
     const taillightLeftTarget = new THREE.Object3D();
     taillightLeft.target = taillightLeftTarget;
     const taillightRight = new THREE.SpotLight(0xff0000, 0, 4.6, 0.44, 0.80, 2.0);
+    taillightRight.visible = false;
     const taillightRightTarget = new THREE.Object3D();
     taillightRight.target = taillightRightTarget;
     const sirenLightRed = new THREE.PointLight(0xef4444, 0, 26, 1.6);
+    sirenLightRed.visible = false;
     taillightLeft.matrixAutoUpdate = false;
     taillightLeftTarget.matrixAutoUpdate = false;
     taillightRight.matrixAutoUpdate = false;
@@ -1620,7 +1638,8 @@ export class GameEngine {
       headlightsOn: boolean,
       prewarmAll = false,
       dynamicLodScale = 1.0,
-      cachedSeatedVeh: Vehicle | null = null
+      cachedSeatedVeh: Vehicle | null = null,
+      zoomLod?: ZoomAwareLodContext
     ) => {
       syncEntitiesToSceneImpl(
         sceneSyncCtx,
@@ -1629,8 +1648,9 @@ export class GameEngine {
         nightAmount,
         headlightsOn,
         prewarmAll,
-        st.dynamicLodScale,
-        cachedSeatedVeh
+        dynamicLodScale,
+        cachedSeatedVeh,
+        zoomLod
       );
       st.heldMolotovFlamePos = sceneSyncCtx.heldMolotovFlamePos;
       st.tailSpotSmooth = sceneSyncCtx.tailSpotSmooth;
@@ -3546,11 +3566,22 @@ export class GameEngine {
               (!menuSuppressesGameplay && gp.connected && isGamepadInputHeld(gp, gpB.onFootAim)));
           const binocularsAimOnFootNow =
             aimHeldOnFoot && (player.equippedWeapon ?? 'unarmed') === 'binoculars';
-          if (binocularsAimOnFootNow) {
+          if (
+            inVehicleNow ||
+            player.swimming ||
+            Boolean(player.ragdoll && player.ragdoll.phase !== 'none') ||
+            Boolean(player.euphoria && player.euphoria.phase !== 'none') ||
+            (player.knockTimer ?? 0) > 0 ||
+            binocularsAimOnFootNow
+          ) {
+            st.binocularStowTimer = 0;
+          }
+          const lockMovementForBinoculars = binocularsAimOnFootNow || st.binocularStowTimer > 0;
+          if (lockMovementForBinoculars) {
             st.onFootMoveFwdNow = 0;
           }
           let aimMovingBackwardNow = false;
-          if (aimHeldOnFoot && !binocularsAimOnFootNow && !player.swimming && hasMoveInputNow) {
+          if (aimHeldOnFoot && !lockMovementForBinoculars && !player.swimming && hasMoveInputNow) {
             const moveStrafeInNow =
               digitalStrafeNow !== 0 ? digitalStrafeNow : menuSuppressesGameplay ? 0 : gp.moveX;
             const aimCamYawNow = normalizeAngle(
@@ -3567,18 +3598,18 @@ export class GameEngine {
           }
 
           const l3SprintHeld = Boolean(
-            !binocularsAimOnFootNow &&
+            !lockMovementForBinoculars &&
             !menuSuppressesGameplay && gp.connected && gp.buttons.l3
           );
           stepPaceHoldTransition(_playerPaceTransition, {
             dt: simDt,
-            paceBtnHeld: binocularsAimOnFootNow ? false : paceBtnHeld,
+            paceBtnHeld: lockMovementForBinoculars ? false : paceBtnHeld,
             l3SprintHeld,
-            hasMoveInput: binocularsAimOnFootNow ? false : hasMoveInputNow,
+            hasMoveInput: lockMovementForBinoculars ? false : hasMoveInputNow,
             inVehicle: inVehicleNow,
             suppressed: menuSuppressesGameplay,
             currentSpeed: player.speed,
-            allowAccelerate: !aimMovingBackwardNow && !binocularsAimOnFootNow,
+            allowAccelerate: !aimMovingBackwardNow && !lockMovementForBinoculars,
           });
 
           const sprintHeld = _playerPaceTransition.sprintEngaged;
@@ -3591,24 +3622,25 @@ export class GameEngine {
                   : !suppressGpJumpForZTarget && isGamepadInputHeld(gp, gpB.jumpOrHandbrake)))
           );
           const input: InputSnapshot = {
-            up: binocularsAimOnFootNow ? false : pcMoveUp,
-            down: binocularsAimOnFootNow ? false : pcMoveDown,
-            left: binocularsAimOnFootNow ? false : pcMoveLeft,
-            right: binocularsAimOnFootNow ? false : pcMoveRight,
-            analogMoveX: menuSuppressesGameplay || binocularsAimOnFootNow ? 0 : gp.moveX,
-            analogMoveY: menuSuppressesGameplay || binocularsAimOnFootNow ? 0 : gp.moveY,
+            up: lockMovementForBinoculars ? false : pcMoveUp,
+            down: lockMovementForBinoculars ? false : pcMoveDown,
+            left: lockMovementForBinoculars ? false : pcMoveLeft,
+            right: lockMovementForBinoculars ? false : pcMoveRight,
+            analogMoveX: menuSuppressesGameplay || lockMovementForBinoculars ? 0 : gp.moveX,
+            analogMoveY: menuSuppressesGameplay || lockMovementForBinoculars ? 0 : gp.moveY,
             sprintOrBrake: sprintHeld || handbrakeHeld,
             sprint: sprintHeld,
             sprintRamp01: _playerPaceTransition.paceRamp01,
             fastWalk: fastWalkNow,
             handbrake: handbrakeHeld,
             aiming: aimHeldOnFoot,
-            jumpJustPressed:
-              (!suppressGpJumpForZTarget && jumpEdge) ||
-              (!menuSuppressesGameplay &&
-                !inVehicleNow &&
-                !suppressGpJumpForZTarget &&
-                isGamepadInputEdge(gpEdges, gpB.jumpOrHandbrake)),
+            jumpJustPressed: lockMovementForBinoculars
+              ? false
+              : (!suppressGpJumpForZTarget && jumpEdge) ||
+                (!menuSuppressesGameplay &&
+                  !inVehicleNow &&
+                  !suppressGpJumpForZTarget &&
+                  isGamepadInputEdge(gpEdges, gpB.jumpOrHandbrake)),
             interactJustPressed:
               interactEdge ||
               (!menuSuppressesGameplay &&
@@ -4856,6 +4888,21 @@ export class GameEngine {
             st.binocularZoom01 = Math.max(0, st.binocularZoom01 - Math.max(simDt, 0.016) * 3.2);
           }
 
+          const binocularsAimingFrameNow =
+            hasBinoculars && st.isAimingNow && !menuSuppressesGameplay && !weaponWheelRef.current.open;
+          if (binocularsAimingFrameNow) {
+            st.binocularStowTimer = 0;
+            player.heading = activeCamYaw;
+          } else if (st.wasBinocularsAiming && weaponActionEligible && !playerVeh) {
+            player.heading = activeCamYaw;
+            st.binocularStowTimer = BINOCULARS_STOW_DURATION_SEC;
+          } else if (!weaponActionEligible || playerVeh) {
+            st.binocularStowTimer = 0;
+          } else if (st.binocularStowTimer > 0) {
+            st.binocularStowTimer = Math.max(0, st.binocularStowTimer - simDt);
+          }
+          st.wasBinocularsAiming = binocularsAimingFrameNow;
+
           if (hasPistol && (st.isAimingNow || st.aimHoldTimer > 0 || fireTriggered)) {
             const pxPre = lngToX(playerVeh ? playerVeh.lng : player.lng);
             const pzPre = latToZ(playerVeh ? playerVeh.lat : player.lat);
@@ -5262,6 +5309,13 @@ export class GameEngine {
           weaponVisualStateRef.current.recoil01 = st.recoilTimer / 0.16;
           weaponVisualStateRef.current.muzzleFlashActive = st.muzzleFlashTimer > 0;
           weaponVisualStateRef.current.molotovThrow01 = Math.min(1, st.molotovThrowAnimTimer / 0.32);
+          weaponVisualStateRef.current.binocularStow01 =
+            st.binocularStowTimer > 0
+              ? Math.max(
+                  0.001,
+                  Math.min(1, 1 - st.binocularStowTimer / BINOCULARS_STOW_DURATION_SEC)
+                )
+              : 0;
 
           if (playerVeh) {
             driveDistTraveledRef.current += Math.abs(playerVeh.speed) * simDt;
@@ -6684,7 +6738,25 @@ export class GameEngine {
       worldProps.setBuildingGlobalLighting(weatherOut);
       const headlightsOnNow = wMods.headlightsOn || nightAmount > 0.25;
       f.cachedSeated = findVehicleById(vehicles, player.vehicleId);
-      syncEntitiesToScene(frameSimDt, st.simTimeSec, nightAmount, headlightsOnNow, false, st.dynamicLodScale, f.cachedSeated);
+      const zoomLodActiveNow =
+        phase === 'playing' &&
+        (player.equippedWeapon ?? 'unarmed') === 'binoculars' &&
+        st.isAimingNow;
+      camera.updateMatrixWorld();
+      updateZoomAwareLodContext(this.zoomLodCtx, camera, {
+        zoomActive: zoomLodActiveNow,
+        referenceFovDeg: 58,
+      });
+      syncEntitiesToScene(
+        frameSimDt,
+        st.simTimeSec,
+        nightAmount,
+        headlightsOnNow,
+        false,
+        st.dynamicLodScale,
+        f.cachedSeated,
+        this.zoomLodCtx
+      );
 
       _pxzScratch.x = lngToX(player.lng);
       _pxzScratch.z = latToZ(player.lat);
@@ -6771,7 +6843,8 @@ export class GameEngine {
           focusZ: _targetWorld.z,
           sunDirX: weatherOut.sunDirX,
           sunDirZ: weatherOut.sunDirZ,
-        }
+        },
+        this.zoomLodCtx
       );
       if (this.valleAdapter && this.valleAdapter.world.getStats().buildsThisFlush > 0) {
         this.valleAdapter.recordZoneEntryFrameMs(dt * 1000);

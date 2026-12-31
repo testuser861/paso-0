@@ -68,6 +68,9 @@ export interface TreeShaderUniforms {
   uClassifyMargin: { value: number };
   uNightBlend: { value: number };
   uCameraPos: { value: THREE.Vector3 };
+  uImpostorFastDist: { value: number };
+  uImpostorThinStart: { value: number };
+  uImpostorThinEnd: { value: number };
   uDebugLodColors: { value: number };
   tLampPool: { value: THREE.DataTexture };
   tLampHeight: { value: THREE.DataTexture };
@@ -485,6 +488,9 @@ export function createTreeMaterialSet(
     uClassifyMargin: { value: TREE_CLASSIFY_MARGIN_M },
     uNightBlend: { value: 0 },
     uCameraPos: { value: new THREE.Vector3() },
+    uImpostorFastDist: { value: 550 },
+    uImpostorThinStart: { value: 600 },
+    uImpostorThinEnd: { value: 1450 },
     uDebugLodColors: { value: 0 },
     tLampPool: { value: dummyLampTex },
     tLampHeight: { value: dummyLampHeightTex },
@@ -772,6 +778,9 @@ ${COMPLEMENTARY_DITHER_GLSL}`
         uClassifyMargin: uniforms.uClassifyMargin,
         uNightBlend: uniforms.uNightBlend,
         uCameraPos: uniforms.uCameraPos,
+        uImpostorFastDist: uniforms.uImpostorFastDist,
+        uImpostorThinStart: uniforms.uImpostorThinStart,
+        uImpostorThinEnd: uniforms.uImpostorThinEnd,
         uDebugLodColors: uniforms.uDebugLodColors,
         tLampPool: uniforms.tLampPool,
         tLampHeight: uniforms.tLampHeight,
@@ -814,6 +823,9 @@ ${COMPLEMENTARY_DITHER_GLSL}`
         uniform float uMaxPropDist;
         uniform float uClassifyMargin;
         uniform vec3 uCameraPos;
+        uniform float uImpostorFastDist;
+        uniform float uImpostorThinStart;
+        uniform float uImpostorThinEnd;
 
         varying vec2 vColorUvA;
         varying vec2 vColorUvB;
@@ -823,15 +835,16 @@ ${COMPLEMENTARY_DITHER_GLSL}`
         varying vec2 vNormalUvTop;
         varying float vViewBlend;
         varying float vTopBlend;
-        varying float vViewYawA;
-        varying float vViewYawB;
-        varying float vTreeRotY;
+        flat varying vec2 vYawCS_A;
+        flat varying vec2 vYawCS_B;
+        flat varying vec2 vTreeRotCS;
         varying vec3 vWorldPos;
         varying vec3 vTint;
         varying float vNoFade;
         varying float vFogDepth;
         flat varying float vLodSeed;
         flat varying float vLodCamDist;
+        flat varying float vSingleView;
 
         vec2 impostorColorCellUv(float slotIdx, vec2 localUv) {
           float col = mod(slotIdx, uColorCols);
@@ -874,6 +887,39 @@ ${COMPLEMENTARY_DITHER_GLSL}`
             return;
           }
 
+          // Deterministic far-tree thinning before frustum/trig/fragment work (disabled at close range & zoomed out during binoculars)
+          float thinBoost = 1.0;
+          if (aNoFade < 0.5 && distXZ > uImpostorThinStart) {
+            float thinT = smoothstep(uImpostorThinStart, uImpostorThinEnd, distXZ);
+            float keepProb = mix(1.0, 0.35, thinT);
+            if (aLodSeed > keepProb) {
+              gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+              return;
+            }
+            thinBoost = mix(1.0, 1.18, thinT);
+          }
+
+          float width = aImpostorSize.x * instScale * thinBoost;
+          float height = aImpostorSize.y * instScale * thinBoost;
+
+          // Exact clip-space frustum cull using active camera view/projection (works for binoculars & secondary cameras)
+          vec3 instCenter = instOrigin + vec3(0.0, aImpostorMinY * instScale + height * 0.5, 0.0);
+          vec3 mvCenter = (viewMatrix * vec4(instCenter, 1.0)).xyz;
+          float impRad = max(width, height) * 0.75 + 4.0;
+          if (mvCenter.z > impRad) {
+            gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+            return;
+          }
+          vec4 clipC = projectionMatrix * vec4(mvCenter, 1.0);
+          if (clipC.w > 0.0) {
+            float padX = impRad * abs(projectionMatrix[0][0]);
+            float padY = impRad * abs(projectionMatrix[1][1]);
+            if (abs(clipC.x) > clipC.w + padX || abs(clipC.y) > clipC.w + padY) {
+              gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+              return;
+            }
+          }
+
           float safeDistXZ = max(distXZ, 0.001);
           vec2 fwd2 = toCamXZ / safeDistXZ;
           vec3 fwdXZ = vec3(fwd2.x, 0.0, fwd2.y);
@@ -886,58 +932,82 @@ ${COMPLEMENTARY_DITHER_GLSL}`
           float topBlend = smoothstep(0.4363323, 1.2217305, elevRad);
 
           vec3 cardUp = normalize(mix(vec3(0.0, 1.0, 0.0), -fwdXZ, topBlend));
-          float width = aImpostorSize.x * instScale;
-          float height = aImpostorSize.y * instScale;
           float cardH = mix(height, width, topBlend);
           float localY = mix(position.y, position.y - 0.5, topBlend);
 
-          // Subtle top sway synced to global windStrength using per-tree seed (no world-coord sin hash)
-          float phase = aLodSeed * 6.2831853;
-          float topMask = clamp(position.y, 0.0, 1.0);
-          float sway = sin(uTreeTime * 1.2 + phase) * 0.14 * uWindStrength * topMask;
+          float isFar = (aNoFade < 0.5 && distXZ > uImpostorFastDist) ? 1.0 : 0.0;
+
+          // Subtle top sway synced to global windStrength using per-tree seed (skipped on far impostors)
+          float sway = 0.0;
+          if (isFar < 0.5) {
+            float phase = aLodSeed * 6.2831853;
+            float topMask = clamp(position.y, 0.0, 1.0);
+            sway = sin(uTreeTime * 1.2 + phase) * 0.14 * uWindStrength * topMask;
+          }
 
           vec3 pivot = instOrigin + vec3(0.0, aImpostorMinY * instScale + height * 0.5 * topBlend, 0.0);
           vec3 worldPos = pivot + cardRight * (position.x * width + sway) + cardUp * (localY * cardH);
 
-          // Pick 2 closest horizontal azimuth views for smooth blending around the tree
+          // Pick horizontal azimuth view(s): single nearest view beyond uImpostorFastDist, dual blend closer
           float camAz = atan(fwd2.x, fwd2.y);
           float relAz = camAz - aTreeRotY;
           float normAz = fract(relAz / 6.2831853 + 1.0);
           float azFrac = normAz * uHorizViews;
-          float v0 = floor(azFrac);
-          float vBlend = azFrac - v0;
-          float viewA = mod(v0, uHorizViews);
-          float viewB = mod(v0 + 1.0, uHorizViews);
-
           float baseSlot = aModelId * uViewsPerModel;
+          float viewA;
+          float viewB;
+          float vBlend;
+          if (isFar > 0.5) {
+            viewA = mod(floor(azFrac + 0.5), uHorizViews);
+            viewB = viewA;
+            vBlend = 0.0;
+          } else {
+            float v0 = floor(azFrac);
+            vBlend = azFrac - v0;
+            viewA = mod(v0, uHorizViews);
+            viewB = mod(v0 + 1.0, uHorizViews);
+          }
+
           float slotA = baseSlot + viewA;
-          float slotB = baseSlot + viewB;
-          float slotTop = baseSlot + uHorizViews; // index 8 = zenith view
-
-          // Rotate zenith UV to keep world-space canopy orientation fixed as camera orbits
-          float topRot = camAz - aTreeRotY;
-          vec2 cuv = uv - 0.5;
-          float ctr = cos(topRot);
-          float str = sin(topRot);
-          vec2 topUv = clamp(vec2(cuv.x * ctr - cuv.y * str, cuv.x * str + cuv.y * ctr) + 0.5, 0.0, 1.0);
-
           vColorUvA = impostorColorCellUv(slotA, uv);
-          vColorUvB = impostorColorCellUv(slotB, uv);
-          vColorUvTop = impostorColorCellUv(slotTop, topUv);
           vNormalUvA = impostorNormalCellUv(slotA, uv);
-          vNormalUvB = impostorNormalCellUv(slotB, uv);
-          vNormalUvTop = impostorNormalCellUv(slotTop, topUv);
+          if (isFar > 0.5) {
+            vColorUvB = vColorUvA;
+            vNormalUvB = vNormalUvA;
+          } else {
+            float slotB = baseSlot + viewB;
+            vColorUvB = impostorColorCellUv(slotB, uv);
+            vNormalUvB = impostorNormalCellUv(slotB, uv);
+          }
+
+          // Rotate zenith UV only when actually blending to the top view
+          if (topBlend > 0.001) {
+            float slotTop = baseSlot + uHorizViews; // index 8 = zenith view
+            float topRot = camAz - aTreeRotY;
+            vec2 cuv = uv - 0.5;
+            float ctr = cos(topRot);
+            float str = sin(topRot);
+            vec2 topUv = clamp(vec2(cuv.x * ctr - cuv.y * str, cuv.x * str + cuv.y * ctr) + 0.5, 0.0, 1.0);
+            vColorUvTop = impostorColorCellUv(slotTop, topUv);
+            vNormalUvTop = impostorNormalCellUv(slotTop, topUv);
+          } else {
+            vColorUvTop = vColorUvA;
+            vNormalUvTop = vNormalUvA;
+          }
 
           vViewBlend = vBlend;
           vTopBlend = topBlend;
-          vViewYawA = (viewA / uHorizViews) * 6.2831853 + aTreeRotY;
-          vViewYawB = (viewB / uHorizViews) * 6.2831853 + aTreeRotY;
-          vTreeRotY = aTreeRotY;
+          float yawA = (viewA / uHorizViews) * 6.2831853 + aTreeRotY;
+          float yawB = (viewB / uHorizViews) * 6.2831853 + aTreeRotY;
+          vYawCS_A = vec2(cos(yawA), sin(yawA));
+          vYawCS_B = isFar > 0.5 ? vYawCS_A : vec2(cos(yawB), sin(yawB));
+          vTreeRotCS = topBlend > 0.001 ? vec2(cos(aTreeRotY), sin(aTreeRotY)) : vec2(1.0, 0.0);
           vWorldPos = worldPos;
           vTint = aTintColor;
           vNoFade = aNoFade;
           vLodSeed = aLodSeed;
           vLodCamDist = distXZ;
+          vSingleView = isFar;
 
           vec4 mvPosition = viewMatrix * vec4(worldPos, 1.0);
           vFogDepth = -mvPosition.z;
@@ -975,54 +1045,68 @@ ${COMPLEMENTARY_DITHER_GLSL}`
         varying vec2 vNormalUvTop;
         varying float vViewBlend;
         varying float vTopBlend;
-        varying float vViewYawA;
-        varying float vViewYawB;
-        varying float vTreeRotY;
+        flat varying vec2 vYawCS_A;
+        flat varying vec2 vYawCS_B;
+        flat varying vec2 vTreeRotCS;
         varying vec3 vWorldPos;
         varying vec3 vTint;
         varying float vNoFade;
         varying float vFogDepth;
         flat varying float vLodSeed;
         flat varying float vLodCamDist;
+        flat varying float vSingleView;
 
         ${COMPLEMENTARY_DITHER_GLSL}
         ${TREE_LAMP_MAP_DECL_GLSL}
 
-        vec3 decodeRotatedNormal(vec2 nUv, float yaw) {
+        vec3 decodeRotatedNormalCS(vec2 nUv, vec2 cs) {
           vec3 encN = texture2D(uNormalAtlas, nUv).rgb * 2.0 - 1.0;
-          float cy = cos(yaw);
-          float sy = sin(yaw);
           return normalize(vec3(
-            encN.x * cy + encN.z * sy,
+            encN.x * cs.x + encN.z * cs.y,
             max(encN.y, -0.35),
-            -encN.x * sy + encN.z * cy
+            -encN.x * cs.y + encN.z * cs.x
           ));
         }
 
         void main() {
           // Complementary IGN dither matches LOD1 bit-for-bit via flat vLodSeed & vLodCamDist
           if (vNoFade < 0.5) {
-            float lodU = treeLodThreshold(gl_FragCoord.xy, vLodSeed);
-            float f1 = smoothstep(uLod1FadeStart, uLod1Dist, vLodCamDist);
-            float fMax = smoothstep(uMaxFadeStart, uMaxPropDist, vLodCamDist);
-            if (lodU >= f1 || lodU < fMax) discard;
+            if (vSingleView < 0.5) {
+              float lodU = treeLodThreshold(gl_FragCoord.xy, vLodSeed);
+              float f1 = smoothstep(uLod1FadeStart, uLod1Dist, vLodCamDist);
+              float fMax = smoothstep(uMaxFadeStart, uMaxPropDist, vLodCamDist);
+              if (lodU >= f1 || lodU < fMax) discard;
+            } else if (vLodCamDist > uMaxFadeStart) {
+              float lodU = treeLodThreshold(gl_FragCoord.xy, vLodSeed);
+              float fMax = smoothstep(uMaxFadeStart, uMaxPropDist, vLodCamDist);
+              if (lodU < fMax) discard;
+            }
           }
 
           vec4 colA = texture2D(uColorAtlas, vColorUvA);
-          vec4 colB = texture2D(uColorAtlas, vColorUvB);
-          vec4 horizCol = mix(colA, colB, vViewBlend);
-          vec4 finalSample = horizCol;
+          vec4 finalSample = colA;
+          if (vSingleView < 0.5) {
+            vec4 colB = texture2D(uColorAtlas, vColorUvB);
+            finalSample = mix(colA, colB, vViewBlend);
+          }
           if (vTopBlend > 0.001) {
             vec4 topCol = texture2D(uColorAtlas, vColorUvTop);
-            finalSample = mix(horizCol, topCol, vTopBlend);
+            finalSample = mix(finalSample, topCol, vTopBlend);
           }
           if (finalSample.a < 0.5) discard;
 
-          vec3 nA = decodeRotatedNormal(vNormalUvA, vViewYawA);
-          vec3 nB = decodeRotatedNormal(vNormalUvB, vViewYawB);
-          vec3 N = normalize(mix(nA, nB, vViewBlend));
+          vec3 viewDir = normalize(vWorldPos - uCameraPos);
+          vec3 N;
+          if (vSingleView < 0.5) {
+            vec3 nA = decodeRotatedNormalCS(vNormalUvA, vYawCS_A);
+            vec3 nB = decodeRotatedNormalCS(vNormalUvB, vYawCS_B);
+            N = normalize(mix(nA, nB, vViewBlend));
+          } else {
+            // Skip normal-atlas texture lookup & trig beyond uImpostorFastDist (pushed far out during binoculars)
+            N = normalize(mix(-viewDir, vec3(0.0, 1.0, 0.0), 0.65));
+          }
           if (vTopBlend > 0.001) {
-            vec3 nTop = decodeRotatedNormal(vNormalUvTop, vTreeRotY);
+            vec3 nTop = decodeRotatedNormalCS(vNormalUvTop, vTreeRotCS);
             N = normalize(mix(N, nTop, vTopBlend));
           }
 
@@ -1031,20 +1115,21 @@ ${COMPLEMENTARY_DITHER_GLSL}`
           // Exact Three.js r155+ MeshLambertMaterial equation + identical translucency
           float ndl = max(dot(N, uSunDir), 0.0);
           vec3 hemiIrradiance = mix(uHemiGroundColor, uHemiSkyColor, N.y * 0.5 + 0.5);
-          vec3 viewDir = normalize(vWorldPos - uCameraPos);
           float backLight = pow(max(dot(viewDir, uSunDir), 0.0), 3.0);
           float dayFactor = 1.0 - uNightBlend;
 
           vec3 directDiffuse = albedoRgb * uSunColor * ((ndl + backLight * 0.65 * dayFactor) * TREE_RECIPROCAL_PI);
           vec3 indirectDiffuse = albedoRgb * (hemiIrradiance + uAmbientColor) * TREE_RECIPROCAL_PI;
           vec3 outgoingLight = directDiffuse + indirectDiffuse;
-          ${buildTreeLampLightmapSampleGlsl({
-            worldPosExpr: 'vWorldPos',
-            worldNormExpr: 'N',
-            albedoExpr: 'albedoRgb',
-            targetAccumExpr: 'outgoingLight',
-            isImpostor: true,
-          })}
+          if (vSingleView < 0.5) {
+            ${buildTreeLampLightmapSampleGlsl({
+              worldPosExpr: 'vWorldPos',
+              worldNormExpr: 'N',
+              albedoExpr: 'albedoRgb',
+              targetAccumExpr: 'outgoingLight',
+              isImpostor: true,
+            })}
+          }
 
           if (uDebugLodColors > 0.5) {
             outgoingLight = vec3(0.18, 0.48, 0.98) * (0.65 + 0.35 * ndl);

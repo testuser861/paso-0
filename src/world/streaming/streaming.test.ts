@@ -371,7 +371,7 @@ test('aburraReaders validate malformed buffers and preset streaming budgets scal
   const ultra = getStreamingBudgets('ultra');
   assert.ok(low.maxCacheBytes < med.maxCacheBytes && med.maxCacheBytes < ultra.maxCacheBytes);
   assert.equal(med.hysteresisM, 250);
-  assert.equal(med.midRadiusM, 2500);
+  assert.equal(med.midRadiusM, 1500);
   assert.equal(med.farRadiusM, 8000);
 
   // Empty barrio name gracefully falls back to municipality only

@@ -4,6 +4,7 @@ import type { EffectiveRenderBudgets } from '../game/graphicsSettings';
 import type { CaldasPlace, LatLng, PlayerState, Vehicle } from '../game/types';
 import type { TrafficSignalPole } from '../game/trafficSignalPoles';
 import type { AburraLampCollisionCallbacks } from '../world/streaming/aburraLampPhysics';
+import type { ZoomAwareLodContext } from './zoomAwareLod';
 
 export interface BuildingGlobalLightingInput {
   sunDirX: number;
@@ -48,7 +49,8 @@ export interface WorldProps3D {
     budgets: EffectiveRenderBudgets,
     shadowsEnabled: boolean,
     dynamicLodScale?: number,
-    shadowCtx?: BuildingShadowContext
+    shadowCtx?: BuildingShadowContext,
+    zoomLod?: ZoomAwareLodContext
   ) => { visibleChunks: number; totalChunks: number };
   setTextureAnisotropy: (anisotropy: number) => void;
   setGlobalLightTint: (r: number, g: number, b: number) => void;
