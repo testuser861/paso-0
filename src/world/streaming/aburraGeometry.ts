@@ -883,7 +883,10 @@ function buildTileNearGeometryBundleInternal(
     heightSpacingM,
     roadFields,
     false,
-    neighborTiles
+    neighborTiles,
+    null,
+    tile.centerX,
+    tile.centerZ
   );
   const obstacleIndex = buildTaludObstacleIndex(tile.buildings, roadProfiles, tileSizeM);
   let expDepressedProfiles = useExp ? bridgeSolve.depressedProfiles : undefined;
@@ -1909,7 +1912,9 @@ function buildTileNearGeometryBundleInternal(
     useExp,
     tile.buildings,
     neighborTiles,
-    skipExpTunnelPortals
+    skipExpTunnelPortals,
+    tile.centerX,
+    tile.centerZ
   );
   let plantaUnificada: PlantaUnificadaResult | null = null;
   if (useExp) {

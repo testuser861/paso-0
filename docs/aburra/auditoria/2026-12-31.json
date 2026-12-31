@@ -1,5 +1,5 @@
 {
-  "version_generador": 138,
+  "version_generador": 139,
   "fecha": "2026-12-31",
   "modo": "muestra",
   "modo_vias": "clasico",
@@ -23,7 +23,7 @@
     "23_32",
     "9_63"
   ],
-  "duracion_s": 154.8,
+  "duracion_s": 145.6,
   "bajada_dtm": {
     "disponible": false,
     "tiles_con_dtm": 0,
@@ -39,7 +39,7 @@
       "pasa": false,
       "detalle": {
         "pares": 44,
-        "puntos": 1418,
+        "puntos": 1423,
         "gt1cm": 40,
         "gt2cm": 20,
         "gt5cm": 10,
@@ -51,11 +51,11 @@
       }
     },
     "I2": {
-      "valor": 514,
+      "valor": 513,
       "unidad": "muestras",
       "pasa": false,
       "detalle": {
-        "muestras": 7808596,
+        "muestras": 7808090,
         "borde": 93
       }
     },
@@ -64,33 +64,33 @@
       "unidad": "m²",
       "pasa": false,
       "detalle": {
-        "total_anden_m2": 662144.9,
+        "total_anden_m2": 662005,
         "pct": 0.0116
       }
     },
     "I4": {
-      "valor": 202.1,
+      "valor": 201.35,
       "unidad": "m²",
       "pasa": false,
       "detalle": {}
     },
     "I5": {
-      "valor": 6672,
+      "valor": 6582,
       "unidad": "violaciones",
       "pasa": false,
       "detalle": {
         "bocas_pata": 6433,
         "uniones_puente": 67,
-        "uniones_anden": 7265
+        "uniones_anden": 7179
       }
     },
     "I6": {
-      "valor": 89.34,
+      "valor": 89.4,
       "unidad": "%",
       "pasa": false,
       "detalle": {
-        "ok": 40652,
-        "total": 45502
+        "ok": 40686,
+        "total": 45508
       }
     },
     "I7": {
@@ -113,7 +113,7 @@
       }
     },
     "I9": {
-      "valor": 1858,
+      "valor": 1857,
       "unidad": "aristas",
       "pasa": false,
       "detalle": {}
@@ -123,7 +123,7 @@
       "unidad": "violaciones",
       "pasa": false,
       "detalle": {
-        "muros_total": 126,
+        "muros_total": 118,
         "alas_borde": 0,
         "cortos_8m": 0,
         "cruzan_superficie": 10,
@@ -176,7 +176,7 @@
       "unidad": "%",
       "pasa": true,
       "detalle": {
-        "dibujada_m": 234714.9,
+        "dibujada_m": 234723.2,
         "osm_m": 235429
       }
     },
@@ -322,7 +322,7 @@
       "layer": 1,
       "cause": "pendiente excede 12% por acceso corto",
       "maxRampSlope": 321.96,
-      "minAchievedClearanceM": 5.49,
+      "minAchievedClearanceM": 1.65,
       "requiredClearanceM": 5.5,
       "centerX": 1525.25,
       "centerZ": -8044.800000000001,
@@ -370,7 +370,7 @@
         "I8"
       ],
       "vigilados_ok": true,
-      "total_violaciones_radio": 30
+      "total_violaciones_radio": 16
     },
     {
       "tile": "22_38",
@@ -385,7 +385,7 @@
         "I6"
       ],
       "vigilados_ok": false,
-      "total_violaciones_radio": 11
+      "total_violaciones_radio": 5
     },
     {
       "tile": "22_39",
@@ -759,11 +759,11 @@
   "por_tile": [
     {
       "tile": "10_22",
-      "i2": 156,
+      "i2": 155,
       "i2_puentes": 0,
       "i3": 0.41,
       "i4": 0,
-      "i5": 140,
+      "i5": 105,
       "i7": 0,
       "i8": 0,
       "i9": 32,
@@ -779,7 +779,7 @@
       "i2_puentes": 0,
       "i3": 1.79,
       "i4": 11.01,
-      "i5": 171,
+      "i5": 170,
       "i7": 3,
       "i8": 0,
       "i9": 31,
@@ -1003,7 +1003,7 @@
       "i2_puentes": 0,
       "i3": 15.05,
       "i4": 0,
-      "i5": 97,
+      "i5": 99,
       "i7": 0,
       "i8": 1,
       "i9": 1,
@@ -1067,10 +1067,10 @@
       "i2_puentes": 0,
       "i3": 0,
       "i4": 0,
-      "i5": 223,
+      "i5": 163,
       "i7": 0,
       "i8": 1,
-      "i9": 34,
+      "i9": 33,
       "i10": 0,
       "i11": 0,
       "i12": 0,
@@ -1083,7 +1083,7 @@
       "i2_puentes": 0,
       "i3": 2.02,
       "i4": 0,
-      "i5": 152,
+      "i5": 151,
       "i7": 0,
       "i8": 0,
       "i9": 22,
@@ -1131,7 +1131,7 @@
       "i2_puentes": 0,
       "i3": 0.38,
       "i4": 9.26,
-      "i5": 141,
+      "i5": 140,
       "i7": 0,
       "i8": 0,
       "i9": 28,
@@ -1322,8 +1322,8 @@
       "i2": 0,
       "i2_puentes": 0,
       "i3": 0.58,
-      "i4": 11.77,
-      "i5": 113,
+      "i4": 11.02,
+      "i5": 116,
       "i7": 0,
       "i8": 2,
       "i9": 10,
@@ -1483,7 +1483,7 @@
       "i2_puentes": 0,
       "i3": 5.43,
       "i4": 3.45,
-      "i5": 141,
+      "i5": 144,
       "i7": 0,
       "i8": 1,
       "i9": 66,

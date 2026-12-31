@@ -1005,6 +1005,128 @@ test('isRealRoadCrossingUnderBridge still detects stacked parallel roads directl
   assert.equal(hit, true, 'parallel road directly under bridge centerline must still be treated as an obstacle');
 });
 
+test('isRealRoadCrossingUnderBridge ignores roads touching an abutment or starting strictly past the abutment plane', () => {
+  // Bridge runs from (-9.2, 0) to (0, 0); open abutment at (0, 0) with outward dir (+1, 0).
+  // 1) Cross-street starting 2.0 m PAST the abutment at (2.0, 0) -> (2.0, 50.0) (T-junction past end).
+  assert.equal(
+    isRealRoadCrossingUnderBridge(
+      1, 0,
+      0, 0,
+      3.0,
+      2.0, 0,
+      2.0, 50,
+      3.0,
+      0.0,
+      false,
+      0, 2.5,
+      0, 0,
+      1, 0
+    ),
+    false,
+    'road starting 2 m past the abutment must NOT be treated as passing under the bridge'
+  );
+  // Same road checked from the bridge node 1.16 m inside the abutment:
+  assert.equal(
+    isRealRoadCrossingUnderBridge(
+      1, 0,
+      -1.16, 0,
+      3.0,
+      2.0, 0,
+      2.0, 50,
+      3.0,
+      1.16,
+      false,
+      -1.16, 2.5,
+      0, 0,
+      1, 0
+    ),
+    false,
+    'road strictly past the abutment plane must NOT trigger from an adjacent deck sample'
+  );
+  // 2) Road whose endpoint terminates right onto the abutment node (class mismatch case).
+  assert.equal(
+    isRealRoadCrossingUnderBridge(
+      1, 0,
+      0, 0,
+      1.5,
+      0, 0,
+      20, 15,
+      2.0,
+      0.0,
+      false,
+      0, 0,
+      0, 0,
+      1, 0
+    ),
+    false,
+    'road terminating right on the abutment node must NOT be treated as an underpass'
+  );
+  // 3) Real crossing strictly inside the span (-1.0 m inside the abutment) MUST still be detected.
+  assert.equal(
+    isRealRoadCrossingUnderBridge(
+      1, 0,
+      0, 0,
+      3.0,
+      -1.0, -30,
+      -1.0, 30,
+      3.0,
+      0.0,
+      false,
+      0, 0,
+      0, 0,
+      1, 0
+    ),
+    true,
+    'road crossing strictly inside the bridge span near an abutment MUST still be detected'
+  );
+});
+
+test('short creek bridge with a T-junction 2 m past its abutment stays flush with terrain (no floating cliff)', () => {
+  const tile = makeTile(
+    [
+      makeRoad(1001, [[-60, 0], [-12, 0]], { roadClass: 3, widthM: 6 }),
+      makeRoad(1002, [[-12, 0], [0, 0]], { roadClass: 3, widthM: 6, bridge: true, layer: 1 }),
+      makeRoad(1003, [[0, 0], [2, 0], [80, 0]], { roadClass: 3, widthM: 6 }),
+      // Side street joining 1003 at a ground T-junction just 2.0 m past the bridge abutment
+      makeRoad(1004, [[2, 0], [2, 60]], { roadClass: 3, widthM: 6 }),
+    ],
+    [makeStream(10001, [[-6, -60], [-6, 60]], 4)]
+  );
+  const heightsY = new Float32Array(SAMPLES_PER_SIDE * SAMPLES_PER_SIDE);
+  const heightsDm = new Int16Array(SAMPLES_PER_SIDE * SAMPLES_PER_SIDE);
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (let iz = 0; iz < SAMPLES_PER_SIDE; iz++) {
+    for (let ix = 0; ix < SAMPLES_PER_SIDE; ix++) {
+      const lx = -TILE_SIZE_M * 0.5 + ix * HEIGHT_SPACING_M;
+      const y = Math.abs(lx + 6) <= 2.5 ? BASE_Y - 5.0 : BASE_Y;
+      heightsY[iz * SAMPLES_PER_SIDE + ix] = y;
+      heightsDm[iz * SAMPLES_PER_SIDE + ix] = Math.round(y * 10);
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+    }
+  }
+  const grid: DecodedHeightGrid = {
+    samplesPerSide: SAMPLES_PER_SIDE,
+    heightBase: 1400,
+    heightsY,
+    heightsDm,
+    minGameY: minY,
+    maxGameY: maxY,
+  };
+  const solved = getSingleGroup(solveBridgeGroupsInWorld(makeWorldCtx(tile, grid), true));
+  const rel = solved.info.underpassRelation!;
+  assert.equal(rel.hasRoadOrRailCrossing, false, 'T-junction 2 m past abutment must not be flagged as road crossing');
+  assert.equal(rel.hasWaterCrossing, true);
+  assert.equal(rel.groundOrWaterOnly, true);
+  const be = solved.bridgeEdges[0];
+  assert.ok(
+    Math.abs(be.ys[0] - be.groundYs[0]) < 0.5 &&
+      Math.abs(be.ys[be.ys.length - 1] - be.groundYs[be.groundYs.length - 1]) < 0.5,
+    `Bridge endpoints must stay flush with terrain, got start=${(be.ys[0] - be.groundYs[0]).toFixed(2)}m end=${(be.ys[be.ys.length - 1] - be.groundYs[be.groundYs.length - 1]).toFixed(2)}m`
+  );
+});
+
 test('applyPendingLegContinuationsExperimental trims and binds a vehicular bridge continuation directly after a consumed ground leg', () => {
   const fakeJunc = { id: 'j_test' } as ComputedJunction;
   const fakeLeg: JunctionLeg = {

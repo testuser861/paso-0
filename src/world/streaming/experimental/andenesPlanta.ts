@@ -251,6 +251,94 @@ function ensureOrientation(path: IntPath, wantPositive: boolean): IntPath {
   return path;
 }
 
+function intersectProperSegmentsMm(
+  a: IntPt,
+  b: IntPt,
+  c: IntPt,
+  d: IntPt
+): IntPt | null {
+  const rx = b.X - a.X;
+  const ry = b.Y - a.Y;
+  const sx = d.X - c.X;
+  const sy = d.Y - c.Y;
+  const denom = rx * sy - ry * sx;
+  if (denom === 0) return null;
+  const qpx = c.X - a.X;
+  const qpy = c.Y - a.Y;
+  const t = (qpx * sy - qpy * sx) / denom;
+  const u = (qpx * ry - qpy * rx) / denom;
+  if (t > 1e-6 && t < 1 - 1e-6 && u > 1e-6 && u < 1 - 1e-6) {
+    return {
+      X: Math.round(a.X + t * rx),
+      Y: Math.round(a.Y + t * ry),
+    };
+  }
+  return null;
+}
+
+/**
+ * Builds one positively-oriented simple quad, or splits a self-intersecting bowtie
+ * quad (common on tight curved corner offsets where normals converge within sidewalkWidthM)
+ * into two positively-oriented triangles. Passing a raw bowtie into Clipper's NonZero
+ * union injects a negative-winding lobe that carves triangular holes through adjacent sidewalks.
+ */
+function pushPositiveQuadPartsMm(
+  outPaths: IntPath[],
+  x0: number,
+  z0: number,
+  x1: number,
+  z1: number,
+  x2: number,
+  z2: number,
+  x3: number,
+  z3: number
+): number {
+  const raw = ringFromFlatLocalMm([
+    toMm(x0), toMm(z0),
+    toMm(x1), toMm(z1),
+    toMm(x2), toMm(z2),
+    toMm(x3), toMm(z3),
+  ]);
+  if (!raw) return 0;
+  if (raw.length === 4) {
+    const [p0, p1, p2, p3] = raw;
+    const x0123 = intersectProperSegmentsMm(p0, p1, p2, p3);
+    if (x0123) {
+      let pushed = 0;
+      const triA: IntPath = [p0, p1, x0123];
+      if (Math.abs(ringSignedAreaMm2(triA)) >= 100) {
+        outPaths.push(ensureOrientation(triA, true));
+        pushed++;
+      }
+      const triB: IntPath = [x0123, p2, p3];
+      if (Math.abs(ringSignedAreaMm2(triB)) >= 100) {
+        outPaths.push(ensureOrientation(triB, true));
+        pushed++;
+      }
+      return pushed;
+    }
+    const x1230 = intersectProperSegmentsMm(p1, p2, p3, p0);
+    if (x1230) {
+      let pushed = 0;
+      const triA: IntPath = [p1, p2, x1230];
+      if (Math.abs(ringSignedAreaMm2(triA)) >= 100) {
+        outPaths.push(ensureOrientation(triA, true));
+        pushed++;
+      }
+      const triB: IntPath = [x1230, p3, p0];
+      if (Math.abs(ringSignedAreaMm2(triB)) >= 100) {
+        outPaths.push(ensureOrientation(triB, true));
+        pushed++;
+      }
+      return pushed;
+    }
+  }
+  const a = ringSignedAreaMm2(raw);
+  if (Math.abs(a) < 100) return 0;
+  outPaths.push(a > 0 ? raw : raw.slice().reverse());
+  return 1;
+}
+
 function makeQuadMm(
   x0: number,
   z0: number,
@@ -488,8 +576,72 @@ function appendTaperedCornerStripMm(
     const oaz = a.iz + a.nz * w0;
     const obx = b.ix + b.nx * w1;
     const obz = b.iz + b.nz * w1;
-    const q = makeQuadMm(iax, iaz, oax, oaz, obx, obz, ibx, ibz);
-    if (q) outPaths.push(q);
+    pushPositiveQuadPartsMm(outPaths, iax, iaz, oax, oaz, obx, obz, ibx, ibz);
+  }
+}
+
+/**
+ * On regular street corners (60°-135°, arc <= 6 m) where a sidewalk-bearing avenue meets
+ * a narrow side street without sidewalks, tapering width down with smoothstep around the
+ * fillet bends the outer sidewalk edge sharply inward into a concave hourglass waist.
+ * Fill the convex outer corner wedge between the straight outer sidewalk line of the
+ * eligible leg and the curb ray of the ineligible leg so the corner stays flush and clean
+ * after subtracting the full asphalt union and mouth mask.
+ */
+function appendMixedOuterCornerReturnMm(
+  j: ComputedJunction,
+  c: ComputedJunction['corners'][number],
+  info: MixedCornerTaperInfo,
+  sidewalkWidthM: number,
+  outPaths: IntPath[]
+): void {
+  const legA = j.legs[c.legIndexA];
+  const legB = j.legs[c.legIndexB];
+  if (!legA || !legB) return;
+  let gap = legB.angle - legA.angle;
+  while (gap <= 0) gap += Math.PI * 2;
+  while (gap > Math.PI * 2) gap -= Math.PI * 2;
+  if (gap < 1.05 || gap > 2.35 || info.arcLen > 6.0 || info.startW < 0.35) return;
+
+  const eligAtStart = isEligibleRoadClass(legA.roadClass);
+  const eligLeg = eligAtStart ? legA : legB;
+  const ineligLeg = eligAtStart ? legB : legA;
+  const n = info.srcX.length;
+  if (n < 2) return;
+
+  // Line 1: straight outer edge of the eligible leg's sidewalk running inward toward the corner.
+  const o0x = info.srcX[0] + info.srcNX[0] * info.startW;
+  const o0z = info.srcZ[0] + info.srcNZ[0] * info.startW;
+  const d1x = -eligLeg.dirX;
+  const d1z = -eligLeg.dirZ;
+
+  // Line 2: curb edge of the ineligible leg running outward from the junction corner.
+  const p1x = info.srcX[n - 1];
+  const p1z = info.srcZ[n - 1];
+  const d2x = ineligLeg.dirX;
+  const d2z = ineligLeg.dirZ;
+
+  const denom = d1x * d2z - d1z * d2x;
+  if (Math.abs(denom) < 0.25) return;
+  const rx = p1x - o0x;
+  const rz = p1z - o0z;
+  const t = (rx * d2z - rz * d2x) / denom;
+  const u = (rx * d1z - rz * d1x) / denom;
+  if (t < 0 || t > sidewalkWidthM + 4.5 || u < -0.5 || u > sidewalkWidthM + 2.0) return;
+
+  const qx = o0x + d1x * t;
+  const qz = o0z + d1z * t;
+  const poly: IntPath = [];
+  for (let k = 0; k < n; k++) {
+    poly.push({
+      X: toMm(info.srcX[k] - info.srcNX[k] * 0.05),
+      Y: toMm(info.srcZ[k] - info.srcNZ[k] * 0.05),
+    });
+  }
+  poly.push({ X: toMm(qx), Y: toMm(qz) });
+  poly.push({ X: toMm(o0x), Y: toMm(o0z) });
+  if (Math.abs(ringSignedAreaMm2(poly)) > SW_MIN_POLY_AREA_MM2) {
+    outPaths.push(ensureOrientation(poly, true));
   }
 }
 
@@ -549,6 +701,11 @@ function evalMixedCornerCurbHeightM(
       const nz = info.srcNZ[k] + (info.srcNZ[k + 1] - info.srcNZ[k]) * t;
       if ((x - px) * nx + (z - pz) * nz < -0.15) continue;
       const arcD = info.srcD[k] + (info.srcD[k + 1] - info.srcD[k]) * t;
+      // Only let the ineligible endpoint pull curb height down inside a tight neighborhood
+      // of the corner itself; further along the adjacent straight eligible sidewalk, leave
+      // the full curb intact so straight avenues do not dip near side streets or tile borders.
+      const isPastIneligEnd = k === n - 2 && t >= 0.999;
+      if (isPastIneligEnd && d > 0.65) continue;
       const u = (arcD - info.leadIn) / info.taperSpan;
       const w = arcD >= info.taperEnd ? 0 : info.startW * (1 - smoothstep01Sw(u));
       bestD = d;
@@ -1665,13 +1822,14 @@ export function computeAndenesPlantaPolygonsMm(input: BuildAndenesPlantaInput): 
       const rz1 = p.zs[k + 1] + p.rOffZ[k + 1];
       const lx1 = p.xs[k + 1] + p.lOffX[k + 1];
       const lz1 = p.zs[k + 1] + p.lOffZ[k + 1];
-      const q = makeQuadMm(lx0, lz0, rx0, rz0, rx1, rz1, lx1, lz1);
-      if (!q) continue;
-      fullAsphaltPaths.push(q);
+      const qParts: IntPath[] = [];
+      if (pushPositiveQuadPartsMm(qParts, lx0, lz0, rx0, rz0, rx1, rz1, lx1, lz1) === 0) continue;
+      for (let qi = 0; qi < qParts.length; qi++) fullAsphaltPaths.push(qParts[qi]);
       const extraRoadBands = bandPlan.extraSubtractRoadBands.get(`${i}_${k}`);
       if (extraRoadBands) {
         for (let ei = 0; ei < extraRoadBands.length; ei++) {
-          fullAsphaltByBand[extraRoadBands[ei]].push(q);
+          const target = fullAsphaltByBand[extraRoadBands[ei]];
+          for (let qi = 0; qi < qParts.length; qi++) target.push(qParts[qi]);
         }
       }
       if (bandPlan.hasConflicts) {
@@ -1683,11 +1841,11 @@ export function computeAndenesPlantaPolygonsMm(input: BuildAndenesPlantaInput): 
             ownerBand: bandId,
             minX: Math.min(lx0, rx0, lx1, rx1),
             maxX: Math.max(lx0, rx0, lx1, rx1),
-            minZ: Math.min(lz0, rz0, lz1, rz1),
-            maxZ: Math.max(lz0, rz0, lz1, rz1),
+            minZ: Math.min(lz0, rz0, rz1, lz1),
+            maxZ: Math.max(lz0, rz0, rz1, lz1),
             yMin: Math.min(y0, y1),
             yMax: Math.max(y0, y1),
-            paths: [q],
+            paths: qParts,
           });
         }
       }
@@ -1708,40 +1866,40 @@ export function computeAndenesPlantaPolygonsMm(input: BuildAndenesPlantaInput): 
           const lnx1 = p.lOffX[k + 1] / lenL1, lnz1 = p.lOffZ[k + 1] / lenL1;
           const rnx1 = p.rOffX[k + 1] / lenR1, rnz1 = p.rOffZ[k + 1] / lenR1;
 
-          const lStrip = makeQuadMm(
+          pushPositiveQuadPartsMm(
+            taperedBandPaths,
             lx0, lz0,
             lx0 + lnx0 * w0, lz0 + lnz0 * w0,
             lx1 + lnx1 * w1, lz1 + lnz1 * w1,
             lx1, lz1
           );
-          if (lStrip) taperedBandPaths.push(lStrip);
-          const rStrip = makeQuadMm(
+          pushPositiveQuadPartsMm(
+            taperedBandPaths,
             rx0, rz0,
             rx1, rz1,
             rx1 + rnx1 * w1, rz1 + rnz1 * w1,
             rx0 + rnx0 * w0, rz0 + rnz0 * w0
           );
-          if (rStrip) taperedBandPaths.push(rStrip);
 
           const outerPad = sidewalkWidthM + 0.55;
-          const lMask = makeQuadMm(
+          pushPositiveQuadPartsMm(
+            exclusionMasks,
             lx0 + lnx0 * (w0 + 0.01), lz0 + lnz0 * (w0 + 0.01),
             lx0 + lnx0 * outerPad, lz0 + lnz0 * outerPad,
             lx1 + lnx1 * outerPad, lz1 + lnz1 * outerPad,
             lx1 + lnx1 * (w1 + 0.01), lz1 + lnz1 * (w1 + 0.01)
           );
-          if (lMask) exclusionMasks.push(lMask);
-          const rMask = makeQuadMm(
+          pushPositiveQuadPartsMm(
+            exclusionMasks,
             rx0 + rnx0 * (w0 + 0.01), rz0 + rnz0 * (w0 + 0.01),
             rx1 + rnx1 * (w1 + 0.01), rz1 + rnz1 * (w1 + 0.01),
             rx1 + rnx1 * outerPad, rz1 + rnz1 * outerPad,
             rx0 + rnx0 * outerPad, rz0 + rnz0 * outerPad
           );
-          if (rMask) exclusionMasks.push(rMask);
           continue;
         }
       }
-      eligiblePaths.push(q);
+      for (let qi = 0; qi < qParts.length; qi++) eligiblePaths.push(qParts[qi]);
     }
   }
 
@@ -1796,21 +1954,27 @@ export function computeAndenesPlantaPolygonsMm(input: BuildAndenesPlantaInput): 
           const eligB = isEligibleRoadClass(legB?.roadClass ?? 99);
           if (eligA && eligB) {
             for (let s = 0; s < c.ptsX.length - 1; s++) {
-              const q = makeQuadMm(
+              pushPositiveQuadPartsMm(
+                taperedBandPaths,
                 c.ptsX[s] - c.outNX[s] * 0.05, c.ptsZ[s] - c.outNZ[s] * 0.05,
                 c.ptsX[s] + c.outNX[s] * sidewalkWidthM, c.ptsZ[s] + c.outNZ[s] * sidewalkWidthM,
                 c.ptsX[s + 1] + c.outNX[s + 1] * sidewalkWidthM, c.ptsZ[s + 1] + c.outNZ[s + 1] * sidewalkWidthM,
                 c.ptsX[s + 1] - c.outNX[s + 1] * 0.05, c.ptsZ[s + 1] - c.outNZ[s + 1] * 0.05
               );
-              if (q) taperedBandPaths.push(q);
             }
           } else if (eligA !== eligB) {
             const info = buildMixedCornerTaperInfo(j, c, sidewalkWidthM);
-            if (info) appendTaperedCornerStripMm(info, taperedBandPaths);
+            if (info) {
+              appendTaperedCornerStripMm(info, taperedBandPaths);
+              appendMixedOuterCornerReturnMm(j, c, info, sidewalkWidthM, taperedBandPaths);
+            }
           }
         }
         const mouthPadOut = sidewalkWidthM + 0.6;
-        const mouthPadSide = 0.55;
+        // Keep the ineligible-leg mouth mask tight against the actual carriageway edge so it
+        // clears sidewalk caps inside the side-street mouth without carving rectangular notches
+        // and sharp spikes out of the adjacent curved corner returns.
+        const mouthPadSide = 0.04;
         for (let li = 0; li < j.legs.length; li++) {
           const leg = j.legs[li];
           if (isEligibleRoadClass(leg.roadClass)) continue;
@@ -1822,8 +1986,8 @@ export function computeAndenesPlantaPolygonsMm(input: BuildAndenesPlantaInput): 
           const mx = leg.cutX;
           const mz = leg.cutZ;
           const mQuad = makeQuadMm(
-            mx - px * hw - dx * 0.25, mz - pz * hw - dz * 0.25,
-            mx + px * hw - dx * 0.25, mz + pz * hw - dz * 0.25,
+            mx - px * hw - dx * 0.05, mz - pz * hw - dz * 0.05,
+            mx + px * hw - dx * 0.05, mz + pz * hw - dz * 0.05,
             mx + px * hw + dx * mouthPadOut, mz + pz * hw + dz * mouthPadOut,
             mx - px * hw + dx * mouthPadOut, mz - pz * hw + dz * mouthPadOut
           );
@@ -1967,8 +2131,8 @@ export function computeAndenesPlantaPolygonsMm(input: BuildAndenesPlantaInput): 
       if (qMaxX < -maxBoundM || qMinX > maxBoundM || qMaxZ < -maxBoundM || qMinZ > maxBoundM) continue;
       const qMinY = Math.min(y0, y1);
       const qMaxY = Math.max(y0, y1);
-      const q = makeQuadMm(lx0, lz0, rx0, rz0, rx1, rz1, lx1, lz1);
-      if (!q) continue;
+      const qParts: IntPath[] = [];
+      if (pushPositiveQuadPartsMm(qParts, lx0, lz0, rx0, rz0, rx1, rz1, lx1, lz1) === 0) continue;
       for (let b = 0; b < bandPlan.bandCount; b++) {
         const list = bandPlan.bandPrims[b];
         let matched = false;
@@ -1983,7 +2147,9 @@ export function computeAndenesPlantaPolygonsMm(input: BuildAndenesPlantaInput): 
             break;
           }
         }
-        if (matched) fullAsphaltByBand[b].push(q);
+        if (matched) {
+          for (let qi = 0; qi < qParts.length; qi++) fullAsphaltByBand[b].push(qParts[qi]);
+        }
       }
     }
   }
@@ -2893,17 +3059,23 @@ function buildElevationSampler(
     }
 
     if (interiorY === null) {
-      if (seamY !== null) return seamY + localCurbH;
+      if (seamY !== null) {
+        if (minBorderD <= SW_TILE_BORDER_EPS_M) return seamY + curbHeightM;
+        const u = Math.max(0, Math.min(1, minBorderD / SW_SEAM_BLEND_DIST_M));
+        const t = u * u * (3 - 2 * u);
+        return seamY + curbHeightM * (1 - t) + localCurbH * t;
+      }
       return sampleFallbackY(x, z);
     }
     if (seamY !== null && minBorderD < SW_SEAM_BLEND_DIST_M) {
       if (minBorderD <= SW_TILE_BORDER_EPS_M) {
-        return seamY + localCurbH;
+        return seamY + curbHeightM;
       }
       const u = minBorderD / SW_SEAM_BLEND_DIST_M;
       const t = u * u * (3 - 2 * u);
       const blended = seamY * (1 - t) + interiorY * t;
-      return (Number.isFinite(blended) ? blended : 0) + localCurbH;
+      const blendedCurbH = curbHeightM * (1 - t) + localCurbH * t;
+      return (Number.isFinite(blended) ? blended : 0) + blendedCurbH;
     }
     return (Number.isFinite(interiorY) ? interiorY : 0) + localCurbH;
   };

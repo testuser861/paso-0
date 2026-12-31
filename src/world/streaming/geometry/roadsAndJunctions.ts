@@ -293,7 +293,9 @@ export function appendConformedRoadRibbon(
   bridgeJoinedEnd = false,
   smoothSkirts = false,
   shoulderTrisOut?: number[],
-  shoulderMetaOut?: number[]
+  shoulderMetaOut?: number[],
+  tileCenterX?: number,
+  tileCenterZ?: number
 ): void {
   const { road, isBridge, halfW, count, xs, zs, lOffX, lOffZ, rOffX, rOffZ, perpX, perpZ, leftYs, rightYs, dists, nxs, nys, nzs } = prof;
   const tint = road.roadClass <= 1 ? 0.94 : road.roadClass === 5 ? 1.18 : 1.0;
@@ -319,6 +321,42 @@ export function appendConformedRoadRibbon(
   const hasStartJ = Boolean(binding?.startJunction && binding?.startLeg);
   const hasEndJ = Boolean(binding?.endJunction && binding?.endLeg);
   const clipPedestrian = !isBridge && road.roadClass > MAX_VEHICULAR_ROAD_CLASS && pedClipFn != null;
+
+  // Anchor asphalt uv.v phase to canonical world border coordinates so dashed centerlines
+  // and road grain continue seamlessly across tile borders (frac(vA) === frac(vB)).
+  let uvShiftStart = 0;
+  let uvShiftDelta = 0;
+  const totalRoadDist = count >= 2 ? dists[count - 1] : 0;
+  if (tileCenterX !== undefined && tileCenterZ !== undefined && count >= 2) {
+    const halfTile = tileSizeM * 0.5;
+    const borderTol = 1.5;
+    const wrapHalf = (val: number): number => val - Math.round(val);
+    const computeBorderVShift = (idx: number): number | null => {
+      const lx = xs[idx];
+      const lz = zs[idx];
+      const absX = Math.abs(lx);
+      const absZ = Math.abs(lz);
+      if (absX < halfTile - borderTol && absZ < halfTile - borderTol) return null;
+      const other = idx === 0 ? 1 : count - 2;
+      const dx = idx === 0 ? xs[other] - lx : lx - xs[other];
+      const dz = idx === 0 ? zs[other] - lz : lz - zs[other];
+      const useZAxis = absZ >= absX;
+      const worldCoord = useZAxis ? tileCenterZ + lz : tileCenterX + lx;
+      const dirSign = (useZAxis ? dz : dx) >= 0 ? 1 : -1;
+      const vTarget = (dirSign * worldCoord) / 10;
+      return wrapHalf(vTarget - dists[idx] / 10);
+    };
+    const sStart = computeBorderVShift(0);
+    const sEnd = computeBorderVShift(count - 1);
+    if (sStart !== null && sEnd !== null) {
+      uvShiftStart = sStart;
+      uvShiftDelta = wrapHalf(sEnd - sStart);
+    } else if (sStart !== null) {
+      uvShiftStart = sStart;
+    } else if (sEnd !== null) {
+      uvShiftStart = sEnd;
+    }
+  }
 
   for (let i = 0; i < count - 1; i++) {
     const lx0 = xs[i] + lOffX[i];
@@ -356,8 +394,10 @@ export function appendConformedRoadRibbon(
       if (blocked) continue;
     }
 
-    const v0 = dists[i] / 10;
-    const v1 = dists[i + 1] / 10;
+    const vShift0 = totalRoadDist > 1e-4 ? uvShiftStart + uvShiftDelta * (dists[i] / totalRoadDist) : uvShiftStart;
+    const vShift1 = totalRoadDist > 1e-4 ? uvShiftStart + uvShiftDelta * (dists[i + 1] / totalRoadDist) : uvShiftStart;
+    const v0 = dists[i] / 10 + vShift0;
+    const v1 = dists[i + 1] / 10 + vShift1;
 
     const n0x = nxs[i];
     const n0y = nys[i];
@@ -1456,7 +1496,9 @@ export function buildRoadAndTunnelData(
   smoothSkirts = false,
   buildings?: ReadonlyArray<TileBuilding>,
   neighborTiles?: NeighborTileData,
-  skipExpTunnelPortals?: ReadonlyArray<{ lx: number; lz: number }> | null
+  skipExpTunnelPortals?: ReadonlyArray<{ lx: number; lz: number }> | null,
+  tileCenterX?: number,
+  tileCenterZ?: number
 ): {
   roads: RawNonIndexedGeometryData | null;
   plainRoads: RawNonIndexedGeometryData | null;
@@ -1953,7 +1995,11 @@ export function buildRoadAndTunnelData(
         bridgeMarkingsBuf,
         joinedBridgeStart[i] === 1,
         joinedBridgeEnd[i] === 1,
-        smoothSkirts
+        smoothSkirts,
+        undefined,
+        undefined,
+        tileCenterX,
+        tileCenterZ
       );
     } else if (prof.road.roadClass > MAX_VEHICULAR_ROAD_CLASS) {
       // Footpaths (roadClass 5) go ONLY in the separate `footpaths` layer, never in `roads` or markings.
@@ -1978,7 +2024,9 @@ export function buildRoadAndTunnelData(
         false,
         smoothSkirts,
         shoulderTris,
-        shoulderMeta
+        shoulderMeta,
+        tileCenterX,
+        tileCenterZ
       );
     }
   }

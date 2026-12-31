@@ -975,3 +975,261 @@ test('andenesPlanta: hairline quantization cracks (1 mm) and narrow seam gaps (4
   }
 });
 
+test('andenesPlanta: mixed junction near tile border keeps convex outer corner return and matches border curb height symmetrically', () => {
+  // Tile A (z in [-50, +50]) hosts a mixed T-junction 4 m north of the south border (z = +50):
+  //   - class-1 avenue (w=9, halfW=4.5) running along x = 0 from z = -50 to z = +50
+  //   - class-4 side street (w=4, halfW=2.0, no sidewalks) branching east (+X) at z = +45.6
+  // Tile B (z in [-50, +50] local, i.e., world z in [+50, +150]) only sees the straight class-1 avenue.
+  const tileSizeM = 100;
+  const curbH = 0.14;
+  const roadN = makeStraightProfile(601, 0, -50, 0, 41.6, 4.5, 1, 10, 10);
+  const roadS = makeStraightProfile(602, 0, 47.6, 0, 50, 4.5, 1, 10, 10);
+  const roadSide = makeStraightProfile(603, 6.0, 45.6, 40, 45.6, 2.0, 4, 10, 10);
+  const leg0 = {
+    dirX: 0, dirZ: -1, angle: -Math.PI / 2, roadClass: 1, widthM: 9, trimDistM: 4,
+    cutX: 0, cutZ: 41.6, leftX: -4.5, leftZ: 41.6, rightX: 4.5, rightZ: 41.6,
+  };
+  const leg1 = {
+    dirX: 1, dirZ: 0, angle: 0, roadClass: 4, widthM: 4, trimDistM: 6,
+    cutX: 6.0, cutZ: 45.6, leftX: 6.0, leftZ: 43.6, rightX: 6.0, rightZ: 47.6,
+  };
+  const leg2 = {
+    dirX: 0, dirZ: 1, angle: Math.PI / 2, roadClass: 1, widthM: 9, trimDistM: 2,
+    cutX: 0, cutZ: 47.6, leftX: 4.5, leftZ: 47.6, rightX: -4.5, rightZ: 47.6,
+  };
+  const mixedJunc: ComputedJunction = {
+    id: 'j_mixed_border',
+    centerX: 0,
+    centerZ: 45.6,
+    surfaceY: 10,
+    planeSlopeX: 0,
+    planeSlopeZ: 0,
+    polyX: [4.5, 4.9, 5.5, 6.0, 6.0, 4.5, -4.5, -4.5],
+    polyZ: [41.6, 42.6, 43.3, 43.6, 47.6, 47.6, 47.6, 41.6],
+    legs: [leg0, leg1, leg2],
+    corners: [
+      {
+        legIndexA: 0,
+        legIndexB: 1,
+        ptsX: [4.5, 4.9, 5.5, 6.0],
+        ptsZ: [41.6, 42.6, 43.3, 43.6],
+        outNX: [1, 0.85, 0.55, 0],
+        outNZ: [0, -0.52, -0.83, -1],
+        isStraight: false,
+        effectiveRadiusM: 2.0,
+      },
+      {
+        legIndexA: 1,
+        legIndexB: 2,
+        ptsX: [6.0, 5.2, 4.5],
+        ptsZ: [47.6, 47.6, 47.6],
+        outNX: [0, 0.71, 1],
+        outNZ: [1, 0.71, 0],
+        isStraight: false,
+        effectiveRadiusM: 1.5,
+      },
+    ],
+  } as unknown as ComputedJunction;
+
+  const seamField = () => 10;
+  const resA = buildAndenesFromPlanta({
+    plantaUnificada: null,
+    profiles: [roadN, roadS, roadSide],
+    junctions: [mixedJunc],
+    tileSizeM,
+    sidewalkWidthM: 2.0,
+    sidewalkCurbHeightM: curbH,
+    sampleSeamFieldY: seamField,
+  });
+  const tileBRoad = makeStraightProfile(604, 0, -50, 0, 50, 4.5, 1, 10, 10);
+  const resB = buildAndenesFromPlanta({
+    plantaUnificada: null,
+    profiles: [tileBRoad],
+    junctions: [],
+    tileSizeM,
+    sidewalkWidthM: 2.0,
+    sidewalkCurbHeightM: curbH,
+    sampleSeamFieldY: seamField,
+  });
+
+  assert.ok(resA.geometry && resB.geometry);
+  checkValidMesh(resA.geometry);
+  checkValidMesh(resB.geometry);
+
+  // 1) Shared border vertices on the east sidewalk (x in [4.5, 6.5]) must match identically (no curb cliff).
+  const borderYs = (g: NonNullable<typeof resA.geometry>, targetZ: number) => {
+    const out: number[] = [];
+    for (let i = 0; i < g.positions.length; i += 3) {
+      if (g.normals[i + 1] < 0.7) continue;
+      if (Math.abs(g.positions[i + 2] - targetZ) < 0.05 && g.positions[i] >= 4.4 && g.positions[i] <= 6.6) {
+        out.push(g.positions[i + 1]);
+      }
+    }
+    return out;
+  };
+  const ysA = borderYs(resA.geometry, 50);
+  const ysB = borderYs(resB.geometry, -50);
+  assert.ok(ysA.length > 0 && ysB.length > 0, 'expected shared border sidewalk vertices on both tiles');
+  for (const y of ysA) {
+    assert.ok(Math.abs(y - (10 + curbH)) < 0.005, `tile A border sidewalk must match full curbH (${10 + curbH}), got ${y}`);
+  }
+  for (const y of ysB) {
+    assert.ok(Math.abs(y - (10 + curbH)) < 0.005, `tile B border sidewalk must match full curbH (${10 + curbH}), got ${y}`);
+  }
+
+  // 2) Convex outer corner return on the north side of the side street (x=6.0, z=43.0) must be covered by sidewalk
+  //    (no concave hourglass pinch and no rectangular mouthPad notch).
+  const coversXZ = (g: NonNullable<typeof resA.geometry>, px: number, pz: number) => {
+    const p = g.positions;
+    const n = g.normals;
+    for (let t = 0; t < p.length / 9; t++) {
+      const i0 = t * 3, i1 = i0 + 1, i2 = i0 + 2;
+      if ((n[i0 * 3 + 1] + n[i1 * 3 + 1] + n[i2 * 3 + 1]) / 3 < 0.7) continue;
+      const ax = p[i0 * 3], az = p[i0 * 3 + 2];
+      const bx = p[i1 * 3], bz = p[i1 * 3 + 2];
+      const cx = p[i2 * 3], cz = p[i2 * 3 + 2];
+      const d1 = (px - bx) * (az - bz) - (ax - bx) * (pz - bz);
+      const d2 = (px - cx) * (bz - cz) - (bx - cx) * (pz - cz);
+      const d3 = (px - ax) * (cz - az) - (cx - ax) * (pz - az);
+      if (!(((d1 < -1e-4) || (d2 < -1e-4) || (d3 < -1e-4)) && ((d1 > 1e-4) || (d2 > 1e-4) || (d3 > 1e-4)))) {
+        return true;
+      }
+    }
+    return false;
+  };
+  assert.equal(
+    coversXZ(resA.geometry, 6.0, 43.0),
+    true,
+    'expected convex outer corner return to cover (6.0, 43.0) without hourglass pinch'
+  );
+  assert.equal(
+    coversXZ(resA.geometry, 5.2, 48.0),
+    true,
+    'expected tight mouth mask to preserve south corner sidewalk at (5.2, 48.0) without boxy bite'
+  );
+});
+
+test('andenesPlanta: tight curved mixed T-junction leaves zero bowtie holes inside sidewalks', () => {
+  const tileSizeM = 100;
+  const curbH = 0.14;
+  // Mirrors a 7 m class-1 avenue running N-S meeting a 4 m class-4 side street on the west
+  // with sharp ~0.9 m fillet radii on both corners (where offset normals converge inside 2 m).
+  const roadN = makeStraightProfile(701, 0, -40, 0, -3.0, 3.5, 1, 10, 10);
+  const roadS = makeStraightProfile(702, 0, 3.0, 0, 40, 3.5, 1, 10, 10);
+  const roadSide = makeStraightProfile(703, -4.4, 0, -40, 0, 2.0, 4, 10, 10);
+
+  const leg0 = {
+    dirX: 0, dirZ: -1, angle: -Math.PI / 2, roadClass: 1, widthM: 7, trimDistM: 3,
+    cutX: 0, cutZ: -3.0, leftX: -3.5, leftZ: -3.0, rightX: 3.5, rightZ: -3.0,
+  };
+  const leg1 = {
+    dirX: 0, dirZ: 1, angle: Math.PI / 2, roadClass: 1, widthM: 7, trimDistM: 3,
+    cutX: 0, cutZ: 3.0, leftX: 3.5, leftZ: 3.0, rightX: -3.5, rightZ: 3.0,
+  };
+  const leg2 = {
+    dirX: -1, dirZ: 0, angle: Math.PI, roadClass: 4, widthM: 4, trimDistM: 4.4,
+    cutX: -4.4, cutZ: 0, leftX: -4.4, leftZ: 2.0, rightX: -4.4, rightZ: -2.0,
+  };
+  const junc: ComputedJunction = {
+    id: 'j_tight_mixed',
+    centerX: 0,
+    centerZ: 0,
+    surfaceY: 10,
+    planeSlopeX: 0,
+    planeSlopeZ: 0,
+    polyX: [3.5, 3.5, -3.5, -3.85, -4.4, -4.4, -3.85, -3.5],
+    polyZ: [-3.0, 3.0, 3.0, 2.25, 2.0, -2.0, -2.25, -3.0],
+    legs: [leg0, leg1, leg2],
+    corners: [
+      {
+        legIndexA: 0, legIndexB: 1,
+        ptsX: [3.5, 3.5], ptsZ: [-3.0, 3.0],
+        outNX: [1, 1], outNZ: [0, 0],
+        isStraight: true, effectiveRadiusM: 0,
+      },
+      {
+        legIndexA: 1, legIndexB: 2,
+        ptsX: [-3.5, -3.85, -4.4], ptsZ: [3.0, 2.25, 2.0],
+        outNX: [-1, -0.68, 0], outNZ: [0, 0.73, 1],
+        isStraight: false, effectiveRadiusM: 0.9,
+      },
+      {
+        legIndexA: 2, legIndexB: 0,
+        ptsX: [-4.4, -3.85, -3.5], ptsZ: [-2.0, -2.25, -3.0],
+        outNX: [0, -0.71, -1], outNZ: [-1, -0.71, 0],
+        isStraight: false, effectiveRadiusM: 0.9,
+      },
+    ],
+  } as unknown as ComputedJunction;
+
+  const res = buildAndenesFromPlanta({
+    plantaUnificada: null,
+    profiles: [roadN, roadS, roadSide],
+    junctions: [junc],
+    tileSizeM,
+    sidewalkWidthM: 2.0,
+    sidewalkCurbHeightM: curbH,
+  });
+  assert.ok(res.geometry);
+  checkValidMesh(res.geometry);
+
+  // Verify zero interior curb loops (holes) near either corner return.
+  const p = res.geometry.positions;
+  const n = res.geometry.normals;
+  const edges: Array<{ ax: number; az: number; bx: number; bz: number }> = [];
+  for (let t = 0; t < p.length / 9; t += 2) {
+    const i0 = t * 3, i1 = i0 + 1, i2 = i0 + 2;
+    if ((n[i0 * 3 + 1] + n[i1 * 3 + 1] + n[i2 * 3 + 1]) / 3 > 0.3) continue;
+    edges.push({ ax: p[i0 * 3], az: p[i0 * 3 + 2], bx: p[i1 * 3], bz: p[i1 * 3 + 2] });
+  }
+  const adj = new Map<string, number[]>();
+  const key = (x: number, z: number) => `${Math.round(x * 100)},${Math.round(z * 100)}`;
+  edges.forEach((e, i) => {
+    const k = key(e.ax, e.az);
+    let list = adj.get(k);
+    if (!list) { list = []; adj.set(k, list); }
+    list.push(i);
+  });
+  const visited = new Set<number>();
+  let smallLoops = 0;
+  for (let i = 0; i < edges.length; i++) {
+    if (visited.has(i)) continue;
+    const startK = key(edges[i].ax, edges[i].az);
+    let cur = i, steps = 0, perim = 0, closed = false;
+    while (steps < 20) {
+      visited.add(cur);
+      const e = edges[cur];
+      perim += Math.hypot(e.bx - e.ax, e.bz - e.az);
+      const nk = key(e.bx, e.bz);
+      if (nk === startK) { closed = true; break; }
+      const nxt = adj.get(nk)?.find((idx) => !visited.has(idx));
+      if (nxt === undefined) break;
+      cur = nxt;
+      steps++;
+    }
+    if (closed && perim < 6.0 && steps <= 8) smallLoops++;
+  }
+  assert.equal(smallLoops, 0, 'tight mixed T-junction must not produce any small interior sidewalk hole loops');
+
+  // Verify the exact spots behind both corner cut lines where bowtie negative lobes previously punched holes.
+  const coversXZ = (px: number, pz: number) => {
+    for (let t = 0; t < p.length / 9; t++) {
+      const i0 = t * 3, i1 = i0 + 1, i2 = i0 + 2;
+      if ((n[i0 * 3 + 1] + n[i1 * 3 + 1] + n[i2 * 3 + 1]) / 3 < 0.7) continue;
+      const ax = p[i0 * 3], az = p[i0 * 3 + 2];
+      const bx = p[i1 * 3], bz = p[i1 * 3 + 2];
+      const cx = p[i2 * 3], cz = p[i2 * 3 + 2];
+      const d1 = (px - bx) * (az - bz) - (ax - bx) * (pz - bz);
+      const d2 = (px - cx) * (bz - cz) - (bx - cx) * (pz - cz);
+      const d3 = (px - ax) * (cz - az) - (cx - ax) * (pz - az);
+      if (!(((d1 < -1e-4) || (d2 < -1e-4) || (d3 < -1e-4)) && ((d1 > 1e-4) || (d2 > 1e-4) || (d3 > 1e-4)))) {
+        return true;
+      }
+    }
+    return false;
+  };
+  assert.equal(coversXZ(-5.0, -3.15), true, 'north corner sidewalk behind cut line must be solid');
+  assert.equal(coversXZ(-5.0, 3.15), true, 'south corner sidewalk behind cut line must be solid');
+});
+
+

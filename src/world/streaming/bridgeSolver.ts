@@ -831,7 +831,7 @@ interface RawBridgeGroup {
   junctionKeys: Set<string>;
   /** OsmIds of roads attached directly to bridge abutments. */
   abutmentOsmIds: Set<number>;
-  abutmentPoints: Array<{ wx: number; wz: number }>;
+  abutmentPoints: Array<{ wx: number; wz: number; outX: number; outZ: number }>;
   /** Diagnostic summary per open abutment side. */
   chainSides: AccessChainSideDiag[];
   totalBridgeLen: number;
@@ -888,11 +888,11 @@ function traceAccessChainsForComponent(
   anchorKeys: Set<string>;
   junctionKeys: Set<string>;
   abutmentOsmIds: Set<number>;
-  abutmentPoints: Array<{ wx: number; wz: number }>;
+  abutmentPoints: Array<{ wx: number; wz: number; outX: number; outZ: number }>;
   chainSides: AccessChainSideDiag[];
 } {
   const compSet = new Set(compSegs);
-  const abutmentPoints: Array<{ wx: number; wz: number }> = [];
+  const abutmentPoints: Array<{ wx: number; wz: number; outX: number; outZ: number }> = [];
   const abutmentOsmIds = new Set<number>();
   const accessSegSet = new Set<WorldRoadSeg>();
   const anchorKeys = new Set<string>();
@@ -931,7 +931,7 @@ function traceAccessChainsForComponent(
     }
     if (hasSameCompBridge) return;
 
-    abutmentPoints.push({ wx: ex, wz: ez });
+    abutmentPoints.push({ wx: ex, wz: ez, outX, outZ });
     const sideIdx = chainSides.length;
     const isVehicularBridge = seg.roadClass <= MAX_VEHICULAR_ROAD_CLASS;
 
@@ -1419,7 +1419,11 @@ function sampleObstacleClearanceAtPoint(
   desnivelRoundaboutElevations?: ReadonlyArray<RoundaboutRingElevation>,
   desnivelSkipLowerCrossings?: ReadonlyArray<{ osmId: number; wx: number; wz: number; radiusM: number }>,
   out?: ObstacleClearanceResult,
-  skipGridQuery = false
+  skipGridQuery = false,
+  abutX?: number,
+  abutZ?: number,
+  abutOutX?: number,
+  abutOutZ?: number
 ): ObstacleClearanceResult {
   let minY = -Infinity;
   let hasObstacle = false;
@@ -1503,7 +1507,11 @@ function sampleObstacleClearanceAtPoint(
           distToNearestAbutment,
           isAbutOsm,
           px,
-          pz
+          pz,
+          abutX,
+          abutZ,
+          abutOutX,
+          abutOutZ
         )
       ) {
         continue;
@@ -2921,14 +2929,21 @@ function solveSingleBridgeGroup(
       obstacleX: 0,
       obstacleZ: 0,
     };
-    const distToNearestAbut = (wx: number, wz: number): number => {
+    const findNearestAbut = (
+      wx: number,
+      wz: number
+    ): { dist: number; ap: { wx: number; wz: number; outX: number; outZ: number } | null } => {
       let best = Infinity;
+      let bestAp: { wx: number; wz: number; outX: number; outZ: number } | null = null;
       for (let i = 0; i < curRaw.abutmentPoints.length; i++) {
         const ap = curRaw.abutmentPoints[i];
         const d = Math.hypot(wx - ap.wx, wz - ap.wz);
-        if (d < best) best = d;
+        if (d < best) {
+          best = d;
+          bestAp = ap;
+        }
       }
-      return best;
+      return { dist: best, ap: bestAp };
     };
     return (
       layerClearanceM: number,
@@ -2964,7 +2979,8 @@ function solveSingleBridgeGroup(
           const l = Math.hypot(dx, dz) || 1;
           const px = -dz / l;
           const pz = dx / l;
-          const dAbut = distToNearestAbut(nd.wx, nd.wz);
+          const nearestAbut = findNearestAbut(nd.wx, nd.wz);
+          const dAbut = nearestAbut.dist;
           // In experimental mode probe the actual carriageway deck (no sidewalk overhang)
           // so diagonal crossings under wide decks are caught without false hits on parallel streets.
           const offsets = experimental
@@ -3010,7 +3026,11 @@ function solveSingleBridgeGroup(
               desnivelOpts?.allRoundaboutElevations,
               desnivelOpts?.skipLowerCrossings,
               probeResultScratch,
-              true
+              true,
+              nearestAbut.ap?.wx,
+              nearestAbut.ap?.wz,
+              nearestAbut.ap?.outX,
+              nearestAbut.ap?.outZ
             );
             if (res.hasObstacle) {
               anyObstacle = true;

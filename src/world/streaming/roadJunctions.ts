@@ -1267,11 +1267,13 @@ function buildCornerCurve(
     const dx = ptsX[s + 1] - ptsX[s - 1];
     const dz = ptsZ[s + 1] - ptsZ[s - 1];
     const len = Math.hypot(dx, dz) || 1;
-    // Walking clockwise around polygon from A -> B, (+dz, -dx) always points outward.
     let nx = dz / len;
     let nz = -dx / len;
+    const radX = ptsX[s] - polyCenterX;
+    const radZ = ptsZ[s] - polyCenterZ;
+    const radDot = nx * radX + nz * radZ;
     const prevDot = nx * outNX[s - 1] + nz * outNZ[s - 1];
-    if (prevDot < -0.5) {
+    if (radDot < -0.05 || (Math.abs(radDot) <= 0.05 && prevDot < -0.5)) {
       nx = -nx;
       nz = -nz;
     }
@@ -1962,8 +1964,38 @@ export function computeTileJunctionNetwork(
 
   const matcher = new LocalNodeMatcher(topo, nodeIds, tileCenterX, tileCenterZ);
   const edgeWidthMap = new Map<string, number>();
+  const fallbackEdgeWidthMap = new Map<string, number>();
   const nodeMaxWidth = new Map<number, number>();
   const nodeGradeSeen = new Map<number, Set<number>>();
+
+  // Match incident road tangent at a graph node to its single best outgoing vehicular graph edge.
+  // Recovers real widthM for edges split by a tile border or by intermediate polyline vertices.
+  const recordIncidentEdgeWidth = (nid: number, dirX: number, dirZ: number, widthM: number) => {
+    const nx = globalGraph.x[nid];
+    const nz = globalGraph.z[nid];
+    const start = topo.uOffsets[nid];
+    const end = topo.uOffsets[nid + 1];
+    let bestV = -1;
+    let bestDot = 0.92;
+    for (let k = start; k < end; k++) {
+      if (topo.uRoadClass[k] > MAX_VEHICULAR_ROAD_CLASS) continue;
+      const v = topo.uNeighbors[k];
+      const dx = globalGraph.x[v] - nx;
+      const dz = globalGraph.z[v] - nz;
+      const len = Math.hypot(dx, dz);
+      if (len < 0.25) continue;
+      const dot = (dx * dirX + dz * dirZ) / len;
+      if (dot > bestDot) {
+        bestDot = dot;
+        bestV = v;
+      }
+    }
+    if (bestV >= 0) {
+      const ek = edgeKey(nid, bestV);
+      const cur = fallbackEdgeWidthMap.get(ek) ?? 0;
+      if (widthM > cur) fallbackEdgeWidthMap.set(ek, widthM);
+    }
+  };
 
   // Match VEHICULAR RenderRoad vertices (roadClass 0..4, within 0.35 m) to graph nodes to extract real widthM & grade isolation
   const recordRoadWidths = (
@@ -2003,9 +2035,30 @@ export function computeTileJunctionNetwork(
               const cur = edgeWidthMap.get(ek) ?? 0;
               if (widthM > cur) edgeWidthMap.set(ek, widthM);
             }
+            // Also record incident tangent edges so border-clipped or curved edges keep their real widthM
+            for (let b = k - 1; b >= 0; b--) {
+              const dx = pts[b * 2] * 0.1 + offsetX - lx;
+              const dz = pts[b * 2 + 1] * 0.1 + offsetZ - lz;
+              const len = Math.hypot(dx, dz);
+              if (len >= 0.25) {
+                recordIncidentEdgeWidth(nid, dx / len, dz / len, widthM);
+                break;
+              }
+            }
+            for (let f = k + 1; f < n; f++) {
+              const dx = pts[f * 2] * 0.1 + offsetX - lx;
+              const dz = pts[f * 2 + 1] * 0.1 + offsetZ - lz;
+              const len = Math.hypot(dx, dz);
+              if (len >= 0.25) {
+                recordIncidentEdgeWidth(nid, dx / len, dz / len, widthM);
+                break;
+              }
+            }
+            prevNode = nid;
+          } else {
+            prevNode = -1;
           }
         }
-        prevNode = r.bridge || r.layer !== 0 ? -1 : nid;
       }
     }
   };
@@ -2283,10 +2336,11 @@ export function computeTileJunctionNetwork(
         if (len < 0.25) continue;
         const cls = topo.uRoadClass[k];
         if (cls < minRoadClass) minRoadClass = cls;
+        const ekWidth = edgeKey(u, v);
         const widthM =
           isNearTileBorder && !useMergedNeighborWidths
             ? defaultRoadWidthForClass(cls)
-            : (edgeWidthMap.get(edgeKey(u, v)) ?? defaultRoadWidthForClass(cls));
+            : (edgeWidthMap.get(ekWidth) ?? fallbackEdgeWidthMap.get(ekWidth) ?? defaultRoadWidthForClass(cls));
         const existingIdx = legByToNode.get(v);
         if (existingIdx !== undefined) {
           const prev = legs[existingIdx];

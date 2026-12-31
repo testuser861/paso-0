@@ -759,12 +759,11 @@ export function detectVisibleJunctionsAndOverlaps(
                 const dist = Math.hypot(mx - cx, mz - cz);
                 if (dist < halfSum * 0.72) {
                   const isStackedShort = Math.min(lenA, lenB) < 14;
-                  // Experimental diagnostic mode: a short pedestrian/path border stub (cls >= 5, < 14 m)
-                  // running beside a vehicular road (cls <= 3) is a distinct sidewalk/path way, not a
-                  // vehicular roadway overlap conflict.
+                  // Experimental diagnostic mode: a pedestrian/path way (cls >= 5) running beside a
+                  // vehicular road (cls <= 3) is already clipped outside vehicular carriageways during
+                  // rendering, so it represents an adjacent sidewalk/footpath rather than a roadway overlap.
                   if (
                     (options?.experimental ?? true) &&
-                    isStackedShort &&
                     Math.min(rA.roadClass, rB.roadClass) <= 3 &&
                     Math.max(rA.roadClass, rB.roadClass) >= 5
                   ) {

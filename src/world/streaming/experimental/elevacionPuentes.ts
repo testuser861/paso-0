@@ -67,7 +67,11 @@ export function isRealRoadCrossingUnderBridge(
   distToNearestAbutmentM: number,
   isAbutmentOsm: boolean,
   probeX = bridgeCenterX,
-  probeZ = bridgeCenterZ
+  probeZ = bridgeCenterZ,
+  abutX?: number,
+  abutZ?: number,
+  abutOutX?: number,
+  abutOutZ?: number
 ): boolean {
   // Never treat a road touching or branching near the abutment as an underpass obstacle
   const abutmentExcludeR = Math.max(roadHalfW + bridgeHalfW + 3.0, 9.0);
@@ -117,8 +121,52 @@ export function isRealRoadCrossingUnderBridge(
   let ct = ((bridgeCenterX - roadAx) * vx + (bridgeCenterZ - roadAz) * vz) / l2;
   if (ct < 0) ct = 0;
   else if (ct > 1) ct = 1;
-  const cdx = bridgeCenterX - (roadAx + vx * ct);
-  const cdz = bridgeCenterZ - (roadAz + vz * ct);
+  const qx = roadAx + vx * ct;
+  const qz = roadAz + vz * ct;
+
+  // Guard against false underpass hits right at/in front of an open bridge abutment:
+  // 1) A ground road whose endpoint attaches onto the abutment node itself connects to the bridge
+  //    (even across vehicular/pedestrian class mismatches excluded from abutmentOsmIds).
+  // 2) A cross-street or T-junction whose closest point lies strictly PAST the abutment plane
+  //    (in front of the bridge, without intersecting the bridge span ray on the deck side) is not
+  //    underneath the bridge deck — flagging it launches short creek bridges +6.7 m into the air.
+  if (
+    abutX !== undefined &&
+    abutZ !== undefined &&
+    abutOutX !== undefined &&
+    abutOutZ !== undefined &&
+    distToNearestAbutmentM <= Math.max(roadHalfW + 1.5, 4.0)
+  ) {
+    if (
+      Math.hypot(roadAx - abutX, roadAz - abutZ) <= 1.5 ||
+      Math.hypot(roadBx - abutX, roadBz - abutZ) <= 1.5
+    ) {
+      return false;
+    }
+    const projQ = (qx - abutX) * abutOutX + (qz - abutZ) * abutOutZ;
+    // Ray along the bridge centerline pointing inward from the abutment: P(s) = abut - s * abutOut.
+    const inX = -abutOutX;
+    const inZ = -abutOutZ;
+    const denom = inX * vz - inZ * vx;
+    let crossesSpanSide = false;
+    let crossesPastAbut = false;
+    if (Math.abs(denom) > 1e-6) {
+      const rx = roadAx - abutX;
+      const rz = roadAz - abutZ;
+      const s = (rx * vz - rz * vx) / denom;
+      const u = (rx * inZ - rz * inX) / denom;
+      if (u >= 0 && u <= 1) {
+        if (s >= -0.05) crossesSpanSide = true;
+        else crossesPastAbut = true;
+      }
+    }
+    if (!crossesSpanSide && (crossesPastAbut || projQ > 0.05)) {
+      return false;
+    }
+  }
+
+  const cdx = bridgeCenterX - qx;
+  const cdz = bridgeCenterZ - qz;
   const cThr = roadHalfW + 0.5;
   if (cdx * cdx + cdz * cdz <= cThr * cThr) {
     return true;
