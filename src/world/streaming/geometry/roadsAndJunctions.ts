@@ -1,4 +1,6 @@
 import * as THREE from 'three';
+import ClipperLib from 'clipper-lib';
+import { clipperDifferencePolyTree } from '../experimental/clipperWasm';
 import {
   computeBuildingArchSpec,
   emitEdgeArchitecturalDetails,
@@ -274,6 +276,439 @@ export function isPlainAsphaltRoad(road: { roadClass: number; widthM: number }):
   return road.widthM < 5.5;
 }
 
+export const MULTI_JUNC_PAIR_DIST_M = 6.5;
+export const MULTI_JUNC_PAIR_MAX_DY_M = 1.5;
+export const MULTI_JUNC_CONNECTOR_MAX_LEN_M = 16.0;
+export const MULTI_JUNC_HULL_PAD_M = 0.35;
+
+export interface MultiJunctionPairHull {
+  idA: string;
+  idB: string;
+  avgY: number;
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+  hullX: number[];
+  hullZ: number[];
+}
+
+export interface MultiJunctionComplexInfo {
+  hulls: MultiJunctionPairHull[];
+  pairedJunctionIds: Set<string>;
+}
+
+function convexHull2DXZ(xs: ReadonlyArray<number>, zs: ReadonlyArray<number>): { x: number[]; z: number[] } {
+  const n = xs.length;
+  if (n < 3) return { x: xs.slice(), z: zs.slice() };
+  const idx = new Array<number>(n);
+  for (let i = 0; i < n; i++) idx[i] = i;
+  idx.sort((a, b) => xs[a] - xs[b] || zs[a] - zs[b]);
+  const cross = (o: number, a: number, b: number) =>
+    (xs[a] - xs[o]) * (zs[b] - zs[o]) - (zs[a] - zs[o]) * (xs[b] - xs[o]);
+  const lower: number[] = [];
+  for (let i = 0; i < n; i++) {
+    const p = idx[i];
+    while (lower.length >= 2 && cross(lower[lower.length - 2], lower[lower.length - 1], p) <= 0) lower.pop();
+    lower.push(p);
+  }
+  const upper: number[] = [];
+  for (let i = n - 1; i >= 0; i--) {
+    const p = idx[i];
+    while (upper.length >= 2 && cross(upper[upper.length - 2], upper[upper.length - 1], p) <= 0) upper.pop();
+    upper.push(p);
+  }
+  lower.pop();
+  upper.pop();
+  const res = lower.concat(upper);
+  return { x: res.map((i) => xs[i]), z: res.map((i) => zs[i]) };
+}
+
+function polyMinEdgeDistXZ(a: ComputedJunction, b: ComputedJunction): number {
+  const ax = a.polyX, az = a.polyZ, bx = b.polyX, bz = b.polyZ;
+  let bestSq = Infinity;
+  const checkVertsToEdges = (vx: ReadonlyArray<number>, vz: ReadonlyArray<number>, ex: ReadonlyArray<number>, ez: ReadonlyArray<number>) => {
+    const en = ex.length;
+    for (let i = 0; i < vx.length; i++) {
+      const px = vx[i], pz = vz[i];
+      for (let j = 0, k = en - 1; j < en; k = j++) {
+        const sx = ex[k], sz = ez[k];
+        const dx = ex[j] - sx, dz = ez[j] - sz;
+        const l2 = dx * dx + dz * dz;
+        let t = l2 > 1e-12 ? ((px - sx) * dx + (pz - sz) * dz) / l2 : 0;
+        if (t < 0) t = 0;
+        else if (t > 1) t = 1;
+        const qx = px - (sx + dx * t), qz = pz - (sz + dz * t);
+        const d2 = qx * qx + qz * qz;
+        if (d2 < bestSq) bestSq = d2;
+      }
+    }
+  };
+  checkVertsToEdges(ax, az, bx, bz);
+  checkVertsToEdges(bx, bz, ax, az);
+  return Math.sqrt(bestSq);
+}
+
+/**
+ * Identifies tightly coupled co-level at-grade junction pairs (e.g. acute forks, staggered
+ * intersections, split Y-nodes) and builds their pairwise convex hulls so road markings
+ * (edge lines, centerlines, crosswalks, stop bars) are suppressed inside the complex until
+ * roads emerge cleanly past their connection.
+ */
+export function computeMultiJunctionPairHulls(
+  junctions: ReadonlyArray<ComputedJunction> | null | undefined
+): MultiJunctionComplexInfo {
+  const hulls: MultiJunctionPairHull[] = [];
+  const pairedJunctionIds = new Set<string>();
+  if (!junctions || junctions.length < 2) return { hulls, pairedJunctionIds };
+
+  const elig: ComputedJunction[] = [];
+  for (let i = 0; i < junctions.length; i++) {
+    const j = junctions[i];
+    if (j.isBridgeDeck || j.polyX.length < 3) continue;
+    elig.push(j);
+  }
+  if (elig.length < 2) return { hulls, pairedJunctionIds };
+
+  for (let i = 0; i < elig.length; i++) {
+    const a = elig[i];
+    for (let k = i + 1; k < elig.length; k++) {
+      const b = elig[k];
+      if (Math.abs(a.surfaceY - b.surfaceY) > MULTI_JUNC_PAIR_MAX_DY_M) continue;
+      const gx = Math.max(0, Math.max(a.minX - b.maxX, b.minX - a.maxX));
+      const gz = Math.max(0, Math.max(a.minZ - b.maxZ, b.minZ - a.maxZ));
+      if (Math.hypot(gx, gz) > MULTI_JUNC_PAIR_DIST_M) continue;
+      if (polyMinEdgeDistXZ(a, b) > MULTI_JUNC_PAIR_DIST_M) continue;
+
+      const combinedX = a.polyX.concat(b.polyX);
+      const combinedZ = a.polyZ.concat(b.polyZ);
+      const hull = convexHull2DXZ(combinedX, combinedZ);
+      if (hull.x.length < 3) continue;
+
+      hulls.push({
+        idA: a.id,
+        idB: b.id,
+        avgY: 0.5 * (a.surfaceY + b.surfaceY),
+        minX: Math.min(a.minX, b.minX),
+        maxX: Math.max(a.maxX, b.maxX),
+        minZ: Math.min(a.minZ, b.minZ),
+        maxZ: Math.max(a.maxZ, b.maxZ),
+        hullX: hull.x,
+        hullZ: hull.z,
+      });
+      pairedJunctionIds.add(a.id);
+      pairedJunctionIds.add(b.id);
+    }
+  }
+  return { hulls, pairedJunctionIds };
+}
+
+export function isPointInAnyMultiJunctionPairHull(
+  px: number,
+  py: number,
+  pz: number,
+  hulls: ReadonlyArray<MultiJunctionPairHull>,
+  padM = MULTI_JUNC_HULL_PAD_M
+): boolean {
+  for (let i = 0; i < hulls.length; i++) {
+    const h = hulls[i];
+    if (px < h.minX - padM || px > h.maxX + padM || pz < h.minZ - padM || pz > h.maxZ + padM) continue;
+    if (Math.abs(py - h.avgY) > MULTI_JUNC_PAIR_MAX_DY_M) continue;
+    if (pointToPolygonSignedDistXZ(px, pz, h.hullX, h.hullZ) <= padM) return true;
+  }
+  return false;
+}
+
+const ROAD_CLIP_SCALE_MM = 1000;
+const ROAD_CLIP_MAX_DY_M = 1.5;
+const ROAD_CLIP_SEAM_SNAP_M = 0.04;
+
+function pointInSimplePolyXZ(px: number, pz: number, polyX: ReadonlyArray<number>, polyZ: ReadonlyArray<number>): boolean {
+  let inside = false;
+  const n = polyX.length;
+  for (let i = 0, j = n - 1; i < n; j = i++) {
+    const xi = polyX[i];
+    const zi = polyZ[i];
+    const xj = polyX[j];
+    const zj = polyZ[j];
+    const intersect =
+      zi > pz !== zj > pz && px < ((xj - xi) * (pz - zi)) / (zj - zi + 1e-12) + xi;
+    if (intersect) inside = !inside;
+  }
+  return inside;
+}
+
+function minDistToPolyEdgesXZ(px: number, pz: number, polyX: ReadonlyArray<number>, polyZ: ReadonlyArray<number>): number {
+  let bestSq = Infinity;
+  const n = polyX.length;
+  for (let i = 0, j = n - 1; i < n; j = i++) {
+    const ax = polyX[j];
+    const az = polyZ[j];
+    const vx = polyX[i] - ax;
+    const vz = polyZ[i] - az;
+    const lenSq = vx * vx + vz * vz;
+    let t = lenSq > 1e-12 ? ((px - ax) * vx + (pz - az) * vz) / lenSq : 0;
+    if (t < 0) t = 0;
+    else if (t > 1) t = 1;
+    const dx = px - (ax + vx * t);
+    const dz = pz - (az + vz * t);
+    const dSq = dx * dx + dz * dz;
+    if (dSq < bestSq) bestSq = dSq;
+  }
+  return Math.sqrt(bestSq);
+}
+
+function roadTriProperlyOverlapsJunction(
+  ax: number, az: number, bx: number, bz: number, cx: number, cz: number,
+  j: ComputedJunction
+): boolean {
+  const px = j.polyX;
+  const pz = j.polyZ;
+  if (px.length < 3) return false;
+  // 1) Any triangle vertex strictly inside junction polygon (> 2 cm deep)
+  if (
+    pointToPolygonSignedDistXZ(ax, az, px, pz) < -0.02 ||
+    pointToPolygonSignedDistXZ(bx, bz, px, pz) < -0.02 ||
+    pointToPolygonSignedDistXZ(cx, cz, px, pz) < -0.02
+  ) {
+    return true;
+  }
+  // 2) Triangle centroid strictly inside junction polygon (> 2 cm deep)
+  const mx = (ax + bx + cx) / 3;
+  const mz = (az + bz + cz) / 3;
+  if (pointToPolygonSignedDistXZ(mx, mz, px, pz) < -0.02) {
+    return true;
+  }
+  // 3) Any junction polygon vertex strictly inside the triangle (> 2 cm from edges)
+  const e0x = bx - ax, e0z = bz - az;
+  const e1x = cx - bx, e1z = cz - bz;
+  const e2x = ax - cx, e2z = az - cz;
+  const area2 = e0x * (cz - az) - e0z * (cx - ax);
+  if (Math.abs(area2) > 1e-6) {
+    const sgn = area2 > 0 ? 1 : -1;
+    const l0 = Math.hypot(e0x, e0z) || 1;
+    const l1 = Math.hypot(e1x, e1z) || 1;
+    const l2 = Math.hypot(e2x, e2z) || 1;
+    for (let i = 0; i < px.length; i++) {
+      const vx = px[i];
+      const vz = pz[i];
+      if (vx < Math.min(ax, bx, cx) || vx > Math.max(ax, bx, cx) || vz < Math.min(az, bz, cz) || vz > Math.max(az, bz, cz)) {
+        continue;
+      }
+      const d0 = ((e0x * (vz - az) - e0z * (vx - ax)) * sgn) / l0;
+      const d1 = ((e1x * (vz - bz) - e1z * (vx - bx)) * sgn) / l1;
+      const d2 = ((e2x * (vz - cz) - e2z * (vx - cx)) * sgn) / l2;
+      if (d0 > 0.02 && d1 > 0.02 && d2 > 0.02) return true;
+    }
+  }
+  // 4) Proper edge-edge intersection between any triangle edge and any junction edge
+  const triEdges: ReadonlyArray<readonly [number, number, number, number]> = [
+    [ax, az, bx, bz],
+    [bx, bz, cx, cz],
+    [cx, cz, ax, az],
+  ];
+  const n = px.length;
+  for (let i = 0, k = n - 1; i < n; k = i++) {
+    const jx0 = px[k], jz0 = pz[k], jx1 = px[i], jz1 = pz[i];
+    for (let e = 0; e < 3; e++) {
+      const [tx0, tz0, tx1, tz1] = triEdges[e];
+      if (segmentsIntersect2D(tx0, tz0, tx1, tz1, jx0, jz0, jx1, jz1)) {
+        // Verify crossing is genuine (not merely sharing a mouth endpoint)
+        const d1 = (tx1 - tx0) * (jz0 - tz0) - (tz1 - tz0) * (jx0 - tx0);
+        const d2 = (tx1 - tx0) * (jz1 - tz0) - (tz1 - tz0) * (jx1 - tx0);
+        const d3 = (jx1 - jx0) * (tz0 - jz0) - (jz1 - jz0) * (tx0 - jx0);
+        const d4 = (jx1 - jx0) * (tz1 - jz0) - (jz1 - jz0) * (tx1 - jx0);
+        if (((d1 > 1e-4 && d2 < -1e-4) || (d1 < -1e-4 && d2 > 1e-4)) &&
+            ((d3 > 1e-4 && d4 < -1e-4) || (d3 < -1e-4 && d4 > 1e-4))) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * Clips an at-grade road top triangle against overlapping co-level junction polygons so road
+ * ribbons and painted edge lines never slice across intersections (e.g. acute forks).
+ * Interpolates normals and UVs barycentrically and snaps clipped seam vertices onto the
+ * junction surface plane for watertight, step-free transitions.
+ */
+export function emitRoadTopTriClippedAgainstJunctions(
+  buf: FastLayerBuffer,
+  ax: number, ay: number, az: number, anx: number, any: number, anz: number, au: number, av: number,
+  bx: number, by: number, bz: number, bnx: number, bny: number, bnz: number, bu: number, bv: number,
+  cx: number, cy: number, cz: number, cnx: number, cny: number, cnz: number, cu: number, cv: number,
+  rTint: number, gTint: number, bTint: number,
+  clipJunctions: ReadonlyArray<ComputedJunction> | null | undefined
+): void {
+  const pushUpward = (
+    p0x: number, p0y: number, p0z: number, n0x: number, n0y: number, n0z: number, u0: number, v0: number,
+    p1x: number, p1y: number, p1z: number, n1x: number, n1y: number, n1z: number, u1: number, v1: number,
+    p2x: number, p2y: number, p2z: number, n2x: number, n2y: number, n2z: number, u2: number, v2: number
+  ) => {
+    const e1x = p1x - p0x, e1z = p1z - p0z;
+    const e2x = p2x - p0x, e2z = p2z - p0z;
+    const ny = e1z * e2x - e1x * e2z;
+    if (ny < 0) {
+      pushTriSmooth(
+        buf,
+        p0x, p0y, p0z, n0x, n0y, n0z, u0, v0,
+        p2x, p2y, p2z, n2x, n2y, n2z, u2, v2,
+        p1x, p1y, p1z, n1x, n1y, n1z, u1, v1,
+        rTint, gTint, bTint
+      );
+    } else {
+      pushTriSmooth(
+        buf,
+        p0x, p0y, p0z, n0x, n0y, n0z, u0, v0,
+        p1x, p1y, p1z, n1x, n1y, n1z, u1, v1,
+        p2x, p2y, p2z, n2x, n2y, n2z, u2, v2,
+        rTint, gTint, bTint
+      );
+    }
+  };
+
+  if (!clipJunctions || clipJunctions.length === 0) {
+    pushTriSmooth(
+      buf,
+      ax, ay, az, anx, any, anz, au, av,
+      bx, by, bz, bnx, bny, bnz, bu, bv,
+      cx, cy, cz, cnx, cny, cnz, cu, cv,
+      rTint, gTint, bTint
+    );
+    return;
+  }
+
+  const tMinX = Math.min(ax, bx, cx);
+  const tMaxX = Math.max(ax, bx, cx);
+  const tMinZ = Math.min(az, bz, cz);
+  const tMaxZ = Math.max(az, bz, cz);
+  const midX = (ax + bx + cx) / 3;
+  const midY = (ay + by + cy) / 3;
+  const midZ = (az + bz + cz) / 3;
+
+  let hits: ComputedJunction[] | null = null;
+  for (let ji = 0; ji < clipJunctions.length; ji++) {
+    const j = clipJunctions[ji];
+    if (j.isBridgeDeck || j.polyX.length < 3) continue;
+    if (j.maxX < tMinX || j.minX > tMaxX || j.maxZ < tMinZ || j.minZ > tMaxZ) continue;
+    const jY = evalJunctionSurfaceY(j, midX, midZ);
+    if (Math.abs(midY - jY) >= ROAD_CLIP_MAX_DY_M) continue;
+    if (!roadTriProperlyOverlapsJunction(ax, az, bx, bz, cx, cz, j)) continue;
+    if (!hits) hits = [];
+    hits.push(j);
+  }
+
+  if (!hits) {
+    pushTriSmooth(
+      buf,
+      ax, ay, az, anx, any, anz, au, av,
+      bx, by, bz, bnx, bny, bnz, bu, bv,
+      cx, cy, cz, cnx, cny, cnz, cu, cv,
+      rTint, gTint, bTint
+    );
+    return;
+  }
+
+  const denom = (bz - cz) * (ax - cx) + (cx - bx) * (az - cz);
+  if (Math.abs(denom) < 1e-8) return;
+  const invDenom = 1 / denom;
+
+  const toMm = (x: number, z: number) => ({
+    X: Math.round((x - tMinX) * ROAD_CLIP_SCALE_MM),
+    Y: Math.round((z - tMinZ) * ROAD_CLIP_SCALE_MM),
+  });
+  const subj = [toMm(ax, az), toMm(bx, bz), toMm(cx, cz)];
+  if (!ClipperLib.Clipper.Orientation(subj)) subj.reverse();
+  const clipPaths: Array<Array<{ X: number; Y: number }>> = [];
+  for (let hi = 0; hi < hits.length; hi++) {
+    const j = hits[hi];
+    const cp = new Array<{ X: number; Y: number }>(j.polyX.length);
+    for (let k = 0; k < j.polyX.length; k++) {
+      cp[k] = toMm(j.polyX[k], j.polyZ[k]);
+    }
+    if (!ClipperLib.Clipper.Orientation(cp)) cp.reverse();
+    clipPaths.push(cp);
+  }
+
+  const diffPolys = clipperDifferencePolyTree([subj], clipPaths, 0, 0);
+  if (diffPolys.length === 0) return;
+
+  const evalVert = (vx: number, vz: number) => {
+    const w0 = ((bz - cz) * (vx - cx) + (cx - bx) * (vz - cz)) * invDenom;
+    const w1 = ((cz - az) * (vx - cx) + (ax - cx) * (vz - cz)) * invDenom;
+    const w2 = 1 - w0 - w1;
+    let y = w0 * ay + w1 * by + w2 * cy;
+    let nx = w0 * anx + w1 * bnx + w2 * cnx;
+    let ny = w0 * any + w1 * bny + w2 * cny;
+    let nz = w0 * anz + w1 * bnz + w2 * cnz;
+    const nLen = Math.hypot(nx, ny, nz) || 1;
+    nx /= nLen; ny /= nLen; nz /= nLen;
+    const u = w0 * au + w1 * bu + w2 * cu;
+    const v = w0 * av + w1 * bv + w2 * cv;
+    // Snap clipped seam vertices sitting on a subtracted junction boundary onto its exact plane
+    let bestEdgeD = ROAD_CLIP_SEAM_SNAP_M;
+    for (let hi = 0; hi < hits!.length; hi++) {
+      const j = hits![hi];
+      const d = minDistToPolyEdgesXZ(vx, vz, j.polyX, j.polyZ);
+      if (d < bestEdgeD) {
+        const jY = evalJunctionSurfaceY(j, vx, vz);
+        if (Math.abs(y - jY) < ROAD_CLIP_MAX_DY_M) {
+          bestEdgeD = d;
+          y = jY;
+        }
+      }
+    }
+    return { x: vx, y, z: vz, nx, ny, nz, u, v };
+  };
+
+  for (let pi = 0; pi < diffPolys.length; pi++) {
+    const dp = diffPolys[pi];
+    const outerClean = ClipperLib.Clipper.CleanPolygon(dp.outer, 5); // 5 mm
+    if (outerClean.length < 3) continue;
+    const outerAreaMm2 = Math.abs(ClipperLib.Clipper.Area(outerClean));
+    if (outerAreaMm2 < 2000) continue; // skip < 0.002 m² slivers
+
+    const outerPts: THREE.Vector2[] = new Array(outerClean.length);
+    const allPts: Array<{ x: number; z: number }> = new Array(outerClean.length);
+    for (let k = 0; k < outerClean.length; k++) {
+      const vx = outerClean[k].X / ROAD_CLIP_SCALE_MM + tMinX;
+      const vz = outerClean[k].Y / ROAD_CLIP_SCALE_MM + tMinZ;
+      outerPts[k] = new THREE.Vector2(vx, vz);
+      allPts[k] = { x: vx, z: vz };
+    }
+    const holeContours: THREE.Vector2[][] = [];
+    for (let h = 0; h < dp.holes.length; h++) {
+      const hc = ClipperLib.Clipper.CleanPolygon(dp.holes[h], 5);
+      if (hc.length < 3) continue;
+      const hVec: THREE.Vector2[] = new Array(hc.length);
+      for (let k = 0; k < hc.length; k++) {
+        const vx = hc[k].X / ROAD_CLIP_SCALE_MM + tMinX;
+        const vz = hc[k].Y / ROAD_CLIP_SCALE_MM + tMinZ;
+        hVec[k] = new THREE.Vector2(vx, vz);
+        allPts.push({ x: vx, z: vz });
+      }
+      holeContours.push(hVec);
+    }
+    const tris = THREE.ShapeUtils.triangulateShape(outerPts, holeContours);
+    const verts = allPts.map((pt) => evalVert(pt.x, pt.z));
+    for (let ti = 0; ti < tris.length; ti++) {
+      const [i0, i1, i2] = tris[ti];
+      const v0 = verts[i0];
+      const v1 = verts[i1];
+      const v2 = verts[i2];
+      const area2 = (v1.x - v0.x) * (v2.z - v0.z) - (v1.z - v0.z) * (v2.x - v0.x);
+      if (Math.abs(area2) < 1e-4) continue;
+      pushUpward(
+        v0.x, v0.y, v0.z, v0.nx, v0.ny, v0.nz, v0.u, v0.v,
+        v1.x, v1.y, v1.z, v1.nx, v1.ny, v1.nz, v1.u, v1.v,
+        v2.x, v2.y, v2.z, v2.nx, v2.ny, v2.nz, v2.u, v2.v
+      );
+    }
+  }
+}
+
 export function appendConformedRoadRibbon(
   buf: FastLayerBuffer,
   prof: ConformedRoadProfile,
@@ -295,9 +730,33 @@ export function appendConformedRoadRibbon(
   shoulderTrisOut?: number[],
   shoulderMetaOut?: number[],
   tileCenterX?: number,
-  tileCenterZ?: number
+  tileCenterZ?: number,
+  clipJunctions?: ReadonlyArray<ComputedJunction> | null,
+  plainBuf?: FastLayerBuffer | null,
+  segPlainMask?: Uint8Array | null
 ): void {
   const { road, isBridge, halfW, count, xs, zs, lOffX, lOffZ, rOffX, rOffZ, perpX, perpZ, leftYs, rightYs, dists, nxs, nys, nzs } = prof;
+  // Pre-filter co-level at-grade junctions whose bbox overlaps this profile
+  let profClipJunctions: ComputedJunction[] | null = null;
+  if (!isBridge && road.roadClass <= MAX_VEHICULAR_ROAD_CLASS && clipJunctions && clipJunctions.length > 0 && count >= 2) {
+    let pMinX = Infinity, pMaxX = -Infinity, pMinZ = Infinity, pMaxZ = -Infinity;
+    const pad = halfW + 1.0;
+    for (let k = 0; k < count; k++) {
+      const px = xs[k], pz = zs[k];
+      if (px < pMinX) pMinX = px;
+      if (px > pMaxX) pMaxX = px;
+      if (pz < pMinZ) pMinZ = pz;
+      if (pz > pMaxZ) pMaxZ = pz;
+    }
+    pMinX -= pad; pMaxX += pad; pMinZ -= pad; pMaxZ += pad;
+    for (let ji = 0; ji < clipJunctions.length; ji++) {
+      const j = clipJunctions[ji];
+      if (j.isBridgeDeck || j.polyX.length < 3) continue;
+      if (j.maxX < pMinX || j.minX > pMaxX || j.maxZ < pMinZ || j.minZ > pMaxZ) continue;
+      if (!profClipJunctions) profClipJunctions = [];
+      profClipJunctions.push(j);
+    }
+  }
   const tint = road.roadClass <= 1 ? 0.94 : road.roadClass === 5 ? 1.18 : 1.0;
   const skirtTint = tint * 0.76;
   const shoulderMetaByte = (0 & 3) | ((Math.max(0, Math.min(7, road.roadClass)) & 7) << 2);
@@ -406,21 +865,43 @@ export function appendConformedRoadRibbon(
     const n1y = nys[i + 1];
     const n1z = nzs[i + 1];
 
-    // Continuous mitered road deck with smooth slope-aligned normals (no outer gaps, no inner z-fighting)
-    pushTriSmooth(
-      buf,
-      lx0, ly0, lz0, n0x, n0y, n0z, 0, v0,
-      lx1, ly1, lz1, n1x, n1y, n1z, 0, v1,
-      rx1, ry1, rz1, n1x, n1y, n1z, 1, v1,
-      tint, tint, tint
-    );
-    pushTriSmooth(
-      buf,
-      lx0, ly0, lz0, n0x, n0y, n0z, 0, v0,
-      rx1, ry1, rz1, n1x, n1y, n1z, 1, v1,
-      rx0, ry0, rz0, n0x, n0y, n0z, 1, v0,
-      tint, tint, tint
-    );
+    // Route segments inside multi-junction complexes to plain unmarked asphalt (exact same material as junctions)
+    const segBuf = plainBuf && segPlainMask && segPlainMask[i] === 1 ? plainBuf : buf;
+
+    // Continuous mitered road deck with smooth slope-aligned normals (clipped cleanly against overlapping junctions)
+    if (profClipJunctions) {
+      emitRoadTopTriClippedAgainstJunctions(
+        segBuf,
+        lx0, ly0, lz0, n0x, n0y, n0z, 0, v0,
+        lx1, ly1, lz1, n1x, n1y, n1z, 0, v1,
+        rx1, ry1, rz1, n1x, n1y, n1z, 1, v1,
+        tint, tint, tint,
+        profClipJunctions
+      );
+      emitRoadTopTriClippedAgainstJunctions(
+        segBuf,
+        lx0, ly0, lz0, n0x, n0y, n0z, 0, v0,
+        rx1, ry1, rz1, n1x, n1y, n1z, 1, v1,
+        rx0, ry0, rz0, n0x, n0y, n0z, 1, v0,
+        tint, tint, tint,
+        profClipJunctions
+      );
+    } else {
+      pushTriSmooth(
+        segBuf,
+        lx0, ly0, lz0, n0x, n0y, n0z, 0, v0,
+        lx1, ly1, lz1, n1x, n1y, n1z, 0, v1,
+        rx1, ry1, rz1, n1x, n1y, n1z, 1, v1,
+        tint, tint, tint
+      );
+      pushTriSmooth(
+        segBuf,
+        lx0, ly0, lz0, n0x, n0y, n0z, 0, v0,
+        rx1, ry1, rz1, n1x, n1y, n1z, 1, v1,
+        rx0, ry0, rz0, n0x, n0y, n0z, 1, v0,
+        tint, tint, tint
+      );
+    }
 
     if (isBridge) {
       const swOut = bridgeSidewalkBuf ?? buf;
@@ -665,12 +1146,24 @@ export function appendConformedRoadRibbon(
 
       const leftInt = Boolean(leftInterior && (leftInterior[i] || leftInterior[i + 1]));
       const rightInt = Boolean(rightInterior && (rightInterior[i] || rightInterior[i + 1]));
+      const edgeInCoLevelJunc = (ex: number, ey: number, ez: number): boolean => {
+        if (!profClipJunctions) return false;
+        for (let ji = 0; ji < profClipJunctions.length; ji++) {
+          const j = profClipJunctions[ji];
+          if (ex < j.minX || ex > j.maxX || ez < j.minZ || ez > j.maxZ) continue;
+          if (!pointInSimplePolyXZ(ex, ez, j.polyX, j.polyZ)) continue;
+          if (Math.abs(ey - evalJunctionSurfaceY(j, ex, ez)) < ROAD_CLIP_MAX_DY_M) return true;
+        }
+        return false;
+      };
+      const leftInJunc = edgeInCoLevelJunc(0.5 * (lx0 + lx1), 0.5 * (ly0 + ly1), 0.5 * (lz0 + lz1));
+      const rightInJunc = edgeInCoLevelJunc(0.5 * (rx0 + rx1), 0.5 * (ry0 + ry1), 0.5 * (rz0 + rz1));
       const skipTouchJ = !smoothSkirts && touchJ;
       const skirtDropM = smoothSkirts ? Math.max(ROAD_SKIRT_DROP_M, 2.5) : ROAD_SKIRT_DROP_M;
       const emitLeftSkirt =
-        !skipTouchJ && !leftNearWall && !leftInt && (ly0 - tL0 > SKIRT_MIN_CLEARANCE_M || ly1 - tL1 > SKIRT_MIN_CLEARANCE_M);
+        !skipTouchJ && !leftNearWall && !leftInt && !leftInJunc && (ly0 - tL0 > SKIRT_MIN_CLEARANCE_M || ly1 - tL1 > SKIRT_MIN_CLEARANCE_M);
       const emitRightSkirt =
-        !skipTouchJ && !rightNearWall && !rightInt && (ry0 - tR0 > SKIRT_MIN_CLEARANCE_M || ry1 - tR1 > SKIRT_MIN_CLEARANCE_M);
+        !skipTouchJ && !rightNearWall && !rightInt && !rightInJunc && (ry0 - tR0 > SKIRT_MIN_CLEARANCE_M || ry1 - tR1 > SKIRT_MIN_CLEARANCE_M);
 
       if (emitLeftSkirt) {
         const lsy0 = Math.max(ly0 - skirtDropM, Math.min(ly0 - 0.05, tL0 - 0.15));
@@ -681,17 +1174,17 @@ export function appendConformedRoadRibbon(
           const lsx1 = lx1 + perpX[i + 1] * ROAD_SKIRT_WIDTH_M;
           const lsz1 = lz1 + perpZ[i + 1] * ROAD_SKIRT_WIDTH_M;
           // Flat drivable asphalt shoulder (unmarked UV region outside left white edge line at u≈0.039)
-          pushTriSmooth(buf, lsx0, ly0, lsz0, n0x, n0y, n0z, 0.005, v0, lsx1, ly1, lsz1, n1x, n1y, n1z, 0.005, v1, lx1, ly1, lz1, n1x, n1y, n1z, 0.022, v1, tint, tint, tint);
-          pushTriSmooth(buf, lsx0, ly0, lsz0, n0x, n0y, n0z, 0.005, v0, lx1, ly1, lz1, n1x, n1y, n1z, 0.022, v1, lx0, ly0, lz0, n0x, n0y, n0z, 0.022, v0, tint, tint, tint);
+          pushTriSmooth(segBuf, lsx0, ly0, lsz0, n0x, n0y, n0z, 0.005, v0, lsx1, ly1, lsz1, n1x, n1y, n1z, 0.005, v1, lx1, ly1, lz1, n1x, n1y, n1z, 0.022, v1, tint, tint, tint);
+          pushTriSmooth(segBuf, lsx0, ly0, lsz0, n0x, n0y, n0z, 0.005, v0, lx1, ly1, lz1, n1x, n1y, n1z, 0.022, v1, lx0, ly0, lz0, n0x, n0y, n0z, 0.022, v0, tint, tint, tint);
           pushShoulderCollisionTri(lsx0, ly0, lsz0, lsx1, ly1, lsz1, lx1, ly1, lz1);
           pushShoulderCollisionTri(lsx0, ly0, lsz0, lx1, ly1, lz1, lx0, ly0, lz0);
           // Vertical outer drop lip into terrain (prevents floating edges without creating a diagonal bevel)
-          pushTri(buf, lsx0, lsy0, lsz0, lsx1, lsy1, lsz1, lsx1, ly1, lsz1, perpX[i], 0, perpZ[i], 0.005, v0, 0.005, v1, 0.022, v1, skirtTint, skirtTint, skirtTint);
-          pushTri(buf, lsx0, lsy0, lsz0, lsx1, ly1, lsz1, lsx0, ly0, lsz0, perpX[i], 0, perpZ[i], 0.005, v0, 0.022, v1, 0.022, v0, skirtTint, skirtTint, skirtTint);
+          pushTri(segBuf, lsx0, lsy0, lsz0, lsx1, lsy1, lsz1, lsx1, ly1, lsz1, perpX[i], 0, perpZ[i], 0.005, v0, 0.005, v1, 0.022, v1, skirtTint, skirtTint, skirtTint);
+          pushTri(segBuf, lsx0, lsy0, lsz0, lsx1, ly1, lsz1, lsx0, ly0, lsz0, perpX[i], 0, perpZ[i], 0.005, v0, 0.022, v1, 0.022, v0, skirtTint, skirtTint, skirtTint);
         } else {
           // Road has a raised sidewalk flush at the curb: drop straight down at (lx, lz) so zero asphalt clips through the sidewalk.
-          pushTri(buf, lx0, lsy0, lz0, lx1, lsy1, lz1, lx1, ly1, lz1, perpX[i], 0, perpZ[i], 0.005, v0, 0.005, v1, 0.022, v1, skirtTint, skirtTint, skirtTint);
-          pushTri(buf, lx0, lsy0, lz0, lx1, ly1, lz1, lx0, ly0, lz0, perpX[i], 0, perpZ[i], 0.005, v0, 0.022, v1, 0.022, v0, skirtTint, skirtTint, skirtTint);
+          pushTri(segBuf, lx0, lsy0, lz0, lx1, lsy1, lz1, lx1, ly1, lz1, perpX[i], 0, perpZ[i], 0.005, v0, 0.005, v1, 0.022, v1, skirtTint, skirtTint, skirtTint);
+          pushTri(segBuf, lx0, lsy0, lz0, lx1, ly1, lz1, lx0, ly0, lz0, perpX[i], 0, perpZ[i], 0.005, v0, 0.022, v1, 0.022, v0, skirtTint, skirtTint, skirtTint);
         }
       }
 
@@ -704,17 +1197,17 @@ export function appendConformedRoadRibbon(
           const rsx1 = rx1 - perpX[i + 1] * ROAD_SKIRT_WIDTH_M;
           const rsz1 = rz1 - perpZ[i + 1] * ROAD_SKIRT_WIDTH_M;
           // Flat drivable asphalt shoulder (unmarked UV region outside right white edge line at u≈0.947)
-          pushTriSmooth(buf, rx0, ry0, rz0, n0x, n0y, n0z, 0.978, v0, rx1, ry1, rz1, n1x, n1y, n1z, 0.978, v1, rsx1, ry1, rsz1, n1x, n1y, n1z, 0.995, v1, tint, tint, tint);
-          pushTriSmooth(buf, rx0, ry0, rz0, n0x, n0y, n0z, 0.978, v0, rsx1, ry1, rsz1, n1x, n1y, n1z, 0.995, v1, rsx0, ry0, rsz0, n0x, n0y, n0z, 0.995, v0, tint, tint, tint);
+          pushTriSmooth(segBuf, rx0, ry0, rz0, n0x, n0y, n0z, 0.978, v0, rx1, ry1, rz1, n1x, n1y, n1z, 0.978, v1, rsx1, ry1, rsz1, n1x, n1y, n1z, 0.995, v1, tint, tint, tint);
+          pushTriSmooth(segBuf, rx0, ry0, rz0, n0x, n0y, n0z, 0.978, v0, rsx1, ry1, rsz1, n1x, n1y, n1z, 0.995, v1, rsx0, ry0, rsz0, n0x, n0y, n0z, 0.995, v0, tint, tint, tint);
           pushShoulderCollisionTri(rx0, ry0, rz0, rx1, ry1, rz1, rsx1, ry1, rsz1);
           pushShoulderCollisionTri(rx0, ry0, rz0, rsx1, ry1, rsz1, rsx0, ry0, rsz0);
           // Vertical outer drop lip into terrain (prevents floating edges without creating a diagonal bevel)
-          pushTri(buf, rsx0, ry0, rsz0, rsx1, ry1, rsz1, rsx1, rsy1, rsz1, -perpX[i], 0, -perpZ[i], 0.978, v0, 0.978, v1, 0.995, v1, skirtTint, skirtTint, skirtTint);
-          pushTri(buf, rsx0, ry0, rsz0, rsx1, rsy1, rsz1, rsx0, rsy0, rsz0, -perpX[i], 0, -perpZ[i], 0.978, v0, 0.995, v1, 0.995, v0, skirtTint, skirtTint, skirtTint);
+          pushTri(segBuf, rsx0, ry0, rsz0, rsx1, ry1, rsz1, rsx1, rsy1, rsz1, -perpX[i], 0, -perpZ[i], 0.978, v0, 0.978, v1, 0.995, v1, skirtTint, skirtTint, skirtTint);
+          pushTri(segBuf, rsx0, ry0, rsz0, rsx1, rsy1, rsz1, rsx0, rsy0, rsz0, -perpX[i], 0, -perpZ[i], 0.978, v0, 0.995, v1, 0.995, v0, skirtTint, skirtTint, skirtTint);
         } else {
           // Road has a raised sidewalk flush at the curb: drop straight down at (rx, rz) so zero asphalt clips through the sidewalk.
-          pushTri(buf, rx0, ry0, rz0, rx1, ry1, rz1, rx1, rsy1, rz1, -perpX[i], 0, -perpZ[i], 0.978, v0, 0.978, v1, 0.995, v1, skirtTint, skirtTint, skirtTint);
-          pushTri(buf, rx0, ry0, rz0, rx1, rsy1, rz1, rx0, rsy0, rz0, -perpX[i], 0, -perpZ[i], 0.978, v0, 0.995, v1, 0.995, v0, skirtTint, skirtTint, skirtTint);
+          pushTri(segBuf, rx0, ry0, rz0, rx1, ry1, rz1, rx1, rsy1, rz1, -perpX[i], 0, -perpZ[i], 0.978, v0, 0.978, v1, 0.995, v1, skirtTint, skirtTint, skirtTint);
+          pushTri(segBuf, rx0, ry0, rz0, rx1, rsy1, rz1, rx0, rsy0, rz0, -perpX[i], 0, -perpZ[i], 0.978, v0, 0.995, v1, 0.995, v0, skirtTint, skirtTint, skirtTint);
         }
       }
     }
@@ -1911,6 +2404,8 @@ export function buildRoadAndTunnelData(
     return false;
   };
 
+  const multiJuncComplex = computeMultiJunctionPairHulls(junctions);
+
   for (let i = 0; i < profiles.length; i++) {
     const prof = profiles[i];
     if (prof.isBridge) {
@@ -2005,8 +2500,63 @@ export function buildRoadAndTunnelData(
       // Footpaths (roadClass 5) go ONLY in the separate `footpaths` layer, never in `roads` or markings.
       appendFootpathRibbon(footpathBuf, prof, terrainForFootpaths, tileSizeM, pedClipFn, plazaClipFn, dupSidewalkFn);
     } else {
+      const isBasePlain = isPlainAsphaltRoad(prof.road);
+      let segPlainMask: Uint8Array | null = null;
+      if (!isBasePlain && multiJuncComplex.hulls.length > 0 && prof.count >= 2) {
+        const bind = bindings?.[i];
+        const totalLen = prof.dists[prof.count - 1];
+        const isShortComplexConnector = Boolean(
+          bind?.startJunction &&
+          bind?.endJunction &&
+          bind.startJunction !== bind.endJunction &&
+          multiJuncComplex.pairedJunctionIds.has(bind.startJunction.id) &&
+          multiJuncComplex.pairedJunctionIds.has(bind.endJunction.id) &&
+          totalLen <= MULTI_JUNC_CONNECTOR_MAX_LEN_M
+        );
+        if (isShortComplexConnector) {
+          segPlainMask = new Uint8Array(prof.count - 1).fill(1);
+        } else {
+          const hulls = multiJuncComplex.hulls;
+          const ptCount = prof.count;
+          const stationInHull = new Uint8Array(ptCount);
+          for (let p = 0; p < ptCount; p++) {
+            const px = prof.xs[p];
+            const py = prof.ys[p];
+            const pz = prof.zs[p];
+            if (
+              isPointInAnyMultiJunctionPairHull(px, py, pz, hulls) ||
+              isPointInAnyMultiJunctionPairHull(px + prof.lOffX[p], py, pz + prof.lOffZ[p], hulls) ||
+              isPointInAnyMultiJunctionPairHull(px + prof.rOffX[p], py, pz + prof.rOffZ[p], hulls)
+            ) {
+              stationInHull[p] = 1;
+            }
+          }
+          for (let s = 0; s < ptCount - 1; s++) {
+            if (stationInHull[s] === 1 || stationInHull[s + 1] === 1) {
+              if (!segPlainMask) segPlainMask = new Uint8Array(ptCount - 1);
+              segPlainMask[s] = 1;
+              continue;
+            }
+            const cxM = 0.5 * (prof.xs[s] + prof.xs[s + 1]);
+            const cyM = 0.5 * (prof.ys[s] + prof.ys[s + 1]);
+            const czM = 0.5 * (prof.zs[s] + prof.zs[s + 1]);
+            const lxM = 0.5 * (prof.xs[s] + prof.lOffX[s] + prof.xs[s + 1] + prof.lOffX[s + 1]);
+            const lzM = 0.5 * (prof.zs[s] + prof.lOffZ[s] + prof.zs[s + 1] + prof.lOffZ[s + 1]);
+            const rxM = 0.5 * (prof.xs[s] + prof.rOffX[s] + prof.xs[s + 1] + prof.rOffX[s + 1]);
+            const rzM = 0.5 * (prof.zs[s] + prof.rOffZ[s] + prof.zs[s + 1] + prof.rOffZ[s + 1]);
+            if (
+              isPointInAnyMultiJunctionPairHull(cxM, cyM, czM, hulls) ||
+              isPointInAnyMultiJunctionPairHull(lxM, cyM, lzM, hulls) ||
+              isPointInAnyMultiJunctionPairHull(rxM, cyM, rzM, hulls)
+            ) {
+              if (!segPlainMask) segPlainMask = new Uint8Array(ptCount - 1);
+              segPlainMask[s] = 1;
+            }
+          }
+        }
+      }
       appendConformedRoadRibbon(
-        isPlainAsphaltRoad(prof.road) ? plainRoadBuf : roadBuf,
+        isBasePlain ? plainRoadBuf : roadBuf,
         prof,
         grid,
         tileSizeM,
@@ -2026,7 +2576,10 @@ export function buildRoadAndTunnelData(
         shoulderTris,
         shoulderMeta,
         tileCenterX,
-        tileCenterZ
+        tileCenterZ,
+        junctions,
+        isBasePlain ? null : plainRoadBuf,
+        segPlainMask
       );
     }
   }
@@ -2067,6 +2620,7 @@ export function buildJunctionGeometryAndMarkings(
   const concBuf = makeFastLayerBuf(256);
   const triCoords: number[] = [];
   const triMeta: number[] = [];
+  const multiJuncComplex = computeMultiJunctionPairHulls(junctions);
 
   // Map each (junction, leg) to its attached real road profile when fixWinding (experimental) is active
   // so crosswalks and stop lines sit flush on the actual road deck and skip short inter-junction stubs.
@@ -2544,9 +3098,20 @@ export function buildJunctionGeometryAndMarkings(
         }
       };
 
-      // Skip markings on short inter-junction connectors where a stop bar or zebra would land on the neighboring junction or transition kink.
+      // Skip markings on short inter-junction connectors or legs lying inside a multi-junction complex.
+      const inMultiJuncZone =
+        multiJuncComplex.pairedJunctionIds.has(j.id) &&
+        ((attached != null && attached.endsAtOtherRealJ && attached.chainLen <= MULTI_JUNC_CONNECTOR_MAX_LEN_M) ||
+          isPointInAnyMultiJunctionPairHull(
+            leg.cutX + dirX * 2.5,
+            j.surfaceY,
+            leg.cutZ + dirZ * 2.5,
+            multiJuncComplex.hulls,
+            0.5
+          ));
       const skipStubMarkings =
-        fixWinding && attached != null && attached.endsAtOtherRealJ && attached.chainLen < 4.0 && !j.hasTrafficSignal;
+        inMultiJuncZone ||
+        (fixWinding && attached != null && attached.endsAtOtherRealJ && attached.chainLen < 4.0 && !j.hasTrafficSignal);
 
       // Zebra crosswalk (stripes parallel to leg direction)
       if (leg.hasCrosswalk && !skipStubMarkings && (!fixWinding || !attached || attached.prof.dists[attached.prof.count - 1] >= 3.2)) {

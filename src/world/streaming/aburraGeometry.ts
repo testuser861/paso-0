@@ -883,10 +883,7 @@ function buildTileNearGeometryBundleInternal(
     heightSpacingM,
     roadFields,
     false,
-    neighborTiles,
-    null,
-    tile.centerX,
-    tile.centerZ
+    neighborTiles
   );
   const obstacleIndex = buildTaludObstacleIndex(tile.buildings, roadProfiles, tileSizeM);
   let expDepressedProfiles = useExp ? bridgeSolve.depressedProfiles : undefined;

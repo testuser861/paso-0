@@ -1934,6 +1934,478 @@ function findInternalClusterDeg2Chain(
   return { isInternal: false, midNodes: [], edgeKeys: [] };
 }
 
+function updateLegCutPoints(leg: JunctionLeg, trimDistM: number): void {
+  leg.trimDistM = trimDistM;
+  leg.cutX = leg.originX + leg.dirX * trimDistM;
+  leg.cutZ = leg.originZ + leg.dirZ * trimDistM;
+  // Right = (-dirZ, dirX), Left = (dirZ, -dirX)
+  const hw = leg.widthM * 0.5;
+  leg.leftX = leg.cutX + leg.dirZ * hw;
+  leg.leftZ = leg.cutZ - leg.dirX * hw;
+  leg.rightX = leg.cutX - leg.dirZ * hw;
+  leg.rightZ = leg.cutZ + leg.dirX * hw;
+}
+
+function legMinTrimFloor(leg: JunctionLeg): number {
+  return Math.max(0.5, Math.min(JUNCTION_MIN_TRIM_PAD_M + leg.widthM * 0.15, 2.5));
+}
+
+function pointStrictlyInsidePoly(
+  x: number,
+  z: number,
+  px: ReadonlyArray<number>,
+  pz: ReadonlyArray<number>,
+  marginM = 0.02
+): boolean {
+  if (!pointInPolygonXZ(x, z, px, pz)) return false;
+  const n = px.length;
+  const mSq = marginM * marginM;
+  for (let i = 0, j = n - 1; i < n; j = i++) {
+    if (pointToSegmentDistSq(x, z, px[j], pz[j], px[i], pz[i]) <= mSq) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function junctionPolygonsOverlap(a: ComputedJunction, b: ComputedJunction): boolean {
+  if (
+    a.maxX <= b.minX + 1e-3 ||
+    b.maxX <= a.minX + 1e-3 ||
+    a.maxZ <= b.minZ + 1e-3 ||
+    b.maxZ <= a.minZ + 1e-3
+  ) {
+    return false;
+  }
+  const apx = a.polyX;
+  const apz = a.polyZ;
+  const bpx = b.polyX;
+  const bpz = b.polyZ;
+  const na = apx.length;
+  const nb = bpx.length;
+  if (na < 3 || nb < 3) return false;
+
+  for (let i = 0; i < na; i++) {
+    const i1 = (i + 1) % na;
+    const ax0 = apx[i];
+    const az0 = apz[i];
+    const ax1 = apx[i1];
+    const az1 = apz[i1];
+    const aMinX = ax0 < ax1 ? ax0 : ax1;
+    const aMaxX = ax0 > ax1 ? ax0 : ax1;
+    const aMinZ = az0 < az1 ? az0 : az1;
+    const aMaxZ = az0 > az1 ? az0 : az1;
+    for (let j = 0; j < nb; j++) {
+      const j1 = (j + 1) % nb;
+      const bx0 = bpx[j];
+      const bz0 = bpz[j];
+      const bx1 = bpx[j1];
+      const bz1 = bpz[j1];
+      if (Math.max(bx0, bx1) < aMinX || Math.min(bx0, bx1) > aMaxX) continue;
+      if (Math.max(bz0, bz1) < aMinZ || Math.min(bz0, bz1) > aMaxZ) continue;
+      if (segmentsProperlyIntersect(ax0, az0, ax1, az1, bx0, bz0, bx1, bz1)) {
+        return true;
+      }
+    }
+  }
+
+  for (let i = 0; i < na; i++) {
+    if (pointStrictlyInsidePoly(apx[i], apz[i], bpx, bpz, 0.02)) return true;
+  }
+  for (let j = 0; j < nb; j++) {
+    if (pointStrictlyInsidePoly(bpx[j], bpz[j], apx, apz, 0.02)) return true;
+  }
+  return false;
+}
+
+function legSegmentInvadesPoly(leg: JunctionLeg, other: ComputedJunction): boolean {
+  const px = other.polyX;
+  const pz = other.polyZ;
+  const n = px.length;
+  if (n < 3) return false;
+  if (
+    pointStrictlyInsidePoly(leg.cutX, leg.cutZ, px, pz, 0.01) ||
+    pointStrictlyInsidePoly(leg.leftX, leg.leftZ, px, pz, 0.01) ||
+    pointStrictlyInsidePoly(leg.rightX, leg.rightZ, px, pz, 0.01)
+  ) {
+    return true;
+  }
+  for (let i = 0, j = n - 1; i < n; j = i++) {
+    if (
+      segmentsProperlyIntersect(
+        leg.leftX,
+        leg.leftZ,
+        leg.rightX,
+        leg.rightZ,
+        px[j],
+        pz[j],
+        px[i],
+        pz[i]
+      )
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function minDistLegToPoly(leg: JunctionLeg, other: ComputedJunction): number {
+  const px = other.polyX;
+  const pz = other.polyZ;
+  const n = px.length;
+  let bestSq = Infinity;
+  for (let i = 0, j = n - 1; i < n; j = i++) {
+    const d1 = pointToSegmentDistSq(leg.cutX, leg.cutZ, px[j], pz[j], px[i], pz[i]);
+    const d2 = pointToSegmentDistSq(leg.leftX, leg.leftZ, px[j], pz[j], px[i], pz[i]);
+    const d3 = pointToSegmentDistSq(leg.rightX, leg.rightZ, px[j], pz[j], px[i], pz[i]);
+    if (d1 < bestSq) bestSq = d1;
+    if (d2 < bestSq) bestSq = d2;
+    if (d3 < bestSq) bestSq = d3;
+  }
+  return Math.sqrt(bestSq);
+}
+
+function polygonOverlapDepth(a: ComputedJunction, b: ComputedJunction): number {
+  let maxDepth = 0;
+  for (let i = 0; i < a.polyX.length; i++) {
+    const d = -pointToPolygonSignedDistXZ(
+      a.polyX[i],
+      a.polyZ[i],
+      b.polyX,
+      b.polyZ,
+      Infinity,
+      b.minX,
+      b.maxX,
+      b.minZ,
+      b.maxZ
+    );
+    if (d > maxDepth) maxDepth = d;
+  }
+  for (let j = 0; j < b.polyX.length; j++) {
+    const d = -pointToPolygonSignedDistXZ(
+      b.polyX[j],
+      b.polyZ[j],
+      a.polyX,
+      a.polyZ,
+      Infinity,
+      a.minX,
+      a.maxX,
+      a.minZ,
+      a.maxZ
+    );
+    if (d > maxDepth) maxDepth = d;
+  }
+  return maxDepth;
+}
+
+function computePolyBounds(polyX: ReadonlyArray<number>, polyZ: ReadonlyArray<number>) {
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minZ = Infinity;
+  let maxZ = -Infinity;
+  for (let i = 0; i < polyX.length; i++) {
+    const x = polyX[i];
+    const z = polyZ[i];
+    if (x < minX) minX = x;
+    if (x > maxX) maxX = x;
+    if (z < minZ) minZ = z;
+    if (z > maxZ) maxZ = z;
+  }
+  return { minX, maxX, minZ, maxZ };
+}
+
+function fitAndApplyJunctionPlane(
+  junc: ComputedJunction,
+  sampleH: (lx: number, lz: number, roadClass?: number) => number,
+  yOffsetM: number,
+  maxPlaneSlope: number
+): void {
+  const legs = junc.legs;
+  const legPtsX: number[] = new Array(legs.length);
+  const legPtsZ: number[] = new Array(legs.length);
+  const legPtsY: number[] = new Array(legs.length);
+  const legWeights: number[] = new Array(legs.length);
+  for (let i = 0; i < legs.length; i++) {
+    legPtsX[i] = legs[i].cutX;
+    legPtsZ[i] = legs[i].cutZ;
+    legPtsY[i] = sampleH(legs[i].cutX, legs[i].cutZ, legs[i].roadClass);
+    legWeights[i] = legs[i].widthM;
+  }
+  const fitted = fitJunctionPlane(
+    junc.centerX,
+    junc.centerZ,
+    legPtsX,
+    legPtsZ,
+    legPtsY,
+    legWeights,
+    maxPlaneSlope
+  );
+  let polyMinH = sampleH(junc.centerX, junc.centerZ, junc.minRoadClass);
+  let polyMaxH = polyMinH;
+  for (let i = 0; i < junc.polyX.length; i++) {
+    const hp = sampleH(junc.polyX[i], junc.polyZ[i], junc.minRoadClass);
+    if (hp < polyMinH) polyMinH = hp;
+    if (hp > polyMaxH) polyMaxH = hp;
+  }
+  const clampedTerrainY = Math.max(polyMinH - 0.5, Math.min(polyMaxH + 0.5, fitted.a));
+  junc.surfaceY = clampedTerrainY + yOffsetM;
+  junc.planeSlopeX = fitted.bx;
+  junc.planeSlopeZ = fitted.bz;
+}
+
+function snapshotJunction(j: ComputedJunction) {
+  return {
+    legs: j.legs.map((l) => ({
+      trimDistM: l.trimDistM,
+      cutX: l.cutX,
+      cutZ: l.cutZ,
+      leftX: l.leftX,
+      leftZ: l.leftZ,
+      rightX: l.rightX,
+      rightZ: l.rightZ,
+    })),
+    corners: j.corners,
+    polyX: j.polyX,
+    polyZ: j.polyZ,
+    polyEdgeIsLeg: j.polyEdgeIsLeg,
+    usedConvexHull: j.usedConvexHull,
+    triIndices: j.triIndices,
+    minX: j.minX,
+    maxX: j.maxX,
+    minZ: j.minZ,
+    maxZ: j.maxZ,
+  };
+}
+
+function restoreJunction(j: ComputedJunction, snap: ReturnType<typeof snapshotJunction>): void {
+  for (let i = 0; i < j.legs.length; i++) {
+    const sl = snap.legs[i];
+    const l = j.legs[i];
+    l.trimDistM = sl.trimDistM;
+    l.cutX = sl.cutX;
+    l.cutZ = sl.cutZ;
+    l.leftX = sl.leftX;
+    l.leftZ = sl.leftZ;
+    l.rightX = sl.rightX;
+    l.rightZ = sl.rightZ;
+  }
+  j.corners = snap.corners;
+  j.polyX = snap.polyX;
+  j.polyZ = snap.polyZ;
+  j.polyEdgeIsLeg = snap.polyEdgeIsLeg;
+  j.usedConvexHull = snap.usedConvexHull;
+  j.triIndices = snap.triIndices;
+  j.minX = snap.minX;
+  j.maxX = snap.maxX;
+  j.minZ = snap.minZ;
+  j.maxZ = snap.maxZ;
+}
+
+function tryRebuildJunctionWithLegTrim(
+  junc: ComputedJunction,
+  legIdx: number,
+  trimDistM: number,
+  fixAcuteCollapseSegCross: boolean
+): boolean {
+  const leg = junc.legs[legIdx];
+  updateLegCutPoints(leg, trimDistM);
+  const built = buildJunctionPolygon(junc.legs, junc.centerX, junc.centerZ, fixAcuteCollapseSegCross);
+  if (built.polyX.length < 3 || built.triIndices.length < 3) return false;
+  if (isPolygonSelfIntersecting(built.polyX, built.polyZ)) return false;
+  const bounds = computePolyBounds(built.polyX, built.polyZ);
+  junc.corners = built.corners;
+  junc.polyX = built.polyX;
+  junc.polyZ = built.polyZ;
+  junc.polyEdgeIsLeg = built.polyEdgeIsLeg;
+  junc.usedConvexHull = built.usedConvexHull;
+  junc.triIndices = built.triIndices;
+  junc.minX = bounds.minX;
+  junc.maxX = bounds.maxX;
+  junc.minZ = bounds.minZ;
+  junc.maxZ = bounds.maxZ;
+  return true;
+}
+
+/**
+ * Deterministic post-assembly pass that separates overlapping adjacent junction polygons
+ * (typically caused by acute forks projecting one leg far into a neighboring junction)
+ * by minimally retracting the invading leg's trim distance down to its safe floor,
+ * without increasing `JUNCTION_MAX_CLUSTER_DIST_M`.
+ */
+function resolveOverlappingJunctionPolygons(
+  junctions: ComputedJunction[],
+  sampleH: (lx: number, lz: number, roadClass?: number) => number,
+  yOffsetM: number,
+  maxPlaneSlope: number,
+  fixAcuteCollapseSegCross: boolean
+): void {
+  if (junctions.length < 2) return;
+  const sorted = junctions.slice().sort((a, b) => {
+    const na = a.nodeIds[0] ?? 0;
+    const nb = b.nodeIds[0] ?? 0;
+    if (na !== nb) return na - nb;
+    return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+  });
+  const dirty = new Set<ComputedJunction>();
+  const CLEAR_MARGIN_M = 0.05;
+
+  for (let pass = 0; pass < 3; pass++) {
+    let anyChanged = false;
+    for (let i = 0; i < sorted.length; i++) {
+      const a = sorted[i];
+      for (let j = i + 1; j < sorted.length; j++) {
+        const b = sorted[j];
+        if (!junctionPolygonsOverlap(a, b)) continue;
+
+        type Cand = {
+          junc: ComputedJunction;
+          other: ComputedJunction;
+          legIdx: number;
+          minT: number;
+          origT: number;
+          excess: number;
+          invades: boolean;
+          dist: number;
+        };
+        const cands: Cand[] = [];
+        const addCands = (junc: ComputedJunction, other: ComputedJunction) => {
+          for (let li = 0; li < junc.legs.length; li++) {
+            const leg = junc.legs[li];
+            const minT = Math.min(leg.trimDistM, legMinTrimFloor(leg));
+            if (leg.trimDistM <= minT + 0.05) continue;
+            cands.push({
+              junc,
+              other,
+              legIdx: li,
+              minT,
+              origT: leg.trimDistM,
+              excess: leg.trimDistM - minT,
+              invades: legSegmentInvadesPoly(leg, other),
+              dist: minDistLegToPoly(leg, other),
+            });
+          }
+        };
+        addCands(a, b);
+        addCands(b, a);
+        cands.sort((c1, c2) => {
+          if (c1.invades !== c2.invades) return c1.invades ? -1 : 1;
+          if (Math.abs(c1.excess - c2.excess) > 0.25) return c2.excess - c1.excess;
+          if (Math.abs(c1.dist - c2.dist) > 0.25) return c1.dist - c2.dist;
+          const na = c1.junc.nodeIds[0] ?? 0;
+          const nb = c2.junc.nodeIds[0] ?? 0;
+          if (na !== nb) return na - nb;
+          return c1.junc.legs[c1.legIdx].toNode - c2.junc.legs[c2.legIdx].toNode;
+        });
+
+        // Step 1: Try clearing overlap with a single leg retraction (minimally retracted via binary search).
+        let cleared = false;
+        for (let ci = 0; ci < cands.length; ci++) {
+          const c = cands[ci];
+          const snap = snapshotJunction(c.junc);
+          const okAtMin = tryRebuildJunctionWithLegTrim(c.junc, c.legIdx, c.minT, fixAcuteCollapseSegCross);
+          if (!okAtMin || junctionPolygonsOverlap(c.junc, c.other)) {
+            restoreJunction(c.junc, snap);
+            continue;
+          }
+          let lo = c.minT;
+          let hi = c.origT;
+          let bestT = c.minT;
+          for (let it = 0; it < 12; it++) {
+            const mid = 0.5 * (lo + hi);
+            restoreJunction(c.junc, snap);
+            const ok = tryRebuildJunctionWithLegTrim(c.junc, c.legIdx, mid, fixAcuteCollapseSegCross);
+            if (ok && !junctionPolygonsOverlap(c.junc, c.other)) {
+              bestT = mid;
+              lo = mid;
+            } else {
+              hi = mid;
+            }
+          }
+          const marginT = Math.max(c.minT, bestT - CLEAR_MARGIN_M);
+          restoreJunction(c.junc, snap);
+          if (
+            tryRebuildJunctionWithLegTrim(c.junc, c.legIdx, marginT, fixAcuteCollapseSegCross) &&
+            !junctionPolygonsOverlap(c.junc, c.other)
+          ) {
+            dirty.add(c.junc);
+            cleared = true;
+            anyChanged = true;
+            break;
+          }
+          restoreJunction(c.junc, snap);
+          if (tryRebuildJunctionWithLegTrim(c.junc, c.legIdx, bestT, fixAcuteCollapseSegCross)) {
+            dirty.add(c.junc);
+            cleared = true;
+            anyChanged = true;
+            break;
+          }
+          restoreJunction(c.junc, snap);
+        }
+
+        // Step 2: Mutual overlap fallback — retract invading legs sequentially when one alone cannot clear it.
+        if (!cleared) {
+          let curDepth = polygonOverlapDepth(a, b);
+          for (let ci = 0; ci < cands.length && junctionPolygonsOverlap(a, b); ci++) {
+            const c = cands[ci];
+            if (!c.invades && c.dist > 4.0) continue;
+            const snap = snapshotJunction(c.junc);
+            const okAtMin = tryRebuildJunctionWithLegTrim(c.junc, c.legIdx, c.minT, fixAcuteCollapseSegCross);
+            if (!okAtMin) {
+              restoreJunction(c.junc, snap);
+              continue;
+            }
+            if (!junctionPolygonsOverlap(c.junc, c.other)) {
+              let lo = c.minT;
+              let hi = c.origT;
+              let bestT = c.minT;
+              for (let it = 0; it < 10; it++) {
+                const mid = 0.5 * (lo + hi);
+                restoreJunction(c.junc, snap);
+                if (
+                  tryRebuildJunctionWithLegTrim(c.junc, c.legIdx, mid, fixAcuteCollapseSegCross) &&
+                  !junctionPolygonsOverlap(c.junc, c.other)
+                ) {
+                  bestT = mid;
+                  lo = mid;
+                } else {
+                  hi = mid;
+                }
+              }
+              const targetT = Math.max(c.minT, bestT - CLEAR_MARGIN_M);
+              restoreJunction(c.junc, snap);
+              if (
+                !(
+                  tryRebuildJunctionWithLegTrim(c.junc, c.legIdx, targetT, fixAcuteCollapseSegCross) &&
+                  !junctionPolygonsOverlap(c.junc, c.other)
+                )
+              ) {
+                restoreJunction(c.junc, snap);
+                tryRebuildJunctionWithLegTrim(c.junc, c.legIdx, bestT, fixAcuteCollapseSegCross);
+              }
+              dirty.add(c.junc);
+              anyChanged = true;
+              break;
+            }
+            const newDepth = polygonOverlapDepth(a, b);
+            if (newDepth < curDepth - 0.05) {
+              curDepth = newDepth;
+              dirty.add(c.junc);
+              anyChanged = true;
+            } else {
+              restoreJunction(c.junc, snap);
+            }
+          }
+        }
+      }
+    }
+    if (!anyChanged) break;
+  }
+
+  for (const junc of dirty) {
+    fitAndApplyJunctionPlane(junc, sampleH, yOffsetM, maxPlaneSlope);
+  }
+}
+
 /**
  * Detects, clusters, trims, and builds polygons + single flat heights for all junctions
  * affecting a tile using the global `DecodedGraphBin`. Deterministic regardless of tile load order.
@@ -2607,6 +3079,15 @@ export function computeTileJunctionNetwork(
       }
     }
   }
+
+  // Separate any overlapping adjacent junction polygons (e.g., acute forks projecting into neighbors)
+  resolveOverlappingJunctionPolygons(
+    junctions,
+    sampleH,
+    yOffsetM,
+    options?.maxPlaneSlope ?? JUNCTION_MAX_PLANE_SLOPE,
+    options?.fixAcuteCollapseSegCross === true
+  );
 
   // Silence unused helper warning
   void signedAreaXZ;

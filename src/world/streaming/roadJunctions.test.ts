@@ -22,6 +22,13 @@ import {
   type TileData,
 } from './types';
 import { TileStreamer } from './TileStreamer';
+import { makeFastLayerBuf } from './geometry/common';
+import {
+  computeMultiJunctionPairHulls,
+  emitRoadTopTriClippedAgainstJunctions,
+  isPointInAnyMultiJunctionPairHull,
+} from './geometry/roadsAndJunctions';
+import { trimOverlappingSameLayerCarriageways } from './roadCorridors';
 import {
   GRADING_MAX_SLOPE,
   JUNCTION_MAX_CLUSTER_DIST_M,
@@ -1634,4 +1641,279 @@ test('preserveBorderConnectedStubs keeps short cross-border leg on near-border s
     withProtect.ownedJunctions[0].legs.some((l) => l.dirZ > 0.9),
     'expected south border-crossing leg to be preserved'
   );
+});
+
+test('adjacent acute-fork junctions separate cleanly without polygon overlap or exceeding cluster distance', () => {
+  const N = 101;
+  const tileSize = 500;
+  const grid = makeHeightGrid(N, tileSize, (x, z) => 120 - 0.05 * x + 0.03 * z);
+  // Two degree-3/4 junctions ~15.5 m apart (> JUNCTION_MAX_CLUSTER_DIST_M = 12 m)
+  // with an acute ~25 deg fork leaving the west junction directly toward the east junction.
+  const roads = [
+    makeRoad([[-60, 0], [0, 0], [15.5, 0.8], [60, 2.0]], { osmId: 901, roadClass: 3, widthM: 6 }),
+    makeRoad([[-3, -45], [0, 0], [12, 48]], { osmId: 902, roadClass: 3, widthM: 6 }),
+    makeRoad([[0, 0], [45, 22]], { osmId: 903, roadClass: 3, widthM: 6 }),
+    makeRoad([[15.5, 0.8], [48, 46]], { osmId: 904, roadClass: 3, widthM: 6 }),
+  ];
+  const graph = buildSyntheticGraphFromRoads(roads, 0, 0);
+  const net = computeTileJunctionNetwork(graph, roads, 0, 0, tileSize, grid, ROAD_UNIFIED_Y_OFFSET_M);
+  const netRev = computeTileJunctionNetwork(graph, roads.slice().reverse(), 0, 0, tileSize, grid, ROAD_UNIFIED_Y_OFFSET_M);
+
+  assert.equal(net.ownedJunctions.length, 2, 'adjacent junctions > 12 m apart must stay separate');
+  assert.equal(netRev.ownedJunctions.length, 2);
+
+  const [jA, jB] = net.ownedJunctions;
+  assert.ok(!isPolygonSelfIntersecting(jA.polyX, jA.polyZ), `junction ${jA.id} must not self-intersect`);
+  assert.ok(!isPolygonSelfIntersecting(jB.polyX, jB.polyZ), `junction ${jB.id} must not self-intersect`);
+
+  // Check no proper edge crossing between jA and jB
+  const segCross = (
+    ax: number, az: number, bx: number, bz: number,
+    cx: number, cz: number, dx: number, dz: number
+  ) => {
+    const d1x = bx - ax, d1z = bz - az;
+    const d2x = dx - cx, d2z = dz - cz;
+    const denom = d1x * d2z - d1z * d2x;
+    if (Math.abs(denom) < 1e-9) return false;
+    const acx = cx - ax, acz = cz - az;
+    const t = (acx * d2z - acz * d2x) / denom;
+    const u = (acx * d1z - acz * d1x) / denom;
+    return t > 1e-4 && t < 1 - 1e-4 && u > 1e-4 && u < 1 - 1e-4;
+  };
+  for (let i = 0; i < jA.polyX.length; i++) {
+    const i1 = (i + 1) % jA.polyX.length;
+    for (let j = 0; j < jB.polyX.length; j++) {
+      const j1 = (j + 1) % jB.polyX.length;
+      assert.ok(
+        !segCross(jA.polyX[i], jA.polyZ[i], jA.polyX[i1], jA.polyZ[i1], jB.polyX[j], jB.polyZ[j], jB.polyX[j1], jB.polyZ[j1]),
+        'adjacent junction polygon edges must not cross'
+      );
+    }
+  }
+  // Check deterministic trim regardless of road input order
+  assert.equal(net.ownedJunctions.map((j) => j.legs.map((l) => l.trimDistM.toFixed(4)).join(',')).join('|'),
+    netRev.ownedJunctions.map((j) => j.legs.map((l) => l.trimDistM.toFixed(4)).join(',')).join('|'));
+});
+
+test('emitRoadTopTriClippedAgainstJunctions clips overhanging road triangles cleanly and snaps seam Y', () => {
+  const buf = makeFastLayerBuf(16);
+  const junc = {
+    id: 'j_foreign',
+    isBridgeDeck: false,
+    polyX: [0, 6, 6, 0],
+    polyZ: [0, 0, 6, 6],
+    minX: 0,
+    maxX: 6,
+    minZ: 0,
+    maxZ: 6,
+    centerX: 3,
+    centerZ: 3,
+    surfaceY: 100.0,
+    planeSlopeX: 0.0,
+    planeSlopeZ: 0.0,
+  } as unknown as Parameters<typeof emitRoadTopTriClippedAgainstJunctions>[28] extends ReadonlyArray<infer T> | null | undefined ? T : never;
+
+  // Triangle overlaps [0..4, 0..4] of j_foreign at y=100.05 (5 cm higher than junction)
+  emitRoadTopTriClippedAgainstJunctions(
+    buf,
+    -4, 100.05, 0, 0, 1, 0, 0, 0,
+    4, 100.05, 0, 0, 1, 0, 1, 0,
+    -4, 100.05, 8, 0, 1, 0, 0, 1,
+    1, 1, 1,
+    [junc]
+  );
+
+  assert.ok(buf.vCount >= 3, 'outside portion of road triangle must still be emitted');
+  const pos = buf.pos;
+  for (let i = 0; i < buf.vCount * 3; i += 9) {
+    const cx = (pos[i] + pos[i + 3] + pos[i + 6]) / 3;
+    const cz = (pos[i + 2] + pos[i + 5] + pos[i + 8]) / 3;
+    assert.ok(
+      pointToPolygonSignedDistXZ(cx, cz, junc.polyX, junc.polyZ) >= -0.01,
+      `clipped road tri centroid (${cx.toFixed(2)}, ${cz.toFixed(2)}) must lie outside junction polygon`
+    );
+    for (let k = 0; k < 3; k++) {
+      const vx = pos[i + k * 3];
+      const vy = pos[i + k * 3 + 1];
+      const vz = pos[i + k * 3 + 2];
+      const d = pointToPolygonSignedDistXZ(vx, vz, junc.polyX, junc.polyZ);
+      if (Math.abs(d) < 0.03) {
+        assert.ok(Math.abs(vy - 100.0) < 0.005, `seam vertex y=${vy} must snap to junction plane 100.0`);
+      }
+    }
+  }
+});
+
+test('trimOverlappingSameLayerCarriageways(smoothTrim) does not collapse a junction mouth via staggered-end extrapolation', () => {
+  const sharedJ = {
+    id: 'j_fork',
+    centerX: -8,
+    centerZ: 0,
+    surfaceY: 470,
+    planeSlopeX: 0,
+    planeSlopeZ: 0,
+    corners: [],
+    legs: [],
+  };
+  const legMain = { dirX: 1, dirZ: 0 };
+  const legFork = { dirX: 0.87, dirZ: 0.49 };
+  sharedJ.legs = [legMain, legFork] as never[];
+
+  const makeProf = (osmId: number, xs: number[], zs: number[], halfW: number) => {
+    const count = xs.length;
+    const dists = new Float32Array(count);
+    const lOffX = new Float32Array(count);
+    const lOffZ = new Float32Array(count);
+    const rOffX = new Float32Array(count);
+    const rOffZ = new Float32Array(count);
+    const perpX = new Float32Array(count);
+    const perpZ = new Float32Array(count);
+    const ys = new Float32Array(count).fill(470);
+    for (let k = 0; k < count; k++) {
+      if (k > 0) dists[k] = dists[k - 1] + Math.hypot(xs[k] - xs[k - 1], zs[k] - zs[k - 1]);
+      const k0 = Math.max(0, k - 1);
+      const k1 = Math.min(count - 1, k + 1);
+      const dx = xs[k1] - xs[k0];
+      const dz = zs[k1] - zs[k0];
+      const len = Math.hypot(dx, dz) || 1;
+      const px = -dz / len;
+      const pz = dx / len;
+      perpX[k] = px;
+      perpZ[k] = pz;
+      lOffX[k] = px * halfW;
+      lOffZ[k] = pz * halfW;
+      rOffX[k] = -px * halfW;
+      rOffZ[k] = -pz * halfW;
+    }
+    return {
+      road: { osmId, roadClass: 3, widthM: halfW * 2, oneway: 0, name: '', bridge: false, tunnel: false, layer: 0, ptsDm: new Int32Array() },
+      count,
+      isBridge: false,
+      halfW,
+      xs: Float32Array.from(xs),
+      ys,
+      zs: Float32Array.from(zs),
+      dists,
+      perpX,
+      perpZ,
+      lOffX,
+      lOffZ,
+      rOffX,
+      rOffZ,
+      leftYs: ys.slice(),
+      rightYs: ys.slice(),
+    } as unknown as Parameters<typeof trimOverlappingSameLayerCarriageways>[0][number];
+  };
+
+  // Main road starts at x=-3.5 (mouth k=0 bound to sharedJ), fork starts further out at x=0 (leaving staggered gap)
+  const pMain = makeProf(1, [-3.5, 0, 4, 8], [0, 0, 0, 0], 3.0);
+  const pFork = makeProf(2, [0, 3.5, 7], [4.9, 6.9, 8.9], 3.0);
+  const bindings = [
+    { startJunction: sharedJ, startLeg: legMain, endJunction: null, endLeg: null },
+    { startJunction: sharedJ, startLeg: legFork, endJunction: null, endLeg: null },
+  ];
+
+  trimOverlappingSameLayerCarriageways([pMain, pFork], bindings, null, 0.65, true, undefined, false);
+  const lMouth = Math.hypot(pMain.lOffX[0], pMain.lOffZ[0]);
+  const rMouth = Math.hypot(pMain.rOffX[0], pMain.rOffZ[0]);
+  assert.ok(
+    Math.abs(lMouth - 3.0) < 1e-3 && Math.abs(rMouth - 3.0) < 1e-3,
+    `junction mouth at k=0 must keep full 3.0 m half-width, got L=${lMouth.toFixed(2)} R=${rMouth.toFixed(2)}`
+  );
+});
+
+test('computeMultiJunctionPairHulls pairs co-level nearby junctions without swallowing L-corners, bridges, or distant nodes', () => {
+  const mkJ = (id: string, cx: number, cz: number, y: number, r = 2.5, isBridgeDeck = false): ComputedJunction => {
+    const polyX = [cx - r, cx + r, cx + r, cx - r];
+    const polyZ = [cz - r, cz - r, cz + r, cz + r];
+    return {
+      id,
+      nodeId: 0,
+      centerX: cx,
+      centerZ: cz,
+      surfaceY: y,
+      planeSlopeX: 0,
+      planeSlopeZ: 0,
+      polyX,
+      polyZ,
+      minX: cx - r,
+      maxX: cx + r,
+      minZ: cz - r,
+      maxZ: cz + r,
+      isBridgeDeck,
+      legs: [],
+      corners: [],
+      hasTrafficSignal: false,
+    } as unknown as ComputedJunction;
+  };
+
+  // L-shaped trio: A(0,0) - B(9,0) edge gap = 4.0m (paired); B(9,0) - C(9,9) edge gap = 4.0m (paired);
+  // A-C edge gap = hypot(4,4) = 5.66m <= 6.5m! Use r=2, spacing=10 so A-C gap = hypot(6,6)=8.49m > 6.5m.
+  const jA = mkJ('jA', 0, 0, 100, 2);
+  const jB = mkJ('jB', 10, 0, 100, 2); // edge gap to A = 6.0m <= 6.5m
+  const jC = mkJ('jC', 10, 10, 100.5, 2); // edge gap to B = 6.0m <= 6.5m; to A = 8.49m > 6.5m
+  const jFar = mkJ('jFar', 35, 0, 100, 2);
+  const jHigh = mkJ('jHigh', 0, 3, 104, 2); // |dy| = 4.0m > 1.5m
+  const jBridge = mkJ('jBridge', 0, -3, 100, 2, true);
+
+  const complex = computeMultiJunctionPairHulls([jA, jB, jC, jFar, jHigh, jBridge]);
+  assert.equal(complex.hulls.length, 2, 'only A-B and B-C should pair');
+  assert.ok(complex.pairedJunctionIds.has('jA'));
+  assert.ok(complex.pairedJunctionIds.has('jB'));
+  assert.ok(complex.pairedJunctionIds.has('jC'));
+  assert.ok(!complex.pairedJunctionIds.has('jFar'));
+  assert.ok(!complex.pairedJunctionIds.has('jHigh'));
+  assert.ok(!complex.pairedJunctionIds.has('jBridge'));
+
+  // Connector midpoints between A-B and B-C lie inside the hulls
+  assert.ok(isPointInAnyMultiJunctionPairHull(5, 100, 0, complex.hulls));
+  assert.ok(isPointInAnyMultiJunctionPairHull(10, 100.25, 5, complex.hulls));
+  // Empty interior corner of the L at (1, 9) must stay outside
+  assert.ok(!isPointInAnyMultiJunctionPairHull(1, 100.2, 9, complex.hulls));
+  // Vertically separated point at same XZ as A-B connector must stay outside
+  assert.ok(!isPointInAnyMultiJunctionPairHull(5, 104, 0, complex.hulls));
+});
+
+test('multi-junction complex suppresses road lines and crosswalk markings until roads clear the complex', () => {
+  // Two 3-way junctions 11m apart at (0,0) and (11,0), plus a long exiting road past x=11 and x=0.
+  const roads: RenderRoad[] = [
+    // East-west arterial passing through both junctions (x=-60..70)
+    makeRoad([[-60, 0], [0, 0], [11, 0], [70, 0]], { osmId: 100, roadClass: 3, widthM: 6 }),
+    // North branch at x=0
+    makeRoad([[0, 0], [0, -50]], { osmId: 101, roadClass: 3, widthM: 6 }),
+    // South branch at x=11
+    makeRoad([[11, 0], [11, 50]], { osmId: 102, roadClass: 3, widthM: 6 }),
+  ];
+  const tile = makeTile(roads, {
+    crossings: [[5.5, 0], [1.5, 0], [9.5, 0]],
+  });
+  const grid = makeHeightGrid(26, 500, () => 100, 0);
+  const graph = buildSyntheticGraphFromRoads(tile.renderRoads, tile.centerX, tile.centerZ, grid.heightBase);
+  const bundle = buildTileNearGeometryBundle(tile, grid, 500, 20, {}, graph);
+
+  // Confirm both junctions were created and paired
+  const junctions = bundle.junctions ?? [];
+  assert.equal(junctions.length, 2);
+  const complex = computeMultiJunctionPairHulls(junctions);
+  assert.equal(complex.pairedJunctionIds.size, 2);
+
+  // Connector top triangles around x=[3..8], z=[-2..2] must be in intersections (plain), NEVER in roads (marked)
+  const hasTopTriNear = (buf: RawNonIndexedGeometryData | null | undefined, x0: number, x1: number, z0: number, z1: number) => {
+    if (!buf) return false;
+    const p = buf.positions;
+    for (let i = 0; i < p.length; i += 9) {
+      const ux = p[i + 3] - p[i], uz = p[i + 5] - p[i + 2];
+      const vx = p[i + 6] - p[i], vz = p[i + 8] - p[i + 2];
+      if (Math.abs(ux * vz - uz * vx) < 0.01) continue;
+      const mx = (p[i] + p[i + 3] + p[i + 6]) / 3;
+      const mz = (p[i + 2] + p[i + 5] + p[i + 8]) / 3;
+      if (mx >= x0 && mx <= x1 && mz >= z0 && mz <= z1) return true;
+    }
+    return false;
+  };
+
+  assert.ok(!hasTopTriNear(bundle.roads, 2, 9, -2, 2), 'connector between paired junctions must not have marked road triangles');
+  assert.ok(hasTopTriNear(bundle.intersections, 2, 9, -2, 2), 'connector between paired junctions must render as unmarked asphalt');
+  assert.ok(hasTopTriNear(bundle.roads, 30, 50, -3, 3), 'road outside the complex must retain marked asphalt');
+  assert.ok(!hasTopTriNear(bundle.roadMarkings, 1, 10, -3, 3), 'no crosswalk/stop markings should emit inside the complex');
 });

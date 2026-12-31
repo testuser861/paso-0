@@ -911,9 +911,9 @@ export function emitCornerSidewalkFan(
     }
   }
 
-  // In experimental mode, if every top triangle was clipped/rejected because the corner lies inside road asphalt,
+  // If every top triangle was clipped/rejected because the corner lies inside road asphalt,
   // skip emitting stray vertical curbs or outer skirts across the carriageway.
-  if (hasSelfPoly && emitted === 0) return false;
+  if (emitted === 0) return false;
 
   // Inner curb along corner curve (with dynamic outward-winding guard)
   let vDist = 0;
@@ -925,13 +925,14 @@ export function emitCornerSidewalkFan(
     if (nearWallFn && (nearWallFn(px0, pz0) || nearWallFn(px1, pz1))) continue;
     const nx = 0.5 * (c.outNX[s] + c.outNX[s + 1]);
     const nz = 0.5 * (c.outNZ[s] + c.outNZ[s + 1]);
-    if (hasSelfPoly) {
-      const mx = 0.5 * (px0 + px1) + nx * 0.2;
-      const mz = 0.5 * (pz0 + pz1) + nz * 0.2;
-      if (pointInPolyXZ(mx, mz, selfPoly!.polyX, selfPoly!.polyZ) || hitsRoadOrJunc(mx, mz, 0.1)) {
-        vDist += sl;
-        continue;
-      }
+    const mx = 0.5 * (px0 + px1) + nx * 0.2;
+    const mz = 0.5 * (pz0 + pz1) + nz * 0.2;
+    if (
+      (hasSelfPoly && pointInPolyXZ(mx, mz, selfPoly!.polyX, selfPoly!.polyZ)) ||
+      hitsRoadOrJunc(mx, mz, 0.1)
+    ) {
+      vDist += sl;
+      continue;
     }
     const e0 = evalEdgeY(px0, pz0);
     const e1 = evalEdgeY(px1, pz1);
@@ -962,7 +963,10 @@ export function emitCornerSidewalkFan(
       if (dl < 0.05) continue;
       const midX = 0.5 * (ox0 + ox1);
       const midZ = 0.5 * (oz0 + oz1);
-      if (hasSelfPoly && pointInPolyXZ(midX, midZ, selfPoly!.polyX, selfPoly!.polyZ)) {
+      if (
+        (hasSelfPoly && pointInPolyXZ(midX, midZ, selfPoly!.polyX, selfPoly!.polyZ)) ||
+        hitsRoadOrJunc(midX, midZ, 0.1)
+      ) {
         continue;
       }
       if (

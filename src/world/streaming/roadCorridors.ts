@@ -886,6 +886,8 @@ export function trimOverlappingSameLayerCarriageways(
           // - Symmetric untrimmed halfW ratio with 0 m seam gap (no 12 cm crack)
           // - Allow longitudinal overshoot for parallel sibling legs sharing a junction
           const isStaggeredEnd =
+            k > 0 &&
+            k < pi.count - 1 &&
             sharesAnyJ &&
             dot >= 0.80 &&
             ((s === 0 && t < 0) || (s === pj.count - 2 && t > 1));
