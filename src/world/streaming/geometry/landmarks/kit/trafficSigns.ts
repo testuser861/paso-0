@@ -223,7 +223,7 @@ export function emitTrafficSign(
   const halfH = spec.plateHeightM * 0.5 * scale;
 
   if (spec.plateShape === 'octagon') {
-    emitOrientedDisc(buf, f, pu, plateCenterY, pw, halfW, fu, fw, spec.borderCol, 8, baseY);
+    emitOrientedDisc(buf, f, pu, plateCenterY, pw, halfW, fu, fw, spec.borderCol, 8, baseY, true);
     emitOrientedDisc(buf, f, pu + fu * 0.012 * scale, plateCenterY, pw + fw * 0.012 * scale, halfW * 0.88, fu, fw, spec.primaryCol, 8, baseY);
     // Crisp horizontal lettering bar representing "PARE"
     emitBox(
@@ -242,7 +242,7 @@ export function emitTrafficSign(
   }
 
   if (spec.plateShape === 'disc') {
-    emitOrientedDisc(buf, f, pu, plateCenterY, pw, halfW, fu, fw, spec.borderCol, 12, baseY);
+    emitOrientedDisc(buf, f, pu, plateCenterY, pw, halfW, fu, fw, spec.borderCol, 12, baseY, true);
     emitOrientedDisc(buf, f, pu + fu * 0.012 * scale, plateCenterY, pw + fw * 0.012 * scale, halfW * 0.78, fu, fw, spec.primaryCol, 12, baseY);
     // Central symbol glyph + slash accent for SR-28
     emitBox(
@@ -276,7 +276,7 @@ export function emitTrafficSign(
 
   if (spec.plateShape === 'diamond') {
     // 4-segment oriented disc rotated 45° naturally gives a crisp diamond!
-    emitOrientedDisc(buf, f, pu, plateCenterY, pw, halfW * 1.18, fu, fw, spec.borderCol, 4, baseY);
+    emitOrientedDisc(buf, f, pu, plateCenterY, pw, halfW * 1.18, fu, fw, spec.borderCol, 4, baseY, true);
     emitOrientedDisc(buf, f, pu + fu * 0.012 * scale, plateCenterY, pw + fw * 0.012 * scale, halfW * 1.04, fu, fw, spec.primaryCol, 4, baseY);
     emitBox(
       buf,

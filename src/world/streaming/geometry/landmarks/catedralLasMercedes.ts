@@ -964,13 +964,16 @@ function emitCathedralMonument(
     const minU = Math.min(uIn, uOut);
     const maxU = Math.max(uIn, uOut);
     emitBox(wallsBuf, f, minU, maxU, buryRel, 9.6, naveBackW, -3.2, C_CREAM_WALL, { top: false });
-    // Lean-to clay-tile roof sloping outward from nave (y=11.95) to outer aisle wall (y=9.45)
+    // Lean-to clay-tile roof sloping outward from nave (y=11.95) to outer aisle wall (y=9.45) + underside soffit
     const pIn0 = toWorld(f, uIn, 11.95, naveBackW - 0.15);
     const pIn1 = toWorld(f, uIn, 11.95, -3.0);
     const pOut0 = toWorld(f, uOut + sgn * 0.32, 9.45, naveBackW - 0.15);
     const pOut1 = toWorld(f, uOut + sgn * 0.32, 9.45, -3.0);
     const nSlope = toWorldDir(f, sgn * 2.5, 5.6, 0);
-    pushOrientedFastQuad(roofBuf, pOut0, pOut1, pIn1, pIn0, nSlope, 0, 0, 8, 1.2, sgn > 0 ? C_TERRACOTTA_ROOF : C_TERRACOTTA_DARK);
+    const aisleRoofCol = sgn > 0 ? C_TERRACOTTA_ROOF : C_TERRACOTTA_DARK;
+    pushOrientedFastQuad(roofBuf, pOut0, pOut1, pIn1, pIn0, nSlope, 0, 0, 8, 1.2, aisleRoofCol);
+    const aisleUnderCol: RGB = [aisleRoofCol[0] * 0.62, aisleRoofCol[1] * 0.58, aisleRoofCol[2] * 0.55];
+    pushOrientedFastQuad(roofBuf, pOut1, pOut0, pIn0, pIn1, { x: -nSlope.x, y: -nSlope.y, z: -nSlope.z }, 0, 0, 8, 1.2, aisleUnderCol, 0.72);
     // Side wall cornice strip & rhythmic pilasters + clerestory arched windows
     emitBox(trimBuf, f, uOut + sgn * 0.02 - 0.14, uOut + sgn * 0.02 + 0.14, 9.25, 9.62, naveBackW, -3.2, C_OCHRE_TRIM);
     for (let w = -8.5; w >= -depth + 4; w -= 6.5) {

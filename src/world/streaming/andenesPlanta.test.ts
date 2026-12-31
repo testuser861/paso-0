@@ -893,3 +893,85 @@ test('andenesPlanta: diagonal neighbor border endpoint receives round cap so sid
     assert.ok(dCap >= 3.25, `sidewalk top triangle intruded into diagonal border road cap at (${cx.toFixed(2)}, ${cz.toFixed(2)}), d=${dCap.toFixed(2)} m`);
   }
 });
+
+test('andenesPlanta: hairline quantization cracks (1 mm) and narrow seam gaps (4 cm) between road and junction never emit curb walls across asphalt', () => {
+  const countOpposingCurbSlits = (geom: { positions: Float32Array; normals: Float32Array; colors: Float32Array }): number => {
+    const { positions: p, normals: n, colors: c } = geom;
+    const seen = new Set<string>();
+    const curbs: Array<{ ax: number; az: number; bx: number; bz: number; nx: number; nz: number; yTop: number }> = [];
+    for (let t = 0; t < p.length / 9; t++) {
+      const i = t * 9;
+      const ny = (n[i + 1] + n[i + 4] + n[i + 7]) / 3;
+      if (Math.abs(ny) > 0.2 || c[i] < 0.76) continue; // curb only (0.78), skip outer skirt (0.74)
+      let ax = p[i], az = p[i + 2], bx = p[i + 3], bz = p[i + 5];
+      if (Math.hypot(bx - ax, bz - az) < 1e-4) {
+        bx = p[i + 6];
+        bz = p[i + 8];
+      }
+      if (Math.hypot(bx - ax, bz - az) < 0.25) continue;
+      const k = `${ax.toFixed(3)},${az.toFixed(3)},${bx.toFixed(3)},${bz.toFixed(3)}`;
+      const kr = `${bx.toFixed(3)},${bz.toFixed(3)},${ax.toFixed(3)},${az.toFixed(3)}`;
+      if (seen.has(k) || seen.has(kr)) continue;
+      seen.add(k);
+      curbs.push({ ax, az, bx, bz, nx: n[i], nz: n[i + 2], yTop: Math.max(p[i + 1], p[i + 4], p[i + 7]) });
+    }
+    let slits = 0;
+    for (let a = 0; a < curbs.length; a++) {
+      const ea = curbs[a];
+      const amx = (ea.ax + ea.bx) * 0.5;
+      const amz = (ea.az + ea.bz) * 0.5;
+      for (let b = a + 1; b < curbs.length; b++) {
+        const eb = curbs[b];
+        if (Math.abs(ea.yTop - eb.yTop) > 0.5) continue;
+        if (ea.nx * eb.nx + ea.nz * eb.nz > -0.95) continue;
+        const d = Math.hypot(amx - (eb.ax + eb.bx) * 0.5, amz - (eb.az + eb.bz) * 0.5);
+        if (d <= 0.15) slits++;
+      }
+    }
+    return slits;
+  };
+
+  for (const gapM of [0.001, 0.04]) {
+    // Diagonal road ending at (0, 0) + adjacent junction polygon shifted along the road tangent by gapM.
+    const roadA = makeStraightProfile(501, -20, -6, 0, 0, 3.0, 3, 10, 10);
+    const len = Math.hypot(20, 6);
+    const tx = 20 / len;
+    const tz = 6 / len;
+    const nx = -tz * 3.0;
+    const nz = tx * 3.0;
+    const gx = tx * gapM;
+    const gz = tz * gapM;
+    const endX = 10;
+    const endZ = 3;
+    const roadB = makeStraightProfile(502, endX + gx * 2, endZ + gz * 2, 30, 9, 3.0, 3, 10, 10);
+    const junc: ComputedJunction = {
+      id: `j_seam_${gapM}`,
+      centerX: 5,
+      centerZ: 1.5,
+      surfaceY: 10,
+      polyX: [gx - nx, endX + gx - nx, endX + gx + nx, gx + nx],
+      polyZ: [gz - nz, endZ + gz - nz, endZ + gz + nz, gz + nz],
+      isBridge: false,
+      layer: 0,
+      roadClass: 3,
+      legs: [],
+    } as unknown as ComputedJunction;
+
+    const res = buildAndenesFromPlanta({
+      plantaUnificada: null,
+      profiles: [roadA, roadB],
+      junctions: [junc],
+      tileSizeM: 100,
+      sidewalkWidthM: 2.0,
+      sidewalkCurbHeightM: 0.29,
+    });
+    assert.ok(res.geometry);
+    checkValidMesh(res.geometry);
+    assert.equal(
+      countOpposingCurbSlits(res.geometry),
+      0,
+      `expected zero opposing curb slits across road/junction seam for gap=${gapM}m`
+    );
+  }
+});
+

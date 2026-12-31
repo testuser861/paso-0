@@ -261,6 +261,27 @@ export function emitCurbRamp(
     0,
     sideCol
   );
+  // Back vertical face (w0) and bottom face closing the wedge
+  pushArchQuad(
+    buf,
+    toWorld(f, u1, yLow, w0, baseY),
+    toWorld(f, u0, yLow, w0, baseY),
+    toWorld(f, u0, yHigh, w0, baseY),
+    toWorld(f, u1, yHigh, w0, baseY),
+    toWorldDir(f, 0, 0, -1),
+    0, 0, 1, 1,
+    sideCol
+  );
+  pushArchQuad(
+    buf,
+    toWorld(f, u0, yLow, w0, baseY),
+    toWorld(f, u1, yLow, w0, baseY),
+    toWorld(f, u1, yLow, w1, baseY),
+    toWorld(f, u0, yLow, w1, baseY),
+    { x: 0, y: -1, z: 0 },
+    0, 0, 1, 1,
+    sideCol
+  );
 }
 
 export interface SlopeAdaptedStairSpec {

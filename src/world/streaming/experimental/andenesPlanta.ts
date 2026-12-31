@@ -25,6 +25,10 @@ const SW_DEFAULT_BRIDGE_PARAPET_THICKNESS_M = 0.26;
 const SW_OFFSET_MARGIN_M = 24;
 const SW_MIN_HALF_WIDTH_M = 1.5;
 const SW_CLEAN_TOLERANCE_MM = 15; // 1.5 cm cleanup (keeps curb flush for zero I3 overlap)
+// Morphological close radius for the asphalt subtraction mask: heals sub-mm to ~9 cm
+// road/junction quantization cracks and razor-thin parallel seam slits without eroding sidewalks.
+const SW_ASPHALT_CLOSE_MM = 45;
+const SW_ASPHALT_CLOSE_MITER_LIMIT = 4.0;
 const SW_MAX_EDGE_SUBDIV_M = 4.0;
 const SW_CELL_SIZE_M = 16; // World-aligned grid cell size (fast clipping; Lawson flip keeps diagonals short)
 const SW_SEAM_GRID_M = 4.0; // Fixed world grid station spacing along cell borders (prevents T-junctions)
@@ -2052,9 +2056,10 @@ export function computeAndenesPlantaPolygonsMm(input: BuildAndenesPlantaInput): 
     // 5. Subtract full asphalt union + taper/mouth exclusion masks within this vertical band only.
     const bandUnion = unionPathsToPaths(combinedBandInputs);
     if (bandUnion.length === 0) continue;
-    const subtractAll = unionPathsToPaths(
+    const subtractRaw = unionPathsToPaths(
       exclusionMasks.length > 0 ? fullAsphaltPaths.concat(exclusionMasks) : fullAsphaltPaths
     );
+    const subtractAll = closeAsphaltSubtractMask(subtractRaw, SW_ASPHALT_CLOSE_MM);
     const diffPaths = subtractAll.length > 0
       ? clipperDifferencePaths(bandUnion, subtractAll)
       : bandUnion;
@@ -2074,6 +2079,20 @@ export function computeAndenesPlantaPolygonsMm(input: BuildAndenesPlantaInput): 
     }
   }
   return nested;
+}
+
+/**
+ * Morphologically closes the asphalt subtraction mask (inflate +r, deflate -r) and unions
+ * it with the original mask so it strictly remains a superset of the asphalt while healing
+ * hairline rounding cracks and narrow seam slits between adjacent road/junction polygons.
+ */
+function closeAsphaltSubtractMask(paths: IntPath[], radiusMm: number): IntPath[] {
+  if (paths.length === 0 || radiusMm <= 0) return paths;
+  const expanded = clipperInflatePaths(paths, radiusMm, SW_ASPHALT_CLOSE_MITER_LIMIT, 80);
+  if (expanded.length === 0) return paths;
+  const closed = clipperInflatePaths(expanded, -radiusMm, SW_ASPHALT_CLOSE_MITER_LIMIT, 80);
+  if (closed.length === 0) return paths;
+  return unionPathsToPaths(paths.concat(closed));
 }
 
 export interface SymmetricBorderSeamFieldInput {

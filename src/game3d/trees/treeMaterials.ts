@@ -602,9 +602,19 @@ ${TREE_LAMP_MAP_DECL_GLSL}`
                  float lodF1 = smoothstep(uLod1FadeStart, uLod1Dist, vLodCamDist);
                  if (lodU >= lodF0 || lodU < lodF1) discard;`
           }
-          if (vIsLeaf > 0.5) {
-            #include <alphatest_fragment>
-          }
+          #ifdef USE_ALPHATEST
+            #ifdef ALPHA_TO_COVERAGE
+              float leafAlphaFw = fwidth(diffuseColor.a);
+              if (vIsLeaf > 0.5) {
+                diffuseColor.a = smoothstep(alphaTest, alphaTest + max(leafAlphaFw, 1e-4), diffuseColor.a);
+                if (diffuseColor.a == 0.0) discard;
+              }
+            #else
+              if (vIsLeaf > 0.5) {
+                #include <alphatest_fragment>
+              }
+            #endif
+          #endif
           `
         )
         .replace(

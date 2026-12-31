@@ -34,6 +34,7 @@ Todos los edificios remodelados comparten un kit de piezas reutilizables bajo `s
 | `kit/roadDetails.ts` | Resaltos parabólicos, pasos cebra, cajas amarillas y estoperoles. |
 | `kit/buildingRules.ts` | Reglas de ubicación de elementos de edificios/casas según tipología, OSM y Google 2.5D. |
 | `kit/catalog.ts` | Catálogo unificado de ubicación típica (`ASSET_PLACEMENT_CATALOG`) para futuros algoritmos. |
+| `kit/integrity.ts` | Validador de estanqueidad (`auditBufferIntegrity`): detecta NaN, normales inválidas, triángulos degenerados y aristas abiertas (tapas/bases faltantes o costuras desconectadas). |
 | `kit/index.ts` | Exportación unificada del kit. |
 
 > **Guía ampliada de almacenamiento, reglas de ubicación y vegetación desde imagen:**
@@ -138,10 +139,11 @@ Incrementa `GEOMETRY_GENERATOR_VERSION` (+1) en `src/world/streaming/geometryCac
 
 1. **Holgura vial**: mide la distancia desde cada cuerpo/cornisa/escalinata del modelo hasta cada vía cercana usando `widthM * 0.5`. Ninguna vía vehicular debe quedar invadida.
 2. **Apoyo en terreno**: confirma que `floorY` deja los accesos visibles y `buryY` cubre todas las esquinas sin flotar.
-3. **Geometría válida**: ejecuta `buildTileNearGeometryBundle` y `buildTileMidGeometryBundle` sobre el tile y verifica:
+3. **Geometría válida y estanca (sin gaps ni tapas abiertas)**: las primitivas de `kit/` (`emitBox`, `emitFastBox`, `emitPolygonDrum`, `emitOctagonalDrum`, `emitFastOctagonalDrum`, `emitPitchedRoof*`, `emitLeanToRoofU`) cierran sus caras inferiores/superiores por defecto y comparten anillos de vértices exactos. Solo desactiva `capBottom`/`bottom` cuando una pieza esté enterrada o tenga un plafón interior propio. Ejecuta `auditBufferIntegrity` (o `buildTileNearGeometryBundle` / `buildTileMidGeometryBundle`) y verifica:
    - `nan === 0`
    - `badNormals === 0`
-   - Cantidad de vértices razonable (especialmente `trim` sin afectar a edificios vecinos).
+   - `degenerateTriCount === 0`
+   - En primitivas sólidas, `openBoundaryEdges === 0`.
 4. **Registro en catálogo**: comprueba con `isRemodeledLandmarkOsmId(<osmId>)` que el monumento coincide en `places_catalog.json.gz`.
 5. **Compilación y tipos**: ejecuta build y `tsc --noEmit` sin errores.
 6. **Servidor actualizado**: reinicia el servidor de desarrollo para servir el nuevo bundle en `dist/` y recarga el tile en el navegador para la revisión visual final (comparando con las fotos de referencia).

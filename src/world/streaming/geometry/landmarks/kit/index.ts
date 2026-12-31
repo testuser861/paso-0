@@ -16,6 +16,7 @@
  * - `roadDetails.ts`     : Speed humps, zebra crossings, yellow grid boxes, road studs
  * - `buildingRules.ts`   : Building/house archetype & element placement rules (OSM + Google 2.5D)
  * - `catalog.ts`         : Unified placement catalog for future map-fill & bake algorithms
+ * - `integrity.ts`       : Watertightness & half-edge integrity validator for landmark buffers
  */
 export * from './core';
 export * from './openings';
@@ -28,3 +29,4 @@ export * from './sidewalkDetails';
 export * from './roadDetails';
 export * from './buildingRules';
 export * from './catalog';
+export * from './integrity';

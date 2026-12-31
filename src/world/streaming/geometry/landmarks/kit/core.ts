@@ -241,6 +241,10 @@ export function emitBox(
   const wu = (maxU - minU) * s;
   const ww = (maxW - minW) * s;
 
+  if (maxU - minU < 1e-6 || maxY - minY < 1e-6 || maxW - minW < 1e-6) {
+    return;
+  }
+
   const p000 = toWorld(f, minU, minY, minW, baseY);
   const p100 = toWorld(f, maxU, minY, minW, baseY);
   const p101 = toWorld(f, maxU, minY, maxW, baseY);
@@ -257,12 +261,13 @@ export function emitBox(
   if (opts?.top !== false) {
     pushArchQuad(buf, p011, p111, p110, p010, { x: 0, y: 1, z: 0 }, 0, 0, wu, ww, col, 1, 1, styleNorm, seed);
   }
-  if (opts?.bottom === true) {
-    pushArchQuad(buf, p000, p100, p101, p001, { x: 0, y: -1, z: 0 }, 0, 0, wu, ww, col, 0.85, 0.85, styleNorm, seed);
+  // Watertight by default: only omit the underside when explicitly buried (`bottom: false`).
+  if (opts?.bottom !== false) {
+    pushArchQuad(buf, p000, p100, p101, p001, { x: 0, y: -1, z: 0 }, 0, 0, wu, ww, col, aoBot * 0.85, aoBot * 0.85, styleNorm, seed);
   }
 }
 
-/** Emits a lightweight box into a `FastLayerBuffer` (terrace slabs & mid/far LOD). */
+/** Emits a lightweight watertight box into a `FastLayerBuffer` (terrace slabs & mid/far LOD). */
 export function emitFastBox(
   buf: FastLayerBuffer,
   f: LandmarkLocalFrame,
@@ -274,7 +279,8 @@ export function emitFastBox(
   w1: number,
   col: RGB,
   topCol: RGB = col,
-  baseY = f.floorY
+  baseY = f.floorY,
+  bottom = true
 ): void {
   const minU = Math.min(u0, u1);
   const maxU = Math.max(u0, u1);
@@ -282,6 +288,9 @@ export function emitFastBox(
   const maxW = Math.max(w0, w1);
   const minY = Math.min(y0, y1);
   const maxY = Math.max(y0, y1);
+  if (maxU - minU < 1e-6 || maxY - minY < 1e-6 || maxW - minW < 1e-6) {
+    return;
+  }
 
   const p000 = toWorld(f, minU, minY, minW, baseY);
   const p100 = toWorld(f, maxU, minY, minW, baseY);
@@ -297,6 +306,9 @@ export function emitFastBox(
   pushOrientedFastQuad(buf, p101, p100, p110, p111, toWorldDir(f, 1, 0, 0), 0, 0, 1, 1, col);
   pushOrientedFastQuad(buf, p000, p001, p011, p010, toWorldDir(f, -1, 0, 0), 0, 0, 1, 1, col);
   pushOrientedFastQuad(buf, p011, p111, p110, p010, { x: 0, y: 1, z: 0 }, 0, 0, 1, 1, topCol);
+  if (bottom) {
+    pushOrientedFastQuad(buf, p000, p100, p101, p001, { x: 0, y: -1, z: 0 }, 0, 0, 1, 1, col);
+  }
 }
 
 /** Emits a crisp flat-shaded quad/panel sitting proud on a front (+w) wall face. */
@@ -349,7 +361,7 @@ export function emitFrontArch(
   }
 }
 
-/** Emits a round disc facing any cardinal outward horizontal direction (clock dials, oculus vents, rose windows). */
+/** Emits a round disc facing any cardinal outward horizontal direction (clock dials, oculus vents, rose windows, traffic signs). */
 export function emitOrientedDisc(
   buf: ArchLayerBuffer,
   f: LandmarkLocalFrame,
@@ -361,23 +373,216 @@ export function emitOrientedDisc(
   dw: number,
   col: RGB,
   segs = 8,
-  baseY = f.floorY
+  baseY = f.floorY,
+  doubleSided = false
 ): void {
   const n = toWorldDir(f, du, 0, dw);
+  const nBack: Vec3 = { x: -n.x, y: -n.y, z: -n.z };
   const tLen = Math.hypot(du, dw) || 1;
   const tu = -dw / tLen;
   const tw = du / tLen;
   const center = toWorld(f, cu, cy, cw, baseY);
+  const ring: Vec3[] = [];
   for (let i = 0; i < segs; i++) {
-    const a0 = (i / segs) * Math.PI * 2;
-    const a1 = ((i + 1) / segs) * Math.PI * 2;
-    const p0 = toWorld(f, cu + tu * Math.cos(a0) * radius, cy + Math.sin(a0) * radius, cw + tw * Math.cos(a0) * radius, baseY);
-    const p1 = toWorld(f, cu + tu * Math.cos(a1) * radius, cy + Math.sin(a1) * radius, cw + tw * Math.cos(a1) * radius, baseY);
+    const a = (i / segs) * Math.PI * 2;
+    ring.push(
+      toWorld(
+        f,
+        cu + tu * Math.cos(a) * radius,
+        cy + Math.sin(a) * radius,
+        cw + tw * Math.cos(a) * radius,
+        baseY
+      )
+    );
+  }
+  for (let i = 0; i < segs; i++) {
+    const p0 = ring[i];
+    const p1 = ring[(i + 1) % segs];
     pushArchTri(buf, center, p0, p1, n, 0.5, 0.5, 0, 0, 1, 1, col);
+    if (doubleSided) {
+      pushArchTri(buf, center, p1, p0, nBack, 0.5, 0.5, 1, 1, 0, 0, col);
+    }
   }
 }
 
-/** Emits an octagonal prism drum (rotated by PI/8 so cardinal faces align with +/-u and +/-w). */
+export interface EmitPolygonDrumOptions {
+  /** Emit top cap when `rTop > 0.01` (default `true` for watertight solids). */
+  capTop?: boolean;
+  /** Emit bottom cap when `rBot > 0.01` (default `true` so overhangs never show hollow gaps from below). */
+  capBottom?: boolean;
+  /** Rotation offset in radians (e.g. `Math.PI / 8` aligns octagonal flat faces with +/-u, +/-w). */
+  angleOffset?: number;
+  /** Optional override color for top cap. */
+  capTopCol?: RGB;
+  /** Optional override color for bottom cap. */
+  capBottomCol?: RGB;
+  baseY?: number;
+  styleNorm?: number;
+  seed?: number;
+  uvScale?: number;
+  aoBot?: number;
+  aoTop?: number;
+}
+
+/**
+ * Emits a watertight N-sided prism, frustum, or cone into an `ArchLayerBuffer`.
+ * Precomputes shared bottom/top vertex rings so adjacent faces and caps share bit-exact
+ * coordinates with zero floating-point seam cracks at `0`/`2π`.
+ */
+export function emitPolygonDrum(
+  buf: ArchLayerBuffer,
+  f: LandmarkLocalFrame,
+  cu: number,
+  cw: number,
+  segs: number,
+  rBot: number,
+  rTop: number,
+  y0: number,
+  y1: number,
+  col: RGB,
+  colAlt: RGB = col,
+  opts: EmitPolygonDrumOptions = {}
+): void {
+  if (segs < 3) return;
+  const minY = Math.min(y0, y1);
+  const maxY = Math.max(y0, y1);
+  const dy = maxY - minY;
+  if (dy < 1e-6) return;
+  const baseRBot = y0 <= y1 ? rBot : rTop;
+  const baseRTop = y0 <= y1 ? rTop : rBot;
+  const baseY = opts.baseY ?? f.floorY;
+  const angleOffset = opts.angleOffset ?? 0;
+  const capTop = opts.capTop !== false;
+  const capBottom = opts.capBottom !== false;
+  const styleNorm = opts.styleNorm ?? STYLE_STUCCO;
+  const seed = opts.seed ?? DEFAULT_MAT_SEED;
+  const uvScale = opts.uvScale ?? 0.14;
+  const aoBot = opts.aoBot ?? 0.9;
+  const aoTop = opts.aoTop ?? 1.0;
+
+  const dr = baseRBot - baseRTop;
+  const nLen = Math.hypot(dy, dr) || 1;
+  const nUp: Vec3 = { x: 0, y: 1, z: 0 };
+  const nDown: Vec3 = { x: 0, y: -1, z: 0 };
+
+  // Precompute shared rings so vertex `i` and `(i+1)%segs` are bit-identical across the seam.
+  const botRing: Vec3[] = [];
+  const topRing: Vec3[] = [];
+  const angles: number[] = [];
+  for (let i = 0; i < segs; i++) {
+    const a = (i / segs) * Math.PI * 2 + angleOffset;
+    angles.push(a);
+    const ca = Math.cos(a);
+    const sa = Math.sin(a);
+    botRing.push(toWorld(f, cu + ca * baseRBot, minY, cw + sa * baseRBot, baseY));
+    topRing.push(toWorld(f, cu + ca * baseRTop, maxY, cw + sa * baseRTop, baseY));
+  }
+
+  const topC = capTop && baseRTop > 0.01 ? toWorld(f, cu, maxY, cw, baseY) : null;
+  const botC = capBottom && baseRBot > 0.01 ? toWorld(f, cu, minY, cw, baseY) : null;
+  const topCapCol = opts.capTopCol ?? col;
+  const botCapCol = opts.capBottomCol ?? colAlt;
+
+  for (let i = 0; i < segs; i++) {
+    const j = (i + 1) % segs;
+    const am = angles[i] + Math.PI / segs;
+    const p00 = botRing[i];
+    const p10 = botRing[j];
+    const p11 = topRing[j];
+    const p01 = topRing[i];
+    const n = toWorldDir(f, Math.cos(am) * (dy / nLen), dr / nLen, Math.sin(am) * (dy / nLen));
+    const sideCol = i % 2 === 0 ? col : colAlt;
+    pushArchQuad(buf, p00, p10, p11, p01, n, 0, 0, 0.5, dy * uvScale, sideCol, aoBot, aoTop, styleNorm, seed);
+    if (topC) {
+      pushArchTri(buf, topC, p01, p11, nUp, 0.5, 0.5, 0, 0, 1, 0, topCapCol, 1, 1, 1, styleNorm, seed);
+    }
+    if (botC) {
+      pushArchTri(buf, botC, p10, p00, nDown, 0.5, 0.5, 1, 0, 0, 0, botCapCol, 0.84, 0.84, 0.84, styleNorm, seed);
+    }
+  }
+}
+
+/**
+ * Emits a watertight N-sided prism, frustum, or cone into a `FastLayerBuffer` (roofs & mid/far LOD).
+ */
+export function emitFastPolygonDrum(
+  buf: FastLayerBuffer,
+  f: LandmarkLocalFrame,
+  cu: number,
+  cw: number,
+  segs: number,
+  rBot: number,
+  rTop: number,
+  y0: number,
+  y1: number,
+  col: RGB,
+  colAlt: RGB = col,
+  opts: {
+    capTop?: boolean;
+    capBottom?: boolean;
+    angleOffset?: number;
+    capTopCol?: RGB;
+    capBottomCol?: RGB;
+    baseY?: number;
+  } = {}
+): void {
+  if (segs < 3) return;
+  const minY = Math.min(y0, y1);
+  const maxY = Math.max(y0, y1);
+  const dy = maxY - minY;
+  if (dy < 1e-6) return;
+  const baseRBot = y0 <= y1 ? rBot : rTop;
+  const baseRTop = y0 <= y1 ? rTop : rBot;
+  const baseY = opts.baseY ?? f.floorY;
+  const angleOffset = opts.angleOffset ?? 0;
+  const capTop = opts.capTop !== false;
+  const capBottom = opts.capBottom !== false;
+
+  const dr = baseRBot - baseRTop;
+  const nLen = Math.hypot(dy, dr) || 1;
+  const nUp: Vec3 = { x: 0, y: 1, z: 0 };
+  const nDown: Vec3 = { x: 0, y: -1, z: 0 };
+
+  const botRing: Vec3[] = [];
+  const topRing: Vec3[] = [];
+  const angles: number[] = [];
+  for (let i = 0; i < segs; i++) {
+    const a = (i / segs) * Math.PI * 2 + angleOffset;
+    angles.push(a);
+    const ca = Math.cos(a);
+    const sa = Math.sin(a);
+    botRing.push(toWorld(f, cu + ca * baseRBot, minY, cw + sa * baseRBot, baseY));
+    topRing.push(toWorld(f, cu + ca * baseRTop, maxY, cw + sa * baseRTop, baseY));
+  }
+
+  const topC = capTop && baseRTop > 0.01 ? toWorld(f, cu, maxY, cw, baseY) : null;
+  const botC = capBottom && baseRBot > 0.01 ? toWorld(f, cu, minY, cw, baseY) : null;
+  const topCapCol = opts.capTopCol ?? col;
+  const botCapCol = opts.capBottomCol ?? colAlt;
+
+  for (let i = 0; i < segs; i++) {
+    const j = (i + 1) % segs;
+    const am = angles[i] + Math.PI / segs;
+    const p00 = botRing[i];
+    const p10 = botRing[j];
+    const p11 = topRing[j];
+    const p01 = topRing[i];
+    const n = toWorldDir(f, Math.cos(am) * (dy / nLen), dr / nLen, Math.sin(am) * (dy / nLen));
+    pushOrientedFastQuad(buf, p00, p10, p11, p01, n, 0, 0, 1, 1, i % 2 === 0 ? col : colAlt);
+    if (topC) {
+      pushOrientedFastTri(buf, topC, p01, p11, nUp, 0.5, 0.5, 0, 0, 1, 0, topCapCol);
+    }
+    if (botC) {
+      pushOrientedFastTri(buf, botC, p10, p00, nDown, 0.5, 0.5, 1, 0, 0, 0, botCapCol);
+    }
+  }
+}
+
+/**
+ * Emits a watertight octagonal prism drum (rotated by PI/8 so cardinal faces align with +/-u and +/-w).
+ * Both `capTop` and `capBottom` default to `true` so overhanging cornices, counter slabs, and domes
+ * never expose hollow gaps from below.
+ */
 export function emitOctagonalDrum(
   buf: ArchLayerBuffer,
   f: LandmarkLocalFrame,
@@ -389,34 +594,22 @@ export function emitOctagonalDrum(
   y1: number,
   col: RGB,
   colAlt: RGB = col,
-  capTop = false,
-  baseY = f.floorY
+  capTop = true,
+  baseY = f.floorY,
+  capBottom = true
 ): void {
-  const segs = 8;
-  const dy = y1 - y0;
-  const dr = rBot - rTop;
-  const nLen = Math.hypot(dy, dr) || 1;
-  for (let i = 0; i < segs; i++) {
-    const a0 = (i / segs) * Math.PI * 2 + Math.PI / segs;
-    const a1 = ((i + 1) / segs) * Math.PI * 2 + Math.PI / segs;
-    const am = (a0 + a1) * 0.5;
-    const c0 = Math.cos(a0);
-    const s0 = Math.sin(a0);
-    const c1 = Math.cos(a1);
-    const s1 = Math.sin(a1);
-    const p00 = toWorld(f, cu + c0 * rBot, y0, cw + s0 * rBot, baseY);
-    const p10 = toWorld(f, cu + c1 * rBot, y0, cw + s1 * rBot, baseY);
-    const p11 = toWorld(f, cu + c1 * rTop, y1, cw + s1 * rTop, baseY);
-    const p01 = toWorld(f, cu + c0 * rTop, y1, cw + s0 * rTop, baseY);
-    const n = toWorldDir(f, Math.cos(am) * (dy / nLen), dr / nLen, Math.sin(am) * (dy / nLen));
-    pushArchQuad(buf, p00, p10, p11, p01, n, 0, 0, 0.5, dy * 0.14, i % 2 === 0 ? col : colAlt, 0.9, 1.0);
-    if (capTop) {
-      const topC = toWorld(f, cu, y1, cw, baseY);
-      pushArchTri(buf, topC, p01, p11, { x: 0, y: 1, z: 0 }, 0.5, 0.5, 0, 0, 1, 0, col);
-    }
-  }
+  emitPolygonDrum(buf, f, cu, cw, 8, rBot, rTop, y0, y1, col, colAlt, {
+    capTop,
+    capBottom,
+    angleOffset: Math.PI / 8,
+    baseY,
+  });
 }
 
+/**
+ * Emits a watertight octagonal prism/cone into a `FastLayerBuffer` (roofs & mid/far LOD).
+ * Both `capTop` and `capBottom` default to `true` so overhanging roofs never vanish from below.
+ */
 export function emitFastOctagonalDrum(
   buf: FastLayerBuffer,
   f: LandmarkLocalFrame,
@@ -428,26 +621,14 @@ export function emitFastOctagonalDrum(
   y1: number,
   col: RGB,
   colAlt: RGB = col,
-  capTop = false,
-  baseY = f.floorY
+  capTop = true,
+  baseY = f.floorY,
+  capBottom = true
 ): void {
-  const segs = 8;
-  const dy = y1 - y0;
-  const dr = rBot - rTop;
-  const nLen = Math.hypot(dy, dr) || 1;
-  for (let i = 0; i < segs; i++) {
-    const a0 = (i / segs) * Math.PI * 2 + Math.PI / segs;
-    const a1 = ((i + 1) / segs) * Math.PI * 2 + Math.PI / segs;
-    const am = (a0 + a1) * 0.5;
-    const p00 = toWorld(f, cu + Math.cos(a0) * rBot, y0, cw + Math.sin(a0) * rBot, baseY);
-    const p10 = toWorld(f, cu + Math.cos(a1) * rBot, y0, cw + Math.sin(a1) * rBot, baseY);
-    const p11 = toWorld(f, cu + Math.cos(a1) * rTop, y1, cw + Math.sin(a1) * rTop, baseY);
-    const p01 = toWorld(f, cu + Math.cos(a0) * rTop, y1, cw + Math.sin(a0) * rTop, baseY);
-    const n = toWorldDir(f, Math.cos(am) * (dy / nLen), dr / nLen, Math.sin(am) * (dy / nLen));
-    pushOrientedFastQuad(buf, p00, p10, p11, p01, n, 0, 0, 1, 1, i % 2 === 0 ? col : colAlt);
-    if (capTop) {
-      const topC = toWorld(f, cu, y1, cw, baseY);
-      pushOrientedFastTri(buf, topC, p01, p11, { x: 0, y: 1, z: 0 }, 0.5, 0.5, 0, 0, 1, 0, col);
-    }
-  }
+  emitFastPolygonDrum(buf, f, cu, cw, 8, rBot, rTop, y0, y1, col, colAlt, {
+    capTop,
+    capBottom,
+    angleOffset: Math.PI / 8,
+    baseY,
+  });
 }

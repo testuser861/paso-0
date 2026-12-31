@@ -1446,3 +1446,119 @@ test('guayacanes stay separated by at least GUAYACAN_MIN_SPACING_M within tiles,
     }
   }
 });
+
+test('growing LOD0, LOD1, and LOD1-shadow instanced pools preserves shared base geometry buffers', () => {
+  const ts = new TreeSystem();
+  const root = ts.root;
+
+  // Track wrapper geometries for every model before pool growth occurs
+  const initialMeshes = new Map<string, THREE.InstancedMesh>();
+  const sharedAttrsBefore = new Map<string, { attrs: Record<string, THREE.BufferAttribute | THREE.InterleavedBufferAttribute>; index: THREE.BufferAttribute | null }>();
+  const disposedSnapshots: Array<{ name: string; remainingAttrs: string[]; hasIndex: boolean }> = [];
+
+  for (let m = 0; m < TREE_MODEL_COUNT; m++) {
+    for (const prefix of ['tree-lod0-', 'tree-lod1-', 'tree-lod1-shadow-']) {
+      const name = `${prefix}${m}`;
+      const mesh = root.getObjectByName(name) as THREE.InstancedMesh | undefined;
+      assert.ok(mesh, `Expected pool mesh ${name}`);
+      initialMeshes.set(name, mesh);
+      const geo = mesh.geometry;
+      const attrs: Record<string, THREE.BufferAttribute | THREE.InterleavedBufferAttribute> = {};
+      for (const k of Object.keys(geo.attributes)) {
+        if (k !== 'aLodSeed') attrs[k] = geo.attributes[k];
+      }
+      sharedAttrsBefore.set(name, { attrs, index: geo.index });
+      geo.addEventListener('dispose', () => {
+        disposedSnapshots.push({
+          name,
+          remainingAttrs: Object.keys(geo.attributes),
+          hasIndex: geo.index !== null,
+        });
+      });
+    }
+  }
+
+  // Register enough single-species trees across LOD0, LOD1, and shadow ranges to force all three pools to grow
+  const trees: TileTreeInput[] = [];
+  const lod0RingR = Math.max(8, TREE_LOD0_FADE_START_M * 0.5);
+  const lod1RingR = (TREE_LOD0_DIST_M + TREE_LOD1_FADE_START_M) * 0.5;
+  for (let i = 0; i < 320; i++) {
+    const a = (i / 320) * Math.PI * 2;
+    trees.push({
+      x: Math.cos(a) * lod0RingR,
+      y: 0,
+      z: Math.sin(a) * lod0RingR,
+      scale: 1,
+      isPalm: true,
+      rotY: i * 0.37,
+      colorIdx: i % 4,
+    });
+  }
+  for (let i = 0; i < 600; i++) {
+    const a = (i / 600) * Math.PI * 2;
+    const r = Math.min(TREE_SHADOW_DIST_M - 5, lod1RingR) + (i % 5) * 1.5;
+    trees.push({
+      x: Math.cos(a) * r,
+      y: 0,
+      z: Math.sin(a) * r,
+      scale: 1,
+      isPalm: true,
+      rotY: i * 0.51,
+      colorIdx: i % 4,
+    });
+  }
+  ts.registerTile('grow-test', 0, 0, trees);
+
+  const cam = new THREE.PerspectiveCamera(55, 16 / 9, 0.5, 4000);
+  cam.position.set(0, 12, 0);
+  cam.lookAt(lod1RingR, 0, 0);
+  cam.updateMatrixWorld();
+  // Force full-circle visibility by updating twice from opposite headings or verifying growth happened
+  ts.update(cam, 1000, true);
+  cam.lookAt(-lod1RingR, 0, 0);
+  cam.updateMatrixWorld();
+  ts.update(cam, 2000, true);
+
+  assert.ok(disposedSnapshots.length > 0, 'Expected at least one instanced pool mesh to grow and dispose its old wrapper');
+
+  // Every disposed wrapper must have detached all shared vertex attributes and index before geo.dispose()
+  for (const snap of disposedSnapshots) {
+    assert.deepEqual(
+      snap.remainingAttrs,
+      ['aLodSeed'],
+      `${snap.name} disposed wrapper while still referencing shared attributes: ${snap.remainingAttrs.join(', ')}`
+    );
+    assert.equal(snap.hasIndex, false, `${snap.name} disposed wrapper while still referencing shared index buffer`);
+  }
+
+  // Verify surviving sibling meshes still share the exact original attribute and index references
+  let grownLod1OrShadow = 0;
+  for (let m = 0; m < TREE_MODEL_COUNT; m++) {
+    for (const prefix of ['tree-lod0-', 'tree-lod1-', 'tree-lod1-shadow-']) {
+      const name = `${prefix}${m}`;
+      const oldMesh = initialMeshes.get(name)!;
+      const curMesh = root.getObjectByName(name) as THREE.InstancedMesh | undefined;
+      assert.ok(curMesh, `Expected live mesh ${name} after growth`);
+      if (curMesh !== oldMesh && (prefix === 'tree-lod1-' || prefix === 'tree-lod1-shadow-')) {
+        grownLod1OrShadow++;
+      }
+      const before = sharedAttrsBefore.get(name)!;
+      for (const [k, attr] of Object.entries(before.attrs)) {
+        assert.equal(
+          curMesh.geometry.attributes[k],
+          attr,
+          `${name} attribute ${k} reference changed after pool growth`
+        );
+      }
+      assert.equal(curMesh.geometry.index, before.index, `${name} index reference changed after pool growth`);
+    }
+  }
+  assert.ok(grownLod1OrShadow > 0, 'Expected at least one LOD1 or LOD1-shadow pool to grow during test');
+
+  ts.dispose();
+
+  // Verify dispose() also detached all shared buffers from live wrappers before disposing base geometries
+  const postDisposeSnaps = disposedSnapshots.filter((s) => s.remainingAttrs.length !== 1 || s.remainingAttrs[0] !== 'aLodSeed' || s.hasIndex);
+  assert.equal(postDisposeSnaps.length, 0, `Expected clean wrapper disposal on ts.dispose(), got ${JSON.stringify(postDisposeSnaps)}`);
+});
+

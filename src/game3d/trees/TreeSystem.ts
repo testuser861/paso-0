@@ -297,6 +297,23 @@ function createInstancedGeometryWrapper(baseGeo: THREE.BufferGeometry, lodSeedAt
   return geo;
 }
 
+/**
+ * Disposes a wrapper geometry created by `createInstancedGeometryWrapper` without
+ * deleting the shared vertex/index GPU buffers owned by `baseGeo`. Calling
+ * `wrapper.dispose()` directly invokes `gl.deleteBuffer()` on every shared attribute
+ * while sibling pool meshes (e.g., `tree-lod1-*` when `tree-lod1-shadow-*` grows)
+ * still hold cached VAOs pointing at the deleted buffers, causing them to vanish.
+ */
+function disposeInstancedGeometryWrapper(geo: THREE.BufferGeometry): void {
+  for (const name of Object.keys(geo.attributes)) {
+    if (name !== 'aLodSeed') {
+      geo.deleteAttribute(name);
+    }
+  }
+  geo.setIndex(null);
+  geo.dispose();
+}
+
 function computeRotMat9(
   out: Float32Array,
   idx: number,
@@ -737,7 +754,7 @@ export class TreeSystem {
       this.lod1SeedArrs[modelIdx] = created.seedAttr.array as Float32Array;
     }
     this.root.remove(oldMesh);
-    oldMesh.geometry.dispose();
+    disposeInstancedGeometryWrapper(oldMesh.geometry);
     oldMesh.dispose();
     this.root.add(newMesh);
     state.capacity = newCap;
@@ -763,7 +780,7 @@ export class TreeSystem {
     this.lod1ShadowMatArrs[modelIdx] = newMesh.instanceMatrix.array as Float32Array;
     this.lod1ShadowSeedArrs[modelIdx] = created.seedAttr.array as Float32Array;
     this.root.remove(oldMesh);
-    oldMesh.geometry.dispose();
+    disposeInstancedGeometryWrapper(oldMesh.geometry);
     oldMesh.dispose();
     this.root.add(newMesh);
     state.capacity = newCap;
@@ -2080,17 +2097,17 @@ export class TreeSystem {
     this.totalRegisteredTrees = 0;
     for (const m of this.lod0Meshes) {
       if (!m) continue;
-      m.geometry.dispose();
+      disposeInstancedGeometryWrapper(m.geometry);
       m.dispose();
     }
     for (const m of this.lod1Meshes) {
       if (!m) continue;
-      m.geometry.dispose();
+      disposeInstancedGeometryWrapper(m.geometry);
       m.dispose();
     }
     for (const m of this.lod1ShadowMeshes) {
       if (!m) continue;
-      m.geometry.dispose();
+      disposeInstancedGeometryWrapper(m.geometry);
       m.dispose();
     }
     this.lod2Mesh.dispose();

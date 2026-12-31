@@ -51,6 +51,7 @@ import {
   emitFastBox,
   emitFastOctagonalDrum,
   emitOctagonalDrum,
+  emitPolygonDrum as kitEmitPolygonDrum,
   emitSlopeAdaptedStairFlight,
   pushArchQuad,
   pushArchTri,
@@ -216,7 +217,7 @@ function resolveSideKioskBaseY(f: ParqueFrame, cu: number, cw: number, radius: n
   return { baseY: maxY + GAZEBO_UPHILL_CLEARANCE_M, minY };
 }
 
-/** Emits a generic N-sided tapered cylinder/drum (closed or open top) in the local frame. */
+/** Thin adapter forwarding to shared watertight `kit.emitPolygonDrum` (default `capBottom: true`). */
 function emitPolygonDrum(
   buf: ArchLayerBuffer,
   f: ParqueFrame,
@@ -232,34 +233,17 @@ function emitPolygonDrum(
   capTop: boolean,
   baseY: number,
   angleOffset = 0,
-  capCol?: RGB
+  capCol?: RGB,
+  capBottom = true
 ): void {
-  const nUp: Vec3 = { x: 0, y: 1, z: 0 };
-  const slopeY = (rBot - rTop) / Math.max(0.05, yTop - yBot);
-  for (let i = 0; i < segs; i++) {
-    const a0 = (i / segs) * Math.PI * 2 + angleOffset;
-    const a1 = ((i + 1) / segs) * Math.PI * 2 + angleOffset;
-    const am = (a0 + a1) * 0.5;
-    const nLen = Math.hypot(Math.cos(am), slopeY, Math.sin(am)) || 1;
-    const n = toWorldDir(f, Math.cos(am) / nLen, slopeY / nLen, Math.sin(am) / nLen);
-    const col = i % 2 === 0 ? colA : colB;
-    const b0 = toWorld(f, cu + Math.cos(a0) * rBot, yBot, cw + Math.sin(a0) * rBot, baseY);
-    const b1 = toWorld(f, cu + Math.cos(a1) * rBot, yBot, cw + Math.sin(a1) * rBot, baseY);
-    const t1 = toWorld(f, cu + Math.cos(a1) * rTop, yTop, cw + Math.sin(a1) * rTop, baseY);
-    const t0 = toWorld(f, cu + Math.cos(a0) * rTop, yTop, cw + Math.sin(a0) * rTop, baseY);
-    pushArchQuad(buf, b0, b1, t1, t0, n, 0, 0, 1, 1, col, 0.9, 1.0);
-    if (capTop && rTop > 0.01) {
-      pushArchTri(
-        buf,
-        toWorld(f, cu, yTop, cw, baseY),
-        t1,
-        t0,
-        nUp,
-        0.5, 0.5, 1, 0, 0, 0,
-        capCol ?? colA
-      );
-    }
-  }
+  kitEmitPolygonDrum(buf, f, cu, cw, segs, rBot, rTop, yBot, yTop, colA, colB, {
+    capTop,
+    capBottom,
+    angleOffset,
+    baseY,
+    capTopCol: capCol,
+    capBottomCol: colB,
+  });
 }
 
 /** Emits a scalloped diamond-edged hanging valance (`alero calado`) around all 8 sides of an octagonal eave. */
@@ -286,7 +270,8 @@ function emitOctagonalScallopedValance(
     const u1 = cu + Math.cos(a1) * radius;
     const w1 = cw + Math.sin(a1) * radius;
     const bandDrop = drop * 0.42;
-    // Upper continuous scalloped fascia band (outer + subtle dark underside edge)
+    // Upper continuous scalloped fascia band (outer + dark inner reverse face so no strip vanishes from below)
+    const nInBand = toWorldDir(f, -Math.cos(am), 0, -Math.sin(am));
     pushArchQuad(
       buf,
       toWorld(f, u0, yTop - bandDrop, w0, baseY),
@@ -294,6 +279,14 @@ function emitOctagonalScallopedValance(
       toWorld(f, u1, yTop, w1, baseY),
       toWorld(f, u0, yTop, w0, baseY),
       n, 0, 0, 1, 1, col, 0.9, 1.0
+    );
+    pushArchQuad(
+      buf,
+      toWorld(f, u1, yTop - bandDrop, w1, baseY),
+      toWorld(f, u0, yTop - bandDrop, w0, baseY),
+      toWorld(f, u0, yTop, w0, baseY),
+      toWorld(f, u1, yTop, w1, baseY),
+      nInBand, 0, 0, 1, 1, C_WOOD_DARK, 0.85, 0.92
     );
     // Pointed diamond-tile scallops hanging cleanly around every side (Photos 1, 2, 3)
     for (let t = 0; t < tabsPerSide; t++) {
@@ -528,6 +521,30 @@ function emitFenceRun(
       toWorld(f, u0 - nu, ry + rh, w0 - nw, baseY),
       { x: 0, y: 1, z: 0 }, 0, 0, 1, 1, col
     );
+    pushArchQuad(
+      buf,
+      toWorld(f, u1 + nu, ry, w1 + nw, baseY),
+      toWorld(f, u0 + nu, ry, w0 + nw, baseY),
+      toWorld(f, u0 - nu, ry, w0 - nw, baseY),
+      toWorld(f, u1 - nu, ry, w1 - nw, baseY),
+      { x: 0, y: -1, z: 0 }, 0, 0, 1, 1, col
+    );
+    pushArchQuad(
+      buf,
+      toWorld(f, u0 - nu, ry, w0 - nw, baseY),
+      toWorld(f, u0 + nu, ry, w0 + nw, baseY),
+      toWorld(f, u0 + nu, ry + rh, w0 + nw, baseY),
+      toWorld(f, u0 - nu, ry + rh, w0 - nw, baseY),
+      toWorldDir(f, -tu, 0, -tw), 0, 0, 1, 1, col
+    );
+    pushArchQuad(
+      buf,
+      toWorld(f, u1 + nu, ry, w1 + nw, baseY),
+      toWorld(f, u1 - nu, ry, w1 - nw, baseY),
+      toWorld(f, u1 - nu, ry + rh, w1 - nw, baseY),
+      toWorld(f, u1 + nu, ry + rh, w1 + nw, baseY),
+      toWorldDir(f, tu, 0, tw), 0, 0, 1, 1, col
+    );
   };
   emitSegmentRail(yBot + 0.14, 0.045);
   emitSegmentRail(yBot + height * 0.62, 0.036); // mid decorative scroll bar (Photo 2)
@@ -604,6 +621,30 @@ function emitGeometricBalustrade(
       toWorld(f, bu - nu, yb, bw - nw, baseY),
       toWorld(f, au - nu, yb, aw - nw, baseY),
       nUp, 0, 0, 1, 1, col
+    );
+    pushArchQuad(
+      buf,
+      toWorld(f, bu + nu, ya, bw + nw, baseY),
+      toWorld(f, au + nu, ya, aw + nw, baseY),
+      toWorld(f, au - nu, ya, aw - nw, baseY),
+      toWorld(f, bu - nu, ya, bw - nw, baseY),
+      { x: 0, y: -1, z: 0 }, 0, 0, 1, 1, col
+    );
+    pushArchQuad(
+      buf,
+      toWorld(f, au - nu, ya, aw - nw, baseY),
+      toWorld(f, au + nu, ya, aw + nw, baseY),
+      toWorld(f, au + nu, yb, aw + nw, baseY),
+      toWorld(f, au - nu, yb, aw - nw, baseY),
+      toWorldDir(f, -tu, 0, -tw), 0, 0, 1, 1, col
+    );
+    pushArchQuad(
+      buf,
+      toWorld(f, bu + nu, ya, bw + nw, baseY),
+      toWorld(f, bu - nu, ya, bw - nw, baseY),
+      toWorld(f, bu - nu, yb, bw - nw, baseY),
+      toWorld(f, bu + nu, yb, bw + nw, baseY),
+      toWorldDir(f, tu, 0, tw), 0, 0, 1, 1, col
     );
   };
 
@@ -878,16 +919,17 @@ function emitCentralGazebo(
       emitGeometricBalustrade(trimBuf, f, u0, w0, u1, w1, colBot + 0.06, 0.96, C_BALUSTRADE_RED, baseY);
     }
     // Upper dark timber architrave ring beam connecting all 8 column capitals
-    emitBox(trimBuf, f, Math.min(u0, u1) - 0.10, Math.max(u0, u1) + 0.10, colTop - 0.04, colTop + 0.20, Math.min(w0, w1) - 0.10, Math.max(w0, w1) + 0.10, C_WOOD_DARK, { baseY, top: false });
+    emitBox(trimBuf, f, Math.min(u0, u1) - 0.10, Math.max(u0, u1) + 0.10, colTop - 0.04, colTop + 0.20, Math.min(w0, w1) - 0.10, Math.max(w0, w1) + 0.10, C_WOOD_DARK, { baseY });
   }
 
   // 4) Iconic terracotta-red scalloped octagonal hipped roof + warm radial timber underside
+  //    Pass `capBottom=false` ONLY because `emitOctagonalTimberSoffit` forms the flush interior ceiling.
   const eaveR = 4.92;
   const eaveY = colTop + 0.02;
   const collarR = 1.24;
   const collarY = colTop + 1.98;
-  emitFastOctagonalDrum(roofBuf, f, 0, 0, eaveR, collarR, eaveY, collarY, C_KIOSK_ROOF_RED, C_KIOSK_ROOF_RED_ALT, false, baseY);
-  emitOctagonalTimberSoffit(trimBuf, f, 0, 0, eaveR - 0.06, collarR - 0.10, eaveY + 0.02, collarY - 0.12, C_SOFFIT_WOOD, C_WOOD_DARK, baseY);
+  emitFastOctagonalDrum(roofBuf, f, 0, 0, eaveR, collarR, eaveY, collarY, C_KIOSK_ROOF_RED, C_KIOSK_ROOF_RED_ALT, false, baseY, false);
+  emitOctagonalTimberSoffit(trimBuf, f, 0, 0, eaveR, collarR, eaveY, collarY - 0.04, C_SOFFIT_WOOD, C_WOOD_DARK, baseY);
   emitOctagonalScallopedValance(trimBuf, f, 0, 0, eaveR, eaveY + 0.04, 0.48, 6, C_KIOSK_TRIM_RED, baseY);
 
   // 5) Rounded scalloped terracotta dome cupola + delicate brass cross/weathervane spire
@@ -915,13 +957,15 @@ function emitSideOctagonalKiosk(
   const cabinR = radius * 0.80;
   const faceHalfW = Math.max(0.22, cabinR * 0.36);
 
-  emitOctagonalDrum(wallsBuf, f, cu, cw, radius * 0.84, radius * 0.82, buryRel, counterTop - 0.06, C_STONE_LIGHT, C_STONE_DARK, false, baseY);
-  emitOctagonalDrum(trimBuf, f, cu, cw, radius * 0.94, radius * 0.94, counterTop - 0.06, counterTop + 0.04, C_STONE_WARM, C_STONE_LIGHT, true, baseY);
-  emitOctagonalDrum(trimBuf, f, cu, cw, cabinR, cabinR, counterTop + 0.04, eaveY, C_GLASS_DARK, C_WOOD_DARK, false, baseY);
+  // Watertight stacked drums (`capTop=true, capBottom=true`) with slight vertical overlap
+  // so neither the projecting counter slab nor the overhanging eave ever shows hollow gaps.
+  emitOctagonalDrum(wallsBuf, f, cu, cw, radius * 0.84, radius * 0.82, buryRel, counterTop - 0.04, C_STONE_LIGHT, C_STONE_DARK, true, baseY, true);
+  emitOctagonalDrum(trimBuf, f, cu, cw, radius * 0.94, radius * 0.94, counterTop - 0.06, counterTop + 0.04, C_STONE_WARM, C_STONE_LIGHT, true, baseY, true);
+  emitOctagonalDrum(trimBuf, f, cu, cw, cabinR, cabinR, counterTop + 0.02, eaveY + 0.02, C_GLASS_DARK, C_WOOD_DARK, true, baseY, true);
   emitBox(trimBuf, f, cu - faceHalfW, cu + faceHalfW, counterTop + 0.38, eaveY - 0.08, cw - cabinR + 0.03, cw - cabinR + 0.07, C_KIOSK_ACCENT, { baseY });
-  emitFastOctagonalDrum(roofBuf, f, cu, cw, radius * 1.20, 0.06, eaveY - 0.04, roofPeakY, C_ROOF_GREEN, C_ROOF_GREEN_ALT, true, baseY);
+  emitFastOctagonalDrum(roofBuf, f, cu, cw, radius * 1.20, 0.06, eaveY - 0.04, roofPeakY, C_ROOF_GREEN, C_ROOF_GREEN_ALT, true, baseY, true);
   emitOctagonalScallopedValance(trimBuf, f, cu, cw, radius * 1.20, eaveY - 0.02, 0.14, 3, C_ROOF_TRIM_GREEN, baseY);
-  emitBox(trimBuf, f, cu - 0.05, cu + 0.05, roofPeakY - 0.02, roofPeakY + 0.14, cw - 0.05, cw + 0.05, C_ROOF_TRIM_GREEN, { baseY });
+  emitBox(trimBuf, f, cu - 0.05, cu + 0.05, roofPeakY - 0.04, roofPeakY + 0.14, cw - 0.05, cw + 0.05, C_ROOF_TRIM_GREEN, { baseY });
 }
 
 /**
@@ -998,7 +1042,8 @@ function emitRotatedBox(
   y1: number,
   col: RGB,
   baseY: number,
-  top = true
+  top = true,
+  bottom = true
 ): void {
   const cos = Math.cos(yawRad);
   const sin = Math.sin(yawRad);
@@ -1026,6 +1071,9 @@ function emitRotatedBox(
   pushArchQuad(buf, p000, p001, p011, p010, nDir(-1, 0, 0), 0, 0, wz, h, col, 0.9, 1.0, STYLE_STUCCO);
   if (top) {
     pushArchQuad(buf, p011, p111, p110, p010, nDir(0, 1, 0), 0, 0, wx, wz, col, 1.0, 1.0, STYLE_STUCCO);
+  }
+  if (bottom) {
+    pushArchQuad(buf, p000, p100, p101, p001, nDir(0, -1, 0), 0, 0, wx, wz, col, 0.78, 0.78, STYLE_STUCCO);
   }
 }
 
@@ -1218,8 +1266,8 @@ export function emitParquePrincipalMid(
   emitFastOctagonalDrum(buf, f, 0, 0, 7.45, 7.45, -1.8, 0.44, C_STONE_LIGHT, C_POOL_BLUE_TILE, true, y0);
   // Central gazebo silhouette (white podium + red balustrade/columns + terracotta scalloped roof & dome)
   emitFastOctagonalDrum(buf, f, 0, 0, 4.22, 4.18, 0.44, 1.06, C_PODIUM_WHITE, C_STONE_LIGHT, true, y0);
-  emitFastOctagonalDrum(buf, f, 0, 0, 3.55, 3.55, 1.06, 4.18, C_BALUSTRADE_RED, C_WOOD_DARK, false, y0);
-  emitFastOctagonalDrum(buf, f, 0, 0, 4.92, 1.24, 4.18, 6.16, C_KIOSK_ROOF_RED, C_KIOSK_ROOF_RED_ALT, false, y0);
+  emitFastOctagonalDrum(buf, f, 0, 0, 3.55, 3.55, 1.06, 4.18, C_BALUSTRADE_RED, C_WOOD_DARK, true, y0);
+  emitFastOctagonalDrum(buf, f, 0, 0, 4.92, 1.24, 4.18, 6.16, C_KIOSK_ROOF_RED, C_KIOSK_ROOF_RED_ALT, true, y0);
   emitFastOctagonalDrum(buf, f, 0, 0, 1.32, 0.14, 6.16, 7.48, C_KIOSK_ROOF_RED, C_KIOSK_ROOF_RED_ALT, true, y0);
 
   // Two west-side green-roofed mini-kiosks
