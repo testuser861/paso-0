@@ -470,7 +470,8 @@ export function isColliderClimbable(col: StaticCollider): boolean {
     id.includes('-lamp-') ||
     id.includes('-tree-') ||
     id.includes('-gazebo-col-') ||
-    id.includes('-pool-fence-')
+    id.includes('-pool-fence-') ||
+    id.includes('-eastfence-')
   ) {
     return false;
   }

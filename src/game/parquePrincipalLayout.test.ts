@@ -32,6 +32,7 @@ import {
   type ParquePrincipalLayoutFrame,
 } from './parquePrincipalLayout';
 import type { StaticCollider } from './types';
+import { isColliderClimbable } from './climb';
 import { ASSET_PLACEMENT_CATALOG, PLAZA_ASSET_SPECS } from '../world/streaming/geometry/landmarks/kit/catalog';
 import { resolveSlopeAdaptedStairFlight } from '../world/streaming/geometry/landmarks/kit/sidewalkDetails';
 import { TREE_SPECIES_LIST, getTreeColliderSpec } from '../game3d/trees/treeSpecies';
@@ -276,6 +277,19 @@ describe('Parque Principal colliders and tile physics adapter', () => {
     assert.equal(countByPrefix('alcorque-'), PARQUE_TREE_RINGS.length);
     assert.equal(countByPrefix('bench-'), PARQUE_BENCHES.length);
     assert.equal(countByPrefix('terrace-'), PARQUE_EAST_TERRACES.length);
+    assert.equal(countByPrefix('eastfence-'), PARQUE_EAST_TERRACES.length * 2);
+    for (const t of PARQUE_EAST_TERRACES) {
+      const deck = cols.find((c) => c.id === `test-parque-terrace-${t.id}`);
+      assert.ok(deck, `Expected terrace deck collider for ${t.id}`);
+      assert.equal(deck.height, t.heightM, `Terrace ${t.id} deck collider must match slab height, not include fence`);
+      assert.equal(isColliderClimbable(deck), true, `Terrace ${t.id} deck should remain standable`);
+      for (const suffix of ['e', 'end']) {
+        const fence = cols.find((c) => c.id === `test-parque-eastfence-${t.id}-${suffix}`);
+        assert.ok(fence, `Expected east fence collider ${t.id}-${suffix}`);
+        assert.equal(fence.height, t.heightM + PLAZA_ASSET_SPECS.terraceDeck.fenceHeightM);
+        assert.equal(isColliderClimbable(fence), false, `East fence ${t.id}-${suffix} must not be climbable`);
+      }
+    }
     assert.equal(countByPrefix('kiosk-'), PARQUE_SIDE_KIOSKS.length);
     assert.equal(countByPrefix('monument-'), PARQUE_MONUMENTS.length);
     assert.equal(countByPrefix('lamp-'), PARQUE_PRINCIPAL_LAMPS.length);

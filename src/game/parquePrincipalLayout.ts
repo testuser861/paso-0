@@ -84,6 +84,8 @@ export interface ParkRectPlanterSpec {
 export interface ParkBenchSpec extends ParkPointUW {
   id: string;
   alongU: boolean;
+  /** Optional explicit bench rotation in the `(u, w)` plane (`0` = long axis along `+u`, `PI/2` = along `+w`). */
+  yawRad?: number;
 }
 
 export interface ParkTerraceSpec {
@@ -160,7 +162,9 @@ export const PARQUE_SHRUB_RINGS: ReadonlyArray<{ id: string; u: number; w: numbe
   { id: 'pool-wsw', u: -7.37, w: 3.05, radius: 0.54, heightM: 0.14 },
 ];
 
-/** Twenty modern minimalist concrete park benches lining axial walkways & perimeter. */
+/** Twenty modern minimalist concrete park benches lining axial walkways & perimeter.
+ *  The 8 inner benches near the fountain sit angled ~30° diagonally facing inward toward the central kiosk. */
+const INNER_BENCH_DIAG_RAD = Math.PI / 6; // 30° diagonal angle toward the reflecting pool
 export const PARQUE_BENCHES: ReadonlyArray<ParkBenchSpec> = [
   ...[-13.5, -8.5, 8.5, 13.5].flatMap((bu, idx) => [
     { id: `south-${idx}`, u: bu, w: 23.2, alongU: true },
@@ -170,12 +174,36 @@ export const PARQUE_BENCHES: ReadonlyArray<ParkBenchSpec> = [
     id: `west-${idx}`, u: -22.8, w: bw, alongU: false,
   })),
   ...[-13.0, 13.0].flatMap((bw, idx) => [
-    { id: `inner-ns-w-${idx}`, u: -3.5, w: bw, alongU: false },
-    { id: `inner-ns-e-${idx}`, u: 3.5, w: bw, alongU: false },
+    {
+      id: `inner-ns-w-${idx}`,
+      u: -3.5,
+      w: bw,
+      alongU: true,
+      yawRad: Math.sign(bw) * INNER_BENCH_DIAG_RAD,
+    },
+    {
+      id: `inner-ns-e-${idx}`,
+      u: 3.5,
+      w: bw,
+      alongU: true,
+      yawRad: -Math.sign(bw) * INNER_BENCH_DIAG_RAD,
+    },
   ]),
   ...[-12.5, 12.5].flatMap((bu, idx) => [
-    { id: `inner-ew-n-${idx}`, u: bu, w: -3.5, alongU: true },
-    { id: `inner-ew-s-${idx}`, u: bu, w: 3.5, alongU: true },
+    {
+      id: `inner-ew-n-${idx}`,
+      u: bu,
+      w: -3.5,
+      alongU: false,
+      yawRad: Math.PI / 2 - Math.sign(bu) * INNER_BENCH_DIAG_RAD,
+    },
+    {
+      id: `inner-ew-s-${idx}`,
+      u: bu,
+      w: 3.5,
+      alongU: false,
+      yawRad: Math.PI / 2 + Math.sign(bu) * INNER_BENCH_DIAG_RAD,
+    },
   ]),
 ];
 
@@ -292,15 +320,15 @@ export const PARQUE_PRINCIPAL_TREES: ReadonlyArray<ParkTreeSpec> = [
   { u: -8.1, w: 7.8, scale: 0.92, isPalm: true, rotY: 2.1, colorIdx: 2, speciesId: 'palma', yOffset: 0.40 },
   { u: 8.1, w: 7.8, scale: 0.90, isPalm: true, rotY: 0.8, colorIdx: 3, speciesId: 'palma', yOffset: 0.40 },
 
-  // Manicured Duranta Dorada shrubs hugging the 16-gon reflecting pool retaining wall facets (clears walkways)
-  { u: -7.37, w: -3.05, scale: 0.90, isPalm: false, rotY: 0.4, colorIdx: 0, speciesId: 'duranta', yOffset: 0.0 },
-  { u: -3.05, w: -7.37, scale: 0.88, isPalm: false, rotY: 1.9, colorIdx: 1, speciesId: 'duranta', yOffset: 0.0 },
-  { u: 3.05, w: -7.37, scale: 0.90, isPalm: false, rotY: 3.1, colorIdx: 2, speciesId: 'duranta', yOffset: 0.0 },
-  { u: 7.37, w: -3.05, scale: 0.88, isPalm: false, rotY: 0.9, colorIdx: 3, speciesId: 'duranta', yOffset: 0.0 },
-  { u: 7.37, w: 3.05, scale: 0.90, isPalm: false, rotY: 2.4, colorIdx: 0, speciesId: 'duranta', yOffset: 0.0 },
-  { u: 3.05, w: 7.37, scale: 0.88, isPalm: false, rotY: 4.0, colorIdx: 1, speciesId: 'duranta', yOffset: 0.0 },
-  { u: -3.05, w: 7.37, scale: 0.90, isPalm: false, rotY: 1.3, colorIdx: 2, speciesId: 'duranta', yOffset: 0.0 },
-  { u: -7.37, w: 3.05, scale: 0.88, isPalm: false, rotY: 3.7, colorIdx: 3, speciesId: 'duranta', yOffset: 0.0 },
+  // Manicured Duranta Dorada shrubs hugging the 16-gon reflecting pool retaining wall facets (fills entire bed)
+  { u: -7.37, w: -3.05, scale: 0.96, isPalm: false, rotY: 0.4, colorIdx: 0, speciesId: 'duranta', yOffset: 0.0 },
+  { u: -3.05, w: -7.37, scale: 0.94, isPalm: false, rotY: 1.9, colorIdx: 1, speciesId: 'duranta', yOffset: 0.0 },
+  { u: 3.05, w: -7.37, scale: 0.98, isPalm: false, rotY: 3.1, colorIdx: 2, speciesId: 'duranta', yOffset: 0.0 },
+  { u: 7.37, w: -3.05, scale: 0.95, isPalm: false, rotY: 0.9, colorIdx: 3, speciesId: 'duranta', yOffset: 0.0 },
+  { u: 7.37, w: 3.05, scale: 0.97, isPalm: false, rotY: 2.4, colorIdx: 0, speciesId: 'duranta', yOffset: 0.0 },
+  { u: 3.05, w: 7.37, scale: 0.95, isPalm: false, rotY: 4.0, colorIdx: 1, speciesId: 'duranta', yOffset: 0.0 },
+  { u: -3.05, w: 7.37, scale: 0.98, isPalm: false, rotY: 1.3, colorIdx: 2, speciesId: 'duranta', yOffset: 0.0 },
+  { u: -7.37, w: 3.05, scale: 0.94, isPalm: false, rotY: 3.7, colorIdx: 3, speciesId: 'duranta', yOffset: 0.0 },
 
   // Cobalt reflecting-pool island shrubs
   { u: -4.15, w: 3.95, scale: 0.82, isPalm: false, rotY: 1.2, colorIdx: 0, speciesId: 'veranera', yOffset: 0.56 },
@@ -737,21 +765,33 @@ export function buildParquePrincipalExtraColliders(
     });
   }
 
-  // 7) 20 concrete park benches
+  // 7) 20 concrete park benches (rotated poly hulls for diagonally angled inner fountain benches)
   const benchSpec = PLAZA_ASSET_SPECS.concreteBench;
   for (const b of PARQUE_BENCHES) {
-    out.push({
-      kind: 'box',
-      id: `${idPrefix}-parque-bench-${b.id}`,
-      x: centerX + b.u,
-      z: centerZ + b.w,
-      halfW: b.alongU ? benchSpec.halfLenM : benchSpec.halfDepM,
-      halfD: b.alongU ? benchSpec.halfDepM : benchSpec.halfLenM,
-      height: benchSpec.totalHeightM,
-    });
+    if (b.yawRad !== undefined) {
+      const cos = Math.cos(b.yawRad);
+      const sin = Math.sin(b.yawRad);
+      const ax = centerX + b.u - cos * benchSpec.halfLenM;
+      const az = centerZ + b.w - sin * benchSpec.halfLenM;
+      const bx = centerX + b.u + cos * benchSpec.halfLenM;
+      const bz = centerZ + b.w + sin * benchSpec.halfLenM;
+      out.push(makeSegmentWallCollider(`${idPrefix}-parque-bench-${b.id}`, ax, az, bx, bz, benchSpec.halfDepM, benchSpec.totalHeightM));
+    } else {
+      out.push({
+        kind: 'box',
+        id: `${idPrefix}-parque-bench-${b.id}`,
+        x: centerX + b.u,
+        z: centerZ + b.w,
+        halfW: b.alongU ? benchSpec.halfLenM : benchSpec.halfDepM,
+        halfD: b.alongU ? benchSpec.halfDepM : benchSpec.halfLenM,
+        height: benchSpec.totalHeightM,
+      });
+    }
   }
 
-  // 8) 2 raised east-corner terraces
+  // 8) 2 raised east-corner terraces (deck slab at exact t.heightM + separate thin fence rails)
+  const terraceFenceH = PLAZA_ASSET_SPECS.terraceDeck.fenceHeightM;
+  const terraceFenceHalfThick = 0.09;
   for (const t of PARQUE_EAST_TERRACES) {
     out.push(
       makeRectCollider(
@@ -762,7 +802,31 @@ export function buildParquePrincipalExtraColliders(
         t.u1,
         t.w0,
         t.w1,
-        t.heightM + PLAZA_ASSET_SPECS.terraceDeck.fenceHeightM
+        t.heightM
+      )
+    );
+    out.push(
+      makeRectCollider(
+        `${idPrefix}-parque-eastfence-${t.id}-e`,
+        centerX,
+        centerZ,
+        t.u1 - 0.15 - terraceFenceHalfThick,
+        t.u1 - 0.15 + terraceFenceHalfThick,
+        t.w0 + 0.15,
+        t.w1 - 0.15,
+        t.heightM + terraceFenceH
+      )
+    );
+    out.push(
+      makeRectCollider(
+        `${idPrefix}-parque-eastfence-${t.id}-end`,
+        centerX,
+        centerZ,
+        t.u0 + 0.15,
+        t.u1 - 0.15,
+        t.fenceW - terraceFenceHalfThick,
+        t.fenceW + terraceFenceHalfThick,
+        t.heightM + terraceFenceH
       )
     );
   }

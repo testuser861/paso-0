@@ -983,13 +983,60 @@ function emitRaisedPlanter(
   emitVariegatedCintaClump(trimBuf, f, u1 - spanU * 0.20, borderW, 0.94, bedBaseY);
 }
 
-/** Modern minimalist concrete park bench matching the plaza perimeter. */
+/** Emits a Y-rotated rectangular box centered at `(cu, cw)` with yaw `yawRad` (`0` = local X along `+u`). */
+function emitRotatedBox(
+  buf: ArchLayerBuffer,
+  f: ParqueFrame,
+  cu: number,
+  cw: number,
+  yawRad: number,
+  lx0: number,
+  lx1: number,
+  lz0: number,
+  lz1: number,
+  y0: number,
+  y1: number,
+  col: RGB,
+  baseY: number,
+  top = true
+): void {
+  const cos = Math.cos(yawRad);
+  const sin = Math.sin(yawRad);
+  const pt = (lx: number, ly: number, lz: number): Vec3 =>
+    toWorld(f, cu + lx * cos - lz * sin, ly, cw + lx * sin + lz * cos, baseY);
+  const nDir = (nx: number, ny: number, nz: number): Vec3 =>
+    toWorldDir(f, nx * cos - nz * sin, ny, nx * sin + nz * cos);
+  const s = 0.12;
+  const h = (y1 - y0) * s;
+  const wx = (lx1 - lx0) * s;
+  const wz = (lz1 - lz0) * s;
+
+  const p000 = pt(lx0, y0, lz0);
+  const p100 = pt(lx1, y0, lz0);
+  const p101 = pt(lx1, y0, lz1);
+  const p001 = pt(lx0, y0, lz1);
+  const p010 = pt(lx0, y1, lz0);
+  const p110 = pt(lx1, y1, lz0);
+  const p111 = pt(lx1, y1, lz1);
+  const p011 = pt(lx0, y1, lz1);
+
+  pushArchQuad(buf, p001, p101, p111, p011, nDir(0, 0, 1), 0, 0, wx, h, col, 0.9, 1.0, STYLE_STUCCO);
+  pushArchQuad(buf, p100, p000, p010, p110, nDir(0, 0, -1), 0, 0, wx, h, col, 0.9, 1.0, STYLE_STUCCO);
+  pushArchQuad(buf, p101, p100, p110, p111, nDir(1, 0, 0), 0, 0, wz, h, col, 0.9, 1.0, STYLE_STUCCO);
+  pushArchQuad(buf, p000, p001, p011, p010, nDir(-1, 0, 0), 0, 0, wz, h, col, 0.9, 1.0, STYLE_STUCCO);
+  if (top) {
+    pushArchQuad(buf, p011, p111, p110, p010, nDir(0, 1, 0), 0, 0, wx, wz, col, 1.0, 1.0, STYLE_STUCCO);
+  }
+}
+
+/** Modern minimalist concrete park bench matching the plaza perimeter (supports diagonal `yawRad` facing the fountain). */
 function emitConcreteBench(
   f: ParqueFrame,
   trimBuf: ArchLayerBuffer,
   cu: number,
   cw: number,
-  alongU: boolean
+  alongU: boolean,
+  yawRad?: number
 ): void {
   const baseY = f.sampleY(cu, cw);
   const spec = PLAZA_ASSET_SPECS.concreteBench;
@@ -998,6 +1045,13 @@ function emitConcreteBench(
   const legH = spec.legHeightM;
   const slabH = spec.slabHeightM;
   const bury = -spec.grounding.buryDepthM;
+
+  if (yawRad !== undefined) {
+    emitRotatedBox(trimBuf, f, cu, cw, yawRad, -0.62, -0.44, -0.20, 0.20, bury, legH, C_STONE_DARK, baseY, false);
+    emitRotatedBox(trimBuf, f, cu, cw, yawRad, 0.44, 0.62, -0.20, 0.20, bury, legH, C_STONE_DARK, baseY, false);
+    emitRotatedBox(trimBuf, f, cu, cw, yawRad, -halfLen, halfLen, -halfDep, halfDep, legH, legH + slabH, C_STONE_WARM, baseY, true);
+    return;
+  }
 
   if (alongU) {
     emitBox(trimBuf, f, cu - 0.62, cu - 0.44, bury, legH, cw - 0.20, cw + 0.20, C_STONE_DARK, { baseY, top: false });
@@ -1130,7 +1184,7 @@ export function emitParquePrincipalNear(
 
   // 5) Modern concrete park benches lining axial walkways & perimeter
   for (const b of PARQUE_BENCHES) {
-    emitConcreteBench(f, trimBuf, b.u, b.w, b.alongU);
+    emitConcreteBench(f, trimBuf, b.u, b.w, b.alongU, b.yawRad);
   }
 
   // 6) Two monumental corner bronze busts

@@ -222,7 +222,8 @@ export function pushPointOutOfWorldAtHeightInPlace(
             id.includes('-lamp-') ||
             id.includes('-tree-') ||
             id.includes('-gazebo-col-') ||
-            id.includes('-pool-fence-');
+            id.includes('-pool-fence-') ||
+            id.includes('-eastfence-');
           if (!isThinProp) {
             let topY = surfaceHeightFn(col.x, col.z, feetY) + col.height;
             if (id.includes('-parque-planter-')) {

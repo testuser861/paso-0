@@ -2480,16 +2480,15 @@ function generateDurantaShrubPair(
   const barkSeed = rng() * Math.PI * 2;
   const leafUv = getFoliageAtlasUvRect(species.leafSlot);
 
-  // Subtle deterministic variation across the 3 catalog variants while staying tightly pruned
-  const sizeScale = 0.94 + rng() * 0.12;
-  const domeR = 0.46 * sizeScale;
-  const domeBaseY = 0.22 * sizeScale;
-  const domeH = 0.64 * sizeScale; // crown top ~0.85..0.96 m, width ~1.05..1.18 m at scale 1.0
-  const domeCenterY = domeBaseY + domeH * 0.44;
-  const domeRy = domeH * 0.56;
+  // Full, lush manicured mound sized to completely fill the 0.54 m radius planter bed (`matera`)
+  const sizeScale = 0.95 + rng() * 0.10;
+  const domeR = 0.38 * sizeScale;
+  const domeH = 0.94 * sizeScale; // crown top ~1.00..1.10 m, outer diameter ~1.14..1.24 m at scale 1.0
+  const domeCenterY = domeH * 0.34;
+  const domeRy = domeH * 0.66;
 
-  // 1) Centered woody main stem anchored squarely at y = 0 for clean grounding & impostor centering
-  const stemH = domeCenterY - 0.04;
+  // 1) Centered internal woody stem anchored at y = 0 (kept completely enclosed by foliage for clean grounding & impostor centering)
+  const stemH = domeCenterY + 0.08;
   const stemR = species.trunkRadiusM * (0.94 + rng() * 0.10);
   const stemPts: Vec3[] = [
     { x: 0, y: 0, z: 0 },
@@ -2497,14 +2496,14 @@ function generateDurantaShrubPair(
     { x: 0, y: stemH * 0.80, z: 0 },
     { x: 0, y: stemH, z: 0 },
   ];
-  const stemRadii = [stemR * 1.18, stemR * 0.96, stemR * 0.80, stemR * 0.64];
+  const stemRadii = [stemR * 1.16, stemR * 0.95, stemR * 0.78, stemR * 0.62];
   builder.addTube(
     stemPts,
     stemRadii,
     6,
     species.barkColor,
-    0.50,
-    0.72,
+    0.46,
+    0.68,
     0.0,
     0.06,
     true,
@@ -2513,21 +2512,21 @@ function generateDurantaShrubPair(
     { uvMode: 'broadleaf', uvSeam: false, barkSeed, barkStyle: 'shrub', rootContactAo: true }
   );
 
-  // 4 short internal woody ribs hidden inside the foliage cushion
+  // 4 short internal woody ribs hidden deep inside the foliage mound
   const twigAzBase = rng() * Math.PI * 2;
   for (let i = 0; i < 4; i++) {
     const az = twigAzBase + (i / 4) * Math.PI * 2;
     const dx = Math.cos(az);
     const dz = Math.sin(az);
-    const p0: Vec3 = { x: 0, y: stemH * 0.68, z: 0 };
-    const p1: Vec3 = { x: dx * domeR * 0.42, y: domeCenterY + domeRy * 0.18, z: dz * domeR * 0.42 };
+    const p0: Vec3 = { x: 0, y: stemH * 0.62, z: 0 };
+    const p1: Vec3 = { x: dx * domeR * 0.36, y: domeCenterY + domeRy * 0.14, z: dz * domeR * 0.36 };
     builder.addTube(
       [p0, p1],
-      [stemR * 0.46, stemR * 0.24],
+      [stemR * 0.44, stemR * 0.22],
       3,
       species.barkColor,
-      0.56,
-      0.70,
+      0.52,
+      0.66,
       0.04,
       0.10,
       true,
@@ -2538,16 +2537,18 @@ function generateDurantaShrubPair(
 
   // Helper to orient a tangent leaf card against a local outward surface normal with mild organic roll
   const goldenAngle = Math.PI * (3 - Math.sqrt(5));
-  const innerCol: [number, number, number] = [0.13, 0.34, 0.10];
+  const innerCol: [number, number, number] = [0.12, 0.32, 0.09];
   const midCol: [number, number, number] = species.leafColor as [number, number, number];
   const tipCol: [number, number, number] = (species.flowerColor ?? [0.56, 0.74, 0.17]) as [number, number, number];
 
-  const emitShellCard = (
+  const emitOrientedCard = (
     target: TreeMeshBuilder,
+    px: number,
+    py: number,
+    pz: number,
     nx: number,
     ny: number,
     nz: number,
-    rFrac: number,
     halfW: number,
     halfH: number,
     colR: number,
@@ -2556,14 +2557,6 @@ function generateDurantaShrubPair(
     windW: number,
     tiltJitter: number
   ): void => {
-    // Map unit direction onto pruned oblate cushion (slightly flat base skirt, smooth domed crown)
-    const squashY = ny < 0 ? 0.52 : 1.0;
-    const horizBoost = 1.0 + 0.08 * (1 - ny * ny);
-    const px = nx * domeR * rFrac * horizBoost;
-    const py = Math.max(domeBaseY * 0.86, domeCenterY + ny * domeRy * rFrac * squashY);
-    const pz = nz * domeR * rFrac * horizBoost;
-
-    // Slight organic tilt so sheared foliage reads leafy rather than faceted
     const dir = normalizeVec3({
       x: nx + (rng() - 0.5) * tiltJitter,
       y: ny + (rng() - 0.5) * tiltJitter,
@@ -2580,9 +2573,9 @@ function generateDurantaShrubPair(
     const vy = -basis.right.y * sr + basis.forward.y * cr;
     const vz = -basis.right.z * sr + basis.forward.z * cr;
 
-    const shade = 0.91 + rng() * 0.16;
+    const shade = 0.90 + rng() * 0.18;
     const vertReach = Math.abs(uy) * halfW + Math.abs(vy) * halfH;
-    const safeY = Math.max(vertReach + 0.08, py);
+    const safeY = Math.max(vertReach + 0.005, py);
     target.addLeafQuad(
       px,
       safeY,
@@ -2603,12 +2596,65 @@ function generateDurantaShrubPair(
     );
   };
 
+  const emitShellCard = (
+    target: TreeMeshBuilder,
+    nx: number,
+    ny: number,
+    nz: number,
+    rFrac: number,
+    halfW: number,
+    halfH: number,
+    colR: number,
+    colG: number,
+    colB: number,
+    windW: number,
+    tiltJitter: number
+  ): void => {
+    // Broad ground-hugging cushion profile (flared skirt covering the whole planter rim, plump rounded top)
+    const squashY = ny < 0 ? 0.56 : 1.0;
+    const horizBoost = ny < 0.05 ? 1.06 : 1.0 + 0.08 * (1 - ny * ny);
+    const px = nx * domeR * rFrac * horizBoost;
+    const py = Math.max(0.05, domeCenterY + ny * domeRy * rFrac * squashY);
+    const pz = nz * domeR * rFrac * horizBoost;
+    // Lower skirt tilts softly outward/upward so cards reach closer to the soil without clipping below y = 0
+    const dirY = ny < -0.15 ? 0.25 + (ny + 0.15) * 0.2 : ny;
+    emitOrientedCard(target, px, py, pz, nx, dirY, nz, halfW, halfH, colR, colG, colB, windW, tiltJitter);
+  };
+
   const populateDomeFoliage = (
     target: TreeMeshBuilder,
     innerCount: number,
     outerCount: number,
+    skirtCount: number,
     cardScale: number
   ): void => {
+    // Ground-hugging outer skirt ring hiding the entire base & trunk down to the planter turf
+    const skirtAz0 = rng() * Math.PI * 2;
+    for (let i = 0; i < skirtCount; i++) {
+      const az = skirtAz0 + (i / skirtCount) * Math.PI * 2 + (rng() - 0.5) * 0.12;
+      const radial = domeR * (0.48 + (i % 2) * 0.24 + rng() * 0.06);
+      const px = Math.cos(az) * radial;
+      const pz = Math.sin(az) * radial;
+      const py = 0.06 + rng() * 0.08;
+      const cardHalf = species.leafCardSizeM * cardScale * (0.56 + rng() * 0.10);
+      emitOrientedCard(
+        target,
+        px,
+        py,
+        pz,
+        Math.cos(az) * 0.30,
+        1.0,
+        Math.sin(az) * 0.30,
+        cardHalf,
+        cardHalf * 0.96,
+        innerCol[0] * 1.15,
+        innerCol[1] * 1.18,
+        innerCol[2] * 1.05,
+        0.41,
+        0.18
+      );
+    }
+
     for (let i = 0; i < innerCount; i++) {
       const t = (i + 0.5) / innerCount;
       const ny = 1 - 2 * t;
@@ -2616,9 +2662,9 @@ function generateDurantaShrubPair(
       const theta = goldenAngle * i + 0.5;
       const nx = Math.cos(theta) * ringR;
       const nz = Math.sin(theta) * ringR;
-      const rFrac = 0.58 + rng() * 0.18;
-      const cardHalf = species.leafCardSizeM * cardScale * (0.58 + rng() * 0.12);
-      emitShellCard(target, nx, ny, nz, rFrac, cardHalf, cardHalf * 0.94, innerCol[0], innerCol[1], innerCol[2], 0.42, 0.42);
+      const rFrac = 0.50 + rng() * 0.22;
+      const cardHalf = species.leafCardSizeM * cardScale * (0.62 + rng() * 0.12);
+      emitShellCard(target, nx, ny, nz, rFrac, cardHalf, cardHalf * 0.95, innerCol[0], innerCol[1], innerCol[2], 0.42, 0.42);
     }
 
     for (let i = 0; i < outerCount; i++) {
@@ -2630,17 +2676,16 @@ function generateDurantaShrubPair(
       const nz = Math.sin(theta) * ringR;
       // Tight manicured radius envelope (±3%)
       const rFrac = 0.94 + rng() * 0.06;
-      const cardHalf = species.leafCardSizeM * cardScale * (0.50 + rng() * 0.10);
+      const cardHalf = species.leafCardSizeM * cardScale * (0.52 + rng() * 0.10);
 
       // Classic Duranta Dorada gradient: emerald shaded skirt -> golden-lime sunlit clipped crown
-      const sunLift = Math.max(0, Math.min(1, (ny + 0.55) / 1.45 + (rng() - 0.5) * 0.16));
+      const sunLift = Math.max(0, Math.min(1, (ny + 0.52) / 1.42 + (rng() - 0.5) * 0.16));
       const mixA = Math.max(0, Math.min(1, sunLift * 1.15));
       const cr = innerCol[0] * (1 - mixA) + (midCol[0] * 0.45 + tipCol[0] * 0.55) * mixA;
       const cg = innerCol[1] * (1 - mixA) + (midCol[1] * 0.45 + tipCol[1] * 0.55) * mixA;
       const cb = innerCol[2] * (1 - mixA) + (midCol[2] * 0.45 + tipCol[2] * 0.55) * mixA;
-      // Sunlit tip accent on upper-most clipped shoots
       const tipBoost = Math.max(0, (ny - 0.15) * 0.42);
-      const windW = 0.44 + Math.max(0, ny) * 0.08;
+      const windW = 0.43 + Math.max(0, ny) * 0.08;
       emitShellCard(
         target,
         nx,
@@ -2658,19 +2703,20 @@ function generateDurantaShrubPair(
     }
   };
 
-  // 2) Dense LOD0 manicured foliage (solid inner core + silky golden-lime outer shell)
-  populateDomeFoliage(builder, 64, 210, 1.0);
+  // 2) Dense LOD0 manicured foliage (ground-hugging skirt + solid core + golden-lime outer shell)
+  populateDomeFoliage(builder, 68, 224, 32, 1.0);
 
   const lod0 = builder.finalize();
   const lod0Meta = builder.lastFinalizeMeta!;
 
-  // 3) Derived LOD1 keeping the exact crisp pruned dome silhouette strictly under 500 tris
+  // 3) Derived LOD1 keeping the exact full stem-free mound silhouette strictly under 500 tris
   const lod1Builder = new TreeMeshBuilder(false);
   emitDerivedSkeleton(lod1Builder, builder.recordedTubes, species.lod1MaxTris, 64, 5, 3, 1);
   const maxLod1Cards = Math.max(1, Math.floor((species.lod1MaxTris - lod1Builder.triCount) / 2));
-  const lod1Inner = Math.min(28, Math.floor(maxLod1Cards * 0.15));
-  const lod1Outer = Math.max(1, maxLod1Cards - lod1Inner);
-  populateDomeFoliage(lod1Builder, lod1Inner, lod1Outer, 1.04);
+  const lod1Skirt = Math.min(24, Math.floor(maxLod1Cards * 0.12));
+  const lod1Inner = Math.min(22, Math.floor(maxLod1Cards * 0.11));
+  const lod1Outer = Math.max(1, maxLod1Cards - lod1Skirt - lod1Inner);
+  populateDomeFoliage(lod1Builder, lod1Inner, lod1Outer, lod1Skirt, 1.05);
   const lod1 = lod1Builder.finalize(lod0Meta);
 
   return { lod0, lod1 };
