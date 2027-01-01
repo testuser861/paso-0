@@ -272,6 +272,7 @@ import {
   CATEDRAL_LAS_MERCEDES_SURROUNDING_OSM_IDS,
   emitCatedralLasMercedesMid,
   emitCatedralLasMercedesNear,
+  type CatedralPromenadeEdgeSample,
 } from './landmarks/catedralLasMercedes';
 import {
   CALLE_130_SUR_ANCHOR_OSM_ID,
@@ -1007,7 +1008,8 @@ export function buildBuildingsNearData(
   tileSizeM = 500,
   gradedGrid?: DecodedHeightGrid,
   tileCenterX?: number,
-  tileCenterZ?: number
+  tileCenterZ?: number,
+  catedralPromenadeProfile?: ReadonlyArray<CatedralPromenadeEdgeSample> | null
 ): {
   walls: RawNonIndexedGeometryData | null;
   trim: RawNonIndexedGeometryData | null;
@@ -1296,7 +1298,16 @@ export function buildBuildingsNearData(
     emitEdificioColtejerNear(deferredColtejers[i], wallsBuf, trimBuf, roofBuf, gradedGrid, tileSizeM);
   }
   for (let i = 0; i < deferredCatedrales.length; i++) {
-    emitCatedralLasMercedesNear(deferredCatedrales[i], wallsBuf, trimBuf, roofBuf, gradedGrid, tileSizeM);
+    emitCatedralLasMercedesNear(
+      deferredCatedrales[i],
+      wallsBuf,
+      trimBuf,
+      roofBuf,
+      gradedGrid,
+      tileSizeM,
+      undefined,
+      catedralPromenadeProfile
+    );
   }
   for (let i = 0; i < deferredCalle130.length; i++) {
     emitCalle130SurNear(deferredCalle130[i], wallsBuf, trimBuf, roofBuf, gradedGrid, tileSizeM);

@@ -8,6 +8,7 @@ import { createValleMapDefinition } from '../world/valleMap';
 import { snapToNearestGraphRoad } from '../world/streaming/aburraGraph';
 import { TileStreamer } from '../world/streaming/TileStreamer';
 import { clearGeometryCache, type GeometryCacheStore } from '../world/streaming/geometryCache';
+import { TileEditStore, discoverAndLoadServerEdits } from '../world/streaming/roadEdits';
 import type { GeometryWorkerPool } from '../world/streaming/geometryWorkerPool';
 import type { TileData } from '../world/streaming/types';
 import type { PlayableAreaEvaluation } from '../world/streaming/playableBoundary';
@@ -661,6 +662,22 @@ export function createValleWorldProps3D(
         progress.setStage('manifest', 1);
       }
 
+      const editsPromise: Promise<unknown> =
+        typeof window !== 'undefined' && typeof fetch === 'function'
+          ? discoverAndLoadServerEdits('/maps/aburra')
+              .then((server) => {
+                if (disposed || server.files.length === 0 || world.getEditStore()) return;
+                const store = new TileEditStore({ persistDrafts: false });
+                for (const f of server.files) {
+                  store.loadInitialFile(f, false);
+                }
+                world.setEditStore(store);
+              })
+              .catch(() => {
+                // Optional server edits directory
+              })
+          : Promise.resolve();
+
       const activeCam = mainCamera ?? camera ?? null;
       const precompilePromise = startMaterialPrecompile(activeCam);
 
@@ -695,7 +712,7 @@ export function createValleWorldProps3D(
       } else {
         await streamer.waitForIdle();
       }
-      await graphPromise;
+      await Promise.all([graphPromise, editsPromise]);
       startupMetrics.downloadsMs = performance.now() - tDl0;
       if (disposed) return;
       progress.setStage('downloads', 1);

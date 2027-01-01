@@ -159,6 +159,7 @@ import {
 import {
   CATEDRAL_LAS_MERCEDES_OSM_ID,
   buildCatedralLasMercedesSidewalkGeometryData,
+  computeCatedralPromenadeProfile,
 } from './geometry/landmarks/catedralLasMercedes';
 
 import {
@@ -1936,36 +1937,45 @@ function buildTileNearGeometryBundleInternal(
   const calle130SidewalkNear = calle130AnchorNear
     ? buildCalle130SurSidewalkGeometryData(calle130AnchorNear, gradedGrid, tileSizeM)
     : null;
+  const baseGroundSidewalks =
+    useExp && expAndenesInput
+      ? buildAndenesFromPlanta({
+          ...expAndenesInput,
+          plantaUnificada,
+          nearWallFn,
+          precomputedNestedMm: expAndenesNestedMm,
+          precomputedBandPlan: expBandPlan,
+        }).geometry
+      : buildSidewalksGeometryData(
+          baseRoads,
+          grid,
+          tileSizeM,
+          roadProfiles,
+          sidewalkSkipMasks,
+          junctionNetwork.junctions,
+          bindings,
+          nearWallFn,
+          neighborTiles,
+          false
+        );
+  const preCatedralSidewalks = mergeRawNonIndexedGeometry(baseGroundSidewalks, calle130SidewalkNear);
+  const catedralRefSidewalks = bridgeSidewalks
+    ? mergeRawNonIndexedGeometry(preCatedralSidewalks, bridgeSidewalks)
+    : preCatedralSidewalks;
   const catedralAnchorNear = tile.buildings.find((b) => b.osmId === CATEDRAL_LAS_MERCEDES_OSM_ID);
-  const catedralSidewalkNear = catedralAnchorNear
-    ? buildCatedralLasMercedesSidewalkGeometryData(catedralAnchorNear, gradedGrid, tileSizeM)
+  const catedralPromenadeProfile = catedralAnchorNear
+    ? computeCatedralPromenadeProfile(catedralAnchorNear, catedralRefSidewalks, gradedGrid, tileSizeM)
     : null;
-  const groundSidewalks = mergeRawNonIndexedGeometry(
-    mergeRawNonIndexedGeometry(
-      useExp && expAndenesInput
-        ? buildAndenesFromPlanta({
-            ...expAndenesInput,
-            plantaUnificada,
-            nearWallFn,
-            precomputedNestedMm: expAndenesNestedMm,
-            precomputedBandPlan: expBandPlan,
-          }).geometry
-        : buildSidewalksGeometryData(
-            baseRoads,
-            grid,
-            tileSizeM,
-            roadProfiles,
-            sidewalkSkipMasks,
-            junctionNetwork.junctions,
-            bindings,
-            nearWallFn,
-            neighborTiles,
-            false
-          ),
-      calle130SidewalkNear
-    ),
-    catedralSidewalkNear
-  );
+  const catedralSidewalkNear = catedralAnchorNear
+    ? buildCatedralLasMercedesSidewalkGeometryData(
+        catedralAnchorNear,
+        gradedGrid,
+        tileSizeM,
+        undefined,
+        catedralPromenadeProfile
+      )
+    : null;
+  const groundSidewalks = mergeRawNonIndexedGeometry(preCatedralSidewalks, catedralSidewalkNear);
   const sidewalks = mergeRawNonIndexedGeometry(groundSidewalks, bridgeSidewalks);
   let finalGradedHeightsY = gradedHeightsY;
   let finalGradedGrid = gradedGrid;
@@ -2244,7 +2254,8 @@ function buildTileNearGeometryBundleInternal(
     tileSizeM,
     finalGradedGrid,
     tile.centerX,
-    tile.centerZ
+    tile.centerZ,
+    catedralPromenadeProfile
   );
   let omittedBuildingCount = 0;
   let clippedBuildingCount = 0;

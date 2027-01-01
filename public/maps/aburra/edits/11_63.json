@@ -1,0 +1,118 @@
+{
+  "version": 1,
+  "tileId": "11_63",
+  "baseMapVersion": "aburra-v1",
+  "newRoads": [],
+  "deletedRoadIds": [
+    {
+      "osmId": 1498944817,
+      "label": "1498944817",
+      "summary": "Vía 1498944817 borrada por completo",
+      "enabled": true
+    },
+    {
+      "osmId": 1498944816,
+      "label": "1498944816",
+      "summary": "Vía 1498944816 borrada por completo",
+      "enabled": true
+    },
+    {
+      "osmId": 1498944815,
+      "label": "1498944815",
+      "summary": "Vía 1498944815 borrada por completo",
+      "enabled": true
+    },
+    {
+      "osmId": 1498944814,
+      "label": "1498944814",
+      "summary": "Vía 1498944814 borrada por completo",
+      "enabled": true
+    },
+    {
+      "osmId": 1498944796,
+      "label": "1498944796",
+      "summary": "Vía 1498944796 borrada por completo",
+      "enabled": true
+    },
+    {
+      "osmId": 1498944811,
+      "label": "1498944811",
+      "summary": "Vía 1498944811 borrada por completo",
+      "enabled": true
+    },
+    {
+      "osmId": 1498944810,
+      "label": "1498944810",
+      "summary": "Vía 1498944810 borrada por completo",
+      "enabled": true
+    },
+    {
+      "osmId": 1498944797,
+      "label": "1498944797",
+      "summary": "Vía 1498944797 borrada por completo",
+      "enabled": true
+    },
+    {
+      "osmId": 1498944821,
+      "label": "1498944821",
+      "summary": "Vía 1498944821 borrada por completo",
+      "enabled": true
+    }
+  ],
+  "modifiedRoads": [
+    {
+      "osmId": 1498944818,
+      "label": "1498944818",
+      "changes": {
+        "points": [
+          {
+            "x": -4346.468727854963,
+            "z": 13818.525000000038
+          },
+          {
+            "x": -4357.1687278549625,
+            "z": 13828.42500000004
+          },
+          {
+            "x": -4359.468727854963,
+            "z": 13830.725000000039
+          }
+        ]
+      },
+      "summary": "Tramo final de 1498944818 borrado",
+      "enabled": true
+    },
+    {
+      "osmId": 1498944812,
+      "label": "1498944812",
+      "changes": {
+        "points": [
+          {
+            "x": -4423.368727854962,
+            "z": 13852.625000000038
+          },
+          {
+            "x": -4425.368727854962,
+            "z": 13854.42500000004
+          }
+        ]
+      },
+      "summary": "Tramo inicial de 1498944812 borrado",
+      "enabled": true
+    }
+  ],
+  "terrainEdits": [],
+  "summaries": [
+    "Vía 1498944817 borrada por completo",
+    "Vía 1498944816 borrada por completo",
+    "Vía 1498944815 borrada por completo",
+    "Vía 1498944814 borrada por completo",
+    "Vía 1498944796 borrada por completo",
+    "Vía 1498944811 borrada por completo",
+    "Vía 1498944810 borrada por completo",
+    "Vía 1498944797 borrada por completo",
+    "Vía 1498944821 borrada por completo",
+    "Tramo final de 1498944818 borrado",
+    "Tramo inicial de 1498944812 borrado"
+  ]
+}

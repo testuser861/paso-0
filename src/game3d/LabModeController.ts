@@ -55,6 +55,8 @@ import {
 } from '../world/streaming/labDiagnosticCapture';
 import {
   TileEditStore,
+  computeTileEditHash,
+  deleteLabDraftFromIdb,
   discoverAndLoadServerEdits,
   getTileAndNeighborKeys,
   loadAllLabDraftsFromIdb,
@@ -771,18 +773,29 @@ export class LabModeController {
         discoverAndLoadServerEdits('/maps/aburra'),
         loadAllLabDraftsFromIdb(),
       ]);
+      const serverByTile = new Map<string, TileEditFile>();
       for (const f of server.files) {
+        serverByTile.set(f.tileId, f);
         this.editStore.loadInitialFile(f, false);
       }
+      let keptDrafts = 0;
       for (const d of drafts) {
+        const srv = serverByTile.get(d.tileId);
+        if (
+          srv &&
+          computeTileEditHash(d.tileId, new Map([[d.tileId, srv]])) ===
+            computeTileEditHash(d.tileId, new Map([[d.tileId, d]]))
+        ) {
+          void deleteLabDraftFromIdb(d.tileId);
+          continue;
+        }
         this.editStore.loadInitialFile(d, true);
+        keptDrafts++;
       }
       if (server.warnings.length > 0) {
         this.setError(server.warnings[0]);
-      } else if (server.files.length > 0 || drafts.length > 0) {
-        this.setStatus(
-          `Cargados ${server.files.length} archivo(s) de edits/ y ${drafts.length} borrador(es).`
-        );
+      } else if (keptDrafts > 0) {
+        this.setStatus(`Cargados ${keptDrafts} borrador(es) pendiente(s).`);
       }
     }
 

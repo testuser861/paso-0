@@ -287,13 +287,18 @@ export const LabModeOverlay: React.FC<LabModeOverlayProps> = ({
       .filter((tp) => tp.tileKey !== null);
   }, [manifest]);
 
+  const pendingEditFiles = useMemo(
+    () => snapshot.editFiles.filter((f) => undownloadedSet.has(f.tileId)),
+    [snapshot.editFiles, undownloadedSet]
+  );
+
   const totalChangesCount = useMemo(() => {
     let total = 0;
-    for (const f of snapshot.editFiles) {
+    for (const f of pendingEditFiles) {
       total += f.newRoads.length + f.modifiedRoads.length + f.deletedRoadIds.length + f.terrainEdits.length;
     }
     return total;
-  }, [snapshot.editFiles]);
+  }, [pendingEditFiles]);
 
   const triggerJsonDownload = (fileName: string, json: string) => {
     const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
@@ -1021,18 +1026,16 @@ export const LabModeOverlay: React.FC<LabModeOverlayProps> = ({
             />
           </div>
 
-          {snapshot.editFiles.length > 0 && (
+          {pendingEditFiles.length > 0 && (
             <div className="flex items-center gap-2">
-              {snapshot.undownloadedTiles.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => handleDownloadBatch(true)}
-                  className="flex-1 flex items-center justify-center gap-1.5 py-2 px-2.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/45 text-[11px] font-semibold text-amber-100 transition-colors cursor-pointer whitespace-nowrap"
-                >
-                  <Download className="w-3.5 h-3.5 shrink-0" />
-                  <span>Pendientes ({snapshot.undownloadedTiles.length})</span>
-                </button>
-              )}
+              <button
+                type="button"
+                onClick={() => handleDownloadBatch(true)}
+                className="flex-1 flex items-center justify-center gap-1.5 py-2 px-2.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/45 text-[11px] font-semibold text-amber-100 transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <Download className="w-3.5 h-3.5 shrink-0" />
+                <span>Pendientes ({pendingEditFiles.length})</span>
+              </button>
               <button
                 type="button"
                 onClick={() => handleDownloadBatch(false)}
@@ -1048,12 +1051,12 @@ export const LabModeOverlay: React.FC<LabModeOverlayProps> = ({
           {importError && <p className="text-xs text-rose-300">{importError}</p>}
 
           <div className="flex-1 overflow-y-auto space-y-3 pr-1">
-            {snapshot.editFiles.length === 0 ? (
+            {pendingEditFiles.length === 0 ? (
               <p className="text-xs text-slate-400 text-center py-6">
-                Todavía no has cambiado nada. Dibuja una calle para empezar.
+                No tienes cambios pendientes. Dibuja una calle para empezar.
               </p>
             ) : (
-              snapshot.editFiles.map((file) => {
+              pendingEditFiles.map((file) => {
                 const dirty = undownloadedSet.has(file.tileId);
                 const cNew = file.newRoads.length;
                 const cMod = file.modifiedRoads.length;
