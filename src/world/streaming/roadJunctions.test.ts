@@ -1917,3 +1917,229 @@ test('multi-junction complex suppresses road lines and crosswalk markings until 
   assert.ok(hasTopTriNear(bundle.roads, 30, 50, -3, 3), 'road outside the complex must retain marked asphalt');
   assert.ok(!hasTopTriNear(bundle.roadMarkings, 1, 10, -3, 3), 'no crosswalk/stop markings should emit inside the complex');
 });
+
+test('sharp degree-2 bends prioritize symmetric drivable circular fillets and clamp safely on short edges', () => {
+  // 65° interior angle (115° turn), matching tile 10_66 road 1426629425 (w=4m, cls=4)
+  const rad65 = (65 * Math.PI) / 180;
+  const grid = makeHeightGrid(26, 500, () => 100, 0);
+
+  const longBendRoad = makeRoad(
+    [
+      [50, 0],
+      [0, 0],
+      [Math.cos(rad65) * 50, Math.sin(rad65) * 50],
+    ],
+    { osmId: 9001, roadClass: 4, widthM: 4 }
+  );
+  const longGraph = buildSyntheticGraphFromRoads([longBendRoad], 0, 0, 0);
+  const longNet = computeTileJunctionNetwork(
+    longGraph,
+    [longBendRoad],
+    0,
+    0,
+    500,
+    grid,
+    ROAD_UNIFIED_Y_OFFSET_M
+  );
+  assert.equal(longNet.junctions.length, 1);
+  const jLong = longNet.junctions[0];
+  assert.equal(jLong.legs.length, 2);
+  assert.equal(jLong.usedConvexHull, false);
+  assert.ok(
+    Math.abs(jLong.legs[0].trimDistM - jLong.legs[1].trimDistM) < 0.05,
+    `expected symmetric trim, got ${jLong.legs[0].trimDistM.toFixed(2)} vs ${jLong.legs[1].trimDistM.toFixed(2)}`
+  );
+  const innerR = Math.min(...jLong.corners.map((c) => c.effectiveRadiusM));
+  const outerR = Math.max(...jLong.corners.map((c) => c.effectiveRadiusM));
+  assert.ok(innerR >= 3.9, `expected drivable inner curb radius >= 4m (Rc=6m), got ${innerR.toFixed(2)}m`);
+  assert.ok(outerR >= 7.9, `expected outer curb radius >= 8m (Rc=6m), got ${outerR.toFixed(2)}m`);
+  assert.ok(jLong.corners.every((c) => !c.isStraight && c.ptsX.length >= 5), 'both inner and outer curves must be smoothly sampled arcs');
+
+  // Short-edge bend (one leg = 10m): must stay symmetric and never trim past 45% of the short leg
+  const shortBendRoad = makeRoad(
+    [
+      [10, 0],
+      [0, 0],
+      [Math.cos(rad65) * 50, Math.sin(rad65) * 50],
+    ],
+    { osmId: 9002, roadClass: 4, widthM: 4 }
+  );
+  const shortGraph = buildSyntheticGraphFromRoads([shortBendRoad], 0, 0, 0);
+  const shortNet = computeTileJunctionNetwork(
+    shortGraph,
+    [shortBendRoad],
+    0,
+    0,
+    500,
+    grid,
+    ROAD_UNIFIED_Y_OFFSET_M
+  );
+  assert.equal(shortNet.junctions.length, 1);
+  const jShort = shortNet.junctions[0];
+  assert.equal(jShort.usedConvexHull, false);
+  assert.ok(Math.abs(jShort.legs[0].trimDistM - jShort.legs[1].trimDistM) < 0.05);
+  assert.ok(jShort.legs[0].trimDistM <= 4.55, `short leg must clamp to 45% of 10m, got ${jShort.legs[0].trimDistM.toFixed(2)}m`);
+});
+
+test('curved !jHasSw junction shoulders use shared mitered vertices with zero V-gaps and match road leg seams', () => {
+  const rad65 = (65 * Math.PI) / 180;
+  // Slightly depress terrain at the bend so the entire inner and outer shoulder skirt is emitted (> 5cm clearance)
+  const grid = makeHeightGrid(51, 500, (x, z) => {
+    const d = Math.hypot(x, z);
+    return d < 40 ? 99.6 : 100.0;
+  }, 0);
+  const roads = [
+    makeRoad(
+      [
+        [50, 0],
+        [0, 0],
+      ],
+      { osmId: 9101, roadClass: 4, widthM: 4 }
+    ),
+    makeRoad(
+      [
+        [0, 0],
+        [Math.cos(rad65) * 50, Math.sin(rad65) * 50],
+      ],
+      { osmId: 9102, roadClass: 4, widthM: 4 }
+    ),
+  ];
+  const graph = buildSyntheticGraphFromRoads(roads, 0, 0, 0);
+  const tile = makeTile(roads);
+  const bundle = buildTileNearGeometryBundle(tile, grid, 500, 50, undefined, graph, undefined, null, 'clasico', false);
+  const pos = bundle.intersections?.positions;
+  const nrm = bundle.intersections?.normals;
+  assert.ok(pos && nrm && pos.length > 0, 'expected cls=4 bend geometry in intersections buffer');
+
+  // Collect all unique vertical drop-lip upper edges across the bend zone
+  const edges: { ax: number; ay: number; az: number; bx: number; by: number; bz: number }[] = [];
+  let badWinding = 0;
+  for (let i = 0; i < pos.length; i += 9) {
+    const cx = (pos[i] + pos[i + 3] + pos[i + 6]) / 3;
+    const cz = (pos[i + 2] + pos[i + 5] + pos[i + 8]) / 3;
+    if (Math.hypot(cx, cz) > 35) continue;
+    const ny = (nrm[i + 1] + nrm[i + 4] + nrm[i + 7]) / 3;
+    if (Math.abs(ny) > 0.5) {
+      const ux = pos[i + 3] - pos[i];
+      const uz = pos[i + 5] - pos[i + 2];
+      const vx = pos[i + 6] - pos[i];
+      const vz = pos[i + 8] - pos[i + 2];
+      if (uz * vx - ux * vz <= 0) badWinding++;
+      continue;
+    }
+    if (Math.abs(ny) >= 0.3) continue;
+    const cols: { x: number; y: number; z: number }[] = [];
+    for (let k = 0; k < 3; k++) {
+      const x = pos[i + k * 3];
+      const y = pos[i + k * 3 + 1];
+      const z = pos[i + k * 3 + 2];
+      const found = cols.find((c) => Math.hypot(c.x - x, c.z - z) < 0.005);
+      if (found) found.y = Math.max(found.y, y);
+      else cols.push({ x, y, z });
+    }
+    if (cols.length !== 2) continue;
+    const key = cols.map((c) => `${c.x.toFixed(3)},${c.z.toFixed(3)}`).sort().join('|');
+    if (
+      edges.some(
+        (ed) =>
+          [`${ed.ax.toFixed(3)},${ed.az.toFixed(3)}`, `${ed.bx.toFixed(3)},${ed.bz.toFixed(3)}`]
+            .sort()
+            .join('|') === key
+      )
+    ) {
+      continue;
+    }
+    edges.push({ ax: cols[0].x, ay: cols[0].y, az: cols[0].z, bx: cols[1].x, by: cols[1].y, bz: cols[1].z });
+  }
+
+  assert.ok(edges.length >= 16, `expected continuous vertical shoulder lip quads around bend, got ${edges.length}`);
+  assert.equal(badWinding, 0, 'expected all flat deck/shoulder triangles to face upward');
+
+  const pts: { x: number; z: number; ei: number }[] = [];
+  edges.forEach((ed, ei) => {
+    pts.push({ x: ed.ax, z: ed.az, ei });
+    pts.push({ x: ed.bx, z: ed.bz, ei });
+  });
+  const gaps: string[] = [];
+  for (let i = 0; i < pts.length; i++) {
+    let bestD = Infinity;
+    let bestJ = -1;
+    for (let j = 0; j < pts.length; j++) {
+      if (pts[i].ei === pts[j].ei) continue;
+      const d = Math.hypot(pts[i].x - pts[j].x, pts[i].z - pts[j].z);
+      if (d < bestD) {
+        bestD = d;
+        bestJ = j;
+      }
+    }
+    if (bestJ > i && bestD > 0.002 && bestD < 0.25) {
+      gaps.push(`${(bestD * 100).toFixed(2)}cm`);
+    }
+  }
+  assert.deepEqual(gaps, [], `expected zero shoulder V-gaps or seam steps, found: ${gaps.join(', ')}`);
+});
+
+test('narrow enclosed triangular pocket holes inside co-level 3-junction loops are filled flush with asphalt', () => {
+  const grid = makeHeightGrid(51, 500, () => 458.5, 0);
+  // Tight 3-junction triangle reproducing the Caldas Parque Principal corner geometry:
+  // three co-level one-way streets (~15–24 m apart) leaving a narrow ~3 m² triangular void.
+  const roads = [
+    makeRoad([[192.0, 110.0], [192.0, 133.4]], { osmId: 9201, roadClass: 3, widthM: 6 }),
+    makeRoad([[160.0, 148.0], [182.3, 145.7]], { osmId: 9202, roadClass: 2, widthM: 8 }),
+    makeRoad([[202.2, 155.4], [228.0, 154.0]], { osmId: 9203, roadClass: 2, widthM: 8 }),
+    makeRoad([[202.2, 155.4], [203.0, 182.0]], { osmId: 9204, roadClass: 3, widthM: 6 }),
+    makeRoad([[192.0, 133.4], [193.5, 140.5], [196.0, 146.9], [202.2, 155.4]], { osmId: 9205, roadClass: 3, widthM: 6 }),
+    makeRoad([[192.0, 133.4], [189.6, 139.0], [187.1, 141.7], [182.3, 145.7]], { osmId: 9206, roadClass: 3, widthM: 6 }),
+    makeRoad([[202.2, 155.4], [192.3, 149.1], [188.0, 147.1], [182.3, 145.7]], { osmId: 9207, roadClass: 2, widthM: 8 }),
+  ];
+  const graph = buildSyntheticGraphFromRoads(roads, 0, 0, 0);
+  const tile = makeTile(roads);
+  const bundle = buildTileNearGeometryBundle(tile, grid, 500, 50, undefined, graph, undefined, null, 'clasico', false);
+  const buffers = [bundle.roads?.positions, bundle.intersections?.positions];
+
+  const ptInTri = (px: number, pz: number, ax: number, az: number, bx: number, bz: number, cx: number, cz: number) => {
+    const s1 = (bx - ax) * (pz - az) - (bz - az) * (px - ax);
+    const s2 = (cx - bx) * (pz - bz) - (cz - bz) * (px - bx);
+    const s3 = (ax - cx) * (pz - cz) - (az - cz) * (px - cx);
+    return !((s1 < -1e-6 || s2 < -1e-6 || s3 < -1e-6) && (s1 > 1e-6 || s2 > 1e-6 || s3 > 1e-6));
+  };
+  const covered = (x: number, z: number) => {
+    for (const p of buffers) {
+      if (!p) continue;
+      for (let i = 0; i < p.length; i += 9) {
+        if (Math.min(p[i], p[i + 3], p[i + 6]) > x || Math.max(p[i], p[i + 3], p[i + 6]) < x) continue;
+        if (Math.min(p[i + 2], p[i + 5], p[i + 8]) > z || Math.max(p[i + 2], p[i + 5], p[i + 8]) < z) continue;
+        if (ptInTri(x, z, p[i], p[i + 2], p[i + 3], p[i + 5], p[i + 6], p[i + 8])) return true;
+      }
+    }
+    return false;
+  };
+
+  let holeSamples = 0;
+  for (let z = 140.5; z <= 146.5; z += 0.5) {
+    for (let x = 186.5; x <= 195.5; x += 0.5) {
+      if (!covered(x, z)) holeSamples++;
+    }
+  }
+  assert.equal(holeSamples, 0, `expected zero uncovered asphalt holes inside 3-junction triangle, got ${holeSamples}`);
+
+  // Also ensure upward winding for all flat triangles inside the complex
+  const jPos = bundle.intersections?.positions;
+  const jNrm = bundle.intersections?.normals;
+  assert.ok(jPos && jNrm && jPos.length > 0);
+  let badWinding = 0;
+  for (let i = 0; i < jPos.length; i += 9) {
+    const cx = (jPos[i] + jPos[i + 3] + jPos[i + 6]) / 3;
+    const cz = (jPos[i + 2] + jPos[i + 5] + jPos[i + 8]) / 3;
+    if (cx < 180 || cx > 205 || cz < 130 || cz > 160) continue;
+    const ny = (jNrm[i + 1] + jNrm[i + 4] + jNrm[i + 7]) / 3;
+    if (Math.abs(ny) < 0.5) continue;
+    const ux = jPos[i + 3] - jPos[i];
+    const uz = jPos[i + 5] - jPos[i + 2];
+    const vx = jPos[i + 6] - jPos[i];
+    const vz = jPos[i + 8] - jPos[i + 2];
+    if (uz * vx - ux * vz <= 0) badWinding++;
+  }
+  assert.equal(badWinding, 0, 'expected all flat asphalt triangles inside the complex to face upward');
+});
+

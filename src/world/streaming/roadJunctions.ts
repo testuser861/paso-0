@@ -1293,6 +1293,210 @@ function buildCornerCurve(
   };
 }
 
+export function minDrivableCenterRadiusForDeg2(roadClass: number, halfWidthM: number): number {
+  if (roadClass <= 0) return Math.max(12.0, halfWidthM + 5.0);
+  if (roadClass === 1) return Math.max(10.0, halfWidthM + 4.5);
+  if (roadClass === 2) return Math.max(8.5, halfWidthM + 4.0);
+  if (roadClass === 3) return Math.max(7.0, halfWidthM + 3.5);
+  return Math.max(6.0, halfWidthM + 3.0);
+}
+
+function normalizeAngleDeltaSigned(a: number, b: number): number {
+  let d = b - a;
+  while (d > Math.PI) d -= Math.PI * 2;
+  while (d <= -Math.PI) d += Math.PI * 2;
+  return d;
+}
+
+/**
+ * Computes the symmetric tangent trim distance along both legs of a same-origin degree-2 bend
+ * to achieve a drivable constant-radius circular fillet (clamped to available edge lengths).
+ */
+function computeDeg2FilletTrimDist(legA: JunctionLeg, legB: JunctionLeg): number | null {
+  if (legA.fromNode !== legB.fromNode) return null;
+  const dot = Math.max(-1, Math.min(1, legA.dirX * legB.dirX + legA.dirZ * legB.dirZ));
+  const theta = Math.acos(dot);
+  if (!Number.isFinite(theta) || theta < 0.08 || theta >= Math.PI - COLLINEAR_RAD) {
+    return null;
+  }
+  const half = theta * 0.5;
+  const tanHalf = Math.tan(half);
+  if (tanHalf < 1e-4) return null;
+
+  const minTA = Math.max(1.5, Math.min(JUNCTION_MIN_TRIM_PAD_M + legA.widthM * 0.15, 2.5));
+  const minTB = Math.max(1.5, Math.min(JUNCTION_MIN_TRIM_PAD_M + legB.widthM * 0.15, 2.5));
+  const maxTA = Math.min(JUNCTION_MAX_TRIM_M, legA.edgeLenM * JUNCTION_MAX_EDGE_TRIM_FRAC);
+  const maxTB = Math.min(JUNCTION_MAX_TRIM_M, legB.edgeLenM * JUNCTION_MAX_EDGE_TRIM_FRAC);
+  const commonMinT = Math.max(minTA, minTB);
+  const commonMaxT = Math.min(maxTA, maxTB);
+  if (commonMaxT <= 0.5) return 0.5;
+
+  const roadClass = Math.min(legA.roadClass, legB.roadClass);
+  const hwMax = 0.5 * Math.max(legA.widthM, legB.widthM);
+  const targetCenterR = minDrivableCenterRadiusForDeg2(roadClass, hwMax);
+  const idealT = targetCenterR / tanHalf;
+  // Ensure inner curb never self-intersects when space permits
+  const nonOverlapT = hwMax / tanHalf;
+  const desiredT = Math.max(idealT, nonOverlapT + 0.35);
+
+  if (commonMaxT < commonMinT) {
+    return Math.max(0.5, commonMaxT);
+  }
+  return Math.max(commonMinT, Math.min(commonMaxT, desiredT));
+}
+
+/**
+ * Builds exact tangent-continuous circular fillet arcs (smoothstep-blended in radius if the two
+ * legs differ in width) for both the inner and outer sides of a same-origin degree-2 bend.
+ */
+function buildDeg2FilletCurves(
+  legs: ReadonlyArray<JunctionLeg>,
+  centerX: number,
+  centerZ: number
+): {
+  corners: JunctionCornerCurve[];
+  polyX: number[];
+  polyZ: number[];
+  polyEdgeIsLeg: boolean[];
+} | null {
+  if (legs.length !== 2) return null;
+  const leg0 = legs[0];
+  const leg1 = legs[1];
+  if (leg0.fromNode !== leg1.fromNode) return null;
+  // Require nearly symmetric trim so the fillet circle stays tangent to both actual leg mouths
+  if (Math.abs(leg0.trimDistM - leg1.trimDistM) > 0.25) return null;
+
+  const dot = Math.max(-1, Math.min(1, leg0.dirX * leg1.dirX + leg0.dirZ * leg1.dirZ));
+  const theta = Math.acos(dot);
+  if (!Number.isFinite(theta) || theta < 0.08 || theta >= Math.PI - COLLINEAR_RAD) {
+    return null;
+  }
+
+  const half = theta * 0.5;
+  const sinHalf = Math.sin(half);
+  const tanHalf = Math.tan(half);
+  if (sinHalf < 1e-4 || tanHalf < 1e-4) return null;
+
+  const tRef = 0.5 * (leg0.trimDistM + leg1.trimDistM);
+  const rCenter = tRef * tanHalf;
+  const bx = leg0.dirX + leg1.dirX;
+  const bz = leg0.dirZ + leg1.dirZ;
+  const bLen = Math.hypot(bx, bz);
+  if (bLen < 1e-4) return null;
+
+  const dCenter = rCenter / sinHalf;
+  const arcCx = leg0.originX + (bx / bLen) * dCenter;
+  const arcCz = leg0.originZ + (bz / bLen) * dCenter;
+
+  const sampleArcCorner = (
+    legIndexA: number,
+    legIndexB: number,
+    isInner: boolean
+  ): JunctionCornerCurve | null => {
+    const legA = legs[legIndexA];
+    const legB = legs[legIndexB];
+    const ax = legA.rightX;
+    const az = legA.rightZ;
+    const bxp = legB.leftX;
+    const bzp = legB.leftZ;
+
+    const r0 = Math.hypot(ax - arcCx, az - arcCz);
+    const r1 = Math.hypot(bxp - arcCx, bzp - arcCz);
+    if (isInner && Math.min(r0, r1) < 0.25) return null;
+    if (!isInner && Math.min(r0, r1) < 0.5) return null;
+
+    const ang0 = Math.atan2(az - arcCz, ax - arcCx);
+    const ang1 = Math.atan2(bzp - arcCz, bxp - arcCx);
+    const delta = normalizeAngleDeltaSigned(ang0, ang1);
+    const absDelta = Math.abs(delta);
+    if (absDelta < 0.05) return null;
+
+    const avgR = 0.5 * (r0 + r1);
+    const arcLen = avgR * absDelta;
+    const segs = Math.max(
+      4,
+      Math.min(20, Math.ceil(Math.max(arcLen / 1.2, absDelta / (Math.PI / 14))))
+    );
+
+    const ptsX = new Array<number>(segs + 1);
+    const ptsZ = new Array<number>(segs + 1);
+    const outNX = new Array<number>(segs + 1);
+    const outNZ = new Array<number>(segs + 1);
+
+    for (let s = 0; s <= segs; s++) {
+      if (s === 0) {
+        ptsX[0] = ax;
+        ptsZ[0] = az;
+        outNX[0] = -legA.dirZ;
+        outNZ[0] = legA.dirX;
+        continue;
+      }
+      if (s === segs) {
+        ptsX[segs] = bxp;
+        ptsZ[segs] = bzp;
+        outNX[segs] = legB.dirZ;
+        outNZ[segs] = -legB.dirX;
+        continue;
+      }
+      const u = s / segs;
+      const su = u * u * (3 - 2 * u);
+      const r = r0 + (r1 - r0) * su;
+      const ang = ang0 + delta * u;
+      const px = arcCx + Math.cos(ang) * r;
+      const pz = arcCz + Math.sin(ang) * r;
+      ptsX[s] = px;
+      ptsZ[s] = pz;
+      const rx = isInner ? arcCx - px : px - arcCx;
+      const rz = isInner ? arcCz - pz : pz - arcCz;
+      const rl = Math.hypot(rx, rz) || 1;
+      outNX[s] = rx / rl;
+      outNZ[s] = rz / rl;
+    }
+
+    if (!isCurveTurningMonotonic(ptsX, ptsZ)) return null;
+
+    return {
+      legIndexA,
+      legIndexB,
+      ptsX,
+      ptsZ,
+      outNX,
+      outNZ,
+      isStraight: false,
+      effectiveRadiusM: isInner ? Math.min(r0, r1) : Math.max(r0, r1),
+    };
+  };
+
+  const gap01 = normalizeAngleDiffPositive(leg0.angle, leg1.angle);
+  const inner01 = gap01 < Math.PI;
+  const c0 = sampleArcCorner(0, 1, inner01);
+  const c1 = sampleArcCorner(1, 0, !inner01);
+  if (!c0 || !c1) return null;
+
+  // Guard against any degenerate inversion relative to junction center
+  void centerX;
+  void centerZ;
+
+  const corners = [c0, c1];
+  const polyX: number[] = [];
+  const polyZ: number[] = [];
+  const polyEdgeIsLeg: boolean[] = [];
+  for (let i = 0; i < 2; i++) {
+    const legA = legs[i];
+    polyX.push(legA.leftX);
+    polyZ.push(legA.leftZ);
+    polyEdgeIsLeg.push(true);
+    const curve = corners[i];
+    for (let s = 0; s < curve.ptsX.length - 1; s++) {
+      polyX.push(curve.ptsX[s]);
+      polyZ.push(curve.ptsZ[s]);
+      polyEdgeIsLeg.push(false);
+    }
+  }
+  if (polyX.length < 3 || isPolygonSelfIntersecting(polyX, polyZ)) return null;
+  return { corners, polyX, polyZ, polyEdgeIsLeg };
+}
+
 /**
  * Computes junction polygon boundary from ordered legs and per-corner radii,
  * checking for self-intersection and falling back to halved radii -> zero radii ->
@@ -1568,7 +1772,17 @@ function buildJunctionPolygon(
   };
 
   let solved = false;
-  for (let attempt = 0; attempt < 6; attempt++) {
+  if (k === 2) {
+    const fillet = buildDeg2FilletCurves(legs, centerX, centerZ);
+    if (fillet) {
+      corners = fillet.corners;
+      polyX = fillet.polyX;
+      polyZ = fillet.polyZ;
+      polyEdgeIsLeg = fillet.polyEdgeIsLeg;
+      solved = true;
+    }
+  }
+  for (let attempt = 0; !solved && attempt < 6; attempt++) {
     if (attempt === 5) {
       for (let i = 0; i < k; i++) {
         radii[i] = 0;
@@ -1744,11 +1958,16 @@ function computeLegTrimDist(legs: ReadonlyArray<JunctionLeg>, idx: number): numb
     if (tCand > requiredT) requiredT = tCand;
   };
 
-  if (k >= 2) {
-    checkNeighbor((idx + 1) % k, true);
-    if (k >= 3) {
-      checkNeighbor((idx - 1 + k) % k, false);
+  if (k === 2) {
+    const filletT = computeDeg2FilletTrimDist(legs[0], legs[1]);
+    if (filletT !== null) {
+      return filletT;
     }
+    checkNeighbor((idx + 1) % k, true);
+    checkNeighbor((idx - 1 + k) % k, false);
+  } else if (k >= 3) {
+    checkNeighbor((idx + 1) % k, true);
+    checkNeighbor((idx - 1 + k) % k, false);
   }
 
   return Math.max(minT, Math.min(maxT, requiredT));

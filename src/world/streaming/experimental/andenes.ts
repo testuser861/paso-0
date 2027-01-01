@@ -420,6 +420,521 @@ export function buildDuplicateSidewalkChecker(
   };
 }
 
+export const BRIDGE_SIDEWALK_MIN_PROMENADE_M = 1.85;
+export const BRIDGE_SIDEWALK_MAX_PROMENADE_M = 2.6;
+export const GROUND_SIDEWALK_MAX_WIDENED_M = 3.2;
+
+export interface FootpathSidewalkIntegrationResult {
+  /** Footpath profile indices (isBridge) mostly absorbed into a vehicular bridge/road; skip full mesh & pillars. */
+  absorbedFootpathBridgeProfiles: Set<number>;
+  /** Per-segment skip mask (1 = absorbed) for non-bridge footpath profiles. */
+  skipFootpathSegByProfile: Map<number, Uint8Array>;
+  /** Per-vertex target left sidewalk width (m) for widened vehicular bridge profiles. */
+  leftBridgeSwWByProfile: Map<number, Float32Array>;
+  /** Per-vertex target right sidewalk width (m) for widened vehicular bridge profiles. */
+  rightBridgeSwWByProfile: Map<number, Float32Array>;
+  /** Per-vertex extra sidewalk width (m beyond SIDEWALK_WIDTH_M) on left side of at-grade vehicular roads. */
+  leftGroundExtraSwWByProfile: Map<number, Float32Array>;
+  /** Per-vertex extra sidewalk width (m beyond SIDEWALK_WIDTH_M) on right side of at-grade vehicular roads. */
+  rightGroundExtraSwWByProfile: Map<number, Float32Array>;
+  /** Diagnostic summary counters (zero runtime overhead beyond simple integers). */
+  stats: {
+    absorbedBridgeCount: number;
+    absorbedFootpathSegCount: number;
+    widenedBridgeCount: number;
+    widenedGroundProfileCount: number;
+  };
+}
+
+interface IntegrationRoadSeg {
+  profIdx: number;
+  segIdx: number;
+  isBridge: boolean;
+  ax: number;
+  az: number;
+  vx: number;
+  vz: number;
+  invLenSq: number;
+  dx: number;
+  dz: number;
+  px0: number;
+  pz0: number;
+  px1: number;
+  pz1: number;
+  halfW: number;
+  ya: number;
+  yb: number;
+}
+
+/**
+ * Detects class-5 footpaths (including floating OSM footpath bridges) running
+ * parallel alongside, on top of, or directly above class-1..3 vehicular roads/bridges.
+ *
+ * Absorbs duplicate/floating footpaths and widens the host vehicular bridge or road
+ * sidewalk into an integrated pedestrian promenade while strictly preserving:
+ * - standalone pedestrian bridges separated from vehicular corridors
+ * - perpendicular/crossing overpasses and stairs
+ * - park/plaza/terrace footpaths separated by green areas, plazas, buildings, or retaining walls
+ */
+export function computeFootpathSidewalkIntegration(
+  profiles: ReadonlyArray<ConformedRoadProfile>,
+  gradedGrid: DecodedHeightGrid,
+  tileSizeM: number,
+  green: ReadonlyArray<TileGreenArea> | undefined,
+  plazas: ReadonlyArray<TilePlaza> | undefined,
+  buildings: ReadonlyArray<TileBuilding> | undefined,
+  nearWallFn: ((x: number, z: number) => boolean) | null | undefined,
+  sampleLocalTileHeightY: (grid: DecodedHeightGrid, tileSizeM: number, lx: number, lz: number) => number,
+  pointInPolyXZ: (x: number, z: number, xs: Float32Array, zs: Float32Array) => boolean,
+  sidewalkWidthM: number,
+  sidewalkCurbHeightM: number,
+  bridgeSidewalkWidthM: number,
+  maxVehicularRoadClass = 4
+): FootpathSidewalkIntegrationResult {
+  const result: FootpathSidewalkIntegrationResult = {
+    absorbedFootpathBridgeProfiles: new Set<number>(),
+    skipFootpathSegByProfile: new Map<number, Uint8Array>(),
+    leftBridgeSwWByProfile: new Map<number, Float32Array>(),
+    rightBridgeSwWByProfile: new Map<number, Float32Array>(),
+    leftGroundExtraSwWByProfile: new Map<number, Float32Array>(),
+    rightGroundExtraSwWByProfile: new Map<number, Float32Array>(),
+    stats: {
+      absorbedBridgeCount: 0,
+      absorbedFootpathSegCount: 0,
+      widenedBridgeCount: 0,
+      widenedGroundProfileCount: 0,
+    },
+  };
+
+  let hasFootpath = false;
+  let hasVeh = false;
+  for (let i = 0; i < profiles.length; i++) {
+    const p = profiles[i];
+    if (p.road.tunnel || p.count < 2) continue;
+    if (p.road.roadClass > maxVehicularRoadClass) hasFootpath = true;
+    else if (p.road.roadClass >= 1 && p.road.roadClass <= 3) hasVeh = true;
+  }
+  if (!hasFootpath || !hasVeh) return result;
+
+  const cell = 16.0;
+  const invCell = 1 / cell;
+  const half = tileSizeM * 0.5 + 32.0;
+  const dim = Math.max(1, Math.ceil((half * 2) / cell));
+  const buckets: Array<IntegrationRoadSeg[] | null> = new Array(dim * dim).fill(null);
+
+  for (let i = 0; i < profiles.length; i++) {
+    const p = profiles[i];
+    if (p.road.tunnel || p.road.roadClass < 1 || p.road.roadClass > 3 || p.count < 2) continue;
+    const padR = p.halfW + Math.max(sidewalkWidthM, BRIDGE_SIDEWALK_MAX_PROMENADE_M) + 4.5;
+    for (let k = 0; k < p.count - 1; k++) {
+      const ax = p.xs[k];
+      const az = p.zs[k];
+      const vx = p.xs[k + 1] - ax;
+      const vz = p.zs[k + 1] - az;
+      const lenSq = vx * vx + vz * vz;
+      if (lenSq < 1e-4) continue;
+      const len = Math.sqrt(lenSq);
+      const seg: IntegrationRoadSeg = {
+        profIdx: i,
+        segIdx: k,
+        isBridge: p.isBridge,
+        ax,
+        az,
+        vx,
+        vz,
+        invLenSq: 1 / lenSq,
+        dx: vx / len,
+        dz: vz / len,
+        px0: p.perpX[k],
+        pz0: p.perpZ[k],
+        px1: p.perpX[k + 1],
+        pz1: p.perpZ[k + 1],
+        halfW: p.halfW,
+        ya: p.ys[k],
+        yb: p.ys[k + 1],
+      };
+      const c0 = Math.max(0, Math.min(dim - 1, Math.floor((Math.min(ax, ax + vx) - padR + half) * invCell)));
+      const c1 = Math.max(0, Math.min(dim - 1, Math.floor((Math.max(ax, ax + vx) + padR + half) * invCell)));
+      const r0 = Math.max(0, Math.min(dim - 1, Math.floor((Math.min(az, az + vz) - padR + half) * invCell)));
+      const r1 = Math.max(0, Math.min(dim - 1, Math.floor((Math.max(az, az + vz) + padR + half) * invCell)));
+      for (let r = r0; r <= r1; r++) {
+        for (let c = c0; c <= c1; c++) {
+          const idx = r * dim + c;
+          let b = buckets[idx];
+          if (!b) { b = []; buckets[idx] = b; }
+          b.push(seg);
+        }
+      }
+    }
+  }
+
+  type SepPoly = { xs: Float32Array; zs: Float32Array; minX: number; maxX: number; minZ: number; maxZ: number };
+  const sepCell = 24.0;
+  const invSepCell = 1 / sepCell;
+  const sepDim = Math.max(1, Math.ceil((half * 2) / sepCell));
+  const buildPolyIndex = (dms: ReadonlyArray<ReadonlyArray<number>>): ((x: number, z: number) => boolean) | null => {
+    const pBuckets: Array<SepPoly[] | null> = new Array(sepDim * sepDim).fill(null);
+    let anyPoly = false;
+    for (let i = 0; i < dms.length; i++) {
+      const dm = dms[i];
+      const n = Math.floor(dm.length / 2);
+      if (n < 3) continue;
+      const xs = new Float32Array(n);
+      const zs = new Float32Array(n);
+      let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+      for (let k = 0; k < n; k++) {
+        const x = dm[k * 2] * 0.1;
+        const z = dm[k * 2 + 1] * 0.1;
+        xs[k] = x; zs[k] = z;
+        if (x < minX) minX = x; if (x > maxX) maxX = x;
+        if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
+      }
+      const poly: SepPoly = { xs, zs, minX, maxX, minZ, maxZ };
+      const c0 = Math.max(0, Math.min(sepDim - 1, Math.floor((minX + half) * invSepCell)));
+      const c1 = Math.max(0, Math.min(sepDim - 1, Math.floor((maxX + half) * invSepCell)));
+      const r0 = Math.max(0, Math.min(sepDim - 1, Math.floor((minZ + half) * invSepCell)));
+      const r1 = Math.max(0, Math.min(sepDim - 1, Math.floor((maxZ + half) * invSepCell)));
+      for (let r = r0; r <= r1; r++) {
+        for (let c = c0; c <= c1; c++) {
+          const idx = r * sepDim + c;
+          let b = pBuckets[idx];
+          if (!b) { b = []; pBuckets[idx] = b; }
+          b.push(poly);
+        }
+      }
+      anyPoly = true;
+    }
+    if (!anyPoly) return null;
+    return (x: number, z: number): boolean => {
+      const c = Math.max(0, Math.min(sepDim - 1, Math.floor((x + half) * invSepCell)));
+      const r = Math.max(0, Math.min(sepDim - 1, Math.floor((z + half) * invSepCell)));
+      const b = pBuckets[r * sepDim + c];
+      if (!b) return false;
+      for (let i = 0; i < b.length; i++) {
+        const p = b[i];
+        if (x < p.minX || x > p.maxX || z < p.minZ || z > p.maxZ) continue;
+        if (pointInPolyXZ(x, z, p.xs, p.zs)) return true;
+      }
+      return false;
+    };
+  };
+
+  const greenDms: Array<ReadonlyArray<number>> = [];
+  if (green) for (let i = 0; i < green.length; i++) if (green[i].ptsDm && green[i].ptsDm.length >= 6) greenDms.push(green[i].ptsDm);
+  const plazaDms: Array<ReadonlyArray<number>> = [];
+  if (plazas) for (let i = 0; i < plazas.length; i++) if (plazas[i].ptsDm && plazas[i].ptsDm.length >= 6) plazaDms.push(plazas[i].ptsDm);
+  const bldDms: Array<ReadonlyArray<number>> = [];
+  if (buildings) for (let i = 0; i < buildings.length; i++) if (buildings[i].polyDm && buildings[i].polyDm.length >= 6) bldDms.push(buildings[i].polyDm);
+
+  const inGreen = buildPolyIndex(greenDms);
+  const inPlaza = buildPolyIndex(plazaDms);
+  const inBld = buildPolyIndex(bldDms);
+
+  const PARALLEL_COS_MIN = 0.85; // ~31.8 deg max angle
+  const AT_GRADE_EDGE_GAP_MAX_M = 0.85; // absorb footpaths overlapping or sitting cm beside the curb sidewalk
+  const BRIDGE_EDGE_GAP_MAX_M = 2.4;
+  const BRIDGE_CURB_DIST_MAX_M = 3.0;
+  const AT_GRADE_TIER_DELTA_MAX_M = 1.5;
+  const BRIDGE_TIER_DELTA_MAX_M = 8.0;
+  const FOOTPATH_LIFT_M = 0.03;
+
+  interface MatchInfo {
+    seg: IntegrationRoadSeg;
+    t: number;
+    cx: number;
+    cz: number;
+    dist: number;
+    curbDist: number;
+    edgeGap: number;
+    isLeft: boolean;
+    nx: number;
+    nz: number;
+  }
+
+  const matchSample = (
+    sx: number,
+    sz: number,
+    sy: number,
+    ux: number,
+    uz: number,
+    fpHalfW: number,
+    fpIsBridge: boolean,
+    ignoreAngle: boolean
+  ): MatchInfo | null => {
+    const c = Math.max(0, Math.min(dim - 1, Math.floor((sx + half) * invCell)));
+    const r = Math.max(0, Math.min(dim - 1, Math.floor((sz + half) * invCell)));
+    const b = buckets[r * dim + c];
+    if (!b) return null;
+
+    let best: MatchInfo | null = null;
+    for (let i = 0; i < b.length; i++) {
+      const s = b[i];
+      if (!ignoreAngle && Math.abs(ux * s.dx + uz * s.dz) < PARALLEL_COS_MIN) continue;
+      let t = ((sx - s.ax) * s.vx + (sz - s.az) * s.vz) * s.invLenSq;
+      if (t < 0) t = 0;
+      else if (t > 1) t = 1;
+      const cx = s.ax + t * s.vx;
+      const cz = s.az + t * s.vz;
+      const dist = Math.hypot(sx - cx, sz - cz);
+      const curbDist = dist - s.halfW;
+      const isBridgePair = fpIsBridge || s.isBridge;
+      const baseSwW = s.isBridge ? bridgeSidewalkWidthM : sidewalkWidthM;
+      const edgeGap = curbDist - baseSwW - fpHalfW;
+
+      if (isBridgePair) {
+        if (edgeGap > BRIDGE_EDGE_GAP_MAX_M || curbDist > BRIDGE_CURB_DIST_MAX_M) continue;
+      } else {
+        if (edgeGap > AT_GRADE_EDGE_GAP_MAX_M) continue;
+      }
+
+      const roadY = s.ya + t * (s.yb - s.ya);
+      if (!Number.isFinite(roadY)) continue;
+      const tierDelta = isBridgePair ? Math.abs(roadY - sy) : Math.abs((roadY + sidewalkCurbHeightM) - sy);
+      if (tierDelta > (isBridgePair ? BRIDGE_TIER_DELTA_MAX_M : AT_GRADE_TIER_DELTA_MAX_M)) continue;
+
+      if (!best || edgeGap < best.edgeGap) {
+        const px = s.px0 + t * (s.px1 - s.px0);
+        const pz = s.pz0 + t * (s.pz1 - s.pz0);
+        const isLeft = (sx - cx) * px + (sz - cz) * pz >= 0;
+        const nx = dist > 1e-4 ? (sx - cx) / dist : (isLeft ? px : -px);
+        const nz = dist > 1e-4 ? (sz - cz) / dist : (isLeft ? pz : -pz);
+        best = { seg: s, t, cx, cz, dist, curbDist, edgeGap, isLeft, nx, nz };
+      }
+    }
+    if (!best) return null;
+
+    const isBridgeBoth = fpIsBridge && best.seg.isBridge;
+    const isAnyBridge = fpIsBridge || best.seg.isBridge;
+    if (!isBridgeBoth && best.curbDist > 0.25 && best.dist > 1e-4) {
+      const sepX = best.cx + best.nx * (best.seg.halfW + 0.5 * best.curbDist);
+      const sepZ = best.cz + best.nz * (best.seg.halfW + 0.5 * best.curbDist);
+      if (!isAnyBridge) {
+        if (inGreen && inGreen(sepX, sepZ)) return null;
+        if (inPlaza && inPlaza(sepX, sepZ)) return null;
+        if (inBld && inBld(sepX, sepZ)) return null;
+        if (nearWallFn && nearWallFn(sepX, sepZ)) return null;
+      } else if (best.curbDist > 2.2) {
+        if (inBld && inBld(sepX, sepZ)) return null;
+        if (nearWallFn && nearWallFn(sepX, sepZ)) return null;
+      }
+    }
+    if (!isAnyBridge && best.curbDist > sidewalkWidthM * 0.75 && inGreen && inGreen(sx, sz)) {
+      return null;
+    }
+    return best;
+  };
+
+  interface BridgeSideAccum {
+    maxWidthM: number;
+    matchedLenM: number;
+    hasBridgeFp: boolean;
+    vertexTargetW: Float32Array;
+  }
+  const bridgeSideAccums = new Map<string, BridgeSideAccum>();
+  const recordBridgeWidening = (
+    profIdx: number,
+    isLeft: boolean,
+    segIdx: number,
+    targetW: number,
+    spanLenM: number,
+    fromBridgeFp: boolean
+  ) => {
+    const key = `${profIdx}:${isLeft ? 'L' : 'R'}`;
+    let acc = bridgeSideAccums.get(key);
+    if (!acc) {
+      const count = profiles[profIdx].count;
+      acc = {
+        maxWidthM: bridgeSidewalkWidthM,
+        matchedLenM: 0,
+        hasBridgeFp: false,
+        vertexTargetW: new Float32Array(count).fill(bridgeSidewalkWidthM),
+      };
+      bridgeSideAccums.set(key, acc);
+    }
+    if (targetW > acc.maxWidthM) acc.maxWidthM = targetW;
+    acc.matchedLenM += spanLenM;
+    if (fromBridgeFp) acc.hasBridgeFp = true;
+    if (targetW > acc.vertexTargetW[segIdx]) acc.vertexTargetW[segIdx] = targetW;
+    if (targetW > acc.vertexTargetW[segIdx + 1]) acc.vertexTargetW[segIdx + 1] = targetW;
+  };
+
+  const recordGroundWidening = (
+    m: MatchInfo,
+    desiredTotalW: number
+  ) => {
+    const extraW = desiredTotalW - sidewalkWidthM;
+    if (extraW <= 0.15) return;
+    // Only extrude outward when clear of buildings, green areas, plazas, and retaining walls
+    const outX = m.cx + m.nx * (m.seg.halfW + desiredTotalW);
+    const outZ = m.cz + m.nz * (m.seg.halfW + desiredTotalW);
+    const midOutX = m.cx + m.nx * (m.seg.halfW + sidewalkWidthM + 0.5 * extraW);
+    const midOutZ = m.cz + m.nz * (m.seg.halfW + sidewalkWidthM + 0.5 * extraW);
+    if (inBld && (inBld(outX, outZ) || inBld(midOutX, midOutZ))) return;
+    if (inGreen && (inGreen(outX, outZ) || inGreen(midOutX, midOutZ))) return;
+    if (inPlaza && (inPlaza(outX, outZ) || inPlaza(midOutX, midOutZ))) return;
+    if (nearWallFn && (nearWallFn(outX, outZ) || nearWallFn(midOutX, midOutZ))) return;
+
+    const map = m.isLeft ? result.leftGroundExtraSwWByProfile : result.rightGroundExtraSwWByProfile;
+    let arr = map.get(m.seg.profIdx);
+    if (!arr) {
+      arr = new Float32Array(profiles[m.seg.profIdx].count);
+      map.set(m.seg.profIdx, arr);
+    }
+    if (extraW > arr[m.seg.segIdx]) arr[m.seg.segIdx] = extraW;
+    if (extraW > arr[m.seg.segIdx + 1]) arr[m.seg.segIdx + 1] = extraW;
+  };
+
+  for (let i = 0; i < profiles.length; i++) {
+    const fp = profiles[i];
+    if (fp.road.tunnel || fp.road.roadClass <= maxVehicularRoadClass || fp.count < 2) continue;
+
+    const segCount = fp.count - 1;
+    const skip = new Uint8Array(segCount);
+    let totalLen = 0;
+    let absorbedLen = 0;
+    let anySkipped = false;
+
+    const applyMatch = (m: MatchInfo, spanLenM: number) => {
+      if (m.seg.isBridge) {
+        const minTarget = fp.isBridge ? BRIDGE_SIDEWALK_MIN_PROMENADE_M : bridgeSidewalkWidthM;
+        const desiredW = Math.max(
+          minTarget,
+          Math.min(BRIDGE_SIDEWALK_MAX_PROMENADE_M, m.curbDist + fp.halfW)
+        );
+        if (desiredW > bridgeSidewalkWidthM + 0.05) {
+          recordBridgeWidening(m.seg.profIdx, m.isLeft, m.seg.segIdx, desiredW, spanLenM, fp.isBridge);
+        }
+      } else if (!fp.isBridge) {
+        const desiredW = Math.max(
+          sidewalkWidthM,
+          Math.min(GROUND_SIDEWALK_MAX_WIDENED_M, m.curbDist + fp.halfW)
+        );
+        recordGroundWidening(m, desiredW);
+      }
+    };
+
+    for (let s = 0; s < segCount; s++) {
+      const ax = fp.xs[s];
+      const az = fp.zs[s];
+      const bx = fp.xs[s + 1];
+      const bz = fp.zs[s + 1];
+      const fdx = bx - ax;
+      const fdz = bz - az;
+      const segLen = Math.hypot(fdx, fdz);
+      totalLen += segLen;
+      if (segLen < 0.25) continue;
+      const ux = fdx / segLen;
+      const uz = fdz / segLen;
+
+      if (fp.isBridge) {
+        const subCount = Math.max(3, Math.ceil(segLen / 4.0));
+        const subLen = segLen / subCount;
+        let hitCount = 0;
+        for (let k = 0; k < subCount; k++) {
+          const u = (k + 0.5) / subCount;
+          const sx = ax + fdx * u;
+          const sz = az + fdz * u;
+          const sy = fp.ys[s] + (fp.ys[s + 1] - fp.ys[s]) * u;
+          const m = matchSample(sx, sz, sy, ux, uz, fp.halfW, true, false);
+          if (m) {
+            hitCount++;
+            absorbedLen += subLen;
+            applyMatch(m, subLen);
+          }
+        }
+        if (hitCount > 0 && hitCount * 2 >= subCount) {
+          skip[s] = 1;
+          anySkipped = true;
+        }
+      } else {
+        const mx = 0.5 * (ax + bx);
+        const mz = 0.5 * (az + bz);
+        const sy = sampleLocalTileHeightY(gradedGrid, tileSizeM, mx, mz) + FOOTPATH_LIFT_M;
+        const m = matchSample(mx, mz, sy, ux, uz, fp.halfW, false, false);
+        if (m) {
+          skip[s] = 1;
+          absorbedLen += segLen;
+          anySkipped = true;
+          applyMatch(m, segLen);
+        }
+      }
+    }
+
+    // Suppress short corner-chamfer turns (<= 4.5 m) sandwiched between two suppressed parallel segments
+    for (let s = 1; s < segCount - 1; s++) {
+      if (skip[s] === 0 && skip[s - 1] === 1 && skip[s + 1] === 1) {
+        const ax = fp.xs[s];
+        const az = fp.zs[s];
+        const bx = fp.xs[s + 1];
+        const bz = fp.zs[s + 1];
+        const segLen = Math.hypot(bx - ax, bz - az);
+        if (segLen <= 4.5 && segLen >= 0.25) {
+          const mx = 0.5 * (ax + bx);
+          const mz = 0.5 * (az + bz);
+          const sy = fp.isBridge
+            ? 0.5 * (fp.ys[s] + fp.ys[s + 1])
+            : sampleLocalTileHeightY(gradedGrid, tileSizeM, mx, mz) + FOOTPATH_LIFT_M;
+          const m = matchSample(mx, mz, sy, (bx - ax) / segLen, (bz - az) / segLen, fp.halfW, fp.isBridge, true);
+          if (m) {
+            skip[s] = 1;
+            absorbedLen += segLen;
+            anySkipped = true;
+            applyMatch(m, segLen);
+          }
+        }
+      }
+    }
+
+    if (fp.isBridge) {
+      const ratio = totalLen > 0.1 ? absorbedLen / totalLen : 0;
+      if (ratio >= 0.55 || (totalLen <= 8.0 && ratio >= 0.4)) {
+        result.absorbedFootpathBridgeProfiles.add(i);
+        result.stats.absorbedBridgeCount++;
+      }
+    } else if (anySkipped) {
+      result.skipFootpathSegByProfile.set(i, skip);
+      for (let s = 0; s < segCount; s++) {
+        if (skip[s] === 1) result.stats.absorbedFootpathSegCount++;
+      }
+    }
+  }
+
+  // Finalize smooth, architecturally crisp bridge promenade widths per side
+  const widenedBridgeSet = new Set<number>();
+  for (const [key, acc] of bridgeSideAccums.entries()) {
+    const colon = key.indexOf(':');
+    const profIdx = Number(key.slice(0, colon));
+    const isLeft = key.slice(colon + 1) === 'L';
+    const prof = profiles[profIdx];
+    const totalBridgeLen = prof.dists[prof.count - 1];
+    const outArr = new Float32Array(prof.count);
+
+    // Widen the full bridge span uniformly when a floating footpath bridge was absorbed
+    // or when a substantial fraction of the span runs parallel to a footpath.
+    if (acc.hasBridgeFp || acc.matchedLenM >= Math.min(4.0, totalBridgeLen * 0.35)) {
+      outArr.fill(acc.maxWidthM);
+    } else {
+      outArr.set(acc.vertexTargetW);
+      // Gentle 1-pass smoothing so partial promenades taper cleanly into the standard sidewalk
+      const tmp = new Float32Array(outArr);
+      for (let v = 1; v < prof.count - 1; v++) {
+        outArr[v] = Math.max(tmp[v], 0.25 * tmp[v - 1] + 0.5 * tmp[v] + 0.25 * tmp[v + 1]);
+      }
+    }
+
+    if (isLeft) result.leftBridgeSwWByProfile.set(profIdx, outArr);
+    else result.rightBridgeSwWByProfile.set(profIdx, outArr);
+    widenedBridgeSet.add(profIdx);
+  }
+  result.stats.widenedBridgeCount = widenedBridgeSet.size;
+  const widenedGroundSet = new Set<number>();
+  for (const idx of result.leftGroundExtraSwWByProfile.keys()) widenedGroundSet.add(idx);
+  for (const idx of result.rightGroundExtraSwWByProfile.keys()) widenedGroundSet.add(idx);
+  result.stats.widenedGroundProfileCount = widenedGroundSet.size;
+
+  return result;
+}
+
 /** Shared smooth curb-height ramp used by both straight and tapered corner sidewalks in experimental mode. */
 export function computeSmoothSidewalkCurbHeight(widthM: number, hMul = 1.0, sidewalkCurbHeightM = 0.14): number {
   const widthFactor = smoothstep01Local(Math.max(0, Math.min(1, (widthM - 0.03) / 0.65)));

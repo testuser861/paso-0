@@ -108,6 +108,7 @@ import {
 import {
   buildBridgeApproachSidewalkWidthMulFn,
   buildDuplicateSidewalkChecker,
+  computeFootpathSidewalkIntegration,
   computeSmoothSidewalkCurbHeight,
   emitTaperedCornerSidewalk,
   isAcuteMixedCornerAtLegSide,
@@ -285,6 +286,9 @@ export const MULTI_JUNC_PAIR_DIST_M = 6.5;
 export const MULTI_JUNC_PAIR_MAX_DY_M = 1.5;
 export const MULTI_JUNC_CONNECTOR_MAX_LEN_M = 16.0;
 export const MULTI_JUNC_HULL_PAD_M = 0.35;
+export const JUNCTION_POCKET_MIN_AREA_M2 = 0.05;
+export const JUNCTION_POCKET_MAX_AREA_M2 = 16.0;
+export const JUNCTION_POCKET_MAX_INRADIUS_M = 1.6;
 
 export interface MultiJunctionPairHull {
   idA: string;
@@ -749,7 +753,9 @@ export function appendConformedRoadRibbon(
   tileCenterZ?: number,
   clipJunctions?: ReadonlyArray<ComputedJunction> | null,
   plainBuf?: FastLayerBuffer | null,
-  segPlainMask?: Uint8Array | null
+  segPlainMask?: Uint8Array | null,
+  leftBridgeSwW?: Float32Array | null,
+  rightBridgeSwW?: Float32Array | null
 ): void {
   const { road, isBridge, halfW, count, xs, zs, lOffX, lOffZ, rOffX, rOffZ, perpX, perpZ, leftYs, rightYs, dists, nxs, nys, nzs } = prof;
   // Pre-filter co-level at-grade junctions whose bbox overlaps this profile
@@ -930,17 +936,21 @@ export function appendConformedRoadRibbon(
       const dirZ = dz / len;
       const pnX = -dirZ;
       const pnZ = dirX;
-      const bridgeSwW = road.roadClass >= 1 && road.roadClass <= 3 ? BRIDGE_SIDEWALK_WIDTH_M : 0.0;
+      const baseBridgeSwW = road.roadClass >= 1 && road.roadClass <= 3 ? BRIDGE_SIDEWALK_WIDTH_M : 0.0;
+      const lSwW0 = leftBridgeSwW ? leftBridgeSwW[i] : baseBridgeSwW;
+      const lSwW1 = leftBridgeSwW ? leftBridgeSwW[i + 1] : baseBridgeSwW;
+      const rSwW0 = rightBridgeSwW ? rightBridgeSwW[i] : baseBridgeSwW;
+      const rSwW1 = rightBridgeSwW ? rightBridgeSwW[i + 1] : baseBridgeSwW;
       const parapetThick = BRIDGE_PARAPET_THICKNESS_M;
       const parapetH = BRIDGE_PARAPET_HEIGHT_M;
-      const lswX0 = lx0 + perpX[i] * bridgeSwW;
-      const lswZ0 = lz0 + perpZ[i] * bridgeSwW;
-      const lswX1 = lx1 + perpX[i + 1] * bridgeSwW;
-      const lswZ1 = lz1 + perpZ[i + 1] * bridgeSwW;
-      const rswX0 = rx0 - perpX[i] * bridgeSwW;
-      const rswZ0 = rz0 - perpZ[i] * bridgeSwW;
-      const rswX1 = rx1 - perpX[i + 1] * bridgeSwW;
-      const rswZ1 = rz1 - perpZ[i + 1] * bridgeSwW;
+      const lswX0 = lx0 + perpX[i] * lSwW0;
+      const lswZ0 = lz0 + perpZ[i] * lSwW0;
+      const lswX1 = lx1 + perpX[i + 1] * lSwW1;
+      const lswZ1 = lz1 + perpZ[i + 1] * lSwW1;
+      const rswX0 = rx0 - perpX[i] * rSwW0;
+      const rswZ0 = rz0 - perpZ[i] * rSwW0;
+      const rswX1 = rx1 - perpX[i + 1] * rSwW1;
+      const rswZ1 = rz1 - perpZ[i + 1] * rSwW1;
       const lpOutX0 = lswX0 + perpX[i] * parapetThick;
       const lpOutZ0 = lswZ0 + perpZ[i] * parapetThick;
       const lpOutX1 = lswX1 + perpX[i + 1] * parapetThick;
@@ -1016,23 +1026,27 @@ export function appendConformedRoadRibbon(
       pushTri(buf, soffitRX0, ry0 - deckThick, soffitRZ0, soffitLX1, ly1 - deckThick, soffitLZ1, soffitLX0, ly0 - deckThick, soffitLZ0, 0, -1, 0, 0, v0, 0, v1, 1, v0, 0.68, 0.69, 0.70);
 
       // Integrated raised bridge sidewalks (roadClass <= 3) rendered with sidewalk material
-      const curbH = bridgeSwW > 0 ? SIDEWALK_CURB_HEIGHT_M : 0.0;
+      const hasAnyBridgeSw = lSwW0 > 0 || lSwW1 > 0 || rSwW0 > 0 || rSwW1 > 0;
+      const curbH = hasAnyBridgeSw ? SIDEWALK_CURB_HEIGHT_M : 0.0;
       const swV0 = smoothSkirts ? dists[i] / 4 : v0;
       const swV1 = smoothSkirts ? dists[i + 1] / 4 : v1;
-      const swOuterU = smoothSkirts ? 0.5 * (bridgeSwW / SIDEWALK_WIDTH_M) : 0.45;
+      const swOuterUL0 = smoothSkirts ? 0.5 * (lSwW0 / SIDEWALK_WIDTH_M) : 0.45;
+      const swOuterUL1 = smoothSkirts ? 0.5 * (lSwW1 / SIDEWALK_WIDTH_M) : 0.45;
+      const swOuterUR0 = smoothSkirts ? 0.5 * (rSwW0 / SIDEWALK_WIDTH_M) : 0.45;
+      const swOuterUR1 = smoothSkirts ? 0.5 * (rSwW1 / SIDEWALK_WIDTH_M) : 0.45;
       const swR = smoothSkirts ? 0.96 : 0.94;
       const swG = smoothSkirts ? 0.94 : 0.92;
       const swB = smoothSkirts ? 0.90 : 0.88;
-      if (bridgeSwW > 0) {
-        if (!skipLeftSwP) {
-          pushTri(swOut, lswX0, ly0 + curbH, lswZ0, lswX1, ly1 + curbH, lswZ1, lx1, ly1 + curbH, lz1, 0, 1, 0, 0, swV0, 0, swV1, swOuterU, swV1, swR, swG, swB);
-          pushTri(swOut, lswX0, ly0 + curbH, lswZ0, lx1, ly1 + curbH, lz1, lx0, ly0 + curbH, lz0, 0, 1, 0, 0, swV0, swOuterU, swV1, swOuterU, swV0, swR, swG, swB);
+      if (hasAnyBridgeSw) {
+        if (!skipLeftSwP && (lSwW0 > 0 || lSwW1 > 0)) {
+          pushTri(swOut, lswX0, ly0 + curbH, lswZ0, lswX1, ly1 + curbH, lswZ1, lx1, ly1 + curbH, lz1, 0, 1, 0, 0, swV0, 0, swV1, swOuterUL1, swV1, swR, swG, swB);
+          pushTri(swOut, lswX0, ly0 + curbH, lswZ0, lx1, ly1 + curbH, lz1, lx0, ly0 + curbH, lz0, 0, 1, 0, 0, swV0, swOuterUL1, swV1, swOuterUL0, swV0, swR, swG, swB);
           pushTri(swOut, lx0, ly0, lz0, lx1, ly1 + curbH, lz1, lx1, ly1, lz1, -pnX, 0, -pnZ, 0, swV0, 0, swV1, 0.1, swV1, 0.78, 0.76, 0.73);
           pushTri(swOut, lx0, ly0, lz0, lx0, ly0 + curbH, lz0, lx1, ly1 + curbH, lz1, -pnX, 0, -pnZ, 0, swV0, 0.1, swV0, 0.1, swV1, 0.78, 0.76, 0.73);
         }
-        if (!skipRightSwP) {
-          pushTri(swOut, rx0, ry0 + curbH, rz0, rx1, ry1 + curbH, rz1, rswX1, ry1 + curbH, rswZ1, 0, 1, 0, 0, swV0, 0, swV1, swOuterU, swV1, swR, swG, swB);
-          pushTri(swOut, rx0, ry0 + curbH, rz0, rswX1, ry1 + curbH, rswZ1, rswX0, ry0 + curbH, rswZ0, 0, 1, 0, 0, swV0, swOuterU, swV1, swOuterU, swV0, swR, swG, swB);
+        if (!skipRightSwP && (rSwW0 > 0 || rSwW1 > 0)) {
+          pushTri(swOut, rx0, ry0 + curbH, rz0, rx1, ry1 + curbH, rz1, rswX1, ry1 + curbH, rswZ1, 0, 1, 0, 0, swV0, 0, swV1, swOuterUR1, swV1, swR, swG, swB);
+          pushTri(swOut, rx0, ry0 + curbH, rz0, rswX1, ry1 + curbH, rswZ1, rswX0, ry0 + curbH, rswZ0, 0, 1, 0, 0, swV0, swOuterUR1, swV1, swOuterUR0, swV0, swR, swG, swB);
           pushTri(swOut, rx1, ry1, rz1, rx0, ry0 + curbH, rz0, rx0, ry0, rz0, pnX, 0, pnZ, 0, swV1, 0, swV0, 0.1, swV0, 0.78, 0.76, 0.73);
           pushTri(swOut, rx1, ry1, rz1, rx1, ry1 + curbH, rz1, rx0, ry0 + curbH, rz0, pnX, 0, pnZ, 0, swV1, 0.1, swV1, 0.1, swV0, 0.78, 0.76, 0.73);
         }
@@ -1900,13 +1914,14 @@ export function appendFootpathRibbon(
   tileSizeM: number,
   pedClipFn: ((x: number, z: number) => boolean) | null,
   plazaClipFn: ((x: number, z: number) => boolean) | null,
-  dupSidewalkFn?: ((ax: number, az: number, bx: number, bz: number, fpHalfW: number, ignoreAngle?: boolean) => boolean) | null
+  dupSidewalkFn?: ((ax: number, az: number, bx: number, bz: number, fpHalfW: number, ignoreAngle?: boolean) => boolean) | null,
+  precomputedSkipDup?: Uint8Array | null
 ): void {
   const { count, xs, zs, lOffX, lOffZ, rOffX, rOffZ, dists, nxs, nys, nzs } = prof;
   const rCol = 0.84, gCol = 0.81, bCol = 0.76; // light stone/concrete cobble tint
 
-  let skipDup: Uint8Array | null = null;
-  if (dupSidewalkFn && count >= 2) {
+  let skipDup: Uint8Array | null = precomputedSkipDup ?? null;
+  if (!skipDup && dupSidewalkFn && count >= 2) {
     skipDup = new Uint8Array(count - 1);
     for (let i = 0; i < count - 1; i++) {
       if (dupSidewalkFn(xs[i], zs[i], xs[i + 1], zs[i + 1], prof.halfW)) {
@@ -2061,8 +2076,8 @@ export function buildRoadAndTunnelData(
   const pedClipFn = buildPedestrianClipChecker(profiles, tileSizeM, junctions);
   const plazaClipFn = buildPlazaPolygonChecker(plazas, green);
   const terrainForFootpaths = gradedGrid ?? grid;
-  const dupSidewalkFn = smoothSkirts
-    ? buildDuplicateSidewalkChecker(
+  const fpIntegration = smoothSkirts
+    ? computeFootpathSidewalkIntegration(
         profiles,
         terrainForFootpaths,
         tileSizeM,
@@ -2073,9 +2088,12 @@ export function buildRoadAndTunnelData(
         sampleLocalTileHeightY,
         pointInPolyXZ,
         SIDEWALK_WIDTH_M,
-        SIDEWALK_CURB_HEIGHT_M
+        SIDEWALK_CURB_HEIGHT_M,
+        BRIDGE_SIDEWALK_WIDTH_M,
+        MAX_VEHICULAR_ROAD_CLASS
       )
     : null;
+  const dupSidewalkFn = null;
 
   // Detect shared bridge endpoints (bridge-to-bridge or bridge-to-road meets) so we suppress blocking
   // abutment end caps and emit a clean asphalt deck cap connecting angled meeting roads.
@@ -2425,6 +2443,11 @@ export function buildRoadAndTunnelData(
   for (let i = 0; i < profiles.length; i++) {
     const prof = profiles[i];
     if (prof.isBridge) {
+      // Suppress floating footpath bridges that run parallel alongside/above a vehicular bridge/road.
+      // Their width is architecturally absorbed into the host bridge's widened pedestrian promenade.
+      if (fpIntegration && fpIntegration.absorbedFootpathBridgeProfiles.has(i)) {
+        continue;
+      }
       let brSkipL: Uint8Array | null = null;
       let brSkipR: Uint8Array | null = null;
       if (smoothSkirts && prof.count >= 2) {
@@ -2489,6 +2512,8 @@ export function buildRoadAndTunnelData(
           }
         }
       }
+      const leftBridgeSwW = fpIntegration?.leftBridgeSwWByProfile.get(i) ?? null;
+      const rightBridgeSwW = fpIntegration?.rightBridgeSwWByProfile.get(i) ?? null;
       appendConformedRoadRibbon(
         bridgeBuf,
         prof,
@@ -2510,11 +2535,17 @@ export function buildRoadAndTunnelData(
         undefined,
         undefined,
         tileCenterX,
-        tileCenterZ
+        tileCenterZ,
+        undefined,
+        undefined,
+        undefined,
+        leftBridgeSwW,
+        rightBridgeSwW
       );
     } else if (prof.road.roadClass > MAX_VEHICULAR_ROAD_CLASS) {
       // Footpaths (roadClass 5) go ONLY in the separate `footpaths` layer, never in `roads` or markings.
-      appendFootpathRibbon(footpathBuf, prof, terrainForFootpaths, tileSizeM, pedClipFn, plazaClipFn, dupSidewalkFn);
+      const preSkip = fpIntegration?.skipFootpathSegByProfile.get(i) ?? null;
+      appendFootpathRibbon(footpathBuf, prof, terrainForFootpaths, tileSizeM, pedClipFn, plazaClipFn, dupSidewalkFn, preSkip);
     } else {
       const isBasePlain = isPlainAsphaltRoad(prof.road);
       let segPlainMask: Uint8Array | null = null;
@@ -2597,6 +2628,201 @@ export function buildRoadAndTunnelData(
         isBasePlain ? null : plainRoadBuf,
         segPlainMask
       );
+
+      // Flush widened ground sidewalk extensions where adjacent footpaths were absorbed outside SIDEWALK_WIDTH_M.
+      if (fpIntegration && prof.count >= 2 && prof.road.roadClass >= 1 && prof.road.roadClass <= 3) {
+        const emitWidenedSide = (extraArr: Float32Array | undefined, isLeft: boolean) => {
+          if (!extraArr) return;
+          const sign = isLeft ? 1 : -1;
+          const intMask = isLeft ? corridorInfo?.leftInterior[i] : corridorInfo?.rightInterior[i];
+          const swR = 0.96, swG = 0.94, swB = 0.90;
+          const edgeR = 0.78, edgeG = 0.76, edgeB = 0.73;
+          for (let s = 0; s < prof.count - 1; s++) {
+            const e0 = extraArr[s];
+            const e1 = extraArr[s + 1];
+            if (e0 <= 0.05 && e1 <= 0.05) continue;
+            if (intMask && (intMask[s] === 1 || intMask[s + 1] === 1)) continue;
+            const inOffX0 = isLeft ? prof.lOffX[s] : prof.rOffX[s];
+            const inOffZ0 = isLeft ? prof.lOffZ[s] : prof.rOffZ[s];
+            const inOffX1 = isLeft ? prof.lOffX[s + 1] : prof.rOffX[s + 1];
+            const inOffZ1 = isLeft ? prof.lOffZ[s + 1] : prof.rOffZ[s + 1];
+            const ix0 = prof.xs[s] + inOffX0 + prof.perpX[s] * sign * SIDEWALK_WIDTH_M;
+            const iz0 = prof.zs[s] + inOffZ0 + prof.perpZ[s] * sign * SIDEWALK_WIDTH_M;
+            const ix1 = prof.xs[s + 1] + inOffX1 + prof.perpX[s + 1] * sign * SIDEWALK_WIDTH_M;
+            const iz1 = prof.zs[s + 1] + inOffZ1 + prof.perpZ[s + 1] * sign * SIDEWALK_WIDTH_M;
+            const ox0 = ix0 + prof.perpX[s] * sign * e0;
+            const oz0 = iz0 + prof.perpZ[s] * sign * e0;
+            const ox1 = ix1 + prof.perpX[s + 1] * sign * e1;
+            const oz1 = iz1 + prof.perpZ[s + 1] * sign * e1;
+            const mx = 0.25 * (ix0 + ix1 + ox0 + ox1);
+            const mz = 0.25 * (iz0 + iz1 + oz0 + oz1);
+            if (pedClipFn && (pedClipFn(mx, mz) || pedClipFn(0.5 * (ox0 + ox1), 0.5 * (oz0 + oz1)))) continue;
+            const iy0 = (isLeft ? prof.leftYs[s] : prof.rightYs[s]) + SIDEWALK_CURB_HEIGHT_M;
+            const iy1 = (isLeft ? prof.leftYs[s + 1] : prof.rightYs[s + 1]) + SIDEWALK_CURB_HEIGHT_M;
+            const swV0 = prof.dists[s] / 4;
+            const swV1 = prof.dists[s + 1] / 4;
+            const uOut0 = 0.5 * ((SIDEWALK_WIDTH_M + e0) / SIDEWALK_WIDTH_M);
+            const uOut1 = 0.5 * ((SIDEWALK_WIDTH_M + e1) / SIDEWALK_WIDTH_M);
+            const uIn = 0.5;
+            const dx = ox1 - ox0;
+            const dz = oz1 - oz0;
+            const olen = Math.hypot(dx, dz) || 1;
+            const pnX = (-dz / olen) * sign;
+            const pnZ = (dx / olen) * sign;
+            const tO0 = sampleLocalTileHeightY(terrainForFootpaths, tileSizeM, ox0, oz0);
+            const tO1 = sampleLocalTileHeightY(terrainForFootpaths, tileSizeM, ox1, oz1);
+            const dropY0 = Math.min(iy0 - 0.16, tO0 - 0.25);
+            const dropY1 = Math.min(iy1 - 0.16, tO1 - 0.25);
+            if (isLeft) {
+              pushTri(bridgeSidewalkBuf, ox0, iy0, oz0, ox1, iy1, oz1, ix1, iy1, iz1, 0, 1, 0, uOut0, swV0, uOut1, swV1, uIn, swV1, swR, swG, swB);
+              pushTri(bridgeSidewalkBuf, ox0, iy0, oz0, ix1, iy1, iz1, ix0, iy0, iz0, 0, 1, 0, uOut0, swV0, uIn, swV1, uIn, swV0, swR, swG, swB);
+              pushTri(bridgeSidewalkBuf, ox0, dropY0, oz0, ox1, dropY1, oz1, ox1, iy1, oz1, pnX, 0, pnZ, 0, swV0, 0, swV1, 0.12, swV1, edgeR, edgeG, edgeB);
+              pushTri(bridgeSidewalkBuf, ox0, dropY0, oz0, ox1, iy1, oz1, ox0, iy0, oz0, pnX, 0, pnZ, 0, swV0, 0.12, swV1, 0.12, swV0, edgeR, edgeG, edgeB);
+            } else {
+              pushTri(bridgeSidewalkBuf, ix0, iy0, iz0, ix1, iy1, iz1, ox1, iy1, oz1, 0, 1, 0, uIn, swV0, uIn, swV1, uOut1, swV1, swR, swG, swB);
+              pushTri(bridgeSidewalkBuf, ix0, iy0, iz0, ox1, iy1, oz1, ox0, iy0, oz0, 0, 1, 0, uIn, swV0, uOut1, swV1, uOut0, swV0, swR, swG, swB);
+              pushTri(bridgeSidewalkBuf, ox1, dropY1, oz1, ox0, dropY0, oz0, ox0, iy0, oz0, pnX, 0, pnZ, 0, swV1, 0, swV0, 0.12, swV0, edgeR, edgeG, edgeB);
+              pushTri(bridgeSidewalkBuf, ox1, dropY1, oz1, ox0, iy0, oz0, ox1, iy1, oz1, pnX, 0, pnZ, 0, swV1, 0.12, swV0, 0.12, swV1, edgeR, edgeG, edgeB);
+            }
+          }
+        };
+        emitWidenedSide(fpIntegration.leftGroundExtraSwWByProfile.get(i), true);
+        emitWidenedSide(fpIntegration.rightGroundExtraSwWByProfile.get(i), false);
+      }
+    }
+  }
+
+  // Smoothly connect widened bridge promenades into tapered ground approach sidewalks so the
+  // sidewalk contour stays continuous across abutments instead of pinching back to 1.16 m.
+  if (fpIntegration && smoothSkirts) {
+    const baseAbutW = BRIDGE_SIDEWALK_WIDTH_M + BRIDGE_PARAPET_THICKNESS_M;
+    const swR = 0.96, swG = 0.94, swB = 0.90;
+    const edgeR = 0.78, edgeG = 0.76, edgeB = 0.73;
+    const evalSmooth = (t: number) => t * t * (3 - 2 * t);
+
+    const fillAbutmentTransition = (
+      brIdx: number,
+      brAtStart: boolean,
+      targetSwW: number,
+      brSidePerpX: number,
+      brSidePerpZ: number
+    ) => {
+      if (targetSwW <= baseAbutW + 0.08) return;
+      const br = profiles[brIdx];
+      const brEndIdx = brAtStart ? 0 : br.count - 1;
+      const bx = br.xs[brEndIdx];
+      const bz = br.zs[brEndIdx];
+      const by = br.ys[brEndIdx];
+      const outerGoalW = Math.min(Math.max(targetSwW, SIDEWALK_WIDTH_M), SIDEWALK_WIDTH_M + 0.6);
+
+      for (let oi = 0; oi < profiles.length; oi++) {
+        if (oi === brIdx) continue;
+        const op = profiles[oi];
+        if (op.isBridge || op.road.tunnel || op.road.roadClass < 1 || op.road.roadClass > 3 || op.count < 2) continue;
+        const oLast = op.count - 1;
+        const dStart = Math.hypot(op.xs[0] - bx, op.zs[0] - bz);
+        const dEnd = Math.hypot(op.xs[oLast] - bx, op.zs[oLast] - bz);
+        if (Math.min(dStart, dEnd) > 2.0) continue;
+        const atStart = dStart <= dEnd;
+        const endY = atStart ? op.ys[0] : op.ys[oLast];
+        if (Math.abs(endY - by) > 1.5) continue;
+
+        const oEndIdx = atStart ? 0 : oLast;
+        const dotP = op.perpX[oEndIdx] * brSidePerpX + op.perpZ[oEndIdx] * brSidePerpZ;
+        if (Math.abs(dotP) < 0.5) continue;
+        const isLeft = dotP > 0;
+        const sign = isLeft ? 1 : -1;
+        const totalLen = op.dists[oLast];
+        const taperLen = Math.min(6.0, totalLen * 0.9);
+        if (taperLen < 0.5) continue;
+
+        const sampleAtDist = (dFromEnd: number) => {
+          const targetD = atStart ? dFromEnd : totalLen - dFromEnd;
+          let s = 0;
+          while (s < oLast - 1 && op.dists[s + 1] < targetD) s++;
+          const segD0 = op.dists[s];
+          const segD1 = op.dists[s + 1];
+          const f = segD1 > segD0 + 1e-4 ? Math.max(0, Math.min(1, (targetD - segD0) / (segD1 - segD0))) : 0;
+          const offX0 = isLeft ? op.lOffX[s] : op.rOffX[s];
+          const offZ0 = isLeft ? op.lOffZ[s] : op.rOffZ[s];
+          const offX1 = isLeft ? op.lOffX[s + 1] : op.rOffX[s + 1];
+          const offZ1 = isLeft ? op.lOffZ[s + 1] : op.rOffZ[s + 1];
+          const px = op.perpX[s] + (op.perpX[s + 1] - op.perpX[s]) * f;
+          const pz = op.perpZ[s] + (op.perpZ[s + 1] - op.perpZ[s]) * f;
+          const plen = Math.hypot(px, pz) || 1;
+          const y0 = isLeft ? op.leftYs[s] : op.rightYs[s];
+          const y1 = isLeft ? op.leftYs[s + 1] : op.rightYs[s + 1];
+          return {
+            cx: op.xs[s] + (op.xs[s + 1] - op.xs[s]) * f + offX0 + (offX1 - offX0) * f,
+            cz: op.zs[s] + (op.zs[s + 1] - op.zs[s]) * f + offZ0 + (offZ1 - offZ0) * f,
+            px: (px / plen) * sign,
+            pz: (pz / plen) * sign,
+            y: y0 + (y1 - y0) * f + SIDEWALK_CURB_HEIGHT_M,
+            d: targetD,
+          };
+        };
+
+        const steps = 6;
+        for (let k = 0; k < steps; k++) {
+          const d0 = (k / steps) * taperLen;
+          const d1 = ((k + 1) / steps) * taperLen;
+          const u0 = d0 / taperLen;
+          const u1 = d1 / taperLen;
+          const wIn0 = baseAbutW + (SIDEWALK_WIDTH_M - baseAbutW) * evalSmooth(u0);
+          const wIn1 = baseAbutW + (SIDEWALK_WIDTH_M - baseAbutW) * evalSmooth(u1);
+          const wOut0 = targetSwW + (outerGoalW - targetSwW) * evalSmooth(u0);
+          const wOut1 = targetSwW + (outerGoalW - targetSwW) * evalSmooth(u1);
+          if (wOut0 <= wIn0 + 0.02 && wOut1 <= wIn1 + 0.02) continue;
+
+          const p0 = sampleAtDist(d0);
+          const p1 = sampleAtDist(d1);
+          const a = atStart ? p0 : p1;
+          const b = atStart ? p1 : p0;
+          const ai = atStart ? wIn0 : wIn1;
+          const bi = atStart ? wIn1 : wIn0;
+          const ao = Math.max(ai, atStart ? wOut0 : wOut1);
+          const bo = Math.max(bi, atStart ? wOut1 : wOut0);
+
+          const aix = a.cx + a.px * ai, aiz = a.cz + a.pz * ai;
+          const aox = a.cx + a.px * ao, aoz = a.cz + a.pz * ao;
+          const bix = b.cx + b.px * bi, biz = b.cz + b.pz * bi;
+          const box = b.cx + b.px * bo, boz = b.cz + b.pz * bo;
+          const swV0 = a.d / 4, swV1 = b.d / 4;
+          const tAO = sampleLocalTileHeightY(terrainForFootpaths, tileSizeM, aox, aoz);
+          const tBO = sampleLocalTileHeightY(terrainForFootpaths, tileSizeM, box, boz);
+          const dropA = Math.min(a.y - 0.16, tAO - 0.25);
+          const dropB = Math.min(b.y - 0.16, tBO - 0.25);
+          const sdx = box - aox, sdz = boz - aoz;
+          const slen = Math.hypot(sdx, sdz) || 1;
+          const pnX = (-sdz / slen) * sign;
+          const pnZ = (sdx / slen) * sign;
+
+          if (isLeft) {
+            pushTri(bridgeSidewalkBuf, aox, a.y, aoz, box, b.y, boz, bix, b.y, biz, 0, 1, 0, 0.5, swV0, 0.5, swV1, 0.35, swV1, swR, swG, swB);
+            pushTri(bridgeSidewalkBuf, aox, a.y, aoz, bix, b.y, biz, aix, a.y, aiz, 0, 1, 0, 0.5, swV0, 0.35, swV1, 0.35, swV0, swR, swG, swB);
+            pushTri(bridgeSidewalkBuf, aox, dropA, aoz, box, dropB, boz, box, b.y, boz, pnX, 0, pnZ, 0, swV0, 0, swV1, 0.12, swV1, edgeR, edgeG, edgeB);
+            pushTri(bridgeSidewalkBuf, aox, dropA, aoz, box, b.y, boz, aox, a.y, aoz, pnX, 0, pnZ, 0, swV0, 0.12, swV1, 0.12, swV0, edgeR, edgeG, edgeB);
+          } else {
+            pushTri(bridgeSidewalkBuf, aix, a.y, aiz, bix, b.y, biz, box, b.y, boz, 0, 1, 0, 0.35, swV0, 0.35, swV1, 0.5, swV1, swR, swG, swB);
+            pushTri(bridgeSidewalkBuf, aix, a.y, aiz, box, b.y, boz, aox, a.y, aoz, 0, 1, 0, 0.35, swV0, 0.5, swV1, 0.5, swV0, swR, swG, swB);
+            pushTri(bridgeSidewalkBuf, box, dropB, boz, aox, dropA, aoz, aox, a.y, aoz, pnX, 0, pnZ, 0, swV1, 0, swV0, 0.12, swV0, edgeR, edgeG, edgeB);
+            pushTri(bridgeSidewalkBuf, box, dropB, boz, aox, a.y, aoz, box, b.y, boz, pnX, 0, pnZ, 0, swV1, 0.12, swV0, 0.12, swV1, edgeR, edgeG, edgeB);
+          }
+        }
+      }
+    };
+
+    for (const [brIdx, arr] of fpIntegration.leftBridgeSwWByProfile.entries()) {
+      const br = profiles[brIdx];
+      if (!br.isBridge || br.count < 2) continue;
+      fillAbutmentTransition(brIdx, true, arr[0], br.perpX[0], br.perpZ[0]);
+      fillAbutmentTransition(brIdx, false, arr[br.count - 1], br.perpX[br.count - 1], br.perpZ[br.count - 1]);
+    }
+    for (const [brIdx, arr] of fpIntegration.rightBridgeSwWByProfile.entries()) {
+      const br = profiles[brIdx];
+      if (!br.isBridge || br.count < 2) continue;
+      fillAbutmentTransition(brIdx, true, arr[0], -br.perpX[0], -br.perpZ[0]);
+      fillAbutmentTransition(brIdx, false, arr[br.count - 1], -br.perpX[br.count - 1], -br.perpZ[br.count - 1]);
     }
   }
 
@@ -2916,6 +3142,107 @@ export function buildJunctionGeometryAndMarkings(
 
       // Outer edges: bridge deck fascia/parapet, cut-over-lower-road vertical slab closure, or earth skirt
       const pCount = pX.length;
+      const edgeNx = new Float64Array(pCount);
+      const edgeNz = new Float64Array(pCount);
+      const edgeLenArr = new Float64Array(pCount);
+      for (let e = 0; e < pCount; e++) {
+        const e1 = (e + 1) % pCount;
+        const dx = pX[e1] - pX[e];
+        const dz = pZ[e1] - pZ[e];
+        const len = Math.hypot(dx, dz);
+        edgeLenArr[e] = len;
+        if (len < 1e-6) continue;
+        // Deterministic outward normal from polygon winding (independent of tile center)
+        let nx = (dz / len) * outerSign;
+        let nz = (-dx / len) * outerSign;
+        if (!fixWinding) {
+          const mx = 0.5 * (pX[e] + pX[e1]) - j.centerX;
+          const mz = 0.5 * (pZ[e] + pZ[e1]) - j.centerZ;
+          if (nx * mx + nz * mz < 0) {
+            nx = -nx;
+            nz = -nz;
+          }
+        }
+        edgeNx[e] = nx;
+        edgeNz[e] = nz;
+      }
+
+      // Precompute shared mitered per-vertex outward offsets for !jHasSw shoulders so
+      // adjacent curved segments share exact corners (no V-gaps) and leg-mouth corners
+      // match the attached straight road ribbon's perpendicular shoulder offset.
+      const vOffX = !jHasSw && !isBridgeDeckJ ? new Float64Array(pCount) : null;
+      const vOffZ = !jHasSw && !isBridgeDeckJ ? new Float64Array(pCount) : null;
+      if (vOffX && vOffZ && pCount >= 3) {
+        const findAdjacentValidEdge = (startV: number, step: -1 | 1): number => {
+          let e = step === -1 ? (startV - 1 + pCount) % pCount : startV;
+          for (let tries = 0; tries < pCount; tries++) {
+            if (pLeg[e] || edgeLenArr[e] >= 0.02) return e;
+            e = (e + step + pCount) % pCount;
+          }
+          return step === -1 ? (startV - 1 + pCount) % pCount : startV;
+        };
+        for (let v = 0; v < pCount; v++) {
+          const prevE = findAdjacentValidEdge(v, -1);
+          const nextE = findAdjacentValidEdge(v, 1);
+          const prevIsLeg = Boolean(pLeg[prevE]);
+          const nextIsLeg = Boolean(pLeg[nextE]);
+          if (prevIsLeg && nextIsLeg) {
+            continue;
+          } else if (prevIsLeg && !nextIsLeg) {
+            const nNx = edgeNx[nextE];
+            const nNz = edgeNz[nextE];
+            const pLen = edgeLenArr[prevE];
+            if (pLen > 1e-4) {
+              const p1 = (prevE + 1) % pCount;
+              const ox = (pX[p1] - pX[prevE]) / pLen;
+              const oz = (pZ[p1] - pZ[prevE]) / pLen;
+              if (ox * nNx + oz * nNz > 0.2) {
+                vOffX[v] = ox;
+                vOffZ[v] = oz;
+                continue;
+              }
+            }
+            vOffX[v] = nNx;
+            vOffZ[v] = nNz;
+          } else if (!prevIsLeg && nextIsLeg) {
+            const pNx = edgeNx[prevE];
+            const pNz = edgeNz[prevE];
+            const lLen = edgeLenArr[nextE];
+            if (lLen > 1e-4) {
+              const n1 = (nextE + 1) % pCount;
+              const ox = -(pX[n1] - pX[nextE]) / lLen;
+              const oz = -(pZ[n1] - pZ[nextE]) / lLen;
+              if (ox * pNx + oz * pNz > 0.2) {
+                vOffX[v] = ox;
+                vOffZ[v] = oz;
+                continue;
+              }
+            }
+            vOffX[v] = pNx;
+            vOffZ[v] = pNz;
+          } else {
+            const n0x = edgeNx[prevE];
+            const n0z = edgeNz[prevE];
+            const n1x = edgeNx[nextE];
+            const n1z = edgeNz[nextE];
+            const bx = n0x + n1x;
+            const bz = n0z + n1z;
+            const bLen = Math.hypot(bx, bz);
+            if (bLen > 1e-4) {
+              const mx = bx / bLen;
+              const mz = bz / bLen;
+              const dot = mx * n1x + mz * n1z;
+              const miter = dot > 0.25 ? Math.min(1.6, 1 / dot) : 1.0;
+              vOffX[v] = mx * miter;
+              vOffZ[v] = mz * miter;
+            } else {
+              vOffX[v] = n1x;
+              vOffZ[v] = n1z;
+            }
+          }
+        }
+      }
+
       for (let e = 0; e < pCount; e++) {
         if (pLeg[e]) continue;
         const e1 = (e + 1) % pCount;
@@ -2923,7 +3250,7 @@ export function buildJunctionGeometryAndMarkings(
         const az = pZ[e];
         const bx = pX[e1];
         const bz = pZ[e1];
-        const edgeLen = Math.hypot(bx - ax, bz - az);
+        const edgeLen = edgeLenArr[e];
         if (fixWinding && edgeLen < 0.02) continue;
         const yA = evalJunctionSurfaceY(j, ax, az);
         const yB = evalJunctionSurfaceY(j, bx, bz);
@@ -2931,18 +3258,8 @@ export function buildJunctionGeometryAndMarkings(
 
         const dx = bx - ax;
         const dz = bz - az;
-        const len = edgeLen || 1;
-        // Deterministic outward normal from polygon winding (independent of tile center)
-        let nx = (dz / len) * outerSign;
-        let nz = (-dx / len) * outerSign;
-        if (!fixWinding) {
-          const mx = 0.5 * (ax + bx) - j.centerX;
-          const mz = 0.5 * (az + bz) - j.centerZ;
-          if (nx * mx + nz * mz < 0) {
-            nx = -nx;
-            nz = -nz;
-          }
-        }
+        const nx = edgeNx[e];
+        const nz = edgeNz[e];
 
         // Promoted bridge-deck junction: solid concrete slab fascia + parapet curb/rail
         if (isBridgeDeckJ) {
@@ -2994,10 +3311,17 @@ export function buildJunctionGeometryAndMarkings(
         const syA = Math.max(yA - skirtDropM, Math.min(yA - 0.05, tA - 0.15));
         const syB = Math.max(yB - skirtDropM, Math.min(yB - 0.05, tB - 0.15));
         if (!jHasSw) {
-          const saX = ax + nx * ROAD_SKIRT_WIDTH_M;
-          const saZ = az + nz * ROAD_SKIRT_WIDTH_M;
-          const sbX = bx + nx * ROAD_SKIRT_WIDTH_M;
-          const sbZ = bz + nz * ROAD_SKIRT_WIDTH_M;
+          let saX = ax + (vOffX ? vOffX[e] : nx) * ROAD_SKIRT_WIDTH_M;
+          let saZ = az + (vOffZ ? vOffZ[e] : nz) * ROAD_SKIRT_WIDTH_M;
+          let sbX = bx + (vOffX ? vOffX[e1] : nx) * ROAD_SKIRT_WIDTH_M;
+          let sbZ = bz + (vOffZ ? vOffZ[e1] : nz) * ROAD_SKIRT_WIDTH_M;
+          // Guard against miter self-intersection on extreme sub-meter concave notches
+          if ((sbX - saX) * dx + (sbZ - saZ) * dz <= 0) {
+            saX = ax + nx * ROAD_SKIRT_WIDTH_M;
+            saZ = az + nz * ROAD_SKIRT_WIDTH_M;
+            sbX = bx + nx * ROAD_SKIRT_WIDTH_M;
+            sbZ = bz + nz * ROAD_SKIRT_WIDTH_M;
+          }
           // Flat drivable junction shoulder extending outward at exact junction deck elevation (yA, yB)
           const topCrossY = (sbZ - az) * (bx - ax) - (sbX - ax) * (bz - az);
           if (topCrossY >= 0) {
@@ -3149,6 +3473,309 @@ export function buildJunctionGeometryAndMarkings(
           emitQuad(stopD0, stopD1, -halfW + 0.25, halfW - 0.25);
         }
       }
+    }
+  }
+
+  // Fill narrow, fully enclosed triangular/sliver pocket holes left between tightly
+  // clustered co-level junctions and their connecting roads (e.g. acute Y/triangle loops
+  // too narrow for sidewalks or islands, where terrain would otherwise poke through).
+  if (multiJuncComplex.hulls.length > 0 && roadProfiles && roadProfiles.length > 0) {
+    const halfTile = tileSizeM * 0.5;
+    const jById = new Map<string, ComputedJunction>();
+    for (let ji = 0; ji < junctions.length; ji++) {
+      jById.set(junctions[ji].id, junctions[ji]);
+    }
+    const adj = new Map<string, Set<string>>();
+    for (let hi = 0; hi < multiJuncComplex.hulls.length; hi++) {
+      const h = multiJuncComplex.hulls[hi];
+      let sa = adj.get(h.idA);
+      if (!sa) {
+        sa = new Set<string>();
+        adj.set(h.idA, sa);
+      }
+      sa.add(h.idB);
+      let sb = adj.get(h.idB);
+      if (!sb) {
+        sb = new Set<string>();
+        adj.set(h.idB, sb);
+      }
+      sb.add(h.idA);
+    }
+
+    const visited = new Set<string>();
+    const toClipPath = (xs: ReadonlyArray<number>, zs: ReadonlyArray<number>): ClipperLib.IntPoint[] => {
+      const path: ClipperLib.IntPoint[] = new Array(xs.length);
+      for (let i = 0; i < xs.length; i++) {
+        path[i] = {
+          X: Math.round(xs[i] * ROAD_CLIP_SCALE_MM),
+          Y: Math.round(zs[i] * ROAD_CLIP_SCALE_MM),
+        };
+      }
+      if (!ClipperLib.Clipper.Orientation(path)) path.reverse();
+      return path;
+    };
+    const nearestEdgeLerpY = (
+      px: number,
+      pz: number,
+      xs: ReadonlyArray<number>,
+      zs: ReadonlyArray<number>,
+      ys: ReadonlyArray<number>
+    ): { dist: number; y: number } => {
+      let bestSq = Infinity;
+      let bestY = ys[0] ?? 0;
+      const n = xs.length;
+      for (let i = 0, k = n - 1; i < n; k = i++) {
+        const ax = xs[k];
+        const az = zs[k];
+        const dx = xs[i] - ax;
+        const dz = zs[i] - az;
+        const l2 = dx * dx + dz * dz;
+        let t = l2 > 1e-12 ? ((px - ax) * dx + (pz - az) * dz) / l2 : 0;
+        if (t < 0) t = 0;
+        else if (t > 1) t = 1;
+        const ex = px - (ax + dx * t);
+        const ez = pz - (az + dz * t);
+        const dSq = ex * ex + ez * ez;
+        if (dSq < bestSq) {
+          bestSq = dSq;
+          bestY = ys[k] + (ys[i] - ys[k]) * t;
+        }
+      }
+      return { dist: Math.sqrt(bestSq), y: bestY };
+    };
+
+    const emittedHoleKeys = new Set<string>();
+    for (const startId of adj.keys()) {
+      if (visited.has(startId)) continue;
+      const queue = [startId];
+      visited.add(startId);
+      const compJuncs: ComputedJunction[] = [];
+      let hasOwned = false;
+      let hasClippedHole = false;
+      let minX = Infinity;
+      let maxX = -Infinity;
+      let minZ = Infinity;
+      let maxZ = -Infinity;
+      let sumY = 0;
+      let minCls = 7;
+
+      while (queue.length > 0) {
+        const cid = queue.pop()!;
+        const cj = jById.get(cid);
+        if (cj && !cj.isBridgeDeck && cj.polyX.length >= 3) {
+          compJuncs.push(cj);
+          if (cj.ownedByTile) hasOwned = true;
+          if (cj.clippedHoles && cj.clippedHoles.length > 0) hasClippedHole = true;
+          if (cj.minX < minX) minX = cj.minX;
+          if (cj.maxX > maxX) maxX = cj.maxX;
+          if (cj.minZ < minZ) minZ = cj.minZ;
+          if (cj.maxZ > maxZ) maxZ = cj.maxZ;
+          sumY += cj.surfaceY;
+          if (cj.minRoadClass < minCls) minCls = cj.minRoadClass;
+        }
+        const nbrs = adj.get(cid);
+        if (nbrs) {
+          for (const nid of nbrs) {
+            if (!visited.has(nid)) {
+              visited.add(nid);
+              queue.push(nid);
+            }
+          }
+        }
+      }
+
+      if (!hasOwned || hasClippedHole || compJuncs.length < 2) continue;
+
+      const avgY = sumY / compJuncs.length;
+      const pad = 2.0;
+      const cMinX = minX - pad;
+      const cMaxX = maxX + pad;
+      const cMinZ = minZ - pad;
+      const cMaxZ = maxZ + pad;
+
+      const clipper = new ClipperLib.Clipper();
+      const roadQuads: Array<{ xs: number[]; zs: number[]; ys: number[] }> = [];
+
+      for (let ji = 0; ji < compJuncs.length; ji++) {
+        const cj = compJuncs[ji];
+        const path = toClipPath(cj.polyX, cj.polyZ);
+        if (Math.abs(ClipperLib.Clipper.Area(path)) >= 100) {
+          clipper.AddPath(path, ClipperLib.PolyType.ptSubject, true);
+        }
+      }
+
+      for (let pi = 0; pi < roadProfiles.length; pi++) {
+        const prof = roadProfiles[pi];
+        if (!prof || prof.isBridge || prof.road.tunnel || prof.road.roadClass > MAX_VEHICULAR_ROAD_CLASS || prof.count < 2) {
+          continue;
+        }
+        for (let k = 0; k < prof.count - 1; k++) {
+          const l0x = prof.xs[k] + prof.lOffX[k];
+          const l0z = prof.zs[k] + prof.lOffZ[k];
+          const r0x = prof.xs[k] + prof.rOffX[k];
+          const r0z = prof.zs[k] + prof.rOffZ[k];
+          const l1x = prof.xs[k + 1] + prof.lOffX[k + 1];
+          const l1z = prof.zs[k + 1] + prof.lOffZ[k + 1];
+          const r1x = prof.xs[k + 1] + prof.rOffX[k + 1];
+          const r1z = prof.zs[k + 1] + prof.rOffZ[k + 1];
+          if (Math.max(l0x, r0x, l1x, r1x) < cMinX || Math.min(l0x, r0x, l1x, r1x) > cMaxX) continue;
+          if (Math.max(l0z, r0z, l1z, r1z) < cMinZ || Math.min(l0z, r0z, l1z, r1z) > cMaxZ) continue;
+          const midY = 0.5 * (prof.ys[k] + prof.ys[k + 1]);
+          if (Math.abs(midY - avgY) > MULTI_JUNC_PAIR_MAX_DY_M) continue;
+          const qxs = [l0x, r0x, r1x, l1x];
+          const qzs = [l0z, r0z, r1z, l1z];
+          const qys = [prof.leftYs[k], prof.rightYs[k], prof.rightYs[k + 1], prof.leftYs[k + 1]];
+          const qPath = toClipPath(qxs, qzs);
+          if (Math.abs(ClipperLib.Clipper.Area(qPath)) >= 100) {
+            clipper.AddPath(qPath, ClipperLib.PolyType.ptSubject, true);
+            roadQuads.push({ xs: qxs, zs: qzs, ys: qys });
+          }
+        }
+      }
+
+      const tree = new ClipperLib.PolyTree();
+      clipper.Execute(
+        ClipperLib.ClipType.ctUnion,
+        tree,
+        ClipperLib.PolyFillType.pftNonZero,
+        ClipperLib.PolyFillType.pftNonZero
+      );
+
+      const tint = minCls <= 1 ? 0.94 : minCls === 5 ? 1.18 : 1.0;
+      const metaByte = (0 & 3) | ((Math.max(0, Math.min(7, minCls)) & 7) << 2);
+
+      const sampleSurfaceY = (px: number, pz: number): number => {
+        let bestDist = Infinity;
+        let sumBestY = 0;
+        let countBest = 0;
+        const consider = (dist: number, y: number) => {
+          if (dist < bestDist - 0.02) {
+            bestDist = dist;
+            sumBestY = y;
+            countBest = 1;
+          } else if (Math.abs(dist - bestDist) <= 0.02) {
+            sumBestY += y;
+            countBest++;
+          }
+        };
+        for (let ji = 0; ji < compJuncs.length; ji++) {
+          const cj = compJuncs[ji];
+          if (px < cj.minX - 0.5 || px > cj.maxX + 0.5 || pz < cj.minZ - 0.5 || pz > cj.maxZ + 0.5) continue;
+          const d = minDistToPolyEdgesXZ(px, pz, cj.polyX, cj.polyZ);
+          consider(d, evalJunctionSurfaceY(cj, px, pz));
+        }
+        for (let qi = 0; qi < roadQuads.length; qi++) {
+          const rq = roadQuads[qi];
+          const res = nearestEdgeLerpY(px, pz, rq.xs, rq.zs, rq.ys);
+          consider(res.dist, res.y);
+        }
+        return countBest > 0 ? sumBestY / countBest : avgY;
+      };
+
+      const visitNode = (node: ClipperLib.PolyNode) => {
+        const children = node.Childs();
+        for (let ci = 0; ci < children.length; ci++) {
+          const ch = children[ci];
+          if (ch.IsHole()) {
+            const cleaned = ClipperLib.Clipper.CleanPolygon(ch.Contour(), 5);
+            if (cleaned.length >= 3) {
+              const areaM2 =
+                Math.abs(ClipperLib.Clipper.Area(cleaned)) / (ROAD_CLIP_SCALE_MM * ROAD_CLIP_SCALE_MM);
+              if (areaM2 >= JUNCTION_POCKET_MIN_AREA_M2 && areaM2 <= JUNCTION_POCKET_MAX_AREA_M2) {
+                let perimM = 0;
+                let cxSum = 0;
+                let czSum = 0;
+                const hxs: number[] = new Array(cleaned.length);
+                const hzs: number[] = new Array(cleaned.length);
+                for (let k = 0; k < cleaned.length; k++) {
+                  const x0 = cleaned[k].X / ROAD_CLIP_SCALE_MM;
+                  const z0 = cleaned[k].Y / ROAD_CLIP_SCALE_MM;
+                  hxs[k] = x0;
+                  hzs[k] = z0;
+                  cxSum += x0;
+                  czSum += z0;
+                  const k1 = (k + 1) % cleaned.length;
+                  const x1 = cleaned[k1].X / ROAD_CLIP_SCALE_MM;
+                  const z1 = cleaned[k1].Y / ROAD_CLIP_SCALE_MM;
+                  perimM += Math.hypot(x1 - x0, z1 - z0);
+                }
+                const inradiusEst = perimM > 1e-6 ? (2 * areaM2) / perimM : Infinity;
+                const hcx = cxSum / cleaned.length;
+                const hcz = czSum / cleaned.length;
+                const dedupKey = `${Math.round(hcx * 10)}:${Math.round(hcz * 10)}`;
+                if (
+                  inradiusEst <= JUNCTION_POCKET_MAX_INRADIUS_M &&
+                  hcx >= -halfTile &&
+                  hcx < halfTile &&
+                  hcz >= -halfTile &&
+                  hcz < halfTile &&
+                  !emittedHoleKeys.has(dedupKey) &&
+                  !(nearWallFn && nearWallFn(hcx, hcz))
+                ) {
+                  const hys: number[] = new Array(cleaned.length);
+                  let minY = Infinity;
+                  let maxY = -Infinity;
+                  for (let k = 0; k < cleaned.length; k++) {
+                    const yv = sampleSurfaceY(hxs[k], hzs[k]);
+                    hys[k] = yv;
+                    if (yv < minY) minY = yv;
+                    if (yv > maxY) maxY = yv;
+                  }
+                  if (maxY - minY <= 1.2) {
+                    const contour = hxs.map((vx, k) => new THREE.Vector2(vx, hzs[k]));
+                    const tris = THREE.ShapeUtils.triangulateShape(contour, []);
+                    if (tris.length > 0) {
+                      emittedHoleKeys.add(dedupKey);
+                      for (let ti = 0; ti < tris.length; ti++) {
+                        let [ia, ib, ic] = tris[ti];
+                        let ax = hxs[ia], ay = hys[ia], az = hzs[ia];
+                        let bx = hxs[ib], by = hys[ib], bz = hzs[ib];
+                        let cx = hxs[ic], cy = hys[ic], cz = hzs[ic];
+                        const crossY = (bz - az) * (cx - ax) - (bx - ax) * (cz - az);
+                        if (Math.abs(crossY) < 1e-4) continue;
+                        if (crossY < 0) {
+                          const tx = bx, ty = by, tz = bz;
+                          bx = cx; by = cy; bz = cz;
+                          cx = tx; cy = ty; cz = tz;
+                        }
+                        const ux = bx - ax, uy = by - ay, uz = bz - az;
+                        const vx = cx - ax, vy = cy - ay, vz = cz - az;
+                        let nx = uy * vz - uz * vy;
+                        let ny = uz * vx - ux * vz;
+                        let nz = ux * vy - uy * vx;
+                        const nLen = Math.hypot(nx, ny, nz) || 1;
+                        nx /= nLen;
+                        ny /= nLen;
+                        nz /= nLen;
+                        if (ny < 0) {
+                          nx = -nx;
+                          ny = -ny;
+                          nz = -nz;
+                        }
+                        pushTri(
+                          juncBuf,
+                          ax, ay, az,
+                          bx, by, bz,
+                          cx, cy, cz,
+                          nx, ny, nz,
+                          ax * 0.1, az * 0.1,
+                          bx * 0.1, bz * 0.1,
+                          cx * 0.1, cz * 0.1,
+                          tint, tint, tint
+                        );
+                        triCoords.push(ax, ay, az, bx, by, bz, cx, cy, cz);
+                        triMeta.push(metaByte);
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+          visitNode(ch);
+        }
+      };
+      visitNode(tree);
     }
   }
 
