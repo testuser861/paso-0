@@ -1754,6 +1754,7 @@ export class AburraStreamingWorld {
       priority,
       roadMode: this.roadMode,
       hasLabEdits: patched.hasEdits,
+      editedOsmIds: patched.editedOsmIds.size > 0 ? Array.from(patched.editedOsmIds) : undefined,
     });
     record.requestId = job.requestId;
 
@@ -2135,7 +2136,9 @@ export class AburraStreamingWorld {
               neighborTiles,
               undefined,
               this.roadMode,
-              patched.hasEdits
+              patched.hasEdits,
+              false,
+              patched.editedOsmIds.size > 0 ? patched.editedOsmIds : undefined
             )
           )
         : toSerializableMidBundle(
@@ -2149,7 +2152,8 @@ export class AburraStreamingWorld {
               neighborTiles,
               undefined,
               this.roadMode,
-              patched.hasEdits
+              patched.hasEdits,
+              patched.editedOsmIds.size > 0 ? patched.editedOsmIds : undefined
             )
           );
     return this.mountTileFromBundle(key, ring, bundle, neighborMask);
@@ -3751,7 +3755,9 @@ export class AburraStreamingWorld {
       neighborTiles,
       undefined,
       this.roadMode,
-      patched.hasEdits
+      patched.hasEdits,
+      false,
+      patched.editedOsmIds.size > 0 ? patched.editedOsmIds : undefined
     );
     const result = auditTileBundle(tile, grid, bundle, manifest.tileSize, manifest.heightSpacing, neighbors, {
       maxMarkers: 6000,

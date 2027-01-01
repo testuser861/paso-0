@@ -152,6 +152,7 @@ import {
   type ClippedBuildingEntry,
 } from './buildingClip';
 import { extendFreeVehicularEnds } from './freeEndSnap';
+import { filterRoadNoise } from './roadNoiseFilter';
 import {
   CALLE_130_SUR_ANCHOR_OSM_ID,
   buildCalle130SurSidewalkGeometryData,
@@ -525,7 +526,8 @@ export function buildTileNearGeometryBundle(
   extraBridgeContext?: BridgeWorldContext | null,
   roadMode: RoadNetworkMode = 'clasico',
   hasLabEdits = false,
-  skipNeighborTunnelAnchor = false
+  skipNeighborTunnelAnchor = false,
+  editedOsmIds?: ReadonlySet<number>
 ): TileNearGeometryBundle {
   return buildTileNearGeometryBundleInternal(
     tile,
@@ -539,7 +541,8 @@ export function buildTileNearGeometryBundle(
     roadMode,
     hasLabEdits,
     skipNeighborTunnelAnchor,
-    false
+    false,
+    editedOsmIds
   );
 }
 
@@ -555,7 +558,8 @@ function buildTileNearGeometryBundleInternal(
   roadMode: RoadNetworkMode,
   hasLabEdits: boolean,
   skipNeighborTunnelAnchor: boolean,
-  profilesOnly: false
+  profilesOnly: false,
+  editedOsmIds?: ReadonlySet<number>
 ): TileNearGeometryBundle;
 function buildTileNearGeometryBundleInternal(
   tile: TileData,
@@ -569,7 +573,8 @@ function buildTileNearGeometryBundleInternal(
   roadMode: RoadNetworkMode,
   hasLabEdits: boolean,
   skipNeighborTunnelAnchor: boolean,
-  profilesOnly: true
+  profilesOnly: true,
+  editedOsmIds?: ReadonlySet<number>
 ): SolvedRoadProfilesOnlyResult;
 function buildTileNearGeometryBundleInternal(
   tile: TileData,
@@ -583,14 +588,27 @@ function buildTileNearGeometryBundleInternal(
   _roadMode: RoadNetworkMode = 'clasico',
   hasLabEdits = false,
   skipNeighborTunnelAnchor = false,
-  profilesOnly = false
+  profilesOnly = false,
+  editedOsmIds?: ReadonlySet<number>
 ): TileNearGeometryBundle | SolvedRoadProfilesOnlyResult {
   const hasUrban = tile.buildings.length > 0 || tile.renderRoads.length > 0;
   // All road algorithm improvements are now unconditionally enabled as the single default pipeline.
   const useExp = true;
   const hasGlobalGraph = !hasLabEdits && Boolean(globalGraph && globalGraph.nodeCount > 0);
+  const neighborTileList = neighborTiles
+    ? (['north', 'south', 'west', 'east', 'nw', 'ne', 'sw', 'se'] as const)
+        .map((k) => neighborTiles[k])
+        .filter((nt): nt is TileData => Boolean(nt))
+    : undefined;
+  const cleanedRoads = filterRoadNoise(tile.renderRoads, {
+    tileCenterX: tile.centerX,
+    tileCenterZ: tile.centerZ,
+    tileSizeM,
+    neighborTiles: neighborTileList,
+    editedOsmIds,
+  }).roads;
   const snappedFreeEnds = extendFreeVehicularEnds(
-    tile.renderRoads,
+    cleanedRoads,
     tileSizeM,
     8.0,
     useExp ? { allowLateralFallback: false } : undefined
@@ -2423,14 +2441,27 @@ export function buildTileMidGeometryBundle(
   neighborTiles?: NeighborTileData,
   extraBridgeContext?: BridgeWorldContext | null,
   _roadMode: RoadNetworkMode = 'clasico',
-  hasLabEdits = false
+  hasLabEdits = false,
+  editedOsmIds?: ReadonlySet<number>
 ): TileMidGeometryBundle {
   const hasUrban = tile.buildings.length > 0 || tile.renderRoads.length > 0;
   // All road algorithm improvements are now unconditionally enabled as the single default pipeline.
   const useExp = true;
   const hasGlobalGraph = !hasLabEdits && Boolean(globalGraph && globalGraph.nodeCount > 0);
+  const neighborTileList = neighborTiles
+    ? (['north', 'south', 'west', 'east', 'nw', 'ne', 'sw', 'se'] as const)
+        .map((k) => neighborTiles[k])
+        .filter((nt): nt is TileData => Boolean(nt))
+    : undefined;
+  const cleanedRoads = filterRoadNoise(tile.renderRoads, {
+    tileCenterX: tile.centerX,
+    tileCenterZ: tile.centerZ,
+    tileSizeM,
+    neighborTiles: neighborTileList,
+    editedOsmIds,
+  }).roads;
   const snappedFreeEnds = extendFreeVehicularEnds(
-    tile.renderRoads,
+    cleanedRoads,
     tileSizeM,
     8.0,
     useExp ? { allowLateralFallback: false } : undefined

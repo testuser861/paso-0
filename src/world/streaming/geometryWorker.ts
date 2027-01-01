@@ -58,6 +58,7 @@ export type GeometryWorkerRequest =
       heightSpacing: number;
       roadMode?: RoadNetworkMode;
       hasLabEdits?: boolean;
+      editedOsmIds?: number[];
     }
   | {
       type: 'encodeCache';
@@ -144,6 +145,8 @@ export function handleGeometryBuildRequest(
 ): { response: GeometryWorkerResponse; transfer: ArrayBuffer[] } {
   const t0 = nowMs();
   try {
+    const editedOsmIdsSet =
+      req.editedOsmIds && req.editedOsmIds.length > 0 ? new Set(req.editedOsmIds) : undefined;
     const bundle: SerializableTileBundle =
       req.ring === 'near'
         ? toSerializableNearBundle(
@@ -157,7 +160,9 @@ export function handleGeometryBuildRequest(
               req.neighborTiles,
               extraBridgeContext,
               req.roadMode ?? 'clasico',
-              req.hasLabEdits ?? false
+              req.hasLabEdits ?? false,
+              false,
+              editedOsmIdsSet
             )
           )
         : toSerializableMidBundle(
@@ -171,7 +176,8 @@ export function handleGeometryBuildRequest(
               req.neighborTiles,
               extraBridgeContext,
               req.roadMode ?? 'clasico',
-              req.hasLabEdits ?? false
+              req.hasLabEdits ?? false,
+              editedOsmIdsSet
             )
           );
     const byteLength = estimateSerializedBundleBytes(bundle);

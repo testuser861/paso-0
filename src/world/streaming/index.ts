@@ -3,6 +3,7 @@ export * from './gzip';
 export * from './aburraReaders';
 export * from './aburraGraph';
 export * from './aburraGeometry';
+export * from './roadNoiseFilter';
 export * from './roadJunctions';
 export * from './aburraRouting';
 export * from './tilePhysicsAdapter';
