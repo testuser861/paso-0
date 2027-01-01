@@ -17,7 +17,7 @@ import { TileRoadSurfaceIndex } from './roadSurfaceIndex';
  * Increment whenever `aburraGeometry.ts`, `roadJunctions.ts`, or prop placement
  * changes in a way that alters generated tile geometry or props.
  */
-export const GEOMETRY_GENERATOR_VERSION = 148;
+export const GEOMETRY_GENERATOR_VERSION = 157;
 
 export const GEOMETRY_CACHE_DB_NAME = 'aburra-geometry-cache';
 export const GEOMETRY_CACHE_STORE_NAME = 'bundles';
@@ -102,6 +102,7 @@ export interface SerializableTileNearBundle {
   junctionSummaries?: SerializedJunctionSummary[] | null;
   bridgeGroupInfoByOsmId?: Record<number, BridgeGroupInfo> | null;
   solvedRoadProfilesByOsmId?: Record<number, number[][]> | null;
+  absorbedFootpathOsmIds?: number[] | null;
   plantaUnificadaDebug?: PlantaUnificadaDebugData | null;
   tunnelDiagnostics?: TileTunnelDiagnostics | null;
 }
@@ -330,6 +331,7 @@ export function toSerializableNearBundle(bundle: TileNearGeometryBundle): Serial
     junctionSummaries: buildSerializedJunctionSummaries(bundle.junctions),
     bridgeGroupInfoByOsmId: bundle.bridgeGroupInfoByOsmId ?? null,
     solvedRoadProfilesByOsmId: bundle.solvedRoadProfilesByOsmId ?? null,
+    absorbedFootpathOsmIds: bundle.absorbedFootpathOsmIds ?? null,
     plantaUnificadaDebug: bundle.plantaUnificadaDebug ?? null,
     tunnelDiagnostics: bundle.tunnelDiagnostics ?? null,
   };
@@ -656,6 +658,9 @@ export function cloneSerializableBundle(bundle: SerializableTileBundle): Seriali
       solvedRoadProfilesByOsmId: bundle.solvedRoadProfilesByOsmId
         ? { ...bundle.solvedRoadProfilesByOsmId }
         : null,
+      absorbedFootpathOsmIds: bundle.absorbedFootpathOsmIds
+        ? [...bundle.absorbedFootpathOsmIds]
+        : null,
       plantaUnificadaDebug: bundle.plantaUnificadaDebug
         ? {
             computeMs: bundle.plantaUnificadaDebug.computeMs,
@@ -739,6 +744,7 @@ interface EnvelopeHeader {
   junctionSummaries?: SerializedJunctionSummary[];
   bridgeGroupInfoByOsmId?: Record<number, BridgeGroupInfo>;
   solvedRoadProfilesByOsmId?: Record<number, number[][]>;
+  absorbedFootpathOsmIds?: number[];
   tunnelDiagnostics?: TileTunnelDiagnostics;
   retainingWallSegments?: RetainingWallSegment[];
   layers: Record<string, {
@@ -1039,6 +1045,9 @@ export async function encodeGeometryBundleForCache(
     if (bundle.solvedRoadProfilesByOsmId) {
       header.solvedRoadProfilesByOsmId = bundle.solvedRoadProfilesByOsmId;
     }
+    if (bundle.absorbedFootpathOsmIds && bundle.absorbedFootpathOsmIds.length > 0) {
+      header.absorbedFootpathOsmIds = bundle.absorbedFootpathOsmIds;
+    }
     if (bundle.tunnelDiagnostics) {
       header.tunnelDiagnostics = bundle.tunnelDiagnostics;
     }
@@ -1221,6 +1230,7 @@ export async function decodeGeometryBundleFromCache(
       junctionSummaries: header.junctionSummaries ?? null,
       bridgeGroupInfoByOsmId: header.bridgeGroupInfoByOsmId ?? null,
       solvedRoadProfilesByOsmId: header.solvedRoadProfilesByOsmId ?? null,
+      absorbedFootpathOsmIds: header.absorbedFootpathOsmIds ?? null,
       plantaUnificadaDebug: header.plantaUnificadaMeta
         ? {
             computeMs: header.plantaUnificadaMeta.computeMs,

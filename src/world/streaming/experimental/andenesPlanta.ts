@@ -2622,6 +2622,147 @@ export function createSymmetricBorderSeamFieldY(
   };
 }
 
+const SW_UV_SCALE = 0.25;
+
+interface CurbPolyline {
+  /** Interleaved local-meter polyline points [x0, z0, x1, z1, ...]. */
+  pts: number[];
+  /** Cumulative arc-length at each vertex [0, s1, ..., totalLen]. */
+  arcLen: number[];
+  /** Total arc-length in meters. */
+  totalLen: number;
+  /** True when the whole ring is asphalt curb and closes seamlessly. */
+  isClosed: boolean;
+  /** Effective UV scale along arc-length (adjusted slightly on closed loops for seamless tiling). */
+  vScale: number;
+  /** Period in V units for closed loops (0 for open runs). */
+  vPeriod: number;
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+}
+
+interface CurbProjResult {
+  d: number;
+  s: number;
+  segIdx: number;
+}
+
+function projectPointToCurbPolyline(
+  x: number,
+  z: number,
+  poly: CurbPolyline,
+  out: CurbProjResult
+): void {
+  const pts = poly.pts;
+  const arcLen = poly.arcLen;
+  const nSeg = arcLen.length - 1;
+  let bestDSq = Infinity;
+  let bestS = 0;
+  let bestSeg = 0;
+  for (let i = 0; i < nSeg; i++) {
+    const ax = pts[i * 2];
+    const az = pts[i * 2 + 1];
+    const bx = pts[i * 2 + 2];
+    const bz = pts[i * 2 + 3];
+    const vx = bx - ax;
+    const vz = bz - az;
+    const l2 = vx * vx + vz * vz;
+    let t = l2 > 1e-8 ? ((x - ax) * vx + (z - az) * vz) / l2 : 0;
+    if (t < 0) t = 0;
+    else if (t > 1) t = 1;
+    const dx = x - (ax + vx * t);
+    const dz = z - (az + vz * t);
+    const d2 = dx * dx + dz * dz;
+    if (d2 < bestDSq) {
+      bestDSq = d2;
+      bestS = arcLen[i] + t * (arcLen[i + 1] - arcLen[i]);
+      bestSeg = i;
+    }
+  }
+  out.d = Math.sqrt(bestDSq);
+  out.s = bestS;
+  out.segIdx = bestSeg;
+}
+
+function buildCurbPolylinesForRing(
+  ring: Array<[number, number]>,
+  isCurbEdge: boolean[]
+): CurbPolyline[] {
+  const n = ring.length;
+  if (n < 2) return [];
+  let curbCount = 0;
+  for (let i = 0; i < n; i++) {
+    if (isCurbEdge[i]) curbCount++;
+  }
+  if (curbCount === 0) return [];
+
+  const finalizeRun = (pts: number[], isClosed: boolean): CurbPolyline | null => {
+    const nv = pts.length >> 1;
+    if (nv < 2) return null;
+    const arcLen = new Array<number>(nv);
+    arcLen[0] = 0;
+    let total = 0;
+    let minX = pts[0], maxX = pts[0], minZ = pts[1], maxZ = pts[1];
+    for (let i = 1; i < nv; i++) {
+      const px = pts[i * 2];
+      const pz = pts[i * 2 + 1];
+      total += Math.hypot(px - pts[i * 2 - 2], pz - pts[i * 2 - 1]);
+      arcLen[i] = total;
+      if (px < minX) minX = px;
+      if (px > maxX) maxX = px;
+      if (pz < minZ) minZ = pz;
+      if (pz > maxZ) maxZ = pz;
+    }
+    if (total < 0.05) return null;
+    const vPeriod = isClosed ? Math.max(1, Math.round(total * SW_UV_SCALE)) : 0;
+    const vScale = isClosed ? vPeriod / total : SW_UV_SCALE;
+    return { pts, arcLen, totalLen: total, isClosed, vScale, vPeriod, minX, maxX, minZ, maxZ };
+  };
+
+  // All segments are asphalt curb -> single seamlessly closed loop.
+  if (curbCount === n) {
+    const pts: number[] = [];
+    for (let i = 0; i < n; i++) pts.push(ring[i][0], ring[i][1]);
+    pts.push(ring[0][0], ring[0][1]);
+    const r = finalizeRun(pts, true);
+    return r ? [r] : [];
+  }
+
+  // Start walking right after a non-curb edge so contiguous runs never split across index 0.
+  let start = 0;
+  for (let i = 0; i < n; i++) {
+    if (!isCurbEdge[i]) {
+      start = (i + 1) % n;
+      break;
+    }
+  }
+  const out: CurbPolyline[] = [];
+  let cur: number[] | null = null;
+  for (let step = 0; step < n; step++) {
+    const i = (start + step) % n;
+    if (isCurbEdge[i]) {
+      const a = ring[i];
+      const b = ring[(i + 1) % n];
+      if (!cur) {
+        cur = [a[0], a[1], b[0], b[1]];
+      } else {
+        cur.push(b[0], b[1]);
+      }
+    } else if (cur) {
+      const r = finalizeRun(cur, false);
+      if (r) out.push(r);
+      cur = null;
+    }
+  }
+  if (cur) {
+    const r = finalizeRun(cur, false);
+    if (r) out.push(r);
+  }
+  return out;
+}
+
 function buildElevationSampler(
   profiles: ReadonlyArray<AndenesPlantaProfile>,
   junctions: ReadonlyArray<ComputedJunction> | undefined,
@@ -3307,9 +3448,9 @@ function isSameTileBorderEdge(
 
 function emitTopTri(
   buf: FastLayerBuffer,
-  ax: number, ay: number, az: number,
-  bx: number, by: number, bz: number,
-  cx: number, cy: number, cz: number
+  ax: number, ay: number, az: number, au: number, av: number,
+  bx: number, by: number, bz: number, bu: number, bv: number,
+  cx: number, cy: number, cz: number, cu: number, cv: number
 ): void {
   if (
     !Number.isFinite(ay) ||
@@ -3331,9 +3472,13 @@ function emitTopTri(
   const p1x = crossY >= 0 ? bx : cx;
   const p1y = crossY >= 0 ? by : cy;
   const p1z = crossY >= 0 ? bz : cz;
+  const p1u = crossY >= 0 ? bu : cu;
+  const p1v = crossY >= 0 ? bv : cv;
   const p2x = crossY >= 0 ? cx : bx;
   const p2y = crossY >= 0 ? cy : by;
   const p2z = crossY >= 0 ? cz : bz;
+  const p2u = crossY >= 0 ? cu : bu;
+  const p2v = crossY >= 0 ? cv : bv;
   const ux = p1x - ax, uy = p1y - ay, uz = p1z - az;
   const vx = p2x - ax, vy = p2y - ay, vz = p2z - az;
   let nx = uy * vz - uz * vy;
@@ -3367,9 +3512,10 @@ function emitTopTri(
   norm[i3] = nx; norm[i3 + 1] = ny; norm[i3 + 2] = nz;
   norm[i3 + 3] = nx; norm[i3 + 4] = ny; norm[i3 + 5] = nz;
   norm[i3 + 6] = nx; norm[i3 + 7] = ny; norm[i3 + 8] = nz;
-  uv[i2] = ax * 0.25; uv[i2 + 1] = az * 0.25;
-  uv[i2 + 2] = p1x * 0.25; uv[i2 + 3] = p1z * 0.25;
-  uv[i2 + 4] = p2x * 0.25; uv[i2 + 5] = p2z * 0.25;
+  const vBase = Math.floor((av + p1v + p2v) / 3);
+  uv[i2] = au; uv[i2 + 1] = av - vBase;
+  uv[i2 + 2] = p1u; uv[i2 + 3] = p1v - vBase;
+  uv[i2 + 4] = p2u; uv[i2 + 5] = p2v - vBase;
   col[i3] = r; col[i3 + 1] = g; col[i3 + 2] = b;
   col[i3 + 3] = r; col[i3 + 4] = g; col[i3 + 5] = b;
   col[i3 + 6] = r; col[i3 + 7] = g; col[i3 + 8] = b;
@@ -3631,34 +3777,39 @@ export function buildAndenesFromPlanta(input: BuildAndenesPlantaInput): BuildAnd
   interface IndexedNestedPoly {
     poly: NestedPolyMm;
     holeBoxes: Array<{ minX: number; maxX: number; minY: number; maxY: number }>;
+    curbRuns: CurbPolyline[];
   }
   const cSpan = cxMax - cxMin + 2;
   const rSpan = czMax - czMin + 2;
   const crSpan = cSpan * rSpan;
   const cellPolys = new Map<number, { bandId: number; c: number; r: number; polys: IndexedNestedPoly[] }>();
 
-  const emitRingEdges = (ring: Array<[number, number]>, isHole: boolean, bandId: number) => {
+  const emitRingEdges = (ring: Array<[number, number]>, isHole: boolean, bandId: number): CurbPolyline[] => {
     let vDist = 0;
+    const isAsphaltCurbFlags = new Array<boolean>(ring.length);
     for (let i = 0; i < ring.length; i++) {
       const a = ring[i];
       const b = ring[(i + 1) % ring.length];
       const dx = b[0] - a[0];
       const dz = b[1] - a[1];
       const len = Math.sqrt(dx * dx + dz * dz);
+      const mx = 0.5 * (a[0] + b[0]);
+      const mz = 0.5 * (a[1] + b[1]);
+      const onTileBorder = isSameTileBorderEdge(a[0], a[1], b[0], b[1], halfM);
+      const isAsphaltCurb = !onTileBorder && distToAsphaltEdge(mx, mz, bandId) <= SW_CURB_DETECT_DIST_M;
+      isAsphaltCurbFlags[i] = isAsphaltCurb;
       if (len < 0.02) continue;
       const v0 = vDist * 0.25;
       vDist += len;
       const v1 = vDist * 0.25;
-      if (isSameTileBorderEdge(a[0], a[1], b[0], b[1], halfM)) continue;
-      const mx = 0.5 * (a[0] + b[0]);
-      const mz = 0.5 * (a[1] + b[1]);
+      if (onTileBorder) continue;
       if (nearWallFn && (nearWallFn(a[0], a[1]) || nearWallFn(b[0], b[1]) || nearWallFn(mx, mz))) continue;
 
       const outNX = dz / len;
       const outNZ = -dx / len;
       const aTop = getY(a[0], a[1], bandId);
       const bTop = getY(b[0], b[1], bandId);
-      const isCurb = isHole || distToAsphaltEdge(mx, mz, bandId) <= SW_CURB_DETECT_DIST_M;
+      const isCurb = isHole || isAsphaltCurb;
       if (isCurb) {
         const drop = curbHeightM + 0.15;
         emitVerticalEdgeQuad(
@@ -3680,6 +3831,7 @@ export function buildAndenesFromPlanta(input: BuildAndenesPlantaInput): BuildAnd
         );
       }
     }
+    return buildCurbPolylinesForRing(ring, isAsphaltCurbFlags);
   };
 
   const snapTileBorderMm = (valMm: number): boolean => Math.abs(Math.abs(valMm) - halfMm) <= 2;
@@ -3699,15 +3851,18 @@ export function buildAndenesFromPlanta(input: BuildAndenesPlantaInput): BuildAnd
       areaM2,
     });
 
-    // Curb / skirt vertical faces come ONLY from the un-gridded outer/hole rings (never internal cell cuts).
-    emitRingEdges(subdivideRingLocalM(poly.outer, SW_MAX_EDGE_SUBDIV_M, worldCenterX, worldCenterZ, snapTileBorderMm, halfMm), false, bandId);
+    // Curb / skirt vertical faces and continuous UV runs come from un-gridded outer/hole rings.
+    const curbRuns: CurbPolyline[] = [
+      ...emitRingEdges(subdivideRingLocalM(poly.outer, SW_MAX_EDGE_SUBDIV_M, worldCenterX, worldCenterZ, snapTileBorderMm, halfMm), false, bandId),
+    ];
     for (let hi = 0; hi < poly.holes.length; hi++) {
-      emitRingEdges(subdivideRingLocalM(poly.holes[hi], SW_MAX_EDGE_SUBDIV_M, worldCenterX, worldCenterZ, snapTileBorderMm, halfMm), true, bandId);
+      const hRuns = emitRingEdges(subdivideRingLocalM(poly.holes[hi], SW_MAX_EDGE_SUBDIV_M, worldCenterX, worldCenterZ, snapTileBorderMm, halfMm), true, bandId);
+      for (let ri = 0; ri < hRuns.length; ri++) curbRuns.push(hRuns[ri]);
     }
 
     const bb = computePathBBoxMm(poly.outer);
     const holeBoxes = poly.holes.length > 0 ? poly.holes.map(computePathBBoxMm) : [];
-    const indexed: IndexedNestedPoly = { poly, holeBoxes };
+    const indexed: IndexedNestedPoly = { poly, holeBoxes, curbRuns };
     const c0 = Math.max(cxMin, Math.floor(bb.minX / cellMm));
     const c1 = Math.min(cxMax, Math.floor(bb.maxX / cellMm));
     const r0 = Math.max(czMin, Math.floor(bb.minY / cellMm));
@@ -3767,6 +3922,24 @@ export function buildAndenesFromPlanta(input: BuildAndenesPlantaInput): BuildAnd
     const snapCellEdgeMm = (valMm: number, isX: boolean): boolean =>
       isX ? Math.abs(valMm - x0) <= 2 || Math.abs(valMm - x1) <= 2 : Math.abs(valMm - z0) <= 2 || Math.abs(valMm - z1) <= 2;
 
+    const cellRuns: CurbPolyline[] = [];
+    const cx0M = x0 / PLANTA_SCALE - 6.0;
+    const cx1M = x1 / PLANTA_SCALE + 6.0;
+    const cz0M = z0 / PLANTA_SCALE - 6.0;
+    const cz1M = z1 / PLANTA_SCALE + 6.0;
+    for (let i = 0; i < polys.length; i++) {
+      const runs = polys[i].curbRuns;
+      for (let ri = 0; ri < runs.length; ri++) {
+        const run = runs[ri];
+        if (run.maxX < cx0M || run.minX > cx1M || run.maxZ < cz0M || run.minZ > cz1M) continue;
+        cellRuns.push(run);
+      }
+    }
+    const projScratch: CurbProjResult = { d: 0, s: 0, segIdx: 0 };
+    const projA: CurbProjResult = { d: 0, s: 0, segIdx: 0 };
+    const projB: CurbProjResult = { d: 0, s: 0, segIdx: 0 };
+    const projC: CurbProjResult = { d: 0, s: 0, segIdx: 0 };
+
     for (let i = 0; i < cellNested.length; i++) {
       const cp = cellNested[i];
       const outerPts = subdivideRingLocalM(cp.outer, SW_MAX_EDGE_SUBDIV_M, worldCenterX, worldCenterZ, snapCellEdgeMm, halfMm);
@@ -3794,17 +3967,202 @@ export function buildAndenesFromPlanta(input: BuildAndenesPlantaInput): BuildAnd
       }
       flipLongInteriorDiagonals(allVerts, tris);
 
-      const vertYs = new Float64Array(allVerts.length);
-      for (let vi = 0; vi < allVerts.length; vi++) {
-        vertYs[vi] = getY(allVerts[vi][0], allVerts[vi][1], bandId);
+      const nVerts = allVerts.length;
+      const vertYs = new Float64Array(nVerts);
+      const vertRunIdx = new Int32Array(nVerts).fill(-1);
+      const vertU = new Float64Array(nVerts);
+      const vertV = new Float64Array(nVerts);
+      const vertSeg = new Int32Array(nVerts);
+
+      for (let vi = 0; vi < nVerts; vi++) {
+        const vx = allVerts[vi][0];
+        const vz = allVerts[vi][1];
+        vertYs[vi] = getY(vx, vz, bandId);
+        let bestRun = -1;
+        let bestD = Infinity;
+        let bestS = 0;
+        let bestSeg = 0;
+        for (let ri = 0; ri < cellRuns.length; ri++) {
+          const run = cellRuns[ri];
+          if (vx < run.minX - 6.0 || vx > run.maxX + 6.0 || vz < run.minZ - 6.0 || vz > run.maxZ + 6.0) continue;
+          projectPointToCurbPolyline(vx, vz, run, projScratch);
+          if (projScratch.d < bestD) {
+            bestD = projScratch.d;
+            bestS = projScratch.s;
+            bestSeg = projScratch.segIdx;
+            bestRun = ri;
+          }
+        }
+        if (bestRun >= 0 && bestD <= 6.0) {
+          vertRunIdx[vi] = bestRun;
+          vertU[vi] = bestD * SW_UV_SCALE;
+          vertV[vi] = bestS * cellRuns[bestRun].vScale;
+          vertSeg[vi] = bestSeg;
+        } else {
+          vertU[vi] = (vx + worldCenterX) * SW_UV_SCALE;
+          vertV[vi] = (vz + worldCenterZ) * SW_UV_SCALE;
+        }
       }
+
+      let cpMaxU = 0;
+      let cpHasRun = false;
+      let cpDomRunIdx = -1;
+      let cpDomSegIdx = 0;
+      let cpDomSegLen = -1;
+      for (let vi = 0; vi < nVerts; vi++) {
+        const ri = vertRunIdx[vi];
+        if (ri < 0) continue;
+        cpHasRun = true;
+        if (vertU[vi] > cpMaxU) cpMaxU = vertU[vi];
+        const run = cellRuns[ri];
+        const si = vertSeg[vi];
+        const sLen = run.arcLen[si + 1] - run.arcLen[si];
+        if (sLen > cpDomSegLen) {
+          cpDomSegLen = sLen;
+          cpDomRunIdx = ri;
+          cpDomSegIdx = si;
+        }
+      }
+      // Narrow median / splitter island (< ~0.6 m from curb everywhere): use one planar curb-aligned frame for the whole polygon.
+      const cpIsNarrowStrip = cpHasRun && cpDomRunIdx >= 0 && cpMaxU < 0.15;
+
+      const emitSegTangentTri = (
+        run: CurbPolyline,
+        segIdx: number,
+        a: [number, number], ya: number,
+        b: [number, number], yb: number,
+        cPt: [number, number], yc: number
+      ) => {
+        const ax0 = run.pts[segIdx * 2];
+        const az0 = run.pts[segIdx * 2 + 1];
+        const bx0 = run.pts[segIdx * 2 + 2];
+        const bz0 = run.pts[segIdx * 2 + 3];
+        const vx = bx0 - ax0;
+        const vz = bz0 - az0;
+        const len = Math.hypot(vx, vz) || 1;
+        const tx = vx / len;
+        const tz = vz / len;
+        let nx = -tz;
+        let nz = tx;
+        if (!cpIsNarrowStrip) {
+          const mx = (a[0] + b[0] + cPt[0]) / 3;
+          const mz = (a[1] + b[1] + cPt[1]) / 3;
+          if ((mx - ax0) * nx + (mz - az0) * nz < 0) {
+            nx = -nx;
+            nz = -nz;
+          }
+        }
+        const s0 = run.arcLen[segIdx];
+        const au = ((a[0] - ax0) * nx + (a[1] - az0) * nz) * SW_UV_SCALE;
+        const bu = ((b[0] - ax0) * nx + (b[1] - az0) * nz) * SW_UV_SCALE;
+        const cu = ((cPt[0] - ax0) * nx + (cPt[1] - az0) * nz) * SW_UV_SCALE;
+        const av = (s0 + (a[0] - ax0) * tx + (a[1] - az0) * tz) * run.vScale;
+        const bv = (s0 + (b[0] - ax0) * tx + (b[1] - az0) * tz) * run.vScale;
+        const cv = (s0 + (cPt[0] - ax0) * tx + (cPt[1] - az0) * tz) * run.vScale;
+        emitTopTri(buf, a[0], ya, a[1], au, av, b[0], yb, b[1], bu, bv, cPt[0], yc, cPt[1], cu, cv);
+      };
 
       for (let ti = 0; ti < tris.length; ti++) {
         const [ia, ib, ic] = tris[ti];
         const a = allVerts[ia];
         const b = allVerts[ib];
         const cPt = allVerts[ic];
-        emitTopTri(buf, a[0], vertYs[ia], a[1], b[0], vertYs[ib], b[1], cPt[0], vertYs[ic], cPt[1]);
+        if (cpIsNarrowStrip) {
+          emitSegTangentTri(cellRuns[cpDomRunIdx], cpDomSegIdx, a, vertYs[ia], b, vertYs[ib], cPt, vertYs[ic]);
+          continue;
+        }
+        const ra = vertRunIdx[ia];
+        const rb = vertRunIdx[ib];
+        const rc = vertRunIdx[ic];
+
+        if (ra >= 0 && ra === rb && rb === rc) {
+          const run = cellRuns[ra];
+          let au = vertU[ia], av = vertV[ia];
+          let bu = vertU[ib], bv = vertV[ib];
+          let cu = vertU[ic], cv = vertV[ic];
+          if (run.isClosed) {
+            const vMin = Math.min(av, bv, cv);
+            const vMax = Math.max(av, bv, cv);
+            if (vMax - vMin > 0.5 * run.vPeriod) {
+              const halfP = 0.5 * run.vPeriod;
+              if (av < halfP) av += run.vPeriod;
+              if (bv < halfP) bv += run.vPeriod;
+              if (cv < halfP) cv += run.vPeriod;
+            }
+          }
+          // Guard against true medial-axis jumps on wide islands (opposite curbs) and all-curb slivers (du ~ 0).
+          const uSpan = Math.max(au, bu, cu) - Math.min(au, bu, cu);
+          const eAB = Math.hypot(b[0] - a[0], b[1] - a[1]);
+          const eBC = Math.hypot(cPt[0] - b[0], cPt[1] - b[1]);
+          const eCA = Math.hypot(a[0] - cPt[0], a[1] - cPt[1]);
+          const stretched =
+            uSpan < 0.005 ||
+            Math.abs(bv - av) > Math.max(5.0 * eAB * run.vScale, 0.75) ||
+            Math.abs(cv - bv) > Math.max(5.0 * eBC * run.vScale, 0.75) ||
+            Math.abs(av - cv) > Math.max(5.0 * eCA * run.vScale, 0.75);
+          if (stretched) {
+            let bestVi = ia;
+            if (vertU[ib] < vertU[bestVi]) bestVi = ib;
+            if (vertU[ic] < vertU[bestVi]) bestVi = ic;
+            emitSegTangentTri(run, vertSeg[bestVi], a, vertYs[ia], b, vertYs[ib], cPt, vertYs[ic]);
+          } else {
+            emitTopTri(buf, a[0], vertYs[ia], a[1], au, av, b[0], vertYs[ib], b[1], bu, bv, cPt[0], vertYs[ic], cPt[1], cu, cv);
+          }
+        } else if (ra >= 0 || rb >= 0 || rc >= 0) {
+          // Triangle spans two separate curb runs inside the cell: project all 3 vertices onto the nearest vertex's run.
+          let bestRun = -1;
+          let bestU = Infinity;
+          let bestSeg = 0;
+          if (ra >= 0 && vertU[ia] < bestU) { bestU = vertU[ia]; bestRun = ra; bestSeg = vertSeg[ia]; }
+          if (rb >= 0 && vertU[ib] < bestU) { bestU = vertU[ib]; bestRun = rb; bestSeg = vertSeg[ib]; }
+          if (rc >= 0 && vertU[ic] < bestU) { bestU = vertU[ic]; bestRun = rc; bestSeg = vertSeg[ic]; }
+          const run = cellRuns[bestRun];
+          projectPointToCurbPolyline(a[0], a[1], run, projA);
+          projectPointToCurbPolyline(b[0], b[1], run, projB);
+          projectPointToCurbPolyline(cPt[0], cPt[1], run, projC);
+          const au = projA.d * SW_UV_SCALE;
+          const bu = projB.d * SW_UV_SCALE;
+          const cu = projC.d * SW_UV_SCALE;
+          let av = projA.s * run.vScale;
+          let bv = projB.s * run.vScale;
+          let cv = projC.s * run.vScale;
+          if (run.isClosed) {
+            const vMin = Math.min(av, bv, cv);
+            const vMax = Math.max(av, bv, cv);
+            if (vMax - vMin > 0.5 * run.vPeriod) {
+              const halfP = 0.5 * run.vPeriod;
+              if (av < halfP) av += run.vPeriod;
+              if (bv < halfP) bv += run.vPeriod;
+              if (cv < halfP) cv += run.vPeriod;
+            }
+          }
+          const uSpan = Math.max(au, bu, cu) - Math.min(au, bu, cu);
+          const eAB = Math.hypot(b[0] - a[0], b[1] - a[1]);
+          const eBC = Math.hypot(cPt[0] - b[0], cPt[1] - b[1]);
+          const eCA = Math.hypot(a[0] - cPt[0], a[1] - cPt[1]);
+          const stretched =
+            uSpan < 0.005 ||
+            Math.abs(bv - av) > Math.max(5.0 * eAB * run.vScale, 0.75) ||
+            Math.abs(cv - bv) > Math.max(5.0 * eBC * run.vScale, 0.75) ||
+            Math.abs(av - cv) > Math.max(5.0 * eCA * run.vScale, 0.75);
+          if (stretched) {
+            emitSegTangentTri(run, bestSeg, a, vertYs[ia], b, vertYs[ib], cPt, vertYs[ic]);
+          } else {
+            emitTopTri(
+              buf,
+              a[0], vertYs[ia], a[1], au, av,
+              b[0], vertYs[ib], b[1], bu, bv,
+              cPt[0], vertYs[ic], cPt[1], cu, cv
+            );
+          }
+        } else {
+          emitTopTri(
+            buf,
+            a[0], vertYs[ia], a[1], vertU[ia], vertV[ia],
+            b[0], vertYs[ib], b[1], vertU[ib], vertV[ib],
+            cPt[0], vertYs[ic], cPt[1], vertU[ic], vertV[ic]
+          );
+        }
       }
     }
   }

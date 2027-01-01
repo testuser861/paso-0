@@ -1920,20 +1920,28 @@ export class LabModeController {
   }
 
   private findClosestRoad(wx: number, wz: number, maxDistM = 7.5): LabWorldRoad | null {
-    let best: LabWorldRoad | null = null;
-    let bestD = maxDistM;
-    for (let i = 0; i < this.cachedRoads.length; i++) {
-      const r = this.cachedRoads[i];
-      const tol = Math.max(maxDistM, r.widthM * 0.65);
-      for (let j = 0; j < r.points.length - 1; j++) {
-        const hit = closestPointOnSegmentXZ(wx, wz, r.points[j].x, r.points[j].z, r.points[j + 1].x, r.points[j + 1].z);
-        if (hit.dist < Math.min(bestD, tol)) {
-          bestD = hit.dist;
-          best = r;
+    const pickPass = (allowAbsorbed: boolean): LabWorldRoad | null => {
+      let best: LabWorldRoad | null = null;
+      let bestD = maxDistM;
+      for (let i = 0; i < this.cachedRoads.length; i++) {
+        const r = this.cachedRoads[i];
+        if (!allowAbsorbed && r.isVisuallyAbsorbed) continue;
+        const tol = Math.max(maxDistM, r.widthM * 0.65);
+        const polylines = r.solvedPolylines && r.solvedPolylines.length > 0 ? r.solvedPolylines : [r.points];
+        for (let p = 0; p < polylines.length; p++) {
+          const line = polylines[p];
+          for (let j = 0; j < line.length - 1; j++) {
+            const hit = closestPointOnSegmentXZ(wx, wz, line[j].x, line[j].z, line[j + 1].x, line[j + 1].z);
+            if (hit.dist < Math.min(bestD, tol)) {
+              bestD = hit.dist;
+              best = r;
+            }
+          }
         }
       }
-    }
-    return best;
+      return best;
+    };
+    return pickPass(false) ?? pickPass(true);
   }
 
   private findClosestHandleOnSelected(wx: number, wz: number): { kind: 'node' | 'mid'; index: number } | null {
@@ -2859,6 +2867,133 @@ export class LabModeController {
     return true;
   }
 
+  private resolveSolvedYAtXZ(
+    road: LabWorldRoad,
+    wx: number,
+    wz: number,
+    fallbackY?: number
+  ): number {
+    const solved = road.solvedPolylines;
+    if (solved && solved.length > 0) {
+      let bestDist = Infinity;
+      let bestY: number | null = null;
+      for (let p = 0; p < solved.length; p++) {
+        const line = solved[p];
+        for (let j = 0; j < line.length - 1; j++) {
+          const a = line[j];
+          const b = line[j + 1];
+          if (a.y === undefined || b.y === undefined) continue;
+          const hit = closestPointOnSegmentXZ(wx, wz, a.x, a.z, b.x, b.z);
+          if (hit.dist < bestDist) {
+            bestDist = hit.dist;
+            bestY = a.y + (b.y - a.y) * hit.t;
+          }
+        }
+      }
+      if (bestY !== null) return bestY;
+    }
+    return fallbackY ?? this.sampleTerrainY(wx, wz);
+  }
+
+  private resolveRoadRibbonPolylines(
+    road: LabWorldRoad,
+    segmentPoints?: ReadonlyArray<LabWorldPoint>,
+    isPartial = false
+  ): ReadonlyArray<ReadonlyArray<LabWorldPoint>> {
+    const solved = road.solvedPolylines;
+    if (!solved || solved.length === 0) {
+      return [segmentPoints ?? road.points];
+    }
+    if (!isPartial || !segmentPoints || segmentPoints.length < 2) {
+      return solved;
+    }
+
+    const matchTolM = Math.max(1.5, road.widthM * 0.25);
+    const pointDistToSegment = (wx: number, wz: number): number => {
+      let best = Infinity;
+      for (let j = 0; j < segmentPoints.length - 1; j++) {
+        const d = closestPointOnSegmentXZ(
+          wx,
+          wz,
+          segmentPoints[j].x,
+          segmentPoints[j].z,
+          segmentPoints[j + 1].x,
+          segmentPoints[j + 1].z
+        ).dist;
+        if (d < best) best = d;
+      }
+      return best;
+    };
+
+    const runs: LabWorldPoint[][] = [];
+    for (let p = 0; p < solved.length; p++) {
+      const line = solved[p];
+      let cur: LabWorldPoint[] = [];
+      for (let k = 0; k < line.length; k++) {
+        const pt = line[k];
+        if (pointDistToSegment(pt.x, pt.z) <= matchTolM) {
+          cur.push(pt);
+        } else if (cur.length >= 2) {
+          runs.push(cur);
+          cur = [];
+        } else {
+          cur = [];
+        }
+      }
+      if (cur.length >= 2) runs.push(cur);
+    }
+
+    if (runs.length > 0) return runs;
+    return [
+      segmentPoints.map((pt) => ({
+        x: pt.x,
+        z: pt.z,
+        y: this.resolveSolvedYAtXZ(road, pt.x, pt.z, pt.y),
+      })),
+    ];
+  }
+
+  private buildMultiRibbonGeometry(
+    polylines: ReadonlyArray<ReadonlyArray<LabWorldPoint>>,
+    widthM: number,
+    yLiftM: number
+  ): THREE.BufferGeometry | null {
+    if (polylines.length === 0) return null;
+    if (polylines.length === 1) return this.buildRibbonGeometry(polylines[0], widthM, yLiftM);
+
+    const half = widthM * 0.5;
+    const positions: number[] = [];
+    const indices: number[] = [];
+    let vertexOffset = 0;
+    for (let p = 0; p < polylines.length; p++) {
+      const points = polylines[p];
+      if (points.length < 2) continue;
+      for (let i = 0; i < points.length; i++) {
+        const prev = points[Math.max(0, i - 1)];
+        const next = points[Math.min(points.length - 1, i + 1)];
+        const tx = next.x - prev.x;
+        const tz = next.z - prev.z;
+        const len = Math.hypot(tx, tz) || 1;
+        const nx = -tz / len;
+        const nz = tx / len;
+        const py = (points[i].y ?? this.sampleTerrainY(points[i].x, points[i].z)) + yLiftM;
+        positions.push(points[i].x + nx * half, py, points[i].z + nz * half);
+        positions.push(points[i].x - nx * half, py, points[i].z - nz * half);
+        if (i < points.length - 1) {
+          const b = vertexOffset + i * 2;
+          indices.push(b, b + 1, b + 2, b + 1, b + 3, b + 2);
+        }
+      }
+      vertexOffset += points.length * 2;
+    }
+    if (indices.length === 0) return null;
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    geo.setIndex(indices);
+    geo.computeVertexNormals();
+    return geo;
+  }
+
   private buildRibbonGeometry(
     points: ReadonlyArray<LabWorldPoint>,
     widthM: number,
@@ -2925,7 +3060,11 @@ export class LabModeController {
       seen.add(osmId);
       const conflictRoad = this.cachedRoads.find((r) => r.osmId === osmId);
       if (!conflictRoad) continue;
-      const geo = this.buildRibbonGeometry(conflictRoad.points, conflictRoad.widthM + 1.4, 0.58);
+      const geo = this.buildMultiRibbonGeometry(
+        this.resolveRoadRibbonPolylines(conflictRoad),
+        conflictRoad.widthM + 1.4,
+        0.38
+      );
       if (geo) this.ghostGroup.add(new THREE.Mesh(geo, this.matDemolishRoad));
     }
   }
@@ -3067,8 +3206,12 @@ export class LabModeController {
 
     const selected = this.getSelectedRoad();
     if (this.hoveredRoad && (this.tool === 'demolish' || this.hoveredRoad.osmId !== selected?.osmId)) {
-      const hoverPts = this.hoveredSegment ? this.hoveredSegment.points : this.hoveredRoad.points;
-      const geo = this.buildRibbonGeometry(hoverPts, this.hoveredRoad.widthM + 1.0, 0.42);
+      const hoverPolylines = this.resolveRoadRibbonPolylines(
+        this.hoveredRoad,
+        this.hoveredSegment?.points,
+        Boolean(this.hoveredSegment?.isPartial)
+      );
+      const geo = this.buildMultiRibbonGeometry(hoverPolylines, this.hoveredRoad.widthM + 0.6, 0.24);
       if (geo) {
         this.roadHighlightGroup.add(
           new THREE.Mesh(geo, this.tool === 'demolish' ? this.matDemolishRoad : this.matHoverRoad)
@@ -3078,8 +3221,12 @@ export class LabModeController {
 
     if (selected) {
       const activeSeg = this.getActiveSelectedSegment(selected);
-      const selPts = activeSeg ? activeSeg.points : selected.points;
-      const geo = this.buildRibbonGeometry(selPts, selected.widthM + 1.2, 0.52);
+      const selPolylines = this.resolveRoadRibbonPolylines(
+        selected,
+        activeSeg?.points,
+        Boolean(activeSeg?.isPartial)
+      );
+      const geo = this.buildMultiRibbonGeometry(selPolylines, selected.widthM + 0.8, 0.32);
       if (geo) {
         this.roadHighlightGroup.add(new THREE.Mesh(geo, this.matSelectedRoad));
       }
@@ -3088,7 +3235,7 @@ export class LabModeController {
         const baseR = Math.max(1.2, this.distance * 0.011);
         for (let i = 0; i < selected.points.length; i++) {
           const p = selected.points[i];
-          const py = (p.y ?? this.sampleTerrainY(p.x, p.z)) + 1.0;
+          const py = this.resolveSolvedYAtXZ(selected, p.x, p.z, p.y) + 0.75;
           const isHovered = this.hoveredHandle?.kind === 'node' && this.hoveredHandle.index === i;
           const isSelected = i === this.selectedNodeIndex;
           const m = new THREE.Mesh(this.sharedNodeHandleGeo, isSelected || isHovered ? this.matNodeSelected : this.matNodeHandle);
@@ -3102,7 +3249,13 @@ export class LabModeController {
             const b = selected.points[i + 1];
             const mx = (a.x + b.x) * 0.5;
             const mz = (a.z + b.z) * 0.5;
-            const my = ((a.y ?? this.sampleTerrainY(a.x, a.z)) + (b.y ?? this.sampleTerrainY(b.x, b.z))) * 0.5 + 0.9;
+            const my =
+              this.resolveSolvedYAtXZ(
+                selected,
+                mx,
+                mz,
+                a.y !== undefined && b.y !== undefined ? (a.y + b.y) * 0.5 : undefined
+              ) + 0.65;
             const isHoveredMid = this.hoveredHandle?.kind === 'mid' && this.hoveredHandle.index === i;
             const m = new THREE.Mesh(this.sharedMidHandleGeo, isHoveredMid ? this.matNodeSelected : this.matMidHandle);
             m.position.set(mx, my, mz);

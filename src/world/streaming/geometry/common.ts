@@ -388,6 +388,8 @@ export interface TileNearGeometryBundle {
   bridgeGroupInfoByOsmId?: Record<number, BridgeGroupInfo>;
   /** Final solved road centerline polylines [x0,y0,z0,...] in local tile coords indexed by osmId (for Lab diagnostic captures). */
   solvedRoadProfilesByOsmId?: Record<number, number[][]>;
+  /** Footpath OSM IDs fully absorbed into parallel host road/bridge sidewalks (no own rendered mesh). */
+  absorbedFootpathOsmIds?: number[];
   /** Passive Paso 4A unified road footprint per layer (experimental mode only; not yet used for geometry). */
   plantaUnificada?: PlantaUnificadaResult | null;
   /** Lightweight 3D contour lines for Lab Mode inspection of `plantaUnificada` (experimental mode only). */

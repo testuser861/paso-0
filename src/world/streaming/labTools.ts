@@ -49,6 +49,10 @@ export interface LabWorldRoad {
   sidewalkLeft: boolean;
   sidewalkRight: boolean;
   points: LabWorldPoint[];
+  /** Solved 3D world-space centerline polylines matching the rendered road/bridge mesh. */
+  solvedPolylines?: LabWorldPoint[][];
+  /** True when a footpath was fully absorbed into a host road/bridge sidewalk and has no own rendered mesh. */
+  isVisuallyAbsorbed?: boolean;
 }
 
 export interface LabSnapOptions {

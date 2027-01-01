@@ -2034,6 +2034,7 @@ export function buildRoadAndTunnelData(
   shoulderCollisionTris: Float32Array;
   shoulderCollisionMeta: Uint8Array;
   shoulderTriCount: number;
+  absorbedFootpathOsmIds?: number[];
 } {
   const roadBuf = makeFastLayerBuf(2048);
   const plainRoadBuf = makeFastLayerBuf(1024);
@@ -2439,6 +2440,7 @@ export function buildRoadAndTunnelData(
   };
 
   const multiJuncComplex = computeMultiJunctionPairHulls(junctions);
+  const absorbedFootpathOsmIdSet = new Set<number>();
 
   for (let i = 0; i < profiles.length; i++) {
     const prof = profiles[i];
@@ -2446,6 +2448,7 @@ export function buildRoadAndTunnelData(
       // Suppress floating footpath bridges that run parallel alongside/above a vehicular bridge/road.
       // Their width is architecturally absorbed into the host bridge's widened pedestrian promenade.
       if (fpIntegration && fpIntegration.absorbedFootpathBridgeProfiles.has(i)) {
+        absorbedFootpathOsmIdSet.add(prof.road.osmId);
         continue;
       }
       let brSkipL: Uint8Array | null = null;
@@ -2545,6 +2548,16 @@ export function buildRoadAndTunnelData(
     } else if (prof.road.roadClass > MAX_VEHICULAR_ROAD_CLASS) {
       // Footpaths (roadClass 5) go ONLY in the separate `footpaths` layer, never in `roads` or markings.
       const preSkip = fpIntegration?.skipFootpathSegByProfile.get(i) ?? null;
+      if (preSkip && prof.count >= 2) {
+        let allSkipped = true;
+        for (let s = 0; s < prof.count - 1; s++) {
+          if (preSkip[s] !== 1) {
+            allSkipped = false;
+            break;
+          }
+        }
+        if (allSkipped) absorbedFootpathOsmIdSet.add(prof.road.osmId);
+      }
       appendFootpathRibbon(footpathBuf, prof, terrainForFootpaths, tileSizeM, pedClipFn, plazaClipFn, dupSidewalkFn, preSkip);
     } else {
       const isBasePlain = isPlainAsphaltRoad(prof.road);
@@ -2669,10 +2682,8 @@ export function buildRoadAndTunnelData(
             const olen = Math.hypot(dx, dz) || 1;
             const pnX = (-dz / olen) * sign;
             const pnZ = (dx / olen) * sign;
-            const tO0 = sampleLocalTileHeightY(terrainForFootpaths, tileSizeM, ox0, oz0);
-            const tO1 = sampleLocalTileHeightY(terrainForFootpaths, tileSizeM, ox1, oz1);
-            const dropY0 = Math.min(iy0 - 0.16, tO0 - 0.25);
-            const dropY1 = Math.min(iy1 - 0.16, tO1 - 0.25);
+            const dropY0 = iy0 - SIDEWALK_SKIRT_DROP_M;
+            const dropY1 = iy1 - SIDEWALK_SKIRT_DROP_M;
             if (isLeft) {
               pushTri(bridgeSidewalkBuf, ox0, iy0, oz0, ox1, iy1, oz1, ix1, iy1, iz1, 0, 1, 0, uOut0, swV0, uOut1, swV1, uIn, swV1, swR, swG, swB);
               pushTri(bridgeSidewalkBuf, ox0, iy0, oz0, ix1, iy1, iz1, ix0, iy0, iz0, 0, 1, 0, uOut0, swV0, uIn, swV1, uIn, swV0, swR, swG, swB);
@@ -2788,10 +2799,8 @@ export function buildRoadAndTunnelData(
           const bix = b.cx + b.px * bi, biz = b.cz + b.pz * bi;
           const box = b.cx + b.px * bo, boz = b.cz + b.pz * bo;
           const swV0 = a.d / 4, swV1 = b.d / 4;
-          const tAO = sampleLocalTileHeightY(terrainForFootpaths, tileSizeM, aox, aoz);
-          const tBO = sampleLocalTileHeightY(terrainForFootpaths, tileSizeM, box, boz);
-          const dropA = Math.min(a.y - 0.16, tAO - 0.25);
-          const dropB = Math.min(b.y - 0.16, tBO - 0.25);
+          const dropA = a.y - SIDEWALK_SKIRT_DROP_M;
+          const dropB = b.y - SIDEWALK_SKIRT_DROP_M;
           const sdx = box - aox, sdz = boz - aoz;
           const slen = Math.hypot(sdx, sdz) || 1;
           const pnX = (-sdz / slen) * sign;
@@ -2837,6 +2846,10 @@ export function buildRoadAndTunnelData(
     shoulderCollisionTris: new Float32Array(shoulderTris),
     shoulderCollisionMeta: new Uint8Array(shoulderMeta),
     shoulderTriCount: shoulderMeta.length,
+    absorbedFootpathOsmIds:
+      absorbedFootpathOsmIdSet.size > 0
+        ? Array.from(absorbedFootpathOsmIdSet).sort((a, b) => a - b)
+        : undefined,
   };
 }
 

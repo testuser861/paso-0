@@ -352,6 +352,7 @@ interface TileRig {
   junctionSummaries?: DiagnosticJunctionSummary[];
   bridgeGroupInfoByOsmId?: Record<number, BridgeGroupInfo>;
   solvedRoadProfilesByOsmId?: Record<number, number[][]>;
+  absorbedFootpathOsmIds?: number[];
   debugGroup?: THREE.Group;
   debugGeometries?: THREE.BufferGeometry[];
   plantaUnificadaDebug?: PlantaUnificadaDebugData;
@@ -2712,6 +2713,7 @@ export class AburraStreamingWorld {
     let junctionSummaries: DiagnosticJunctionSummary[] | undefined;
     let bridgeGroupInfoByOsmId: Record<number, BridgeGroupInfo> | undefined;
     let solvedRoadProfilesByOsmId: Record<number, number[][]> | undefined;
+    let absorbedFootpathOsmIds: number[] | undefined;
     let tunnelDiagnostics: TileTunnelDiagnostics | undefined;
 
     let terrainGeom: THREE.BufferGeometry | null = null;
@@ -2760,6 +2762,7 @@ export class AburraStreamingWorld {
       }
       bridgeGroupInfoByOsmId = nearBundle.bridgeGroupInfoByOsmId ?? undefined;
       solvedRoadProfilesByOsmId = nearBundle.solvedRoadProfilesByOsmId ?? undefined;
+      absorbedFootpathOsmIds = nearBundle.absorbedFootpathOsmIds ?? undefined;
       tunnelDiagnostics = nearBundle.tunnelDiagnostics ?? undefined;
 
       steps.push(() => addMesh(nearBundle.green, this.materials.green, 'green', false, 0, false, true));
@@ -3227,6 +3230,7 @@ export class AburraStreamingWorld {
         junctionSummaries,
         bridgeGroupInfoByOsmId,
         solvedRoadProfilesByOsmId,
+        absorbedFootpathOsmIds,
         tunnelDiagnostics,
       };
       if (this.showJunctions && junctionDebug) {
@@ -4144,10 +4148,38 @@ export class AburraStreamingWorld {
         ? applyEditsToTileData(rawTile, rawGrid, manifest.tileSize, editMap)
         : { tile: rawTile, grid: rawGrid, hasEdits: false, sidewalkOverrides: new Map(), editedOsmIds: new Set<number>() };
       const tile = patched.tile;
+      const absorbedSet =
+        rig.absorbedFootpathOsmIds && rig.absorbedFootpathOsmIds.length > 0
+          ? new Set(rig.absorbedFootpathOsmIds)
+          : null;
+      const toWorldSolvedPolylines = (
+        osmId: number
+      ): Array<Array<{ x: number; y: number; z: number }>> | undefined => {
+        const rawList = rig.solvedRoadProfilesByOsmId?.[osmId];
+        if (!rawList || rawList.length === 0) return undefined;
+        const out: Array<Array<{ x: number; y: number; z: number }>> = [];
+        for (let pi = 0; pi < rawList.length; pi++) {
+          const packed = rawList[pi];
+          const n = Math.floor(packed.length / 3);
+          if (n < 2) continue;
+          const line: Array<{ x: number; y: number; z: number }> = [];
+          for (let k = 0; k < n; k++) {
+            line.push({
+              x: rig.centerX + packed[k * 3],
+              y: packed[k * 3 + 1],
+              z: rig.centerZ + packed[k * 3 + 2],
+            });
+          }
+          out.push(line);
+        }
+        return out.length > 0 ? out : undefined;
+      };
       for (let i = 0; i < tile.renderRoads.length; i++) {
         const rr = tile.renderRoads[i];
         const isLabNew = rr.osmId < 0;
         if (isLabNew && seenLabNew.has(rr.osmId)) continue;
+        const solvedPolylines = toWorldSolvedPolylines(rr.osmId);
+        const isVisuallyAbsorbed = absorbedSet ? absorbedSet.has(rr.osmId) : false;
         // For lab-new roads spanning tiles, prefer the unclipped source from the edit store
         if (isLabNew && editMap) {
           let foundRaw = false;
@@ -4171,6 +4203,8 @@ export class AburraStreamingWorld {
                 sidewalkLeft: match.sidewalkLeft,
                 sidewalkRight: match.sidewalkRight,
                 points: match.points.map((p) => ({ ...p })),
+                solvedPolylines,
+                isVisuallyAbsorbed,
               });
               foundRaw = true;
             }
@@ -4202,6 +4236,8 @@ export class AburraStreamingWorld {
           sidewalkLeft: sw?.left ?? rr.roadClass <= 3,
           sidewalkRight: sw?.right ?? rr.roadClass <= 3,
           points: pts,
+          solvedPolylines,
+          isVisuallyAbsorbed,
         });
       }
       const bWorld = tileBuildingsToWorld(tile.buildings, tile.centerX, tile.centerZ);

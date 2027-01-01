@@ -3,7 +3,11 @@ import type { DecodedHeightGrid, TileBuilding } from '../../types';
 import {
   BUILDING_BURY_DEPTH_M,
   dmToGameY,
+  finalizeFastLayerBuf,
+  makeFastLayerBuf,
+  pushFastTri,
   type FastLayerBuffer,
+  type RawNonIndexedGeometryData,
 } from '../common';
 import { sampleLocalTileHeightY } from '../terrain';
 import {
@@ -42,11 +46,10 @@ import {
 import {
   CATEDRAL_ATRIUM_RISE_M,
   CATEDRAL_ATRIUM_W0,
-  CATEDRAL_ATRIUM_W1,
+  CATEDRAL_BENCH_BACK_OFFSET_W0,
+  CATEDRAL_BENCH_BACK_OFFSET_W1,
   CATEDRAL_BENCH_HALF_U,
   CATEDRAL_BENCH_U_CENTERS,
-  CATEDRAL_BENCH_W0,
-  CATEDRAL_BENCH_W1,
   CATEDRAL_BLOCK_U_MAX,
   CATEDRAL_BLOCK_U_MIN,
   CATEDRAL_CC_U0,
@@ -55,20 +58,21 @@ import {
   CATEDRAL_CC_W1,
   CATEDRAL_LAS_MERCEDES_OSM_ID,
   CATEDRAL_NUM_STEPS,
+  CATEDRAL_PED_BEND_U,
+  CATEDRAL_RAMP_BEND_U,
   CATEDRAL_RAMP_RAIL_H,
   CATEDRAL_RAMP_U0,
   CATEDRAL_RAMP_U1,
-  CATEDRAL_RAMP_W0,
-  CATEDRAL_RAMP_W1,
   CATEDRAL_SIDEWALK_ELEV_M,
   CATEDRAL_SIDE_STEPS_U0,
   CATEDRAL_SIDE_STEPS_U1,
   CATEDRAL_SIDE_STEPS_W0,
-  CATEDRAL_SIDE_STEPS_W1,
   CATEDRAL_STEPS_U0,
-  CATEDRAL_STEPS_W0,
   CATEDRAL_STEP_DEPTH,
   resolveCatedralAxesFromPts,
+  sampleCatedralAtriumFrontW,
+  sampleCatedralRampW0,
+  sampleCatedralRampW1,
 } from '../../../../game/catedralLayout';
 
 /** OSM way ID for Catedral Nuestra Señora de las Mercedes (Caldas, tile 9_63, Parque Principal). */
@@ -271,6 +275,22 @@ export function resolveCatedralLasMercedesFrame(
   return { ox, oz, ux, uz, wx, wz, halfW, depth, floorY, streetY, buryY };
 }
 
+function resolveCatedralPromenadeYAtU(
+  f: CatedralFrame,
+  u: number,
+  gradedGrid?: DecodedHeightGrid,
+  tileSizeM = 500,
+  sampleHeightFn?: (localX: number, localZ: number) => number
+): number {
+  if (!sampleHeightFn && gradedGrid) {
+    const lx = f.ox + f.ux * u + f.wx * 2.5;
+    const lz = f.oz + f.uz * u + f.wz * 2.5;
+    const gy = sampleLocalTileHeightY(gradedGrid, tileSizeM, lx, lz) + CATEDRAL_SIDEWALK_ELEV_M;
+    return u >= -13.8 && u <= f.halfW + 0.4 ? Math.max(gy, f.streetY) : gy;
+  }
+  return f.streetY;
+}
+
 /**
  * Emits the detailed neoclassical Catedral Nuestra Señora de las Mercedes
  * plus its photo-referenced Parque Principal flanking block (left & right).
@@ -279,91 +299,73 @@ function emitCathedralMonument(
   f: CatedralFrame,
   wallsBuf: ArchLayerBuffer,
   trimBuf: ArchLayerBuffer,
-  roofBuf: FastLayerBuffer
+  roofBuf: FastLayerBuffer,
+  gradedGrid?: DecodedHeightGrid,
+  tileSizeM = 500,
+  sampleHeightFn?: (localX: number, localZ: number) => number
 ): void {
   const hw = f.halfW; // ~11.21 m
   const depth = f.depth; // ~55.87 m
   const buryRel = f.buryY - f.floorY;
   const streetRel = f.streetY - f.floorY;
 
-  // --- 1. Wide Cream-Tiled Atrium Terrace, Full-Width Front Steps, Right Side Steps & Long Double-Balustrade Ramp ---
-  // Matches August 2025 Street View (image_a4d6ff65.png & image_01edf487.png):
-  // - Dead-level pale cream tiled atrium spanning all 3 portals (`w in [-0.4, 2.25]`)
-  // - 6 wide concrete front steps spanning `u in [-10.2, hw + 0.15]` (ALL 3 portals open straight onto steps!)
-  // - 6 side steps at right edge (`u in [-12.93, -11.25]`, `w in [0.0, 2.25]`) down to Mundo Oral's sidewalk
-  // - Long double-balustrade sloped ramp (`u in [-25.0, -10.2]`, `w in [2.28, 3.68]`) with coursed gray block retaining wall
-  // - Two-tone red-and-gray geometric upper storefront sidewalk behind the ramp (`u in [-26.6, -12.93]`, `w in [-0.25, 2.28]`)
+  // --- 1. Cathedral Atrium Benches, Handrail, Sloped Ramp Masonry Wall & Double Balustrades ---
+  // Floor, front/side steps, upper storefront sidewalk, and sloped ramp deck are emitted by
+  // `buildCatedralLasMercedesSidewalkGeometryData` into the shared `groundSidewalks` layer so they
+  // render with the exact same sidewalk cobble texture as the rest of the streets.
   const nUp: Vec3 = { x: 0, y: 1, z: 0 };
   const nFront = toWorldDir(f, 0, 0, 1);
-  const nBack = toWorldDir(f, 0, 0, -1);
-  const nRight = toWorldDir(f, -1, 0, 0);
 
-  // Atrium terrace slab + subtle dark ashlar skirt
-  emitBox(trimBuf, f, -hw - 0.15, hw + 0.15, buryRel, 0.0, CATEDRAL_ATRIUM_W0, CATEDRAL_ATRIUM_W1, C_ATRIUM_TILE_CREAM, {
-    top: true,
-    aoBot: 0.85,
-  });
-  emitFrontPanel(trimBuf, f, -hw - 0.15, hw + 0.15, buryRel, 0.0, CATEDRAL_ATRIUM_W1 + 0.01, C_BLOCK_GRAY);
-
-  // Subtle decorative cream-tile grid lines across the atrium terrace (matching image_a4d6ff65.png)
-  for (let gu = -10; gu <= 10; gu += 2) {
+  const emitSpanWall = (
+    uA: number, wA: number,
+    uB: number, wB: number,
+    yBotA: number, yTopA: number,
+    yBotB: number, yTopB: number,
+    outwardSign: 1 | -1,
+    uvU0: number, uvV0: number, uvU1: number, uvV1: number,
+    col: RGB,
+    aoBot = 1,
+    aoTop = 1
+  ): void => {
+    const du = uB - uA;
+    const dw = wB - wA;
+    const len = Math.hypot(du, dw) || 1;
+    const n = toWorldDir(f, (-dw / len) * outwardSign, 0, (du / len) * outwardSign);
     pushArchQuad(
       trimBuf,
-      toWorld(f, gu - 0.025, 0.008, CATEDRAL_ATRIUM_W0 + 0.4),
-      toWorld(f, gu + 0.025, 0.008, CATEDRAL_ATRIUM_W0 + 0.4),
-      toWorld(f, gu + 0.025, 0.008, CATEDRAL_ATRIUM_W1 - 0.05),
-      toWorld(f, gu - 0.025, 0.008, CATEDRAL_ATRIUM_W1 - 0.05),
-      nUp,
-      0, 0, 1, 1,
-      C_ATRIUM_TILE_GROUT
+      toWorld(f, uA, yBotA, wA),
+      toWorld(f, uB, yBotB, wB),
+      toWorld(f, uB, yTopB, wB),
+      toWorld(f, uA, yTopA, wA),
+      n,
+      uvU0, uvV0, uvU1, uvV1,
+      col,
+      aoBot,
+      aoTop
     );
-  }
-  for (const gw of [0.55, 1.15, 1.75]) {
+  };
+
+  const emitSpanTop = (
+    uA: number, wA0: number, wA1: number, yA: number,
+    uB: number, wB0: number, wB1: number, yB: number,
+    col: RGB,
+    nFace: Vec3 = nUp,
+    uvU1 = 1,
+    uvV1 = 1
+  ): void => {
     pushArchQuad(
       trimBuf,
-      toWorld(f, -hw + 0.1, 0.008, gw - 0.025),
-      toWorld(f, hw - 0.1, 0.008, gw - 0.025),
-      toWorld(f, hw - 0.1, 0.008, gw + 0.025),
-      toWorld(f, -hw + 0.1, 0.008, gw + 0.025),
-      nUp,
-      0, 0, 1, 1,
-      C_ATRIUM_TILE_GROUT
+      toWorld(f, uA, yA, wA0),
+      toWorld(f, uB, yB, wB0),
+      toWorld(f, uB, yB, wB1),
+      toWorld(f, uA, yA, wA1),
+      nFace,
+      0, 0, uvU1, uvV1,
+      col
     );
-  }
+  };
 
-  // 6 wide front steps spanning ALL 3 cathedral portals (u in [-10.2, hw + 0.15])
-  const numSteps = CATEDRAL_NUM_STEPS;
-  const stepRise = Math.max(0.14, -streetRel / numSteps);
-  const stepDepth = CATEDRAL_STEP_DEPTH;
-  for (let s = 0; s < numSteps; s++) {
-    const syTop = -s * stepRise;
-    const syBot = s === numSteps - 1 ? streetRel : Math.max(streetRel, -(s + 1) * stepRise - 0.01);
-    const sw0 = CATEDRAL_STEPS_W0 + s * stepDepth;
-    const sw1 = sw0 + stepDepth + (s === numSteps - 1 ? 0.0 : 0.02);
-    emitBox(trimBuf, f, CATEDRAL_STEPS_U0, hw + 0.15, syBot, syTop, sw0, sw1, C_ATRIUM_TILE_CREAM);
-    emitFrontPanel(trimBuf, f, CATEDRAL_STEPS_U0, hw + 0.15, syBot, syTop - 0.015, sw1 + 0.008, C_STEP_RISER);
-  }
-
-  // 6 right-side steps descending from atrium edge (u = -11.25) down to Mundo Oral's sidewalk (u = -12.93)
-  for (let s = 0; s < numSteps; s++) {
-    const syTop = -s * stepRise;
-    const syBot = s === numSteps - 1 ? streetRel : Math.max(streetRel, -(s + 1) * stepRise - 0.01);
-    const su1 = CATEDRAL_SIDE_STEPS_U1 - s * stepDepth;
-    const su0 = su1 - stepDepth - (s === numSteps - 1 ? 0.0 : 0.02);
-    emitBox(trimBuf, f, su0, su1, syBot, syTop, CATEDRAL_SIDE_STEPS_W0, CATEDRAL_SIDE_STEPS_W1, C_ATRIUM_TILE_CREAM);
-    // Riser facing right (-u)
-    pushArchQuad(
-      trimBuf,
-      toWorld(f, su0 - 0.008, syBot, CATEDRAL_SIDE_STEPS_W0),
-      toWorld(f, su0 - 0.008, syBot, CATEDRAL_SIDE_STEPS_W1),
-      toWorld(f, su0 - 0.008, syTop - 0.015, CATEDRAL_SIDE_STEPS_W1),
-      toWorld(f, su0 - 0.008, syTop - 0.015, CATEDRAL_SIDE_STEPS_W0),
-      nRight,
-      0, 0, 1, 1,
-      C_STEP_RISER
-    );
-  }
-  // Slim black steel handrail bordering the right-side steps beside Mundo Oral (image_01edf487.png)
+  // Slim black steel handrail bordering the right-side steps beside Mundo Oral
   emitBox(trimBuf, f, CATEDRAL_SIDE_STEPS_U0 - 0.04, CATEDRAL_SIDE_STEPS_U0 + 0.04, streetRel, streetRel + 0.85, 0.30, 0.38, C_COL_IRON);
   emitBox(trimBuf, f, CATEDRAL_SIDE_STEPS_U1 - 0.04, CATEDRAL_SIDE_STEPS_U1 + 0.04, 0.0, 0.85, 0.30, 0.38, C_COL_IRON);
   pushArchQuad(
@@ -377,8 +379,9 @@ function emitCathedralMonument(
     C_COL_IRON
   );
 
-  // 4 sculpted T-profile stone pedestal benches along the left & center front edge of atrium
+  // 4 sculpted T-profile stone pedestal benches shifted outward to stay along the extended atrium edge
   for (const bu of CATEDRAL_BENCH_U_CENTERS) {
+    const edgeW = sampleCatedralAtriumFrontW(bu);
     emitStoneBench(
       trimBuf,
       f,
@@ -386,188 +389,141 @@ function emitCathedralMonument(
       CATEDRAL_BENCH_HALF_U,
       0.0,
       0.44,
-      CATEDRAL_BENCH_W0,
-      CATEDRAL_BENCH_W1,
+      edgeW - CATEDRAL_BENCH_BACK_OFFSET_W0,
+      edgeW - CATEDRAL_BENCH_BACK_OFFSET_W1,
       C_BALUSTER,
       C_STEP_STONE
     );
   }
 
-  // Two-tone geometric upper storefront sidewalk behind the ramp (image_01edf487.png:
-  // warm gray pavers crossed by terracotta-red bands directly in front of Mundo Oral..CrediÓpticas)
-  const swU0 = -26.55;
-  const swU1 = CATEDRAL_SIDE_STEPS_U0 + 0.04;
-  const swW0 = -0.35;
-  const swW1 = CATEDRAL_RAMP_W0;
-  emitBox(trimBuf, f, swU0, swU1, buryRel, streetRel + 0.004, swW0, swW1, C_SIDEWALK_GRAY_PAVER, { top: true });
-  // Longitudinal terracotta-red geometric border strips
-  for (const rw of [0.35, 1.35, 2.08]) {
-    pushArchQuad(
-      trimBuf,
-      toWorld(f, swU0 + 0.05, streetRel + 0.012, rw - 0.14),
-      toWorld(f, swU1 - 0.05, streetRel + 0.012, rw - 0.14),
-      toWorld(f, swU1 - 0.05, streetRel + 0.012, rw + 0.14),
-      toWorld(f, swU0 + 0.05, streetRel + 0.012, rw + 0.14),
-      nUp,
-      0, 0, 1, 1,
-      C_SIDEWALK_RED_BAND
-    );
-  }
-  // Transverse terracotta-red geometric crossbands aligning with storefront bays
-  for (const ru of [-14.0, -18.2, -22.2, -25.8]) {
-    pushArchQuad(
-      trimBuf,
-      toWorld(f, ru - 0.16, streetRel + 0.012, swW0 + 0.35),
-      toWorld(f, ru + 0.16, streetRel + 0.012, swW0 + 0.35),
-      toWorld(f, ru + 0.16, streetRel + 0.012, swW1 - 0.05),
-      toWorld(f, ru - 0.16, streetRel + 0.012, swW1 - 0.05),
-      nUp,
-      0, 0, 1, 1,
-      C_SIDEWALK_RED_BAND
-    );
-  }
-
-  // --- Long Double-Balustrade Sloped Ramp (u in [-25.0, -10.2], w in [2.28, 3.68]) ---
+  // --- Long Double-Balustrade Sloped Ramp (`u in [-25.0, -10.2]`) shifted outward & grounded flush ---
   const rampU0 = CATEDRAL_RAMP_U0;
   const rampU1 = CATEDRAL_RAMP_U1;
-  const rampW0 = CATEDRAL_RAMP_W0;
-  const rampW1 = CATEDRAL_RAMP_W1;
-  const rampDropY = streetRel;
+  const rampPromYAt = (u: number): number =>
+    resolveCatedralPromenadeYAtU(f, u, gradedGrid, tileSizeM, sampleHeightFn) - f.floorY;
+  const rampDropY = rampPromYAt(rampU0);
   const rampLen = rampU1 - rampU0;
-  const nTopSlope = toWorldDir(f, -(-rampDropY), rampLen, 0);
+  const rampYAt = (u: number): number => rampDropY + (0.0 - rampDropY) * ((u - rampU0) / rampLen);
+  const railH = CATEDRAL_RAMP_RAIL_H;
+  const rampSpans: ReadonlyArray<{ u0: number; u1: number; balusters: number }> = [
+    { u0: rampU0, u1: CATEDRAL_RAMP_BEND_U, balusters: 20 },
+    { u0: CATEDRAL_RAMP_BEND_U, u1: rampU1, balusters: 4 },
+  ];
 
-  // Front split-face gray concrete block retaining wall (street-side)
-  const rWallBotL = toWorld(f, rampU1, streetRel, rampW1);
-  const rWallBotR = toWorld(f, rampU0, streetRel, rampW1);
-  const rWallTopL = toWorld(f, rampU1, 0.0, rampW1);
-  const rWallTopR = toWorld(f, rampU0, rampDropY, rampW1);
-  pushArchQuad(trimBuf, rWallBotR, rWallBotL, rWallTopL, rWallTopR, nFront, 0, 0, 5.0, 1.0, C_BLOCK_GRAY, 0.86, 1.0);
-  // Buried skirt beneath ramp wall so slopes never reveal gaps underneath
-  pushArchQuad(
-    trimBuf,
-    toWorld(f, rampU0, buryRel, rampW1 - 0.02),
-    toWorld(f, rampU1, buryRel, rampW1 - 0.02),
-    toWorld(f, rampU1, streetRel, rampW1 - 0.02),
-    toWorld(f, rampU0, streetRel, rampW1 - 0.02),
-    nFront,
-    0, 0, 4.0, 0.5,
-    C_BLOCK_GRAY,
-    0.80,
-    0.86
-  );
-  // Cream concrete curb apron along the street base of the retaining wall (image_01edf487.png)
-  emitBox(trimBuf, f, rampU0 - 0.35, rampU1 + 0.12, buryRel, streetRel + 0.03, rampW1, rampW1 + 0.22, C_CURB_CREAM);
+  for (const span of rampSpans) {
+    const uA = span.u0;
+    const uB = span.u1;
+    const yA = rampYAt(uA);
+    const yB = rampYAt(uB);
+    const promA = rampPromYAt(uA);
+    const promB = rampPromYAt(uB);
+    const wA0 = sampleCatedralRampW0(uA);
+    const wA1 = sampleCatedralRampW1(uA);
+    const wB0 = sampleCatedralRampW0(uB);
+    const wB1 = sampleCatedralRampW1(uB);
+    const segLen = uB - uA;
+    const nTopSlope = toWorldDir(f, -(yB - yA), segLen, 0);
+    const nCurbSlope = toWorldDir(f, -(promB - promA), segLen, 0);
 
-  // Running-bond coursed masonry joints across the front retaining wall (horizontal + staggered vertical)
-  const courseH = 0.20;
-  for (let ci = 0; ci < 5; ci++) {
-    const yCourse = streetRel + (ci + 1) * courseH;
-    const tStart = Math.max(0, (yCourse - rampDropY) / Math.max(0.01, -rampDropY));
-    if (tStart < 0.96) {
-      const cu0 = rampU0 + rampLen * tStart;
-      emitFrontPanel(trimBuf, f, cu0 + 0.04, rampU1 - 0.04, yCourse - 0.016, yCourse + 0.016, rampW1 + 0.015, C_BLOCK_MORTAR);
-    }
-    // Staggered vertical mortar joints for this course row
-    const stagger = (ci % 2) * 0.28;
-    const yBotC = streetRel + ci * courseH + 0.016;
-    for (let u = rampU0 + 0.55 + stagger; u < rampU1 - 0.18; u += 0.56) {
-      const tU = (u - rampU0) / rampLen;
-      const wallTopAtU = rampDropY + (0.0 - rampDropY) * tU;
-      const yTopC = Math.min(wallTopAtU - 0.02, yCourse - 0.016);
-      if (yTopC > yBotC + 0.03) {
-        emitFrontPanel(trimBuf, f, u - 0.014, u + 0.014, yBotC, yTopC, rampW1 + 0.015, C_BLOCK_MORTAR);
+    // Continuous front split-face gray concrete block retaining wall buried solidly to buryRel
+    emitSpanWall(uA, wA1, uB, wB1, buryRel, yA, buryRel, yB, 1, 0, 0, segLen * 0.35, 1.0, C_BLOCK_GRAY, 0.80, 1.0);
+    // Cream curb apron following the actual sloped promenade ground level (no floating blade)
+    emitSpanTop(uA, wA1, wA1 + 0.22, promA + 0.03, uB, wB1, wB1 + 0.22, promB + 0.03, C_CURB_CREAM, nCurbSlope);
+    emitSpanWall(uA, wA1 + 0.22, uB, wB1 + 0.22, buryRel, promA + 0.03, buryRel, promB + 0.03, 1, 0, 0, 1, 1, C_CURB_CREAM);
+
+    // Rear vertical masonry wall (facing upper storefront sidewalk, inset slightly to avoid Z-fighting)
+    emitSpanWall(uA, wA0, uB, wB0, buryRel, yA, buryRel, yB, -1, 0, 0, segLen * 0.35, 1.0, C_BLOCK_GRAY);
+
+    // DOUBLE turned stone balustrades along both `w0(u)` and `w1(u)`
+    for (const isOuter of [false, true] as const) {
+      const rwA = isOuter ? wA1 : wA0;
+      const rwB = isOuter ? wB1 : wB0;
+      const outSign: 1 | -1 = isOuter ? 1 : -1;
+      const capOff = isOuter ? 0.13 : -0.13;
+
+      // Molded bottom curb rail along the ramp slope
+      emitSpanWall(uA, rwA, uB, rwB, yA, yA + 0.14, yB, yB + 0.14, outSign, 0, 0, 2.0, 0.2, C_STEP_STONE);
+      // Molded top handrail coping along the ramp slope (side + top cap)
+      emitSpanWall(uA, rwA + capOff, uB, rwB + capOff, yA + railH - 0.13, yA + railH, yB + railH - 0.13, yB + railH, outSign, 0, 0, 2.0, 0.2, C_STEP_STONE);
+      emitSpanTop(uA, rwA - 0.14, rwA + 0.14, yA + railH, uB, rwB - 0.14, rwB + 0.14, yB + railH, C_BALUSTER, nTopSlope, 2.0, 0.2);
+
+      // Turned vase-shaped stone balusters centered on the curved rail centerline
+      for (let i = 0; i < span.balusters; i++) {
+        const t = (i + 0.5) / span.balusters;
+        const bu = uA + segLen * t;
+        const by = rampYAt(bu);
+        const bw = isOuter ? sampleCatedralRampW1(bu) : sampleCatedralRampW0(bu);
+        emitTurnedBaluster(trimBuf, f, bu, by + 0.12, by + railH - 0.13, bw, C_CURB_CREAM, 0.082);
       }
     }
   }
 
-  // Rear vertical masonry wall (facing upper storefront sidewalk) + light cream tiled sloped ramp deck
-  pushArchQuad(
-    trimBuf,
-    toWorld(f, rampU1, buryRel, rampW0),
-    toWorld(f, rampU0, buryRel, rampW0),
-    toWorld(f, rampU0, rampDropY, rampW0),
-    toWorld(f, rampU1, 0.0, rampW0),
-    nBack,
-    0, 0, 5.0, 1.0,
-    C_BLOCK_GRAY
-  );
-  pushArchQuad(
-    trimBuf,
-    toWorld(f, rampU0, rampDropY, rampW1),
-    toWorld(f, rampU1, 0.0, rampW1),
-    toWorld(f, rampU1, 0.0, rampW0),
-    toWorld(f, rampU0, rampDropY, rampW0),
-    nTopSlope,
-    0, 0, 4.0, 0.8,
-    C_ATRIUM_TILE_CREAM
-  );
-  // Subtle dark transverse expansion/tile joints across the sloped ramp floor
-  for (let i = 1; i < 12; i++) {
-    const t = i / 12;
-    const ju = rampU0 + rampLen * t;
-    const jy = rampDropY + (0.0 - rampDropY) * t + 0.01;
-    pushArchQuad(
-      trimBuf,
-      toWorld(f, ju - 0.022, jy, rampW1 - 0.08),
-      toWorld(f, ju + 0.022, jy, rampW1 - 0.08),
-      toWorld(f, ju + 0.022, jy, rampW0 + 0.08),
-      toWorld(f, ju - 0.022, jy, rampW0 + 0.08),
-      nTopSlope,
-      0, 0, 1, 1,
-      C_ATRIUM_TILE_GROUT
-    );
+  // Running-bond coursed masonry joints across the curved front retaining wall
+  const courseH = 0.20;
+  const courseBaseY = Math.min(streetRel, rampDropY);
+  const numCourses = Math.min(10, Math.ceil(-courseBaseY / courseH));
+  for (let ci = 0; ci < numCourses; ci++) {
+    const yCourse = courseBaseY + (ci + 1) * courseH;
+    const tStart = Math.max(0, (yCourse - rampDropY) / Math.max(0.01, -rampDropY));
+    if (tStart < 0.96) {
+      const cuStart = rampU0 + rampLen * tStart;
+      for (const span of rampSpans) {
+        const ca = Math.max(cuStart + 0.04, span.u0);
+        const cb = Math.min(rampU1 - 0.04, span.u1);
+        if (cb <= ca + 0.05) continue;
+        emitSpanWall(
+          ca, sampleCatedralRampW1(ca) + 0.015,
+          cb, sampleCatedralRampW1(cb) + 0.015,
+          yCourse - 0.016, yCourse + 0.016,
+          yCourse - 0.016, yCourse + 0.016,
+          1, 0, 0, 1, 1,
+          C_BLOCK_MORTAR
+        );
+      }
+    }
+    const stagger = (ci % 2) * 0.28;
+    const yBotC = courseBaseY + ci * courseH + 0.016;
+    for (let u = rampU0 + 0.55 + stagger; u < rampU1 - 0.18; u += 0.56) {
+      const wallTopAtU = rampYAt(u);
+      const yTopC = Math.min(wallTopAtU - 0.02, yCourse - 0.016);
+      if (yTopC > yBotC + 0.03) {
+        const wL = sampleCatedralRampW1(u - 0.014) + 0.015;
+        const wR = sampleCatedralRampW1(u + 0.014) + 0.015;
+        emitSpanWall(u - 0.014, wL, u + 0.014, wR, yBotC, yTopC, yBotC, yTopC, 1, 0, 0, 1, 1, C_BLOCK_MORTAR);
+      }
+    }
   }
 
-  // Solid sloped side end-cap closing the ramp top edge where it meets the front atrium corner (u = -10.2)
-  emitBox(trimBuf, f, rampU1 - 0.14, rampU1 + 0.12, buryRel, 0.0, rampW0, rampW1, C_BLOCK_GRAY);
+  // Solid closed end-caps at BOTH bottom (u = -25.0) and top (u = -10.2) down to buryRel
+  emitBox(
+    trimBuf,
+    f,
+    rampU0 - 0.02,
+    rampU0 + 0.12,
+    buryRel,
+    rampDropY,
+    sampleCatedralRampW0(rampU0),
+    sampleCatedralRampW1(rampU0) + 0.22,
+    C_BLOCK_GRAY
+  );
+  emitBox(
+    trimBuf,
+    f,
+    rampU1 - 0.14,
+    rampU1 + 0.12,
+    buryRel,
+    0.0,
+    sampleCatedralRampW0(rampU1),
+    sampleCatedralRampW1(rampU1) + 0.22,
+    C_BLOCK_GRAY
+  );
 
-  // DOUBLE turned stone balustrades (BOTH front street-side w = rampW1 AND rear storefront-side w = rampW0!)
-  const railH = CATEDRAL_RAMP_RAIL_H;
-  const rampBalCount = 24;
-  for (const wRail of [rampW0, rampW1] as const) {
-    const railNormal = wRail === rampW1 ? nFront : nBack;
-    // Molded bottom curb rail along the ramp slope
-    pushArchQuad(
-      trimBuf,
-      toWorld(f, rampU0, rampDropY, wRail),
-      toWorld(f, rampU1, 0.0, wRail),
-      toWorld(f, rampU1, 0.14, wRail),
-      toWorld(f, rampU0, rampDropY + 0.14, wRail),
-      railNormal,
-      0, 0, 4.0, 0.2,
-      C_STEP_STONE
-    );
-    // Molded top handrail coping along the ramp slope (front/back + top slope face)
-    pushArchQuad(
-      trimBuf,
-      toWorld(f, rampU0, rampDropY + railH - 0.13, wRail + (wRail === rampW1 ? 0.13 : -0.13)),
-      toWorld(f, rampU1, railH - 0.13, wRail + (wRail === rampW1 ? 0.13 : -0.13)),
-      toWorld(f, rampU1, railH, wRail + (wRail === rampW1 ? 0.13 : -0.13)),
-      toWorld(f, rampU0, rampDropY + railH, wRail + (wRail === rampW1 ? 0.13 : -0.13)),
-      railNormal,
-      0, 0, 4.0, 0.2,
-      C_STEP_STONE
-    );
-    pushArchQuad(
-      trimBuf,
-      toWorld(f, rampU0, rampDropY + railH, wRail + 0.14),
-      toWorld(f, rampU1, railH, wRail + 0.14),
-      toWorld(f, rampU1, railH, wRail - 0.14),
-      toWorld(f, rampU0, rampDropY + railH, wRail - 0.14),
-      nTopSlope,
-      0, 0, 4.0, 0.2,
-      C_BALUSTER
-    );
-    // 24 sculpted 3-tier vase-shaped turned stone balusters via shared ./kit
-    for (let i = 0; i < rampBalCount; i++) {
-      const t = (i + 0.5) / rampBalCount;
-      const bu = rampU0 + rampLen * t;
-      const by = rampDropY + (0.0 - rampDropY) * t;
-      emitTurnedBaluster(trimBuf, f, bu, by + 0.12, by + railH - 0.13, wRail, C_CURB_CREAM, 0.082);
+  // Bottom, bend (`J2 = -12.92`), and top chamfered stone piers anchored solidly down to buryRel
+  for (const pu of [rampU0, CATEDRAL_RAMP_BEND_U, rampU1] as const) {
+    const py = rampYAt(pu);
+    for (const wRail of [sampleCatedralRampW0(pu), sampleCatedralRampW1(pu)] as const) {
+      emitBox(trimBuf, f, pu - 0.19, pu + 0.19, buryRel, py + railH + 0.14, wRail - 0.18, wRail + 0.18, C_STEP_STONE);
     }
-    // Bottom & top chamfered stone piers anchoring each balustrade run
-    emitBox(trimBuf, f, rampU0 - 0.22, rampU0 + 0.18, streetRel, rampDropY + railH + 0.14, wRail - 0.18, wRail + 0.18, C_STEP_STONE);
-    emitBox(trimBuf, f, rampU1 - 0.20, rampU1 + 0.20, streetRel, railH + 0.14, wRail - 0.18, wRail + 0.18, C_STEP_STONE);
   }
 
   // --- 2. Neoclassical Front Facade Body (width 22.42 m, height 13.0 m to main cornice) ---
@@ -1035,49 +991,21 @@ function emitSurroundingBlock(
   sampleHeightFn?: (localX: number, localZ: number) => number
 ): void {
   const sampleBase = (uMid: number): number => {
+    if (!sampleHeightFn && gradedGrid) {
+      return resolveCatedralPromenadeYAtU(f, uMid, gradedGrid, tileSizeM, sampleHeightFn);
+    }
     const lx = f.ox + f.ux * uMid + f.wx * 1.2;
     const lz = f.oz + f.uz * uMid + f.wz * 1.2;
     const groundY = sampleHeightFn
       ? sampleHeightFn(lx, lz)
-      : gradedGrid
-        ? sampleLocalTileHeightY(gradedGrid, tileSizeM, lx, lz)
-        : f.streetY - CATEDRAL_SIDEWALK_ELEV_M;
-    // Raise every neighboring storefront flush onto the joined sidewalk elevation
-    // (never below f.streetY along the central cathedral promenade in flat Caldas).
+      : f.streetY - CATEDRAL_SIDEWALK_ELEV_M;
     return Math.max(f.streetY, groundY + CATEDRAL_SIDEWALK_ELEV_M);
   };
 
-  // In Aburrá streaming mode, emit a contoured stone promenade apron joining the block front
-  // directly out toward pedestrian path 1305907005 (w ~ 4.1..5.1) so no grass gap appears.
-  // In Caldas clásico, worldProps3d.ts emits the exact matching cobblestone polygon directly
-  // into the sidewalk EnvChunk layer for a 100% seamless brick texture match.
-  if (!sampleHeightFn && gradedGrid) {
-    const segs = 14;
-    const promW0 = -0.35;
-    const promW1 = 4.65;
-    const yAtU = (u: number): number => {
-      const lx = f.ox + f.ux * u + f.wx * 2.5;
-      const lz = f.oz + f.uz * u + f.wz * 2.5;
-      const gy = sampleLocalTileHeightY(gradedGrid, tileSizeM, lx, lz) + CATEDRAL_SIDEWALK_ELEV_M;
-      return u >= -13.8 && u <= f.halfW + 0.4 ? Math.max(gy, f.streetY) : gy;
-    };
-    const nUp: Vec3 = { x: 0, y: 1, z: 0 };
-    const nFront = toWorldDir(f, 0, 0, 1);
-    for (let i = 0; i < segs; i++) {
-      const u0 = CATEDRAL_BLOCK_U_MIN + ((CATEDRAL_BLOCK_U_MAX - CATEDRAL_BLOCK_U_MIN) * i) / segs;
-      const u1 = CATEDRAL_BLOCK_U_MIN + ((CATEDRAL_BLOCK_U_MAX - CATEDRAL_BLOCK_U_MIN) * (i + 1)) / segs;
-      const y0 = yAtU(u0);
-      const y1 = yAtU(u1);
-      const b0 = toWorld(f, u0, 0, promW0, y0);
-      const b1 = toWorld(f, u1, 0, promW0, y1);
-      const f0 = toWorld(f, u0, 0, promW1, y0);
-      const f1 = toWorld(f, u1, 0, promW1, y1);
-      pushArchQuad(trimBuf, f0, f1, b1, b0, nUp, 0, 0, 2, 1, C_ATRIUM_FLOOR);
-      const sk0 = toWorld(f, u0, -1.6, promW1, y0);
-      const sk1 = toWorld(f, u1, -1.6, promW1, y1);
-      pushArchQuad(trimBuf, sk0, sk1, f1, f0, nFront, 0, 0, 2, 0.5, C_RAMP_WALL);
-    }
-  }
+  // The contoured block-front promenade apron (u in [CATEDRAL_BLOCK_U_MIN, CATEDRAL_BLOCK_U_MAX],
+  // w in [-0.35, 4.65]) is emitted inside `buildCatedralLasMercedesSidewalkGeometryData` so it
+  // merges into `groundSidewalks` with the exact same cobble-paver texture as the rest of the
+  // sidewalks instead of flat untextured stone in `trimBuf`.
 
   // ==================== LEFT SIDE (+u, viewer's left looking at cathedral) ====================
 
@@ -1318,6 +1246,245 @@ function emitSurroundingBlock(
   }
 }
 
+/**
+ * Builds the cathedral's atrium terrace floor, 6 wide front steps, 6 right-side steps,
+ * upper storefront sidewalk, sloped ramp deck, and block-front promenade apron in the exact
+ * `groundSidewalks` cobble-paver geometry layer (matching `andenesPlanta.ts` UV scale 0.25 and
+ * vertex colors). Benches, ramp balustrades/railings, and masonry retaining walls stay in `trimBuf`.
+ */
+export function buildCatedralLasMercedesSidewalkGeometryData(
+  b: TileBuilding,
+  gradedGrid?: DecodedHeightGrid,
+  tileSizeM = 500,
+  sampleHeightFn?: (localX: number, localZ: number) => number
+): RawNonIndexedGeometryData | null {
+  const f = resolveCatedralLasMercedesFrame(b, gradedGrid, tileSizeM, sampleHeightFn);
+  const hw = f.halfW;
+  const buryRel = f.buryY - f.floorY;
+  const streetRel = f.streetY - f.floorY;
+  const uvScale = 0.25; // Matches andenesPlanta.ts / sidewalks.ts (1 tile per 4 m)
+
+  // Matches SW_COLOR_TOP / SW_COLOR_CURB / SW_COLOR_SKIRT in andenesPlanta.ts
+  const topR = 0.96, topG = 0.94, topB = 0.90;
+  const curbR = 0.78, curbG = 0.76, curbB = 0.73;
+  const skirtR = 0.74, skirtG = 0.72, skirtB = 0.69;
+
+  const buf = makeFastLayerBuf(256);
+
+  const pushOrientedQuad = (
+    a: Vec3, au: number, av: number,
+    c: Vec3, cu: number, cv: number,
+    d: Vec3, du: number, dv: number,
+    e: Vec3, eu: number, ev: number,
+    n: Vec3,
+    r: number, g: number, bl: number
+  ): void => {
+    const ux = c.x - a.x, uy = c.y - a.y, uz = c.z - a.z;
+    const vx = d.x - a.x, vy = d.y - a.y, vz = d.z - a.z;
+    const cx = uy * vz - uz * vy;
+    const cy = uz * vx - ux * vz;
+    const cz = ux * vy - uy * vx;
+    if (cx * n.x + cy * n.y + cz * n.z >= 0) {
+      pushFastTri(buf, a.x, a.y, a.z, c.x, c.y, c.z, d.x, d.y, d.z, n.x, n.y, n.z, au, av, cu, cv, du, dv, r, g, bl);
+      pushFastTri(buf, a.x, a.y, a.z, d.x, d.y, d.z, e.x, e.y, e.z, n.x, n.y, n.z, au, av, du, dv, eu, ev, r, g, bl);
+    } else {
+      pushFastTri(buf, a.x, a.y, a.z, d.x, d.y, d.z, c.x, c.y, c.z, n.x, n.y, n.z, au, av, du, dv, cu, cv, r, g, bl);
+      pushFastTri(buf, a.x, a.y, a.z, e.x, e.y, e.z, d.x, d.y, d.z, n.x, n.y, n.z, au, av, eu, ev, du, dv, r, g, bl);
+    }
+  };
+
+  const nUp: Vec3 = { x: 0, y: 1, z: 0 };
+  const nRight = toWorldDir(f, -1, 0, 0);
+  const nLeft = toWorldDir(f, 1, 0, 0);
+
+  const emitTopSpan = (
+    uA: number, wA0: number, wA1: number, yA: number,
+    uB: number, wB0: number, wB1: number, yB: number,
+    nFace: Vec3 = nUp
+  ): void => {
+    // U runs across sidewalk width (w), V runs along curb/street (u) to match cobbleMap brick orientation.
+    pushOrientedQuad(
+      toWorld(f, uA, yA, wA0), wA0 * uvScale, uA * uvScale,
+      toWorld(f, uB, yB, wB0), wB0 * uvScale, uB * uvScale,
+      toWorld(f, uB, yB, wB1), wB1 * uvScale, uB * uvScale,
+      toWorld(f, uA, yA, wA1), wA1 * uvScale, uA * uvScale,
+      nFace,
+      topR, topG, topB
+    );
+  };
+
+  const emitWallSpan = (
+    uA: number, wA: number,
+    uB: number, wB: number,
+    yBot: number, yTop: number,
+    outwardSign: 1 | -1,
+    r: number, g: number, bl: number
+  ): void => {
+    const du = uB - uA;
+    const dw = wB - wA;
+    const len = Math.hypot(du, dw) || 1;
+    const n = toWorldDir(f, (-dw / len) * outwardSign, 0, (du / len) * outwardSign);
+    pushOrientedQuad(
+      toWorld(f, uA, yBot, wA), yBot * uvScale, uA * uvScale,
+      toWorld(f, uB, yBot, wB), yBot * uvScale, uB * uvScale,
+      toWorld(f, uB, yTop, wB), yTop * uvScale, uB * uvScale,
+      toWorld(f, uA, yTop, wA), yTop * uvScale, uA * uvScale,
+      n,
+      r, g, bl
+    );
+  };
+
+  const emitSideCap = (
+    u: number, w0: number, w1: number, yBot: number, yTop: number, n: Vec3,
+    r: number, g: number, bl: number
+  ): void => {
+    pushOrientedQuad(
+      toWorld(f, u, yBot, w0), yBot * uvScale, w0 * uvScale,
+      toWorld(f, u, yBot, w1), yBot * uvScale, w1 * uvScale,
+      toWorld(f, u, yTop, w1), yTop * uvScale, w1 * uvScale,
+      toWorld(f, u, yTop, w0), yTop * uvScale, w0 * uvScale,
+      n,
+      r, g, bl
+    );
+  };
+
+  // 1) Extended atrium terrace floor (`w in [-0.4, wPed(u)]`, split cleanly at J1)
+  const atriumSpans: ReadonlyArray<readonly [number, number]> = [
+    [-hw - 0.15, CATEDRAL_PED_BEND_U],
+    [CATEDRAL_PED_BEND_U, hw + 0.15],
+  ];
+  for (const [uA, uB] of atriumSpans) {
+    const wA1 = sampleCatedralAtriumFrontW(uA);
+    const wB1 = sampleCatedralAtriumFrontW(uB);
+    emitTopSpan(uA, CATEDRAL_ATRIUM_W0, wA1, 0.0, uB, CATEDRAL_ATRIUM_W0, wB1, 0.0);
+    emitWallSpan(uA, wA1 + 0.01, uB, wB1 + 0.01, buryRel, 0.0, 1, skirtR, skirtG, skirtB);
+  }
+  emitSideCap(-hw - 0.15, CATEDRAL_ATRIUM_W0, sampleCatedralAtriumFrontW(-hw - 0.15), buryRel, 0.0, nRight, skirtR, skirtG, skirtB);
+  emitSideCap(hw + 0.15, CATEDRAL_ATRIUM_W0, sampleCatedralAtriumFrontW(hw + 0.15), buryRel, 0.0, nLeft, skirtR, skirtG, skirtB);
+
+  // 2) 6 wide front steps descending outward past the pedestrian line
+  const numSteps = CATEDRAL_NUM_STEPS;
+  const stepRise = Math.max(0.14, -streetRel / numSteps);
+  const stepDepth = CATEDRAL_STEP_DEPTH;
+  const stepSpans: ReadonlyArray<readonly [number, number]> = [
+    [CATEDRAL_STEPS_U0, CATEDRAL_PED_BEND_U],
+    [CATEDRAL_PED_BEND_U, hw + 0.15],
+  ];
+  for (let s = 0; s < numSteps; s++) {
+    const syTop = -s * stepRise;
+    const isBottom = s === numSteps - 1;
+    const syBot = isBottom ? streetRel : Math.max(streetRel, -(s + 1) * stepRise - 0.01);
+    const skirtBot = isBottom ? buryRel : syBot;
+    const wOff0 = s * stepDepth;
+    const wOff1 = wOff0 + stepDepth + (isBottom ? 0.0 : 0.02);
+    for (const [uA, uB] of stepSpans) {
+      const wA0 = sampleCatedralAtriumFrontW(uA) + wOff0;
+      const wA1 = sampleCatedralAtriumFrontW(uA) + wOff1;
+      const wB0 = sampleCatedralAtriumFrontW(uB) + wOff0;
+      const wB1 = sampleCatedralAtriumFrontW(uB) + wOff1;
+      emitTopSpan(uA, wA0, wA1, syTop, uB, wB0, wB1, syTop);
+      emitWallSpan(uA, wA1 + 0.008, uB, wB1 + 0.008, syBot, syTop, 1, curbR, curbG, curbB);
+      if (isBottom) {
+        emitWallSpan(uA, wA1 + 0.006, uB, wB1 + 0.006, skirtBot, syBot, 1, skirtR, skirtG, skirtB);
+      }
+    }
+    emitSideCap(
+      CATEDRAL_STEPS_U0,
+      sampleCatedralAtriumFrontW(CATEDRAL_STEPS_U0) + wOff0,
+      sampleCatedralAtriumFrontW(CATEDRAL_STEPS_U0) + wOff1,
+      buryRel, syTop, nRight, curbR, curbG, curbB
+    );
+    emitSideCap(
+      hw + 0.15,
+      sampleCatedralAtriumFrontW(hw + 0.15) + wOff0,
+      sampleCatedralAtriumFrontW(hw + 0.15) + wOff1,
+      buryRel, syTop, nLeft, curbR, curbG, curbB
+    );
+  }
+
+  // 3) 6 right-side steps descending from atrium edge down to Mundo Oral's sidewalk (grounded to buryRel)
+  for (let s = 0; s < numSteps; s++) {
+    const syTop = -s * stepRise;
+    const isBottom = s === numSteps - 1;
+    const syBot = isBottom ? buryRel : Math.max(streetRel, -(s + 1) * stepRise - 0.01);
+    const su1 = CATEDRAL_SIDE_STEPS_U1 - s * stepDepth;
+    const su0 = su1 - stepDepth - (isBottom ? 0.0 : 0.02);
+    const sideW1 = sampleCatedralRampW0(su0);
+    emitTopSpan(su0, CATEDRAL_SIDE_STEPS_W0, sideW1, syTop, su1, CATEDRAL_SIDE_STEPS_W0, sideW1, syTop);
+    emitSideCap(su0 - 0.008, CATEDRAL_SIDE_STEPS_W0, sideW1, buryRel, syTop, nRight, curbR, curbG, curbB);
+    emitWallSpan(su0, sideW1, su1, sideW1, buryRel, syTop, 1, curbR, curbG, curbB);
+    void syBot;
+  }
+
+  // 4) Storefront sidewalk behind the curved ramp: in Aburrá streaming mode (`!sampleHeightFn && gradedGrid`),
+  //    section 6's contoured promenade apron already runs completely flush (`a raz de piso`) across this entire
+  //    frontage — skip the legacy raised `streetRel` shelf so no stepped platform appears beside CrediÓpticas.
+  if (sampleHeightFn || !gradedGrid) {
+    const swU0 = -26.55;
+    const swU1 = CATEDRAL_SIDE_STEPS_U0 + 0.04;
+    const swW0 = -0.35;
+    const swSpans: ReadonlyArray<readonly [number, number]> = [
+      [swU0, CATEDRAL_RAMP_BEND_U],
+      [CATEDRAL_RAMP_BEND_U, swU1],
+    ];
+    for (const [uA, uB] of swSpans) {
+      const wA1 = sampleCatedralRampW0(uA);
+      const wB1 = sampleCatedralRampW0(uB);
+      emitTopSpan(uA, swW0, wA1, streetRel + 0.004, uB, swW0, wB1, streetRel + 0.004);
+      emitWallSpan(uA, wA1, uB, wB1, buryRel, streetRel + 0.004, 1, skirtR, skirtG, skirtB);
+    }
+    emitSideCap(swU0, swW0, sampleCatedralRampW0(swU0), buryRel, streetRel + 0.004, nRight, curbR, curbG, curbB);
+    emitSideCap(swU1, swW0, sampleCatedralRampW0(swU1), buryRel, streetRel + 0.004, nLeft, skirtR, skirtG, skirtB);
+  }
+
+  // 5) Sloped ramp floor/deck (balustrades, piers & retaining walls stay in trimBuf)
+  const rampU0 = CATEDRAL_RAMP_U0;
+  const rampU1 = CATEDRAL_RAMP_U1;
+  const rampDropY = resolveCatedralPromenadeYAtU(f, rampU0, gradedGrid, tileSizeM, sampleHeightFn) - f.floorY;
+  const rampLen = rampU1 - rampU0;
+  const rampYAt = (u: number): number => rampDropY + (0.0 - rampDropY) * ((u - rampU0) / rampLen);
+  const rampSpans: ReadonlyArray<readonly [number, number]> = [
+    [rampU0, CATEDRAL_RAMP_BEND_U],
+    [CATEDRAL_RAMP_BEND_U, rampU1],
+  ];
+  for (const [uA, uB] of rampSpans) {
+    const yA = rampYAt(uA);
+    const yB = rampYAt(uB);
+    const segLen = uB - uA;
+    const nTopSlope = toWorldDir(f, -(yB - yA), segLen, 0);
+    emitTopSpan(uA, sampleCatedralRampW0(uA), sampleCatedralRampW1(uA), yA, uB, sampleCatedralRampW0(uB), sampleCatedralRampW1(uB), yB, nTopSlope);
+  }
+
+  // 6) Contoured block-front promenade apron joining the surrounding storefronts out to w = 4.65
+  //    (in Aburrá streaming mode, moved here from trimBuf so Panadería California & neighboring
+  //    frontages share the exact same cobble-paver sidewalk texture).
+  if (!sampleHeightFn && gradedGrid) {
+    const segs = 14;
+    const promW0 = -0.35;
+    const promW1 = 4.65;
+    const yAtU = (u: number): number => resolveCatedralPromenadeYAtU(f, u, gradedGrid, tileSizeM, sampleHeightFn);
+    const nFront = toWorldDir(f, 0, 0, 1);
+    for (let i = 0; i < segs; i++) {
+      const u0 = CATEDRAL_BLOCK_U_MIN + ((CATEDRAL_BLOCK_U_MAX - CATEDRAL_BLOCK_U_MIN) * i) / segs;
+      const u1 = CATEDRAL_BLOCK_U_MIN + ((CATEDRAL_BLOCK_U_MAX - CATEDRAL_BLOCK_U_MIN) * (i + 1)) / segs;
+      const yRel0 = yAtU(u0) - f.floorY;
+      const yRel1 = yAtU(u1) - f.floorY;
+      const nTopSlope = toWorldDir(f, -(yRel1 - yRel0), u1 - u0, 0);
+      emitTopSpan(u0, promW0, promW1, yRel0, u1, promW0, promW1, yRel1, nTopSlope);
+      pushOrientedQuad(
+        toWorld(f, u0, yRel0 - 1.6, promW1), (yRel0 - 1.6) * uvScale, u0 * uvScale,
+        toWorld(f, u1, yRel1 - 1.6, promW1), (yRel1 - 1.6) * uvScale, u1 * uvScale,
+        toWorld(f, u1, yRel1, promW1), yRel1 * uvScale, u1 * uvScale,
+        toWorld(f, u0, yRel0, promW1), yRel0 * uvScale, u0 * uvScale,
+        nFront,
+        skirtR, skirtG, skirtB
+      );
+    }
+  }
+
+  return finalizeFastLayerBuf(buf);
+}
+
 export function emitCatedralLasMercedesNear(
   b: TileBuilding,
   wallsBuf: ArchLayerBuffer,
@@ -1328,7 +1495,7 @@ export function emitCatedralLasMercedesNear(
   sampleHeightFn?: (localX: number, localZ: number) => number
 ): boolean {
   const f = resolveCatedralLasMercedesFrame(b, gradedGrid, tileSizeM, sampleHeightFn);
-  emitCathedralMonument(f, wallsBuf, trimBuf, roofBuf);
+  emitCathedralMonument(f, wallsBuf, trimBuf, roofBuf, gradedGrid, tileSizeM, sampleHeightFn);
   emitSurroundingBlock(f, wallsBuf, trimBuf, roofBuf, gradedGrid, tileSizeM, sampleHeightFn);
   return true;
 }

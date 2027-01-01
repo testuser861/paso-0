@@ -15,30 +15,52 @@ export const CATEDRAL_SIDEWALK_ELEV_M = 0.17;
 export const CATEDRAL_ATRIUM_RISE_M = 1.05;
 
 export const CATEDRAL_ATRIUM_W0 = -0.4;
-export const CATEDRAL_ATRIUM_W1 = 2.25;
+/** Outward offset of the raised atrium edge past the pedestrian line (matches the ramp outer edge). */
+export const CATEDRAL_ATRIUM_OUTWARD_OFFSET_M = 0.70;
+/** Legacy fallback atrium outer edge (curved front now tracks `sampleCatedralAtriumFrontW(u)`). */
+export const CATEDRAL_ATRIUM_W1 = 5.13;
 
-// Front 6 steps span across all 3 cathedral portals (right corner meets the top landing of the ramp).
+/**
+ * Exact pedestrian footway centerline `w(u)` in front of the cathedral and ramp
+ * (derived from OSM ways 1305907003 -> 1305907004 -> 1305907005 in tile 9_63).
+ */
+const CATEDRAL_PED_LINE_UW: ReadonlyArray<readonly [number, number]> = [
+  [-30.811, 2.564],
+  [-12.920, 3.988],
+  [-9.809, 4.136],
+  [20.472, 5.052],
+];
+export const CATEDRAL_RAMP_BEND_U = -12.920;
+export const CATEDRAL_PED_BEND_U = -9.809;
+export const CATEDRAL_RAMP_WIDTH = 1.40;
+
+// Front 6 steps span across all 3 cathedral portals, starting right at the extended atrium edge.
 export const CATEDRAL_STEPS_U0 = -10.2;
-export const CATEDRAL_STEPS_W0 = 2.25;
+export const CATEDRAL_STEPS_W0 = 4.82;
 export const CATEDRAL_NUM_STEPS = 6;
 export const CATEDRAL_STEP_DEPTH = 0.28;
-export const CATEDRAL_STEPS_W1 = CATEDRAL_STEPS_W0 + CATEDRAL_NUM_STEPS * CATEDRAL_STEP_DEPTH; // 3.93 m
+export const CATEDRAL_STEPS_W1 = CATEDRAL_STEPS_W0 + CATEDRAL_NUM_STEPS * CATEDRAL_STEP_DEPTH; // 6.50 m
 
 // Side steps descending from the right end of the atrium down to Mundo Oral's upper storefront sidewalk.
 export const CATEDRAL_SIDE_STEPS_U1 = -11.25;
 export const CATEDRAL_SIDE_STEPS_U0 = CATEDRAL_SIDE_STEPS_U1 - CATEDRAL_NUM_STEPS * CATEDRAL_STEP_DEPTH; // -12.93 m
 export const CATEDRAL_SIDE_STEPS_W0 = 0.0;
-export const CATEDRAL_SIDE_STEPS_W1 = 2.25;
+export const CATEDRAL_SIDE_STEPS_W1 = 2.65;
 
-// Long double-balustrade sloped ramp running in front of Mundo Oral, Radianty, C.C. Caldas & CrediÓpticas.
+// Long double-balustrade sloped ramp running in front of Mundo Oral, Radianty, C.C. Caldas & CrediÓpticas,
+// shifted outward so it centers on the exact pedestrian footway line (`w1 = sampleCatedralPedestrianW(u) + 0.70`).
 export const CATEDRAL_RAMP_U0 = -25.0;
 export const CATEDRAL_RAMP_U1 = -10.2;
-export const CATEDRAL_RAMP_W0 = 2.28;
-export const CATEDRAL_RAMP_W1 = 3.68;
+export const CATEDRAL_RAMP_OUTWARD_OFFSET_M = 0.70;
+export const CATEDRAL_RAMP_W0 = 2.98;
+export const CATEDRAL_RAMP_W1 = 4.38;
 export const CATEDRAL_RAMP_RAIL_H = 0.90;
 
 export const CATEDRAL_BENCH_U_CENTERS: readonly number[] = [-1.8, 2.2, 6.2, 9.6];
 export const CATEDRAL_BENCH_HALF_U = 0.62;
+/** Offset behind the curved atrium front edge (`w_atrium(u)`). */
+export const CATEDRAL_BENCH_BACK_OFFSET_W0 = 0.69;
+export const CATEDRAL_BENCH_BACK_OFFSET_W1 = 0.19;
 export const CATEDRAL_BENCH_W0 = 1.56;
 export const CATEDRAL_BENCH_W1 = 2.06;
 
@@ -114,6 +136,38 @@ export function sampleCaldasPromenadeOuterW(u: number): number {
     }
   }
   return 4.5;
+}
+
+/** Exact pedestrian footway `w(u)` in front of the cathedral facade and ramp. */
+export function sampleCatedralPedestrianW(u: number): number {
+  const prof = CATEDRAL_PED_LINE_UW;
+  if (u <= prof[0][0]) return prof[0][1];
+  const last = prof[prof.length - 1];
+  if (u >= last[0]) return last[1];
+  for (let i = 0; i < prof.length - 1; i++) {
+    const a = prof[i];
+    const b = prof[i + 1];
+    if (u >= a[0] && u <= b[0]) {
+      const t = (u - a[0]) / Math.max(1e-6, b[0] - a[0]);
+      return a[1] + (b[1] - a[1]) * t;
+    }
+  }
+  return 4.43;
+}
+
+/** Front edge `w(u)` of the raised atrium terrace (matches the ramp outer edge and connects cleanly to Carrera 50's sidewalk). */
+export function sampleCatedralAtriumFrontW(u: number): number {
+  return sampleCatedralPedestrianW(u) + CATEDRAL_ATRIUM_OUTWARD_OFFSET_M;
+}
+
+/** Street-side outer edge `w(u)` of the sloped ramp (shifted outward past the pedestrian line). */
+export function sampleCatedralRampW1(u: number): number {
+  return sampleCatedralPedestrianW(u) + CATEDRAL_RAMP_OUTWARD_OFFSET_M;
+}
+
+/** Storefront-side inner edge `w(u)` of the sloped ramp (constant `CATEDRAL_RAMP_WIDTH`). */
+export function sampleCatedralRampW0(u: number): number {
+  return sampleCatedralRampW1(u) - CATEDRAL_RAMP_WIDTH;
 }
 
 /**
@@ -221,12 +275,16 @@ export function sampleCatedralWalkableSurfaceY(
   const u = dx * f.ux + dz * f.uz;
   if (u < CATEDRAL_BLOCK_U_MIN - 0.5 || u > CATEDRAL_BLOCK_U_MAX + 0.5) return null;
   const w = dx * f.wx + dz * f.wz;
-  if (w < -0.35 || w > 5.4) return null;
+  if (w < -0.35 || w > 7.5) return null;
 
   const hw = f.halfW;
+  const atriumW1 = sampleCatedralAtriumFrontW(u);
+  const rampW0 = sampleCatedralRampW0(u);
+  const rampW1 = sampleCatedralRampW1(u);
+  const stepsDepth = CATEDRAL_NUM_STEPS * CATEDRAL_STEP_DEPTH;
 
-  // 1) Raised stone atrium terrace directly in front of all 3 cathedral portals.
-  if (u >= -hw - 0.15 && u <= hw + 0.15 && w >= -0.25 && w <= CATEDRAL_ATRIUM_W1) {
+  // 1) Raised stone atrium terrace directly in front of all 3 cathedral portals out to the pedestrian line.
+  if (u >= -hw - 0.15 && u <= hw + 0.15 && w >= -0.25 && w <= atriumW1) {
     return f.floorY;
   }
 
@@ -235,21 +293,21 @@ export function sampleCatedralWalkableSurfaceY(
     u >= CATEDRAL_SIDE_STEPS_U0 - 0.08 &&
     u < CATEDRAL_SIDE_STEPS_U1 &&
     w >= CATEDRAL_SIDE_STEPS_W0 &&
-    w <= CATEDRAL_SIDE_STEPS_W1
+    w <= rampW0
   ) {
     const t = Math.max(0, Math.min(1, (u - CATEDRAL_SIDE_STEPS_U0) / (CATEDRAL_SIDE_STEPS_U1 - CATEDRAL_SIDE_STEPS_U0)));
     return f.streetY + (f.floorY - f.streetY) * t;
   }
 
-  // 3) Long double-balustrade sloped ramp running in front of Mundo Oral..CrediÓpticas.
-  if (u >= CATEDRAL_RAMP_U0 - 0.15 && u <= CATEDRAL_RAMP_U1 + 0.05 && w >= CATEDRAL_RAMP_W0 && w <= CATEDRAL_RAMP_W1 + 0.08) {
+  // 3) Long double-balustrade sloped ramp running in front of Mundo Oral..CrediÓpticas following the pedestrian line.
+  if (u >= CATEDRAL_RAMP_U0 - 0.15 && u <= CATEDRAL_RAMP_U1 + 0.05 && w >= rampW0 && w <= rampW1 + 0.08) {
     const t = Math.max(0, Math.min(1, (u - CATEDRAL_RAMP_U0) / (CATEDRAL_RAMP_U1 - CATEDRAL_RAMP_U0)));
     return f.streetY + (f.floorY - f.streetY) * t;
   }
 
-  // 4) Smooth walkable proxy across the 6 broad front steps descending from atrium to promenade.
-  if (u >= CATEDRAL_STEPS_U0 && u <= hw + 0.15 && w > CATEDRAL_STEPS_W0 && w <= CATEDRAL_STEPS_W1 + 0.08) {
-    const t = Math.max(0, Math.min(1, (w - CATEDRAL_STEPS_W0) / (CATEDRAL_STEPS_W1 - CATEDRAL_STEPS_W0)));
+  // 4) Smooth walkable proxy across the 6 broad front steps descending past the pedestrian line.
+  if (u >= CATEDRAL_STEPS_U0 && u <= hw + 0.15 && w > atriumW1 && w <= atriumW1 + stepsDepth + 0.08) {
+    const t = Math.max(0, Math.min(1, (w - atriumW1) / stepsDepth));
     return f.floorY + (f.streetY - f.floorY) * t;
   }
 
@@ -296,16 +354,52 @@ function makeUWBoxCollider(
   };
 }
 
+function makeUWStripCollider(
+  f: CatedralLayoutFrame,
+  id: string,
+  u0: number,
+  u1: number,
+  wAtU0: number,
+  wAtU1: number,
+  halfThick: number,
+  height: number
+): StaticCollider {
+  const p0 = catedralUWToXZ(f, u0, wAtU0 - halfThick);
+  const p1 = catedralUWToXZ(f, u1, wAtU1 - halfThick);
+  const p2 = catedralUWToXZ(f, u1, wAtU1 + halfThick);
+  const p3 = catedralUWToXZ(f, u0, wAtU0 + halfThick);
+  const pts: Array<[number, number]> = [p0, p1, p2, p3];
+  const cx = (p0[0] + p1[0] + p2[0] + p3[0]) * 0.25;
+  const cz = (p0[1] + p1[1] + p2[1] + p3[1]) * 0.25;
+  let maxRSq = 0.25;
+  for (let i = 0; i < 4; i++) {
+    const dx = pts[i][0] - cx;
+    const dz = pts[i][1] - cz;
+    const rSq = dx * dx + dz * dz;
+    if (rSq > maxRSq) maxRSq = rSq;
+  }
+  return {
+    kind: 'poly',
+    id,
+    x: cx,
+    z: cz,
+    radius: Math.sqrt(maxRSq) + 0.35,
+    pts,
+    height,
+  };
+}
+
 /**
  * Generates exact static collision hulls matching the remodeled cathedral surroundings:
  * - Empty-lot colonial Centro Comercial Caldas building (`u in [-26.53, -14.02]`, `w in [-25.6, 0.0]`)
- * - Front balustrade railing wall of the right-side sloped ramp (forces entry via ramp foot or stairs)
- * - Atrium right-end retaining wall edge & stone seating blocks
+ * - Front & rear balustrade railing walls of the right-side sloped ramp (2 spans following the pedestrian line)
+ * - Low stone seating blocks on the top atrium edge
  */
 export function buildCatedralExtraColliders(
   f: CatedralLayoutFrame,
   idPrefix: string
 ): StaticCollider[] {
+  const railH = CATEDRAL_ATRIUM_RISE_M + CATEDRAL_RAMP_RAIL_H + 0.2;
   const colliders: StaticCollider[] = [
     // Empty-lot white colonial Centro Comercial Caldas / Crediópticas building
     makeUWBoxCollider(
@@ -317,38 +411,61 @@ export function buildCatedralExtraColliders(
       CATEDRAL_CC_W1,
       8.0
     ),
-    // Ramp front (street-side) balustrade retaining wall
-    makeUWBoxCollider(
+    // Ramp front (street-side) balustrade retaining wall (2 segments following pedestrian line)
+    makeUWStripCollider(
       f,
-      `${idPrefix}-catedral-ramp-rail`,
+      `${idPrefix}-catedral-ramp-rail-0`,
       CATEDRAL_RAMP_U0 - 0.22,
-      CATEDRAL_RAMP_U1 + 0.10,
-      CATEDRAL_RAMP_W1 - 0.18,
-      CATEDRAL_RAMP_W1 + 0.18,
-      CATEDRAL_ATRIUM_RISE_M + CATEDRAL_RAMP_RAIL_H + 0.2
+      CATEDRAL_RAMP_BEND_U,
+      sampleCatedralRampW1(CATEDRAL_RAMP_U0 - 0.22),
+      sampleCatedralRampW1(CATEDRAL_RAMP_BEND_U),
+      0.18,
+      railH
     ),
-    // Ramp rear (storefront-side) balustrade railing wall (keeps entry at ramp foot or top corner)
-    makeUWBoxCollider(
+    makeUWStripCollider(
       f,
-      `${idPrefix}-catedral-ramp-rear-rail`,
-      CATEDRAL_RAMP_U0 + 0.25,
-      CATEDRAL_RAMP_U1 - 0.10,
-      CATEDRAL_RAMP_W0 - 0.15,
-      CATEDRAL_RAMP_W0 + 0.15,
-      CATEDRAL_ATRIUM_RISE_M + CATEDRAL_RAMP_RAIL_H + 0.2
+      `${idPrefix}-catedral-ramp-rail-1`,
+      CATEDRAL_RAMP_BEND_U,
+      CATEDRAL_RAMP_U1 + 0.10,
+      sampleCatedralRampW1(CATEDRAL_RAMP_BEND_U),
+      sampleCatedralRampW1(CATEDRAL_RAMP_U1 + 0.10),
+      0.18,
+      railH
     ),
-    // Low stone seating blocks on the top atrium edge
-    ...CATEDRAL_BENCH_U_CENTERS.map((bu, idx) =>
-      makeUWBoxCollider(
+    // Ramp rear (storefront-side) balustrade railing wall (2 segments following pedestrian line)
+    makeUWStripCollider(
+      f,
+      `${idPrefix}-catedral-ramp-rear-rail-0`,
+      CATEDRAL_RAMP_U0 + 0.25,
+      CATEDRAL_RAMP_BEND_U,
+      sampleCatedralRampW0(CATEDRAL_RAMP_U0 + 0.25),
+      sampleCatedralRampW0(CATEDRAL_RAMP_BEND_U),
+      0.15,
+      railH
+    ),
+    makeUWStripCollider(
+      f,
+      `${idPrefix}-catedral-ramp-rear-rail-1`,
+      CATEDRAL_RAMP_BEND_U,
+      CATEDRAL_RAMP_U1 - 0.10,
+      sampleCatedralRampW0(CATEDRAL_RAMP_BEND_U),
+      sampleCatedralRampW0(CATEDRAL_RAMP_U1 - 0.10),
+      0.15,
+      railH
+    ),
+    // Low stone seating blocks along the extended top atrium edge
+    ...CATEDRAL_BENCH_U_CENTERS.map((bu, idx) => {
+      const edgeW = sampleCatedralAtriumFrontW(bu);
+      return makeUWBoxCollider(
         f,
         `${idPrefix}-catedral-bench-${idx}`,
         bu - CATEDRAL_BENCH_HALF_U,
         bu + CATEDRAL_BENCH_HALF_U,
-        CATEDRAL_BENCH_W0,
-        CATEDRAL_BENCH_W1,
+        edgeW - CATEDRAL_BENCH_BACK_OFFSET_W0,
+        edgeW - CATEDRAL_BENCH_BACK_OFFSET_W1,
         0.55
-      )
-    ),
+      );
+    }),
   ];
   return colliders;
 }

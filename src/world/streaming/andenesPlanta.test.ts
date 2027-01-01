@@ -1232,4 +1232,205 @@ test('andenesPlanta: tight curved mixed T-junction leaves zero bowtie holes insi
   assert.equal(coversXZ(-5.0, 3.15), true, 'south corner sidewalk behind cut line must be solid');
 });
 
+test('andenesPlanta: angled road aligns sidewalk top UVs flush with curb and keeps world phase', () => {
+  const angleRad = (32 * Math.PI) / 180;
+  const dx = Math.cos(angleRad);
+  const dz = Math.sin(angleRad);
+  const halfLen = 20;
+  const road = makeStraightProfile(
+    9100,
+    -dx * halfLen,
+    -dz * halfLen,
+    dx * halfLen,
+    dz * halfLen,
+    3.0,
+    3,
+    10,
+    10
+  );
+
+  const runWithCenter = (cx: number, cz: number) => {
+    const res = buildAndenesFromPlanta({
+      plantaUnificada: null,
+      profiles: [road],
+      junctions: [],
+      tileSizeM: 100,
+      tileCenterX: cx,
+      tileCenterZ: cz,
+      sidewalkWidthM: 2.0,
+      sidewalkCurbHeightM: 0.14,
+    });
+    assert.ok(res.geometry);
+    checkValidMesh(res.geometry);
+    return res.geometry;
+  };
+
+  const geo = runWithCenter(-5209.87, 13781.73);
+  const p = geo.positions;
+  const n = geo.normals;
+  const uv = geo.uvs;
+  let checked = 0;
+
+  for (let i = 0; i < p.length; i += 9) {
+    if (n[i + 1] < 0.8) continue;
+    const x0 = p[i], z0 = p[i + 2];
+    const x1 = p[i + 3], z1 = p[i + 5];
+    const x2 = p[i + 6], z2 = p[i + 8];
+    const mx = (x0 + x1 + x2) / 3;
+    const mz = (z0 + z1 + z2) / 3;
+    // Skip triangles near the straight road end-caps where closest edge is perpendicular.
+    const along = Math.abs(mx * dx + mz * dz);
+    if (along > halfLen - 4) continue;
+
+    const uvi = (i / 3) * 2;
+    const u0 = uv[uvi], v0 = uv[uvi + 1];
+    const u1 = uv[uvi + 2], v1 = uv[uvi + 3];
+    const u2 = uv[uvi + 4], v2 = uv[uvi + 5];
+    const ax1 = x1 - x0, az1 = z1 - z0;
+    const ax2 = x2 - x0, az2 = z2 - z0;
+    const det = ax1 * az2 - ax2 * az1;
+    if (Math.abs(det) < 1e-5) continue;
+
+    const dudx = ((u1 - u0) * az2 - (u2 - u0) * az1) / det;
+    const dudz = (ax1 * (u2 - u0) - ax2 * (u1 - u0)) / det;
+    const dvdx = ((v1 - v0) * az2 - (v2 - v0) * az1) / det;
+    const dvdz = (ax1 * (v2 - v0) - ax2 * (v1 - v0)) / det;
+    const sU = Math.hypot(dudx, dudz);
+    const sV = Math.hypot(dvdx, dvdz);
+    const ortho = (dudx * dvdx + dudz * dvdz) / (sU * sV);
+    const alignDot = Math.abs((dvdx * dx + dvdz * dz) / sV);
+
+    assert.ok(Math.abs(sU - 0.25) < 1e-3, `expected U scale 0.25, got ${sU}`);
+    assert.ok(Math.abs(sV - 0.25) < 1e-3, `expected V scale 0.25, got ${sV}`);
+    assert.ok(Math.abs(ortho) < 1e-3, `expected orthogonal UVs, got dot=${ortho}`);
+    assert.ok(alignDot > 0.999, `expected V aligned to road angle, got |dot|=${alignDot}`);
+    assert.ok(Math.min(u0, u1, u2) >= -1e-3 && Math.max(u0, u1, u2) <= 0.501, 'expected U in [0, 0.5]');
+    checked++;
+  }
+  assert.ok(checked >= 4, `expected angled sidewalk triangles checked, got ${checked}`);
+});
+
+test('andenesPlanta: bent 45-degree corner keeps continuous sidewalk top UVs with zero shared seams', () => {
+  const halfW = 3.0;
+  const pts: Array<[number, number]> = [
+    [-20, 0],
+    [0, 0],
+    [14, 14],
+  ];
+  const n = pts.length;
+  const xs = new Float32Array(n);
+  const zs = new Float32Array(n);
+  const lOffX = new Float32Array(n);
+  const lOffZ = new Float32Array(n);
+  const rOffX = new Float32Array(n);
+  const rOffZ = new Float32Array(n);
+  const ys = new Float32Array(n).fill(10);
+  const ptsDm: number[] = [];
+  for (let i = 0; i < n; i++) {
+    xs[i] = pts[i][0];
+    zs[i] = pts[i][1];
+    ptsDm.push(Math.round(pts[i][0] * 10), Math.round(pts[i][1] * 10));
+    const pPrev = pts[Math.max(0, i - 1)];
+    const pNext = pts[Math.min(n - 1, i + 1)];
+    const dx = pNext[0] - pPrev[0];
+    const dz = pNext[1] - pPrev[1];
+    const len = Math.hypot(dx, dz) || 1;
+    lOffX[i] = (-dz / len) * halfW;
+    lOffZ[i] = (dx / len) * halfW;
+    rOffX[i] = (dz / len) * halfW;
+    rOffZ[i] = (-dx / len) * halfW;
+  }
+  const road: AndenesPlantaProfile = {
+    road: {
+      osmId: 9101,
+      name: '',
+      roadClass: 3,
+      widthM: halfW * 2,
+      oneway: 0,
+      bridge: false,
+      tunnel: false,
+      layer: 0,
+      ptsDm,
+    },
+    isBridge: false,
+    halfW,
+    count: n,
+    xs,
+    zs,
+    lOffX,
+    lOffZ,
+    rOffX,
+    rOffZ,
+    leftYs: ys,
+    rightYs: ys,
+  };
+
+  const res = buildAndenesFromPlanta({
+    plantaUnificada: null,
+    profiles: [road],
+    junctions: [],
+    tileSizeM: 100,
+    tileCenterX: -5209.87,
+    tileCenterZ: 13781.73,
+    sidewalkWidthM: 2.0,
+    sidewalkCurbHeightM: 0.14,
+  });
+  assert.ok(res.geometry);
+  checkValidMesh(res.geometry);
+
+  const p = res.geometry.positions;
+  const nrm = res.geometry.normals;
+  const uv = res.geometry.uvs;
+  const key = (x: number, z: number) => `${Math.round(x * 100)},${Math.round(z * 100)}`;
+  type EdgeRef = { va: [number, number]; vb: [number, number]; uva: [number, number]; uvb: [number, number] };
+  const edgeMap = new Map<string, EdgeRef[]>();
+
+  for (let i = 0; i < p.length; i += 9) {
+    if (nrm[i + 1] < 0.8) continue;
+    const uvi = (i / 3) * 2;
+    const verts: Array<[number, number]> = [
+      [p[i], p[i + 2]],
+      [p[i + 3], p[i + 5]],
+      [p[i + 6], p[i + 8]],
+    ];
+    const uvs: Array<[number, number]> = [
+      [uv[uvi], uv[uvi + 1]],
+      [uv[uvi + 2], uv[uvi + 3]],
+      [uv[uvi + 4], uv[uvi + 5]],
+    ];
+    for (let e = 0; e < 3; e++) {
+      const f = (e + 1) % 3;
+      const ka = key(verts[e][0], verts[e][1]);
+      const kb = key(verts[f][0], verts[f][1]);
+      const ek = ka < kb ? `${ka}|${kb}` : `${kb}|${ka}`;
+      let list = edgeMap.get(ek);
+      if (!list) {
+        list = [];
+        edgeMap.set(ek, list);
+      }
+      list.push({ va: verts[e], vb: verts[f], uva: uvs[e], uvb: uvs[f] });
+    }
+  }
+
+  let sharedEdges = 0;
+  let seams = 0;
+  const wrapDiff = (x: number) => Math.abs(x - Math.round(x));
+  for (const [, list] of edgeMap) {
+    if (list.length !== 2) continue;
+    const [e1, e2] = list;
+    const mx = (e1.va[0] + e1.vb[0]) / 2;
+    const mz = (e1.va[1] + e1.vb[1]) / 2;
+    // Skip open dead-end road caps where left and right curbs meet behind the road endpoints.
+    if (Math.hypot(mx - (-20), mz) < 4 || Math.hypot(mx - 14, mz - 14) < 4) continue;
+    sharedEdges++;
+    const sameOrder = key(e1.va[0], e1.va[1]) === key(e2.va[0], e2.va[1]);
+    const uv2a = sameOrder ? e2.uva : e2.uvb;
+    const uv2b = sameOrder ? e2.uvb : e2.uva;
+    const du = Math.max(Math.abs(e1.uva[0] - uv2a[0]), Math.abs(e1.uvb[0] - uv2b[0]));
+    const dv = Math.max(wrapDiff(e1.uva[1] - uv2a[1]), wrapDiff(e1.uvb[1] - uv2b[1]));
+    if (du > 0.02 || dv > 0.02) seams++;
+  }
+  assert.ok(sharedEdges >= 20, `expected shared interior sidewalk edges, got ${sharedEdges}`);
+  assert.equal(seams, 0, `expected zero UV seams across corner bend, got ${seams}`);
+});
 
