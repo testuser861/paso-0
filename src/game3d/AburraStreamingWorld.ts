@@ -225,6 +225,7 @@ const MID_TINT_GREEN = makeLinearTint(0x578041);
 const MID_TINT_PLAZAS = makeLinearTint(0x8c8176, 0xf2ebe0);
 const MID_TINT_SIDEWALKS = makeLinearTint(0x8c8176, 0xe6dfd3);
 const MID_TINT_ROADS = makeLinearTint(0x31353c);
+const MID_TINT_UNPAVED = makeLinearTint(0x8e704c);
 const MID_TINT_ASPHALT_PLAIN = makeLinearTint(0x33373f);
 const MID_TINT_WATER = makeLinearTint(0x117e9c);
 const MID_TINT_RAIL = makeLinearTint(0xd4d4d8);
@@ -2775,6 +2776,17 @@ export class AburraStreamingWorld {
       steps.push(() => addMesh(nearBundle.roads, this.materials.roads, 'roads', false, 2, false, true));
       steps.push(() =>
         addMesh(
+          nearBundle.unpavedRoads ?? null,
+          this.materials.unpavedRoads ?? this.materials.plazas ?? this.materials.bridges,
+          'unpaved-roads',
+          false,
+          2,
+          false,
+          true
+        )
+      );
+      steps.push(() =>
+        addMesh(
           nearBundle.intersections ?? null,
           this.materials.intersections ?? this.materials.bridges,
           'intersections',
@@ -2840,6 +2852,7 @@ export class AburraStreamingWorld {
             { data: midBundle.green, tintR: MID_TINT_GREEN[0], tintG: MID_TINT_GREEN[1], tintB: MID_TINT_GREEN[2] },
             { data: midBundle.plazas, tintR: MID_TINT_PLAZAS[0], tintG: MID_TINT_PLAZAS[1], tintB: MID_TINT_PLAZAS[2] },
             { data: midBundle.roads, tintR: MID_TINT_ROADS[0], tintG: MID_TINT_ROADS[1], tintB: MID_TINT_ROADS[2] },
+            { data: midBundle.unpavedRoads ?? null, tintR: MID_TINT_UNPAVED[0], tintG: MID_TINT_UNPAVED[1], tintB: MID_TINT_UNPAVED[2] },
             {
               data: midBundle.intersections,
               tintR: MID_TINT_ASPHALT_PLAIN[0],

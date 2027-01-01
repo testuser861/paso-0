@@ -1799,7 +1799,7 @@ export function computeAndenesPlantaPolygonsMm(input: BuildAndenesPlantaInput): 
   for (let i = 0; i < profiles.length; i++) {
     const p = profiles[i];
     if (p.isBridge || p.road.tunnel || p.road.roadClass > MAX_VEHICULAR_ROAD_CLASS || p.count < 2) continue;
-    const isElig = isEligibleRoadClass(p.road.roadClass);
+    const isElig = !p.road.unpaved && isEligibleRoadClass(p.road.roadClass);
     const bridgeWMulFn =
       isElig && profilesForBridgeCheck
         ? buildBridgeApproachSidewalkWidthMulFn(

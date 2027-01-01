@@ -22,6 +22,7 @@ export interface AburraMaterialBundle {
   terrain: THREE.Material;
   baseTerrain: THREE.Material;
   roads: THREE.Material;
+  unpavedRoads?: THREE.Material;
   intersections?: THREE.Material;
   roadMarkings?: THREE.Material;
   bridges: THREE.Material;
@@ -218,6 +219,86 @@ export function createAburraWorldMaterials(
         cavityAo: 0.20,
         vertexAoIndirectBoost: 0.25,
         asphaltWetFresnel: true,
+        wetnessUniform: rainWetnessUniform,
+        nightBlendUniform,
+        lampLightmap: lampLightmapUniforms,
+      }
+    )
+  );
+
+  // Procedural compacted dirt & gravel material for rural unpaved roads ("vías destapadas").
+  const unpavedRoadMap = (() => {
+    const c = document.createElement('canvas');
+    c.width = 256;
+    c.height = 256;
+    const ctx = c.getContext('2d')!;
+    // Base warm compacted Andean earth
+    ctx.fillStyle = '#8b6e4b';
+    ctx.fillRect(0, 0, 256, 256);
+
+    const rng = makeRng(4419);
+    // Subtle wheel-track compaction bands along U ~ 0.28 and 0.72
+    const trackGradL = ctx.createLinearGradient(42, 0, 102, 0);
+    trackGradL.addColorStop(0, 'rgba(72, 54, 35, 0)');
+    trackGradL.addColorStop(0.5, 'rgba(66, 48, 30, 0.26)');
+    trackGradL.addColorStop(1, 'rgba(72, 54, 35, 0)');
+    ctx.fillStyle = trackGradL;
+    ctx.fillRect(42, 0, 60, 256);
+    const trackGradR = ctx.createLinearGradient(154, 0, 214, 0);
+    trackGradR.addColorStop(0, 'rgba(72, 54, 35, 0)');
+    trackGradR.addColorStop(0.5, 'rgba(66, 48, 30, 0.26)');
+    trackGradR.addColorStop(1, 'rgba(72, 54, 35, 0)');
+    ctx.fillStyle = trackGradR;
+    ctx.fillRect(154, 0, 60, 256);
+
+    // Slightly grassier/dustier shoulder edges
+    const edgeL = ctx.createLinearGradient(0, 0, 28, 0);
+    edgeL.addColorStop(0, 'rgba(104, 86, 56, 0.35)');
+    edgeL.addColorStop(1, 'rgba(104, 86, 56, 0)');
+    ctx.fillStyle = edgeL;
+    ctx.fillRect(0, 0, 28, 256);
+    const edgeR = ctx.createLinearGradient(228, 0, 256, 0);
+    edgeR.addColorStop(0, 'rgba(104, 86, 56, 0)');
+    edgeR.addColorStop(1, 'rgba(104, 86, 56, 0.35)');
+    ctx.fillStyle = edgeR;
+    ctx.fillRect(228, 0, 28, 256);
+
+    // Fine gravel & soil mottling
+    for (let i = 0; i < 1900; i++) {
+      const x = rng() * 256;
+      const y = rng() * 256;
+      const sz = rng() > 0.85 ? 2.5 : 1.5;
+      const pick = rng();
+      ctx.fillStyle =
+        pick > 0.66
+          ? 'rgba(176, 152, 118, 0.36)'
+          : pick > 0.33
+            ? 'rgba(92, 70, 46, 0.32)'
+            : 'rgba(130, 106, 76, 0.28)';
+      ctx.fillRect(x, y, sz, sz);
+    }
+
+    const tex = track(compressCanvasToTexture(c, { isColor: true, anisotropy: maxAnisotropy, caps: compressionCaps }));
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.needsUpdate = true;
+    return tex;
+  })();
+
+  const unpavedRoads = track(
+    enhanceWorldLambertMaterial(
+      new THREE.MeshLambertMaterial({
+        color: 0xffffff,
+        vertexColors: true,
+        map: unpavedRoadMap,
+        polygonOffset: true,
+        polygonOffsetFactor: 2,
+        polygonOffsetUnits: 2,
+      }),
+      {
+        cavityAo: 0.16,
+        vertexAoIndirectBoost: 0.22,
+        rainDarkenStrength: 0.18,
         wetnessUniform: rainWetnessUniform,
         nightBlendUniform,
         lampLightmap: lampLightmapUniforms,
@@ -991,6 +1072,7 @@ export function createAburraWorldMaterials(
     terrain,
     baseTerrain,
     roads,
+    unpavedRoads,
     intersections,
     roadMarkings,
     bridges,

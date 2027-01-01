@@ -153,6 +153,7 @@ import {
 } from './buildingClip';
 import { extendFreeVehicularEnds } from './freeEndSnap';
 import { filterRoadNoise } from './roadNoiseFilter';
+import { classifyTileRurality, isRoadUnpaved } from './rurality';
 import {
   CALLE_130_SUR_ANCHOR_OSM_ID,
   buildCalle130SurSidewalkGeometryData,
@@ -614,7 +615,12 @@ function buildTileNearGeometryBundleInternal(
     useExp ? { allowLateralFallback: false } : undefined
   );
   const expPre = useExp ? experimentalPreprocessRoads(snappedFreeEnds.roads) : null;
-  const baseRoads = expPre ? expPre.roads : snappedFreeEnds.roads;
+  const tileRurality = classifyTileRurality(tile, grid, tileSizeM, neighborTileList);
+  const rawBaseRoads = expPre ? expPre.roads : snappedFreeEnds.roads;
+  const baseRoads = rawBaseRoads.map((rd) => {
+    const u = isRoadUnpaved(rd, tileRurality);
+    return u === Boolean(rd.unpaved) ? rd : { ...rd, unpaved: u };
+  });
   const effectiveRoads = hasGlobalGraph
     ? baseRoads
     : splitSyntheticSameLayerCrossings(baseRoads);
@@ -1911,6 +1917,7 @@ function buildTileNearGeometryBundleInternal(
       : null;
   const {
     roads,
+    unpavedRoads,
     plainRoads,
     footpaths: rawFootpaths,
     bridges,
@@ -1939,7 +1946,8 @@ function buildTileNearGeometryBundleInternal(
     neighborTiles,
     skipExpTunnelPortals,
     tile.centerX,
-    tile.centerZ
+    tile.centerZ,
+    tileRurality
   );
   let plantaUnificada: PlantaUnificadaResult | null = null;
   if (useExp) {
@@ -2384,6 +2392,7 @@ function buildTileNearGeometryBundleInternal(
   return {
     terrain,
     roads: finalRoads,
+    unpavedRoads,
     footpaths,
     intersections: finalIntersections,
     roadMarkings: mergeRawNonIndexedGeometry(junctionBuilt.markings, bridgeMarkings),
@@ -2467,7 +2476,12 @@ export function buildTileMidGeometryBundle(
     useExp ? { allowLateralFallback: false } : undefined
   );
   const expPre = useExp ? experimentalPreprocessRoads(snappedFreeEnds.roads) : null;
-  const baseRoads = expPre ? expPre.roads : snappedFreeEnds.roads;
+  const tileRuralityMid = classifyTileRurality(tile, grid, tileSizeM, neighborTileList);
+  const rawBaseRoadsMid = expPre ? expPre.roads : snappedFreeEnds.roads;
+  const baseRoads = rawBaseRoadsMid.map((rd) => {
+    const u = isRoadUnpaved(rd, tileRuralityMid);
+    return u === Boolean(rd.unpaved) ? rd : { ...rd, unpaved: u };
+  });
   const effectiveRoads = hasGlobalGraph
     ? baseRoads
     : splitSyntheticSameLayerCrossings(baseRoads);
@@ -3031,7 +3045,7 @@ export function buildTileMidGeometryBundle(
     hasUrban,
     TERRAIN_MID_SAMPLE_STEP
   );
-  const { roads, plainRoads: plainRoadsMid, footpaths, bridges, bridgeSidewalks, bridgeMarkings } = buildRoadAndTunnelData(
+  const { roads, unpavedRoads: unpavedRoadsMid, plainRoads: plainRoadsMid, footpaths, bridges, bridgeSidewalks, bridgeMarkings } = buildRoadAndTunnelData(
     baseRoads,
     grid,
     tileSizeM,
@@ -3046,7 +3060,11 @@ export function buildTileMidGeometryBundle(
     bridgeSolve.pillarsByProfile,
     useExp,
     tile.buildings,
-    neighborTiles
+    neighborTiles,
+    null,
+    tile.centerX,
+    tile.centerZ,
+    tileRuralityMid
   );
   const calle130AnchorMid = tile.buildings.find((b) => b.osmId === CALLE_130_SUR_ANCHOR_OSM_ID);
   const calle130SidewalkMid = calle130AnchorMid
@@ -3095,6 +3113,7 @@ export function buildTileMidGeometryBundle(
   return {
     terrain,
     roads,
+    unpavedRoads: unpavedRoadsMid,
     footpaths,
     intersections: mergeRawNonIndexedGeometry(junctionBuilt.geometry, plainRoadsMid),
     roadMarkings: mergeRawNonIndexedGeometry(junctionBuilt.markings, bridgeMarkings),

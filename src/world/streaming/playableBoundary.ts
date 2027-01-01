@@ -139,3 +139,58 @@ export function clampToPlayableArea(
   target.blocked = true;
   return target;
 }
+
+export interface MountainCordilleraBoundsXZ {
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+  maxFlightGameY: number;
+}
+
+/**
+ * Computes the outer mountain crest limits (world XZ meters + max flight gameY below
+ * the cordillera peaks) from the loaded manifest and procedural mountain ring size.
+ */
+export function getMountainCordilleraBoundsXZ(
+  manifest: {
+    gridOriginXZ: { minX: number; minZ: number };
+    cols: number;
+    rows: number;
+    tileSize: number;
+    heightBase: number;
+  },
+  extendTiles = 3,
+  maxFlightAltitudeMasl = 3750
+): MountainCordilleraBoundsXZ {
+  const padM = extendTiles * manifest.tileSize;
+  return {
+    minX: manifest.gridOriginXZ.minX - padM,
+    maxX: manifest.gridOriginXZ.minX + manifest.cols * manifest.tileSize + padM,
+    minZ: manifest.gridOriginXZ.minZ - padM,
+    maxZ: manifest.gridOriginXZ.minZ + manifest.rows * manifest.tileSize + padM,
+    maxFlightGameY: Math.max(1200, maxFlightAltitudeMasl - manifest.heightBase),
+  };
+}
+
+/**
+ * Clamps any entity (car, pedestrian, aircraft, or noclip fly camera) inside the
+ * natural surrounding cordillera mountain crest horizontally and below its ceiling.
+ */
+export function clampToMountainCordillera(
+  bounds: MountainCordilleraBoundsXZ,
+  x: number,
+  z: number,
+  gameY: number
+): { x: number; z: number; gameY: number; blocked: boolean } {
+  const cx = x < bounds.minX ? bounds.minX : x > bounds.maxX ? bounds.maxX : x;
+  const cz = z < bounds.minZ ? bounds.minZ : z > bounds.maxZ ? bounds.maxZ : z;
+  const cy = gameY > bounds.maxFlightGameY ? bounds.maxFlightGameY : gameY;
+  return {
+    x: cx,
+    z: cz,
+    gameY: cy,
+    blocked: cx !== x || cz !== z || cy !== gameY,
+  };
+}
+

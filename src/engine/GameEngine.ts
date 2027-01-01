@@ -6849,41 +6849,60 @@ export class GameEngine {
       if (this.valleAdapter && this.valleAdapter.world.getStats().buildsThisFlush > 0) {
         this.valleAdapter.recordZoneEntryFrameMs(dt * 1000);
       }
-      if (this.valleAdapter && !noclipRef.current) {
+      if (this.valleAdapter) {
         const playerState = playerRef.current;
         const pxNow = _pxzScratch.x;
         const pzNow = _pxzScratch.z;
-        const zone = this.valleAdapter.evaluatePlayerZone(pxNow, pzNow);
-        this.lastValleZoneWarning = zone.warningText;
-        this.lastValleLoadingZone = zone.shouldFreezePlayer;
-        if (this.lastSafeValleX === null || this.lastSafeValleZ === null) {
-          this.lastSafeValleX = pxNow;
-          this.lastSafeValleZ = pzNow;
-        }
-        if (zone.shouldFreezePlayer) {
-          const safeLL = metersXZToLatLng(this.lastSafeValleX, this.lastSafeValleZ);
-          playerState.lat = safeLL.lat;
-          playerState.lng = safeLL.lng;
-          playerState.speed = 0;
-          playerState.verticalVel = 0;
-        } else if (!zone.isInside) {
-          const clamped = this.valleAdapter.clampPlayerPosition(
-            this.lastSafeValleX,
-            this.lastSafeValleZ,
-            pxNow,
-            pzNow
-          );
-          if (clamped.blocked) {
-            const safeLL = metersXZToLatLng(clamped.x, clamped.z);
+        if (!noclipRef.current) {
+          const zone = this.valleAdapter.evaluatePlayerZone(pxNow, pzNow);
+          this.lastValleZoneWarning = zone.warningText;
+          this.lastValleLoadingZone = zone.shouldFreezePlayer;
+          if (this.lastSafeValleX === null || this.lastSafeValleZ === null) {
+            this.lastSafeValleX = pxNow;
+            this.lastSafeValleZ = pzNow;
+          }
+          if (zone.shouldFreezePlayer) {
+            const safeLL = metersXZToLatLng(this.lastSafeValleX, this.lastSafeValleZ);
             playerState.lat = safeLL.lat;
             playerState.lng = safeLL.lng;
             playerState.speed = 0;
+            playerState.verticalVel = 0;
+          } else if (!zone.isInside) {
+            const clamped = this.valleAdapter.clampPlayerPosition(
+              this.lastSafeValleX,
+              this.lastSafeValleZ,
+              pxNow,
+              pzNow
+            );
+            if (clamped.blocked) {
+              const safeLL = metersXZToLatLng(clamped.x, clamped.z);
+              playerState.lat = safeLL.lat;
+              playerState.lng = safeLL.lng;
+              playerState.speed = 0;
+              if (f.cachedSeated) {
+                f.cachedSeated.lat = safeLL.lat;
+                f.cachedSeated.lng = safeLL.lng;
+                f.cachedSeated.speed = 0;
+              }
+            }
+            this.lastSafeValleX = clamped.x;
+            this.lastSafeValleZ = clamped.z;
+          } else {
+            this.lastSafeValleX = pxNow;
+            this.lastSafeValleZ = pzNow;
           }
-          this.lastSafeValleX = clamped.x;
-          this.lastSafeValleZ = clamped.z;
         } else {
-          this.lastSafeValleX = pxNow;
-          this.lastSafeValleZ = pzNow;
+          // Even in noclip / flying mode, keep entities inside the towering outer cordillera rim & below its crest ceiling
+          const curGameY = playerState.verticalY ?? 0;
+          const clampedFly = this.valleAdapter.clampCordillera(pxNow, pzNow, curGameY);
+          if (clampedFly.blocked) {
+            const safeLL = metersXZToLatLng(clampedFly.x, clampedFly.z);
+            playerState.lat = safeLL.lat;
+            playerState.lng = safeLL.lng;
+            playerState.verticalY = clampedFly.gameY;
+          }
+          this.lastSafeValleX = clampedFly.x;
+          this.lastSafeValleZ = clampedFly.z;
         }
       }
       weatherRig.setAirborneFactor(worldProps.getAirborneFactor());

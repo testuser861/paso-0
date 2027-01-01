@@ -372,7 +372,7 @@ export function computeSidewalkSkipMasks(
   for (let i = 0; i < profiles.length; i++) {
     const prof = profiles[i];
     const r = prof.road;
-    if (prof.isBridge || r.tunnel || r.roadClass < 1 || r.roadClass > 3 || prof.count < 2) continue;
+    if (prof.isBridge || r.tunnel || r.unpaved || r.roadClass < 1 || r.roadClass > 3 || prof.count < 2) continue;
     const segs = prof.count - 1;
     const leftSkip = new Uint8Array(segs);
     const rightSkip = new Uint8Array(segs);

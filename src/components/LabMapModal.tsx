@@ -651,9 +651,36 @@ export const LabMapModal: React.FC<LabMapModalProps> = ({
                       Tile: <span className="text-white font-semibold">{inspectedPoint.tileKey}</span>
                       {inspectedPoint.isActive && <span className="text-sky-300"> · Actual</span>}
                       {inspectedPoint.isEdited && <span className="text-amber-300"> · Editada</span>}
-                      {!inspectedPoint.existsInManifest && (
-                        <span className="text-rose-300"> · Fuera del mapa</span>
-                      )}
+                      {!inspectedPoint.existsInManifest && (() => {
+                        const parts = inspectedPoint.tileKey.split('_');
+                        const ix = Number(parts[0]);
+                        const iz = Number(parts[1]);
+                        const inCore =
+                          manifest &&
+                          parts.length === 2 &&
+                          Number.isInteger(ix) &&
+                          Number.isInteger(iz) &&
+                          ix >= 0 &&
+                          ix < manifest.cols &&
+                          iz >= 0 &&
+                          iz < manifest.rows;
+                        const inRing =
+                          manifest &&
+                          parts.length === 2 &&
+                          Number.isInteger(ix) &&
+                          Number.isInteger(iz) &&
+                          ix >= -4 &&
+                          ix < manifest.cols + 4 &&
+                          iz >= -4 &&
+                          iz < manifest.rows + 4;
+                        return inCore ? (
+                          <span className="text-emerald-300"> · Sintética</span>
+                        ) : inRing ? (
+                          <span className="text-amber-300"> · Cordillera</span>
+                        ) : (
+                          <span className="text-rose-300"> · Fuera del mapa</span>
+                        );
+                      })()}
                     </div>
                     <div>
                       GPS: {inspectedPoint.lat.toFixed(6)}, {inspectedPoint.lng.toFixed(6)}
@@ -737,7 +764,21 @@ export const LabMapModal: React.FC<LabMapModalProps> = ({
                   )}
 
                   <div className="flex flex-wrap gap-1.5 pt-1">
-                    {inspectedPoint.existsInManifest && (
+                    {(inspectedPoint.existsInManifest || (() => {
+                      const parts = inspectedPoint.tileKey.split('_');
+                      const ix = Number(parts[0]);
+                      const iz = Number(parts[1]);
+                      return Boolean(
+                        manifest &&
+                          parts.length === 2 &&
+                          Number.isInteger(ix) &&
+                          Number.isInteger(iz) &&
+                          ix >= -4 &&
+                          ix < manifest.cols + 4 &&
+                          iz >= -4 &&
+                          iz < manifest.rows + 4
+                      );
+                    })()) && (
                       <button
                         type="button"
                         disabled={loadingTile}

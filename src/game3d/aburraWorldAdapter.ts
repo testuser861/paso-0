@@ -11,7 +11,15 @@ import { clearGeometryCache, type GeometryCacheStore } from '../world/streaming/
 import { TileEditStore, discoverAndLoadServerEdits } from '../world/streaming/roadEdits';
 import type { GeometryWorkerPool } from '../world/streaming/geometryWorkerPool';
 import type { TileData } from '../world/streaming/types';
-import type { PlayableAreaEvaluation } from '../world/streaming/playableBoundary';
+import {
+  clampToMountainCordillera,
+  getMountainCordilleraBoundsXZ,
+  type PlayableAreaEvaluation,
+} from '../world/streaming/playableBoundary';
+import {
+  MAX_FLIGHT_ALTITUDE_MASL,
+  MOUNTAIN_PLAYABLE_EXTEND_TILES,
+} from '../world/streaming/proceduralTileGenerator';
 import type { InvariantId } from '../world/streaming/redVialAudit';
 import { createAburraWorldMaterials, type AburraMaterialBundle } from './aburraWorldMaterials';
 import {
@@ -120,6 +128,11 @@ export interface ValleWorldProps3D extends WorldProps3D {
     nextX: number,
     nextZ: number
   ) => { x: number; z: number; blocked: boolean };
+  clampCordillera: (
+    x: number,
+    z: number,
+    gameY: number
+  ) => { x: number; z: number; gameY: number; blocked: boolean };
   getStreamingTelemetry: () => ValleStreamingTelemetrySnapshot;
   getLoadedNearAndMidTiles: () => ReadonlyArray<TileData>;
   teleportFocus: (lat: number, lng: number) => Promise<ValleTeleportResult>;
@@ -285,6 +298,7 @@ export function createValleWorldProps3D(
     new TileStreamer({
       baseUrl: '/maps/aburra',
       preset,
+      fillEmptyTiles: true,
     });
   const world = new AburraStreamingWorld({
     scene,
@@ -1116,6 +1130,16 @@ export function createValleWorldProps3D(
     clampPlayerPosition(prevX: number, prevZ: number, nextX: number, nextZ: number) {
       return world.clampPlayerPosition(prevX, prevZ, nextX, nextZ);
     },
+    clampCordillera(x: number, z: number, gameY: number) {
+      const m = streamer.getManifest();
+      if (!m) return { x, z, gameY, blocked: false };
+      const bounds = getMountainCordilleraBoundsXZ(
+        m,
+        MOUNTAIN_PLAYABLE_EXTEND_TILES,
+        MAX_FLIGHT_ALTITUDE_MASL
+      );
+      return clampToMountainCordillera(bounds, x, z, gameY);
+    },
     getStreamingTelemetry(): ValleStreamingTelemetrySnapshot {
       const sStats = streamer.getStats();
       syncWorldCountersIntoStartupMetrics();
@@ -1172,8 +1196,13 @@ export function createValleWorldProps3D(
       let tz = -(lat - origin.lat) * METERS_PER_DEG_LAT;
       let snappedRoadName = '';
 
+      const manifest = streamer.getManifest();
+      const targetIx = manifest ? Math.floor((tx - manifest.gridOriginXZ.minX) / manifest.tileSize) : -1;
+      const targetIz = manifest ? Math.floor((tz - manifest.gridOriginXZ.minZ) / manifest.tileSize) : -1;
+      const isBakedTarget = Boolean(manifest?.tiles[`${targetIx}_${targetIz}`]);
+
       const graph = streamer.getGraph();
-      if (graph) {
+      if (graph && isBakedTarget) {
         const snapped = snapToNearestGraphRoad(graph, tx, tz, 650, (px, pz) =>
           streamer.isInsidePlayableArea(px, pz)
         );

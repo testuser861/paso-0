@@ -218,7 +218,6 @@ export function getVisibleTileKeys(
     const dz = cz - vp.centerZ;
     for (let ix = ix0; ix <= ix1; ix++) {
       const key = `${ix}_${iz}`;
-      if (!manifest.tiles[key]) continue;
       const cx = ox + (ix + 0.5) * ts;
       const dx = cx - vp.centerX;
       hits.push({ key, d2: dx * dx + dz * dz });

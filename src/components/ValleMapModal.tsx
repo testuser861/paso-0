@@ -1,5 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  isInsideExtendedMapRect,
+  MOUNTAIN_PLAYABLE_EXTEND_TILES,
+} from '../world/streaming/proceduralTileGenerator';
+import {
   ChevronLeft,
   ChevronRight,
   Compass,
@@ -207,6 +211,7 @@ export const ValleMapModal: React.FC<ValleMapModalProps> = ({
       const m = overview.manifest;
       const ix = Math.floor((wx - m.gridOriginXZ.minX) / m.tileSize);
       const iz = Math.floor((wz - m.gridOriginXZ.minZ) / m.tileSize);
+      if (isInsideExtendedMapRect(ix, iz, m, MOUNTAIN_PLAYABLE_EXTEND_TILES)) return true;
       return bakedTileSet.has(`${ix}_${iz}`);
     },
     [overview, bakedTileSet]
@@ -415,7 +420,14 @@ export const ValleMapModal: React.FC<ValleMapModalProps> = ({
         let targetX = wx;
         let targetZ = wz;
         let roadName = '';
-        if (ov?.graph) {
+        const isBakedClick = (() => {
+          if (!ov) return false;
+          const m = ov.manifest;
+          const ix = Math.floor((wx - m.gridOriginXZ.minX) / m.tileSize);
+          const iz = Math.floor((wz - m.gridOriginXZ.minZ) / m.tileSize);
+          return bakedTileSet.has(`${ix}_${iz}`);
+        })();
+        if (ov?.graph && isBakedClick) {
           const snapped = snapToNearestGraphRoad(ov.graph, wx, wz, 650, hasFloorAtWorldXZ);
           if (snapped) {
             targetX = snapped.x;
@@ -506,7 +518,14 @@ export const ValleMapModal: React.FC<ValleMapModalProps> = ({
           let targetX = xz.x;
           let targetZ = xz.z;
           let roadName = '';
-          if (ov?.graph) {
+          const isBakedTarget = (() => {
+            if (!ov) return false;
+            const m = ov.manifest;
+            const ix = Math.floor((xz.x - m.gridOriginXZ.minX) / m.tileSize);
+            const iz = Math.floor((xz.z - m.gridOriginXZ.minZ) / m.tileSize);
+            return bakedTileSet.has(`${ix}_${iz}`);
+          })();
+          if (ov?.graph && isBakedTarget) {
             const snapped = snapToNearestGraphRoad(ov.graph, xz.x, xz.z, 650, hasFloorAtWorldXZ);
             if (snapped) {
               targetX = snapped.x;
@@ -969,7 +988,6 @@ export const ValleMapModal: React.FC<ValleMapModalProps> = ({
             const sy = halfH + (z0 - cz) * pxPerM;
             for (let ix = ix0; ix <= ix1; ix++) {
               const id = `${ix}_${iz}`;
-              if (!manifest.tiles[id]) continue;
               const x0 = gridMinX + ix * tileSize;
               const sx = halfW + (x0 - cx) * pxPerM;
 

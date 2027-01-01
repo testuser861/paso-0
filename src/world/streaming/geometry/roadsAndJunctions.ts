@@ -274,6 +274,7 @@ import {
 import { sampleLocalTileHeightY, roadYOffsetForClass } from './terrain';
 import { recomputeProfileNormals, buildAllConformedRoadProfiles } from './roadProfiles';
 import { pointInPolyXZ, segmentsIntersect2D } from './terrainGrading';
+import { isRoadUnpaved, type TileRuralityProfile } from '../rurality';
 
 export const SKIRT_MIN_CLEARANCE_M = 0.05;
 
@@ -960,8 +961,8 @@ export function appendConformedRoadRibbon(
       const rpOutX1 = rswX1 - perpX[i + 1] * parapetThick;
       const rpOutZ1 = rswZ1 - perpZ[i + 1] * parapetThick;
 
-      // Painted lane markings on bridge deck (white edge lines + yellow dashed centerline) — skipped on narrow unmarked roads
-      if (bridgeMarkingsBuf && !isPlainAsphaltRoad(road) && road.roadClass <= MAX_VEHICULAR_ROAD_CLASS && halfW >= 2.2) {
+      // Painted lane markings on bridge deck (white edge lines + yellow dashed centerline) — skipped on narrow or unpaved roads
+      if (bridgeMarkingsBuf && !road.unpaved && !isPlainAsphaltRoad(road) && road.roadClass <= MAX_VEHICULAR_ROAD_CLASS && halfW >= 2.2) {
         const edgeInset = Math.min(0.28, halfW * 0.08);
         const lineW = 0.14;
         const mLift = 0.025;
@@ -2022,9 +2023,11 @@ export function buildRoadAndTunnelData(
   neighborTiles?: NeighborTileData,
   skipExpTunnelPortals?: ReadonlyArray<{ lx: number; lz: number }> | null,
   tileCenterX?: number,
-  tileCenterZ?: number
+  tileCenterZ?: number,
+  rurality?: TileRuralityProfile | null
 ): {
   roads: RawNonIndexedGeometryData | null;
+  unpavedRoads: RawNonIndexedGeometryData | null;
   plainRoads: RawNonIndexedGeometryData | null;
   footpaths: RawNonIndexedGeometryData | null;
   bridges: RawNonIndexedGeometryData | null;
@@ -2037,6 +2040,7 @@ export function buildRoadAndTunnelData(
   absorbedFootpathOsmIds?: number[];
 } {
   const roadBuf = makeFastLayerBuf(2048);
+  const unpavedRoadBuf = makeFastLayerBuf(512);
   const plainRoadBuf = makeFastLayerBuf(1024);
   const footpathBuf = makeFastLayerBuf(512);
   const bridgeBuf = makeFastLayerBuf(256);
@@ -2615,35 +2619,65 @@ export function buildRoadAndTunnelData(
           }
         }
       }
-      appendConformedRoadRibbon(
-        isBasePlain ? plainRoadBuf : roadBuf,
-        prof,
-        grid,
-        tileSizeM,
-        gradedGrid,
-        bindings?.[i],
-        pedClipFn,
-        nearWallFn,
-        corridorInfo?.leftInterior[i] ?? null,
-        corridorInfo?.rightInterior[i] ?? null,
-        null,
-        null,
-        null,
-        null,
-        false,
-        false,
-        smoothSkirts,
-        shoulderTris,
-        shoulderMeta,
-        tileCenterX,
-        tileCenterZ,
-        junctions,
-        isBasePlain ? null : plainRoadBuf,
-        segPlainMask
-      );
+      const isUnpaved = isRoadUnpaved(prof.road, rurality);
+      if (isUnpaved) {
+        appendConformedRoadRibbon(
+          unpavedRoadBuf,
+          prof,
+          grid,
+          tileSizeM,
+          gradedGrid,
+          bindings?.[i],
+          pedClipFn,
+          nearWallFn,
+          corridorInfo?.leftInterior[i] ?? null,
+          corridorInfo?.rightInterior[i] ?? null,
+          null,
+          null,
+          null,
+          null,
+          false,
+          false,
+          smoothSkirts,
+          shoulderTris,
+          shoulderMeta,
+          tileCenterX,
+          tileCenterZ,
+          junctions,
+          null,
+          null
+        );
+      } else {
+        appendConformedRoadRibbon(
+          isBasePlain ? plainRoadBuf : roadBuf,
+          prof,
+          grid,
+          tileSizeM,
+          gradedGrid,
+          bindings?.[i],
+          pedClipFn,
+          nearWallFn,
+          corridorInfo?.leftInterior[i] ?? null,
+          corridorInfo?.rightInterior[i] ?? null,
+          null,
+          null,
+          null,
+          null,
+          false,
+          false,
+          smoothSkirts,
+          shoulderTris,
+          shoulderMeta,
+          tileCenterX,
+          tileCenterZ,
+          junctions,
+          isBasePlain ? null : plainRoadBuf,
+          segPlainMask
+        );
+      }
 
       // Flush widened ground sidewalk extensions where adjacent footpaths were absorbed outside SIDEWALK_WIDTH_M.
-      if (fpIntegration && prof.count >= 2 && prof.road.roadClass >= 1 && prof.road.roadClass <= 3) {
+      if (!isUnpaved && fpIntegration && prof.count >= 2 && prof.road.roadClass >= 1 && prof.road.roadClass <= 3) {
         const emitWidenedSide = (extraArr: Float32Array | undefined, isLeft: boolean) => {
           if (!extraArr) return;
           const sign = isLeft ? 1 : -1;
@@ -2837,6 +2871,7 @@ export function buildRoadAndTunnelData(
 
   return {
     roads: finalizeFastLayerBuf(roadBuf),
+    unpavedRoads: finalizeFastLayerBuf(unpavedRoadBuf),
     plainRoads: finalizeFastLayerBuf(plainRoadBuf),
     footpaths: finalizeFastLayerBuf(footpathBuf),
     bridges: finalizeFastLayerBuf(bridgeBuf),

@@ -1531,7 +1531,13 @@ export class LabModeController {
       this.setError('ID de tile inválido. Usa formato "22_40".');
       return false;
     }
-    if (!manifest.tiles[tileKey]) {
+    const isInRect =
+      parsed.ix >= -4 &&
+      parsed.ix < manifest.cols + 4 &&
+      parsed.iz >= -4 &&
+      parsed.iz < manifest.rows + 4;
+    const isSyntheticAllowed = this.adapter.streamer.isFillEmptyTilesEnabled() && isInRect;
+    if (!manifest.tiles[tileKey] && !isSyntheticAllowed) {
       this.setError(`El tile ${tileKey} no existe en el mapa cargado.`);
       return false;
     }
@@ -1577,7 +1583,13 @@ export class LabModeController {
     }
     const { x, z } = latLngToWorldXZ(lat, lng, manifest.origin);
     const tileCoords = worldToTileCoords(x, z, manifest);
-    if (!manifest.tiles[tileCoords.key]) {
+    const isInRect =
+      tileCoords.ix >= -4 &&
+      tileCoords.ix < manifest.cols + 4 &&
+      tileCoords.iz >= -4 &&
+      tileCoords.iz < manifest.rows + 4;
+    const isSyntheticAllowed = this.adapter.streamer.isFillEmptyTilesEnabled() && isInRect;
+    if (!manifest.tiles[tileCoords.key] && !isSyntheticAllowed) {
       this.setError(`${label ?? 'El punto'} cae fuera de los tiles cargados (${tileCoords.key}).`);
       return false;
     }

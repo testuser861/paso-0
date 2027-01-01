@@ -2,6 +2,15 @@ import type { GraphicsPreset } from '../../game/graphicsSettings';
 import { applyDropToHeightGrid, resolveSectorNameFromTile, sampleHeightGridBilinear } from './aburraReaders';
 import { createPackAwareFetchBytes } from './mapPacks';
 import { defaultFetchBytes, handleWorkerLoadRequest, type FetchBytesFn } from './tileWorker';
+import {
+  generateProceduralTileData,
+  isOuterMountainRingTile,
+  MOUNTAIN_PLAYABLE_EXTEND_TILES,
+  MOUNTAIN_RING_TILES,
+  synthesizeTileHeightGrid,
+  type ProceduralNeighborGrids,
+  type ProceduralNeighborTiles,
+} from './proceduralTileGenerator';
 import type {
   AburraManifest,
   BaseTerrainIndex,
@@ -114,6 +123,12 @@ export interface TileStreamerOptions {
   disableWorker?: boolean;
   /** Whether to prefer Phase 1 DTM grids (d_) when net/index.json is present. Defaults to true. */
   useDtm?: boolean;
+  /**
+   * When true, fills all empty/unbaked slots inside the manifest rectangle (`cols x rows`)
+   * with deterministically generated procedural tiles and upsampled base elevation.
+   * Defaults to false to preserve legacy unbaked-gap behavior in unit tests.
+   */
+  fillEmptyTiles?: boolean;
   /** Optional clock override for deterministic tests. */
   nowMs?: () => number;
 }
@@ -135,6 +150,7 @@ interface TileStateRecord {
   maxZ: number;
   ring: TileRing;
   lastPriority: number;
+  synthetic?: boolean;
 }
 
 interface SupertileStateRecord {
@@ -232,6 +248,9 @@ export class TileStreamer {
   private netIndex: NetIndex | null = null;
   private graph: DecodedGraphBin | null = null;
   private useDtm = true;
+  private fillEmptyTiles = false;
+  private baseIndexPromise: Promise<BaseTerrainIndex> | null = null;
+  private readonly pendingSyntheticBaseLoads = new Map<string, Promise<DecodedHeightGrid | null>>();
 
   private readonly tileRecords = new Map<string, TileStateRecord>();
   private readonly supertileRecords = new Map<string, SupertileStateRecord>();
@@ -286,6 +305,7 @@ export class TileStreamer {
       maxCacheBytes: 48 * 1024 * 1024,
     });
     this.useDtm = options.useDtm ?? true;
+    this.fillEmptyTiles = options.fillEmptyTiles ?? false;
     this.nowMs = options.nowMs ?? (() => (typeof performance !== 'undefined' ? performance.now() : Date.now()));
 
     if (!options.disableWorker && !options.fetchBytes) {
@@ -503,13 +523,30 @@ export class TileStreamer {
 
   isTileBaked(ix: number, iz: number): boolean {
     if (!this.manifest) return false;
-    return this.tileRecords.has(tileKeyOf(ix, iz));
+    const rec = this.tileRecords.get(tileKeyOf(ix, iz));
+    return Boolean(rec && !rec.synthetic);
+  }
+
+  isTileSynthetic(ix: number, iz: number): boolean {
+    if (!this.manifest) return false;
+    return Boolean(this.tileRecords.get(tileKeyOf(ix, iz))?.synthetic);
+  }
+
+  isFillEmptyTilesEnabled(): boolean {
+    return this.fillEmptyTiles;
   }
 
   isInsidePlayableArea(x: number, z: number): boolean {
     if (!this.manifest) return false;
-    const ix = Math.floor((x - this.manifest.gridOriginXZ.minX) / this.manifest.tileSize);
-    const iz = Math.floor((z - this.manifest.gridOriginXZ.minZ) / this.manifest.tileSize);
+    const m = this.manifest;
+    const ix = Math.floor((x - m.gridOriginXZ.minX) / m.tileSize);
+    const iz = Math.floor((z - m.gridOriginXZ.minZ) / m.tileSize);
+    if (this.fillEmptyTiles) {
+      const ext = MOUNTAIN_PLAYABLE_EXTEND_TILES;
+      if (ix < -ext || ix >= m.cols + ext || iz < -ext || iz >= m.rows + ext) {
+        return false;
+      }
+    }
     return this.tileRecords.has(tileKeyOf(ix, iz));
   }
 
@@ -647,23 +684,74 @@ export class TileStreamer {
   }
 
   async loadBaseIndex(): Promise<BaseTerrainIndex> {
+    if (this.baseIndex) return this.baseIndex;
+    if (this.baseIndexPromise) return this.baseIndexPromise;
     const reqId = this.nextRequestId++;
-    const res = await this.dispatchLoad({
+    const promise = this.dispatchLoad({
       type: 'load',
       requestId: reqId,
       kind: 'baseIndex',
       url: `${this.baseUrl}/base/index.json`,
-    });
-    if (res.type === 'error' || res.kind !== 'baseIndex') {
-      throw new Error(res.type === 'error' ? res.message : 'Respuesta inesperada al cargar base/index.json.');
+    })
+      .then((res) => {
+        if (res.type === 'error' || res.kind !== 'baseIndex') {
+          throw new Error(res.type === 'error' ? res.message : 'Respuesta inesperada al cargar base/index.json.');
+        }
+        this.baseIndex = res.baseIndex;
+        this.baseFileSet.clear();
+        for (let i = 0; i < res.baseIndex.files.length; i++) {
+          this.baseFileSet.add(res.baseIndex.files[i]);
+        }
+        if (this.tileRecords.size === 0) {
+          this.rebuildSpatialRecords();
+        } else {
+          this.syncBaseSupertileRecords();
+        }
+        return res.baseIndex;
+      })
+      .catch((err) => {
+        this.baseIndexPromise = null;
+        throw err;
+      });
+    this.baseIndexPromise = promise;
+    return promise;
+  }
+
+  private syncBaseSupertileRecords(): void {
+    const b = this.baseIndex;
+    if (!b) return;
+    const stSize = b.tileSize;
+    const originX = b.gridOriginXZ.minX;
+    const originZ = b.gridOriginXZ.minZ;
+    for (let i = 0; i < b.files.length; i++) {
+      const f = b.files[i];
+      const match = /^b_(\d+)_(\d+)\.bin\.gz$/.exec(f);
+      if (!match) continue;
+      const sx = Number(match[1]);
+      const sz = Number(match[2]);
+      const skey = tileKeyOf(sx, sz);
+      let stRec = this.supertileRecords.get(skey);
+      if (!stRec) {
+        const sMinX = originX + sx * stSize;
+        const sMinZ = originZ + sz * stSize;
+        stRec = {
+          key: skey,
+          sx,
+          sz,
+          minX: sMinX,
+          maxX: sMinX + stSize,
+          minZ: sMinZ,
+          maxZ: sMinZ + stSize,
+          ring: 'none',
+          hasLod: false,
+          hasBase: true,
+          lastPriority: Infinity,
+        };
+        this.supertileRecords.set(skey, stRec);
+      } else {
+        stRec.hasBase = true;
+      }
     }
-    this.baseIndex = res.baseIndex;
-    this.baseFileSet.clear();
-    for (let i = 0; i < res.baseIndex.files.length; i++) {
-      this.baseFileSet.add(res.baseIndex.files[i]);
-    }
-    this.rebuildSpatialRecords();
-    return res.baseIndex;
   }
 
   async loadNetIndex(): Promise<NetIndex | null> {
@@ -838,6 +926,53 @@ export class TileStreamer {
           this.supertileRecords.set(skey, stRec);
         } else {
           stRec.hasLod = true;
+        }
+      }
+
+      if (this.fillEmptyTiles) {
+        const minIx = -MOUNTAIN_RING_TILES;
+        const maxIx = m.cols + MOUNTAIN_RING_TILES;
+        const minIz = -MOUNTAIN_RING_TILES;
+        const maxIz = m.rows + MOUNTAIN_RING_TILES;
+        for (let iz = minIz; iz < maxIz; iz++) {
+          for (let ix = minIx; ix < maxIx; ix++) {
+            const key = tileKeyOf(ix, iz);
+            if (this.tileRecords.has(key)) continue;
+            const minX = originX + ix * tileSize;
+            const minZ = originZ + iz * tileSize;
+            this.tileRecords.set(key, {
+              key,
+              ix,
+              iz,
+              minX,
+              maxX: minX + tileSize,
+              minZ,
+              maxZ: minZ + tileSize,
+              ring: 'none',
+              lastPriority: Infinity,
+              synthetic: true,
+            });
+            const sx = Math.floor(ix / SUPERTILE_TILES);
+            const sz = Math.floor(iz / SUPERTILE_TILES);
+            const skey = tileKeyOf(sx, sz);
+            if (!this.supertileRecords.has(skey)) {
+              const sMinX = originX + sx * stSize;
+              const sMinZ = originZ + sz * stSize;
+              this.supertileRecords.set(skey, {
+                key: skey,
+                sx,
+                sz,
+                minX: sMinX,
+                maxX: sMinX + stSize,
+                minZ: sMinZ,
+                maxZ: sMinZ + stSize,
+                ring: 'none',
+                hasLod: false,
+                hasBase: this.baseFileSet.has(`b_${skey}.bin.gz`),
+                lastPriority: Infinity,
+              });
+            }
+          }
         }
       }
     }
@@ -1125,6 +1260,23 @@ export class TileStreamer {
       this.inFlightByTask.set(task.taskKey, inFlight);
       this.inFlightById.set(requestId, inFlight);
 
+      const rec =
+        task.resourceKind === 'height' || task.resourceKind === 'tile'
+          ? this.tileRecords.get(task.key)
+          : undefined;
+      if (rec?.synthetic && (task.resourceKind === 'height' || task.resourceKind === 'tile')) {
+        inFlight.promise = this.runSyntheticTask(task, rec).finally(() => {
+          this.inFlightByTask.delete(task.taskKey);
+          this.inFlightById.delete(requestId);
+          if (!this.disposed) {
+            this.loadCount++;
+            this.enforceCacheBudget();
+            this.pumpQueue();
+          }
+        });
+        continue;
+      }
+
       inFlight.promise = this.dispatchLoad(task.request).then(async (res) => {
         if (this.disposed) {
           this.inFlightByTask.delete(task.taskKey);
@@ -1196,6 +1348,208 @@ export class TileStreamer {
         this.enforceCacheBudget();
         this.pumpQueue();
       });
+    }
+  }
+
+  private async ensureBaseLoadedForSynthetic(skey: string): Promise<DecodedHeightGrid | null> {
+    const cached = this.baseCache.get(skey);
+    if (cached) {
+      cached.lastAccessSeq = ++this.accessSeq;
+      return cached.value;
+    }
+    if (!this.baseIndex && !this.disposed) {
+      await this.loadBaseIndex().catch(() => null);
+      if (this.disposed) return null;
+      const afterIndexCached = this.baseCache.get(skey);
+      if (afterIndexCached) {
+        afterIndexCached.lastAccessSeq = ++this.accessSeq;
+        return afterIndexCached.value;
+      }
+    }
+    const existing = this.pendingSyntheticBaseLoads.get(skey);
+    if (existing) return existing;
+    if (!this.baseIndex || !this.baseFileSet.has(`b_${skey}.bin.gz`)) {
+      return null;
+    }
+    const requestId = this.nextRequestId++;
+    const p = this.dispatchLoad({
+      type: 'load',
+      requestId,
+      kind: 'base',
+      key: skey,
+      url: `${this.baseUrl}/base/b_${skey}.bin.gz`,
+      samplesPerSide: this.baseIndex.samplesPerSide,
+      heightBase: this.baseIndex.heightBase,
+    })
+      .then((res) => {
+        if (this.disposed) return null;
+        if (res.type === 'ok' && res.kind === 'base') {
+          const seq = ++this.accessSeq;
+          this.setCacheEntry(this.baseCache, skey, res.grid, estimateHeightGridBytes(res.grid), seq);
+          this.callbacks.onBaseLoaded?.(skey, res.grid);
+          return res.grid;
+        }
+        return null;
+      })
+      .catch(() => null)
+      .finally(() => {
+        this.pendingSyntheticBaseLoads.delete(skey);
+      });
+    this.pendingSyntheticBaseLoads.set(skey, p);
+    return p;
+  }
+
+  private getLoadedNeighborGridsForSynthetic(ix: number, iz: number): ProceduralNeighborGrids {
+    const m = this.manifest;
+    const isSelfOuter = m ? isOuterMountainRingTile(ix, iz, m) : false;
+    const pick = (nx: number, nz: number): DecodedHeightGrid | null => {
+      // Never allow an outer mountain-ring tile to pull/warp an interior core tile vertically.
+      if (m && !isSelfOuter && isOuterMountainRingTile(nx, nz, m)) return null;
+      return this.heightCache.get(tileKeyOf(nx, nz))?.value ?? null;
+    };
+    return {
+      north: pick(ix, iz - 1),
+      south: pick(ix, iz + 1),
+      west: pick(ix - 1, iz),
+      east: pick(ix + 1, iz),
+    };
+  }
+
+  private sampleCoreBorderBaseY(fx: number, fz: number): number | null {
+    const m = this.manifest;
+    if (!m) return null;
+    const cIx = Math.max(0, Math.min(m.cols - 1, Math.floor(fx)));
+    const cIz = Math.max(0, Math.min(m.rows - 1, Math.floor(fz)));
+    const worldX = m.gridOriginXZ.minX + fx * m.tileSize;
+    const worldZ = m.gridOriginXZ.minZ + fz * m.tileSize;
+
+    // 1. Exact fine 4 m tile height grid if already loaded at the core border
+    const hEntry = this.heightCache.get(tileKeyOf(cIx, cIz));
+    if (hEntry) {
+      const grid = hEntry.value;
+      const minX = m.gridOriginXZ.minX + cIx * m.tileSize;
+      const minZ = m.gridOriginXZ.minZ + cIz * m.tileSize;
+      return sampleHeightGridBilinear(
+        grid.heightsY,
+        minX,
+        minZ,
+        grid.samplesPerSide,
+        grid.samplesPerSide,
+        m.heightSpacing,
+        worldX,
+        worldZ
+      );
+    }
+
+    // 2. Real 20 m base terrain supertile covering the clamped core border point
+    const b = this.baseIndex;
+    if (b) {
+      const sx = Math.floor(cIx / SUPERTILE_TILES);
+      const sz = Math.floor(cIz / SUPERTILE_TILES);
+      const bEntry = this.baseCache.get(tileKeyOf(sx, sz));
+      if (bEntry) {
+        const grid = bEntry.value;
+        const minX = b.gridOriginXZ.minX + sx * b.tileSize;
+        const minZ = b.gridOriginXZ.minZ + sz * b.tileSize;
+        return sampleHeightGridBilinear(
+          grid.heightsY,
+          minX,
+          minZ,
+          grid.samplesPerSide,
+          grid.samplesPerSide,
+          b.spacing,
+          worldX,
+          worldZ
+        );
+      }
+    }
+    return null;
+  }
+
+  private getLoadedNeighborTilesForSynthetic(ix: number, iz: number): ProceduralNeighborTiles {
+    return {
+      north: this.tileCache.get(tileKeyOf(ix, iz - 1))?.value ?? null,
+      south: this.tileCache.get(tileKeyOf(ix, iz + 1))?.value ?? null,
+      west: this.tileCache.get(tileKeyOf(ix - 1, iz))?.value ?? null,
+      east: this.tileCache.get(tileKeyOf(ix + 1, iz))?.value ?? null,
+      nw: this.tileCache.get(tileKeyOf(ix - 1, iz - 1))?.value ?? null,
+      ne: this.tileCache.get(tileKeyOf(ix + 1, iz - 1))?.value ?? null,
+      sw: this.tileCache.get(tileKeyOf(ix - 1, iz + 1))?.value ?? null,
+      se: this.tileCache.get(tileKeyOf(ix + 1, iz + 1))?.value ?? null,
+    };
+  }
+
+  private async runSyntheticTask(task: PendingTask, rec: TileStateRecord): Promise<void> {
+    const manifest = this.manifest;
+    if (!manifest || this.disposed) return;
+    const { ix, iz, key } = rec;
+    const sx = Math.floor(ix / SUPERTILE_TILES);
+    const sz = Math.floor(iz / SUPERTILE_TILES);
+    const skey = tileKeyOf(sx, sz);
+
+    let grid = this.heightCache.get(key)?.value ?? null;
+    if (!grid) {
+      let baseGrid = await this.ensureBaseLoadedForSynthetic(skey);
+      if (this.disposed) return;
+      // For outer mountain-ring tiles (no own b_sx_sz supertile), preload every real
+      // interior border supertile touched by this tile's clamped [ix, ix+1] × [iz, iz+1]
+      // corners so outer foothills NEVER fall back to distant IDW heights at supertile
+      // boundaries (e.g. fz=64 between b_9_15 and b_9_16) regardless of load order.
+      if (!baseGrid && isOuterMountainRingTile(ix, iz, manifest)) {
+        const minCIx = Math.max(0, Math.min(manifest.cols - 1, ix));
+        const maxCIx = Math.max(0, Math.min(manifest.cols - 1, ix + 1));
+        const minCIz = Math.max(0, Math.min(manifest.rows - 1, iz));
+        const maxCIz = Math.max(0, Math.min(manifest.rows - 1, iz + 1));
+        const minSx = Math.floor(minCIx / SUPERTILE_TILES);
+        const maxSx = Math.floor(maxCIx / SUPERTILE_TILES);
+        const minSz = Math.floor(minCIz / SUPERTILE_TILES);
+        const maxSz = Math.floor(maxCIz / SUPERTILE_TILES);
+        const preloads: Promise<DecodedHeightGrid | null>[] = [];
+        for (let asz = minSz; asz <= maxSz; asz++) {
+          for (let asx = minSx; asx <= maxSx; asx++) {
+            const anchorSkey = tileKeyOf(asx, asz);
+            if (anchorSkey !== skey) {
+              preloads.push(this.ensureBaseLoadedForSynthetic(anchorSkey));
+            }
+          }
+        }
+        if (preloads.length > 0) {
+          await Promise.all(preloads);
+          if (this.disposed) return;
+        }
+      }
+      grid = synthesizeTileHeightGrid(
+        ix,
+        iz,
+        manifest,
+        baseGrid,
+        this.getLoadedNeighborGridsForSynthetic(ix, iz),
+        (fx, fz) => this.sampleCoreBorderBaseY(fx, fz)
+      );
+      if (!this.heightCache.has(key)) {
+        const seq = ++this.accessSeq;
+        this.setCacheEntry(this.heightCache, key, grid, estimateHeightGridBytes(grid), seq);
+        this.heightSourceHashes.set(key, `synth:v6:${key}`);
+        this.callbacks.onHeightLoaded?.(key, grid);
+        this.notifyTileWaiters();
+      } else {
+        grid = this.heightCache.get(key)!.value;
+      }
+    }
+
+    if (task.resourceKind === 'tile' && !this.tileCache.has(key) && !this.disposed) {
+      const tile = generateProceduralTileData(
+        ix,
+        iz,
+        manifest,
+        grid,
+        this.getLoadedNeighborTilesForSynthetic(ix, iz)
+      );
+      const seq = ++this.accessSeq;
+      this.setCacheEntry(this.tileCache, key, tile, estimateTilePayloadBytes(tile, 2048), seq);
+      this.tileSourceHashes.set(key, `synth:v6:${key}`);
+      this.callbacks.onTileLoaded?.(key, tile);
+      this.notifyTileWaiters();
     }
   }
 
@@ -1505,6 +1859,8 @@ export class TileStreamer {
     this.baseCache.clear();
     this.tileSourceHashes.clear();
     this.heightSourceHashes.clear();
+    this.baseIndexPromise = null;
+    this.pendingSyntheticBaseLoads.clear();
     this.tileWaiters.forEach((fn) => fn());
     this.tileWaiters.clear();
     this.cacheBytes = 0;

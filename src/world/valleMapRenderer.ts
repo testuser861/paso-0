@@ -1,3 +1,9 @@
+import {
+  estimateSyntheticTileGameY,
+  generateOverviewSyntheticRoadSegments,
+  isOuterMountainRingTile,
+  MOUNTAIN_RING_TILES,
+} from './streaming/proceduralTileGenerator';
 import type { TileData } from './streaming/types';
 import {
   buildVisibleZoneLabels,
@@ -64,6 +70,36 @@ export function getOrBakeOverviewBitmap(overview: ValleOverviewData): CachedOver
     const gridMinZ = manifest.gridOriginXZ.minZ;
     const tileWpx = tileSize * scale;
 
+    // Outer Andean mountain cordillera ring (shaded from dark foothill green to high granite peaks)
+    for (let iz = -MOUNTAIN_RING_TILES; iz < manifest.rows + MOUNTAIN_RING_TILES; iz++) {
+      const sy = (gridMinZ + iz * tileSize - minZ) * scale;
+      for (let ix = -MOUNTAIN_RING_TILES; ix < manifest.cols + MOUNTAIN_RING_TILES; ix++) {
+        if (!isOuterMountainRingTile(ix, iz, manifest)) continue;
+        const sx = (gridMinX + ix * tileSize - minX) * scale;
+        const estY = estimateSyntheticTileGameY(ix + 0.5, iz + 0.5, manifest);
+        const hNorm = Math.max(0, Math.min(1, (estY - 900) / 2100));
+        const r = Math.round(24 + hNorm * 68);
+        const g = Math.round(42 + hNorm * 52);
+        const b = Math.round(33 + hNorm * 66);
+        ctx.fillStyle = `rgb(${r},${g},${b})`;
+        ctx.fillRect(sx, sy, tileWpx + 0.8, tileWpx + 0.8);
+      }
+    }
+
+    // Synthetic full-rectangle backdrop (fills unbaked gaps seamlessly)
+    ctx.fillStyle = '#14201b';
+    ctx.beginPath();
+    for (let iz = 0; iz < manifest.rows; iz++) {
+      const sy = (gridMinZ + iz * tileSize - minZ) * scale;
+      for (let ix = 0; ix < manifest.cols; ix++) {
+        if (manifest.tiles[`${ix}_${iz}`]) continue;
+        const sx = (gridMinX + ix * tileSize - minX) * scale;
+        ctx.rect(sx, sy, tileWpx + 0.5, tileWpx + 0.5);
+      }
+    }
+    ctx.fill();
+
+    // Baked tile coverage backdrop
     ctx.fillStyle = '#161f2c';
     ctx.beginPath();
     for (let iz = 0; iz < manifest.rows; iz++) {
@@ -149,6 +185,30 @@ export function getOrBakeOverviewBitmap(overview: ValleOverviewData): CachedOver
         ctx.stroke();
       }
     }
+
+    // Connected procedural road network filling unbaked synthetic slots
+    const synthRoads = generateOverviewSyntheticRoadSegments(manifest);
+    if (synthRoads.unpaved.length > 0 || synthRoads.paved.length > 0) {
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      const strokeFlatSegs = (arr: Float32Array, color: string, widthPx: number) => {
+        if (arr.length === 0) return;
+        ctx.beginPath();
+        for (let i = 0; i < arr.length; i += 4) {
+          const x0 = (arr[i] - minX) * scale;
+          const y0 = (arr[i + 1] - minZ) * scale;
+          const x1 = (arr[i + 2] - minX) * scale;
+          const y1 = (arr[i + 3] - minZ) * scale;
+          ctx.moveTo(x0, y0);
+          ctx.lineTo(x1, y1);
+        }
+        ctx.strokeStyle = color;
+        ctx.lineWidth = widthPx;
+        ctx.stroke();
+      };
+      strokeFlatSegs(synthRoads.unpaved, 'rgba(138, 106, 67, 0.72)', 0.9);
+      strokeFlatSegs(synthRoads.paved, 'rgba(108, 123, 146, 0.85)', 1.1);
+    }
   }
 
   const baked: CachedOverviewBitmap = { canvas, minX, minZ, worldW, worldH };
@@ -178,7 +238,7 @@ export function drawTileVectorsBatched(
   const baseDz = tcz - originWorldZ;
 
   // Tile background
-  ctx.fillStyle = '#111720';
+  ctx.fillStyle = tile.isSynthetic ? '#121c18' : '#111720';
   ctx.fillRect(
     offsetX + (tcx - tileSize * 0.5 - originWorldX) * pxPerM,
     offsetY + (tcz - tileSize * 0.5 - originWorldZ) * pxPerM,
@@ -326,30 +386,41 @@ export function drawTileVectorsBatched(
     ctx.stroke();
   }
 
-  // Fill pass
+  // Fill pass (unpaved dirt roads tinted warm earth ochre)
   const maxFillClass = detailedStroke ? 5 : 4;
   for (let cls = maxFillClass; cls >= 0; cls--) {
     const indices = roadsByClass[cls];
     if (indices.length === 0) continue;
-    ctx.beginPath();
+    const pavedIdx: number[] = [];
+    const unpavedIdx: number[] = [];
     for (let j = 0; j < indices.length; j++) {
-      const pts = tile.renderRoads[indices[j]].ptsDm;
-      ctx.moveTo(
-        offsetX + (baseDx + pts[0] * 0.1) * pxPerM,
-        offsetY + (baseDz + pts[1] * 0.1) * pxPerM
-      );
-      for (let k = 2; k < pts.length - 1; k += 2) {
-        ctx.lineTo(
-          offsetX + (baseDx + pts[k] * 0.1) * pxPerM,
-          offsetY + (baseDz + pts[k + 1] * 0.1) * pxPerM
-        );
-      }
+      if (tile.renderRoads[indices[j]].unpaved) unpavedIdx.push(indices[j]);
+      else pavedIdx.push(indices[j]);
     }
-    ctx.strokeStyle = ROAD_COLORS[cls];
-    ctx.lineWidth = Math.max(0.85, classWidthsM[cls] * pxPerM);
-    ctx.stroke();
+    const drawGroup = (grp: number[], color: string) => {
+      if (grp.length === 0) return;
+      ctx.beginPath();
+      for (let j = 0; j < grp.length; j++) {
+        const pts = tile.renderRoads[grp[j]].ptsDm;
+        ctx.moveTo(
+          offsetX + (baseDx + pts[0] * 0.1) * pxPerM,
+          offsetY + (baseDz + pts[1] * 0.1) * pxPerM
+        );
+        for (let k = 2; k < pts.length - 1; k += 2) {
+          ctx.lineTo(
+            offsetX + (baseDx + pts[k] * 0.1) * pxPerM,
+            offsetY + (baseDz + pts[k + 1] * 0.1) * pxPerM
+          );
+        }
+      }
+      ctx.strokeStyle = color;
+      ctx.lineWidth = Math.max(0.85, classWidthsM[cls] * pxPerM);
+      ctx.stroke();
+    };
+    drawGroup(unpavedIdx, '#b08857');
+    drawGroup(pavedIdx, ROAD_COLORS[cls]);
 
-    if (cls === 0) {
+    if (cls === 0 && pavedIdx.length > 0) {
       ctx.save();
       ctx.setLineDash([6, 6]);
       ctx.strokeStyle = 'rgba(255, 250, 235, 0.55)';

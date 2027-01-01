@@ -127,6 +127,19 @@ export const LabCoverageMap: React.FC<LabCoverageMapProps> = ({
     ctx.fillStyle = '#0b1220';
     ctx.fillRect(0, 0, canvas.width, canvas.height);
 
+    // Subtle backdrop for synthetic fill tiles covering the full rectangle
+    ctx.fillStyle = '#172621';
+    for (let iz = 0; iz < rows; iz++) {
+      for (let ix = 0; ix < cols; ix++) {
+        ctx.fillRect(
+          ix * cellW + 0.4,
+          iz * cellH + 0.4,
+          Math.max(1, cellW - 0.8),
+          Math.max(1, cellH - 0.8)
+        );
+      }
+    }
+
     for (let i = 0; i < tileKeys.length; i++) {
       const key = tileKeys[i];
       const m = /^(-?\d+)_(-?\d+)$/.exec(key);
@@ -178,9 +191,10 @@ export const LabCoverageMap: React.FC<LabCoverageMapProps> = ({
     const v = (e.clientY - rect.top) / rect.height;
     const ix = Math.floor(u * gridDims.cols);
     const iz = Math.floor(v * gridDims.rows);
+    if (ix < 0 || ix >= gridDims.cols || iz < 0 || iz >= gridDims.rows) return null;
     const key = `${ix}_${iz}`;
     if (manifest) {
-      return manifest.tiles[key] ? key : null;
+      return key;
     }
     return cobertura.tiles[key] ? key : null;
   };
@@ -298,7 +312,9 @@ export const LabCoverageMap: React.FC<LabCoverageMapProps> = ({
           >
             {inspectedTile?.estado === 'escaneado'
               ? `Analizada${inspectedTile.gen !== null ? ` (g${inspectedTile.gen})` : ''}`
-              : 'Pendiente'}
+              : manifest && !manifest.tiles[inspectedKey]
+                ? 'Sintética'
+                : 'Pendiente'}
           </span>
         </div>
         {inspectedTile && (

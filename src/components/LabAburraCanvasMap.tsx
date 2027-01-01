@@ -36,6 +36,11 @@ import {
 } from '../world/streaming/labLocalMap';
 import type { LabPlaceCategoryId } from '../world/streaming/labMapPlaces';
 import { createPackAwareFetchBytes } from '../world/streaming/mapPacks';
+import {
+  estimateManifestIdwElevationY,
+  generateProceduralTileData,
+  synthesizeTileHeightGrid,
+} from '../world/streaming/proceduralTileGenerator';
 import { defaultFetchBytes } from '../world/streaming/tileWorker';
 import type {
   AburraManifest,
@@ -95,13 +100,21 @@ function roadStrokeStyle(
   roadClass: number,
   bridge: boolean,
   tunnel: boolean,
-  mode: LocalMapStyleId
+  mode: LocalMapStyleId,
+  unpaved?: boolean
 ): { color: string; widthFactor: number; minPx: number } {
   if (tunnel) {
     return { color: '#a78bfa', widthFactor: 0.72, minPx: 1.0 };
   }
   if (bridge) {
     return { color: '#fb923c', widthFactor: 0.95, minPx: 1.2 };
+  }
+  if (unpaved) {
+    return {
+      color: mode === 'relief' ? '#c89b60' : '#b58955',
+      widthFactor: 0.9,
+      minPx: 1.0,
+    };
   }
   if (roadClass <= 1) {
     return {
@@ -497,6 +510,30 @@ export const LabAburraCanvasMap: React.FC<LabAburraCanvasMapProps> = ({
         loadedSync = true;
         continue;
       }
+      if (!manifest.tiles[key]) {
+        const parsed = parseTileKey(key);
+        if (parsed) {
+          let synthGrid = heightCacheRef.current.get(key) ?? getLoadedHeightGridRef.current?.(key) ?? null;
+          if (!synthGrid) {
+            synthGrid = synthesizeTileHeightGrid(parsed.ix, parsed.iz, manifest, null, {
+              north: heightCacheRef.current.get(`${parsed.ix}_${parsed.iz - 1}`) ?? null,
+              south: heightCacheRef.current.get(`${parsed.ix}_${parsed.iz + 1}`) ?? null,
+              west: heightCacheRef.current.get(`${parsed.ix - 1}_${parsed.iz}`) ?? null,
+              east: heightCacheRef.current.get(`${parsed.ix + 1}_${parsed.iz}`) ?? null,
+            });
+            heightCacheRef.current.set(key, synthGrid);
+          }
+          const synthTile = generateProceduralTileData(parsed.ix, parsed.iz, manifest, synthGrid, {
+            north: cache.get(`${parsed.ix}_${parsed.iz - 1}`)?.tile ?? null,
+            south: cache.get(`${parsed.ix}_${parsed.iz + 1}`)?.tile ?? null,
+            west: cache.get(`${parsed.ix - 1}_${parsed.iz}`)?.tile ?? null,
+            east: cache.get(`${parsed.ix + 1}_${parsed.iz}`)?.tile ?? null,
+          });
+          storeTileInCache(key, synthTile);
+          loadedSync = true;
+          continue;
+        }
+      }
       if (!inFlight.has(key) && !failed.has(key)) {
         missing.push(key);
       }
@@ -556,6 +593,12 @@ export const LabAburraCanvasMap: React.FC<LabAburraCanvasMapProps> = ({
       if (inFlight.has(key) || inFlight.size >= 3) continue;
       const parsed = parseTileKey(key);
       if (!parsed) continue;
+      if (!manifest.tiles[key]) {
+        const synthGrid = synthesizeTileHeightGrid(parsed.ix, parsed.iz, manifest, null);
+        hCache.set(key, synthGrid);
+        addedSync = true;
+        continue;
+      }
       inFlight.add(key);
       const url = `${TILE_BASE_URL}/tiles/h_${parsed.ix}_${parsed.iz}.bin.gz`;
       packFetch(url)
@@ -640,11 +683,20 @@ export const LabAburraCanvasMap: React.FC<LabAburraCanvasMapProps> = ({
       for (let ix = ix0; ix <= ix1; ix++) {
         const key = `${ix}_${iz}`;
         const meta = manifest.tiles[key];
-        if (!meta) continue;
         const p = worldToScreen(ox + ix * ts, oz + iz * ts, vp);
         const wPx = ts * z;
         const hPx = ts * z;
-        ctx.fillStyle = elevationTint(meta.minY, valleyRange.minY, valleyRange.maxY);
+        if (meta) {
+          ctx.fillStyle = elevationTint(meta.minY, valleyRange.minY, valleyRange.maxY);
+        } else {
+          const estY = manifest.heightBase + estimateManifestIdwElevationY(ix + 0.5, iz + 0.5, manifest);
+          const span = Math.max(100, valleyRange.maxY - valleyRange.minY);
+          const t = Math.max(0, Math.min(1, (estY - valleyRange.minY) / span));
+          const r = Math.round(16 + t * 34);
+          const g = Math.round(30 + t * 44);
+          const b = Math.round(28 + t * 18);
+          ctx.fillStyle = `rgb(${r},${g},${b})`;
+        }
         ctx.fillRect(p.x, p.y, wPx + 0.5, hPx + 0.5);
 
         if (styleMode === 'relief') {
@@ -782,7 +834,7 @@ export const LabAburraCanvasMap: React.FC<LabAburraCanvasMapProps> = ({
             if (pass === 1 && (r.roadClass > 2 || r.bridge || r.tunnel)) continue;
             if (pass === 2 && !r.bridge && !r.tunnel) continue;
 
-            const st = roadStrokeStyle(r.roadClass, r.bridge, r.tunnel, styleMode);
+            const st = roadStrokeStyle(r.roadClass, r.bridge, r.tunnel, styleMode, r.unpaved);
             const lw = Math.max(st.minPx, r.widthM * z * st.widthFactor);
             drawLineDm(r.ptsDm, cx, cz);
             ctx.setLineDash(r.tunnel ? [5, 4] : []);
@@ -848,7 +900,7 @@ export const LabAburraCanvasMap: React.FC<LabAburraCanvasMapProps> = ({
       for (let iz = iz0; iz <= iz1; iz++) {
         for (let ix = ix0; ix <= ix1; ix++) {
           const key = `${ix}_${iz}`;
-          if (!manifest.tiles[key]) continue;
+          const isSyntheticSlot = !manifest.tiles[key];
           const p = worldToScreen(ox + ix * ts, oz + iz * ts, vp);
           const s = ts * z;
           const isActive = key === activeTileKey;
@@ -866,6 +918,8 @@ export const LabAburraCanvasMap: React.FC<LabAburraCanvasMapProps> = ({
             ? '#38bdf8'
             : isEdited
             ? 'rgba(251,191,36,0.85)'
+            : isSyntheticSlot
+            ? 'rgba(134,239,172,0.16)'
             : 'rgba(148,163,184,0.22)';
           ctx.lineWidth = isActive ? 2.0 : isEdited ? 1.4 : 0.75;
           ctx.strokeRect(p.x + 0.5, p.y + 0.5, s - 1, s - 1);

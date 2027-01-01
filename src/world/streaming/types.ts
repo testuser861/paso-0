@@ -22,6 +22,8 @@ export interface RenderRoad {
   pillarsDm?: number[];
   /** Tunnel portal positions in local tile decimeters (for tunnel mouth rendering) */
   tunnelPortalsDm?: number[];
+  /** Explicit unpaved dirt/gravel road flag (overrides rurality heuristic when set) */
+  unpaved?: boolean;
 }
 
 export interface GraphEdge {
@@ -158,6 +160,8 @@ export interface TileData {
   crossings?: TileCrossing[];
   plazas?: TilePlaza[];
   boundaryGrid: BoundaryGrid;
+  /** True when this tile was procedurally synthesized to fill an unbaked rectangle slot */
+  isSynthetic?: boolean;
 }
 
 export interface ManifestRegionEntry {

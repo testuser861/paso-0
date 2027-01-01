@@ -4,6 +4,13 @@ import {
   parseAburraManifest,
 } from './streaming/aburraReaders';
 import { createPackAwareFetchBytes } from './streaming/mapPacks';
+import {
+  generateProceduralTileData,
+  isInsideExtendedMapRect,
+  isOuterMountainRingTile,
+  MOUNTAIN_RING_TILES,
+  synthesizeTileHeightGrid,
+} from './streaming/proceduralTileGenerator';
 import type { AburraManifest, DecodedGraphBin, TileData } from './streaming/types';
 import { ABURRA_REGIONS, ABURRA_VALLEY_ORIGIN } from './aburraConfig';
 
@@ -168,14 +175,15 @@ export function loadValleOverviewData(): Promise<ValleOverviewData | null> {
         // Still allow manifest-only fallback if graph.bin.gz cannot decode
       }
 
+      const ringPadM = MOUNTAIN_RING_TILES * manifest.tileSize;
       const data: ValleOverviewData = {
         manifest,
         graph,
         roadBuckets,
-        minX: manifest.gridOriginXZ.minX,
-        minZ: manifest.gridOriginXZ.minZ,
-        maxX: manifest.gridOriginXZ.minX + manifest.cols * manifest.tileSize,
-        maxZ: manifest.gridOriginXZ.minZ + manifest.rows * manifest.tileSize,
+        minX: manifest.gridOriginXZ.minX - ringPadM,
+        minZ: manifest.gridOriginXZ.minZ - ringPadM,
+        maxX: manifest.gridOriginXZ.minX + manifest.cols * manifest.tileSize + ringPadM,
+        maxZ: manifest.gridOriginXZ.minZ + manifest.rows * manifest.tileSize + ringPadM,
         metersPerDegLng,
       };
       cachedOverview = data;
@@ -213,6 +221,29 @@ export function requestValleTile(id: string): Promise<TileData | null> {
   if (hit) return Promise.resolve(hit);
   const existing = inFlightTiles.get(id);
   if (existing) return existing;
+
+  const manifest = cachedOverview?.manifest;
+  if (manifest && !manifest.tiles[id]) {
+    const sep = id.indexOf('_');
+    const ix = Number(id.slice(0, sep));
+    const iz = Number(id.slice(sep + 1));
+    if (
+      Number.isInteger(ix) &&
+      Number.isInteger(iz) &&
+      isInsideExtendedMapRect(ix, iz, manifest, MOUNTAIN_RING_TILES)
+    ) {
+      const grid = synthesizeTileHeightGrid(ix, iz, manifest, null);
+      const tile = generateProceduralTileData(ix, iz, manifest, grid, {
+        north: getCachedValleTile(`${ix}_${iz - 1}`),
+        south: getCachedValleTile(`${ix}_${iz + 1}`),
+        west: getCachedValleTile(`${ix - 1}_${iz}`),
+        east: getCachedValleTile(`${ix + 1}_${iz}`),
+      });
+      putCachedTile(id, tile);
+      return Promise.resolve(tile);
+    }
+    return Promise.resolve(null);
+  }
 
   const url = `${BASE_URL}/tiles/t_${id}.json.gz`;
   const promise = packFetchBytes(url)
@@ -439,10 +470,14 @@ export function resolveValleZoneNameAtXZ(
   const tileSize = manifest.tileSize;
   const ix = Math.floor((wx - manifest.gridOriginXZ.minX) / tileSize);
   const iz = Math.floor((wz - manifest.gridOriginXZ.minZ) / tileSize);
-  if (ix < 0 || iz < 0 || ix >= manifest.cols || iz >= manifest.rows) return null;
+  if (!isInsideExtendedMapRect(ix, iz, manifest, MOUNTAIN_RING_TILES)) return null;
   const id = `${ix}_${iz}`;
   const meta = manifest.tiles[id];
-  if (!meta) return null;
+  if (!meta) {
+    return isOuterMountainRingTile(ix, iz, manifest)
+      ? `Cordillera perimetral (tile ${id})`
+      : `Zona rural (tile ${id})`;
+  }
 
   const cached = tileCache.get(id);
   if (cached && cached.boundaryGrid && cached.boundaryGrid.cols > 0) {

@@ -352,6 +352,7 @@ export interface RetainingWallPolyline {
 export interface TileNearGeometryBundle {
   terrain: RawIndexedGeometryData;
   roads: RawNonIndexedGeometryData | null;
+  unpavedRoads?: RawNonIndexedGeometryData | null;
   footpaths?: RawNonIndexedGeometryData | null;
   intersections?: RawNonIndexedGeometryData | null;
   roadMarkings?: RawNonIndexedGeometryData | null;
@@ -411,6 +412,7 @@ export interface TileNearGeometryBundle {
 export interface TileMidGeometryBundle {
   terrain: RawIndexedGeometryData;
   roads: RawNonIndexedGeometryData | null;
+  unpavedRoads?: RawNonIndexedGeometryData | null;
   footpaths?: RawNonIndexedGeometryData | null;
   intersections?: RawNonIndexedGeometryData | null;
   roadMarkings?: RawNonIndexedGeometryData | null;

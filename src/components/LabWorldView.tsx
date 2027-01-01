@@ -85,6 +85,7 @@ export const LabWorldView: React.FC<LabWorldViewProps> = ({
     const streamer = new TileStreamer({
       baseUrl: '/maps/aburra',
       preset: 'medium',
+      fillEmptyTiles: true,
     });
 
     const world = new AburraStreamingWorld({

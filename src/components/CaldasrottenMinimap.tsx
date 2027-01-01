@@ -240,7 +240,7 @@ export const CaldasrottenMinimap: React.FC<CaldasrottenMinimapProps> = ({
               for (let k = 2; k < pts.length - 1; k += 2) {
                 ctx.lineTo(cx + (tcx + pts[k] * 0.1 - pxWorld) * pxPerM, cy + (tcz + pts[k + 1] * 0.1 - pzWorld) * pxPerM);
               }
-              ctx.strokeStyle = fill;
+              ctx.strokeStyle = r.unpaved ? '#a68255' : fill;
               ctx.lineWidth = Math.max(1.2, r.widthM * pxPerM);
               ctx.stroke();
               if (cls === 0) {
