@@ -3,9 +3,15 @@ import fs from 'node:fs';
 import test from 'node:test';
 import * as THREE from 'three';
 import { TileStreamer } from '../world/streaming/TileStreamer';
+import {
+  generateProceduralTileData,
+  synthesizeTileHeightGrid,
+} from '../world/streaming/proceduralTileGenerator';
+import type { AburraManifest } from '../world/streaming/types';
 import { AburraStreamingWorld } from './AburraStreamingWorld';
 import { createAburraPropGeometries } from './aburraPropModels';
 import type { AburraMaterialBundle } from './aburraWorldMaterials';
+import { TreeSystem } from './trees/TreeSystem';
 
 function makeHeadlessMaterials(): AburraMaterialBundle {
   const mat = new THREE.MeshBasicMaterial();
@@ -235,3 +241,85 @@ test('scheduleAsyncTileBuild replaces stale readyToUploadQueue entry when bypass
   world.dispose();
   materials.dispose();
 });
+
+test('mid->near upgrade and near->near rebuild preserve registered TreeSystem trees', () => {
+  if (!fs.existsSync('public/maps/aburra/manifest.json')) return;
+  const manifest = JSON.parse(
+    fs.readFileSync('public/maps/aburra/manifest.json', 'utf8')
+  ) as AburraManifest;
+
+  const key = '-1_63';
+  const grid = synthesizeTileHeightGrid(-1, 63, manifest, null, {});
+  const tile = generateProceduralTileData(-1, 63, manifest, grid, {});
+  assert.ok((tile.trees?.length ?? 0) > 100, 'Expected lush trees on outer mountain tile -1_63');
+
+  const streamer = {
+    getManifest: () => manifest,
+    getTile: (k: string) => (k === key ? tile : null),
+    getHeightGrid: (k: string) => (k === key ? grid : null),
+    getBaseGrid: () => null,
+    getGraph: () => null,
+    getActiveNearKeys: () => [],
+    getActiveMidKeys: () => [],
+    getActiveFarKeys: () => [],
+    heightAt: () => null,
+    isInsidePlayableArea: () => true,
+    isPositionReady: () => true,
+    getStats: () => ({
+      nearCount: 0,
+      midCount: 0,
+      farCount: 0,
+      cachedTiles: 1,
+      cacheBytes: 0,
+      maxCacheBytes: 1024,
+      inFlightCount: 0,
+    }),
+  } as unknown as TileStreamer;
+
+  const scene = new THREE.Scene();
+  const materials = makeHeadlessMaterials();
+  const world = new AburraStreamingWorld({
+    scene,
+    streamer,
+    materials,
+    useGeometryWorkers: false,
+    geometryCache: null,
+  });
+  const ts = new TreeSystem({ renderer: null, maxAnisotropy: 1 });
+  world.attachTreeSystem(ts, true);
+
+  // 1) Mount as mid (distant ring)
+  assert.equal(world.mountTile(key, 'mid'), true);
+  const midRange = ts.getTileLod2Range(key);
+  assert.ok(midRange && midRange.count === tile.trees!.length, 'Expected mid mount to register trees');
+  const midCount = ts.getStats().registeredTrees;
+
+  // 2) Upgrade mid -> near (player approaches the mountain tile)
+  assert.equal(world.mountTile(key, 'near'), true);
+  const nearRange = ts.getTileLod2Range(key);
+  assert.ok(nearRange && nearRange.count === midCount, 'Expected mid->near upgrade to keep trees registered');
+  assert.equal(ts.getStats().registeredTrees, midCount);
+
+  // 3) Rebuild near -> near (e.g. cardinal neighbor arrived)
+  assert.equal(world.mountTile(key, 'near'), true);
+  const rebuildRange = ts.getTileLod2Range(key);
+  assert.ok(rebuildRange && rebuildRange.count === midCount, 'Expected near->near rebuild to keep trees registered');
+  assert.equal(ts.getStats().registeredTrees, midCount);
+
+  // 4) Close-up camera must classify LOD0/LOD1 instances (never empty)
+  const sampleTree = tile.trees![0];
+  const wx = tile.centerX + sampleTree.ptsDm[0] * 0.1;
+  const wz = tile.centerZ + sampleTree.ptsDm[1] * 0.1;
+  const wy = grid.heightsY[Math.floor(grid.heightsY.length / 2)];
+  const cam = new THREE.PerspectiveCamera(58, 16 / 9, 0.5, 5000);
+  cam.position.set(wx, wy + 10, wz + 20);
+  cam.lookAt(wx, wy + 5, wz);
+  cam.updateMatrixWorld(true);
+  ts.update(cam, 1000, true);
+  const st = ts.getStats();
+  assert.ok(st.lod0Count + st.lod1Count > 0, `Expected close-up LOD0/LOD1 trees, got lod0=${st.lod0Count} lod1=${st.lod1Count}`);
+
+  world.dispose();
+  materials.dispose();
+});
+

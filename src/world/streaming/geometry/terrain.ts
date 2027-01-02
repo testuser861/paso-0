@@ -700,24 +700,24 @@ export function sampleTerrainVertexColor(gameY: number, isUrban: boolean): [numb
   let g = lerp(baseG, 0.412, hNorm * 0.72);
   let b = lerp(baseB, 0.212, hNorm * 0.72);
 
-  // High-altitude Andean cordillera bands (only affects towering peaks above ~3,050 m s.n.m.)
-  if (gameY > 1650) {
-    const paramo = clamp01((gameY - 1650) / 480);
-    r = lerp(r, 0.33, paramo * 0.62);
-    g = lerp(g, 0.36, paramo * 0.58);
-    b = lerp(b, 0.23, paramo * 0.58);
+  // High-altitude Andean cloud-forest canopy bands (keeps distant boundary peaks lushly forested)
+  if (gameY > 1450) {
+    const cloudForest = clamp01((gameY - 1450) / 520);
+    r = lerp(r, 0.145, cloudForest * 0.68);
+    g = lerp(g, 0.305, cloudForest * 0.65);
+    b = lerp(b, 0.145, cloudForest * 0.62);
   }
   if (gameY > 2050) {
-    const rock = clamp01((gameY - 2050) / 520);
-    r = lerp(r, 0.39, rock * 0.88);
-    g = lerp(g, 0.38, rock * 0.88);
-    b = lerp(b, 0.37, rock * 0.88);
+    const upperCanopy = clamp01((gameY - 2050) / 560);
+    r = lerp(r, 0.115, upperCanopy * 0.72);
+    g = lerp(g, 0.255, upperCanopy * 0.68);
+    b = lerp(b, 0.125, upperCanopy * 0.65);
   }
   if (gameY > 2580) {
-    const crest = clamp01((gameY - 2580) / 460);
-    r = lerp(r, 0.56, crest * 0.65);
-    g = lerp(g, 0.57, crest * 0.65);
-    b = lerp(b, 0.60, crest * 0.65);
+    const crest = clamp01((gameY - 2580) / 500);
+    r = lerp(r, 0.135, crest * 0.55);
+    g = lerp(g, 0.235, crest * 0.55);
+    b = lerp(b, 0.155, crest * 0.55);
   }
 
   const ao = 0.88 + hNorm * 0.1;

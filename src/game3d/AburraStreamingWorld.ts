@@ -2297,10 +2297,6 @@ export class AburraStreamingWorld {
         tileIsParkMask = computeIsParkMask(tileTrees, tile.green);
       }
 
-      if (this.treeSystem && tileTrees.length > 0) {
-        this.treeSystem.registerTile(key, tile.centerX, tile.centerZ, tileTrees, tileIsParkMask);
-      }
-
       if (!includeStreetFurniture) return;
 
       if (props.streetLamps.length > 0 && this.materials.iron && this.materials.lampBulb) {
@@ -3257,6 +3253,9 @@ export class AburraStreamingWorld {
         this.attachPlantaUnificadaDebug(rig);
       }
       this.tileRigs.set(key, rig);
+      if (this.treeSystem && tileTrees.length > 0) {
+        this.treeSystem.registerTile(key, tile.centerX, tile.centerZ, tileTrees, tileIsParkMask);
+      }
       if (tileStreetLamps.length > 0) {
         this.streetLampCacheDirty = true;
         this.lampSpatialIndex.registerTile(key, knockableLamps);
@@ -4819,6 +4818,7 @@ export class AburraStreamingWorld {
     }
     this.treeSystem = treeSystem;
     this.ownsTreeSystem = owns;
+    treeSystem.root.visible = this.labTreesVisible;
     this.rootGroup.add(treeSystem.root);
 
     this.tileRigs.forEach((rig) => {

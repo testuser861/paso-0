@@ -17,6 +17,8 @@ import {
   clampToMountainCordillera,
   getMountainCordilleraBoundsXZ,
 } from './playableBoundary';
+import { buildTilePropPlacements } from './geometry/propsAndBuildings';
+import { sampleTerrainVertexColor } from './geometry/terrain';
 import type { AburraManifest, DecodedHeightGrid, TileData } from './types';
 
 function makeRealStyleManifest(): AburraManifest {
@@ -129,6 +131,13 @@ const hasWestBorderStitch = synthA.renderRoads.some((r) => {
   });
 });
 assert.ok(hasWestBorderStitch, 'expected road stitched seamlessly to west neighbor endpoint');
+// Verify no repetitive diagonal cross-arm dead-end stubs were emitted on urban/suburban tile
+for (const r of synthA.renderRoads) {
+  assert.ok(
+    !r.name.startsWith('Calle ') && !r.name.startsWith('Carrera '),
+    `unexpected diagonal cross-arm stub "${r.name}"`
+  );
+}
 
 // 3. Rural/wilderness corner generates unpaved roads and sparse/no buildings
 const farCornerGrid = makeBaseGrid(126, 900, 0.32);
@@ -254,10 +263,53 @@ if (fs.existsSync(manifestPath)) {
     deg4 / Math.max(1, roadTileCount) < 0.2,
     `expected rare 4-way intersections (<20%), got deg4=${deg4}/${roadTileCount}`
   );
+  assert.equal(deg1, 0, `expected zero dangling dead-end synthetic road stubs, got deg1=${deg1}`);
   assert.ok(
     (deg1 + deg2) / Math.max(1, roadTileCount) > 0.6,
-    `expected predominantly degree 1/2 organic roads (>60%), got (${deg1}+${deg2})/${roadTileCount}`
+    `expected predominantly degree 2 organic corridors (>60%), got (${deg1}+${deg2})/${roadTileCount}`
   );
+
+  // Verify zero synthetic road components are disconnected from baked road anchors
+  const gCols = roadGraph.cols;
+  const gRows = roadGraph.rows;
+  const gIdx = (x: number, z: number) => z * gCols + x;
+  const gVis = new Uint8Array(gCols * gRows);
+  let disconnectedComps = 0;
+  for (let gz = 0; gz < gRows; gz++) {
+    for (let gx = 0; gx < gCols; gx++) {
+      if (realManifest.tiles[`${gx}_${gz}`]) continue;
+      const gid = gIdx(gx, gz);
+      if (roadGraph.edgeMask[gid] === 0 || gVis[gid]) continue;
+      const q = [gid];
+      gVis[gid] = 1;
+      let touchesBaked = false;
+      for (let h = 0; h < q.length; h++) {
+        const cur = q[h];
+        const cx = cur % gCols;
+        const cz = (cur - cx) / gCols;
+        const m = roadGraph.edgeMask[cur];
+        const checkN = (nx: number, nz: number) => {
+          if (nx < 0 || nx >= gCols || nz < 0 || nz >= gRows) return;
+          const bEnt = realManifest.tiles[`${nx}_${nz}`];
+          if (bEnt) {
+            if (bEnt.roads > 0) touchesBaked = true;
+            return;
+          }
+          const nid = gIdx(nx, nz);
+          if (!gVis[nid] && roadGraph.edgeMask[nid]) {
+            gVis[nid] = 1;
+            q.push(nid);
+          }
+        };
+        if (m & 1) checkN(cx, cz - 1);
+        if (m & 2) checkN(cx, cz + 1);
+        if (m & 4) checkN(cx - 1, cz);
+        if (m & 8) checkN(cx + 1, cz);
+      }
+      if (!touchesBaked) disconnectedComps++;
+    }
+  }
+  assert.equal(disconnectedComps, 0, `expected 0 disconnected synthetic road components, got ${disconnectedComps}`);
 
   const hasMatchingEastWest = (west: TileData, east: TileData): boolean => {
     for (const rw of west.renderRoads) {
@@ -352,10 +404,28 @@ if (fs.existsSync(manifestPath)) {
       `${label} cordillera crest must tower above valley (got ${g.maxGameY.toFixed(1)}m gameY)`
     );
   }
-  const nPeakTile = generateProceduralTileData(20, -MOUNTAIN_RING_TILES, realManifest, nPeakGrid);
-  assert.equal(nPeakTile.renderRoads.length, 0, 'outer mountain crest tile must have 0 roads');
-  assert.equal(nPeakTile.buildings.length, 0, 'outer mountain crest tile must have 0 buildings');
-  assert.equal(nPeakTile.trees?.length ?? 0, 0, 'high alpine peak above treeline must have 0 trees');
+  for (const [label, ix, iz, g] of [
+    ['N', 20, -MOUNTAIN_RING_TILES, nPeakGrid],
+    ['S', 20, realManifest.rows + MOUNTAIN_RING_TILES - 1, sPeakGrid],
+    ['W', -MOUNTAIN_RING_TILES, 36, wPeakGrid],
+    ['E', realManifest.cols + MOUNTAIN_RING_TILES - 1, 36, ePeakGrid],
+  ] as const) {
+    const peakTile = generateProceduralTileData(ix, iz, realManifest, g);
+    assert.equal(peakTile.renderRoads.length, 0, `${label} outer mountain crest tile must have 0 roads`);
+    assert.equal(peakTile.buildings.length, 0, `${label} outer mountain crest tile must have 0 buildings`);
+    assert.ok(
+      (peakTile.trees?.length ?? 0) >= 300,
+      `${label} outer mountain crest must be densely forested (>=300 trees), got ${peakTile.trees?.length ?? 0}`
+    );
+    const props = buildTilePropPlacements(peakTile, g, realManifest.tileSize);
+    assert.ok(props.trees.length >= 300, `${label} mountain prop placements must keep all lush trees`);
+    const palmCount = props.trees.filter((t) => t.isPalm).length;
+    assert.equal(palmCount, 0, `${label} high mountain forest must have 0 tropical palms, got ${palmCount}`);
+  }
+  for (const gy of [1800, 2200, 2800]) {
+    const [cr, cg, cb] = sampleTerrainVertexColor(gy, false);
+    assert.ok(cg > cr && cg > cb, `distant high mountain terrain at gameY=${gy} must stay lush green (${cr.toFixed(2)},${cg.toFixed(2)},${cb.toFixed(2)})`);
+  }
 
   // Verify no active synthetic road tile sits above ROAD_MAX_ALTITUDE_MASL
   let highRoadTiles = 0;

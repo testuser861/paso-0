@@ -350,10 +350,14 @@ test('Valle never builds legacyTreeMeshes before or after TreeSystem attaches, a
   });
   assert.equal(foundLegacy, false, 'Must NEVER create legacy trees-trunks or trees-crowns meshes in Valle');
 
-  // Attach TreeSystem afterward -> all stored trees register immediately
+  // Attach TreeSystem afterward while Lab trees are hidden -> root stays hidden until shown again
+  world.setTreesVisible(false);
   const ts = new TreeSystem({ renderer: null, maxAnisotropy: 1 });
   world.attachTreeSystem(ts, true);
   assert.ok(ts.getStats().registeredTrees > 0, 'Trees stored before attachTreeSystem must register when attached');
+  assert.equal(ts.root.visible, false, 'attachTreeSystem must preserve prior setTreesVisible(false)');
+  world.setTreesVisible(true);
+  assert.equal(ts.root.visible, true, 'setTreesVisible(true) must restore TreeSystem visibility');
 
   // Mount another tile with TreeSystem already attached -> still zero legacy meshes
   assert.equal(world.mountTile(tileKeys[0], 'mid'), true);

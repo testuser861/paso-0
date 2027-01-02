@@ -12,6 +12,7 @@ import {
   resolveBuildingDetailCullDistM,
   resolveMicroDetailCullDistM,
 } from '../game3d/aburraPerf';
+import { createTreeSystemAsync } from '../game3d/trees/TreeSystem';
 
 interface LabWorldViewProps {
   initialTileKey?: string;
@@ -98,6 +99,72 @@ export const LabWorldView: React.FC<LabWorldViewProps> = ({
       useGeometryWorkers: true,
     });
 
+    const treeSunDir = new THREE.Vector3().copy(sun.position).normalize();
+    const treeAmbientZero = new THREE.Color(0, 0, 0);
+    const treeFogFallback = new THREE.Color(0xb9d6ee);
+    const syncLabTreeEnv = (timeSec: number, camPos: THREE.Vector3 = camera.position) => {
+      const ts = world.getTreeSystem();
+      if (!ts) return;
+      let fogMode: 0 | 1 | 2 = 0;
+      let fogNear = 650;
+      let fogFar = 2200;
+      let fogDensity = 0;
+      const fogColor = treeFogFallback;
+      if (scene.fog instanceof THREE.Fog) {
+        fogMode = 1;
+        fogColor.copy(scene.fog.color);
+        fogNear = scene.fog.near;
+        fogFar = scene.fog.far;
+      } else if (scene.fog instanceof THREE.FogExp2) {
+        fogMode = 2;
+        fogColor.copy(scene.fog.color);
+        fogDensity = scene.fog.density;
+        fogNear = 0;
+        fogFar = Math.max(400, 1.8 / Math.max(0.0001, scene.fog.density));
+      } else {
+        fogMode = 0;
+        fogColor.setHex(0xb9d6ee);
+      }
+      ts.updateEnvironment({
+        timeSec,
+        windStrength: 0.35,
+        sunDir: treeSunDir,
+        sunColor: sun.color,
+        sunIntensity: sun.intensity,
+        hemiSkyColor: hemi.color,
+        hemiGroundColor: hemi.groundColor,
+        hemiIntensity: hemi.intensity,
+        ambientColor: treeAmbientZero,
+        ambientIntensity: 0,
+        fogColor,
+        fogNear,
+        fogFar,
+        fogDensity,
+        fogMode,
+        nightBlend: 0,
+        cameraPos: camPos,
+      });
+    };
+
+    // Build and attach the procedural TreeSystem in parallel so all Lab Mode tiles show trees
+    const treeSystemPromise = createTreeSystemAsync({
+      renderer,
+      maxAnisotropy: maxAniso,
+    })
+      .then((ts) => {
+        if (disposed) {
+          ts.dispose();
+          return;
+        }
+        world.attachTreeSystem(ts, true);
+        ts.setShadowsEnabled(false);
+        syncLabTreeEnv(performance.now() * 0.001);
+        world.updateTrees(camera, performance.now());
+      })
+      .catch((err) => {
+        console.warn('[Lab] No se pudo inicializar TreeSystem:', err);
+      });
+
     const hostAdapter: LabHostAdapter = {
       streamer,
       world,
@@ -112,6 +179,9 @@ export const LabWorldView: React.FC<LabWorldViewProps> = ({
       focusAndLoadTileWithNeighbors: (key) => world.focusAndLoadTileWithNeighbors(key),
       getActiveCamera: () => camera,
       renderDiagnosticFrame: () => {
+        const now = performance.now();
+        syncLabTreeEnv(now * 0.001, camera.position);
+        world.updateTrees(camera, now);
         renderer.render(scene, camera);
         return renderer.domElement;
       },
@@ -137,13 +207,19 @@ export const LabWorldView: React.FC<LabWorldViewProps> = ({
         if (!snapCtx) return null;
 
         try {
+          const now = performance.now();
           scene.fog = null;
+          syncLabTreeEnv(now * 0.001, ortho.position);
+          world.updateTrees(ortho, now);
           renderer.setPixelRatio(1);
           renderer.setSize(sizePx, sizePx, false);
           renderer.render(scene, ortho);
           snapCtx.drawImage(renderer.domElement, 0, 0, sizePx, sizePx);
         } finally {
+          const now = performance.now();
           scene.fog = prevFog;
+          syncLabTreeEnv(now * 0.001, camera.position);
+          world.updateTrees(camera, now);
           renderer.setPixelRatio(prevPixelRatio);
           renderer.setSize(prevSize.x, prevSize.y, false);
           renderer.render(scene, camera);
@@ -252,6 +328,11 @@ export const LabWorldView: React.FC<LabWorldViewProps> = ({
         }
 
         await controller.enter(center.centerX, center.centerZ);
+        await treeSystemPromise;
+        if (disposed) return;
+        const nowBoot = performance.now();
+        syncLabTreeEnv(nowBoot * 0.001, camera.position);
+        world.updateTrees(camera, nowBoot);
         if (!disposed) setLoadingLabel('');
       } catch (err) {
         if (!disposed) {
@@ -307,6 +388,8 @@ export const LabWorldView: React.FC<LabWorldViewProps> = ({
           buildingDetailCullDistM
         );
       }
+      syncLabTreeEnv(now * 0.001, camera.position);
+      world.updateTrees(camera, now);
       renderer.render(scene, camera);
     };
     rafId = requestAnimationFrame(tick);

@@ -66,9 +66,9 @@ export const ROAD_MAX_ALTITUDE_MASL = 2900;
 export const ROAD_MAX_SLOPE = 0.44;
 /** Elevation cutoff (m s.n.m.) for placing synthetic houses/fincas. */
 export const BUILDING_MAX_ALTITUDE_MASL = 2720;
-/** Andean treeline start / end elevations (m s.n.m.). */
-export const TREELINE_START_MASL = 2950;
-export const TREELINE_END_MASL = 3350;
+/** Andean treeline start / end elevations (m s.n.m.) kept above boundary crests for lush forested peaks. */
+export const TREELINE_START_MASL = 4350;
+export const TREELINE_END_MASL = 4750;
 /** Ceiling below outer cordillera peaks (3,880–4,340 m s.n.m.) so aircraft cannot fly over the boundary. */
 export const MAX_FLIGHT_ALTITUDE_MASL = 3750;
 /** Safe upper bound for gameY stored in Int16 decimeters (`32767 / 10 = 3276.7 m`). */
@@ -1237,7 +1237,119 @@ export function getSyntheticRoadGraph(manifest: AburraManifest): SyntheticRoadGr
     }
   }
 
-  // Pass 3: Sparse organic loop edges (strictly avoiding 2x2 boxes and 4-way checkerboards in rural zones)
+  const removeUndirectedEdge = (ax: number, az: number, bx: number, bz: number): void => {
+    const a = idx(ax, az);
+    const b = idx(bx, bz);
+    if (bx === ax + 1 && bz === az) {
+      edgeMask[a] &= ~BIT_E;
+      edgeMask[b] &= ~BIT_W;
+    } else if (bx === ax - 1 && bz === az) {
+      edgeMask[a] &= ~BIT_W;
+      edgeMask[b] &= ~BIT_E;
+    } else if (bz === az + 1 && bx === ax) {
+      edgeMask[a] &= ~BIT_S;
+      edgeMask[b] &= ~BIT_N;
+    } else if (bz === az - 1 && bx === ax) {
+      edgeMask[a] &= ~BIT_N;
+      edgeMask[b] &= ~BIT_S;
+    }
+  };
+
+  // BFS shortest path distance over currently connected synthetic/baked edges (capped at maxHops).
+  // Used to form large irregular winding mountain loops instead of tight 2x2 boxes or repeated patterns.
+  const shortestPathAtLeast = (startId: number, goalId: number, minHops: number): boolean => {
+    if (startId === goalId) return false;
+    const seen = new Uint8Array(total);
+    const qId: number[] = [startId];
+    const qD: number[] = [0];
+    seen[startId] = 1;
+    let head = 0;
+    while (head < qId.length) {
+      const cur = qId[head];
+      const d = qD[head];
+      head++;
+      if (d >= minHops - 1) continue;
+      const cx = cur % cols;
+      const cz = (cur - cx) / cols;
+      const m = edgeMask[cur];
+      const tryNext = (nx: number, nz: number) => {
+        const nid = idx(nx, nz);
+        if (nid === goalId) return true;
+        if (seen[nid]) return false;
+        // Baked tiles act as a unified road anchor for loop distance checks
+        if (isBaked[nid]) return false;
+        seen[nid] = 1;
+        qId.push(nid);
+        qD.push(d + 1);
+        return false;
+      };
+      if ((m & BIT_N) && cz > 0 && tryNext(cx, cz - 1)) return false;
+      if ((m & BIT_S) && cz + 1 < rows && tryNext(cx, cz + 1)) return false;
+      if ((m & BIT_W) && cx > 0 && tryNext(cx - 1, cz)) return false;
+      if ((m & BIT_E) && cx + 1 < cols && tryNext(cx + 1, cz)) return false;
+    }
+    return true;
+  };
+
+  // Pass 3a: Turn dangling dead-end leaves into long irregular winding circuits & through-corridors.
+  // Phase 1 connects deg=1 -> deg=1 (forming smooth deg=2 corridors without adding T-junctions).
+  // Phase 2 closes remaining deg=1 leaves into sparse deg=3 junctions with wide non-repetitive spacing.
+  const leafLoopCandidates = unusedActive
+    .slice()
+    .sort((p, q) => {
+      const score = (e: CandEdge) => {
+        const salt = e.bx > e.ax ? 4111 : 4219;
+        return hash01(e.ax, e.az, salt) + organicNoise2D(e.ax * 0.31, e.az * 0.31, salt + 71) * 0.7;
+      };
+      return score(p) - score(q);
+    });
+
+  const hasAdjacentDeg3 = (ix: number, iz: number): boolean => {
+    if (iz > 0 && !isBaked[idx(ix, iz - 1)] && degOf(idx(ix, iz - 1)) >= 3) return true;
+    if (iz + 1 < rows && !isBaked[idx(ix, iz + 1)] && degOf(idx(ix, iz + 1)) >= 3) return true;
+    if (ix > 0 && !isBaked[idx(ix - 1, iz)] && degOf(idx(ix - 1, iz)) >= 3) return true;
+    if (ix + 1 < cols && !isBaked[idx(ix + 1, iz)] && degOf(idx(ix + 1, iz)) >= 3) return true;
+    return false;
+  };
+
+  for (let phase = 0; phase < 2; phase++) {
+    for (let i = 0; i < leafLoopCandidates.length; i++) {
+      const e = leafLoopCandidates[i];
+      if (hasEdge(e.ax, e.az, e.bx, e.bz)) continue;
+      const a = idx(e.ax, e.az);
+      const b = idx(e.bx, e.bz);
+      const aSyn = !isBaked[a];
+      const bSyn = !isBaked[b];
+      const da = aSyn ? degOf(a) : 0;
+      const db = bSyn ? degOf(b) : 0;
+
+      if (phase === 0) {
+        if (!(aSyn && bSyn && da === 1 && db === 1)) continue;
+      } else {
+        if (!((aSyn && da === 1) || (bSyn && db === 1))) continue;
+      }
+
+      const lvlA = levels[a];
+      const lvlB = levels[b];
+      const isUrbanish = lvlA === 'urban' || lvlB === 'urban' || lvlA === 'suburban' || lvlB === 'suburban';
+      if (!isUrbanish) {
+        if (da >= 3 || db >= 3) continue;
+        // Prevent clustered T-junction blocks in rural hills so roads stay sweeping & varied
+        if (phase === 1 && aSyn && da === 2 && hasAdjacentDeg3(e.ax, e.az)) continue;
+        if (phase === 1 && bSyn && db === 2 && hasAdjacentDeg3(e.bx, e.bz)) continue;
+        if (wouldForm2x2Box(e.ax, e.az, e.bx, e.bz)) continue;
+      } else {
+        if (da >= 4 || db >= 4) continue;
+        if (phase === 1 && da >= 3 && db >= 3) continue;
+      }
+      if (aSyn && bSyn && !shortestPathAtLeast(a, b, isUrbanish ? 4 : 6)) continue;
+      const keepBias = phase === 0 ? 0.94 : isUrbanish ? 0.85 : e.frontier ? 0.76 : 0.64;
+      if (hash01(e.ax, e.az, e.bx * 43 + e.bz * 19 + 4603 + phase * 97) > keepBias) continue;
+      addUndirectedEdge(e.ax, e.az, e.bx, e.bz);
+    }
+  }
+
+  // Pass 3b: Sparse organic loop edges (strictly avoiding 2x2 boxes and 4-way checkerboards in rural zones)
   for (let i = 0; i < unusedActive.length; i++) {
     const e = unusedActive[i];
     const a = idx(e.ax, e.az);
@@ -1253,7 +1365,9 @@ export function getSyntheticRoadGraph(manifest: AburraManifest): SyntheticRoadGr
     // Strongly forbid creating 4-way intersections in rural/wilderness; keep loops very sparse
     if (!isUrbanish) {
       if (da >= 3 || db >= 3) continue;
-      if (da >= 2 && db >= 2 && hash01(e.ax, e.az, 2311) > 0.35) continue;
+      if (da >= 2 && db >= 2 && hash01(e.ax, e.az, 2311) > 0.16) continue;
+      if (da === 2 && hasAdjacentDeg3(e.ax, e.az)) continue;
+      if (db === 2 && hasAdjacentDeg3(e.bx, e.bz)) continue;
       if (wouldForm2x2Box(e.ax, e.az, e.bx, e.bz)) continue;
     } else {
       if (da >= 4 || db >= 4) continue;
@@ -1263,22 +1377,86 @@ export function getSyntheticRoadGraph(manifest: AburraManifest): SyntheticRoadGr
     const pLoop =
       e.frontier
         ? lvlA === 'urban' || lvlB === 'urban'
-          ? 0.45
+          ? 0.36
           : lvlA === 'suburban' || lvlB === 'suburban'
-            ? 0.25
-            : 0.12
+            ? 0.18
+            : 0.08
         : lvlA === 'urban' || lvlB === 'urban'
-          ? 0.38
+          ? 0.24
           : lvlA === 'suburban' || lvlB === 'suburban'
-            ? 0.22
+            ? 0.12
             : lvlA === 'semi_rural' || lvlB === 'semi_rural'
-              ? 0.10
+              ? 0.05
               : lvlA === 'rural' || lvlB === 'rural'
-                ? 0.06
-                : 0.04;
+                ? 0.03
+                : 0.02;
 
     if (hash01(e.ax, e.az, e.bx * 31 + e.bz * 17 + 2903) < pLoop) {
       addUndirectedEdge(e.ax, e.az, e.bx, e.bz);
+    }
+  }
+
+  // Pass 4: Remove any synthetic component still disconnected from baked road anchors
+  // (e.g. high-altitude mountain pockets unreachable via Dijkstra below ROAD_MAX_ALTITUDE_MASL).
+  if (bakedAnchor !== -1) {
+    const reach = new Uint8Array(total);
+    const q: number[] = [];
+    for (let i = 0; i < total; i++) {
+      if (bakedHasRoads[i]) {
+        reach[i] = 1;
+        q.push(i);
+      }
+    }
+    let head = 0;
+    while (head < q.length) {
+      const cur = q[head++];
+      const cx = cur % cols;
+      const cz = (cur - cx) / cols;
+      const m = edgeMask[cur];
+      const pushN = (nx: number, nz: number) => {
+        const nid = idx(nx, nz);
+        if (!reach[nid]) {
+          reach[nid] = 1;
+          q.push(nid);
+        }
+      };
+      if ((m & BIT_N) && cz > 0) pushN(cx, cz - 1);
+      if ((m & BIT_S) && cz + 1 < rows) pushN(cx, cz + 1);
+      if ((m & BIT_W) && cx > 0) pushN(cx - 1, cz);
+      if ((m & BIT_E) && cx + 1 < cols) pushN(cx + 1, cz);
+    }
+    for (let iz = 0; iz < rows; iz++) {
+      for (let ix = 0; ix < cols; ix++) {
+        const id = idx(ix, iz);
+        if (isBaked[id] || reach[id]) continue;
+        if (edgeMask[id] === 0) continue;
+        if (iz > 0 && (edgeMask[id] & BIT_N)) removeUndirectedEdge(ix, iz, ix, iz - 1);
+        if (iz + 1 < rows && (edgeMask[id] & BIT_S)) removeUndirectedEdge(ix, iz, ix, iz + 1);
+        if (ix > 0 && (edgeMask[id] & BIT_W)) removeUndirectedEdge(ix, iz, ix - 1, iz);
+        if (ix + 1 < cols && (edgeMask[id] & BIT_E)) removeUndirectedEdge(ix, iz, ix + 1, iz);
+        isActive[id] = 0;
+      }
+    }
+  }
+
+  // Pass 5: Iteratively prune dangling synthetic dead-end leaves (deg === 1) so every synthetic
+  // road connects meaningfully between real anchors, junctions, or sweeping organic loops.
+  let pruned = true;
+  while (pruned) {
+    pruned = false;
+    for (let iz = 0; iz < rows; iz++) {
+      for (let ix = 0; ix < cols; ix++) {
+        const id = idx(ix, iz);
+        if (isBaked[id]) continue;
+        const m = edgeMask[id];
+        if (m === 0 || degOf(id) !== 1) continue;
+        if (iz > 0 && (m & BIT_N)) removeUndirectedEdge(ix, iz, ix, iz - 1);
+        else if (iz + 1 < rows && (m & BIT_S)) removeUndirectedEdge(ix, iz, ix, iz + 1);
+        else if (ix > 0 && (m & BIT_W)) removeUndirectedEdge(ix, iz, ix - 1, iz);
+        else if (ix + 1 < cols && (m & BIT_E)) removeUndirectedEdge(ix, iz, ix + 1, iz);
+        isActive[id] = 0;
+        pruned = true;
+      }
     }
   }
 
@@ -1555,11 +1733,12 @@ function buildSyntheticTileRoadCurves(
   const r1 = hash01(ix, iz, 3323);
   const r2 = hash01(ix, iz, 3557);
 
-  // Degree 1: meandering dead-end spur winding organically inward
+  // Degree 1 (only from a real baked road border entry or neighbor mismatch):
+  // short graceful turnaround curving gently inward instead of a long track to nowhere
   if (entries.length === 1) {
     const e = entries[0];
-    const spurLen = (isRuralLike ? 115 : 135) + r0 * (isRuralLike ? 145 : 100);
-    const bendAng = (r1 * 2 - 1) * (isRuralLike ? 0.85 : 0.45);
+    const spurLen = (isRuralLike ? 46 : 56) + r0 * (isRuralLike ? 38 : 34);
+    const bendAng = (r1 * 2 - 1) * (isRuralLike ? 0.65 : 0.35);
     const cosB = Math.cos(bendAng);
     const sinB = Math.sin(bendAng);
     const tx = e.inDirX * cosB - e.inDirZ * sinB;
@@ -1569,7 +1748,7 @@ function buildSyntheticTileRoadCurves(
 
     const perpX = -e.inDirZ;
     const perpZ = e.inDirX;
-    const sSide = (r2 * 2 - 1) * (isRuralLike ? 55 : 22);
+    const sSide = (r2 * 2 - 1) * (isRuralLike ? 22 : 12);
     const c1x = clamp(e.lx + e.inDirX * spurLen * 0.38 + perpX * sSide * 0.5, -half + 24, half - 24);
     const c1z = clamp(e.lz + e.inDirZ * spurLen * 0.38 + perpZ * sSide * 0.5, -half + 24, half - 24);
     const c2x = clamp(endX - tx * spurLen * 0.32 - perpX * sSide * 0.4, -half + 24, half - 24);
@@ -1751,37 +1930,6 @@ function pointToSegDistSq(
   return dx * dx + dz * dz;
 }
 
-function buildSmoothRoadPtsDm(
-  x0: number,
-  z0: number,
-  x1: number,
-  z1: number,
-  grid: DecodedHeightGrid,
-  tileSizeM: number,
-  wiggleAmpM: number,
-  rng: () => number,
-  steps = 8
-): number[] {
-  const dx = x1 - x0;
-  const dz = z1 - z0;
-  const len = Math.hypot(dx, dz) || 1;
-  const nx = -dz / len;
-  const nz = dx / len;
-  const phase = rng() * Math.PI * 2;
-  const pts: number[] = [];
-  const half = tileSizeM * 0.5;
-  for (let i = 0; i <= steps; i++) {
-    const t = i / steps;
-    const env = Math.sin(Math.PI * t);
-    const wave = wiggleAmpM > 0 ? Math.sin(t * Math.PI * 2 + phase) * wiggleAmpM * env : 0;
-    const lx = clamp(x0 + dx * t + nx * wave, -half, half);
-    const lz = clamp(z0 + dz * t + nz * wave, -half, half);
-    pts.push(Math.round(lx * 10), Math.round(lz * 10));
-    void grid;
-  }
-  return pts;
-}
-
 function pickStyleCode(
   weights: ReadonlyArray<{ styleCode: number; weight: number }>,
   rng: () => number
@@ -1911,7 +2059,7 @@ export function generateProceduralTileData(
     ? []
     : resolveAllBorderPortals(ix, iz, manifest, neighborTiles, ruralityProfile);
   const isRuralLike = ctx.level === 'semi_rural' || ctx.level === 'rural' || ctx.level === 'wilderness';
-  const { hubX, hubZ, curves } = buildSyntheticTileRoadCurves(
+  const { curves } = buildSyntheticTileRoadCurves(
     ix,
     iz,
     tileSizeM,
@@ -1920,20 +2068,26 @@ export function generateProceduralTileData(
     12
   );
 
+  // Connected corridors (degree >= 2) are already constrained below ROAD_MAX_ALTITUDE_MASL
+  // in the road graph; keep them unbroken border-to-border so neighbors never disconnect mid-tile.
+  const isThroughCorridor = entries.length >= 2;
   for (let i = 0; i < curves.length; i++) {
     const c = curves[i];
-    // Trim curve cleanly where terrain rises above max road altitude or becomes too steep
     let trimmed: Array<[number, number]> = [];
-    for (let k = 0; k < c.pts.length; k++) {
-      const [px, pz] = c.pts[k];
-      const py = sampleGridBilinearLocal(heightGrid, tileSizeM, px, pz);
-      const slope = sampleGridSlopeLocal(heightGrid, tileSizeM, px, pz);
-      if (py > maxRoadGameY || slope > ROAD_MAX_SLOPE) {
-        if (k >= 2) break;
-        trimmed = [];
-        break;
+    if (isThroughCorridor) {
+      trimmed = c.pts;
+    } else {
+      for (let k = 0; k < c.pts.length; k++) {
+        const [px, pz] = c.pts[k];
+        const py = sampleGridBilinearLocal(heightGrid, tileSizeM, px, pz);
+        const slope = sampleGridSlopeLocal(heightGrid, tileSizeM, px, pz);
+        if (py > maxRoadGameY + 120 || slope > 0.95) {
+          if (k >= 2) break;
+          trimmed = [];
+          break;
+        }
+        trimmed.push([px, pz]);
       }
-      trimmed.push([px, pz]);
     }
     if (trimmed.length < 2) continue;
 
@@ -1953,54 +2107,6 @@ export function generateProceduralTileData(
       ptsDm,
       unpaved: c.unpaved,
     });
-  }
-
-  // 2. For active urban / suburban synthetic tiles, add subtle local side branches
-  if (entries.length >= 2 && (ctx.level === 'urban' || ctx.level === 'suburban')) {
-    const cls = ctx.level === 'urban' ? 3 : ctx.dominantRoadClass;
-    const widthM = ctx.level === 'urban' ? clamp(ctx.avgRoadWidthM, 5.6, 6.8) : clamp(ctx.avgRoadWidthM, 4.6, 5.8);
-    const unpaved = isRoadUnpaved({ roadClass: cls, widthM }, ruralityProfile);
-    const armLen = ctx.level === 'urban' ? 115 : 95;
-    const armCount = ctx.level === 'urban' ? 2 : 1;
-    for (let i = 0; i < armCount; i++) {
-      const ang = Math.PI * 0.25 + i * Math.PI * 0.5 + (rng() - 0.5) * 0.35;
-      const dx = Math.cos(ang) * armLen;
-      const dz = Math.sin(ang) * armLen;
-      const p0x = clamp(hubX - dx, -half + 32, half - 32);
-      const p0z = clamp(hubZ - dz, -half + 32, half - 32);
-      const p1x = clamp(hubX + dx, -half + 32, half - 32);
-      const p1z = clamp(hubZ + dz, -half + 32, half - 32);
-      const ptsA = buildSmoothRoadPtsDm(p0x, p0z, hubX, hubZ, heightGrid, tileSizeM, 2, rng, 5);
-      ptsA[ptsA.length - 2] = Math.round(hubX * 10);
-      ptsA[ptsA.length - 1] = Math.round(hubZ * 10);
-      const ptsB = buildSmoothRoadPtsDm(hubX, hubZ, p1x, p1z, heightGrid, tileSizeM, 2, rng, 5);
-      ptsB[0] = Math.round(hubX * 10);
-      ptsB[1] = Math.round(hubZ * 10);
-      renderRoads.push({
-        osmId: makeSyntheticId(ix, iz, idSeq++),
-        roadClass: cls,
-        widthM,
-        oneway: 0,
-        name: `Calle ${Math.abs(iz) + i + 1}`,
-        bridge: false,
-        tunnel: false,
-        layer: 0,
-        ptsDm: ptsA,
-        unpaved,
-      });
-      renderRoads.push({
-        osmId: makeSyntheticId(ix, iz, idSeq++),
-        roadClass: cls,
-        widthM,
-        oneway: 0,
-        name: `Carrera ${Math.abs(ix) + i + 1}`,
-        bridge: false,
-        tunnel: false,
-        layer: 0,
-        ptsDm: ptsB,
-        unpaved,
-      });
-    }
   }
 
   // 3. Place context-matched buildings (urban blocks along roads vs sparse rural fincas)
@@ -2097,26 +2203,36 @@ export function generateProceduralTileData(
     tryPlaceBuilding(cx, cz, rng() * Math.PI, isRuralLike ? 2 : 4);
   }
 
-  // 4. Scattered native vegetation (no central park/forest/sports polygon patch)
-
-  const targetTrees =
-    ctx.level === 'wilderness'
-      ? 110
+  // 4. Lush Andean cloud-forest vegetation (dense canopy across outer mountain boundaries & wilderness)
+  const outerRingDist = isOuterRing ? getOuterMountainRingDist(ix + 0.5, iz + 0.5, manifest) : 0;
+  const ringRamp = clamp01(outerRingDist / 2.2);
+  const forestNoiseTile = organicNoise2D(ix * 0.42, iz * 0.42, 7331);
+  const targetTrees = isOuterRing
+    ? Math.round(320 + ringRamp * 120 + forestNoiseTile * 90)
+    : ctx.level === 'wilderness'
+      ? Math.round(210 + forestNoiseTile * 70)
       : ctx.level === 'rural'
-        ? 82
+        ? 125
         : ctx.level === 'semi_rural'
-          ? 52
+          ? 68
           : ctx.level === 'suburban'
-            ? 24
+            ? 28
             : 10;
-  for (let i = 0; i < targetTrees * 2 && trees.length < targetTrees; i++) {
-    const tx = (rng() * 2 - 1) * (half - 14);
-    const tz = (rng() * 2 - 1) * (half - 14);
+  const isDenseForestTile = isOuterRing || ctx.level === 'wilderness';
+  const maxTreeAttempts = isDenseForestTile ? targetTrees * 3 : targetTrees * 2;
+  for (let i = 0; i < maxTreeAttempts && trees.length < targetTrees; i++) {
+    const tx = (rng() * 2 - 1) * (half - 10);
+    const tz = (rng() * 2 - 1) * (half - 10);
     const tyMasl = manifest.heightBase + sampleGridBilinearLocal(heightGrid, tileSizeM, tx, tz);
     if (tyMasl >= TREELINE_END_MASL) continue;
     if (tyMasl > TREELINE_START_MASL) {
       const keepProb = 1 - (tyMasl - TREELINE_START_MASL) / (TREELINE_END_MASL - TREELINE_START_MASL);
       if (rng() > keepProb) continue;
+    }
+    if (isDenseForestTile) {
+      // Organic canopy clustering so mountain forests form lush natural groves
+      const grove = organicNoise2D((centerX + tx) * 0.011, (centerZ + tz) * 0.011, 8821);
+      if (grove < 0.22 && rng() > 0.35) continue;
     }
     if (isNearRoad(tx, tz, 4.5)) continue;
     if (isNearBuilding(tx, tz, 5.0)) continue;

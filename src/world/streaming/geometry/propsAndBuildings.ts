@@ -471,23 +471,54 @@ export function buildTilePropPlacements(
 ): TilePropPlacements {
   const trees: TileTreeInstance[] = [];
   const rawTrees = tile.trees ?? [];
+  const pickMountainTreeSpecies = (h: number): TileTreeInstance['speciesId'] => {
+    if (h < 0.34) return 'saman';
+    if (h < 0.64) return 'mango';
+    if (h < 0.86) return 'urapan';
+    if (h < 0.95) return 'araucaria';
+    return 'guadua';
+  };
+  const makeTreeInstance = (
+    osmId: number,
+    seedOffset: number,
+    x: number,
+    z: number
+  ): TileTreeInstance => {
+    const y = sampleLocalTileHeightY(grid, tileSizeM, x, z);
+    const h0 = hashPropSeed(osmId, seedOffset);
+    const h1 = hashPropSeed(osmId, seedOffset + 1);
+    const h2 = hashPropSeed(osmId, seedOffset + 2);
+    const elevMasl = grid.heightBase + y;
+    const isMountainForest = elevMasl >= 2100 || (tile.isSynthetic === true && elevMasl >= 1950);
+    if (isMountainForest) {
+      return {
+        x,
+        y,
+        z,
+        scale: 1.0 + h0 * 0.35,
+        isPalm: false,
+        rotY: h2 * Math.PI * 2,
+        colorIdx: Math.floor(h2 * 5) % 5,
+        speciesId: pickMountainTreeSpecies(h1),
+      };
+    }
+    return {
+      x,
+      y,
+      z,
+      scale: 0.8 + h0 * 0.55,
+      isPalm: h1 < 0.25,
+      rotY: h2 * Math.PI * 2,
+      colorIdx: Math.floor(h2 * 5) % 5,
+    };
+  };
+
   for (let i = 0; i < rawTrees.length; i++) {
     const entry = rawTrees[i];
     if (entry.kind === 'tree' && entry.ptsDm.length >= 2) {
       const x = entry.ptsDm[0] * 0.1;
       const z = entry.ptsDm[1] * 0.1;
-      const h0 = hashPropSeed(entry.osmId, 0);
-      const h1 = hashPropSeed(entry.osmId, 1);
-      const h2 = hashPropSeed(entry.osmId, 2);
-      trees.push({
-        x,
-        y: sampleLocalTileHeightY(grid, tileSizeM, x, z),
-        z,
-        scale: 0.8 + h0 * 0.55,
-        isPalm: h1 < 0.25,
-        rotY: h2 * Math.PI * 2,
-        colorIdx: Math.floor(h2 * 5) % 5,
-      });
+      trees.push(makeTreeInstance(entry.osmId, 0, x, z));
     } else if (entry.kind === 'tree_row' && entry.ptsDm.length >= 4) {
       const count = Math.floor(entry.ptsDm.length / 2);
       let nextDist = 0;
@@ -504,18 +535,7 @@ export function buildTilePropPlacements(
           const t = Math.max(0, Math.min(1, (nextDist - accum) / segLen));
           const x = ax + (bx - ax) * t;
           const z = az + (bz - az) * t;
-          const h0 = hashPropSeed(entry.osmId, localIdx * 3);
-          const h1 = hashPropSeed(entry.osmId, localIdx * 3 + 1);
-          const h2 = hashPropSeed(entry.osmId, localIdx * 3 + 2);
-          trees.push({
-            x,
-            y: sampleLocalTileHeightY(grid, tileSizeM, x, z),
-            z,
-            scale: 0.8 + h0 * 0.55,
-            isPalm: h1 < 0.25,
-            rotY: h2 * Math.PI * 2,
-            colorIdx: Math.floor(h2 * 5) % 5,
-          });
+          trees.push(makeTreeInstance(entry.osmId, localIdx * 3, x, z));
           localIdx++;
           nextDist += TREE_ROW_SPACING_M;
         }
