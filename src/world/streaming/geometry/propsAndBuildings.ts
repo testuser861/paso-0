@@ -257,6 +257,7 @@ import {
   type ObstacleRoadSegEntry,
   type TaludObstacleIndex,
   type RoadNetworkMode,
+  isPlazaParkName,
 } from './common';
 import { sampleLocalTileHeightY } from './terrain';
 import { pointInPolyXZ } from './terrainGrading';
@@ -471,12 +472,31 @@ export function buildTilePropPlacements(
 ): TilePropPlacements {
   const trees: TileTreeInstance[] = [];
   const rawTrees = tile.trees ?? [];
+  const smoothstep01 = (edge0: number, edge1: number, x: number): number => {
+    const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
+    return t * t * (3 - 2 * t);
+  };
   const pickMountainTreeSpecies = (h: number): TileTreeInstance['speciesId'] => {
+    if (h < 0.46) return 'saman';
+    if (h < 0.76) return 'mango';
+    if (h < 0.92) return 'urapan';
+    return 'araucaria';
+  };
+  const pickFoothillTreeSpecies = (h: number, elevMasl: number): TileTreeInstance['speciesId'] => {
+    if (elevMasl >= 2050) return pickMountainTreeSpecies(h);
+    if (elevMasl >= 1760) {
+      if (h < 0.42) return 'saman';
+      if (h < 0.70) return 'mango';
+      if (h < 0.88) return 'urapan';
+      if (h < 0.94) return 'araucaria';
+      if (h < 0.97) return 'guayacan_amarillo';
+      return 'guayacan_rosado';
+    }
     if (h < 0.34) return 'saman';
-    if (h < 0.64) return 'mango';
-    if (h < 0.86) return 'urapan';
-    if (h < 0.95) return 'araucaria';
-    return 'guadua';
+    if (h < 0.60) return 'mango';
+    if (h < 0.78) return 'urapan';
+    if (h < 0.89) return 'guayacan_amarillo';
+    return 'guayacan_rosado';
   };
   const makeTreeInstance = (
     osmId: number,
@@ -489,17 +509,36 @@ export function buildTilePropPlacements(
     const h1 = hashPropSeed(osmId, seedOffset + 1);
     const h2 = hashPropSeed(osmId, seedOffset + 2);
     const elevMasl = grid.heightBase + y;
-    const isMountainForest = elevMasl >= 2100 || (tile.isSynthetic === true && elevMasl >= 1950);
-    if (isMountainForest) {
+    const isHighMountain = elevMasl >= 2100 || (tile.isSynthetic === true && elevMasl >= 1950);
+    if (isHighMountain) {
+      const mtnScale = tile.isSynthetic === true ? 1.24 + h0 * 0.52 : 1.05 + h0 * 0.42;
       return {
         x,
         y,
         z,
-        scale: 1.0 + h0 * 0.35,
+        scale: mtnScale,
         isPalm: false,
         rotY: h2 * Math.PI * 2,
         colorIdx: Math.floor(h2 * 5) % 5,
         speciesId: pickMountainTreeSpecies(h1),
+      };
+    }
+    // Smooth mid-slope transition (1620–2100m): gradually phase out palms and scale up canopies
+    const forestT = smoothstep01(1620, 2100, elevMasl);
+    if (forestT > 0.02) {
+      const palmProb = 0.25 * (1 - smoothstep01(1620, 1800, elevMasl));
+      const baseScale = 0.8 + h0 * 0.55;
+      const forestScale = 1.05 + h0 * 0.42;
+      const isPalm = h1 < palmProb;
+      return {
+        x,
+        y,
+        z,
+        scale: baseScale + (forestScale - baseScale) * forestT,
+        isPalm,
+        rotY: h2 * Math.PI * 2,
+        colorIdx: Math.floor(h2 * 5) % 5,
+        speciesId: isPalm ? undefined : pickFoothillTreeSpecies(h1, elevMasl),
       };
     }
     return {
@@ -569,6 +608,548 @@ export function buildTilePropPlacements(
         colorIdx: pt.colorIdx,
         speciesId: pt.speciesId,
       });
+    }
+  }
+
+  // Graded natural forest descent across real baked hillside & valley tiles:
+  // Dense canopy on upper mountain walls tapering smoothly down toward the valley center,
+  // strictly respecting buildings, urban blocks, roads, junctions, plazas, water, and rails.
+  if (!tile.isSynthetic && tileSizeM >= 100) {
+    const half = tileSizeM * 0.5;
+    const minTileElev = grid.heightBase + grid.minGameY;
+    const maxTileElev = grid.heightBase + grid.maxGameY;
+
+    const isSportsOrStadiumName = (rawName: string): boolean => {
+      if (!rawName) return false;
+      const n = rawName
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase();
+      return /cancha|chancha|chacha|estadio|deportiv|polideport|complejo deportivo|coliseo|futbol|baloncesto|tenis|piscina|atletism|patinaje|patinodrom|velodrom|skatepark|placa|sintetic|bicicross|stadium|pitch|sports/.test(
+        n
+      );
+    };
+
+    const SPORTS_POLY_CLEAR_M = 3.0;
+    const SPORTS_POLY_CLEAR_SQ = SPORTS_POLY_CLEAR_M * SPORTS_POLY_CLEAR_M;
+    const sportsPolys: Array<{
+      xs: Float32Array;
+      zs: Float32Array;
+      minX: number;
+      maxX: number;
+      minZ: number;
+      maxZ: number;
+    }> = [];
+    const greenPolys: Array<{
+      kind: number;
+      xs: Float32Array;
+      zs: Float32Array;
+      minX: number;
+      maxX: number;
+      minZ: number;
+      maxZ: number;
+    }> = [];
+    for (let i = 0; i < tile.green.length; i++) {
+      const g = tile.green[i];
+      if (g.kind === 3) continue; // ignore broad urban landuse tint
+      if (g.kind === 0 && isPlazaParkName(g.name)) continue;
+      const n = g.ptsDm.length >> 1;
+      if (n < 3) continue;
+      const xs = new Float32Array(n);
+      const zs = new Float32Array(n);
+      let minX = Infinity;
+      let maxX = -Infinity;
+      let minZ = Infinity;
+      let maxZ = -Infinity;
+      for (let k = 0; k < n; k++) {
+        const px = g.ptsDm[k * 2] * 0.1;
+        const pz = g.ptsDm[k * 2 + 1] * 0.1;
+        xs[k] = px;
+        zs[k] = pz;
+        if (px < minX) minX = px;
+        if (px > maxX) maxX = px;
+        if (pz < minZ) minZ = pz;
+        if (pz > maxZ) maxZ = pz;
+      }
+      // kind === 1 covers all OSM pitches/canchas & playgrounds (including unnamed ones)
+      if (g.kind === 1 || isSportsOrStadiumName(g.name)) {
+        sportsPolys.push({ xs, zs, minX, maxX, minZ, maxZ });
+        continue;
+      }
+      greenPolys.push({ kind: g.kind, xs, zs, minX, maxX, minZ, maxZ });
+    }
+
+    const sportsCircles: Array<{ x: number; z: number; rSq: number }> = [];
+    const tilePois = tile.pois ?? [];
+    for (let i = 0; i < tilePois.length; i++) {
+      const p = tilePois[i];
+      const cat = p.category;
+      const isComplexName = /unidad\s*a?d?\s*deportiv|complejo\s*deportiv|polideport|atletism|estadio|stadium/i.test(
+        (p.name || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+      );
+      let rad = 0;
+      if (cat === 'stadium') {
+        rad = isComplexName ? 68 : 55;
+      } else if (cat === 'sports_centre') {
+        rad = isComplexName ? 68 : 48;
+      } else if (cat === 'sports_hall') {
+        rad = 38;
+      } else if (cat === 'swimming_pool' || cat === 'water_park' || cat === 'sports') {
+        rad = 28;
+      } else if (
+        cat !== 'shop' &&
+        cat !== 'bicycle_rental' &&
+        cat !== 'restaurant' &&
+        cat !== 'fast_food' &&
+        cat !== 'cafe' &&
+        isSportsOrStadiumName(p.name)
+      ) {
+        rad = isComplexName ? 55 : 28;
+      }
+      if (rad > 0) {
+        sportsCircles.push({ x: p.xDm * 0.1, z: p.zDm * 0.1, rSq: rad * rad });
+      }
+    }
+
+    const skipDenseFlatTile =
+      tile.buildings.length >= 280 && maxTileElev < 1680 && greenPolys.length === 0;
+
+    if (!skipDenseFlatTile && maxTileElev > 1420) {
+      const hash2i = (a: number, b: number, salt: number): number => {
+        let h =
+          (Math.imul(a + 1013, 374761393) ^
+            Math.imul(b + 2029, 668265263) ^
+            Math.imul(salt + 17, 2246822519)) >>>
+          0;
+        h = Math.imul(h ^ (h >>> 15), 0x85ebca6b) >>> 0;
+        h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35) >>> 0;
+        return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+      };
+      const valueNoise2D = (x: number, z: number, salt: number): number => {
+        const ix0 = Math.floor(x);
+        const iz0 = Math.floor(z);
+        const fx = x - ix0;
+        const fz = z - iz0;
+        const u = fx * fx * (3 - 2 * fx);
+        const v = fz * fz * (3 - 2 * fz);
+        const n00 = hash2i(ix0, iz0, salt);
+        const n10 = hash2i(ix0 + 1, iz0, salt);
+        const n01 = hash2i(ix0, iz0 + 1, salt);
+        const n11 = hash2i(ix0 + 1, iz0 + 1, salt);
+        const nx0 = n00 + (n10 - n00) * u;
+        const nx1 = n01 + (n11 - n01) * u;
+        return nx0 + (nx1 - nx0) * v;
+      };
+      const pointToSegDistSqXZ = (
+        px: number,
+        pz: number,
+        ax: number,
+        az: number,
+        bx: number,
+        bz: number
+      ): number => {
+        const vx = bx - ax;
+        const vz = bz - az;
+        const lenSq = vx * vx + vz * vz;
+        let t = lenSq > 1e-8 ? ((px - ax) * vx + (pz - az) * vz) / lenSq : 0;
+        if (t < 0) t = 0;
+        else if (t > 1) t = 1;
+        const dx = px - (ax + vx * t);
+        const dz = pz - (az + vz * t);
+        return dx * dx + dz * dz;
+      };
+      const isNearPolyEdge = (
+        px: number,
+        pz: number,
+        xs: Float32Array,
+        zs: Float32Array,
+        clearSq: number
+      ): boolean => {
+        const n = xs.length;
+        for (let k = 0; k < n; k++) {
+          const nk = k + 1 < n ? k + 1 : 0;
+          if (pointToSegDistSqXZ(px, pz, xs[k], zs[k], xs[nk], zs[nk]) <= clearSq) return true;
+        }
+        return false;
+      };
+
+      // 50m spatial grid for fast O(1) obstacle lookups and urban-density smoothing
+      const U_CELL = 50;
+      const uCols = Math.max(1, Math.ceil(tileSizeM / U_CELL));
+      const uRows = uCols;
+      const urbanRaw = new Float32Array(uCols * uRows);
+      const cellIdxOf = (x: number, z: number): number => {
+        const cx = Math.max(0, Math.min(uCols - 1, Math.floor((x + half) / U_CELL)));
+        const cz = Math.max(0, Math.min(uRows - 1, Math.floor((z + half) / U_CELL)));
+        return cz * uCols + cx;
+      };
+      const addUrbanHeat = (x: number, z: number, weight: number): void => {
+        const cx = Math.max(0, Math.min(uCols - 1, Math.floor((x + half) / U_CELL)));
+        const cz = Math.max(0, Math.min(uRows - 1, Math.floor((z + half) / U_CELL)));
+        urbanRaw[cz * uCols + cx] += weight;
+      };
+
+      const BLDG_CLEAR_M = 4.2;
+      const BLDG_CLEAR_SQ = BLDG_CLEAR_M * BLDG_CLEAR_M;
+      type PolyEntry = {
+        xs: Float32Array;
+        zs: Float32Array;
+        minX: number;
+        maxX: number;
+        minZ: number;
+        maxZ: number;
+      };
+      const bldgGrid: PolyEntry[][] = Array.from({ length: uCols * uRows }, () => []);
+      for (let i = 0; i < tile.buildings.length; i++) {
+        const b = tile.buildings[i];
+        const n = b.polyDm.length >> 1;
+        if (n < 3) continue;
+        const xs = new Float32Array(n);
+        const zs = new Float32Array(n);
+        let minX = Infinity;
+        let maxX = -Infinity;
+        let minZ = Infinity;
+        let maxZ = -Infinity;
+        let sumX = 0;
+        let sumZ = 0;
+        for (let k = 0; k < n; k++) {
+          const px = b.polyDm[k * 2] * 0.1;
+          const pz = b.polyDm[k * 2 + 1] * 0.1;
+          xs[k] = px;
+          zs[k] = pz;
+          sumX += px;
+          sumZ += pz;
+          if (px < minX) minX = px;
+          if (px > maxX) maxX = px;
+          if (pz < minZ) minZ = pz;
+          if (pz > maxZ) maxZ = pz;
+        }
+        addUrbanHeat(sumX / n, sumZ / n, 0.42);
+        const entry: PolyEntry = { xs, zs, minX, maxX, minZ, maxZ };
+        const x0 = Math.max(0, Math.min(uCols - 1, Math.floor((minX - BLDG_CLEAR_M + half) / U_CELL)));
+        const x1 = Math.max(0, Math.min(uCols - 1, Math.floor((maxX + BLDG_CLEAR_M + half) / U_CELL)));
+        const z0 = Math.max(0, Math.min(uRows - 1, Math.floor((minZ - BLDG_CLEAR_M + half) / U_CELL)));
+        const z1 = Math.max(0, Math.min(uRows - 1, Math.floor((maxZ + BLDG_CLEAR_M + half) / U_CELL)));
+        for (let gz = z0; gz <= z1; gz++) {
+          const row = gz * uCols;
+          for (let gx = x0; gx <= x1; gx++) bldgGrid[row + gx].push(entry);
+        }
+      }
+
+      type SegEntry = { ax: number; az: number; bx: number; bz: number; padSq: number };
+      const roadGrid: SegEntry[][] = Array.from({ length: uCols * uRows }, () => []);
+      const pushSegToGrid = (
+        targetGrid: SegEntry[][],
+        ax: number,
+        az: number,
+        bx: number,
+        bz: number,
+        padM: number
+      ): void => {
+        const entry: SegEntry = { ax, az, bx, bz, padSq: padM * padM };
+        const x0 = Math.max(0, Math.min(uCols - 1, Math.floor((Math.min(ax, bx) - padM + half) / U_CELL)));
+        const x1 = Math.max(0, Math.min(uCols - 1, Math.floor((Math.max(ax, bx) + padM + half) / U_CELL)));
+        const z0 = Math.max(0, Math.min(uRows - 1, Math.floor((Math.min(az, bz) - padM + half) / U_CELL)));
+        const z1 = Math.max(0, Math.min(uRows - 1, Math.floor((Math.max(az, bz) + padM + half) / U_CELL)));
+        for (let gz = z0; gz <= z1; gz++) {
+          const row = gz * uCols;
+          for (let gx = x0; gx <= x1; gx++) targetGrid[row + gx].push(entry);
+        }
+      };
+
+      for (let i = 0; i < tile.renderRoads.length; i++) {
+        const r = tile.renderRoads[i];
+        if (r.tunnel) continue;
+        const padM = Math.max(2.0, r.widthM * 0.5) + 4.4;
+        const pts = r.ptsDm;
+        const n = pts.length >> 1;
+        const roadHeat = r.roadClass <= 4 ? 0.16 : 0.06;
+        for (let k = 0; k < n - 1; k++) {
+          const ax = pts[k * 2] * 0.1;
+          const az = pts[k * 2 + 1] * 0.1;
+          const bx = pts[(k + 1) * 2] * 0.1;
+          const bz = pts[(k + 1) * 2 + 1] * 0.1;
+          pushSegToGrid(roadGrid, ax, az, bx, bz, padM);
+          addUrbanHeat((ax + bx) * 0.5, (az + bz) * 0.5, roadHeat);
+        }
+      }
+      const rails = tile.rail ?? [];
+      for (let i = 0; i < rails.length; i++) {
+        const rl = rails[i];
+        if (rl.tunnel) continue;
+        const pts = rl.ptsDm;
+        const n = pts.length >> 1;
+        for (let k = 0; k < n - 1; k++) {
+          pushSegToGrid(
+            roadGrid,
+            pts[k * 2] * 0.1,
+            pts[k * 2 + 1] * 0.1,
+            pts[(k + 1) * 2] * 0.1,
+            pts[(k + 1) * 2 + 1] * 0.1,
+            5.5
+          );
+        }
+      }
+
+      const waterPolys: PolyEntry[] = [];
+      const waterSegGrid: SegEntry[][] = Array.from({ length: uCols * uRows }, () => []);
+      const WATER_POLY_CLEAR_M = 2.8;
+      const WATER_POLY_CLEAR_SQ = WATER_POLY_CLEAR_M * WATER_POLY_CLEAR_M;
+      for (let i = 0; i < tile.water.length; i++) {
+        const w = tile.water[i];
+        const pts = w.ptsDm;
+        const n = pts.length >> 1;
+        if (w.isPolygon && n >= 3) {
+          const xs = new Float32Array(n);
+          const zs = new Float32Array(n);
+          let minX = Infinity;
+          let maxX = -Infinity;
+          let minZ = Infinity;
+          let maxZ = -Infinity;
+          for (let k = 0; k < n; k++) {
+            const px = pts[k * 2] * 0.1;
+            const pz = pts[k * 2 + 1] * 0.1;
+            xs[k] = px;
+            zs[k] = pz;
+            if (px < minX) minX = px;
+            if (px > maxX) maxX = px;
+            if (pz < minZ) minZ = pz;
+            if (pz > maxZ) maxZ = pz;
+          }
+          waterPolys.push({ xs, zs, minX, maxX, minZ, maxZ });
+        } else if (n >= 2) {
+          const padM = Math.max(1.8, (w.widthDm * 0.1) * 0.5) + 3.0;
+          for (let k = 0; k < n - 1; k++) {
+            pushSegToGrid(
+              waterSegGrid,
+              pts[k * 2] * 0.1,
+              pts[k * 2 + 1] * 0.1,
+              pts[(k + 1) * 2] * 0.1,
+              pts[(k + 1) * 2 + 1] * 0.1,
+              padM
+            );
+          }
+        }
+      }
+
+      // 3x3 smoothed urban heat field so forest tapers gently before meeting neighborhoods
+      const urbanSmooth = new Float32Array(uCols * uRows);
+      for (let gz = 0; gz < uRows; gz++) {
+        for (let gx = 0; gx < uCols; gx++) {
+          let sum = 0;
+          let wSum = 0;
+          for (let dz = -1; dz <= 1; dz++) {
+            const nz = gz + dz;
+            if (nz < 0 || nz >= uRows) continue;
+            for (let dx = -1; dx <= 1; dx++) {
+              const nx = gx + dx;
+              if (nx < 0 || nx >= uCols) continue;
+              const w = dx === 0 && dz === 0 ? 1.0 : dx === 0 || dz === 0 ? 0.45 : 0.25;
+              sum += Math.min(1.5, urbanRaw[nz * uCols + nx]) * w;
+              wSum += w;
+            }
+          }
+          urbanSmooth[gz * uCols + gx] = wSum > 0 ? Math.min(1.0, sum / wSum) : 0;
+        }
+      }
+
+      const plazaCheck = buildPlazaPolygonChecker(tile.plazas, tile.green);
+      const junctions = streetLampContext?.junctions;
+
+      // Fast spatial hash for minimum tree spacing against existing OSM & supplemental trees
+      const T_CELL = 16;
+      const tCols = Math.max(1, Math.ceil(tileSizeM / T_CELL));
+      const treeHash: Array<Array<{ x: number; z: number }>> = Array.from(
+        { length: tCols * tCols },
+        () => []
+      );
+      const insertTreePos = (x: number, z: number): void => {
+        const cx = Math.max(0, Math.min(tCols - 1, Math.floor((x + half) / T_CELL)));
+        const cz = Math.max(0, Math.min(tCols - 1, Math.floor((z + half) / T_CELL)));
+        treeHash[cz * tCols + cx].push({ x, z });
+      };
+      const isNearAnyTree = (x: number, z: number, minDistM: number): boolean => {
+        const dSq = minDistM * minDistM;
+        const cx = Math.floor((x + half) / T_CELL);
+        const cz = Math.floor((z + half) / T_CELL);
+        for (let dz = -1; dz <= 1; dz++) {
+          const nz = cz + dz;
+          if (nz < 0 || nz >= tCols) continue;
+          const row = nz * tCols;
+          for (let dx = -1; dx <= 1; dx++) {
+            const nx = cx + dx;
+            if (nx < 0 || nx >= tCols) continue;
+            const bucket = treeHash[row + nx];
+            for (let i = 0; i < bucket.length; i++) {
+              const b = bucket[i];
+              const ox = x - b.x;
+              const oz = z - b.z;
+              if (ox * ox + oz * oz < dSq) return true;
+            }
+          }
+        }
+        return false;
+      };
+      for (let i = 0; i < trees.length; i++) {
+        insertTreePos(trees[i].x, trees[i].z);
+      }
+
+      const greenKindAt = (x: number, z: number): number => {
+        let best = -1;
+        for (let i = 0; i < greenPolys.length; i++) {
+          const gp = greenPolys[i];
+          if (x < gp.minX || x > gp.maxX || z < gp.minZ || z > gp.maxZ) continue;
+          if (pointInPolyXZ(x, z, gp.xs, gp.zs)) {
+            if (gp.kind === 2) return 2;
+            if (gp.kind === 0) best = 0;
+            else if (best < 0) best = 1;
+          }
+        }
+        return best;
+      };
+
+      const isBlockedByObstacles = (x: number, z: number): boolean => {
+        if (parqueCenter && Math.hypot(x - parqueCenter.cx, z - parqueCenter.cz) < 110) {
+          return true;
+        }
+        if (plazaCheck && plazaCheck(x, z)) return true;
+        if (junctions && junctions.length > 0 && isPointInAnyJunctionPolygon(x, z, junctions, 3.8)) {
+          return true;
+        }
+        const ci = cellIdxOf(x, z);
+        const rList = roadGrid[ci];
+        for (let i = 0; i < rList.length; i++) {
+          const s = rList[i];
+          if (pointToSegDistSqXZ(x, z, s.ax, s.az, s.bx, s.bz) <= s.padSq) return true;
+        }
+        const bList = bldgGrid[ci];
+        for (let i = 0; i < bList.length; i++) {
+          const b = bList[i];
+          if (
+            x < b.minX - BLDG_CLEAR_M ||
+            x > b.maxX + BLDG_CLEAR_M ||
+            z < b.minZ - BLDG_CLEAR_M ||
+            z > b.maxZ + BLDG_CLEAR_M
+          ) {
+            continue;
+          }
+          if (pointInPolyXZ(x, z, b.xs, b.zs)) return true;
+          if (isNearPolyEdge(x, z, b.xs, b.zs, BLDG_CLEAR_SQ)) return true;
+        }
+        const wList = waterSegGrid[ci];
+        for (let i = 0; i < wList.length; i++) {
+          const s = wList[i];
+          if (pointToSegDistSqXZ(x, z, s.ax, s.az, s.bx, s.bz) <= s.padSq) return true;
+        }
+        for (let i = 0; i < waterPolys.length; i++) {
+          const wp = waterPolys[i];
+          if (
+            x < wp.minX - WATER_POLY_CLEAR_M ||
+            x > wp.maxX + WATER_POLY_CLEAR_M ||
+            z < wp.minZ - WATER_POLY_CLEAR_M ||
+            z > wp.maxZ + WATER_POLY_CLEAR_M
+          ) {
+            continue;
+          }
+          if (pointInPolyXZ(x, z, wp.xs, wp.zs)) return true;
+          if (isNearPolyEdge(x, z, wp.xs, wp.zs, WATER_POLY_CLEAR_SQ)) return true;
+        }
+        for (let i = 0; i < sportsCircles.length; i++) {
+          const sc = sportsCircles[i];
+          const dx = x - sc.x;
+          const dz = z - sc.z;
+          if (dx * dx + dz * dz <= sc.rSq) return true;
+        }
+        for (let i = 0; i < sportsPolys.length; i++) {
+          const sp = sportsPolys[i];
+          if (
+            x < sp.minX - SPORTS_POLY_CLEAR_M ||
+            x > sp.maxX + SPORTS_POLY_CLEAR_M ||
+            z < sp.minZ - SPORTS_POLY_CLEAR_M ||
+            z > sp.maxZ + SPORTS_POLY_CLEAR_M
+          ) {
+            continue;
+          }
+          if (pointInPolyXZ(x, z, sp.xs, sp.zs)) return true;
+          if (isNearPolyEdge(x, z, sp.xs, sp.zs, SPORTS_POLY_CLEAR_SQ)) return true;
+        }
+        return false;
+      };
+
+      // World-aligned jittered lattice ensures seamless cross-tile density with zero clustering
+      const CELL_M = 17.5;
+      const worldMinX = tile.centerX - half + 5.0;
+      const worldMaxX = tile.centerX + half - 5.0;
+      const worldMinZ = tile.centerZ - half + 5.0;
+      const worldMaxZ = tile.centerZ + half - 5.0;
+      const gx0 = Math.floor(worldMinX / CELL_M);
+      const gx1 = Math.floor(worldMaxX / CELL_M);
+      const gz0 = Math.floor(worldMinZ / CELL_M);
+      const gz1 = Math.floor(worldMaxZ / CELL_M);
+      const tileEdgeMargin = half - 3.5;
+
+      // Skip quick check when the whole tile is completely below valley baseline (never happens in Aburrá)
+      if (minTileElev < 4650) {
+        for (let gz = gz0; gz <= gz1; gz++) {
+          for (let gx = gx0; gx <= gx1; gx++) {
+            const jx = hash2i(gx, gz, 1301) * 0.82 + 0.09;
+            const jz = hash2i(gx, gz, 2707) * 0.82 + 0.09;
+            const wx = (gx + jx) * CELL_M;
+            const wz = (gz + jz) * CELL_M;
+            const lx = wx - tile.centerX;
+            const lz = wz - tile.centerZ;
+            if (Math.abs(lx) > tileEdgeMargin || Math.abs(lz) > tileEdgeMargin) continue;
+
+            const y = sampleLocalTileHeightY(grid, tileSizeM, lx, lz);
+            const elevMasl = grid.heightBase + y;
+            if (elevMasl > 4600) continue;
+
+            const elevT = smoothstep01(1460, 2220, elevMasl);
+            const elevDensity = 0.05 + 0.95 * Math.pow(elevT, 1.08);
+            const grove =
+              0.62 * valueNoise2D(wx * 0.004, wz * 0.004, 4111) +
+              0.38 * valueNoise2D(wx * 0.011, wz * 0.011, 8821);
+            let keepProb = elevDensity * (0.56 + 0.68 * grove);
+            if (elevMasl > 2000) {
+              keepProb = Math.max(keepProb, smoothstep01(2000, 2320, elevMasl) * 0.88);
+            }
+
+            const gKind = greenPolys.length > 0 ? greenKindAt(lx, lz) : -1;
+            const localUrban = urbanSmooth[cellIdxOf(lx, lz)];
+            if (gKind === 2) {
+              keepProb = Math.max(keepProb, 0.70 + 0.22 * grove);
+            } else if (gKind === 0) {
+              keepProb = Math.max(keepProb, 0.26 + 0.24 * grove);
+            } else {
+              // Fade supplemental trees gracefully away before reaching urban neighborhoods
+              keepProb *= 1 - smoothstep01(0.08, 0.58, localUrban);
+            }
+
+            if (keepProb <= 0.02) continue;
+            if (hash2i(gx, gz, 9913) >= keepProb) continue;
+
+            const minSpace = 9.0 + (1 - elevT) * 4.5;
+            if (isNearAnyTree(lx, lz, minSpace)) continue;
+            if (isBlockedByObstacles(lx, lz)) continue;
+
+            const h0 = hash2i(gx, gz, 4391);
+            const h1 = hash2i(gx, gz, 6133);
+            const h2 = hash2i(gx, gz, 7547);
+            const baseScale = elevMasl >= 2050 ? 1.05 + h0 * 0.42 : 0.82 + (0.23 * elevT) + h0 * (0.34 + 0.08 * elevT);
+            trees.push({
+              x: lx,
+              y,
+              z: lz,
+              scale: baseScale,
+              isPalm: false,
+              rotY: h2 * Math.PI * 2,
+              colorIdx: Math.floor(h2 * 5) % 5,
+              speciesId: pickFoothillTreeSpecies(h1, elevMasl),
+            });
+            insertTreePos(lx, lz);
+          }
+        }
+      }
     }
   }
 

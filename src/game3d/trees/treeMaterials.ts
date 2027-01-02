@@ -845,6 +845,8 @@ ${COMPLEMENTARY_DITHER_GLSL}`
         flat varying float vLodSeed;
         flat varying float vLodCamDist;
         flat varying float vSingleView;
+        varying vec3 vDomeNorm;
+        varying float vCardUvY;
 
         vec2 impostorColorCellUv(float slotIdx, vec2 localUv) {
           float col = mod(slotIdx, uColorCols);
@@ -887,16 +889,20 @@ ${COMPLEMENTARY_DITHER_GLSL}`
             return;
           }
 
-          // Deterministic far-tree thinning before frustum/trig/fragment work (disabled at close range & zoomed out during binoculars)
+          // Deterministic far-tree thinning before frustum/trig/fragment work (disabled at close range & zoomed out during binoculars).
+          // Keep distant mountain and descending hillside slopes (gameY 380..920m+) lush while keeping flat valley urban cost unchanged.
           float thinBoost = 1.0;
           if (aNoFade < 0.5 && distXZ > uImpostorThinStart) {
             float thinT = smoothstep(uImpostorThinStart, uImpostorThinEnd, distXZ);
-            float keepProb = mix(1.0, 0.35, thinT);
+            float mtnFactor = smoothstep(380.0, 920.0, instOrigin.y);
+            float minKeep = mix(0.35, 0.78, mtnFactor);
+            float keepProb = mix(1.0, minKeep, thinT);
             if (aLodSeed > keepProb) {
               gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
               return;
             }
-            thinBoost = mix(1.0, 1.18, thinT);
+            float maxBoost = mix(1.18, 1.48, mtnFactor);
+            thinBoost = mix(1.0, maxBoost, thinT);
           }
 
           float width = aImpostorSize.x * instScale * thinBoost;
@@ -1008,6 +1014,9 @@ ${COMPLEMENTARY_DITHER_GLSL}`
           vLodSeed = aLodSeed;
           vLodCamDist = distXZ;
           vSingleView = isFar;
+          vec2 domeXY = vec2(uv.x * 2.0 - 1.0, uv.y * 1.35 - 0.52);
+          vDomeNorm = normalize(cardRight * (domeXY.x * 0.72) + cardUp * domeXY.y + fwdXZ * 0.48);
+          vCardUvY = uv.y;
 
           vec4 mvPosition = viewMatrix * vec4(worldPos, 1.0);
           vFogDepth = -mvPosition.z;
@@ -1055,6 +1064,8 @@ ${COMPLEMENTARY_DITHER_GLSL}`
         flat varying float vLodSeed;
         flat varying float vLodCamDist;
         flat varying float vSingleView;
+        varying vec3 vDomeNorm;
+        varying float vCardUvY;
 
         ${COMPLEMENTARY_DITHER_GLSL}
         ${TREE_LAMP_MAP_DECL_GLSL}
@@ -1102,23 +1113,33 @@ ${COMPLEMENTARY_DITHER_GLSL}`
             vec3 nB = decodeRotatedNormalCS(vNormalUvB, vYawCS_B);
             N = normalize(mix(nA, nB, vViewBlend));
           } else {
-            // Skip normal-atlas texture lookup & trig beyond uImpostorFastDist (pushed far out during binoculars)
-            N = normalize(mix(-viewDir, vec3(0.0, 1.0, 0.0), 0.65));
+            // Zero-texture-read 3D spherical dome normal gives rich canopy volume & shadows beyond uImpostorFastDist
+            N = normalize(vDomeNorm);
           }
           if (vTopBlend > 0.001) {
             vec3 nTop = decodeRotatedNormalCS(vNormalUvTop, vTreeRotCS);
             N = normalize(mix(N, nTop, vTopBlend));
           }
 
+          float farLushT = smoothstep(260.0, 950.0, vFogDepth);
           vec3 albedoRgb = finalSample.rgb * vTint;
+          if (farLushT > 0.001) {
+            // Counteract distant mipmap whitening & add canopy self-occlusion so far forests stay deep and lush
+            float lum = dot(albedoRgb, vec3(0.2126, 0.7152, 0.0722));
+            vec3 satAlbedo = mix(vec3(lum), albedoRgb, 1.0 + 0.28 * farLushT);
+            float crownAo = mix(0.54, 0.96, smoothstep(0.06, 0.88, vCardUvY));
+            float depthShade = mix(1.0, 0.58, farLushT) * mix(1.0, crownAo, farLushT);
+            albedoRgb = max(satAlbedo * depthShade, vec3(0.0));
+          }
 
-          // Exact Three.js r155+ MeshLambertMaterial equation + identical translucency
+          // Exact Three.js r155+ MeshLambertMaterial equation + translucency damped cleanly at long range
           float ndl = max(dot(N, uSunDir), 0.0);
           vec3 hemiIrradiance = mix(uHemiGroundColor, uHemiSkyColor, N.y * 0.5 + 0.5);
           float backLight = pow(max(dot(viewDir, uSunDir), 0.0), 3.0);
           float dayFactor = 1.0 - uNightBlend;
+          float backLightStrength = mix(0.65, 0.10, farLushT);
 
-          vec3 directDiffuse = albedoRgb * uSunColor * ((ndl + backLight * 0.65 * dayFactor) * TREE_RECIPROCAL_PI);
+          vec3 directDiffuse = albedoRgb * uSunColor * ((ndl + backLight * backLightStrength * dayFactor) * TREE_RECIPROCAL_PI);
           vec3 indirectDiffuse = albedoRgb * (hemiIrradiance + uAmbientColor) * TREE_RECIPROCAL_PI;
           vec3 outgoingLight = directDiffuse + indirectDiffuse;
           if (vSingleView < 0.5) {
@@ -1135,18 +1156,20 @@ ${COMPLEMENTARY_DITHER_GLSL}`
             outgoingLight = vec3(0.18, 0.48, 0.98) * (0.65 + 0.35 * ndl);
           }
 
+          // Apply Three.js Fog / FogExp2 in linear space BEFORE tone mapping & sRGB output
+          // (exact pipeline parity with terrain/LOD0/LOD1; gentle daytime haze relief preserves rich crowns).
+          float fogAtten = mix(1.0, 0.84, farLushT * dayFactor);
+          if (uFogMode > 1.5) {
+            float fogFactor = (1.0 - exp(-uFogDensity * uFogDensity * vFogDepth * vFogDepth)) * fogAtten;
+            outgoingLight = mix(outgoingLight, uFogColor, fogFactor);
+          } else if (uFogMode > 0.5) {
+            float fogFactor = smoothstep(uFogNear, uFogFar, vFogDepth) * fogAtten;
+            outgoingLight = mix(outgoingLight, uFogColor, fogFactor);
+          }
+
           gl_FragColor = vec4(outgoingLight, 1.0);
           #include <tonemapping_fragment>
           #include <colorspace_fragment>
-
-          // Exact Three.js Fog / FogExp2 using view-space depth (-mvPosition.z)
-          if (uFogMode > 1.5) {
-            float fogFactor = 1.0 - exp(-uFogDensity * uFogDensity * vFogDepth * vFogDepth);
-            gl_FragColor.rgb = mix(gl_FragColor.rgb, uFogColor, fogFactor);
-          } else if (uFogMode > 0.5) {
-            float fogFactor = smoothstep(uFogNear, uFogFar, vFogDepth);
-            gl_FragColor.rgb = mix(gl_FragColor.rgb, uFogColor, fogFactor);
-          }
         }
       `,
     });

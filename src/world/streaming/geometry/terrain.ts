@@ -690,7 +690,12 @@ export function roadYOffsetForClass(roadClass: number): number {
   return roadClass > MAX_VEHICULAR_ROAD_CLASS ? PEDESTRIAN_Y_OFFSET_M : ROAD_UNIFIED_Y_OFFSET_M;
 }
 
-export function sampleTerrainVertexColor(gameY: number, isUrban: boolean): [number, number, number] {
+export function sampleTerrainVertexColor(
+  gameY: number,
+  isUrban: boolean,
+  posX = 0,
+  posZ = 0
+): [number, number, number] {
   // Matches worldProps3d.ts terrain vertex color palette (urban gray-brown -> low/high Andean grass)
   const hNorm = clamp01(gameY / 700);
   const baseR = isUrban ? lerp(0.556, 0.361, 0.45) : 0.361;
@@ -700,24 +705,43 @@ export function sampleTerrainVertexColor(gameY: number, isUrban: boolean): [numb
   let g = lerp(baseG, 0.412, hNorm * 0.72);
   let b = lerp(baseB, 0.212, hNorm * 0.72);
 
-  // High-altitude Andean cloud-forest canopy bands (keeps distant boundary peaks lushly forested)
+  // Andean cloud-forest canopy bands (smoothly grades from foothill slopes up to distant mountain crests)
+  if (!isUrban && gameY > 480) {
+    const foothillForest = clamp01((gameY - 480) / 860);
+    r = lerp(r, 0.175, foothillForest * 0.44);
+    g = lerp(g, 0.355, foothillForest * 0.42);
+    b = lerp(b, 0.160, foothillForest * 0.40);
+  }
   if (gameY > 1450) {
     const cloudForest = clamp01((gameY - 1450) / 520);
-    r = lerp(r, 0.145, cloudForest * 0.68);
-    g = lerp(g, 0.305, cloudForest * 0.65);
-    b = lerp(b, 0.145, cloudForest * 0.62);
+    r = lerp(r, 0.145, cloudForest * 0.72);
+    g = lerp(g, 0.310, cloudForest * 0.68);
+    b = lerp(b, 0.142, cloudForest * 0.64);
   }
   if (gameY > 2050) {
     const upperCanopy = clamp01((gameY - 2050) / 560);
-    r = lerp(r, 0.115, upperCanopy * 0.72);
-    g = lerp(g, 0.255, upperCanopy * 0.68);
-    b = lerp(b, 0.125, upperCanopy * 0.65);
+    r = lerp(r, 0.112, upperCanopy * 0.76);
+    g = lerp(g, 0.260, upperCanopy * 0.72);
+    b = lerp(b, 0.122, upperCanopy * 0.66);
   }
   if (gameY > 2580) {
     const crest = clamp01((gameY - 2580) / 500);
-    r = lerp(r, 0.135, crest * 0.55);
-    g = lerp(g, 0.235, crest * 0.55);
-    b = lerp(b, 0.155, crest * 0.55);
+    r = lerp(r, 0.130, crest * 0.58);
+    g = lerp(g, 0.242, crest * 0.58);
+    b = lerp(b, 0.148, crest * 0.58);
+  }
+
+  // Subtle baked canopy dappling on forested slopes (tile-periodic for 0 seam across 500m/2000m borders; zero runtime cost)
+  if (!isUrban && gameY > 480) {
+    const dappleMask = clamp01((gameY - 480) / 680);
+    const wave =
+      Math.sin(posX * 0.05026548) * Math.cos(posZ * 0.05026548) +
+      Math.sin((posX + posZ) * 0.07539822) * 0.45 +
+      Math.cos((posX - posZ) * 0.12566371) * 0.25;
+    const tone = 1 + wave * 0.08 * dappleMask;
+    r *= tone;
+    g *= 1 + wave * 0.095 * dappleMask;
+    b *= tone;
   }
 
   const ao = 0.88 + hNorm * 0.1;
@@ -857,7 +881,7 @@ export function buildTileTerrainGeometryDataCore(
       uvs[ui] = sx / srcSegs;
       uvs[ui + 1] = vCoord;
 
-      const [cr, cg, cb] = sampleTerrainVertexColor(y, hasUrbanFeatures);
+      const [cr, cg, cb] = sampleTerrainVertexColor(y, hasUrbanFeatures, lx, lz);
       colors[vi] = cr;
       colors[vi + 1] = cg;
       colors[vi + 2] = cb;
@@ -1060,7 +1084,7 @@ export function buildBaseSupertileGeometryData(
       uvs[ui] = cx / segs;
       uvs[ui + 1] = vCoord;
 
-      const [cr, cg, cb] = sampleTerrainVertexColor(y, false);
+      const [cr, cg, cb] = sampleTerrainVertexColor(y, false, lx, lz);
       colors[vi] = cr;
       colors[vi + 1] = cg;
       colors[vi + 2] = cb;

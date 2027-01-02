@@ -4,6 +4,7 @@ import type { EffectiveRenderBudgets } from '../game/graphicsSettings';
 import type { CaldasPlace, LatLng, PlayerState, Vehicle } from '../game/types';
 import type { TrafficSignalPole } from '../game/trafficSignalPoles';
 import type { AburraLampCollisionCallbacks } from '../world/streaming/aburraLampPhysics';
+import type { GrassEntityInteractor } from './grass/GrassSystem';
 import type { ZoomAwareLodContext } from './zoomAwareLod';
 
 export interface BuildingGlobalLightingInput {
@@ -36,6 +37,11 @@ export interface WorldProps3D {
     playerXZ?: { x: number; z: number },
     rainAmount?: number,
     maxStreetLights?: number
+  ) => void;
+  setGrassInteractors?: (
+    interactors: ReadonlyArray<GrassEntityInteractor>,
+    count: number,
+    dtSec: number
   ) => void;
   syncTrafficSignalPoles: (poles: ReadonlyArray<TrafficSignalPole>) => void;
   stepKnockableStreetLamps?: (

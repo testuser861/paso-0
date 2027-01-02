@@ -504,6 +504,7 @@ export function resolveSectorNameFromTile(
   x: number,
   z: number
 ): string {
+  if (tile.isSynthetic) return 'Campo';
   const bg = tile.boundaryGrid;
   if (bg.cols <= 0 || bg.rows <= 0 || bg.cellSizeM <= 0) return '';
 

@@ -372,6 +372,11 @@ import {
   createValleWorldProps3D,
   type ValleWorldProps3D,
 } from '../game3d/aburraWorldAdapter';
+import {
+  collectGrassEntityInteractors,
+  createGrassEntityCollector,
+  type GrassEntityCollector,
+} from '../game3d/grass/grassEntities';
 import type { MapId } from '../world/aburraConfig';
 import {
   computePuddleSplashParams,
@@ -951,6 +956,7 @@ export class GameEngine {
   private readonly _aimAnglesTorso!: { torsoYaw: number; armYaw: number; aimPitch: number; headYaw: number; headPitch: number };
   private readonly _aimAnglesArm!: { torsoYaw: number; armYaw: number; aimPitch: number; headYaw: number; headPitch: number };
   private readonly _pxzScratch!: { x: number; z: number };
+  private readonly _grassEntities: GrassEntityCollector = createGrassEntityCollector();
   private readonly _nearbyRingScratch!: { x: number; z: number };
   private readonly _talkingPool!: SpeechBubbleCandidate[];
   private readonly _talkingOutSlots!: SpeechBubbleCandidate[];
@@ -6831,6 +6837,20 @@ export class GameEngine {
         surfaceWetness,
         budgets.maxStreetLights
       );
+      if (worldProps.setGrassInteractors) {
+        const grassEntCount = collectGrassEntityInteractors(
+          this._grassEntities,
+          player,
+          f.cachedSeated,
+          vehicles,
+          peds,
+          _targetWorld.x,
+          _targetWorld.z,
+          lngToX,
+          latToZ
+        );
+        worldProps.setGrassInteractors(this._grassEntities.items, grassEntCount, frameSimDt);
+      }
 
       const shadowsActiveNow = !isSoftwareGl && budgets.shadowMapSize > 0;
       f.chunkStats = worldProps.updateWorldStreaming(

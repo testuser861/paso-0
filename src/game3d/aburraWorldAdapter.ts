@@ -31,6 +31,7 @@ import {
   type StuckTileEvent,
   type ZoneBuildTimingSummary,
 } from './AburraStreamingWorld';
+import { GrassSystem, type GrassEntityInteractor } from './grass/GrassSystem';
 import {
   clampStreamingDt,
   createStreamingSyncGateState,
@@ -404,6 +405,17 @@ export function createValleWorldProps3D(
   const _treeAmbientColor = new THREE.Color(0x000000);
   const _treeFogColor = new THREE.Color(0xbfd4e8);
   let mainCamera: THREE.Camera | null = camera ?? null;
+  let lastPlayerInteractorX = 0;
+  let lastPlayerInteractorZ = 0;
+  let hasPlayerInteractor = false;
+  const grassSystem = new GrassSystem({
+    cellSizeM: 1.45,
+    radiusM: 62,
+    fadeStartM: 38,
+    fadeEndM: 62,
+    heightBase: streamer.getManifest()?.heightBase ?? 1300,
+  });
+  world.attachGrassSystem(grassSystem, true);
   let disposed = false;
   let readySettled = false;
   let isPaused = false;
@@ -896,6 +908,19 @@ export function createValleWorldProps3D(
       syncTreeEnv();
       const refX = playerXZ?.x ?? lastFocusX;
       const refZ = playerXZ?.z ?? lastFocusZ;
+      if (playerXZ) {
+        lastPlayerInteractorX = playerXZ.x;
+        lastPlayerInteractorZ = playerXZ.z;
+        hasPlayerInteractor = true;
+      }
+      const gs = world.getGrassSystem();
+      if (gs) {
+        gs.setEnvironment({
+          windStrength: 0.48 + rainAmount * 0.58,
+          sunDir: _sunDir,
+          nightAmount,
+        });
+      }
       world.updateStreetLampLighting(refX, refZ, nightAmount, rainAmount, maxStreetLights);
       if (beaconTarget) {
         const origin = streamer.getManifest()?.origin ?? ABURRA_VALLEY_ORIGIN;
@@ -909,6 +934,15 @@ export function createValleWorldProps3D(
       } else {
         beaconMesh.visible = false;
       }
+    },
+    setGrassInteractors(
+      interactors: ReadonlyArray<GrassEntityInteractor>,
+      count: number,
+      dtSec: number
+    ) {
+      const gs = world.getGrassSystem();
+      if (!gs) return;
+      gs.setEntities(interactors, count, dtSec, (x, z) => world.heightAt(x, z));
     },
     syncTrafficSignalPoles() {
       // Traffic signal poles are currently Caldas clásico-specific
@@ -1072,6 +1106,13 @@ export function createValleWorldProps3D(
       );
       world.updateTileFrustumCulling(cameraOrPos);
       world.updateTrees(cameraOrPos, nowMs);
+      const activeGrass = world.getGrassSystem();
+      if (activeGrass) {
+        const ix = hasPlayerInteractor ? lastPlayerInteractorX : focusX;
+        const iz = hasPlayerInteractor ? lastPlayerInteractorZ : focusZ;
+        const iy = world.heightAt(ix, iz) ?? _camWorldPos.y;
+        activeGrass.update(_camWorldPos, lastTimeSec, { x: ix, y: iy, z: iz, radiusM: 2.3 });
+      }
       world.updateInvariantOverlayFocus(lastFocusX, lastFocusZ);
       lastWorldStats = world.getStats();
       lastStreamingMs = performance.now() - t0;

@@ -2208,18 +2208,18 @@ export function generateProceduralTileData(
   const ringRamp = clamp01(outerRingDist / 2.2);
   const forestNoiseTile = organicNoise2D(ix * 0.42, iz * 0.42, 7331);
   const targetTrees = isOuterRing
-    ? Math.round(320 + ringRamp * 120 + forestNoiseTile * 90)
+    ? Math.round(620 + ringRamp * 240 + forestNoiseTile * 140)
     : ctx.level === 'wilderness'
-      ? Math.round(210 + forestNoiseTile * 70)
+      ? Math.round(460 + forestNoiseTile * 120)
       : ctx.level === 'rural'
-        ? 125
+        ? Math.round(240 + forestNoiseTile * 70)
         : ctx.level === 'semi_rural'
-          ? 68
+          ? Math.round(120 + forestNoiseTile * 35)
           : ctx.level === 'suburban'
-            ? 28
-            : 10;
+            ? Math.round(48 + forestNoiseTile * 18)
+            : 16;
   const isDenseForestTile = isOuterRing || ctx.level === 'wilderness';
-  const maxTreeAttempts = isDenseForestTile ? targetTrees * 3 : targetTrees * 2;
+  const maxTreeAttempts = isDenseForestTile ? Math.round(targetTrees * 2.6) : targetTrees * 2;
   for (let i = 0; i < maxTreeAttempts && trees.length < targetTrees; i++) {
     const tx = (rng() * 2 - 1) * (half - 10);
     const tz = (rng() * 2 - 1) * (half - 10);
@@ -2230,12 +2230,12 @@ export function generateProceduralTileData(
       if (rng() > keepProb) continue;
     }
     if (isDenseForestTile) {
-      // Organic canopy clustering so mountain forests form lush natural groves
+      // Gentle canopy clustering so boundary mountains read as continuous lush cloud forest
       const grove = organicNoise2D((centerX + tx) * 0.011, (centerZ + tz) * 0.011, 8821);
-      if (grove < 0.22 && rng() > 0.35) continue;
+      if (grove < 0.14 && rng() > 0.65) continue;
     }
-    if (isNearRoad(tx, tz, 4.5)) continue;
-    if (isNearBuilding(tx, tz, 5.0)) continue;
+    if (isNearRoad(tx, tz, 5.0)) continue;
+    if (isNearBuilding(tx, tz, 5.5)) continue;
     trees.push({
       osmId: makeSyntheticId(ix, iz, idSeq++),
       kind: 'tree',
@@ -2266,8 +2266,8 @@ export function generateProceduralTileData(
       cellSizeM: tileSizeM / 4,
       cols: 4,
       rows: 4,
-      municipalityIds: new Array<number>(16).fill(0),
-      barrioIds: new Array<number>(16).fill(0),
+      municipalityIds: new Array<number>(16).fill(-1),
+      barrioIds: new Array<number>(16).fill(-1),
     },
     isSynthetic: true,
   };

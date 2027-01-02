@@ -140,6 +140,8 @@ import {
 import type { AburraLatLng, DecodedGraphBin, DecodedHeightGrid, SupertileRing, TileData, TileRing } from '../world/streaming/types';
 import type { AburraMaterialBundle } from './aburraWorldMaterials';
 import type { TileTreeInput, TreeNurseryModelInfo, TreeSystem, TreeSystemStats } from './trees/TreeSystem';
+import { buildTileGrassMask, type TileGrassMask } from './grass/grassMask';
+import type { GrassSystem } from './grass/GrassSystem';
 
 export const DEFAULT_MAX_TILES_PER_FRAME = 1;
 export const DEFAULT_BUILD_BUDGET_MS = 2.0;
@@ -313,6 +315,7 @@ interface TileRig {
   centerZ: number;
   trees: TileTreeInput[];
   isParkMask: Uint8Array | null;
+  grassMask: TileGrassMask | null;
   shadowCasters: THREE.Object3D[];
   furnitureShadowCasters: THREE.Object3D[];
   shadowReceivers: THREE.Object3D[];
@@ -885,6 +888,8 @@ export class AburraStreamingWorld {
   private readonly _tileProjScreen = new THREE.Matrix4();
   private treeSystem: TreeSystem | null = null;
   private ownsTreeSystem = false;
+  private grassSystem: GrassSystem | null = null;
+  private ownsGrassSystem = false;
   private coltejerFlagMaterial: THREE.MeshStandardMaterial | null = null;
   private lastShadowsEnabled = true;
   private lastAllowFurnitureShadows = true;
@@ -3192,6 +3197,10 @@ export class AburraStreamingWorld {
       const terrainSampleStep =
         ring === 'near' ? TERRAIN_NEAR_SAMPLE_STEP : TERRAIN_MID_SAMPLE_STEP;
 
+      const tileGrassMask = buildTileGrassMask(
+        tile,
+        this.streamer.getManifest()?.tileSize ?? 500
+      );
       const rig: TileRig = {
         key,
         ix: tile.ix,
@@ -3215,6 +3224,7 @@ export class AburraStreamingWorld {
         centerZ: tile.centerZ,
         trees: tileTrees,
         isParkMask: tileIsParkMask,
+        grassMask: tileGrassMask,
         shadowCasters,
         furnitureShadowCasters,
         shadowReceivers,
@@ -3255,6 +3265,17 @@ export class AburraStreamingWorld {
       this.tileRigs.set(key, rig);
       if (this.treeSystem && tileTrees.length > 0) {
         this.treeSystem.registerTile(key, tile.centerX, tile.centerZ, tileTrees, tileIsParkMask);
+      }
+      if (this.grassSystem) {
+        this.grassSystem.registerTile({
+          key,
+          centerX: tile.centerX,
+          centerZ: tile.centerZ,
+          tileSizeM: tileGrassMask.tileSizeM,
+          heightBase: this.streamer.getManifest()?.heightBase ?? 1300,
+          mask: tileGrassMask,
+          gradedHeightsY,
+        });
       }
       if (tileStreetLamps.length > 0) {
         this.streetLampCacheDirty = true;
@@ -3344,8 +3365,12 @@ export class AburraStreamingWorld {
     }
     rig.trees.length = 0;
     rig.isParkMask = null;
+    rig.grassMask = null;
     if (this.treeSystem) {
       this.treeSystem.unregisterTile(key);
+    }
+    if (this.grassSystem) {
+      this.grassSystem.unregisterTile(key);
     }
 
     if (rig.hasColliders) {
@@ -4831,6 +4856,45 @@ export class AburraStreamingWorld {
   }
 
   /**
+   * Attaches the global instanced Breath-of-the-Wild GrassSystem and registers all mounted tiles.
+   */
+  attachGrassSystem(grassSystem: GrassSystem, owns = true): void {
+    if (this.disposed) {
+      if (owns) grassSystem.dispose();
+      return;
+    }
+    if (this.grassSystem === grassSystem) return;
+    if (this.grassSystem) {
+      this.rootGroup.remove(this.grassSystem.root);
+      if (this.ownsGrassSystem) this.grassSystem.dispose();
+    }
+    this.grassSystem = grassSystem;
+    this.ownsGrassSystem = owns;
+    this.rootGroup.add(grassSystem.root);
+
+    const manifest = this.streamer.getManifest();
+    const heightBase = manifest?.heightBase ?? 1300;
+    this.tileRigs.forEach((rig) => {
+      if (rig.grassMask) {
+        grassSystem.registerTile({
+          key: rig.key,
+          centerX: rig.centerX,
+          centerZ: rig.centerZ,
+          tileSizeM: rig.grassMask.tileSizeM,
+          heightBase,
+          mask: rig.grassMask,
+          gradedHeightsY: rig.gradedHeightsY,
+        });
+      }
+    });
+    grassSystem.setLampLightmap(this.materials.lampPoolLightmap?.uniforms ?? null);
+  }
+
+  getGrassSystem(): GrassSystem | null {
+    return this.grassSystem;
+  }
+
+  /**
    * Applies the exact same sunward frustum culling as Caldas clásico (shouldBuildingChunkCastShadow)
    * across loaded streaming tiles so only nearby/sunward buildings, bridges, stations, lamps,
    * signals, and trees cast into the global BasicShadowMap.
@@ -5591,6 +5655,14 @@ export class AburraStreamingWorld {
       }
       this.treeSystem = null;
       this.ownsTreeSystem = false;
+    }
+    if (this.grassSystem) {
+      this.rootGroup.remove(this.grassSystem.root);
+      if (this.ownsGrassSystem) {
+        this.grassSystem.dispose();
+      }
+      this.grassSystem = null;
+      this.ownsGrassSystem = false;
     }
     for (let i = 0; i < this.lampSpotPool.length; i++) {
       this.rootGroup.remove(this.lampSpotPool[i]);
